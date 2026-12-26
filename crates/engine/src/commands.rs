@@ -5166,9 +5166,19 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     // on one track and that track is free for the nest's whole length. With sound on several
     // tracks, or another clip in the way on its track, the nest is picture only: the selected sound
     // stays where it is in this sequence, and a copy of it goes into the nest.
-    let sound_blocked = |ai: usize| q.audio_tracks.get(ai).is_none_or(|t| t.items.iter().any(|i| !sel.contains(&i.id) && i.range().overlaps(&span)));
-    let video_only = !video_tracks.is_empty() && (audio_tracks.len() > 1 || audio_tracks.first().is_some_and(|ai| sound_blocked(*ai)));
+    let reaches =
+        |ai: usize, range: &TimeRange| q.audio_tracks.get(ai).is_none_or(|t| t.items.iter().any(|i| !sel.contains(&i.id) && i.range().overlaps(range)));
+    // The picture's first or last frame can reach a clip that only touches the selected sound between two frames:
+    // that does not block the track. So an end of the sound less than a frame inside the selection's is the end
+    // that counts, and the nest's sound then keeps the extent of the selected sound.
+    let sound = || items.iter().filter(|i| i.0 == TrackKind::Audio);
+    let first = sound().map(|i| i.2.start).min().unwrap_or(start);
+    let last = sound().map(|i| i.2.end()).max().unwrap_or(end);
+    let frame = q.settings.frame_rate.frame_duration();
+    let extent = TimeRange::from_bounds(if first - start < frame { first } else { start }, if end - last < frame { last } else { end });
+    let video_only = !video_tracks.is_empty() && (audio_tracks.len() > 1 || audio_tracks.first().is_some_and(|ai| reaches(*ai, &extent)));
     let (lowest_v, lowest_a) = (video_tracks.first().copied(), audio_tracks.first().copied().filter(|_| !video_only));
+    let sound_span = if lowest_a.is_some_and(|ai| reaches(ai, &span)) { TimeRange::from_bounds(first, last) } else { span };
     // In the nest, picture tracks keep their positions (V1 up to the highest one used). Sound
     // tracks do not: A1 is always there, and the other tracks used follow it in order
     // (A1 + A3 become A1, A2; A3 alone becomes an empty A1 and A2).
@@ -5228,7 +5238,12 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         for e in &mut v.effects {
             resolve_auto_points(e, (q.settings.width, q.settings.height), (q.settings.width, q.settings.height));
         }
-        let a = pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        let mut a =
+            pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        // sound that keeps its own extent shows the same part of the nest, and need not end on a frame
+        if sound_span != span {
+            (a.start, a.duration, a.source_in) = (sound_span.start, sound_span.duration, sound_span.start - start);
+        }
         let (link, new_video, new_audio) = (pr.alloc_id(), pr.alloc_id(), pr.alloc_id());
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         edit::delete_items(seq, &removed);
@@ -5244,7 +5259,7 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         // Where the nest goes, as Premiere Pro 26.5.2 places it (about 35 nests observed). With L
         // the lowest video track of the selection and `a` the number of the highest audio track
         // holding selected sound, the picture takes the lowest track T from L up such that
-        //   1. T is free of other clips for the nest's whole length, and
+        //   1. T is free of other clips for the nest's whole length (a linked nest's sound: for its own), and
         //   2. so is every video track numbered from T up to a - 1 that the selection had clips on.
         // If no track will do, a new one is added on top. So the nest never lands on another clip,
         // and it can be pushed above an unselected clip that shares a track with the selection
@@ -5256,7 +5271,8 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         for (kind, lowest, mut clip, new_track) in [(TrackKind::Video, lowest_v, v, new_video), (TrackKind::Audio, lowest_a, a, new_audio)] {
             let Some(lowest) = lowest else { continue };
             let tracks = seq.tracks_mut(kind);
-            let clear = |i: usize| tracks.get(i).is_some_and(|t| !t.locked && edit::track_range_empty(t, span));
+            let placed = if kind == TrackKind::Audio { sound_span } else { span };
+            let clear = |i: usize| tracks.get(i).is_some_and(|t| !t.locked && edit::track_range_empty(t, placed));
             let selection_clear = |t: usize| kind != TrackKind::Video || video_tracks.iter().filter(|i| **i >= t && **i + 1 < highest_sound).all(|i| clear(*i));
             let free = (lowest..tracks.len()).find(|t| clear(*t) && selection_clear(*t));
             let at = match free {
