@@ -355,6 +355,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
             });
         }
+        "color_key" if b(e, "fringe") => crate::edge_key::color_key(img, e, cx),
         "ultra_key" | "color_key" => key(img, e, cx),
         "luma_key" => {
             let th = f(e, "threshold", cx) / 100.0;

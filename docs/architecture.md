@@ -339,6 +339,14 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   there competed with the render of the next frames for the thread pool and cost more than the
   hardware encode (20 ms a 1080p frame). A VideoToolbox that refuses RGB input on the first picture
   gets the CPU's conversion into NV12 instead, and the export goes on.
+- **Color Key edge.** With Remove Fringe on, `render::edge_key` solves the key's soft edge: a
+  first matte from the picked colour and Tolerance says what is surely kept and surely removed,
+  their colours are gathered on a coarse grid, and near both a pixel's coverage is where its colour
+  lies between the two, with the removed colour's share taken out of it. Edge Thin and Edge Feather
+  do not apply then. It runs on the CPU. It solves soft edges up to about a dozen pixels wide; from
+  about 24 pixels on the middle of an edge comes out much too solid and keeps the screen's colour. A
+  thin part, also with the screen on both sides, can come out partly see-through when something much
+  brighter is in the frame, even hundreds of pixels away.
 - **Compositor.** `render` is the reference for monitors, thumbnails and export. `render::plan`
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by

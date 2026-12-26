@@ -4046,11 +4046,9 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
-                    if !e.param_applies(&pid) {
-                        return Err(bad(
-                            "effects.setParam",
-                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
-                        ));
+                    // a mask's own parameters are not the effect's: its `feather` is not Edge Feather
+                    if mask_arg.is_none() && !e.param_applies(&pid) {
+                        return Err(bad("effects.setParam", why_ignored(e, &pid)));
                     }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
@@ -4167,11 +4165,10 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                    if !e.param_applies(&pid) {
-                        return Err(bad(
-                            "effects.toggleAnimation",
-                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
-                        ));
+                    // keyframes a file holds for a Color Key setting that does nothing can still be switched off
+                    let removes_keys = e.effect == "color_key" && e.params.get(&pid).is_some_and(filmcraft_project::Param::is_animated);
+                    if u64_p(p, "mask").is_none() && !e.param_applies(&pid) && !removes_keys {
+                        return Err(bad("effects.toggleAnimation", why_ignored(e, &pid)));
                     }
                     // a parameter an older instance lacks (added to the effect later) starts from the
                     // value it renders with (`missing_value`), without touching an existing one
@@ -4248,6 +4245,9 @@ fn build() -> Vec<CommandSpec> {
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
+                if e.effect == "color_key" && !e.param_applies(&pid) {
+                    return Err(bad("effects.resetParam", why_ignored(e, &pid)));
+                }
                 if !reset_params(e, Some(&pid), frame, source, mt) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
                 }
@@ -4639,7 +4639,9 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     let mut any = false;
     for (id, prm) in fresh.params {
         // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
-        if only.is_some_and(|o| o != id) || d.param(&id).is_none() || !e.param_applies(&id) {
+        // Color Key holds Edge Thin and Edge Feather also while Remove Fringe keeps them from applying: Reset
+        // Effect, which switches that off, resets them too
+        if only.is_some_and(|o| o != id) || d.param(&id).is_none() || (e.effect != "color_key" && !e.param_applies(&id)) {
             continue;
         }
         any = true;
@@ -4656,6 +4658,15 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
         crate::stabilizer::clear_analysis(e);
     }
     any
+}
+
+/// What a command answers for a parameter that does nothing on this instance ([`filmcraft_project::EffectInstance::param_applies`]).
+pub(crate) fn why_ignored(e: &filmcraft_project::EffectInstance, pid: &str) -> String {
+    if e.effect == "color_key" {
+        format!("`{pid}` does nothing while Remove Fringe is on: turn `fringe` off first")
+    } else {
+        format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it")
+    }
 }
 
 /// The `interpolation` parameter; a missing or unknown name is linear.
@@ -4720,12 +4731,25 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             None
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        // a Color Key setting that does nothing takes no new keyframe and no edit of a held one, as `effects.setParam`
+        // refuses it; removing one stays
+        let ignored = (u64_p(p, "mask").is_none() && e.effect == "color_key" && !e.param_applies(&pid)).then(|| why_ignored(e, &pid));
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
+        if let Some(why) = &ignored
+            && !matches!(op, "add" | "delete")
+        {
+            return Err(bad("keyframe", why.clone()));
+        }
         match op {
             "add" => {
                 // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
                 if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
+                if let Some(why) = &ignored
+                    && !prm.keyframes.iter().any(|k| k.time == mt_now)
+                {
+                    return Err(bad("keyframe", why.clone()));
                 }
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
