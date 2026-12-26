@@ -815,21 +815,44 @@ fn the_executable_a_preview_is_keyed_on_is_the_loaded_copy() {
     };
     for (format, file) in &files {
         let d = find(&report, *format).clone();
-        let on_disk = host.executable_identity(&d).unwrap_or_else(|| panic!("{format:?}: an identity"));
+        let identity = || host.executable_identity(&d).unwrap_or_else(|| panic!("{format:?}: an identity"));
+        let on_disk = identity();
         assert_eq!(Path::new(&on_disk.0), file.as_path(), "{format:?}: the executable itself");
         // not loaded yet (the scan loaded the CLAP and VST3 modules, not the LV2 binary): an
         // update on disk is what loading would run
         if *format == PluginFormat::Lv2 {
             later(file, 60);
-            assert_ne!(host.executable_identity(&d), Some(on_disk.clone()), "LV2: follows the file while not loaded");
+            assert_ne!(identity(), on_disk, "LV2: follows the file while not loaded");
         }
+        let before_loading = identity();
         let loaded = {
             let fx = running(&effect(&d, &[]));
             assert!(fx.passing_through().is_none(), "{format:?}: {:?}", fx.passing_through());
-            host.executable_identity(&d)
+            identity()
         };
+        assert_eq!(loaded, before_loading, "{format:?}: the file it loaded");
         // replaced on disk while loaded: the copy that runs (and waits in the pool) is the old one
         later(file, 120);
-        assert_eq!(host.executable_identity(&d), loaded, "{format:?}: the loaded copy's identity");
+        assert_eq!(identity(), loaded, "{format:?}: the loaded copy's identity");
     }
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its blocks, through its export
+fn values_a_failed_clap_block_left_unread_are_pending() {
+    let _turn = turn();
+    let (root, report) = scanned("clap-pending");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let fail_blocks = unsafe { lib.get::<extern "C" fn(u32)>(b"filmcraft_fixture_clap_fail_blocks\0") }.unwrap();
+    let mut inst = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024).unwrap();
+    let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+    inst.set_param(0, -6.0);
+    fail_blocks(1);
+    inst.process(&mut [&mut l, &mut r]);
+    assert!(inst.values_pending(), "the failed block did not deliver the value");
+    inst.process(&mut [&mut l, &mut r]);
+    assert!(!inst.values_pending(), "the next block did");
 }

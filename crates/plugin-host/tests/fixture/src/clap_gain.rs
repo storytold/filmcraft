@@ -157,8 +157,17 @@ pub extern "C" fn filmcraft_fixture_clap_fail_process(fail: bool) {
     FAIL_PROCESS.store(fail, Ordering::SeqCst);
 }
 
+/// The next blocks that fail (`CLAP_PROCESS_ERROR`), counted down.
+static FAIL_BLOCKS: AtomicU32 = AtomicU32::new(0);
+
+/// For the host's tests: makes the next `n` blocks fail.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_fail_blocks(n: u32) {
+    FAIL_BLOCKS.store(n, Ordering::SeqCst);
+}
+
 unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -> clap_process_status {
-    if FAIL_PROCESS.load(Ordering::SeqCst) {
+    if FAIL_PROCESS.load(Ordering::SeqCst) || FAIL_BLOCKS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
         return CLAP_PROCESS_ERROR;
     }
     unsafe {

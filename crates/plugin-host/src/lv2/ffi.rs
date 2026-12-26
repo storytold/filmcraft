@@ -284,6 +284,17 @@ const U_BOOL: usize = 11;
 /// Default atom buffer size, when the plug-in asks for none.
 const ATOM_BUFFER: usize = 16 * 1024;
 
+/// What a CV port's buffer starts as: an input signal at the port's declared default (with
+/// `lv2:sampleRate`, a fraction of the processing rate, as for a control port); an output is
+/// scratch, zero.
+fn cv_start(p: &super::Port, sample_rate: f32) -> f32 {
+    match (p.input, p.sample_rate) {
+        (false, _) => 0.0,
+        (true, true) => p.default * sample_rate,
+        (true, false) => p.default,
+    }
+}
+
 pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let lib = open(&b.binary)?;
     let descriptor = find_descriptor(&lib, &b.uri).ok_or_else(|| format!("{} does not provide {}", b.binary.display(), b.uri))?;
@@ -380,8 +391,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
                 inst.atoms[i].0.as_mut_ptr().cast()
             }
             PortKind::Cv => {
-                // an input signal starts at the port's declared default (an output is scratch)
-                inst._other.push(vec![if p.input { p.default } else { 0.0 }; max_block]);
+                inst._other.push(vec![cv_start(p, sample_rate); max_block]);
                 let n = inst._other.len() - 1;
                 inst._other[n].as_mut_ptr().cast()
             }
@@ -625,6 +635,31 @@ impl Drop for Lv2Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cv_input_starts_at_its_default_scaled_by_the_sample_rate_when_it_says_so() {
+        let port = |input: bool, sample_rate: bool| super::super::Port {
+            index: 0,
+            kind: super::super::PortKind::Cv,
+            input,
+            symbol: "cv".into(),
+            name: "CV".into(),
+            default: 0.01,
+            min: 0.0,
+            max: 1.0,
+            designation: super::super::Designation::None,
+            min_size: 0,
+            toggled: false,
+            integer: false,
+            enumeration: Vec::new(),
+            unit: String::new(),
+            optional: false,
+            sample_rate,
+        };
+        assert!((cv_start(&port(true, true), 48_000.0) - 480.0).abs() < 1e-3);
+        assert!((cv_start(&port(true, false), 48_000.0) - 0.01).abs() < 1e-6);
+        assert_eq!(cv_start(&port(false, true), 48_000.0), 0.0, "an output is scratch");
+    }
 
     #[test]
     fn every_feature_the_scan_accepts_is_passed_to_the_plugin() {

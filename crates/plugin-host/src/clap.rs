@@ -846,6 +846,11 @@ impl PluginInstance for ClapInstance {
     fn block_failure(&self) -> Option<&str> {
         self.dry
     }
+
+    fn values_pending(&self) -> bool {
+        // values a failed (or not started) block left unread go with the next block
+        !self.events.list.is_empty()
+    }
 }
 
 impl Drop for ClapInstance {
