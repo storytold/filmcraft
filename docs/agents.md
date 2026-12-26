@@ -264,9 +264,11 @@ progress and stop it:
   file only where none is again. An export started at once with an automatic number makes its files on disk only where none
   is, too, and removes the caption file it wrote when it fails or is cancelled. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
   export with an automatic number that the app names itself goes to `/exports` instead, as a bin
-  export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export whose file another queued export holds since
-  is refused, not renamed
-  (the new name would lose its version ending). A number from 1 to 9999 is used as it is, except that
+  export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export is refused, not renamed
+  (the new name would lose its version ending), when one of its files is taken since: another queued export holds it,
+  an export this session gave that name with an automatic number, or a running export writes it. A retry of a typed
+  number whose encode never started says `replaces the existing file <name>` in its `warnings` for each of its files
+  that is there by then, as it replaces it. A number from 1 to 9999 is used as it is, except that
   `export.queue.add` refuses it when another queued export writes one of its files; `export.resolve` does not
   look at the queue for such a number. For each file the
   export writes that is there (the file, its caption file, an OP-Atom channel file) the result's
@@ -282,8 +284,7 @@ progress and stop it:
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
   number to export file names" (`media.exportVersionNumber`) switches the automatic number on
   where the app names the file itself (no `path`, or a `path` that is only a folder);
-  `versionNumber: false` always wins. `export.queue.addBin` does not follow the setting: it keeps its own
-  rule for a free name. The setting is the open app's: a headless `filmcraft-cli` reads no
+  `versionNumber: false` always wins. `export.queue.addBin` follows it too (below). The setting is the open app's: a headless `filmcraft-cli` reads no
   Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
   free one) and `--version-number=N`.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
@@ -335,7 +336,11 @@ directory `path`, and the usual `preset` or export settings. Each item exports i
 `range`, `ranges` and start or end times are refused. This works even when no sequence is open.
 Pass `start: true` to start the queue immediately and `wait: true` to wait for it. The response
 lists new queue IDs in `added` and gives the ID and reason of each skipped entry in `skipped`,
-with its `name` when the item still exists. Unrenderable and empty bins return an error. For media clips and subclips,
+with its `name` when the item still exists. The app names every file, so with the `media.exportVersionNumber`
+setting on each name gets the next free version ending; `versionNumber` decides over the setting as for
+`export.queue.add`, but a typed number whose file is there is refused, because a bin export replaces no file.
+A retry of a versioned bin export whose name is taken gets the next free number.
+Unrenderable and empty bins return an error. For media clips and subclips,
 `sourceItem` is the item's ID in the Project tree and `sequence` is the ID used in the export snapshot.
 
 ```sh

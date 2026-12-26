@@ -18,8 +18,8 @@
 //!   initially Match Source – Adaptive High Bitrate) to the Default Output Folder preference
 //!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
 //!
-//! - **Version Number** (`versionNumber` on `file.exportMedia`, `export.quick`, `export.queue.add`
-//!   and `export.resolve`): `true` puts the next free version ending into the file name
+//! - **Version Number** (`versionNumber` on `file.exportMedia`, `export.quick`, `export.queue.add`,
+//!   `export.queue.addBin` and `export.resolve`): `true` puts the next free version ending into the file name
 //!   (`G08.mov` → `G08_r2.mov`), a number from 1 to 9999 that
 //!   number. Settings ▸ Media ▸ "Add version number to export file names" switches it on where the
 //!   app names the file itself. See [`versioned_path`].
@@ -1012,15 +1012,20 @@ fn folder_names(s: &Session, path: &str) -> std::io::Result<Vec<String>> {
     unlisted.map_or(Ok(names), Err)
 }
 
-/// What the command asks for, with the Media setting where it does not say; `None` when the name gets no version ending
-/// ([`versioned_path`] has the rules).
-fn version_ask(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings) -> Result<Option<VersionAsk>> {
+/// Whether the app picks the file name itself: no `path`, or a `path` that is only a folder.
+fn app_names_file(p: &Value) -> bool {
+    str_p(p, "path").is_none_or(|x| is_folder(&expand_home(x)))
+}
+
+/// What the command asks for, with the Media setting where it does not say and the app names the file (`names_file`);
+/// `None` when the name gets no version ending ([`versioned_path`] has the rules).
+fn version_ask(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, names_file: bool) -> Result<Option<VersionAsk>> {
     let sequence = settings.is_image_sequence();
     Ok(match version_param(p, cmd)? {
         Some(VersionAsk::Off) => None,
         Some(_) if sequence => return Err(bad(cmd, SEQUENCE_VERSION)),
         Some(ask) => Some(ask),
-        None if s.prefs.media.export_version_number && !sequence && str_p(p, "path").is_none_or(|x| is_folder(&expand_home(x))) => Some(VersionAsk::Automatic),
+        None if s.prefs.media.export_version_number && !sequence && names_file => Some(VersionAsk::Automatic),
         None => None,
     })
 }
@@ -1049,7 +1054,20 @@ fn versioned_path(
     claims: &QueueClaims,
     queueing: bool,
 ) -> Result<Option<Versioned>> {
-    let Some(ask) = version_ask(s, p, cmd, settings)? else { return Ok(None) };
+    let Some(ask) = version_ask(s, p, cmd, settings, app_names_file(p))? else { return Ok(None) };
+    with_version(s, p, cmd, ask, Named { project: &s.project, seq, settings }, claims, queueing).map(Some)
+}
+
+/// What a version number is picked for: the export of `seq` in `project` with `settings`.
+struct Named<'a> {
+    project: &'a Project,
+    seq: ItemId,
+    settings: &'a ExportSettings,
+}
+
+/// `settings.path` with the version ending of `ask` ([`versioned_path`] has the rules).
+fn with_version(s: &Session, p: &Value, cmd: &str, ask: VersionAsk, named: Named, claims: &QueueClaims, queueing: bool) -> Result<Versioned> {
+    let Named { project, seq, settings } = named;
     let path = settings.path.as_str();
     let name = file_name(path);
     let number = match ask {
@@ -1071,31 +1089,31 @@ fn versioned_path(
             // the queue also held by a bin export that did not finish, whose files `export.queue.add` refuses
             let free = |number: &u32| {
                 let candidate = export_version::with_number(path, *number);
-                output_files(&s.project, seq, settings, &candidate).iter().all(|file| {
+                output_files(project, seq, settings, &candidate).iter().all(|file| {
                     let key = queue_path_key(file);
                     // before the look at the disk: an export seen as over has written its file, which that look then finds
                     !running_export_writes(s, &key)
                         && !version_taken(s, file)
                         && !claims.holds_file(&key)
                         && !s.export_queue.given.iter().any(|(given, _)| *given == key)
-                }) && !(queueing && claims.is_reserved(&s.project, seq, settings, &candidate))
+                }) && !(queueing && claims.is_reserved(project, seq, settings, &candidate))
             };
             let Some(number) = (first..=u32::MAX).take(VERSION_STEPS).find(free) else {
                 return Err(bad(cmd, format!("no free version number for {name} in its folder")));
             };
             let candidate = export_version::with_number(path, number);
-            version_fits(cmd, &output_files(&s.project, seq, settings, &candidate))?;
-            return Ok(Some(Versioned { path: candidate, number, automatic: true, warnings: Vec::new() }));
+            version_fits(cmd, &output_files(project, seq, settings, &candidate))?;
+            return Ok(Versioned { path: candidate, number, automatic: true, warnings: Vec::new() });
         }
     };
     let candidate = export_version::with_number(path, number);
-    let files = output_files(&s.project, seq, settings, &candidate);
+    let files = output_files(project, seq, settings, &candidate);
     version_fits(cmd, &files)?;
     if queueing && let Some(held) = files.iter().find(|file| claims.holds_file(&queue_path_key(file))) {
         return Err(bad(cmd, format!("another queued export writes {}; choose another number", file_name(held))));
     }
     let warnings = files.iter().filter(|file| version_taken(s, file)).map(|file| format!("{REPLACES_WARNING}{}", file_name(file))).collect();
-    Ok(Some(Versioned { path: candidate, number, automatic: false, warnings }))
+    Ok(Versioned { path: candidate, number, automatic: false, warnings })
 }
 
 /// [`versioned_path`] for a command that writes one file: `settings.path` becomes the versioned
@@ -1103,7 +1121,7 @@ fn versioned_path(
 fn version_single(s: &mut Session, p: &Value, cmd: &str, seq: ItemId, settings: &mut ExportSettings) -> Result<Option<Versioned>> {
     // the queue's claims look at the disk: not made for an export without a version number, which a page asks about on
     // every frame
-    if version_ask(s, p, cmd, settings)?.is_none() {
+    if version_ask(s, p, cmd, settings, app_names_file(p))?.is_none() {
         return Ok(None);
     }
     let version = versioned_path(s, p, cmd, seq, settings, &QueueClaims::of(s, None), false)?;
@@ -1156,7 +1174,12 @@ fn single_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Ve
 /// free again. A name an export that is not queued holds stays held.
 fn release_version_names(s: &mut Session, removed: &[QueueItem]) {
     let ids: Vec<u64> = removed.iter().map(|item| item.id).collect();
+    let freed: Vec<String> = s.export_queue.given.iter().filter(|(_, item)| item.is_some_and(|item| ids.contains(&item))).map(|(key, _)| key.clone()).collect();
     s.export_queue.given.retain(|(_, item)| item.is_none_or(|item| !ids.contains(&item)));
+    // whoever is given a freed name from now on takes it since, also for an item queued while it was held
+    for item in &mut s.export_queue.items {
+        item.given_before.retain(|key| !freed.contains(key));
+    }
 }
 
 /// A command's `warnings` with the one of its version number.
@@ -1209,6 +1232,10 @@ pub struct QueueItem {
     /// An export of the item has made its file: a file at its path may be its own.
     #[serde(skip)]
     pub started: bool,
+    /// The names of the item's files the session had given out already when it was queued ([`ExportQueue::given`]): no
+    /// export takes such a name again while it is held, so it was not taken since. Cleared when the name is freed.
+    #[serde(skip)]
+    pub(crate) given_before: Vec<String>,
     /// The item's last export made its files only where none was ([`ExportSettings::exclusive_output`]), so the
     /// caption file it wrote is its own to offer or to remove.
     #[serde(skip)]
@@ -1697,7 +1724,9 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
             st.path = match suffix {
                 // the version ending a name has already stays behind the number of the item
-                Some(n) if n > 0 && version_ask(s, p, cmd, &st)?.is_some() => export_version::with_item(&output_path(s, p, seq, &st, None), n + 1),
+                Some(n) if n > 0 && version_ask(s, p, cmd, &st, app_names_file(p))?.is_some() => {
+                    export_version::with_item(&output_path(s, p, seq, &st, None), n + 1)
+                }
                 _ => output_path(s, p, seq, &st, suffix),
             };
             n += 1;
@@ -1743,6 +1772,8 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
     for PendingExport { sequence, settings, source_item, version } in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
+        let mut given_before: Vec<String> = output_files(&project, sequence, &settings, &settings.path).iter().map(|file| queue_path_key(file)).collect();
+        given_before.retain(|key| s.export_queue.given.iter().any(|(given, _)| given == key));
         if let Some(version) = version.as_ref().filter(|version| version.automatic) {
             let files = output_files(&project, sequence, &settings, &version.path);
             s.export_queue.given.extend(files.iter().map(|file| (queue_path_key(file), Some(id))));
@@ -1761,6 +1792,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             reached: None,
             version_number: version.map(|version| version.number),
             started: false,
+            given_before,
             exclusive_run: false,
             reserved: None,
             project: project.clone(),
@@ -1850,23 +1882,40 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     if matches!(it.status, QueueStatus::Encoding | QueueStatus::Ready) {
         return Err(bad(cmd, "only finished, failed or cancelled exports can be retried"));
     }
-    let mut warnings = Vec::new();
-    let renamed = if it.settings.exclusive_output {
+    let mut warnings: Vec<String> = Vec::new();
+    let mut version = None;
+    let renamed = if it.settings.exclusive_output && it.version_number.is_some() {
+        // a bin export keeps its files, and one with a version number its ending: a taken name gets the next number
+        version = bin::retry_version(s, it)?;
+        version.as_ref().map(|version| version.path.clone())
+    } else if it.settings.exclusive_output {
         // a bin export keeps its files: a retry takes an unused name where the old one is gone or taken
         Some(bin::retry_path(s, it)?)
     } else {
         // a cancelled or failed item let go of its files: if another item has one since, number this one
         let claims = QueueClaims::of(s, Some(it.id));
-        // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused
-        if it.version_number.is_some()
-            && let Some(held) =
-                output_files(&it.project, it.sequence, &it.settings, &it.settings.path).iter().find(|file| claims.holds_file(&queue_path_key(file)))
-        {
-            return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(held))));
+        // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused. An export started at once
+        // may have taken the name too: kept for the session with an automatic number, or while it runs.
+        if it.version_number.is_some() {
+            let files = output_files(&it.project, it.sequence, &it.settings, &it.settings.path);
+            let taken = files.iter().find(|file| {
+                let key = queue_path_key(file);
+                claims.holds_file(&key)
+                    || running_export_writes(s, &key)
+                    || (!it.given_before.contains(&key) && s.export_queue.given.iter().any(|(given, holder)| *given == key && *holder != Some(it.id)))
+            });
+            if let Some(held) = taken {
+                return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(held))));
+            }
+            // A typed number replaces what is there: said when the item never started, so the file is not its own. An
+            // automatic one holds its names in `given`, and writes over nothing (`pump_queue`).
+            if !it.started && !s.export_queue.given.iter().any(|(_, holder)| *holder == Some(it.id)) {
+                warnings.extend(files.iter().filter(|file| version_taken(s, file)).map(|file| format!("{REPLACES_WARNING}{}", file_name(file))));
+            }
         }
         let renamed = claims.free_path(s, &it.project, it.sequence, &it.settings);
         if renamed.is_some() {
-            warnings.push(RENAMED_WARNING);
+            warnings.push(RENAMED_WARNING.to_string());
         }
         renamed
     };
@@ -1878,6 +1927,12 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     it.error = None;
     it.reached = None;
     it.job = None;
+    if let Some(version) = &version {
+        it.version_number = Some(version.number);
+        // the new number is automatic: the item's until it is taken off the queue
+        let (id, files) = (it.id, output_files(&it.project, it.sequence, &it.settings, &version.path));
+        s.export_queue.given.extend(files.iter().map(|file| (queue_path_key(file), Some(id))));
+    }
     if bool_p(p, "start").unwrap_or(false) {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
@@ -2208,7 +2263,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "export.queue.addBin",
             "Send Bin to Export Queue",
-            r#"{…settings params,"bin":id,"path":dir?,"start":bool?,"wait":bool?}"#,
+            r#"{…settings params,"bin":id,"path":dir?,"versionNumber":bool|int?,"start":bool?,"wait":bool?}"#,
             always,
             bin::queue_add_bin,
             true,

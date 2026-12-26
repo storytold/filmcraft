@@ -2248,6 +2248,46 @@ fn a_retried_versioned_export_whose_name_is_taken_is_refused() {
     let e = s.execute("export.queue.retry", json!({"id": first})).unwrap_err().to_string();
     assert!(e.contains("clip_r2.wav is taken since"), "{e}");
     assert!(queue(&mut s).iter().all(|item| version_of(item["path"].as_str().unwrap()).1 == Some(2)), "no file name lost its version ending");
+
+    // an export started at once with an automatic number takes the name of a cancelled typed item
+    let mut s = demo();
+    let dir = Scratch::new("version-retry-at-once");
+    let typed = |s: &mut Session, number: u32| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": number}))).unwrap();
+        let item = queue(s).pop().unwrap();
+        (item["id"].clone(), item["path"].as_str().unwrap().to_string())
+    };
+    let (id, path) = typed(&mut s, 1);
+    s.execute("export.queue.cancel", json!({"id": id})).unwrap();
+    let out = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    assert_eq!(out["path"], json!(path), "premise: the automatic export took the number");
+    let finished = std::fs::read(&path).unwrap();
+    let e = s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap_err().to_string();
+    assert!(e.contains("clip_r1.wav is taken since"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), finished);
+
+    // a file made at a typed name since is replaced, and the retry says so; the item's own file needs no warning
+    let (id, path) = typed(&mut s, 3);
+    s.execute("export.queue.cancel", json!({"id": id})).unwrap();
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    let retried = s.execute("export.queue.retry", json!({"id": id})).unwrap();
+    assert_eq!(retried["warnings"], json!(["replaces the existing file clip_r3.wav"]), "{retried}");
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let again = s.execute("export.queue.retry", json!({"id": id})).unwrap();
+    assert_eq!(again["warnings"], json!([]), "{again}");
+}
+
+/// A typed number that `add` accepted over a file an earlier export of the session made is still accepted by `retry`.
+#[test]
+fn a_typed_version_accepted_over_an_earlier_export_can_be_retried() {
+    let mut s = demo();
+    let dir = Scratch::new("version-retry-earlier");
+    s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": 1}))).unwrap();
+    let id = queue(&mut s).pop().unwrap()["id"].clone();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let retried = s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s).pop().unwrap()["status"], json!("done"), "{retried}");
 }
 
 /// A queued export with an automatic version number whose file was made while it waited writes nothing over it: the
@@ -2705,6 +2745,58 @@ fn resolve_names_the_path_the_export_writes() {
     assert!(plain.get("versionNumber").is_none(), "{plain}");
 }
 
+/// A bin's exports are named by the app, so the setting puts a version ending on each of them too, `versionNumber`
+/// decides over it, and stills, which number their own files, get none from the setting and are refused when asked.
+#[test]
+fn a_bin_export_follows_the_version_number_setting() {
+    let dir = Scratch::new("version-bin");
+    std::fs::write(dir.path("Shot_r1.wav"), b"keep").unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    for _ in 0..2 {
+        s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    }
+    s.execute("prefs.set", json!({"key": "media.exportVersionNumber", "value": true})).unwrap();
+    let add = |s: &mut Session, extra: Value| {
+        let mut p = json!({"bin": bin, "path": dir.0, "format": "wav"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute("export.queue.addBin", p)
+    };
+    let versions = |added: &Value| -> Vec<(String, Option<u32>)> {
+        added["items"].as_array().unwrap().iter().map(|item| version_of(item["path"].as_str().unwrap())).collect()
+    };
+    let added = add(&mut s, json!({})).unwrap();
+    assert_eq!(versions(&added), [("Shot".to_string(), Some(2)), ("Shot".to_string(), Some(3))], "{added}");
+    assert_eq!(added["items"][1]["versionNumber"], json!(3), "{added}");
+    let ran = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!(ran["items"].as_array().unwrap().iter().all(|item| item["status"] == "done"), "{ran}");
+    assert_eq!(files_in(&dir.0), ["Shot_r1.wav", "Shot_r2.wav", "Shot_r3.wav"]);
+    assert_eq!(std::fs::read(dir.path("Shot_r1.wav")).unwrap(), b"keep");
+
+    // a retry keeps the file that was written and takes the next number, not a name without one
+    let first = ran["items"][0]["id"].clone();
+    let retried = s.execute("export.queue.retry", json!({"id": first, "start": true, "wait": true})).unwrap();
+    assert_eq!((versions(&retried)[0].clone(), retried["items"][0]["versionNumber"].clone()), (("Shot".to_string(), Some(4)), json!(4)), "{retried}");
+    assert_eq!(retried["items"][0]["status"], "done", "{retried}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    let plain = add(&mut s, json!({"versionNumber": false})).unwrap();
+    assert!(versions(&plain).iter().all(|(_, number)| number.is_none()), "{plain}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    let stills = add(&mut s, json!({"format": "png"})).unwrap();
+    assert!(versions(&stills).iter().all(|(_, number)| number.is_none()), "{stills}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    // refused before anything is queued: stills, a number that is none, a typed number with a file or for two items
+    for extra in [json!({"format": "png", "versionNumber": true}), json!({"versionNumber": "x"}), json!({"versionNumber": 2}), json!({"versionNumber": 9})] {
+        let refused = add(&mut s, extra.clone());
+        assert!(refused.is_err(), "{extra}: {refused:?}");
+        assert_eq!(queue(&mut s), Vec::<Value>::new(), "{extra}");
+    }
+}
+
 /// Settings ▸ Media ▸ "Add version number to export file names": names the app picks itself (no
 /// `path`, or a `path` that is only a folder) get a version ending. A file path a command passes
 /// is used as it is, `versionNumber: false` wins, and an image sequence is left alone.
@@ -3046,4 +3138,25 @@ fn a_name_the_queue_picks_goes_past_a_cancelled_bin_export() {
     assert_eq!(cancelled(&mut s, version), "Take_r1.wav", "premise");
     let take = s.execute("export.queue.add", json!({"path": dir.path("Take.wav"), "format": "wav", "versionNumber": true})).unwrap();
     assert_eq!(last(&take), "Take_r2.wav");
+}
+
+/// A name freed by taking its item off the queue, and given out again, was taken since for an item queued before.
+#[test]
+fn a_retry_does_not_take_back_a_name_freed_and_given_out_again() {
+    let mut s = demo();
+    let dir = Scratch::new("version-retry-freed");
+    let add = |s: &mut Session, number: serde_json::Value| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": number}))).unwrap();
+        queue(s).pop().unwrap()["id"].as_u64().unwrap()
+    };
+    let automatic = add(&mut s, json!(true));
+    s.execute("export.queue.cancel", json!({"id": automatic})).unwrap();
+    let typed = add(&mut s, json!(1));
+    s.execute("export.queue.cancel", json!({"id": typed})).unwrap();
+    s.execute("export.queue.remove", json!({"id": automatic})).unwrap();
+    let out = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    let finished = std::fs::read(out["path"].as_str().unwrap()).unwrap();
+    let e = s.execute("export.queue.retry", json!({"id": typed, "start": true, "wait": true})).unwrap_err().to_string();
+    assert!(e.contains("clip_r1.wav is taken since"), "{e}");
+    assert_eq!(std::fs::read(out["path"].as_str().unwrap()).unwrap(), finished);
 }

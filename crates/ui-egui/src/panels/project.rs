@@ -1283,7 +1283,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
                 return Some(Err(tlf!("No Project bin {bin}", bin)));
             }
             let ex = &app.ui.export;
-            let mut queue_params = json!({"bin": bin, "settings": ex.settings});
+            let version_number = crate::panels::export_mode::has_version_number(app);
+            let mut queue_params = json!({"bin": bin, "settings": ex.settings, "versionNumber": version_number});
             if !ex.location.is_empty() {
                 queue_params["path"] = json!(ex.location);
             }

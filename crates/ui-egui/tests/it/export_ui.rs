@@ -344,6 +344,23 @@ fn preset_manager_search_favourite_save_apply() {
     assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
 }
 
+/// Retry from a row shows the engine's warning: a typed version number replaces a file made at its name since.
+#[test]
+fn queue_panel_retry_says_what_it_replaces() {
+    let mut d = Driver::new("queue-retry-warning");
+    d.ok("ui.set", json!({"mode": "export"}));
+    // a GIF of this length is still encoding when the status line is read
+    let p = json!({"format": "gif", "path": d.path("clip.gif"), "versionNumber": 3, "range": "custom", "startSeconds": 0, "endSeconds": 30, "scale": 0.125});
+    let id = d.exec("export.queue.add", p)["added"][0].as_u64().unwrap();
+    d.exec("export.queue.cancel", json!({"id": id}));
+    std::fs::write(d.path("clip_r3.gif"), b"made meanwhile").unwrap();
+    d.frames(2);
+    d.click(&format!("export.queue.item.{id}.retry"));
+    let status = d.app().ui.status.clone();
+    assert!(status.contains("clip_r3.gif"), "{status}");
+    d.exec("export.queue.cancel", json!({"wait": true}));
+}
+
 #[test]
 fn queue_panel_send_reorder_cancel_start_retry() {
     let mut d = Driver::new("queue");

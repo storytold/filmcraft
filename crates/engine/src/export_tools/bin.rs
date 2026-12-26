@@ -3,9 +3,10 @@ use std::collections::HashSet;
 use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, resolve_auto_points};
 
 use super::{
-    Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
-    caption_sidecar, default_export_dir, enqueue, expand_home, file_name, file_safe, json, only_new_default_dir, queue_list_json, range_param, sequence_files,
-    settings_from_params,
+    Arc, EngineError, ExportSettings, Format, ItemId, Named, Path, PathBuf, PendingExport, Project, QueueClaims, QueueItem, Result, Session, Tick, TimeRange,
+    Value, VersionAsk, Versioned, bad, caption_sidecar, default_export_dir, enqueue, expand_home, file_name, file_safe, json, only_new_default_dir,
+    output_files, queue_list_json, queue_path_key, range_param, running_export_writes, sequence_files, settings_from_params, version_ask, version_taken,
+    with_version,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -44,6 +45,9 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     if !s.services.exclusive_writes(&dir.to_string_lossy()) {
         return Err(bad(COMMAND, format!("{} cannot hold bin exports: it does not support creating files exclusively", dir.display())));
     }
+    // the app names every file here
+    let ask = version_ask(s, params, COMMAND, &settings, true)?;
+    let mut claims = QueueClaims::of(s, None);
     let mut names = OutputNames::new(s, &dir, None, COMMAND)?;
     let mut project = s.project.clone();
     let mut items = Vec::new();
@@ -62,10 +66,27 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
             }
         };
         let mut settings = settings.clone();
-        settings.path = names.take(&item.name, &settings);
         settings.range = range;
         settings.exclusive_output = true;
-        items.push(PendingExport { sequence, settings, source_item, version: None });
+        let version = match ask {
+            Some(ask) => {
+                settings.path = dir.join(format!("{}.{}", file_safe(&item.name), settings.extension())).to_string_lossy().into_owned();
+                let named = Named { project: &project, seq: sequence, settings: &settings };
+                let version = with_version(s, params, COMMAND, ask, named, &claims, true)?;
+                if !version.warnings.is_empty() {
+                    let name = file_name(&version.path);
+                    return Err(bad(COMMAND, format!("{name} or a file beside it is there already and a bin export replaces no file; choose another number")));
+                }
+                settings.path.clone_from(&version.path);
+                claims.add(&project, sequence, &settings);
+                Some(version)
+            }
+            None => {
+                settings.path = names.take(&item.name, &settings);
+                None
+            }
+        };
+        items.push(PendingExport { sequence, settings, source_item, version });
     }
     if items.is_empty() {
         let details = skipped.iter().map(|item| item["reason"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(", ");
@@ -181,6 +202,23 @@ pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
     let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
     let mut names = OutputNames::new(s, dir, Some(item.id), "export.queue.retry")?;
     if names.free(&output_stems(path, &item.settings), &item.settings) { Ok(path.clone()) } else { Ok(names.take(&item.sequence_name, &item.settings)) }
+}
+
+/// [`retry_path`] for an item with a version number: `None` while every file of its name is free, else the next number.
+pub(super) fn retry_version(s: &Session, item: &QueueItem) -> Result<Option<Versioned>> {
+    let claims = QueueClaims::of(s, Some(item.id));
+    let free = |file: &String| {
+        let key = queue_path_key(file);
+        !running_export_writes(s, &key)
+            && !version_taken(s, file)
+            && !claims.holds_file(&key)
+            && !s.export_queue.given.iter().any(|(given, holder)| *given == key && *holder != Some(item.id))
+    };
+    if output_files(&item.project, item.sequence, &item.settings, &item.settings.path).iter().all(free) {
+        return Ok(None);
+    }
+    let named = Named { project: &item.project, seq: item.sequence, settings: &item.settings };
+    with_version(s, &Value::Null, "export.queue.retry", VersionAsk::Automatic, named, &claims, true).map(Some)
 }
 
 /// The outputs the queue's bin exports hold, each with its item. A cancelled or failed one holds

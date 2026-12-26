@@ -325,7 +325,8 @@ pub struct MediaPrefs {
     /// "Add version number to export file names": `file.exportMedia`, `export.quick`,
     /// `export.queue.add` and `export.resolve`, where the app names the file itself, take the next
     /// free version ending (`G08_r2.mov`), as with `versionNumber: true` ([`crate::export_tools`]).
-    /// `export.queue.addBin` does not follow it: a bin export has its own rule for a free name.
+    /// `export.queue.addBin` follows it too, and refuses a typed number whose file is there: a bin export replaces
+    /// no file.
     pub export_version_number: bool,
 }
 
