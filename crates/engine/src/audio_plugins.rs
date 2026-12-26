@@ -71,6 +71,18 @@ pub fn last_scan() -> SavedScan {
     last().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// What each finished scan job found, by job id, until [`take_job_scan`] takes it.
+fn job_scans() -> &'static std::sync::Mutex<std::collections::HashMap<u64, SavedScan>> {
+    static J: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, SavedScan>>> = std::sync::OnceLock::new();
+    J.get_or_init(Default::default)
+}
+
+/// What the scan job `id` found (once it has finished; taken, so asked once): its own result, not
+/// [`last_scan`], which a later scan may have replaced meanwhile.
+pub fn take_job_scan(id: u64) -> Option<SavedScan> {
+    job_scans().lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+}
+
 /// Whether this build can host plug-ins (an app installed a host).
 pub fn available() -> bool {
     filmcraft_render::plugins::host().is_some()
@@ -96,8 +108,13 @@ pub(crate) fn write_cache(dir: &Path, scan: &SavedScan) -> std::result::Result<(
         // each renames a whole file of its own into place, so the file is always one whole scan
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // a list the next start would refuse to read does not replace the one it can
+        if text.len() as u64 > MAX_CACHE {
+            return Err(format!("cannot save {}: the list is {} bytes, over the {MAX_CACHE} byte limit a start reads", path.display(), text.len()));
+        }
         let tmp = path.with_extension(format!("json.{}-{n}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
+        // the data folder may not exist yet (a first run, a CLI `--data-dir`)
+        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, text)).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("cannot save {}: {e}", path.display())
         })
@@ -114,12 +131,9 @@ const MAX_CACHE: u64 = 64 << 20;
 
 fn read_cache(dir: &Path) -> Option<SavedScan> {
     let path = dir.join(CACHE_FILE);
-    let len = std::fs::metadata(&path).ok()?.len();
-    if len > MAX_CACHE {
-        return None;
-    }
-    let text = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&text).map_err(|e| log::warn!("audio plug-ins: {}: {e}", path.display())).ok()
+    // a regular file, read up to the limit (a named pipe there would block startup)
+    let bytes = filmcraft_media::reader::read_regular_file_bounded(&path, MAX_CACHE).ok()?;
+    serde_json::from_slice(&bytes).map_err(|e| log::warn!("audio plug-ins: {}: {e}", path.display())).ok()
 }
 
 /// Set while a scan runs (one at a time: two would race to publish and save).
@@ -409,6 +423,13 @@ fn start_job(s: &mut Session, folders: Vec<(PluginFormat, PathBuf)>, dir: Option
             };
             progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
             *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = found_text(&found);
+            {
+                let mut j = job_scans().lock().unwrap_or_else(|e| e.into_inner());
+                if j.len() >= 16 {
+                    j.clear(); // results nobody asked for
+                }
+                j.insert(id, found.clone());
+            }
             let warnings = found.save_error.iter().map(|e| format!("the plug-in list was not saved: {e}")).collect();
             *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(filmcraft_export::Report { warnings, ..Default::default() }));
             progress.finished.store(true, Ordering::Release);

@@ -297,7 +297,8 @@ pub(crate) fn poll_plugin_scan(app: &mut FilmcraftApp, ctx: &egui::Context) {
         Some(e) => tlf!("The plug-in scan failed: {error}", error = e),
         None if cancelled => tl!("The plug-in scan was cancelled; the plug-in list is unchanged.").to_string(),
         None => {
-            let scan = filmcraft_engine::audio_plugins::last_scan();
+            // this job's own result (another scan may have finished since)
+            let scan = filmcraft_engine::audio_plugins::take_job_scan(id).unwrap_or_else(filmcraft_engine::audio_plugins::last_scan);
             let found = match scan.failures.len() {
                 0 => tlf!("Audio plug-ins found: {n}.", n = scan.plugins.len()),
                 failed => tlf!("Audio plug-ins found: {n}; {failed} plug-in file(s) could not be read.", n = scan.plugins.len(), failed),
@@ -309,6 +310,8 @@ pub(crate) fn poll_plugin_scan(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     };
     app.ui.plugin_scan_job = None;
+    // the status bar may have been drawn already this pass: draw again so the message shows
+    ctx.request_repaint();
 }
 
 fn payload(kind: &RowKind) -> Option<crate::drag::DragPayload> {

@@ -21,7 +21,21 @@ static RESCAN_ON_START: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// A host whose one "plug-in" is a gain in dB, found in any folder named `with-gain`.
 struct StandIn;
 
-struct Gain(f32);
+/// The latency (samples) the stand-in's gain starts with: it delays its output by that much.
+static LATENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// When set, the next block a stand-in gain processes changes its latency to this (a setting the
+/// plug-in took during a render).
+static CHANGE_LATENCY_TO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Gain(f32, Vec<std::collections::VecDeque<f32>>);
+
+impl Gain {
+    fn new() -> Self {
+        let lat = LATENCY.load(std::sync::atomic::Ordering::SeqCst);
+        Gain(0.0, (0..2).map(|_| std::iter::repeat_n(0.0, lat).collect()).collect())
+    }
+}
 
 impl PluginInstance for Gain {
     fn set_param(&mut self, index: usize, value: f64) {
@@ -31,11 +45,20 @@ impl PluginInstance for Gain {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let k = 10f32.powf(self.0 / 20.0);
-        channels.iter_mut().flat_map(|c| c.iter_mut()).for_each(|v| *v *= k);
+        let to = CHANGE_LATENCY_TO.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if to > 0 {
+            self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
+        }
+        for (c, line) in channels.iter_mut().zip(self.1.iter_mut()) {
+            for v in c.iter_mut() {
+                line.push_back(*v * k);
+                *v = line.pop_front().unwrap_or(0.0);
+            }
+        }
     }
     fn reset(&mut self) {}
     fn latency(&self) -> usize {
-        0
+        self.1.first().map_or(0, std::collections::VecDeque::len)
     }
 }
 
@@ -78,7 +101,7 @@ impl PluginHost for StandIn {
             filmcraft_project::plugin::set_scanned(vec![gain("/plugins/elsewhere/gain.clap")]);
             return Err(filmcraft_render::plugins::LIST_CHANGED.into());
         }
-        if plugin.path.contains("with-gain") && !REFUSE.load(std::sync::atomic::Ordering::SeqCst) { Ok(Box::new(Gain(0.0))) } else { Err("not here".into()) }
+        if plugin.path.contains("with-gain") && !REFUSE.load(std::sync::atomic::Ordering::SeqCst) { Ok(Box::new(Gain::new())) } else { Err("not here".into()) }
     }
 }
 
@@ -184,6 +207,10 @@ fn a_background_scan_is_a_job_that_lists_what_it_found_when_it_ends() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(s.execute("plugins.scan", json!({"folders": [], "background": false})).is_ok(), "a waiting scan runs after it");
+    // that later scan (no folders, nothing found) replaced the last result, not the job's own
+    assert_eq!(crate::audio_plugins::last_scan().plugins.len(), 0);
+    assert_eq!(crate::audio_plugins::take_job_scan(id).map(|f| f.plugins.len()), Some(1), "what the job found");
+    assert!(crate::audio_plugins::take_job_scan(id).is_none(), "taken once");
 }
 
 #[test]
@@ -457,4 +484,152 @@ fn a_plugin_id_is_matched_as_written() {
     s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
     // built-in effects keep their case-insensitive ids
     s.execute("effects.apply", json!({"clips": [clip], "effect": "Amplify"})).unwrap();
+}
+
+#[test]
+fn a_fresh_chain_reads_ahead_by_a_plugin_latency_past_the_preroll() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    // a second of latency: twice the plug-in pre-roll
+    LATENCY.store(48_000, std::sync::atomic::Ordering::SeqCst);
+    let mut item = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    item.effects.retain(|e| e.effect == "volume");
+    item.effects.push(filmcraft_project::find_effect("plugin:clap:test.engine-gain").unwrap().instance());
+    // a step at sample 0: the request's first samples are the step's, not the chain's start
+    let read = |x0: i64, len: usize| vec![(0..len as i64).map(|i| if x0 + i >= 0 { 1.0 } else { 0.0 }).collect::<Vec<f32>>(); 2];
+    let out = filmcraft_render::audio_fx::process(&item, 0, 512, 48_000, &read);
+    LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert!(out[0].iter().all(|v| (v - 1.0).abs() < 1e-3), "first samples {:?}", &out[0][..4]);
+}
+
+#[test]
+fn a_latency_change_during_a_request_does_not_misalign_it() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    // on a clip (its own chain) and on a track (the mixer's graph)
+    for on_track in [false, true] {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+        let fx = filmcraft_project::find_effect(id).unwrap().instance();
+        if on_track {
+            t.effects.push(fx);
+        } else {
+            t.items[0].effects.push(fx);
+        }
+        let project = Arc::new(p);
+        let q = project.sequence(seq).unwrap();
+        let provider = s.media.provider(project.clone(), s.services.clone());
+        let mix = |start: i64| filmcraft_render::audio::mix_sequence(&project, q, start, 4_096, &provider).channels;
+        // the plug-in is a unity gain: the mix is the same whatever its latency, when compensated
+        let reference: Vec<_> = (0..3).map(|k| mix(48_000 + k * 4_096)).collect();
+        let first = mix(48_000);
+        CHANGE_LATENCY_TO.store(4_800, std::sync::atomic::Ordering::SeqCst);
+        let changed = mix(48_000 + 4_096);
+        let after = mix(48_000 + 2 * 4_096);
+        CHANGE_LATENCY_TO.store(0, std::sync::atomic::Ordering::SeqCst);
+        let same = |a: &Vec<Vec<f32>>, b: &Vec<Vec<f32>>| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-4);
+        assert!(same(&first, &reference[0]), "on_track {on_track}: before");
+        assert!(same(&changed, &reference[1]), "on_track {on_track}: the request during which the latency changed");
+        assert!(same(&after, &reference[2]), "on_track {on_track}: after");
+        assert!(reference[1].iter().flatten().any(|v| v.abs() > 1e-3), "the demo has sound there");
+    }
+}
+
+#[test]
+fn a_plugin_bypassed_for_its_latency_runs_again_when_its_setting_changes() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    let with_gain = |db: f64| {
+        let mut p = (*s.project).clone();
+        let mut fx = filmcraft_project::find_effect(id).unwrap().instance();
+        fx.params.get_mut("0").unwrap().value = filmcraft_project::ParamValue::Float(db);
+        p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(fx);
+        Arc::new(p)
+    };
+    let mix = |project: &Arc<filmcraft_project::Project>, start: i64| {
+        let provider = s.media.provider(project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(project, project.sequence(seq).unwrap(), start, 4_096, &provider).channels
+    };
+    // what the second block is with the plug-in running at -11 dB
+    let reference = mix(&with_gain(-11.0), 48_000 + 4_096);
+    // eleven seconds of latency: past what the mix compensates, so the plug-in is bypassed
+    LATENCY.store(11 * 48_000, std::sync::atomic::Ordering::SeqCst);
+    let _ = mix(&with_gain(-12.0), 48_000);
+    // another setting, with which the plug-in (now without latency) fits: the next block runs it
+    LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+    let lowered = mix(&with_gain(-11.0), 48_000 + 4_096);
+    let close = reference.iter().flatten().zip(lowered.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-4);
+    let dry = mix(&s.project.clone(), 48_000 + 4_096);
+    let differs = dry.iter().flatten().zip(lowered.iter().flatten()).any(|(a, b)| (a - b).abs() > 1e-3);
+    assert!(close && differs, "the plug-in runs again");
+}
+
+#[test]
+fn a_stepped_export_reports_a_plugin_that_did_not_run() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    // the web build's path: the exporter advanced by `pump_jobs`, with a recording provider
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::Mjpeg,
+        path: "stepped.mov".into(),
+        range: Some(filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, filmcraft_time::Tick::from_units(1, 5))),
+        sink: Some(filmcraft_export::OutputSink(Arc::new(|_: &str, _: Vec<u8>| Ok(())))),
+        ..Default::default()
+    };
+    let job = crate::Job::new(s.next_job_id(), "stepped".into(), crate::JobKind::Export);
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources().recording();
+    let exporter = filmcraft_export::Exporter::new(s.project.clone(), seq, &settings, &job.progress).unwrap();
+    REFUSE.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, progress: job.progress.clone(), result: job.result.clone() });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while s.pump_jobs(std::time::Duration::from_millis(50)) {
+        assert!(std::time::Instant::now() < deadline, "the export ends");
+    }
+    REFUSE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let report = job.result.lock().unwrap().clone().expect("finished").expect("exported");
+    assert!(report.warnings.iter().any(|w| w.contains("did not run") && w.contains("Engine Test Gain")), "{:?}", report.warnings);
+}
+
+#[test]
+fn the_saved_list_makes_its_folder_and_is_never_one_a_start_would_refuse() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("new").join("data");
+    let scan = crate::audio_plugins::SavedScan { plugins: vec![gain("/plugins/with-gain/gain.clap")], ..Default::default() };
+    crate::audio_plugins::write_cache(&dir, &scan).unwrap();
+    assert!(dir.join("audio-plugins.json").is_file(), "saved in a folder made for it");
+    // past what a start reads: refused, and the list saved before is kept
+    let mut big = gain("/plugins/with-gain/gain.clap");
+    big.name = "x".repeat(64 << 20);
+    let huge = crate::audio_plugins::SavedScan { plugins: vec![big], ..Default::default() };
+    let refused = crate::audio_plugins::write_cache(&dir, &huge).err();
+    assert!(refused.as_deref().is_some_and(|e| e.contains("limit")), "{:?}", refused.map(|e| e.len()));
+    let kept = std::fs::read_to_string(dir.join("audio-plugins.json")).unwrap();
+    assert!(kept.contains("Engine Test Gain"), "the previous list stays");
+}
+
+#[test]
+fn a_clip_plugin_past_the_latency_limit_is_bypassed_and_said_to() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    // eleven seconds of latency: more than a chain reads ahead
+    LATENCY.store(11 * 48_000, std::sync::atomic::Ordering::SeqCst);
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources().recording();
+    let _ = filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 4_800, &provider);
+    LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+    let told = provider.plugins_passed_through();
+    assert!(told.len() == 1 && told[0].1.contains("bypassed"), "{told:?}");
 }

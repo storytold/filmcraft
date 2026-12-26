@@ -946,7 +946,10 @@ impl Session {
             match j.exporter.step(&j.provider, &j.progress) {
                 Ok(filmcraft_export::Step::Progress) => {}
                 Ok(filmcraft_export::Step::Pending) => return true,
-                Ok(filmcraft_export::Step::Done(r)) => {
+                Ok(filmcraft_export::Step::Done(mut r)) => {
+                    // never a silent success: a plug-in effect that did not run is in the report,
+                    // as on the threaded path
+                    r.warnings.extend(audio_plugins::export_warnings(&j.provider.plugins_passed_through()));
                     *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
                     self.stepped.remove(0);
                 }

@@ -82,9 +82,13 @@ scanned plug-ins") even when a file exists at the saved path, and its audio pass
 and its `plugins.scan` saves there. A media export reports every plug-in effect that did not run in
 what it rendered in its `warnings`, which the CLI prints; an AAF or OMF export whose audio essence
 is rendered (`renderAudioEffects`, or nested sequences) reports it in its `report`. Render Audio
-does not save a preview whose plug-in did not run. A plug-in on a track, submix or the Mix whose reported latency takes
-the mix past what it compensates (10 seconds) is bypassed, with the same warning, rather than the
-whole mix going silent.
+does not save a preview whose plug-in did not run. A plug-in whose reported latency takes a clip's
+chain, or the mix of a track, submix or the Mix, past what is compensated (10 seconds) is
+bypassed, with the same warning, rather than the whole mix going silent; it runs again once its
+settings bring it within. A plug-in that stops working while it runs (a CLAP restart or a VST3
+reset that fails) passes its audio through from then on and is reported the same way. A latency
+that changes during a render (a setting, a restart) is compensated in the request it changed in:
+that request is rendered again for the new latency.
 
 ## Automation
 
@@ -108,7 +112,10 @@ The setting is `plugins.scanAtStartup`: `prefs.set` `{"key":"plugins.scanAtStart
   channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged. A plug-in
   whose main input or output is wider than stereo (after FilmCraft asks for mono or stereo) is
   refused, not cut down. CLAP side-chain and other extra ports get buffers of their own width:
-  extra inputs are silent, extra outputs are not used.
+  extra inputs are silent, extra outputs are not used. VST3 side-chain and other extra buses are
+  deactivated and handed over with no channels.
+- LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom
+  port to send them on.
 - CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and
   destroying a plug-in, its port and parameter queries, and the `on_main_thread` callbacks it asks
   for) run on one dedicated thread FilmCraft treats as the plug-ins' main thread; processing runs on
