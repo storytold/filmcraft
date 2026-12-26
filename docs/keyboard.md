@@ -114,7 +114,8 @@ What a click, a drag and the wheel do on the Timeline, with the keys held. Edit 
 rows under Show ▸ Fixed Keys, where they can be read and searched but not changed. The list covers clips, clip ends,
 cuts, volume lines, transitions, empty track space and the wheel; it leaves out the ruler's own drags, markers, track
 headers (but for the wheel), drops from other panels and the other panels. Tests:
-`crates/ui-egui/tests/it/mouse_gestures_ui.rs` plays every row.
+`crates/ui-egui/tests/it/mouse_gestures_ui.rs` plays every row, and the Selection tool's rows for a clip's end or a cut
+again with the trim setting below on.
 
 Hold the keys when you press. For a drag of a clip, hold Shift, Alt/Option or Ctrl/Command until you let go.
 
@@ -157,7 +158,9 @@ The Rectangle, Ellipse and Type tools work the same way on the Timeline.
 
 With Settings ▸ Trim ▸ Allow Selection tool to choose Roll and Ripple trims without modifier key, a drag with no key
 held rolls a cut when it starts right on it and ripple trims a clip's end elsewhere, and a click selects the edit point of
-that kind.
+that kind. The dialog then lists this in place of the two rows with no key for a clip's end. It also leaves out the
+Alt/Option row for a clip's end, which does not hold then: an Alt/Option drag right on a cut rolls it, linked sound too,
+and elsewhere ripple trims without the linked clips.
 
 ### Other tools
 

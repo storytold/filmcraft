@@ -1,5 +1,9 @@
 //! Keyboard Shortcuts ▸ Fixed Keys lists what the mouse does on the Timeline. Every listed row is one [`Case`] here,
-//! which plays the gesture in the Timeline and checks what the row says; a row without a case fails.
+//! which plays the gesture in the Timeline and checks what the row says; a row without a case fails. The Selection
+//! tool's rows about a clip's end or a cut are played again with the trim setting on.
+//!
+//! These tests take far over a second, up to about a minute together: there are some 80 rows, and each is played in an
+//! app of its own, so that no gesture meets what another left behind. The parts run in parallel.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -14,6 +18,11 @@ use filmcraft_ui_egui::state::Tool;
 use serde_json::{Value, json};
 
 driver!(Driver);
+
+/// The time one frame takes, and the frames waited after a press or drag: together longer than a double click may
+/// take, so few long frames rather than many short ones.
+const STEP: f32 = 0.1;
+const PAUSE: usize = 4;
 
 /// Where a press lands.
 #[derive(Clone, Copy)]
@@ -60,7 +69,7 @@ fn session() -> Session {
 
 impl Driver {
     fn start(tool: &str, session: Session) -> Self {
-        let mut d = Self::open(session, builder().with_step_dt(1.0 / 60.0));
+        let mut d = Self::open(session, builder().with_step_dt(STEP));
         d.ok("ui.set", json!({"tool": tool, "timeline": {"pps": 30.0, "scroll": 0.0}}));
         d.frames(3);
         d
@@ -126,7 +135,7 @@ impl Driver {
     fn press_at(&mut self, p: Pos2, mods: Modifiers) {
         self.ok("ui.click", json!({"x": p.x, "y": p.y, "modifiers": mods_json(mods)}));
         // two clicks at one place must not make a double click
-        self.frames(30);
+        self.frames(PAUSE);
     }
 
     fn press(&mut self, at: At, mods: Modifiers) {
@@ -136,7 +145,7 @@ impl Driver {
 
     fn drag_from(&mut self, from: Pos2, to: Pos2, mods: Modifiers) {
         self.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}, "steps": 12, "modifiers": mods_json(mods)}));
-        self.frames(30);
+        self.frames(PAUSE);
     }
 
     fn drag(&mut self, at: At, dx: f32, dy: f32, mods: Modifiers) {
@@ -774,24 +783,24 @@ fn listed(setting: Setting) -> Vec<(String, String)> {
     rows
 }
 
+/// Whether the dialog lists the row of `c` under `setting`. A setting replaces rows: with Trims' own on, the Selection
+/// tool's rows for a clip's end with no key and with Alt/Option; with the horizontal wheel, the plain wheel rows.
+fn listed_under(c: &Case, setting: Setting) -> bool {
+    let own = c.setting == setting;
+    let replaced = match setting {
+        Setting::Default => false,
+        Setting::TrimsWithoutKeys => c.group == "Selection tool" && matches!(c.keys, "none" | "alt") && c.gesture.contains("a clip's end"),
+        Setting::HorizontalWheel => c.group == "Every tool" && c.gesture.starts_with("Turn the wheel to scroll"),
+    };
+    own || (c.setting == Setting::Default && !replaced)
+}
+
 /// Every row the dialog lists, under each setting that changes rows, is a case below, and every case is listed.
 #[test]
 fn the_dialog_lists_the_rows_the_cases_play() {
     for setting in [Setting::Default, Setting::TrimsWithoutKeys, Setting::HorizontalWheel] {
-        // rows a setting replaces: the plain end rows without Trims' own, the plain wheel rows without Horizontal's
-        let replaced = |c: &Case| match setting {
-            Setting::Default => c.setting != Setting::Default,
-            Setting::TrimsWithoutKeys => {
-                c.setting == Setting::HorizontalWheel
-                    || (c.setting == Setting::Default && c.group == "Selection tool" && c.keys == "none" && c.gesture.contains("a clip's end"))
-            }
-            Setting::HorizontalWheel => {
-                c.setting == Setting::TrimsWithoutKeys
-                    || (c.setting == Setting::Default && c.group == "Every tool" && c.gesture.starts_with("Turn the wheel to scroll"))
-            }
-        };
         let mut expected: Vec<(String, String)> =
-            cases().iter().filter(|c| !replaced(c)).map(|c| (c.group.to_owned(), format!("{}: {}", c.gesture, held(c.keys)))).collect();
+            cases().iter().filter(|c| listed_under(c, setting)).map(|c| (c.group.to_owned(), format!("{}: {}", c.gesture, held(c.keys)))).collect();
         let mut rows = listed(setting);
         expected.sort();
         rows.sort();
@@ -799,17 +808,43 @@ fn the_dialog_lists_the_rows_the_cases_play() {
     }
 }
 
-#[test]
-fn each_listed_gesture_does_what_its_row_says() {
+/// Plays the cases `part` picks, each under `setting`, or under its own setting without one.
+fn play(part: fn(&Case) -> bool, setting: Option<Setting>) {
     let mut failed = Vec::new();
-    for case in cases() {
+    let mut played_any = false;
+    for case in cases().into_iter().filter(part) {
+        played_any = true;
         let played = std::panic::catch_unwind(|| {
-            let mut d = Driver::start(case.tool, session_for(case.setting));
+            let mut d = Driver::start(case.tool, session_for(setting.unwrap_or(case.setting)));
             (case.play)(&mut d);
         });
         if played.is_err() {
             failed.push(format!("{}: {} [{}]", case.group, case.gesture, case.keys));
         }
     }
+    assert!(played_any, "no rows to play");
     assert!(failed.is_empty(), "rows that do not do what they say: {failed:#?}");
+}
+
+#[test]
+fn the_selection_tools_rows_do_what_they_say() {
+    play(|c| c.group == "Selection tool", None);
+}
+
+#[test]
+fn the_selection_tools_end_and_cut_rows_still_hold_with_the_trim_setting_on() {
+    play(
+        |c| c.group == "Selection tool" && (c.gesture.contains("a clip's end") || c.gesture.contains("a cut")) && listed_under(c, Setting::TrimsWithoutKeys),
+        Some(Setting::TrimsWithoutKeys),
+    );
+}
+
+#[test]
+fn the_other_tools_rows_do_what_they_say() {
+    play(|c| c.group != "Selection tool" && c.group != "Every tool", None);
+}
+
+#[test]
+fn the_rows_of_every_tool_do_what_they_say() {
+    play(|c| c.group == "Every tool", None);
 }

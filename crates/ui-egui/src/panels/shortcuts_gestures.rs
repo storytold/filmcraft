@@ -42,7 +42,10 @@ pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     add(group, CMD_SHIFT, tl!("Click a cut to select its Roll edit point"));
     add(group, CMD, tl!("Drag a clip's end to ripple trim it"));
     add(group, CMD_SHIFT, tl!("Drag a cut to roll it"));
-    add(group, ALT, tl!("Drag a clip's end to trim it without its linked clips"));
+    // With Trims' own on, Alt does not make a plain trim: it rolls a cut, linked sound too, or ripple trims.
+    if !app.session.prefs.trim.selection_tool_roll_ripple {
+        add(group, ALT, tl!("Drag a clip's end to trim it without its linked clips"));
+    }
     add(group, NONE, tl!("Drag a volume line to change its level"));
     add(group, CMD, tl!("Click a clip's volume line to add a keyframe"));
     add(group, ALT, tl!("Click a clip's volume line to add a keyframe"));
