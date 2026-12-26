@@ -1700,6 +1700,27 @@ fn a_timed_motion_camera_blur_follows_the_dissolve_position() {
     assert!(mean_abs(&at(&e), &centred) > 0.01);
 }
 
+/// An open shutter never shows both shots of a cut: with no dissolve, each frame is the shot on its own side.
+#[test]
+fn a_cut_without_a_dissolve_is_not_mixed_by_the_shutter() {
+    let a = paint(W, H, |_, _| [1.0, 0.0, 0.0, 1.0]);
+    let b = paint(W, H, |_, _| [0.0, 0.0, 1.0, 1.0]);
+    let mut mixed = Vec::new();
+    for id in ["motion_camera", "earthquake"] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+        e.param_mut("motion_blur").unwrap().value = ParamValue::Float(100.0);
+        // the cut is at 0.5, and the shutter of one of 18 frames is open across it on both of these
+        for (p, shown) in [(0.49, &a), (0.51, &b)] {
+            let off = mean_abs(&apply_framed(&e, &a, &b, p, 1.0, Some(18.0)), shown);
+            if off >= 1e-4 {
+                mixed.push((id, p, off));
+            }
+        }
+    }
+    assert!(mixed.is_empty(), "the other shot shows at {mixed:?}");
+}
+
 /// The dark pixels of row `y` with lit ones close by on both sides: the gaps between copies of a picture.
 fn gaps(img: &Image, y: usize) -> Vec<usize> {
     let v: Vec<f32> = (0..img.w).map(|x| img.get(x, y)[0]).collect();

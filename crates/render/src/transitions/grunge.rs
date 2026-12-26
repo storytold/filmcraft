@@ -104,8 +104,10 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             }
             let shake = t.px("shake");
             let (sh, n) = earthquake_blur(t);
+            // without a dissolve the shots change in a cut: the shutter stays on the frame's own side of it
+            let weight = |q| dissolve(if half == 0.0 { p } else { q });
             // the shake and the mix of each blur sample's time, found once and not again for every pixel
-            let times: Vec<(Quake, f32)> = sample_times(p, sh, n).into_iter().map(|q| (Quake::at(w, s, shake, strength, q), dissolve(q))).collect();
+            let times: Vec<(Quake, f32)> = sample_times(p, sh, n).into_iter().map(|q| (Quake::at(w, s, shake, strength, q), weight(q))).collect();
             if times.len() >= MAX_BLUR_SAMPLES {
                 let sample = |i: usize, x: f32, y: f32| {
                     let (quake, k) = &times[i];

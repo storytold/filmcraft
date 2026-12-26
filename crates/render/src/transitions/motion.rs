@@ -831,8 +831,9 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let rest = 1.0 - duration;
             let start = rest * position;
             let end = if duration == 0.0 { start } else { 1.0 - rest * (1.0 - position) };
-            // how far B has replaced A at time `q`
-            let dissolve = |q: f32| smoothstep(start, end, q);
+            // how far B has replaced A at time `q`. Without a dissolve the shots change in a cut: the shutter stays on
+            // the frame's own side of it
+            let dissolve = |q: f32| smoothstep(start, end, if duration == 0.0 { p } else { q });
             // the picture `img` pushed in by `z` and turned by the angle of sine `s` and cosine `co`, at (x, y)
             let pushed = |img: &Image, (z, s, co): (f32, f32, f32), x: f32, y: f32| {
                 let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
