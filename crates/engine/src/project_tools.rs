@@ -447,7 +447,12 @@ pub fn query_p(p: &Value, cmd: &str) -> Result<FindQuery> {
         Some(a) => a.iter().map(row).collect::<Result<Vec<_>>>()?,
         None => vec![row(p)?],
     };
-    Ok(FindQuery { rows, match_all: bool_p(p, "matchAll").unwrap_or(true), case_sensitive: bool_p(p, "caseSensitive").unwrap_or(false) })
+    Ok(FindQuery {
+        rows,
+        match_all: bool_p(p, "matchAll").unwrap_or(true),
+        case_sensitive: bool_p(p, "caseSensitive").unwrap_or(false),
+        ..FindQuery::default()
+    })
 }
 
 fn search_bin_json(s: &Session, b: &SearchBin) -> Value {
@@ -485,7 +490,9 @@ fn edit_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::to_string);
     let out = s.edit("Edit Search Bin", |pr, _| {
         let x = pr.search_bins.iter_mut().find(|x| x.id == b.id).ok_or_else(|| bad("project.editSearchBin", "gone"))?;
-        if let Some(q) = q {
+        if let Some(mut q) = q {
+            // Editing a legacy bin must not silently change how its columns match.
+            q.match_display_values = x.query.match_display_values;
             x.query = q;
         }
         if let Some(n) = name {

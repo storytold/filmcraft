@@ -125,6 +125,43 @@ fn search_bins_update_live() {
     assert!(s.execute("file.newSearchBin", json!({"text": "x", "operator": "near"})).is_err());
 }
 
+/// Older project files stored only the column, operator and text plus the two matching options.
+#[test]
+fn legacy_search_bins_keep_original_audio_matching_alongside_bilingual_bins() {
+    let mut s = demo();
+    let id = std::sync::Arc::make_mut(&mut s.project).alloc_id();
+    let mut doc: serde_json::Value = serde_json::from_slice(&filmcraft_format::encode(&s.project, false)).unwrap();
+    let short = "48000 Hz - 2 ch";
+    let translated = "48000 Гц · 2 суваг";
+    let legacy = json!({"rows":[{"column":"Audio Info","op":"matches","text":short}],"case_sensitive":false,"match_all":true});
+    doc["project"]["search_bins"] = json!([{"id":id,"name":"Old audio","query":legacy}]);
+    s.project = filmcraft_format::decode(&serde_json::to_vec(&doc).unwrap()).unwrap().project.into();
+    let read = |s: &mut Session, bin: u64| s.execute("project.searchBinItems", json!({"bin":bin})).unwrap();
+    assert_eq!(read(&mut s, id)["items"], json!([]));
+    let renamed = s.execute("project.editSearchBin", json!({"bin":id,"name":"Renamed"})).unwrap();
+    assert_eq!(renamed["query"], legacy);
+    let edited = s.execute("project.editSearchBin", json!({"bin":id,"column":"All","operator":"endsWith","text":"2 ch"})).unwrap();
+    assert_eq!(edited["items"], json!([]));
+    s.execute("edit.undo", json!({})).unwrap();
+    let params = |text: &str| json!({"column":"Audio Info","operator":"matches","text":text});
+    let expected = s.execute("edit.find", params(short)).unwrap()["items"].clone();
+    assert!(!expected.as_array().unwrap().is_empty());
+    let mut bins = Vec::new();
+    for text in [short, translated] {
+        assert_eq!(s.execute("edit.find", params(text)).unwrap()["items"], expected);
+        let bin = s.execute("file.newSearchBin", params(text)).unwrap();
+        assert_eq!(bin["items"], expected);
+        bins.push(bin["bin"].as_u64().unwrap());
+    }
+    let bytes = filmcraft_format::encode(&s.project, false);
+    let mut reopened = Session { project: filmcraft_format::decode(&bytes).unwrap().project.into(), ..Session::default() };
+    assert_eq!(read(&mut reopened, id)["items"], json!([]));
+    assert_eq!(read(&mut reopened, id)["query"], legacy);
+    for bin in bins {
+        assert_eq!(read(&mut reopened, bin)["items"], expected);
+    }
+}
+
 #[test]
 fn find_and_find_next_in_the_project_and_timeline() {
     let mut s = demo();

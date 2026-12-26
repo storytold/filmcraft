@@ -76,13 +76,23 @@ pub struct FindRow {
 
 /// A Find / search-bin query. Empty rows (no text) are ignored; a query without rows matches
 /// nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FindQuery {
     pub rows: Vec<FindRow>,
     /// Match: All (every row) or Any (one row is enough).
     pub match_all: bool,
     pub case_sensitive: bool,
+    /// Older saved queries compared only the original column text. Missing means
+    /// false on disk, while newly constructed queries also match displayed values.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub match_display_values: bool,
+}
+
+impl Default for FindQuery {
+    fn default() -> Self {
+        Self { rows: Vec::new(), match_all: false, case_sensitive: false, match_display_values: true }
+    }
 }
 
 /// A saved query shown as a bin in the Project panel (File ▸ New ▸ Search Bin). Its contents are
@@ -174,7 +184,7 @@ pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
 impl FindQuery {
     /// A one-row query.
     pub fn simple(column: &str, op: FindOp, text: &str) -> Self {
-        FindQuery { rows: vec![FindRow { column: column.into(), op, text: text.into() }], match_all: true, case_sensitive: false }
+        FindQuery { rows: vec![FindRow { column: column.into(), op, text: text.into() }], match_all: true, ..Self::default() }
     }
 
     fn active_rows(&self) -> impl Iterator<Item = &FindRow> {
@@ -193,6 +203,9 @@ impl FindQuery {
             let original = column_text(p, it, column);
             if hits(&original) {
                 return true;
+            }
+            if !self.match_display_values {
+                return false;
             }
             if column.eq_ignore_ascii_case("Media Type") || column.eq_ignore_ascii_case("type") {
                 return aliases(&original).iter().any(|label| hits(label));
@@ -255,14 +268,43 @@ mod tests {
     #[test]
     fn saved_predicate_is_live_without_a_language_provider() {
         let mut p = Project::new("Sequence search");
-        let saved = r#"{"rows":[{"column":"Media Type","op":"matches","text":"Эвлүүлэг"}]}"#;
-        let query: FindQuery = serde_json::from_str(saved).unwrap();
+        let original = r#"{"rows":[{"column":"Media Type","op":"matches","text":"Эвлүүлэг"}]}"#;
+        let legacy: FindQuery = serde_json::from_str(original).unwrap();
+        let saved = serde_json::to_string(&FindQuery::simple("Media Type", FindOp::Matches, "Эвлүүлэг")).unwrap();
+        let query: FindQuery = serde_json::from_str(&saved).unwrap();
         assert!(query.find(&p).is_empty());
         let id = p.new_sequence("New", Default::default(), 1, 1, None);
+        assert!(legacy.find(&p).is_empty());
         assert_eq!(query.find(&p), vec![id]);
         assert_eq!(FindQuery::simple("Media Type", FindOp::Matches, "Séquence").find(&p), vec![id]);
         assert!(FindQuery::simple("Media Type", FindOp::DoesNotContain, "Эвлүүлэг").find(&p).is_empty());
         assert!(FindQuery::simple("Name", FindOp::Matches, "Эвлүүлэг").find(&p).is_empty());
+    }
+
+    #[test]
+    fn legacy_audio_predicates_use_only_the_full_column_even_in_all() {
+        let mut p = Project::new("Audio search");
+        let src = GeneratorSource::new(Generator::BarsAndTone, 1920, 1080, FrameRate::FPS_25, Tick::from_seconds_f64(4.0));
+        let id = add_generator_clip(&mut p, "Bars", &src);
+        let full = column_text(&p, p.item(id).unwrap(), "Audio Info");
+        let short = "48000 Hz - 2 ch";
+        assert!(full.starts_with(short) && full.len() > short.len());
+        for column in ["Audio Info", "All"] {
+            for (op, text, old, new) in [
+                (FindOp::Matches, full.as_str(), true, true),
+                (FindOp::Contains, short, true, true),
+                (FindOp::Matches, short, false, true),
+                (FindOp::EndsWith, "2 ch", false, true),
+                (FindOp::Matches, "48000 Гц · 2 суваг", false, true),
+                (FindOp::DoesNotContain, "Гц · 2 суваг", true, false),
+                (FindOp::DoesNotContain, short, false, false),
+            ] {
+                let saved = serde_json::json!({"rows":[{"column":column,"op":op,"text":text}]});
+                let legacy: FindQuery = serde_json::from_value(saved).unwrap();
+                assert_eq!(legacy.find(&p).contains(&id), old, "legacy {column} {op:?} {text}");
+                assert_eq!(FindQuery::simple(column, op, text).find(&p).contains(&id), new, "new {column} {op:?} {text}");
+            }
+        }
     }
 
     /// A subclip of a subclip shows its media's values in the columns: the streams from the media,
@@ -320,7 +362,7 @@ mod tests {
                 FindRow { column: "Scene".into(), op: FindOp::Matches, text: "12".into() },
             ],
             match_all: true,
-            case_sensitive: false,
+            ..FindQuery::default()
         };
         assert_eq!(q.find(&p), vec![a]);
         q.match_all = false;
