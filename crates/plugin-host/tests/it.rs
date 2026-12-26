@@ -7,9 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
+use filmcraft_media::MediaSource;
+use filmcraft_media::generators::{Generator, GeneratorSource};
 use filmcraft_project::keyframe::ParamValue;
 use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+use filmcraft_project::{ItemId, ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+use filmcraft_render::SourceMap;
 use filmcraft_render::plugins::{PluginHost, ScanReport};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 const SR: u32 = 48_000;
 
@@ -885,4 +890,58 @@ fn values_a_failed_clap_block_left_unread_are_pending() {
     assert!(inst.values_pending(), "the failed block did not deliver the value");
     inst.process(&mut [&mut l, &mut r]);
     assert!(!inst.values_pending(), "the next block did");
+}
+
+/// A project whose A1 holds ten seconds of a 440 Hz tone, with its sequence and source.
+fn tone_sequence() -> (Project, ItemId, SourceMap) {
+    let ten = TimeRange::new(Tick::ZERO, Tick(10 * TICKS_PER_SECOND));
+    let tone = GeneratorSource::new(Generator::Tone { hz: 440.0, db: -6.0 }, 64, 36, FrameRate::FPS_24, ten.duration);
+    let mut p = Project::new("inserts");
+    let kind = ItemKind::Media(Box::new(MediaClip {
+        media: MediaRef::File { path: "/tone.wav".into() },
+        info: tone.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    }));
+    let media = p.add_item("tone", Label::Iris, kind, None);
+    let seq = p.new_sequence("mix", SequenceSettings { sample_rate: SR, ..SequenceSettings::default() }, 0, 1, None);
+    let clip = p.make_track_item(media, TrackKind::Audio, Tick::ZERO, ten, FrameRate::FPS_24).unwrap();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(clip);
+    let mut sources = SourceMap::default();
+    sources.0.insert(media, filmcraft_render::arc_source(tone));
+    (p, seq, sources)
+}
+
+#[test]
+fn a_plugin_on_a_track_or_the_mix_is_processed_and_its_latency_compensated() {
+    let _turn = turn();
+    let (_root, report) = scanned("inserts");
+    let clap = find(&report, PluginFormat::Clap);
+    let (p, seq, sources) = tone_sequence();
+    let mix = |p: &Project, start: i64| filmcraft_render::audio::mix_sequence(p, p.sequence(seq).unwrap(), start, 4_096, &sources).channels;
+    // the fixture reports 32 samples of latency without delaying anything, so the compensation
+    // shows as the mix reading that far ahead
+    let ahead = mix(&p, 24_032);
+    assert!(ahead.iter().flatten().any(|v| v.abs() > 0.1), "the tone is there");
+    let k = 10f32.powf(-6.0 / 20.0);
+    for on_mix in [false, true] {
+        let mut q = p.clone();
+        let s = q.sequence_mut(seq).unwrap();
+        let fx = effect(clap, &[("0", -6.0)]);
+        if on_mix {
+            s.master_effects.push(fx)
+        } else {
+            s.audio_tracks[0].effects.push(fx)
+        }
+        let wet = mix(&q, 24_000);
+        let worst = ahead.iter().flatten().zip(wet.iter().flatten()).map(|(d, w)| (d * k - w).abs()).fold(0.0, f32::max);
+        assert!(worst < 1e-3, "on the mix {on_mix}: off by {worst}");
+    }
 }

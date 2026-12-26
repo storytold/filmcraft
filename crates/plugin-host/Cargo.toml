@@ -34,4 +34,6 @@ vst3 = "0.3"
 clap-sys = "0.5"
 
 [dev-dependencies]
+filmcraft-media = { workspace = true }
+filmcraft-time = { workspace = true }
 serde_json = { workspace = true }

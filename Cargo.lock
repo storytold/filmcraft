@@ -4463,8 +4463,10 @@ version = "0.21.1"
 dependencies = [
  "clap-sys",
  "filmcraft-audio-dsp",
+ "filmcraft-media",
  "filmcraft-project",
  "filmcraft-render",
+ "filmcraft-time",
  "libloading",
  "log",
  "serde_json",
