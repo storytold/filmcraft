@@ -115,6 +115,19 @@ impl FilmcraftApp {
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
         }
+        // An edit key that reaches here while a text field has the keys is let through once: the route may undo the Script
+        // editor's last paste, and otherwise presses the key for the field (`menus::route`). One that comes straight back
+        // is one the field has nothing for (an Undo in an empty field): pressing it again would bring it back every frame.
+        // Each command is remembered by itself, as two can be on their way at once (Undo and Redo).
+        if menus::text_field_edit_chord(id).is_some() && menus::field_has_keys(ctx) {
+            let frame = ctx.cumulative_frame_nr();
+            self.pressed_for_field.retain(|(_, at)| frame.saturating_sub(*at) <= 2);
+            if let Some(index) = self.pressed_for_field.iter().position(|(last, _)| last == id) {
+                self.pressed_for_field.swap_remove(index);
+                return true;
+            }
+            self.pressed_for_field.push((id.to_string(), frame));
+        }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
         if self.ui.focused == PanelKind::History && id == "edit.clear" {
             if let Err(e) = menus::invoke(self, ctx, "history.deleteRedoable", json!({})) {

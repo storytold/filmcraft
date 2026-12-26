@@ -432,6 +432,11 @@ fn drag_from_a_native_window_to_the_main_timeline(panel: &str, from: &str) {
     assert_eq!(clips(&d), 1, "status: {}", d.app().ui.status);
 }
 
+/// As on a real desktop, where one window has the keys: the harness otherwise leaves the main window saying it does.
+fn main_window_loses_the_keys(d: &mut Driver) {
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(false);
+}
+
 /// The window's events for its next frame, and that frame.
 fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     WINDOW.with(|w| w.borrow_mut().events.extend(events));
@@ -571,6 +576,126 @@ fn floating_timeline_keys_run_their_commands_once() {
     d.frames(2);
     assert_eq!(d.element("project.search")["value"], json!("s"), "the floating search field typed the key");
     assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
+}
+
+/// The demo sequence in front, with one step to undo and one to redo, and the clip that is left to work on.
+fn open_with_history(d: &mut Driver) -> u64 {
+    let main = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+        .map(|item| item.id.0)
+        .expect("the demo sequence");
+    run(d, "sequence.open", json!({"item": main}));
+    let clips: Vec<_> = d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    run(d, "timeline.select", json!({"clips": [clips[0]]}));
+    run(d, "edit.clear", json!({}));
+    run(d, "timeline.select", json!({"clips": [clips[1]]}));
+    run(d, "edit.clear", json!({}));
+    run(d, "edit.undo", json!({}));
+    clips[1]
+}
+
+fn run(d: &mut Driver, command: &str, params: Value) {
+    d.ok("engine.execute", json!({"command": command, "params": params}));
+}
+
+/// Clicks the Project panel's search field, in its own window when `floating`.
+fn focus_search(d: &mut Driver, floating: bool) {
+    if floating {
+        d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    }
+    d.frames(3);
+    let search = rect(&d.element("project.search")).center();
+    if floating {
+        main_window_loses_the_keys(d);
+    }
+    click_in(d, floating, search);
+}
+
+/// What an edit command that reached the sequence, or the panel behind the field, would change.
+fn sequence_state(d: &Driver) -> impl PartialEq + std::fmt::Debug + use<> {
+    let s = &d.app().session;
+    (s.history.undo.len(), s.history.can_redo(), s.state.selection.clone(), s.state.project_selection.clone(), s.state.clipboard_copies)
+}
+
+/// Edit ▸ Undo, Redo, Cut, Copy and Select All from a menu while a floating panel's text field has the keys are the
+/// field's, as when the panel is docked: the sequence behind it stays as it is.
+#[test]
+fn a_menu_edit_command_stays_in_a_floating_text_field() {
+    let mut d = Driver::new(5);
+    let clip = open_with_history(&mut d);
+    focus_search(&mut d, true);
+    // The menu keeps them enabled with nothing selected, so its key equivalents still reach the field.
+    run(&mut d, "edit.deselectAll", json!({}));
+    d.frames(3);
+    let rows = d.ok("ui.menu.list", json!({}));
+    for command in ["edit.cut", "edit.copy"] {
+        let row = rows.as_array().unwrap().iter().find(|row| row["id"] == command).expect("an Edit row");
+        assert_eq!(row["enabled"], true, "{command} stays enabled for the field");
+    }
+    for command in ["edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.selectAll"] {
+        run(&mut d, "timeline.select", json!({"clips": [clip]}));
+        d.frames(3);
+        let before = sequence_state(&d);
+        d.ok("ui.menu.invoke", json!({"id": command}));
+        d.frames(3);
+        assert_eq!(sequence_state(&d), before, "{command} is the field's");
+    }
+}
+
+/// Whether the app stops asking for the next frame. A key pressed for a field again and again asks for one each time.
+fn comes_to_rest(d: &mut Driver) -> bool {
+    (0..120).any(|_| {
+        d.frames(1);
+        !d.harness.ctx.has_requested_repaint()
+    })
+}
+
+/// A key the field has nothing for stays there too: Undo in an empty field undoes no edit, floating or docked, then
+/// or after the field has lost the keys, and what is typed next stays typed.
+#[test]
+fn a_key_an_empty_text_field_has_nothing_for_leaves_the_sequence_alone() {
+    for floating in [false, true] {
+        let mut d = Driver::new(5);
+        let clip = open_with_history(&mut d);
+        // A step to undo and a selected clip: Undo and Cut are both enabled.
+        run(&mut d, "timeline.select", json!({"clips": [clip]}));
+        focus_search(&mut d, floating);
+        let send = |d: &mut Driver, events: Vec<egui::Event>| {
+            if floating {
+                window_frame(d, events);
+            } else {
+                d.harness.input_mut().events.extend(events);
+                d.frames(1);
+            }
+        };
+        let undo = d.app().session.history.undo.len();
+        // one at a time, then Undo and Redo in the same frame
+        let command = egui::Modifiers::COMMAND;
+        let shifted = command | egui::Modifiers::SHIFT;
+        for keys in [&[(egui::Key::Z, command)][..], &[(egui::Key::X, command)], &[(egui::Key::Z, command), (egui::Key::Z, shifted)]] {
+            let events = keys.iter().flat_map(|&(key, mods)| [true, false].map(|pressed| key_event(key, pressed, mods))).collect();
+            send(&mut d, events);
+            d.frames(3);
+            assert_eq!(d.app().session.history.undo.len(), undo, "floating {floating}: {keys:?} are the field's");
+            assert!(comes_to_rest(&mut d), "floating {floating}: {keys:?} are not pressed again and again");
+        }
+        send(&mut d, vec![egui::Event::Text("ab".into())]);
+        d.frames(3);
+        assert_eq!(d.element("project.search")["value"], "ab", "floating {floating}: typing goes on");
+        let ruler = rect(&d.element("panel.Timeline")).center();
+        if floating {
+            d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+            WINDOW.with(|w| w.borrow_mut().focused = false);
+        }
+        click_in(&mut d, false, ruler);
+        d.frames(5);
+        assert_eq!(d.app().session.history.undo.len(), undo, "floating {floating}: no late Undo");
+    }
 }
 
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,

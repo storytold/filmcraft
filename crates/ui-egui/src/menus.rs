@@ -311,6 +311,18 @@ pub fn invoke_with_paste(
     route(app, ctx, id, params, pasted)
 }
 
+/// Whether a text field has the keys: one of this window, or one of the window that has them, as a floating panel's is
+/// while the app's own pass runs for the main window.
+pub(crate) fn field_has_keys(ctx: &egui::Context) -> bool {
+    ctx.text_edit_focused() || craft::ui::runtime::windows::WindowHost::of(ctx).typing()
+}
+
+/// Every key a focused text field takes for an Edit command but Paste's: [`text_field_chord`]'s and Select All's.
+pub(crate) fn text_field_edit_chord(id: &str) -> Option<craft::keymap::Chord> {
+    use craft::keymap::{Chord, Key, Mods};
+    text_field_chord(id).or_else(|| (id == "edit.selectAll").then(|| Chord::new(Mods::CMD, Key::A)))
+}
+
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
 /// Copy. Select All and Paste have their own routes.
 fn text_field_chord(id: &str) -> Option<craft::keymap::Chord> {
@@ -724,7 +736,7 @@ fn route(
     // The menus show a project's commands disabled with no project open; a shortcut or a click that still names one
     // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it, and the edit
     // commands a focused text field takes (a Settings field) reach the field.
-    let for_text_field = ctx.text_edit_focused() && (text_field_chord(id).is_some() || matches!(id, "edit.selectAll" | "edit.paste"));
+    let for_text_field = field_has_keys(ctx) && (text_field_chord(id).is_some() || matches!(id, "edit.selectAll" | "edit.paste"));
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
@@ -794,7 +806,7 @@ fn route_command(
     // click and an automation client's invoke reach the field, not the panel or project behind it. An explicit
     // `engine.execute` keeps the engine's.
     if !app.engine_call
-        && ctx.text_edit_focused()
+        && field_has_keys(ctx)
         && let Some(chord) = text_field_chord(id)
     {
         let host = craft::ui::runtime::windows::WindowHost::of(ctx);
@@ -841,9 +853,11 @@ fn route_command(
     // Select All while a text field holds the keyboard selects the field's text, as its own ⌘A
     // does: the menu's click and an automation client's invoke reach the field, not the panel
     // behind it.
-    if id == "edit.selectAll" && ctx.text_edit_focused() {
+    if id == "edit.selectAll"
+        && field_has_keys(ctx)
+        && let Some(chord) = text_field_edit_chord(id)
+    {
         let host = craft::ui::runtime::windows::WindowHost::of(ctx);
-        let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
         host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
         ctx.request_repaint();
         return Ok(Value::Null);

@@ -19,6 +19,11 @@ Tests: `crates/engine/src/keyboard_tests.rs` (no key used twice in one scope; be
 keyboard commands, with undo) and `crates/ui-egui/tests/it/keyboard_ui.rs` (no dangling ids in the
 tables, no conflicts in FilmCraft Default or the Premiere preset, keys pressed in the headless app).
 
+While a text field has the keys, in the main window or a floating panel, Undo, Redo, Cut, Copy and
+Select All are the field's, from their keys and from the menu. A key the field has nothing for (Undo
+in an empty field) leaves the project alone. One exception: the Script editor's Undo right after a paste that split its
+row into several takes the paste back from the project.
+
 ## Edit (A B T, F9 F10)
 
 Choose **Edit ▸ Keyboard Shortcuts… ▸ Edit (A B T, F9 F10)** for a layout based on
