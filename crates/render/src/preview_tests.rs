@@ -340,6 +340,7 @@ fn a_rescan_changes_the_audio_previews_of_a_nest_whose_plug_in_it_changes() {
         params: Vec::new(),
         inputs: 2,
         outputs: 2,
+        native_layout: String::new(),
     };
     filmcraft_project::plugin::remember(&d);
     let fx = find_effect(&d.effect_id()).unwrap().instance();

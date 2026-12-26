@@ -483,6 +483,7 @@ mod tests {
             }],
             inputs: 2,
             outputs: 2,
+            native_layout: String::new(),
         };
         filmcraft_project::plugin::remember(&plugin);
         let def = filmcraft_project::find_effect(&plugin.effect_id()).expect("a plug-in definition");

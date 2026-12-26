@@ -844,6 +844,7 @@ pub(crate) fn scan() -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
                     params: raw.iter().filter_map(param_of).collect(),
                     inputs: 2,
                     outputs: 2,
+                    native_layout: String::new(),
                 }),
                 Ok(Err(why)) => failures.push((uid, why)),
                 Err(_) => failures.push((uid, "opening the Audio Unit failed".into())),

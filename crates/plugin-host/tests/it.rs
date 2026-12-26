@@ -457,6 +457,15 @@ fn an_lv2_bundle_edited_after_the_scan_is_not_run_with_its_new_ports() {
     std::fs::write(&dsp, DSP_TTL.replace("lv2:maximum 12.0", "lv2:maximum 24.0")).unwrap();
     let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
     assert!(refused.as_deref().is_some_and(|r| r.contains("rescan")), "{refused:?}");
+    // the same parameters and channel counts, but an audio output and the latency port trade
+    // indexes: the unchanged binary would write a block into a one-number buffer
+    let swapped = DSP_TTL.replace("lv2:index 2 ; lv2:symbol \"out_l\"", "lv2:index 9 ; lv2:symbol \"out_l\"");
+    let swapped = swapped.replace("lv2:index 6 ; lv2:symbol \"latency\"", "lv2:index 2 ; lv2:symbol \"latency\"");
+    let swapped = swapped.replace("lv2:index 9 ; lv2:symbol \"out_l\"", "lv2:index 6 ; lv2:symbol \"out_l\"");
+    assert_ne!(swapped, DSP_TTL);
+    std::fs::write(&dsp, swapped).unwrap();
+    let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
+    assert!(refused.as_deref().is_some_and(|r| r.contains("rescan")), "{refused:?}");
 }
 
 #[test]

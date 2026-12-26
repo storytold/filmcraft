@@ -51,6 +51,7 @@ fn gain(path: &str) -> PluginDescriptor {
         }],
         inputs: 2,
         outputs: 2,
+        native_layout: String::new(),
     }
 }
 

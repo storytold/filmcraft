@@ -1133,6 +1133,7 @@ mod refusal_tests {
             params: vec![number(display)],
             inputs: 2,
             outputs: 2,
+            native_layout: String::new(),
         };
         let (a, b) = (saved(vec![-24.0, 12.0]), saved(vec![-48.0, 6.0]));
         filmcraft_project::plugin::remember(&a);

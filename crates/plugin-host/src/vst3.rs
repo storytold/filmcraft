@@ -950,6 +950,7 @@ fn scan_here(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
             params,
             inputs,
             outputs,
+            native_layout: String::new(),
         });
     }
     Ok(out)

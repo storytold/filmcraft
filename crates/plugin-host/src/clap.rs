@@ -501,6 +501,7 @@ fn scan_here(path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String
             params: plugin.params(),
             inputs,
             outputs,
+            native_layout: String::new(),
         });
     }
     // the effects it runs, and why the others were left out

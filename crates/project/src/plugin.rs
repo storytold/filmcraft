@@ -221,6 +221,11 @@ pub struct PluginDescriptor {
     pub inputs: u32,
     #[serde(default)]
     pub outputs: u32,
+    /// What the host started the plug-in from at scan time, beyond what is described above
+    /// (LV2: every port's index, type, direction and role): a library edited since is not run
+    /// with the ports it now declares. Empty where the format has nothing more to compare.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub native_layout: String,
 }
 
 impl PluginDescriptor {
@@ -547,6 +552,7 @@ mod tests {
             ],
             inputs: 2,
             outputs: 2,
+            native_layout: String::new(),
         }
     }
 
@@ -656,6 +662,7 @@ mod tests {
             params: Vec::new(),
             inputs: 2,
             outputs: 2,
+            native_layout: String::new(),
         };
         let v2 = PluginDescriptor { version: "2".into(), ..v1.clone() };
         let (a, b) = (define(&v1), define(&v2));
@@ -678,6 +685,7 @@ mod tests {
             params: Vec::new(),
             inputs: 2,
             outputs: 2,
+            native_layout: String::new(),
         };
         // the same plug-in found through two folders with two names, another one sorting between
         set_scanned(vec![one("dup", "Zeta"), one("mid", "Mid"), one("dup", "Alpha")]);
@@ -700,6 +708,7 @@ mod tests {
             params: Vec::new(),
             inputs: 2,
             outputs: 2,
+            native_layout: String::new(),
         };
         set_scanned(vec![d]);
         assert!(crate::effect::find_effect_by_name("Gaussian Reverb").is_none(), "a foreign effect's name selects no plug-in");

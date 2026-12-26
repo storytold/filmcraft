@@ -369,6 +369,26 @@ impl Bundle {
         self.ports.iter().filter(|p| p.kind == PortKind::Audio && p.input == input).count() as u32
     }
 
+    /// Every native binding the host makes from the description (each port's index, type,
+    /// direction, role and needs; each writable parameter's atom type; the binary), as a stable
+    /// fingerprint: compared before a start, so a description edited since the scan never
+    /// connects a buffer of the wrong kind to a port.
+    fn native_layout(&self) -> String {
+        let mut text = format!("binary {}\n", self.binary.display());
+        for p in &self.ports {
+            text.push_str(&format!(
+                "port {} {:?} {} {:?} {} {} {} {:?}\n",
+                p.index, p.kind, p.input, p.designation, p.min_size, p.optional, p.sample_rate, p.symbol
+            ));
+        }
+        for (uri, t) in &self.value_types {
+            text.push_str(&format!("value {uri:?} {t:?}\n"));
+        }
+        // FNV-1a: the same on every run and toolchain (the scan is saved between runs)
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        format!("lv2:{hash:016x}")
+    }
+
     fn descriptor(&self) -> PluginDescriptor {
         let mut params: Vec<PluginParam> = self
             .param_ports()
@@ -395,6 +415,7 @@ impl Bundle {
             params,
             inputs: self.audio(true),
             outputs: self.audio(false),
+            native_layout: self.native_layout(),
         }
     }
 }
