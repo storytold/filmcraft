@@ -1038,7 +1038,10 @@ fn an_editor_opens_only_for_a_plugin_the_scan_found() {
     }
     let (root, report) = scanned("editor-trust");
     let mut planted = find(&report, PluginFormat::Clap).clone();
-    planted.path = root.join("elsewhere.clap").to_string_lossy().into_owned();
+    // a copy that would open, at a path the scan did not report
+    let elsewhere = root.join("elsewhere.clap");
+    std::fs::copy(&planted.path, &elsewhere).unwrap();
+    planted.path = elsewhere.to_string_lossy().into_owned();
     let host = filmcraft_plugin_host::Host;
     assert!(host.open_editor(&planted, "x", &[0.0], Arc::new(Heard::default())).is_err(), "not the scanned library");
 }
