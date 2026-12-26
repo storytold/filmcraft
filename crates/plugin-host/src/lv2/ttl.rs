@@ -256,16 +256,34 @@ impl Parser<'_> {
             return self.err("expected an IRI");
         }
         self.i += 1;
-        let start = self.i;
+        let mut raw: Vec<u8> = Vec::new();
         while let Some(c) = self.peek() {
             if c == b'>' {
-                let raw = String::from_utf8_lossy(&self.s[start..self.i]).into_owned();
+                let raw = String::from_utf8_lossy(&raw).into_owned();
                 self.i += 1;
                 return Ok(resolve(&self.base, &raw));
             }
             if c == b'\n' {
                 break;
             }
+            if c == b'\\' {
+                // Turtle's escapes in an IRI: \uXXXX and \UXXXXXXXX (UCHAR), nothing else
+                let digits = match self.s.get(self.i + 1) {
+                    Some(b'u') => 4,
+                    Some(b'U') => 8,
+                    _ => return self.err("an invalid escape in an IRI"),
+                };
+                let hex = self.s.get(self.i + 2..self.i + 2 + digits).and_then(|h| std::str::from_utf8(h).ok());
+                let Some(ch) = hex.filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32)
+                else {
+                    return self.err("an invalid escape in an IRI");
+                };
+                let mut buf = [0u8; 4];
+                raw.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                self.i += 2 + digits;
+                continue;
+            }
+            raw.push(c);
             self.i += 1;
         }
         self.err("unterminated IRI")
@@ -564,6 +582,17 @@ mod tests {
         let mut g = Graph::default();
         parse_into(&mut g, "@prefix fx.v1: <urn:fx:> .\nfx.v1:gain <urn:p> 1 .\n_:b.1 <urn:p> 2 .\n", "file:///x.ttl").unwrap();
         assert_eq!(g.object(&Node::Iri("urn:fx:gain".into()), "urn:p").and_then(Node::number), Some(1.0));
+    }
+
+    #[test]
+    fn an_iri_with_unicode_escapes_is_decoded_and_a_bad_escape_refused() {
+        let mut g = Graph::default();
+        parse_into(&mut g, "<urn:s> <urn:p> <\\u0064sp.ttl> , <\\U00000067ain\\u00e9> .\n", "file:///b/manifest.ttl").unwrap();
+        let got: Vec<_> = g.objects(&Node::Iri("urn:s".into()), "urn:p").filter_map(Node::iri).collect();
+        assert_eq!(got, ["file:///b/dsp.ttl", "file:///b/gainé"]);
+        for bad in ["<urn:s> <urn:p> <\\x41> .\n", "<urn:s> <urn:p> <\\u00g1> .\n", "<urn:s> <urn:p> <\\u12> .\n", "<urn:s> <urn:p> <\\UFFFFFFFF> .\n"] {
+            assert!(parse_into(&mut Graph::default(), bad, "file:///b/manifest.ttl").is_err(), "{bad:?}");
+        }
     }
 
     #[test]

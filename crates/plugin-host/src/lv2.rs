@@ -434,12 +434,28 @@ impl Bundle {
     }
 }
 
+/// Why a bundle's binary may not be loaded: its description names one outside the bundle folder
+/// (after links), which the scan of a plug-in folder does not vouch for. `None`: it is inside.
+fn binary_outside(b: &Bundle) -> Option<String> {
+    // a binary that is not there (it fails to load anyway): where its folder is
+    let bin = std::fs::canonicalize(&b.binary).or_else(|_| b.binary.parent().map_or_else(|| Err(std::io::ErrorKind::NotFound.into()), std::fs::canonicalize));
+    let inside = match (bin, std::fs::canonicalize(&b.bundle)) {
+        (Ok(bin), Ok(dir)) => bin.starts_with(&dir),
+        _ => false,
+    };
+    (!inside).then(|| format!("its binary {} is outside its bundle", b.binary.display()))
+}
+
 /// The audio effects in one `.lv2` bundle.
 /// The effects of one bundle, and why each plug-in it holds but cannot run was left out.
 pub(crate) fn scan(dir: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
     let mut out = Vec::new();
     let mut refused = Vec::new();
     for b in read_bundle(dir)? {
+        if let Some(why) = binary_outside(&b) {
+            refused.push(format!("{}: {why}", b.name));
+            continue;
+        }
         if !b.unsupported.is_empty() {
             refused.push(format!("{} needs {}", b.name, b.unsupported.join(", ")));
             continue;
@@ -450,7 +466,7 @@ pub(crate) fn scan(dir: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), S
         }
         out.push(d);
     }
-    Ok((out, refused.into_iter().map(|r| format!("unsupported LV2 features: {r}")).collect()))
+    Ok((out, refused.into_iter().map(|r| if r.contains(" is outside its bundle") { r } else { format!("unsupported LV2 features: {r}") }).collect()))
 }
 
 /// The identity of the binary the bundle's description names for `d`
@@ -481,6 +497,9 @@ pub(crate) fn executable_identity(d: &PluginDescriptor) -> Option<(String, u64, 
 
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let bundle = read_bundle(Path::new(&d.path))?.into_iter().find(|b| b.uri == d.uid).ok_or_else(|| format!("{} is no longer in {}", d.uid, d.path))?;
+    if let Some(why) = binary_outside(&bundle) {
+        return Err(why);
+    }
     if !bundle.unsupported.is_empty() {
         return Err(format!("needs unsupported features: {}", bundle.unsupported.join(", ")));
     }
@@ -494,6 +513,32 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_whose_binary_is_outside_it_is_refused() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("Out.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("elsewhere.so"), b"").unwrap();
+        // named outside, and inside through a link that leads out
+        std::os::unix::fs::symlink(root.join("elsewhere.so"), dir.join("linked.so")).unwrap();
+        for binary in ["../elsewhere.so", "linked.so"] {
+            std::fs::write(
+                dir.join("manifest.ttl"),
+                format!(
+                    "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n<urn:test:out> a lv2:Plugin , lv2:Plugin ; lv2:binary <{binary}> ;\n\
+                     lv2:port [ a lv2:AudioPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol \"in\" ] , [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol \"out\" ] .\n"
+                ),
+            )
+            .unwrap();
+            let (found, refused) = scan(&dir).unwrap();
+            assert!(found.is_empty(), "{binary}: {found:?}");
+            assert!(refused.iter().any(|r| r.contains("outside its bundle")), "{binary}: {refused:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_bundle_with_ports_and_writable_parameters_becomes_a_descriptor() {

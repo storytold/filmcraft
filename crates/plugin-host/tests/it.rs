@@ -446,13 +446,21 @@ fn a_vst3_instance_whose_reset_fails_is_not_handed_to_the_next_render() {
     let lib = unsafe { libloading::Library::new(&binary) }.unwrap();
     // SAFETY: the fixture's export, of this type.
     let refuse = unsafe { lib.get::<extern "C" fn(bool)>(b"filmcraft_fixture_vst3_refuse_activation\0") }.unwrap();
+    // SAFETY: as above.
+    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_vst3_thread\0") }.unwrap();
+    // SAFETY: as above.
+    let clear = unsafe { lib.get::<extern "C" fn()>(b"filmcraft_fixture_vst3_clear_threads\0") }.unwrap();
     filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
     let e = effect(&d, &[(&d.params[0].id, 0.25)]);
     let mut fx = running(&e);
     let _ = level(&mut fx);
-    // going back to the pool resets it: activating it again fails, so it is shut down
+    // going back to the pool resets it: activating it again fails, so it is shut down then
+    // (terminated while the refusal holds: not kept, nor reused)
+    clear();
     refuse(true);
     drop(fx);
+    assert_ne!(thread_of(2), 0, "the reset activated it again");
+    assert_ne!(thread_of(3), 0, "terminated when its activation failed");
     refuse(false);
     let mut next = running(&e);
     assert!(next.is_running(), "a fresh instance, not the broken one");
