@@ -12,7 +12,7 @@ use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use serde_json::json;
 
-use crate::media_test_util::{frame_rgba, make_movie, psnr, session_with, tmp_dir};
+use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
 use crate::{Services, Session};
 
 const W: u32 = 160;
@@ -61,6 +61,101 @@ fn a_rerendered_movie_is_read_again_without_an_undo_step() {
     assert_eq!(s.history.undo.len(), undo, "the file changed, not the edit");
     assert!(!s.is_dirty());
     assert_eq!(refresh(&mut s), json!({"refreshed": []}), "acted on once");
+}
+
+/// The file is read again after an edit. The history then brings back a project from before that read, and it has the
+/// file as it is now: length and identity come with the record of the read.
+#[test]
+fn a_project_brought_back_knows_a_changed_file_as_it_was_last_read() {
+    let edit = |s: &mut Session| s.execute("markers.add", json!({"time": 0})).map(|_| ());
+    type Way = (&'static str, fn(&mut Session));
+    let ways: [Way; 4] = [("revert_to", |_| {}), ("undo", |s| drop(s.undo())), ("redo", |s| drop(s.redo())), ("roll_back", |_| {})];
+    for (way, bring_back) in ways {
+        let root = tmp_dir(&format!("watch-history-{way}"));
+        let a = root.join("a.mov");
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        let (old, mark) = (s.project.item(items[0]).unwrap().as_media().unwrap().clone(), s.undo_mark());
+        let look = |s: &mut Session| {
+            rerender(&a, DemoScene::CityNight, 24);
+            assert_eq!(refresh(s), json!({"refreshed": [items[0].0]}), "{way}");
+        };
+        if way == "roll_back" {
+            let failed: crate::Result<()> = s.edit_group("test", |s| {
+                edit(s)?;
+                look(s);
+                Err(crate::EngineError::NoSequence)
+            });
+            assert!(failed.is_err());
+        } else {
+            edit(&mut s).unwrap();
+            if way == "redo" {
+                s.undo();
+            }
+            look(&mut s);
+        }
+        if way == "revert_to" {
+            assert_eq!(s.revert_to(mark), 1);
+        }
+        bring_back(&mut s);
+        let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+        assert!(m.info.duration > old.info.duration, "{way}: the new length");
+        let now = crate::relink::identity_of(&*s.services, &a.to_string_lossy()).ok();
+        assert_eq!(m.identity, now, "{way}: relinking compares with the new file");
+        assert_ne!(m.identity, old.identity, "{way}");
+        assert_eq!(refresh(&mut s), json!({"refreshed": []}), "{way}: nothing is left to read");
+    }
+}
+
+/// A start timecode set with Modify Timecode is an edit: a project the history brings back after the file was read
+/// again keeps it, while the rest is as the file is now. Without one, the file's own timecode comes along.
+#[test]
+fn a_project_brought_back_after_a_read_keeps_the_timecode_modify_timecode_set() {
+    let root = tmp_dir("watch-history-timecode");
+    let a = root.join("a.mxf");
+    let write = |frames, start| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, filmcraft_time::FrameRate::FPS_24, frames, start);
+    };
+    // 0: no Modify Timecode; 1: it is undone when the file is read; 2: a later edit is undone after the read
+    for case in 0..3 {
+        write(12, 100);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        let now = |s: &Session| {
+            let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+            (m.info.start_timecode, m.info.duration)
+        };
+        let (first, length) = now(&s);
+        if case != 0 {
+            s.execute("clip.modifyTimecode", json!({"item": items[0].0, "timecode": "01:00:00:00"})).unwrap();
+        }
+        let by_hand = now(&s).0;
+        s.execute("markers.add", json!({"time": 0})).unwrap();
+        if case == 1 {
+            s.undo();
+            s.undo();
+        }
+        write(24, 200);
+        assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}), "case {case}");
+        match case {
+            1 => {
+                s.redo();
+            }
+            _ => {
+                s.undo();
+            }
+        }
+        let (start, new_length) = now(&s);
+        assert!(new_length > length, "case {case}: the new length");
+        if case == 0 {
+            assert_ne!(start, first, "case {case}: the file's own timecode of now");
+        } else {
+            assert_ne!(by_hand, first, "premise");
+            assert_eq!(start, by_hand, "case {case}");
+        }
+    }
 }
 
 #[test]

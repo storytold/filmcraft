@@ -410,13 +410,13 @@ mod tests {
         assert!(back.is_empty(), "of [media, subclip, nested] = {items:?}: the old file's pictures after the undo {back:?}");
     }
 
-    /// The watcher writes a read file's details into its clip without an undo step, so undoing an
-    /// edit made before the read brings back the old file's details: here its picture size, which
-    /// a thumbnail's scale is worked out from, as an HDR file's peak brightness, which the
-    /// renderer tone maps with, comes back the same way. Frames decoded with the new details must
-    /// then not stand in for frames of the old ones.
+    /// An undo can bring back other details of a file than the ones its frames were decoded with:
+    /// here its picture size, which a thumbnail's scale is worked out from, as an HDR file's peak
+    /// brightness, which the renderer tone maps with. Frames decoded with the details from before
+    /// the undo must then not stand in for frames of the ones it brings back. Details read from a
+    /// changed file are no such case: the undo of an edit made before that read keeps them.
     #[test]
-    fn an_undo_that_brings_back_a_read_files_old_details_does_not_keep_the_frames_decoded_with_its_new_ones() {
+    fn an_undo_that_brings_back_other_details_of_a_file_does_not_keep_the_frames_decoded_with_the_last_ones() {
         let (mut app, items, _dir) = subclip_chain();
         let size =
             |app: &FilmcraftApp| app.session.project.item(items[0]).and_then(|i| i.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height));
@@ -424,11 +424,23 @@ mod tests {
         app.session.execute("file.newBin", json!({"name": "Before the save"})).unwrap();
         save_over_the_still(&mut app, items, &image::RgbaImage::new(32, 18));
         assert_read_again(&mut app, &items[..1]);
-        let (new, read) = (size(&app), revisions(&app, items));
+        let new = size(&app);
         assert!(app.session.undo().is_some(), "the new bin is taken back");
-        assert!(new != old && size(&app) == old, "the premise: the undo brings back the old file's picture size");
-        let kept = items_where(items, read, revisions(&app, items), false);
-        assert!(kept.is_empty(), "of [media, subclip, nested] = {items:?}: keep the frames decoded with the new file's details {kept:?}");
+        assert!(new != old && size(&app) == new, "the undo keeps the details of the file as it is now");
+        app.session
+            .edit("Change Details", |p, _| {
+                let video = p.item_mut(items[0]).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut());
+                if let Some(video) = video {
+                    (video.width, video.height) = (64, 36);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let (other, decoded) = (size(&app), revisions(&app, items));
+        assert!(app.session.undo().is_some(), "the edit is taken back");
+        assert!(other != new && size(&app) == new, "the premise: the undo brings back another picture size");
+        let kept = items_where(items, decoded, revisions(&app, items), false);
+        assert!(kept.is_empty(), "of [media, subclip, nested] = {items:?}: keep the frames decoded with the details from before the undo {kept:?}");
     }
 
     /// Convert to Master makes a subclip media of its own, a copy of its media's clip, whose file

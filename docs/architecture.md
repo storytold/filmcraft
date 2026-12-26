@@ -244,8 +244,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   read anew once it lands, the newest asked for at the path or a proxy job's own copy of the same
   file opened since (`Session::land_reads`), and any read at a history change
   (`Session::take_latest_reads`): what was read of a file is a fact
-  about the file, not an edit. An item whose record changes so lets go of the source opened under
-  the old one. Export
+  about the file, not an edit. The media info and identity that read found come along from the
+  project open before the history change, where its item holds the same read; a start timecode
+  Modify Timecode was used on stays as the history brings it back. An item whose record changes
+  so lets go of the source opened under the old one. Export
   always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
   they never take turns with the monitors on one decoder. Exports and Render Previews open one of
   each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every file, and each output

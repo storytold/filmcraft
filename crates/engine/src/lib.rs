@@ -1487,7 +1487,7 @@ impl Session {
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
         self.note_transcript_changes(&previous);
-        self.take_latest_reads();
+        self.take_latest_reads(&previous);
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
         self.bump();
@@ -1517,7 +1517,7 @@ impl Session {
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
             self.note_transcript_changes(&cur);
-            self.take_latest_reads();
+            self.take_latest_reads(&cur);
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
             self.fix_state();
@@ -1601,7 +1601,7 @@ impl Session {
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
         let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));
-        self.take_latest_reads();
+        self.take_latest_reads(&cur);
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();

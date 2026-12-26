@@ -56,6 +56,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
 use serde_json::{Value, json};
 
+use crate::clip_ops::FILE_TC;
 use crate::media_pool::{Identify, OfflineChange};
 use crate::{MediaPool, Result, Services, Session};
 
@@ -652,17 +653,44 @@ impl Session {
     /// brings back (undo, redo, a revert, a roll-back) takes it too: no history change brings back
     /// a record older than what FilmCraft has read of the file since.
     ///
+    /// An item of `previous`, the project before the history change, that holds the same read also
+    /// holds what it found, so the item brought back takes its info and identity with the record.
+    /// Where Modify Timecode was used on either, the start timecode brought back stays: it is the
+    /// edit's, not the file's.
+    ///
     /// Here, and where a read anew lands, an item's record changes without the read that changes it
     /// opening a source for it, so an item whose record changes lets go of the sources opened under
     /// the old one ([`Self::take_records`]).
-    pub(crate) fn take_latest_reads(&mut self) {
-        self.take_reads(|_| true);
+    pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
+        let newer = self.newer_reads(|_| true);
+        for (id, read) in &newer {
+            let Some(before) = previous.item(*id) else { continue };
+            let Some(known) = before.as_media().filter(|m| m.last_read.as_ref() == Some(read)) else { continue };
+            let by_hand = before.metadata.contains_key(FILE_TC) || self.project.item(*id).is_some_and(|it| it.metadata.contains_key(FILE_TC));
+            if let Some(m) = Arc::make_mut(&mut self.project).item_mut(*id).and_then(|it| it.as_media_mut()) {
+                let start = m.info.start_timecode;
+                m.info = known.info.clone();
+                if by_hand {
+                    m.info.start_timecode = start;
+                }
+                if known.identity.is_some() {
+                    m.identity = known.identity;
+                }
+            }
+        }
+        self.take_records(newer);
     }
 
-    /// [`Self::take_latest_reads`] for the items whose paths `at` takes.
+    /// Each item whose path `at` takes gets the latest read there as its record.
     fn take_reads(&mut self, at: impl Fn(&str) -> bool) {
-        let newer: Vec<(ItemId, FileRecord)> = self
-            .project
+        let newer = self.newer_reads(at);
+        self.take_records(newer);
+    }
+
+    /// The items whose paths `at` takes and whose record is not the latest read there, each with
+    /// that read.
+    fn newer_reads(&self, at: impl Fn(&str) -> bool) -> Vec<(ItemId, FileRecord)> {
+        self.project
             .items
             .values()
             .filter_map(|it| {
@@ -674,8 +702,7 @@ impl Session {
                 let read = self.media_stamps.get(path)?.read.as_ref()?;
                 (m.last_read.as_ref() != Some(read)).then(|| (it.id, read.clone()))
             })
-            .collect();
-        self.take_records(newer);
+            .collect()
     }
 
     /// Each of `newer`'s items records its read, and lets go of the source the pool opened under
