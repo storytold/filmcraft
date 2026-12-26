@@ -68,11 +68,13 @@ USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
 
 SUBCOMMANDS
-  exec <id> [key=value ...]     run one command; prints its result as JSON
+  exec <id> [key=value ...]     run one command; prints its result as JSON. A command that starts
+                                a background job (export, export queue, proxies, scene detection…)
+                                waits for it unless its params say \"wait\": false
   exec <id> '<json params>'     same, params as one JSON object
   run <script.jsonl | ->        run commands, one {\"id\",\"params\"} per line (# comments ok), in
-                                order: file.exportMedia waits for its file before the next line
-                                (and before exit) unless its params say \"wait\": false
+                                order: a command that starts a background job waits for it before
+                                the next line (and before exit) unless its params say \"wait\": false
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
@@ -82,7 +84,7 @@ SUBCOMMANDS
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
-                                a format (h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
+                                a format (h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
                                 from the extension); --range entire|inOut|workArea, or a custom
                                 range in seconds; --settings is ExportSettings JSON merged over the
                                 preset; --scale renders at a fraction of the frame size (0.5 =
@@ -97,11 +99,13 @@ SUBCOMMANDS
   probe <media> [--image-sequence]
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
+                                Top-level duration is integer FilmCraft ticks (254016000000 per second).
+                                Convert to seconds: duration / 254016000000.0.
   bench-decode <media> [--frames N]
   mcp [--headless] [--when-closed launch|headless|error]
-                                MCP server on stdio. While ArtCraft Launcher › Settings › AI agents
-                                lets agents use FilmCraft, each tool call goes to the open window
-                                (found by itself: no port or token to configure); otherwise, and
+                                MCP server on stdio. While agents may use FilmCraft (Settings ›
+                                AI Integrations), each tool call goes to the open window (found by
+                                itself: no port or token to configure); otherwise, and
                                 with --headless, --project or --demo, to a session without a window.
                                 While FilmCraft is closed, Settings › AI Integrations › When FilmCraft
                                 Is Closed decides (--when-closed overrides it): open it, work without
@@ -115,16 +119,23 @@ OPTIONS
   --save                        save the project back to --project when done; runs saving one
                                 project take turns, so each edits what the last one saved
   --save-as <p.fcproj>          save the project to this path when done
-  --bridge <127.0.0.1:PORT>     send commands to the running app (`filmcraft --control PORT`)
+  --bridge <127.0.0.1:PORT>     send commands to the running app (`filmcraft --control PORT`);
+                                needs FILMCRAFT_CONTROL_TOKEN, 64 hex characters, the same value
+                                as the app's (see
+                                https://github.com/storytold/filmcraft/blob/main/docs/control-protocol.md)
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
                                 default: the app's data directory)
-  --keep-going                  `run`: report failing lines and continue
+  --keep-going                  `run`: report failing lines and continue; without it a run stops
+                                at the first failure and skips --save / --save-as
   --compact                     one-line JSON output
 
 VALUES
   key=value parses value as JSON when it can (3.5, true, [1,2], {\"a\":1}), else as a string:
   `exec timeline.razor seconds=3.5`, `exec file.newBin name=Selects`.
   Times: 254016000000 ticks per second; most commands also take seconds=, frame= or timecode=.
+  file.newSequenceFromClip uses the current Project selection when both items and item are omitted.
+  In scripts, pass items=[id,...] or call project.select first in the same run script.
+  Separate headless exec calls do not share selection; a shared --bridge session retains it.
 
 EXIT STATUS
   0 success · 1 a command failed, or export/render drew offline media without --allow-offline
@@ -170,6 +181,12 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+/// Whether command `id` has a `wait` parameter: it can return while its job still runs in the
+/// background.
+fn takes_wait(id: &str) -> bool {
+    filmcraft_engine::find_command(id).is_some_and(|c| c.params.contains("\"wait\""))
+}
+
 /// Where commands go: an in-process session, or the desktop app's control channel.
 enum Backend {
     Local(Box<Session>),
@@ -201,15 +218,19 @@ impl Backend {
 
     async fn exec(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         match self {
-            // this process exits after the command, so a background export would never be written:
-            // long commands wait unless the caller says otherwise (#2342)
+            // this process exits after the command, so a background job (an export, mask tracking,
+            // scene detection, proxies, Project Manager, the export queue…) would never finish:
+            // commands that take `wait` wait unless the caller says otherwise (#2342, #3302, #4143)
             Backend::Local(s) => {
-                // mask tracking is applied when its job finishes, which this process never sees (#3302)
-                if (filmcraft_automation::long_job::LONG_COMMANDS.contains(&id) || id == "masks.track")
-                    && let Some(p) = params.as_object_mut()
-                {
-                    // anything but an explicit `false` (missing, null, a typo'd value) waits
-                    if p.get("wait").and_then(Value::as_bool) != Some(false) {
+                if takes_wait(id) {
+                    // `"params": null` in a script is no params, as `{}` is
+                    if params.is_null() {
+                        params = json!({});
+                    }
+                    if let Some(p) = params.as_object_mut()
+                        // anything but an explicit `false` (missing, null, a typo'd value) waits
+                        && p.get("wait").and_then(Value::as_bool) != Some(false)
+                    {
                         p.insert("wait".into(), json!(true));
                     }
                 }
@@ -295,11 +316,50 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     ) -> Option<(usize, usize, Vec<u8>)> {
         self.0.render_rgba8(project, seq, t, opts, sources)
     }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn render_gpu_rgba8(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<filmcraft_export::GpuRgba8Render> {
+        Some(match self.0.render_gpu_rgba8(project, seq, t, opts, sources)? {
+            filmcraft_gpu::ExportPicture::Resident { device, queue, texture } => {
+                filmcraft_export::GpuRgba8Render::Resident(Box::new(NvencFrame(filmcraft_platform::nvenc::gpu::Frame { device, queue, texture })))
+            }
+            filmcraft_gpu::ExportPicture::Host(w, h, rgba) => filmcraft_export::GpuRgba8Render::Host(w, h, rgba),
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+struct NvencFrame(filmcraft_platform::nvenc::gpu::Frame);
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl filmcraft_export::GpuRgba8Frame for NvencFrame {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.0.texture.width(), self.0.texture.height())
+    }
+
+    fn encoder_input(&self) -> &dyn std::any::Any {
+        &self.0
+    }
+
+    fn read_rgba8(&self) -> Option<Vec<u8>> {
+        filmcraft_gpu::ExportRenderer::read_rgba8_texture(&self.0.device, &self.0.queue, &self.0.texture)
+    }
 }
 
 fn register_gpu_frame_renderer() {
     filmcraft_export::register_frame_renderer(|| {
-        filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(GpuFrameRenderer(r)) as Box<dyn filmcraft_export::FrameRenderer>)
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let renderer = filmcraft_gpu::ExportRenderer::new()?;
+        Some(Box::new(GpuFrameRenderer(renderer)))
     });
 }
 
@@ -432,6 +492,17 @@ async fn cli_exec(a: &Args) {
     b.finish(a).await;
 }
 
+/// The file `--save` or `--save-as` would write, as the user named it, if the run saves at all.
+/// A run that stops at a failed line skips that save, all or nothing, and says so (#4598). It
+/// doesn't claim the file is unchanged: a line of the script may have saved it already.
+fn save_target(a: &Args) -> Option<String> {
+    match (a.opt("--save-as"), a.flag("--save")) {
+        (Some(path), _) => Some(path.to_string()),
+        (None, true) => Some(a.opt("--project").unwrap_or("the project file").to_string()),
+        (None, false) => None,
+    }
+}
+
 async fn cli_run(a: &Args) {
     let script = a.pos(1).unwrap_or_else(|| usage("run <script.jsonl | ->"));
     let text = if script == "-" {
@@ -439,18 +510,28 @@ async fn cli_run(a: &Args) {
     } else {
         read_text(script).await.unwrap_or_else(|e| fail(format!("{script}: {e}")))
     };
+    // Every line is read before any runs, so a malformed one is a usage error with nothing run.
+    let mut steps = Vec::new();
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        let mut v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
+        let id = v["id"].as_str().map(str::to_string).unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
+        steps.push((n + 1, id, v.get_mut("params").map(Value::take).unwrap_or(json!({}))));
+    }
     let _lock = project_lock::for_save(a);
     let mut b = Backend::open(a);
     let mut failed = 0;
-    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
-        let id = v["id"].as_str().unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
-        match b.exec(id, v.get("params").cloned().unwrap_or(json!({}))).await {
-            Ok(r) => outln!("{}", json!({"line": n + 1, "id": id, "ok": true, "result": r})),
+    for (line, id, params) in steps {
+        match b.exec(&id, params).await {
+            Ok(r) => outln!("{}", json!({"line": line, "id": id, "ok": true, "result": r})),
             Err(e) => {
-                outln!("{}", json!({"line": n + 1, "id": id, "ok": false, "error": e}));
+                outln!("{}", json!({"line": line, "id": id, "ok": false, "error": e}));
                 failed += 1;
                 if !a.flag("--keep-going") {
+                    if let Some(target) = save_target(a) {
+                        diag(format_args!(
+                            "filmcraft-cli: line {line} failed, so the run stopped before saving to {target}. Run with --keep-going to save the lines that pass."
+                        ));
+                    }
                     std::process::exit(1);
                 }
             }
@@ -537,7 +618,7 @@ async fn cli_export(a: &Args) {
         let mut q = p.clone();
         q["start"] = json!(true);
         b.exec("export.queue.add", q).await.and_then(|v| {
-            let failed: Vec<&Value> = v["items"].as_array().map(|i| i.iter().filter(|x| x["status"] != "done").collect()).unwrap_or_default();
+            let failed: Vec<&Value> = added_items(&v).into_iter().filter(|x| x["status"] != "done").collect();
             if failed.is_empty() { Ok(v) } else { Err(format!("queue: {}", Value::Array(failed.into_iter().cloned().collect()))) }
         })
     } else {
@@ -552,6 +633,11 @@ async fn cli_export(a: &Args) {
             }
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
+            }
+            // what the caption sidecar could not hold as it is (STL, SCC and MCC character sets and rows)
+            let sidecar = &v["captionSidecar"];
+            for warning in sidecar["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                diag(format_args!("filmcraft-cli: warning: {}: {warning}", sidecar["path"].as_str().unwrap_or_default()));
             }
             check_offline(a, &offline_media(&v), &format!("export: {written}"));
             diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
@@ -598,16 +684,14 @@ async fn cli_mcp(a: &Args) {
             usage("mcp: --bridge drives one app started with --control; it takes neither --headless nor --when-closed");
         }
         diag(format_args!(
-            "filmcraft-cli: `mcp --bridge` is deprecated and goes away in the next release: turn on ArtCraft Launcher › Settings › AI agents for FilmCraft and run plain `filmcraft-cli mcp`, which finds the open window by itself"
+            "filmcraft-cli: `mcp --bridge` is deprecated and goes away in the next release: turn on agents in FilmCraft's Settings › AI Integrations and run plain `filmcraft-cli mcp`, which finds the open window by itself"
         ));
         filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e))
-    } else if !headless && live::mcp_flag() {
+    } else if !headless {
         filmcraft_automation::FilmcraftMcp::live(live_config(a, when_closed))
     } else {
         if when_closed.is_some() {
-            usage(
-                "mcp: --when-closed decides what happens while FilmCraft is closed; this session works without a window (--headless, --project, --demo, or no AI-MCP flag)",
-            );
+            usage("mcp: --when-closed decides what happens while FilmCraft is closed; this session works without a window (--headless, --project or --demo)");
         }
         match Backend::open(a) {
             Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
@@ -642,8 +726,8 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
     config
 }
 
-/// The files an export wrote, from its result: `path` of a direct export, or each queued item's
-/// `path` (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`).
+/// The files an export wrote, from its result: `path` of a direct export, or the `path` of each
+/// queued item it added (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`).
 /// `requested` when the result names none.
 fn written_paths(result: &Value, requested: &str) -> Vec<String> {
     let paths: Vec<String> = match result.get("path").and_then(Value::as_str) {
@@ -652,22 +736,23 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
             Some(last) => format!("{p} to {last}"),
             None => p.to_string(),
         }],
-        None => result
-            .get("items")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|i| i.get("path").and_then(Value::as_str))
-            .map(str::to_string)
-            .collect(),
+        None => added_items(result).into_iter().filter_map(|i| i.get("path").and_then(Value::as_str)).map(str::to_string).collect(),
     };
     if paths.is_empty() { vec![requested.to_string()] } else { paths }
 }
 
+/// The queue items an `export.queue.add` result says this call queued (`added`). It answers with
+/// the whole queue, and with `--bridge` the app's queue can hold items queued earlier: whether those
+/// failed, drew offline media or what they wrote is not this export's.
+fn added_items(result: &Value) -> Vec<&Value> {
+    let added: Vec<&Value> = result.get("added").and_then(Value::as_array).into_iter().flatten().collect();
+    result.get("items").and_then(Value::as_array).into_iter().flatten().filter(|i| i.get("id").is_some_and(|id| added.contains(&id))).collect()
+}
+
 /// The offline items an export result reports (`offlineMedia` of a direct export, or of each
-/// queued item), once each.
+/// queued item it added), once each.
 fn offline_media(result: &Value) -> Vec<Value> {
-    let lists = std::iter::once(result).chain(result.get("items").and_then(Value::as_array).into_iter().flatten());
+    let lists = std::iter::once(result).chain(added_items(result));
     let mut out: Vec<Value> = Vec::new();
     for o in lists.filter_map(|r| r.get("offlineMedia").and_then(Value::as_array)).flatten() {
         if !out.iter().any(|x| x.get("item") == o.get("item")) {
@@ -679,12 +764,9 @@ fn offline_media(result: &Value) -> Vec<Value> {
 
 /// What the exports in a result reported about how they ran (hardware encoding asked for, but the
 /// software encoder ran): the warnings of a direct export's report (`result`), or of each queued
-/// item's. `export.queue.add` answers with the whole queue, so only the items it `added` count: one
-/// that finished earlier (in the app, with `--bridge`) is not this export's.
+/// item it added ([`added_items`]).
 fn export_warnings(result: &Value) -> Vec<&str> {
-    let added: Vec<&Value> = result.get("added").and_then(Value::as_array).into_iter().flatten().collect();
-    let queued = result.get("items").and_then(Value::as_array).into_iter().flatten().filter(|i| i.get("id").is_some_and(|id| added.contains(&id)));
-    let reports = std::iter::once(result).chain(queued).filter_map(|r| r.get("result"));
+    let reports = std::iter::once(result).chain(added_items(result)).filter_map(|r| r.get("result"));
     reports.filter_map(|r| r.get("warnings").and_then(Value::as_array)).flatten().filter_map(Value::as_str).collect()
 }
 
@@ -767,6 +849,28 @@ mod format_tests {
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
     }
 
+    /// #4143: commands that can leave a job running take `wait`, so a one-shot run waits for them.
+    #[test]
+    fn background_job_commands_wait() {
+        let jobs = [
+            "file.exportMedia",
+            "masks.track",
+            "clip.sceneEditDetection",
+            "media.createProxies",
+            "file.projectManager",
+            "sequence.renderInToOut",
+            "export.queue.start",
+            "export.quick",
+            "tts.render",
+        ];
+        for id in jobs {
+            assert!(super::takes_wait(id), "{id}");
+        }
+        for id in ["file.save", "sequence.inspect", "no.such.command"] {
+            assert!(!super::takes_wait(id), "{id}");
+        }
+    }
+
     #[test]
     fn a_failing_diagnostic_stream_does_not_panic() {
         struct Closed;
@@ -789,8 +893,11 @@ mod format_tests {
         use serde_json::json;
         let direct = json!({"job": 1, "path": "out-apv.mp4.mov", "result": {"path": "out-apv.mp4.mov"}});
         assert_eq!(super::written_paths(&direct, "out-apv.mp4"), ["out-apv.mp4.mov"]);
-        let queued = json!({"added": [1, 2], "items": [{"path": "a.mp4.mov"}, {"path": "b.wav"}]});
+        let queued = json!({"added": [1, 2], "items": [{"id": 1, "path": "a.mp4.mov"}, {"id": 2, "path": "b.wav"}]});
         assert_eq!(super::written_paths(&queued, "a.mp4"), ["a.mp4.mov", "b.wav"]);
+        // `export.queue.add` answers with the whole queue: an item queued earlier wrote its own file
+        let after_older = json!({"added": [2], "items": [{"id": 1, "path": "older.wav"}, {"id": 2, "path": "b.wav"}]});
+        assert_eq!(super::written_paths(&after_older, "b.wav"), ["b.wav"]);
         assert_eq!(super::written_paths(&json!({}), "x.mov"), ["x.mov"]);
         assert_eq!(super::written_paths(&json!({"items": []}), "x.mov"), ["x.mov"]);
     }
@@ -801,8 +908,11 @@ mod format_tests {
         let a = json!({"item": 8, "name": "a.mp4", "path": "/m/a.mp4", "status": "missing", "error": ""});
         let b = json!({"item": 9, "name": "b.mov", "path": "/m/b.mov", "status": "offline", "error": ""});
         assert_eq!(super::offline_media(&json!({"path": "x.mp4", "offlineMedia": [a]})), std::slice::from_ref(&a));
-        let queued = json!({"items": [{"offlineMedia": [a, b]}, {"offlineMedia": [a]}, {"offlineMedia": []}]});
+        let queued = json!({"added": [1, 2, 3], "items": [{"id": 1, "offlineMedia": [a, b]}, {"id": 2, "offlineMedia": [a]}, {"id": 3, "offlineMedia": []}]});
         assert_eq!(super::offline_media(&queued), [a.clone(), b.clone()]);
+        // an item queued earlier drew its own placeholders, not this export's
+        let after_older = json!({"added": [2], "items": [{"id": 1, "offlineMedia": [a]}, {"id": 2, "offlineMedia": []}]});
+        assert!(super::offline_media(&after_older).is_empty());
         assert!(super::offline_media(&json!({"path": "x.mp4"})).is_empty());
         let w = super::offline_warning(&[a, b]);
         assert!(w.contains("2 offline media item(s)") && w.contains("item 8 a.mp4 (missing): /m/a.mp4") && w.contains("item 9 b.mov (offline)"), "{w}");

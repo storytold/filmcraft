@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use filmcraft_frame::{PixelData, VideoFrame};
+use filmcraft_matroska::{Codec, MkvFile, Sample};
 
 use crate::video::{DecodedFrame, VideoDecoder};
 
@@ -29,35 +30,46 @@ const MAX_PENDING: usize = 8;
 /// Where each sample's alpha frame is stored.
 pub(crate) struct AlphaLayer {
     src: crate::Src,
-    /// Per sample, in file (decode) order.
-    additions: Vec<Option<(u64, u32)>>,
-    pts: Vec<i64>,
+    /// Share the demuxer's sample index with the colour decoder.
+    file: Arc<MkvFile>,
+    track: usize,
     /// First sample with each pts.
     by_pts: HashMap<i64, usize>,
 }
 
 impl AlphaLayer {
-    /// `samples`: (pts, addition) of every sample of the track, in file order.
-    pub(crate) fn new(src: crate::Src, samples: impl Iterator<Item = (i64, Option<(u64, u32)>)>) -> Self {
-        let (mut additions, mut all_pts) = (Vec::new(), Vec::new());
-        let mut by_pts = HashMap::new();
-        for (i, (pts, add)) in samples.enumerate() {
-            additions.push(add);
-            all_pts.push(pts);
-            by_pts.entry(pts).or_insert(i);
+    pub(crate) fn new(src: crate::Src, file: Arc<MkvFile>, track: usize) -> Option<Self> {
+        let t = file.tracks.get(track)?;
+        if !matches!(t.codec, Codec::Vp8 | Codec::Vp9 { .. })
+            || t.video.as_ref().is_none_or(|v| v.alpha_mode == 0)
+            || !t.samples.iter().any(|s| s.addition.is_some())
+        {
+            return None;
         }
-        Self { src, additions, pts: all_pts, by_pts }
+        let mut by_pts = HashMap::new();
+        for (i, sample) in t.samples.iter().enumerate() {
+            by_pts.entry(sample.pts).or_insert(i);
+        }
+        Some(Self { src, file, track, by_pts })
+    }
+
+    fn sample(&self, i: usize) -> Option<&Sample> {
+        self.file.tracks.get(self.track)?.samples.get(i)
+    }
+
+    /// The alpha addition of sample `i`; a failed read gives `None` without a log line.
+    fn read_quiet(&self, i: usize) -> Option<Vec<u8>> {
+        self.file.read_sample_addition(&self.src, self.track, i).ok().flatten()
     }
 
     fn read(&self, i: usize) -> Option<Vec<u8>> {
-        let (offset, size) = (*self.additions.get(i)?)?;
-        let end = offset.checked_add(size as u64)?;
-        if end > self.src.0.len() {
-            return None;
+        match self.file.read_sample_addition(&self.src, self.track, i) {
+            Ok(data) => data,
+            Err(e) => {
+                log::debug!("alpha addition read for sample {i} failed: {e:?}");
+                None
+            }
         }
-        let mut data = vec![0; size as usize];
-        self.src.0.read_at(offset, &mut data).ok()?;
-        Some(data)
     }
 }
 
@@ -107,12 +119,13 @@ impl AlphaDecoder {
             self.alpha.reset();
             self.pending.clear();
             self.alpha_max = None;
-            let is_key = |k: usize| self.layer.read(k).is_some_and(|d| self.alpha.is_random_access(&d) == Some(true));
+            // probes read quietly: a failing reader would log once per probe, up to MAX_RESYNC + 1 lines
+            let is_key = |k: usize| self.layer.read_quiet(k).is_some_and(|d| self.alpha.is_random_access(&d) == Some(true));
             let start = (i.saturating_sub(MAX_RESYNC)..=i).rev().find(|&k| is_key(k));
             if let Some(start) = start {
                 for k in start..i {
-                    let (Some(d), Some(&p)) = (self.layer.read(k), self.layer.pts.get(k)) else { continue };
-                    match self.alpha.decode(&d, p) {
+                    let (Some(d), Some(sample)) = (self.layer.read(k), self.layer.sample(k)) else { continue };
+                    match self.alpha.decode(&d, sample.pts) {
                         Ok(frames) => self.keep(frames),
                         Err(_) => break,
                     }
@@ -132,7 +145,7 @@ impl AlphaDecoder {
 
     /// Whether the alpha picture for `pts` can still come out of the alpha decoder.
     fn alpha_may_come(&self, pts: i64) -> bool {
-        let has_frame = self.layer.by_pts.get(&pts).is_some_and(|&i| self.layer.additions.get(i).is_some_and(|a| a.is_some()));
+        let has_frame = self.layer.by_pts.get(&pts).and_then(|&i| self.layer.sample(i)).is_some_and(|s| s.addition.is_some());
         has_frame && self.next.is_some() && self.alpha_max.is_none_or(|m| m < pts)
     }
 
@@ -233,7 +246,7 @@ pub(crate) fn set_alpha(frame: &mut VideoFrame, a: &VideoFrame) {
                 p[3] = rescale(v, 8) as u8;
             }
         }
-        PixelData::RgbaF32(_) => {}
+        PixelData::RgbaF32(_) | PixelData::Nv12(_) => {}
     }
 }
 

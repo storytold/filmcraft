@@ -74,7 +74,7 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
         })
         .collect::<Result<_, serde_json::Error>>()?;
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer});
+    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
@@ -108,6 +108,7 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         post_fader: ext.get("post_fader").and_then(serde_json::Value::as_bool).unwrap_or(false),
         essential: ext.get("essential").and_then(serde_json::Value::as_bool).unwrap_or(false),
         layer: ext.get("layer").and_then(|v| serde_json::from_value(v.clone()).ok()),
+        analysis: ext.get("analysis").and_then(|v| serde_json::from_value(v.clone()).ok()),
     })
 }
 
@@ -137,6 +138,9 @@ fn from_marker(marker: &shared::Marker) -> Result<film::Marker, serde_json::Erro
         Some(v) => serde_json::from_str(v)?,
         None => serde_json::json!({}),
     };
+    // craft-prproj leaves the shared colour at Green and keeps Premiere's exact marker colour in
+    // `ext` (none of Premiere's marker colours is one of our presets): keep it as the custom colour.
+    let premiere = ext.pointer("/prproj/color").and_then(serde_json::Value::as_str).and_then(film::HexColor::parse);
     Ok(film::Marker {
         id: film::MarkerId(marker.id.0),
         start: Tick(marker.start.0),
@@ -153,7 +157,7 @@ fn from_marker(marker: &shared::Marker) -> Result<film::Marker, serde_json::Erro
         color: film::Label::from_name(marker.color.name()).unwrap_or(film::Label::Green),
         url: marker.url.clone(),
         author: marker.author.clone(),
-        custom_color: ext.get("custom_color").and_then(serde_json::Value::as_str).and_then(film::HexColor::parse),
+        custom_color: ext.get("custom_color").and_then(serde_json::Value::as_str).and_then(film::HexColor::parse).or(premiere),
     })
 }
 
@@ -197,6 +201,10 @@ fn from_channels(channels: shared::AudioChannels) -> film::AudioChannels {
         shared::AudioChannels::Stereo => film::AudioChannels::Stereo,
         shared::AudioChannels::Surround51 => film::AudioChannels::Surround51,
         shared::AudioChannels::Adaptive => film::AudioChannels::Adaptive,
+        // FilmCraft has no 7.1 track layout yet, although craft-fcproj-format's schema 22 already allows one in a
+        // project file. Before the shared model learned it, a 7.1 layout was unknown and the track kept the default,
+        // Stereo; keep that, and say so in the import report ([`report_surround71`]).
+        shared::AudioChannels::Surround71 => film::AudioChannels::Stereo,
     }
 }
 
@@ -559,6 +567,26 @@ fn to_project(project: &film::Project, root: film::ItemId) -> Result<shared::Pro
     }
     Ok(out)
 }
+/// Warns about the 7.1 audio tracks of `project`: FilmCraft has no 7.1 track, so each becomes a stereo track, the
+/// layout an unknown one got before.
+fn report_surround71(project: &shared::Project, report: &mut crate::Report) {
+    let tracks = project
+        .items
+        .values()
+        .filter_map(|item| match &item.kind {
+            shared::ItemKind::Sequence(seq) => Some(seq.audio_tracks.iter().filter(|t| t.channels == shared::AudioChannels::Surround71).count()),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add);
+    if tracks > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FilmCraft has no 7.1 audio track: a 7.1 track was imported as a stereo track.",
+            u32::try_from(tracks).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::Error> {
     let mut builder = crate::common::Builder::new(&project.name);
     let mut out = film::Project::new(&project.name);
@@ -736,9 +764,157 @@ fn merge_otio_palette(project: &mut film::Project, meta: Option<&serde_json::Val
         }
     }
 }
+/// Convert third-party clip controls to the same metadata the shared reader uses for FilmCraft
+/// clips. Keep its time-warp handling and leave richer FilmCraft effects intact.
+fn normalize_otio_clips(value: &mut serde_json::Value, kind: film::TrackKind, bananav_v1: bool, report: &mut crate::Report) {
+    use serde_json::Value;
+
+    let schema = value.get("OTIO_SCHEMA").and_then(Value::as_str).and_then(|s| s.split('.').next()).unwrap_or("");
+    let mut kind = kind;
+    let mut bananav_v1 = bananav_v1;
+    match schema {
+        "Timeline" => {
+            bananav_v1 = value.pointer("/metadata/bananav/version").and_then(Value::as_u64) == Some(1);
+            if let Some(tracks) = value.get_mut("tracks") {
+                normalize_otio_clips(tracks, kind, bananav_v1, report);
+            }
+        }
+        "Track" => {
+            kind = if value.get("kind").and_then(Value::as_str) == Some("Audio") { film::TrackKind::Audio } else { film::TrackKind::Video };
+        }
+        "Clip" => {
+            normalize_otio_clip(value, kind, bananav_v1, report);
+        }
+        _ => {}
+    }
+    for child in value.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten() {
+        normalize_otio_clips(child, kind, bananav_v1, report);
+    }
+}
+
+fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bananav_v1: bool, report: &mut crate::Report) {
+    use film::effect::EffectKind;
+    use serde_json::{Value, json};
+
+    let audio = kind == film::TrackKind::Audio;
+    let level = if bananav_v1 {
+        clip.pointer("/metadata/bananav/event/level").and_then(|v| {
+            let max = if audio { 10_f64.powf(12.0 / 20.0) } else { 1.0 };
+            let level = v.as_f64().filter(|v| (0.0..=max).contains(v));
+            if level.is_none() {
+                report.warn("Invalid BananaV clip level; the imported level was left unchanged");
+            }
+            level
+        })
+    } else {
+        None
+    };
+
+    // The shared importer uses the presence of this key to suppress its OTIO effect warnings.
+    // An explicit null carries no native effects, so let its ordinary warning path run.
+    if let Some(metadata) = clip.pointer_mut("/metadata/filmcraft").and_then(Value::as_object_mut)
+        && metadata.get("effects").is_some_and(Value::is_null)
+    {
+        metadata.remove("effects");
+    }
+
+    let filmcraft = clip.pointer("/metadata/filmcraft");
+    let own_effects = filmcraft.is_some_and(|m| m.get("effects").is_some());
+    let mut effects = None;
+    let mut unmatched = Vec::new();
+    if !own_effects {
+        let eligible_kind = if audio { EffectKind::Audio } else { EffectKind::Video };
+        let mut named = Vec::new();
+        for effect in clip.get("effects").and_then(Value::as_array).into_iter().flatten() {
+            let schema = effect.get("OTIO_SCHEMA").and_then(Value::as_str).unwrap_or("");
+            // The shared reader matches the schema name without its version suffix.
+            if matches!(schema.split('.').next(), Some("LinearTimeWarp" | "FreezeFrame")) {
+                continue;
+            }
+            let name = effect.get("effect_name").and_then(Value::as_str).unwrap_or("effect");
+            if schema == "Effect.1"
+                && let Some(def) = find_effect_of_kind(name, eligible_kind)
+            {
+                named.push((def, effect.get("enabled").and_then(Value::as_bool).unwrap_or(true)));
+            } else {
+                unmatched.push(name.to_owned());
+            }
+        }
+
+        if !named.is_empty() || (!audio && level.is_some()) {
+            let mut list = if audio { film::effect::intrinsic_audio() } else { film::effect::intrinsic_video() };
+            if !audio
+                && let Some(level) = level
+                && let Some(opacity) = list.iter_mut().find(|e| e.effect == "opacity").and_then(|e| e.param_mut("opacity"))
+            {
+                opacity.value = film::ParamValue::Float(level * 100.0);
+            }
+            for (def, enabled) in named {
+                if def.intrinsic
+                    && let Some(intrinsic) = list.iter_mut().find(|e| e.effect == def.id)
+                {
+                    intrinsic.enabled = enabled;
+                } else {
+                    let mut instance = def.instance();
+                    instance.enabled = enabled;
+                    list.push(instance);
+                }
+            }
+            effects = serde_json::to_value(list).ok();
+        }
+    }
+
+    let gain = level.filter(|_| audio && filmcraft.and_then(|m| m.get("gain_db")).and_then(Value::as_f64).is_none());
+    if effects.is_none() && gain.is_none() {
+        return;
+    }
+    let Some(filmcraft) = otio_filmcraft_metadata(clip) else {
+        // The shared reader reports every unsupported effect itself when nothing is written here.
+        report.warn("OTIO clip metadata is not an object; the imported effects and level could not be kept");
+        return;
+    };
+    if let Some(effects) = effects {
+        // This step writes the effect list, so the shared reader stays quiet about unsupported effects.
+        for name in unmatched {
+            report.warn(format!("OTIO effect \"{name}\" is not supported"));
+        }
+        filmcraft.insert("effects".into(), effects);
+    }
+    if let Some(level) = gain {
+        let db = (20.0 * level.log10()).max(film::mixer::FADER_MIN_DB);
+        filmcraft.insert("gain_db".into(), json!(db));
+    }
+}
+
+/// The named effect of one track kind. "Invert" and "Volume" exist for both video and audio, so
+/// the first global match may belong to the other kind.
+fn find_effect_of_kind(name: &str, kind: film::effect::EffectKind) -> Option<&'static film::effect::EffectDef> {
+    film::effect::effect_defs()
+        .iter()
+        .find(|def| def.kind == kind && (def.id.eq_ignore_ascii_case(name) || def.name.eq_ignore_ascii_case(name)))
+        .or_else(|| film::effect::find_effect_by_name(name).filter(|def| def.kind == kind))
+}
+
+/// The clip's `metadata.filmcraft` object. A `null` map or namespace becomes an empty object, as some
+/// exporters write an empty metadata map as null. `None` when either holds another kind of value.
+fn otio_filmcraft_metadata(clip: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    use serde_json::{Value, json};
+
+    let metadata = clip.as_object_mut()?.entry("metadata").or_insert(Value::Null);
+    if metadata.is_null() {
+        *metadata = json!({});
+    }
+    let filmcraft = metadata.as_object_mut()?.entry("filmcraft").or_insert(Value::Null);
+    if filmcraft.is_null() {
+        *filmcraft = json!({});
+    }
+    filmcraft.as_object_mut()
+}
+
 pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut value: serde_json::Value = serde_json::from_str(text).map_err(|e| crate::Error::parse(crate::Format::Otio, e.to_string()))?;
     preserve_legacy_metadata(&mut value);
+    normalize_otio_clips(&mut value, film::TrackKind::Video, false, report);
     let normalized = serde_json::to_string(&value).map_err(|e| crate::Error::Other(e.to_string()))?;
     drop(value);
     let catalog = FilmCatalog;
@@ -749,6 +925,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    report_surround71(&imported.project, report);
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
     }
@@ -782,16 +959,41 @@ type SharedExport =
     fn(&shared::Project, shared::ItemId, &craft_timeline::ExportOptions, &mut craft_timeline::Report, Option<usize>) -> craft_timeline::Result<String>;
 
 /// Read `text` with a shared timeline reader, keeping its report notes, into FilmCraft's model.
-fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report, import: SharedImport) -> crate::Result<crate::Imported> {
+fn import_shared(
+    text: &str,
+    opts: &crate::ImportOptions,
+    report: &mut crate::Report,
+    catalog: &dyn shared::Catalog,
+    import: SharedImport,
+) -> crate::Result<crate::Imported> {
+    let shared_opts = craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog, namespace: "filmcraft" };
+    let mut shared_report = craft_timeline::Report::default();
+    let result = import(text, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
+    merge_report(report, shared_report);
+    into_film(result.map_err(convert_error)?, report)
+}
+
+/// Convert a shared reader's result into FilmCraft's model, reporting what it has no place for.
+fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
+    let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    read_reference_signs(&mut project);
+    report_surround71(&imported.project, report);
+    Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+}
+
+/// Read a Premiere Pro project (gzip or plain XML bytes) with `craft-prproj` into FilmCraft's model.
+pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let catalog = FilmCatalog;
     let shared_opts =
         craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog: &catalog, namespace: "filmcraft" };
     let mut shared_report = craft_timeline::Report::default();
-    let result = import(text, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
+    let result = craft_prproj::import_with_report_limit(bytes, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
-    let imported = result.map_err(convert_error)?;
-    let project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
-    Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+    let imported = result.map_err(|e| match e {
+        craft_prproj::Error::Parse { format, message } => crate::Error::Parse { format, message },
+        craft_prproj::Error::Empty => crate::Error::Empty,
+    })?;
+    into_film(imported, report)
 }
 
 /// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
@@ -804,7 +1006,12 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
-    let project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
+    warn_mono_convolution_reverb(project, seq, report);
+    warn_saved_convolution_room_size(project, seq, report);
+    warn_saved_light_leaks(project, seq, report);
+    warn_saved_fft_curves(project, seq, report);
+    let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
+    write_reference_signs(&mut project);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -818,6 +1025,145 @@ fn export_shared(
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     result.map_err(convert_error)
+}
+
+/// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
+/// from the reference do. An instance saved before FilmCraft took them (no flag) is written with
+/// its affected values negated, keyframes included, so the file turns the same way (for Lens
+/// Distortion the strength and decentering also differ, which the export warns about). Such a Lens
+/// Distortion is written with Fill Alpha off, as it renders. The flag
+/// itself is not written: these formats carry declared parameters only. OTIO keeps the whole
+/// instance, flag and all, and does not come through here.
+fn write_reference_signs(project: &mut shared::Project) {
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in seq.video_tracks.iter_mut().chain(seq.audio_tracks.iter_mut()) {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if matches!(e.params.get(film::effect::REFERENCE_SIGN).map(|p| &p.value), Some(shared::ParamValue::Bool(true))) {
+                    continue;
+                }
+                if e.effect == "lens_distortion" {
+                    e.params.entry("fill_alpha".to_string()).or_insert_with(|| shared::Param::new(shared::ParamValue::Bool(false)));
+                }
+                for id in film::effect::reference_sign_params(&e.effect) {
+                    let Some(p) = e.params.get_mut(*id) else { continue };
+                    for v in std::iter::once(&mut p.value).chain(p.keyframes.iter_mut().map(|k| &mut k.value)) {
+                        if let shared::ParamValue::Float(x) = v {
+                            *x = -*x;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
+/// reference's directions, so every instance read from them carries the flag. Convolution Reverb
+/// and Light Leaks also load with their current processing model.
+fn read_reference_signs(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if !film::effect::reference_sign_params(&e.effect).is_empty() {
+                    e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                // the reference keeps the channels of a Convolution Reverb apart (#6503)
+                if e.effect == "convolution_reverb" {
+                    e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                    e.params.insert(film::effect::CONVOLUTION_ROOM_DECAY.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == "light_leaks" {
+                    e.params.insert(film::effect::REFERENCE_LIGHT_LEAKS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == "fft_filter" {
+                    e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// A Convolution Reverb saved before FilmCraft kept the channels apart (no `reference_stereo` flag)
+/// sums its input to mono. These formats have no place for the flag, and their readers keep the
+/// channels apart, so the reverb comes back different. One note covers all of them.
+fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let mono = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "convolution_reverb" && !matches!(e.params.get(film::effect::REFERENCE_STEREO).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        })
+    });
+    if mono {
+        report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+fn warn_saved_convolution_room_size(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "convolution_reverb"
+                && !e.uses_convolution_room_decay()
+                && e.param("room_size").is_some_and(|p| {
+                    p.value.as_f64().is_some_and(|size| size < 100.0) || p.keyframes.iter().any(|key| key.value.as_f64().is_some_and(|size| size < 100.0))
+                })
+        })
+    });
+    if legacy {
+        report.warn("A saved Convolution Reverb changes the timing of its reflections with Room Size. This format will use the setting for decay. Use a FilmCraft project or OTIO to keep the original timing.");
+    }
+}
+
+fn warn_saved_light_leaks(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq)
+        .into_iter()
+        .filter_map(|id| project.sequence(id))
+        .any(|q| q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| e.effect == "light_leaks" && !e.uses_light_leak_washes()));
+    if legacy {
+        report.warn("A saved Light Leaks effect will look different when this file is opened. Use a FilmCraft project or OTIO to keep its original look.");
+    }
+}
+
+fn warn_saved_fft_curves(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "fft_filter"
+                && !e.uses_linear_fft_hz()
+                && e.param("interp")
+                    .is_none_or(|p| p.value == film::ParamValue::Choice(0) || p.keyframes.iter().any(|key| key.value == film::ParamValue::Choice(0)))
+        })
+    });
+    if legacy {
+        report.warn("A saved FFT Filter curve may change when this file is opened. Use a FilmCraft project or OTIO to keep its original sound.");
+    }
+}
+
+/// `root` and every sequence its clips reach (nested sequence items, subclip parents), each once,
+/// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe
+/// through the visited set alone, with no depth cap: `to_project` writes a nested child at any depth.
+/// Same signature and semantics as `written_sequences` in PR #6488, so the two merge to one.
+fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut level = vec![root];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            match project.items.get(&id).map(|i| &i.kind) {
+                Some(film::ItemKind::Sequence(q)) => {
+                    out.push(id);
+                    next.extend(q.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)));
+                }
+                Some(film::ItemKind::Subclip { parent, .. }) => next.push(*parent),
+                _ => {}
+            }
+        }
+        level = next;
+    }
+    out
 }
 
 /// Warn when a connected clip's `lane` is not an `i32`.
@@ -1064,33 +1410,217 @@ fn write_fcpxml_adjust_conform(project: &film::Project, seq: film::ItemId, text:
     }
 }
 
+/// The catalog FCPXML is read with. The shared reader takes only the values of parameters that
+/// default to a number, so an effect's on/off switches are declared as numbers here, with NaN for
+/// "the file doesn't carry this one"; [`read_fcpxml_toggles`] turns them back into switches.
+struct FcpxmlCatalog;
+impl FcpxmlCatalog {
+    fn toggles_as_numbers(mut def: shared::EffectDef) -> shared::EffectDef {
+        if !def.intrinsic {
+            for p in &mut def.params {
+                if matches!(p.default, shared::ParamValue::Bool(_)) {
+                    p.default = shared::ParamValue::Float(f64::NAN);
+                }
+            }
+        }
+        def
+    }
+}
+impl shared::Catalog for FcpxmlCatalog {
+    fn effect(&self, id: &str) -> Option<shared::EffectDef> {
+        FilmCatalog.effect(id).map(Self::toggles_as_numbers)
+    }
+    fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
+        FilmCatalog.effect_by_name(name).map(Self::toggles_as_numbers)
+    }
+    fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
+        FilmCatalog.generator_by_name(name)
+    }
+    fn intrinsic(&self, kind: shared::TrackKind) -> Vec<shared::EffectInstance> {
+        FilmCatalog.intrinsic(kind)
+    }
+}
+
+/// The other half of [`FcpxmlCatalog`]. A switch the file doesn't carry (files from older builds
+/// carry none) takes the definition's default, except Dynamics', which takes the value a saved
+/// instance without the field has (its Compressor switch started on).
+fn read_fcpxml_toggles(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()).chain(track.transitions.iter_mut().map(|t| &mut t.effect)) {
+                let Some(def) = e.def() else { continue };
+                for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
+                    // Only Dynamics' Compressor switch changed its default here, and main's exports
+                    // carry none, so every other switch keeps the definition's default as on main
+                    // (the Notch Filter's `_on` and Lens Distortion's `fill_alpha` have saved-instance
+                    // fallbacks that must not apply to a file).
+                    let missing = if e.effect == "dynamics_rack" { e.missing_value(pd).clone() } else { pd.default.clone() };
+                    if let Some(p) = e.param_mut(pd.id)
+                        && let film::ParamValue::Float(x) = p.value
+                    {
+                        p.value = if x.is_nan() { missing } else { film::ParamValue::Bool(x >= 0.5) };
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The shared FCPXML writer writes numeric parameters only, so declared on/off switches go to it
+/// as 0 and 1.
+fn write_fcpxml_with_toggles(
+    project: &shared::Project,
+    seq: shared::ItemId,
+    opts: &craft_timeline::ExportOptions,
+    report: &mut craft_timeline::Report,
+    limit: Option<usize>,
+) -> craft_timeline::Result<String> {
+    let mut project = project.clone();
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in seq.video_tracks.iter_mut().chain(seq.audio_tracks.iter_mut()) {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                let Some(def) = film::find_effect(&e.effect).filter(|d| !d.intrinsic) else { continue };
+                for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
+                    let Some(p) = e.params.get_mut(pd.id) else { continue };
+                    for v in std::iter::once(&mut p.value).chain(p.keyframes.iter_mut().map(|k| &mut k.value)) {
+                        if let shared::ParamValue::Bool(b) = *v {
+                            *v = shared::ParamValue::Float(f64::from(u8::from(b)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    craft_timeline::fcpxml::export_with_report_limit(&project, seq, opts, report, limit)
+}
+
 pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let mut imported = import_shared(text, opts, report, craft_timeline::fcpxml::import_with_report_limit)?;
+    let mut imported = import_shared(text, opts, report, &FcpxmlCatalog, craft_timeline::fcpxml::import_with_report_limit)?;
+    read_fcpxml_toggles(&mut imported.project);
     report_unusable_fcpxml_lanes(text, report);
     apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
 }
+/// The sequences an export of `root` writes: `root` and the sequences nested in it, each once. The XML
+/// writers write a nested child at any depth, so the visited set is the only limit. A sequence nothing
+/// reachable uses is not written.
+fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut level = vec![root];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(film::ItemKind::Sequence(s)) = project.item(id).map(|i| &i.kind) else { continue };
+            next.extend(s.all_tracks().flat_map(|t| &t.items).map(|it| it.item));
+            out.push(&**s);
+        }
+        level = next;
+    }
+    out
+}
+
+/// Warns about what a Lens Distortion loses in an FCP7 XML or FCPXML export of `seq` (#6510), in every
+/// sequence the file holds. An instance saved before the reference model has no flag: the file carries
+/// its values, but a file read back is a new instance, which bends and decentres by the reference
+/// model, so the picture differs. FCPXML also carries number parameters only, so Fill Alpha and Fill
+/// Color do not come through: a file read back has Fill Alpha on with a white fill. A missing Fill
+/// Alpha counts as off, as it renders.
+fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
+    let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
+    for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+        if e.effect != "lens_distortion" {
+            continue;
+        }
+        let used = |id: &str| e.param(id).is_some_and(|p| p.is_animated() || p.value.as_f64().is_some_and(|v| v != 0.0));
+        let old = !e.has_reference_flag();
+        let moves = ["curvature", "v_decentering", "h_decentering"].into_iter().any(used);
+        picture += u32::from(old && moves);
+        let alpha_off = e.param("fill_alpha").map_or(old, |p| p.value.as_bool() == Some(false));
+        // the stored colour and every key: a colour animated from white to red is tinted though its stored value is white
+        let tinted = e
+            .param("fill_color")
+            .is_some_and(|p| std::iter::once(&p.value).chain(p.keyframes.iter().map(|k| &k.value)).any(|v| v.as_color().is_some_and(|c| c != [1.0; 4])));
+        fill += u32::from(if old { moves } else { alpha_off || tinted });
+        animated_fill += u32::from(!old && tinted && e.param("fill_color").is_some_and(|p| p.is_animated()));
+    }
+    if picture > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "A Lens Distortion saved before FilmCraft matched the reference keeps its values in this file, but a file read back bends and decentres by the reference model: the picture differs.",
+            picture,
+        );
+    }
+    if fcpxml && fill > 0 {
+        report.push_n(crate::Level::Warning, "FCPXML cannot hold Lens Distortion's Fill Alpha or Fill Color: they come back as on and white.", fill);
+    }
+    // FCP7 XML keeps a static Fill Color, but writes no keys for a colour: it comes back as the stored value, not animated
+    if !fcpxml && animated_fill > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FCP7 XML cannot hold Lens Distortion's animated Fill Color: the file keeps the stored colour without its keyframes.",
+            animated_fill,
+        );
+    }
+}
+
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
-    let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
+    warn_lens_export_loss(project, seq, true, report);
+    let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
+    import_shared(text, opts, report, &FilmCatalog, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    warn_lens_export_loss(project, seq, false, report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 7.1 track becomes a stereo one: the import warns once per track,
+    /// and says nothing about the other layouts.
+    #[test]
+    fn surround71_tracks_are_reported() {
+        let mut project = shared::Project::new("p");
+        let mut seq = shared::Sequence::new(shared::SequenceSettings::default());
+        for (n, channels) in [shared::AudioChannels::Surround71, shared::AudioChannels::Surround51, shared::AudioChannels::Surround71].into_iter().enumerate() {
+            let mut track = shared::Track::new(shared::TrackId(n as u64 + 1), shared::TrackKind::Audio, format!("A{}", n + 1));
+            track.channels = channels;
+            seq.audio_tracks.push(track);
+        }
+        project.add_item("s", shared::Label::Iris, shared::ItemKind::Sequence(Box::new(seq)), None);
+        let mut report = crate::Report::default();
+        report_surround71(&project, &mut report);
+        let warnings: Vec<_> = report.warnings().map(|w| (w.message.contains("7.1"), w.count)).collect();
+        assert_eq!(warnings, [(true, 2)], "{report}");
+        let converted = from_project(&project).unwrap();
+        let tracks: Vec<_> = converted.items.values().filter_map(|i| i.as_sequence()).flat_map(|q| q.audio_tracks.iter().map(|t| t.channels)).collect();
+        assert_eq!(tracks, [film::AudioChannels::Stereo, film::AudioChannels::Surround51, film::AudioChannels::Stereo]);
+
+        let mut stereo = shared::Project::new("p");
+        let mut seq = shared::Sequence::new(shared::SequenceSettings::default());
+        seq.audio_tracks.push(shared::Track::new(shared::TrackId(1), shared::TrackKind::Audio, "A1".into()));
+        stereo.add_item("s", shared::Label::Iris, shared::ItemKind::Sequence(Box::new(seq)), None);
+        let mut quiet = crate::Report::default();
+        report_surround71(&stereo, &mut quiet);
+        assert!(quiet.is_empty(), "{quiet}");
+    }
 
     #[test]
     fn unusable_fcpxml_lanes_are_reported() {
@@ -1169,6 +1699,7 @@ mod tests {
             post_fader: false,
             essential: false,
             layer: None,
+            analysis: None,
         };
         effect.post_fader = true;
         let mut param = film::Param::new(film::ParamValue::Curve(vec![[0.25, 0.75]]));
@@ -1205,15 +1736,222 @@ mod tests {
             assert_eq!(converted.name, "marker");
         }
     }
+    fn import_external_otio(
+        version: u64,
+        kind: &str,
+        level: serde_json::Value,
+        effects: serde_json::Value,
+        filmcraft: serde_json::Value,
+    ) -> (film::TrackItem, crate::Report) {
+        use serde_json::json;
+        let doc = json!({
+            "OTIO_SCHEMA": "Timeline.1",
+            "metadata": {"bananav": {"version": version}},
+            "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [{
+                "OTIO_SCHEMA": "Track.1", "kind": kind, "children": [{
+                    "OTIO_SCHEMA": "Clip.2", "name": "External clip",
+                    "metadata": {"bananav": {"event": {"level": level}}, "filmcraft": filmcraft},
+                    "effects": effects,
+                    "source_range": {
+                        "OTIO_SCHEMA": "TimeRange.1",
+                        "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 25, "value": 0},
+                        "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 25, "value": 25}
+                    },
+                    "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "target_url": "file:///tmp/source.mov"}},
+                    "active_media_reference_key": "DEFAULT_MEDIA"
+                }]
+            }]}
+        });
+        let (imported, report) = crate::import(doc.to_string().as_bytes(), crate::Format::Otio, None).unwrap();
+        let seq = imported.project.sequence(imported.sequences[0]).unwrap();
+        let track = if kind == "Audio" { &seq.audio_tracks[0] } else { &seq.video_tracks[0] };
+        (track.items[0].clone(), report)
+    }
+
     #[test]
-    fn shared_reader_matches_legacy_plain_clip_timing() {
+    fn otio_import_keeps_named_effects_and_bananav_video_opacity() {
+        use serde_json::json;
+        let (clip, report) = import_external_otio(
+            1,
+            "Video",
+            json!(0.5),
+            json!([
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"},
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"},
+                {"OTIO_SCHEMA": "LinearTimeWarp.1", "time_scalar": 1.5}
+            ]),
+            json!({}),
+        );
+        assert!(clip.effect("gaussian_blur").is_some());
+        assert_eq!(clip.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 50.0);
+        assert_eq!(clip.speed, 1.5);
+        assert!(report.entries.iter().any(|e| e.message.contains("Unknown plugin")));
+        assert!(!report.entries.iter().any(|e| e.message.contains("Gaussian Blur")));
+    }
+
+    #[test]
+    fn otio_import_keeps_bypassed_effects_disabled() {
+        use serde_json::json;
+        for namespace in [json!({}), json!(null)] {
+            let (clip, _) = import_external_otio(
+                0,
+                "Video",
+                json!(null),
+                json!([
+                    {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur", "enabled": false},
+                    {"OTIO_SCHEMA": "Effect.1", "effect_name": "Opacity", "enabled": false}
+                ]),
+                namespace,
+            );
+            assert!(!clip.effect("gaussian_blur").unwrap().enabled);
+            assert!(!clip.effect("opacity").unwrap().enabled);
+            assert_eq!(clip.effects.iter().filter(|e| e.effect == "opacity").count(), 1);
+        }
+        // a clip whose metadata map is written as null keeps its named effects too
+        let mut clip = json!({"metadata": null, "effects": [{"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur", "enabled": false}]});
+        super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut crate::Report::default());
+        let effects = clip.pointer("/metadata/filmcraft/effects").and_then(serde_json::Value::as_array).expect("imported effects");
+        assert!(effects.iter().any(|e| e["effect"] == "gaussian_blur" && e["enabled"] == false));
+    }
+
+    #[test]
+    fn otio_import_reads_bananav_v1_audio_gain_and_keeps_native_values() {
+        use serde_json::json;
+        // an unsupported effect next to a BananaV gain is still reported
+        let unknown = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"}]);
+        let (half, report) = import_external_otio(1, "Audio", json!(0.5), unknown, json!({}));
+        assert!(report.entries.iter().any(|e| e.message.contains("Unknown plugin")));
+        assert_eq!(half.gain_db, 20.0 * 0.5_f64.log10());
+        let (silent, _) = import_external_otio(1, "Audio", json!(0.0), json!([]), json!({}));
+        assert_eq!(silent.gain_db, film::mixer::FADER_MIN_DB);
+        let (future, _) = import_external_otio(2, "Audio", json!(0.5), json!([]), json!({}));
+        assert_eq!(future.gain_db, 0.0);
+        let (invalid, report) = import_external_otio(1, "Audio", json!("0.5"), json!([]), json!({}));
+        assert_eq!(invalid.gain_db, 0.0);
+        assert!(report.entries.iter().any(|e| e.message.contains("Invalid BananaV clip level")));
+
+        let (native, _) = import_external_otio(1, "Audio", json!(0.5), json!([]), json!({"gain_db": 4.0}));
+        assert_eq!(native.gain_db, 4.0);
+        let mut own_effects = film::effect::intrinsic_video();
+        own_effects.iter_mut().find(|e| e.effect == "opacity").unwrap().param_mut("opacity").unwrap().value = film::ParamValue::Float(75.0);
+        let (native, _) = import_external_otio(1, "Video", json!(0.5), json!([]), json!({"effects": own_effects}));
+        assert_eq!(native.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 75.0);
+    }
+
+    #[test]
+    fn otio_import_treats_null_native_effects_as_absent() {
+        use serde_json::json;
+        let unknown = json!({"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"});
+        let blur = json!({"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"});
+        for with_blur in [false, true] {
+            let effects = if with_blur { json!([unknown, blur]) } else { json!([unknown]) };
+            let (clip, report) = import_external_otio(0, "Video", json!(null), effects, json!({"effects": null}));
+            assert_eq!(clip.effect("gaussian_blur").is_some(), with_blur);
+            assert_eq!(report.entries.iter().filter(|e| e.message.contains("Unknown plugin")).map(|e| e.count).sum::<u32>(), 1);
+        }
+    }
+
+    #[test]
+    fn otio_import_uses_bananav_level_when_native_gain_is_not_numeric() {
+        use serde_json::json;
+        for gain in [json!(null), json!("4.0")] {
+            let (clip, _) = import_external_otio(1, "Audio", json!(0.5), json!([]), json!({"gain_db": gain}));
+            assert_eq!(clip.gain_db, 20.0 * 0.5_f64.log10());
+        }
+    }
+
+    #[test]
+    fn otio_import_resolves_shared_effect_names_within_the_track_kind() {
+        use serde_json::json;
+        let invert = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Invert"}]);
+        let (audio, report) = import_external_otio(0, "Audio", json!(null), invert.clone(), json!({}));
+        assert!(audio.effect("invert_a").is_some());
+        assert!(audio.effect("invert").is_none());
+        assert!(!report.entries.iter().any(|e| e.message.contains("Invert")));
+        let (video, report) = import_external_otio(0, "Video", json!(null), invert, json!({}));
+        assert!(video.effect("invert").is_some());
+        assert!(video.effect("invert_a").is_none());
+        assert!(!report.entries.iter().any(|e| e.message.contains("Invert")));
+        // a video-only name on an audio clip stays unsupported
+        let (audio, report) = import_external_otio(0, "Audio", json!(null), json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"}]), json!({}));
+        assert!(audio.effect("gaussian_blur").is_none());
+        assert!(report.entries.iter().any(|e| e.message.contains("Gaussian Blur")));
+    }
+
+    #[test]
+    fn otio_import_accepts_unversioned_time_warp_schemas_next_to_named_effects() {
+        use serde_json::json;
+        let (clip, report) = import_external_otio(
+            0,
+            "Video",
+            json!(null),
+            json!([
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"},
+                {"OTIO_SCHEMA": "LinearTimeWarp", "time_scalar": 2.0}
+            ]),
+            json!({}),
+        );
+        assert!(clip.effect("gaussian_blur").is_some());
+        assert_eq!(clip.speed, 2.0);
+        assert!(!report.entries.iter().any(|e| e.message.contains("not supported")));
+        let (clip, report) = import_external_otio(
+            0,
+            "Video",
+            json!(null),
+            json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Opacity"}, {"OTIO_SCHEMA": "FreezeFrame"}]),
+            json!({}),
+        );
+        assert!(clip.frame_hold.is_some());
+        assert!(!report.entries.iter().any(|e| e.message.contains("not supported")));
+    }
+
+    #[test]
+    fn otio_import_reports_clip_metadata_that_cannot_hold_imported_effects() {
+        use serde_json::json;
+        let effects = json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"}, {"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"}]);
+        let times = |report: &crate::Report, text: &str| report.entries.iter().filter(|e| e.message.contains(text)).map(|e| e.count).sum::<u32>();
+        for metadata in [json!("text"), json!([1])] {
+            let mut clip = json!({"OTIO_SCHEMA": "Clip.2", "metadata": metadata, "effects": effects});
+            let mut report = crate::Report::default();
+            super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut report);
+            assert_eq!(times(&report, "could not be kept"), 1);
+            assert_eq!(times(&report, "Unknown plugin"), 0);
+        }
+        // the same for a FilmCraft namespace that is not an object
+        let mut clip = json!({"OTIO_SCHEMA": "Clip.2", "metadata": {"filmcraft": "text"}, "effects": effects});
+        let mut report = crate::Report::default();
+        super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut report);
+        assert_eq!(times(&report, "could not be kept"), 1);
+        // a clip that keeps its effects reports nothing as lost
+        let mut clip = json!({"OTIO_SCHEMA": "Clip.2", "metadata": null, "effects": effects});
+        let mut report = crate::Report::default();
+        super::normalize_otio_clip(&mut clip, film::TrackKind::Video, false, &mut report);
+        assert_eq!(times(&report, "could not be kept"), 0);
+        assert_eq!(times(&report, "Unknown plugin"), 1);
+    }
+
+    #[test]
+    fn an_otio_seven_one_audio_track_imports_as_an_unknown_layout_did() {
+        let track = |channels: &str| {
+            let meta = if channels.is_empty() { String::new() } else { format!(r#","metadata":{{"filmcraft":{{"channels":"{channels}"}}}}"#) };
+            let doc = format!(
+                r#"{{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{{"OTIO_SCHEMA":"Stack.1","children":[{{"OTIO_SCHEMA":"Track.1","kind":"Audio","children":[]{meta}}}]}}}}"#
+            );
+            let imported = import_otio(&doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+            imported.project.sequence(imported.sequences[0]).unwrap().audio_tracks[0].channels
+        };
+        assert_eq!(track("Surround71"), track(""), "a 7.1 track keeps the layout an unnamed one gets");
+        assert_eq!(track("Surround51"), film::AudioChannels::Surround51);
+    }
+    #[test]
+    fn otio_import_preserves_plain_clip_timing() {
         let doc = r#"{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{"OTIO_SCHEMA":"Stack.1","children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[{"OTIO_SCHEMA":"Clip.2","name":"A","source_range":{"OTIO_SCHEMA":"TimeRange.1","start_time":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":12},"duration":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":48}},"media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"file:///tmp/a.mov"}},"active_media_reference_key":"DEFAULT_MEDIA"}]}]}}"#;
-        let opts = crate::ImportOptions::default();
-        let old = crate::otio::import(doc, &opts, &mut crate::Report::default()).unwrap();
-        let new = import_otio(doc, &opts, &mut crate::Report::default()).unwrap();
-        let old_clip = &old.project.sequence(old.sequences[0]).unwrap().video_tracks[0].items[0];
-        let new_clip = &new.project.sequence(new.sequences[0]).unwrap().video_tracks[0].items[0];
-        assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
+        let imported = import_otio(doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+        let clip = &imported.project.sequence(imported.sequences[0]).unwrap().video_tracks[0].items[0];
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        assert_eq!(clip.start, Tick::ZERO);
+        assert_eq!(clip.duration, rate.tick_of(48));
+        assert_eq!(clip.source_in, rate.tick_of(12));
     }
     #[test]
     fn shared_fcpxml_reader_matches_legacy_plain_clip_timing() {
@@ -1226,14 +1964,14 @@ mod tests {
         assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
     }
     #[test]
-    fn shared_fcp7_reader_matches_legacy_plain_clip_timing() {
+    fn fcp7_import_preserves_plain_clip_timing() {
         let doc = r#"<xmeml version="4"><sequence id="s"><name>S</name><rate><timebase>24</timebase></rate><media><video><track><clipitem id="c"><name>A</name><start>0</start><end>48</end><in>12</in><out>60</out><file id="f"><name>a.mov</name><pathurl>file:///tmp/a.mov</pathurl><media><video/></media></file></clipitem></track></video></media></sequence></xmeml>"#;
-        let opts = crate::ImportOptions::default();
-        let old = crate::fcp7::import(doc, &opts, &mut crate::Report::default()).unwrap();
-        let new = import_fcp7(doc, &opts, &mut crate::Report::default()).unwrap();
-        let old_clip = &old.project.sequence(old.sequences[0]).unwrap().video_tracks[0].items[0];
-        let new_clip = &new.project.sequence(new.sequences[0]).unwrap().video_tracks[0].items[0];
-        assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
+        let imported = import_fcp7(doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+        let clip = &imported.project.sequence(imported.sequences[0]).unwrap().video_tracks[0].items[0];
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        assert_eq!(clip.start, Tick::ZERO);
+        assert_eq!(clip.duration, rate.tick_of(48));
+        assert_eq!(clip.source_in, rate.tick_of(12));
     }
     #[test]
     fn exported_metadata_keeps_legacy_settings_and_media_info() {

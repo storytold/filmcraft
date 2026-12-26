@@ -20,11 +20,11 @@ struct Driver {
 impl Driver {
     fn new(notice: Option<Notice>) -> Self {
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(Session::default()).with_control(rx);
+        let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default()).with_control(rx);
         app.notice = notice;
         // The window hosts the craft runtime now: a harness that drives frames without installing it
         // headless panics ("the runtime plugin's hooks did not run for the previous pass").
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
+        let harness = crate::support::harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
             app
         });

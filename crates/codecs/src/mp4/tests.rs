@@ -2,6 +2,30 @@ use super::*;
 use filmcraft_isobmff::{Brand, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_media::FrameRequest;
 
+#[test]
+fn raw_mov_depth_controls_alpha_and_channel_order() {
+    let argb = [0, 11, 22, 33, 128, 44, 55, 66];
+    let rgb = [11, 22, 33, 44, 55, 66];
+    for (depth, data, expected) in [(32, argb.as_slice(), [11, 22, 33, 0, 44, 55, 66, 128]), (24, rgb.as_slice(), [11, 22, 33, 255, 44, 55, 66, 255])] {
+        // Use the writer's plain visual sample entry, then retype it as raw video as in aic_mov.
+        let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+        entry.video.as_mut().expect("video").depth = depth;
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+        let track = mux.add_track(TrackConfig::new(entry, 25)).expect("track");
+        mux.write_sample(track, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        let mut bytes = mux.finish().expect("finish").into_inner();
+        let at = bytes.windows(4).position(|w| w == b"stsd").expect("stsd") + 16;
+        assert_eq!(&bytes[at..at + 4], b"apch");
+        bytes[at..at + 4].copy_from_slice(b"raw ");
+
+        let source = Mp4Source::open("raw.mov", bytes.into()).expect("open");
+        assert_eq!(source.info().video.as_ref().expect("video").has_alpha, depth == 32);
+        let frame = source.video_frame(FrameRequest::full(Tick::ZERO)).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(pixels.as_slice(), expected);
+    }
+}
+
 /// A one-frame 64×32 ProRes MOV (bright left half, dark right half) whose `tkhd` matrix is
 /// replaced by `matrix` — built here, no media files.
 fn rotated_mov(matrix: [i32; 9]) -> Arc<[u8]> {
@@ -60,8 +84,10 @@ fn duration_follows_the_edit_list() {
     // a one-frame empty edit, then all four frames: five frames, and the last one is there
     let delayed = vec![Edit { segment_duration: 40, media_time: -1, media_rate: 0x10000 }, Edit { segment_duration: 160, media_time: 0, media_rate: 0x10000 }];
     let s = Mp4Source::open("delayed.mov", mov_with_edits(delayed)).expect("open");
-    assert_eq!(frames(&s), 5);
-    assert!(s.video_frame(FrameRequest::full(Tick::from_rational(4, 1, 25))).is_ok());
+    // the edit list spans five frames, but the presentation is rebased to the first picture,
+    // so four frames play and the last one is there (review on #1289)
+    assert_eq!(frames(&s), 4);
+    assert!(s.video_frame(FrameRequest::full(Tick::from_rational(3, 1, 25))).is_ok());
     // hostile segment durations fall back to the media duration instead of wrapping
     let huge = vec![Edit { segment_duration: u64::MAX, media_time: 0, media_rate: 0x10000 }];
     assert_eq!(frames(&Mp4Source::open("huge.mov", mov_with_edits(huge)).expect("open")), 4);
@@ -123,6 +149,58 @@ fn an_edit_rounded_to_the_movie_timescale_keeps_the_last_frame() {
     assert_eq!(frames(&open(5, dwell)), 4);
     let past = vec![Edit { segment_duration: 208, media_time: 99, media_rate: 0x10000 }];
     assert_eq!(frames(&open(5, past)), 4);
+}
+
+/// A file cut short before the part its edit list plays (a stream copy that starts at a later
+/// point, cut early) holds nothing to play. It opened as a clip of no length, placed like a still
+/// (review on #5818), or of the sliver the picture before that part runs into it; it fails to open
+/// now. Cut after that point, it opens with what it holds.
+#[test]
+fn a_file_cut_before_the_part_it_plays_fails_to_open() {
+    use filmcraft_isobmff::Edit;
+    // eight frames at 25 fps (two ticks each), the edit list playing from the middle of the third
+    // (movie timescale 1000 ms)
+    let fr = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+    let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&fr).expect("encode");
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+    let mut cfg = TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 50);
+    cfg.edits = vec![Edit { segment_duration: 220, media_time: 5, media_rate: 0x10000 }];
+    let t = mux.add_track(cfg).expect("track");
+    for _ in 0..8 {
+        mux.write_sample(t, WriteSample { data: &data, duration: 2, composition_offset: 0, is_sync: true }).expect("sample");
+    }
+    let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
+    let start = |k: usize| Mp4Source::open("whole.mov", whole.clone().into()).expect("open").file.tracks[0].samples[k].offset as usize;
+    // cut inside the third frame, the two frames it holds end before the part played; inside the
+    // fourth, the third runs half a frame into it
+    for k in [2, 3] {
+        let err = Mp4Source::open("cut.mov", whole[..start(k) + 1].to_vec().into()).err().expect("a file cut before the part it plays fails to open");
+        assert!(err.to_string().contains("cut short"), "cut inside frame {k}: {err}");
+    }
+    // cut inside the fifth frame: the fourth plays
+    let s = Mp4Source::open("cut.mov", whole[..start(4) + 1].to_vec().into()).expect("open");
+    assert!(s.info().duration > Tick::ZERO);
+}
+
+/// A file cut short can lose every picture of its first video track and hold the next one's. The
+/// source plays the next one, and names it, so that a reader that decodes the file's video itself
+/// (the browser's) decodes the same track.
+#[test]
+fn a_cut_file_plays_and_names_the_first_video_track_it_holds_pictures_of() {
+    let frame = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+    let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&frame).expect("encode");
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+    let [lost, held] = [0, 1].map(|_| mux.add_track(TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 25)).expect("track"));
+    for track in [held, lost] {
+        mux.write_sample(track, WriteSample { data: &data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    }
+    let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
+    let open = |bytes: &[u8]| Mp4Source::open("two.mov", bytes.into()).expect("open");
+    let source = open(&whole);
+    assert_eq!(source.video_track(), Some(0), "the whole file");
+    let cut = open(&whole[..source.file.tracks[0].samples[0].offset as usize + 1]);
+    assert_eq!(cut.video_track(), Some(1), "cut inside the first track's only picture");
+    cut.video_frame(FrameRequest::full(Tick::ZERO)).expect("the second track's picture");
 }
 
 /// #714: a video track without an edit list whose pictures carry a composition delay (B-frame
@@ -442,6 +520,76 @@ fn prores_alpha_comes_from_the_frame_header() {
     }
 }
 
+/// DNx and ProRes say in their first frame header what their sample entry doesn't: which DNx it
+/// is, the pixel format and whether the frames carry alpha. A first frame still being fetched fails
+/// the open, which the media pool and the web import retry once the bytes are there, instead of
+/// opening with the entry's defaults; the retried open has what a desktop open has. One that can't
+/// be read opens with the defaults.
+#[test]
+fn a_dnx_or_prores_first_frame_being_fetched_fails_the_open() {
+    use crate::tests::FetchingOnce;
+    use craft_video::{dnx, prores};
+    use filmcraft_media::{pending, reader::open_reader};
+    let picture = dnx::Frame::new(64, 32, dnx::ChromaFormat::Yuv422, 10, false);
+    let picture = dnx::Encoder::new(dnx::Profile::Hqx, 64, 32).expect("encoder").encode(&picture).expect("encode");
+    let movies = [
+        ("DNxHR HQX", crate::tests::one_sample_mp4(SampleEntry::dnx(FourCc(*b"AVdh"), 64, 32), &picture)),
+        ("ProRes 4444 with alpha", prores_mov(prores::Profile::P4444, b"ap4h", prores::ChromaFormat::Yuv444, true)),
+    ];
+    let info = |s: &dyn MediaSource| s.info().video.as_ref().map(|v| (v.codec.clone(), v.pixel_format.clone(), v.has_alpha));
+    for (what, bytes) in movies {
+        let desktop = info(&Mp4Source::open("clip.mov", bytes.clone()).expect("open"));
+        let at = filmcraft_isobmff::open(&bytes[..]).expect("index").tracks[0].samples[0].offset;
+        let fetching = Arc::new(FetchingOnce::new(bytes.clone(), at));
+        let _ = pending::take();
+        assert!(open_reader("clip.mov", fetching.clone(), &crate::reader_openers(), &[]).is_err(), "{what}: opened while its first frame was being fetched");
+        assert!(pending::take(), "{what}: the deferred read is left for the caller to retry");
+        let source = open_reader("clip.mov", fetching, &crate::reader_openers(), &[]).expect("open once the frame is there");
+        assert_eq!(info(&*source), desktop, "{what}: the retried open");
+        let oversized = Arc::new(NeverFetched { bytes: with_first_sample_size(&bytes, crate::MAX_SAMPLE_BYTES as u32 + 1), at });
+        let source = open_reader("clip.mov", oversized, &crate::reader_openers(), &[]).expect("a first frame over the size limit isn't waited for");
+        assert!(!pending::take(), "{what}: nothing is left to retry");
+        assert!(info(&*source).is_some_and(|unread| Some(unread) != desktop), "{what}: over the size limit, opened with the entry's defaults");
+        let damaged = Arc::new(FetchingOnce::failing(bytes, at, || std::io::Error::other("a damaged disk")));
+        let source = open_reader("clip.mov", damaged, &crate::reader_openers(), &[]).expect("a first frame that can't be read doesn't fail the open");
+        assert!(info(&*source).is_some_and(|unread| Some(unread) != desktop), "{what}: opened with the entry's defaults");
+    }
+}
+
+/// A reader for a file of `bytes` padded past the size limit, which reads as zeros: its first frame
+/// at `at` is inside the file and its bytes never arrive, so an open that waited for them would
+/// never be served.
+struct NeverFetched {
+    bytes: Arc<[u8]>,
+    at: u64,
+}
+
+impl filmcraft_media::reader::ByteReader for NeverFetched {
+    fn len(&self) -> u64 {
+        self.bytes.len() + crate::MAX_SAMPLE_BYTES + 1
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        buf.fill(0);
+        let held = usize::try_from(offset).ok().and_then(|from| self.bytes.get(from..)).unwrap_or_default();
+        let n = held.len().min(buf.len());
+        buf[..n].copy_from_slice(&held[..n]);
+        Ok(())
+    }
+}
+
+/// `movie` with its sample table giving the first sample `size` bytes, whatever the file holds.
+fn with_first_sample_size(movie: &[u8], size: u32) -> Arc<[u8]> {
+    let mut movie = movie.to_vec();
+    let at = movie.windows(4).position(|w| w == b"stsz").expect("a sample table");
+    // after the version and flags, one size that every sample shares, or 0 and a size per sample
+    let field = if movie[at + 8..at + 12] == [0; 4] { at + 16 } else { at + 8 };
+    movie[field..field + 4].copy_from_slice(&size.to_be_bytes());
+    movie.into()
+}
+
 /// [`prores_mov`] with its sample entry retyped `icod`: an Apple Intermediate Codec MOV as far as
 /// the demuxer can tell (there is no AIC encoder to make a real one).
 fn aic_mov() -> Arc<[u8]> {
@@ -473,46 +621,4 @@ fn apple_intermediate_codec_is_named_though_nothing_decodes_it() {
             Ok(_) => panic!("a decoder accepted Apple Intermediate Codec"),
         }
     }
-}
-
-#[test]
-fn rtmd_fields_parse_and_reject_damaged_metadata() {
-    let rate = FrameRate::FPS_59_94;
-    // 03:37:12:34, non-drop (a Sony FX3/a6400 XAVC header).
-    let mut s = [0u8; 24];
-    s[0x0d..0x12].copy_from_slice(&[3, 37, 12, 0, 34]);
-    assert_eq!(rtmd_fields(&s, rate), Some((3, 37, 12, 34, false)));
-    s[0x10] = 1;
-    assert_eq!(rtmd_fields(&s, rate), Some((3, 37, 12, 34, true)));
-    // Too short to hold the block: no fields, no panic.
-    assert_eq!(rtmd_fields(&[0u8; 6], rate), None);
-    // Damaged fields are rejected rather than normalized into a plausible time.
-    for bad in [[3, 37, 12, 0, 60], [3, 60, 0, 0, 0], [24, 0, 0, 0, 0], [0, 0, 60, 0, 0]] {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&bad);
-        assert_eq!(rtmd_fields(&b, rate), None, "{bad:?}");
-    }
-}
-
-#[test]
-fn rtmd_fields_reject_drop_frame_skipped_labels() {
-    let df = |h, m, s, f| {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&[h, m, s, 1, f]);
-        rtmd_fields(&b, FrameRate::FPS_59_94)
-    };
-    // At 59.94 DF, frames 00-03 of a non-tenth minute are skipped, so they never occur.
-    assert_eq!(df(0, 1, 0, 0), None);
-    assert_eq!(df(0, 1, 0, 3), None);
-    assert_eq!(df(0, 1, 0, 4), Some((0, 1, 0, 4, true)));
-    assert_eq!(df(0, 10, 0, 0), Some((0, 10, 0, 0, true))); // tenth minute: label exists
-    assert_eq!(df(0, 1, 1, 0), Some((0, 1, 1, 0, true))); // seconds > 0: label exists
-    // At 29.97 DF only frames 00-01 are skipped.
-    let df30 = |m, s, f| {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&[0, m, s, 1, f]);
-        rtmd_fields(&b, FrameRate::FPS_29_97)
-    };
-    assert_eq!(df30(1, 0, 0), None);
-    assert_eq!(df30(1, 0, 2), Some((0, 1, 0, 2, true)));
 }

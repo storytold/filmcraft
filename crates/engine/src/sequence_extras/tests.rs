@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemKind, MarkerKind, Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -179,6 +179,89 @@ fn apply_audio_transition_refuses_a_locked_track_in_the_selection() {
 }
 
 #[test]
+fn apply_video_transition_to_many_clips_undoes_in_one_step_with_a_full_history() {
+    // #4825: once the undo history was at its limit, each transition pushed out the oldest step,
+    // so the steps were never collapsed and ⌘Z removed one transition at a time. The state from
+    // before ⌘D was lost only with more edges than the history limit.
+    let mut s = demo();
+    while s.history.undo.len() < s.history.limit {
+        s.edit("Filler", |_, _| Ok(())).unwrap();
+    }
+    let clips: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    assert!(clips.len() > 2, "the demo has several clips");
+    let before = s.project.clone();
+    let before_v = before.sequence(s.state.active_sequence.unwrap()).unwrap().video_tracks[0].transitions.len();
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    let rev = s.revision;
+    let journal = s.journal.len();
+    let r = s.execute("sequence.applyVideoTransition", json!({})).unwrap();
+    assert!(r["transitions"].as_array().map_or(0, Vec::len) > 1, "{r}");
+    assert_eq!(s.revision, rev + 1, "all transitions commit in one project edit");
+    assert_eq!(s.journal.len(), journal + 1, "no per-edge subcommands are journaled");
+    assert_eq!(s.history.undo.len(), s.history.limit, "the history stays within its limit");
+    assert_eq!(s.history.undo.last().unwrap().0, "Apply Video Transition");
+    assert_eq!(s.history.undo.last().unwrap().2.as_deref(), Some("sequence.applyVideoTransition"));
+    s.execute("edit.undo", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].transitions.len(), before_v, "one undo removes every transition");
+    assert!(Arc::ptr_eq(&s.project, &before), "undo restores the project from before ⌘D");
+}
+
+#[test]
+fn apply_video_transition_commits_bulk_selection_in_one_edit_and_keeps_per_edge_errors() {
+    // 1. More eligible edges than `history.limit` commit in one edit without exceeding the cap.
+    let mut s = demo();
+    s.history.limit = 2;
+    while s.history.undo.len() < s.history.limit {
+        s.edit("Filler", |_, _| Ok(())).unwrap();
+    }
+    let clips: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    let before = s.project.clone();
+    let rev = s.revision;
+    let r = s.execute("sequence.applyVideoTransition", json!({})).unwrap();
+    assert!(r["transitions"].as_array().map_or(0, Vec::len) > s.history.limit, "{r}");
+    assert_eq!(s.revision, rev + 1, "all transitions commit in one edit");
+    assert_eq!(s.history.undo.len(), s.history.limit);
+    assert_eq!(s.history.undo.last().unwrap().0, "Apply Video Transition");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+
+    // 2. Mixed valid and failing edges still apply the valid ones in one edit and skip unplaceable ones.
+    let mut s = demo();
+    let seq_id = s.state.active_sequence.unwrap();
+    let v1_clip = s.active_sequence().unwrap().video_tracks[0].items[2].id;
+    let v2_clip = s.active_sequence().unwrap().video_tracks[1].items[0].id;
+    Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[1].items[0].duration = Tick(1);
+    s.execute("timeline.select", json!({"clips": [v1_clip.0, v2_clip.0]})).unwrap();
+    let before = s.project.clone();
+    let before_v1 = s.active_sequence().unwrap().video_tracks[0].transitions.len();
+    let rev = s.revision;
+    let r = s.execute("sequence.applyVideoTransition", json!({})).unwrap();
+    assert_eq!(r["transitions"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(s.revision, rev + 1);
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].transitions.len(), before_v1 + 1);
+    assert!(q.video_tracks[1].transitions.is_empty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert!(!s.history.redo.is_empty());
+
+    // 3. When every selected edge fails, the error is surfaced and history/project stay untouched.
+    s.execute("timeline.select", json!({"clips": [v2_clip.0]})).unwrap();
+    let before = s.project.clone();
+    let rev = s.revision;
+    let undo_len = s.history.undo.len();
+    let redo_len = s.history.redo.len();
+    let err = s.execute("sequence.applyVideoTransition", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no room for a transition"), "{err}");
+    assert_eq!(s.revision, rev);
+    assert_eq!(s.history.undo.len(), undo_len);
+    assert_eq!(s.history.redo.len(), redo_len);
+    assert!(Arc::ptr_eq(&s.project, &before));
+}
+
+#[test]
 fn normalize_mix_track_hits_the_target_peak() {
     let mut s = demo();
     let before = crate::sequence_extras::mix_peak_db(&s).unwrap();
@@ -202,7 +285,7 @@ fn transcribe_sequence_runs_transcript_generate_on_its_audio() {
     let mut s = demo();
     let mut t = Transcript { language: "en".into(), ..Default::default() };
     t.words.push(Word::new("Hello", Tick::from_seconds_f64(0.1), Tick::from_seconds_f64(0.4)));
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     // a project selection must not change what Transcribe Sequence transcribes
     let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").unwrap().id;
     s.execute("project.select", json!({"items": [music.0]})).unwrap();
