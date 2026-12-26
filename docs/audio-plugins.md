@@ -117,7 +117,9 @@ the audio previews after such an update.
 | `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. A name is looked up among the built-in effects first, so a plug-in named like one (Reverb, Compressor) is applied by its `plugin:…` id. |
 | `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":v}` | Sets a parameter (VST3 / CLAP / Audio Units: its number; LV2: the port symbol or the parameter's URI). A number takes a number in the shown units (see above); a switch takes `true` or `false`; a choice takes the option's zero-based index in the shown list, or its label (`"value":"Hall"`), not the plug-in's own value for it. |
 
-The setting is `plugins.scanAtStartup`: `prefs.set` `{"key":"plugins.scanAtStartup","value":true}`.
+The setting is `plugins.scanAtStartup`. A scan at startup loads whatever plug-ins the folders hold
+then, so only the person turns it on, in Settings ▸ Audio Plug-ins: `prefs.set` refuses to turn it
+on (it may turn it off).
 
 ## Limits
 
@@ -133,6 +135,8 @@ The setting is `plugins.scanAtStartup`: `prefs.set` `{"key":"plugins.scanAtStart
   refused, not cut down. CLAP side-chain and other extra ports get buffers of their own width:
   extra inputs are silent, extra outputs are not used. VST3 side-chain and other extra buses are
   deactivated and handed over with no channels.
+- An LV2 bundle whose description names a binary outside the bundle folder (after links) is
+  refused, at the scan and when started.
 - LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom
   port to send them on.
 - CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and

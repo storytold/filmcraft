@@ -2235,6 +2235,14 @@ fn build() -> Vec<CommandSpec> {
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
+            // a scan at startup loads the code of whatever plug-ins the folders hold then: only the
+            // person turns it on (Settings ▸ Audio Plug-ins); a command may turn it off
+            if next.plugins.scan_at_startup && !s.prefs.plugins.scan_at_startup {
+                return Err(bad(
+                    "prefs.set",
+                    "the startup plug-in scan (`plugins.scanAtStartup`) is turned on only in Settings ▸ Audio Plug-ins, by the person using FilmCraft",
+                ));
+            }
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
         }),

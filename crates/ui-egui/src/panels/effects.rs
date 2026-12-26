@@ -280,6 +280,11 @@ pub(crate) fn rescan_plugins(app: &mut FilmcraftApp) {
 /// After the panels in every pass: when the scan a Rescan button started has ended, says what it
 /// found (or why it failed), and keeps the window drawing while it runs.
 pub(crate) fn poll_plugin_scan(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // any scan (the one at startup too, which has no job here): the Audio Plug-ins folder says
+    // it is scanning until a pass draws it again after the scan ended
+    if filmcraft_engine::audio_plugins::scanning() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
     let Some(id) = app.ui.plugin_scan_job else { return };
     let Some(job) = app.session.jobs.iter().find(|j| j.id == id) else {
         app.ui.plugin_scan_job = None;

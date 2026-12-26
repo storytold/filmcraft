@@ -36,19 +36,24 @@ static GROW_LATENCY_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::
 /// look-ahead setting brings.
 static LATENCY_BELOW_MINUS_10: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// While above zero, a stand-in gain adds 480 samples to its latency for one block (after its
+/// settling one) and then goes back, once per instance, taking one off this.
+static BLIP_LATENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// While set, stand-in gains leave their blocks unprocessed (failed blocks, not for good).
 static DRY_BLOCKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// When set, the next block a stand-in gain processes makes it fail for good (only that instance).
 static FAIL_NEXT_BLOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Gain (dB), delay lines (the latency), failed, blocks processed, grown, last block dry.
-struct Gain(f32, Vec<std::collections::VecDeque<f32>>, bool, u32, bool, bool);
+/// Gain (dB), delay lines (the latency), failed, blocks processed, grown, last block dry, blip
+/// (0 none, 1 in it, 2 done).
+struct Gain(f32, Vec<std::collections::VecDeque<f32>>, bool, u32, bool, bool, u8);
 
 impl Gain {
     fn new() -> Self {
         let lat = LATENCY.load(std::sync::atomic::Ordering::SeqCst);
-        Gain(0.0, (0..2).map(|_| std::iter::repeat_n(0.0, lat).collect()).collect(), false, 0, false, false)
+        Gain(0.0, (0..2).map(|_| std::iter::repeat_n(0.0, lat).collect()).collect(), false, 0, false, false, 0)
     }
 }
 
@@ -80,6 +85,18 @@ impl PluginInstance for Gain {
             let to = self.latency() + 480;
             self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
             self.4 = true;
+        }
+        if self.6 == 1 {
+            let to = self.latency() - 480;
+            self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
+            self.6 = 2;
+        } else if self.3 >= 2
+            && self.6 == 0
+            && BLIP_LATENCY.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+        {
+            let to = self.latency() + 480;
+            self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
+            self.6 = 1;
         }
         if FAIL_NEXT_BLOCK.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.2 = true;
@@ -851,5 +868,52 @@ fn a_stereo_plugin_refused_on_surround_for_its_latency_runs_once_its_values_drop
         let drop = 20.0 * (rms(&dry) / rms(&runs)).log10();
         assert!(drop > 1.0, "on_track {on_track}: it runs at -6 dB (a {drop:.2} dB drop)");
         assert!(rms(&refused) > 1e-3);
+    }
+}
+
+#[test]
+fn a_command_cannot_turn_the_startup_scan_on() {
+    let mut s = Session::default();
+    for p in [json!({"key": "plugins.scanAtStartup", "value": true}), json!({"values": {"plugins.scanAtStartup": true}})] {
+        let e = s.execute("prefs.set", p.clone());
+        assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Settings")), "{p}: {e:?}");
+        assert!(!s.prefs.plugins.scan_at_startup);
+    }
+    // the person turns it on; a command may turn it off again
+    let mut prefs = s.prefs.clone();
+    prefs.plugins.scan_at_startup = true;
+    s.set_prefs(prefs).unwrap();
+    s.execute("prefs.set", json!({"key": "plugins.scanAtStartup", "value": false})).unwrap();
+    assert!(!s.prefs.plugins.scan_at_startup);
+}
+
+#[test]
+fn a_latency_that_changes_and_changes_back_within_a_request_is_not_missed() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    let seq = s.state.active_sequence.unwrap();
+    for on_track in [false, true] {
+        let mut p = (*s.project).clone();
+        let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+        let fx = filmcraft_project::find_effect(id).unwrap().instance();
+        if on_track {
+            t.effects.push(fx);
+        } else {
+            t.items[0].effects.push(fx);
+        }
+        let project = Arc::new(p);
+        let q = project.sequence(seq).unwrap();
+        let provider = s.media.provider(project.clone(), s.services.clone()).recording();
+        let mix = |start: i64| filmcraft_render::audio::mix_sequence(&project, q, start, 4_096, &provider).channels;
+        let _ = mix(48_000);
+        // in the request and in the one rendered again for it, the latency changes for one block
+        // and is back by the end
+        BLIP_LATENCY.store(2, std::sync::atomic::Ordering::SeqCst);
+        let _ = mix(48_000 + 4_096);
+        BLIP_LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+        let told = provider.plugins_passed_through();
+        assert!(told.iter().any(|(k, _)| k.starts_with(filmcraft_render::plugins::OUT_OF_SYNC)), "on_track {on_track}: {told:?}");
     }
 }
