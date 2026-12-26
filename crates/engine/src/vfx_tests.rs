@@ -365,6 +365,29 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
 
+/// A Logo Cutout starts with Keep Logo Colors off. One saved before the switch existed takes it from
+/// `effects.setParam`, in one undo step.
+#[test]
+fn keep_logo_colors_starts_off_and_a_saved_logo_cutout_takes_it_in_one_undo_step() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "logo_cutout"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let keeps =
+        |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("keep_colors").map(|p| p.value.clone());
+    assert_eq!(keeps(&s), Some(ParamValue::Bool(false)));
+    s.edit_sequence("Old Logo Cutout", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[idx].params.remove("keep_colors");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "keep_colors", "value": true})).unwrap();
+    assert_eq!(keeps(&s), Some(ParamValue::Bool(true)));
+    s.undo();
+    assert_eq!(keeps(&s), None);
+}
+
 /// #6510: Fill Alpha and Fill Color belong to the reference model. An instance saved before it
 /// (no flag, no Fill fields) refuses them in `effects.setParam` with a message saying so, and Reset
 /// does not add them; a new instance takes both.

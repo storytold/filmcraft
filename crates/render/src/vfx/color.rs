@@ -115,7 +115,11 @@ pub(crate) use crate::gpufx::limit;
 
 /// Logo Cutout: removes a flat white/black/custom background by un-multiplying it — the alpha of
 /// a pixel is how far it is from the background towards the gamut edge, and the colour is
-/// recovered as if it had been composited over that background.
+/// recovered as if it had been composited over that background (Remove Fringe).
+///
+/// With Keep Logo Colors as well (and without Invert), a pixel the matte leaves solid stays as it
+/// came, values above white included, and a partly transparent one loses the background's share by
+/// the larger of its matte value and its distance from the background.
 pub fn logo_cutout(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bg = match chv(e, "background") {
         0 => [1.0; 3],
@@ -129,6 +133,7 @@ pub fn logo_cutout(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let soft = (fv(e, "softness", cx) / 100.0).max(1e-3);
     let unmult = bv(e, "unmultiply");
     let invert = bv(e, "invert");
+    let keeps = bv(e, "keep_colors") && unmult && !invert;
     img.px.par_chunks_mut(4).for_each(|p| {
         if p[3] <= 1e-6 {
             return;
@@ -147,7 +152,11 @@ pub fn logo_cutout(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         if invert {
             a = 1.0 - a;
         }
-        let col = if unmult && a0 > 1e-4 && !invert { [0, 1, 2].map(|k| (bg[k] + (v[k] - bg[k]) / a0).clamp(0.0, 1.0)) } else { v };
+        if keeps && a >= 1.0 {
+            return;
+        }
+        let share = if keeps { a0.max(a) } else { a0 };
+        let col = if unmult && a0 > 1e-4 && !invert { [0, 1, 2].map(|k| (bg[k] + (v[k] - bg[k]) / share).clamp(0.0, 1.0)) } else { v };
         let l = dec(col);
         let na = a * p[3];
         p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
