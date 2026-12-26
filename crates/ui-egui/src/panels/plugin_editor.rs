@@ -293,6 +293,12 @@ impl Editor {
         }
     }
 
+    /// Whether `plain` is the value the editor was last known to show, within `f32` precision
+    /// (plug-ins keep and report their values in `f32`).
+    fn shows(&self, index: usize, plain: f64) -> bool {
+        self.known.get(index).copied().flatten().is_some_and(|k| (k - plain).abs() <= 1e-6 * k.abs().max(plain.abs()))
+    }
+
     /// Handles what the editor told; false when it closed.
     fn take(&mut self, app: &mut FilmcraftApp, now: f64) -> bool {
         let told = std::mem::take(&mut *self.events.told.lock().unwrap_or_else(|e| e.into_inner()));
@@ -308,6 +314,10 @@ impl Editor {
                     self.held.insert(i);
                 }
                 Told::Value(i, v) => {
+                    // a UI whose widgets report what they are told: not an edit
+                    if !self.held.contains(&i) && self.shows(i, v) {
+                        continue;
+                    }
                     self.edit(app, i, v);
                     if !self.held.contains(&i) {
                         self.loose.insert(i, now);

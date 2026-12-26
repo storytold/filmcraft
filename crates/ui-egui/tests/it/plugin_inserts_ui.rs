@@ -332,6 +332,32 @@ fn an_editor_gesture_is_one_undo_step_and_project_changes_reach_the_editor() {
 }
 
 #[test]
+fn a_value_the_editor_reports_back_is_not_an_edit() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let (mut d, clip) = Driver::with_clip_plugin(id);
+    d.click(&format!("effectControls.effect.{id}.openEditor"));
+    let w = opened(0);
+    let at = d.clip_index(clip, id);
+    for level in [-6.1, -12.3] {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": at, "param": "1", "value": level}));
+        d.frames(2);
+    }
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    let steps = d.steps();
+    let redo = d.harness.state().session.history.redo.len();
+    assert_eq!(redo, 1);
+    // a UI whose widget reports what it was told, rounded to the f32 it keeps
+    let (index, sent) = *w.sets.lock().unwrap().last().unwrap();
+    assert_ne!(f64::from(sent as f32), sent);
+    w.events.value(index, f64::from(sent as f32));
+    d.frames(40);
+    assert_eq!(d.steps(), steps);
+    assert_eq!(d.harness.state().session.history.redo.len(), redo, "redo is kept");
+}
+
+#[test]
 fn values_without_a_gesture_are_one_step_until_they_stop() {
     let listed = Listed::new();
     let id = listed.id.as_str();

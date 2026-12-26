@@ -163,7 +163,7 @@ pub fn descriptor(index: u32) -> *const c_void {
 // The X11 UI: it draws nothing. The host's tests drive it through values it is told: a gain of
 // 11.5 makes it move the knob (to -6 then -3 dB), 10.5 makes its idle call send -9 dB and a trim
 // of -12 dB, -23.5 makes its idle call report the window closed. Told a trim of -5.5 (a
-// patch:Set), it sends -1 dB.
+// patch:Set), it sends -1 dB. A gain of 7.25 it writes straight back.
 
 type WriteFunction = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const c_void);
 
@@ -254,7 +254,10 @@ unsafe extern "C" fn ui_port_event(h: *mut c_void, port: u32, size: u32, protoco
     let bytes = buffer as *const u8;
     if protocol == 0 && port == 4 {
         let v = unsafe { (bytes as *const f32).read_unaligned() };
-        if v == 11.5 {
+        if v == 7.25 {
+            // as a widget's change callback does
+            unsafe { ui.gain(v) };
+        } else if v == 11.5 {
             unsafe {
                 ui.gain(-6.0);
                 ui.gain(-3.0);

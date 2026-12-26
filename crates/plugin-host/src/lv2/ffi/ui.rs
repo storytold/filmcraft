@@ -230,8 +230,15 @@ impl Editor {
     fn port_event(&mut self, port: u32, protocol: u32, bytes: &[u8]) {
         // SAFETY: the descriptor of a loaded library.
         let Some(f) = (unsafe { (*self.descriptor).port_event }) else { return };
+        let before = self.asked.borrow().written.len();
         // SAFETY: a live UI and `bytes.len()` readable bytes, on the UI thread.
         unsafe { f(self.handle, port, bytes.len() as u32, protocol, bytes.as_ptr().cast()) };
+        // a widget that writes back what it was just told changed nothing
+        let mut at = 0;
+        self.asked.borrow_mut().written.retain(|(p, pr, b)| {
+            at += 1;
+            at <= before || (*p, *pr, b.as_slice()) != (port, protocol, bytes)
+        });
     }
 }
 

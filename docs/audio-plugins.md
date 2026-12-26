@@ -80,7 +80,7 @@ Track Fx Editor where there is no such window). The button is disabled, with the
 tooltip, where there is none: on Windows and macOS (editor windows are not opened there yet),
 without an X11 display, for Audio Units, and for plug-ins with no editor of a kind FilmCraft can
 embed. One window is open per effect; asking again brings it forward. It closes with its effect
-(removed, or undone) and with the project.
+(removed, or undone), with the project, and when another sequence becomes the active one.
 
 The editor runs on its own instance of the plug-in, apart from the ones that process audio, and
 everything goes through the project's parameter values: what you do in the editor sets them, and

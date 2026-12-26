@@ -1084,6 +1084,8 @@ fn an_lv2_editor_takes_values_and_writes_them_back() {
     assert!(host.has_editor(lv2));
     let heard = Arc::new(Heard::default());
     let mut window = host.open_editor(lv2, "Gain - A1", &[0.0, 0.0], heard.clone()).expect("an editor");
+    // a value the UI writes straight back is not heard: what follows is all there is
+    window.set_param(0, 7.25);
     window.set_param(0, 11.5);
     assert_eq!(heard.take(2), ["value 0 -6", "value 0 -3"]);
     // from its idle call: a port value and a patch:Set of the writable parameter
