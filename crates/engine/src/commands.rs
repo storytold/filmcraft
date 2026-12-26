@@ -4661,7 +4661,7 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
 }
 
 /// What a command answers for a parameter that does nothing on this instance ([`filmcraft_project::EffectInstance::param_applies`]).
-fn why_ignored(e: &filmcraft_project::EffectInstance, pid: &str) -> String {
+pub(crate) fn why_ignored(e: &filmcraft_project::EffectInstance, pid: &str) -> String {
     if e.effect == "color_key" {
         format!("`{pid}` does nothing while Remove Fringe is on: turn `fringe` off first")
     } else {
@@ -4731,9 +4731,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             None
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
-        // a Color Key setting that does nothing takes no new keyframe, as `effects.setParam` refuses it
+        // a Color Key setting that does nothing takes no new keyframe and no edit of a held one, as `effects.setParam`
+        // refuses it; removing one stays
         let ignored = (u64_p(p, "mask").is_none() && e.effect == "color_key" && !e.param_applies(&pid)).then(|| why_ignored(e, &pid));
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
+        if let Some(why) = &ignored
+            && !matches!(op, "add" | "delete")
+        {
+            return Err(bad("keyframe", why.clone()));
+        }
         match op {
             "add" => {
                 // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.

@@ -459,6 +459,27 @@ fn color_key_refuses_edge_thin_and_feather_while_remove_fringe_is_on() {
     let toggle = |id: &str| json!({"clip": clip, "effect": idx, "param": id});
     let err = s.execute("effects.toggleAnimation", toggle("feather")).unwrap_err();
     assert!(err.to_string().contains("Remove Fringe"), "{err}");
+    // nor do the commands that edit, move, copy or re-time a key held for them
+    let held = param(&s, "thin");
+    let at = held.keyframes[0].time.0;
+    let one = json!({"clip": clip, "effect": idx, "param": "thin", "mediaTime": at, "to": at + 1, "value": 3.0, "interpolation": "hold"});
+    let many = json!([{"clip": clip, "effect": idx, "param": "thin", "time": at}]);
+    for (cmd, args) in [
+        ("effects.setKeyframe", one.clone()),
+        ("effects.moveKeyframe", one.clone()),
+        ("effects.setInterpolation", one),
+        ("effects.setInterpolation", json!({"keyframes": many, "interpolation": "hold"})),
+        ("effects.moveKeyframes", json!({"keyframes": many, "delta": filmcraft_time::TICKS_PER_SECOND})),
+        ("effects.moveKeyframes", json!({"keyframes": many, "delta": filmcraft_time::TICKS_PER_SECOND, "copy": true})),
+    ] {
+        let err = s.execute(cmd, args.clone()).unwrap_err();
+        assert!(err.to_string().contains("Remove Fringe"), "{cmd} {args}: {err}");
+        assert_eq!(param(&s, "thin"), held, "{cmd} {args}");
+    }
+    s.execute("effects.deleteKeyframes", json!({"keyframes": many})).unwrap();
+    assert!(param(&s, "thin").keyframes.is_empty());
+    s.undo();
+
     s.execute("effects.toggleAnimation", toggle("thin")).unwrap();
     assert!(!param(&s, "thin").is_animated());
 
