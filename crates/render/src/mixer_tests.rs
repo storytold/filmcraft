@@ -1192,3 +1192,16 @@ fn a_refused_graph_tells_the_render_of_its_plugin_inserts_fresh_and_remembered()
         assert!(told.iter().any(|(e, why)| *e == absent.effect && why.contains("latency")), "round {round}: {told:?}");
     }
 }
+
+#[test]
+fn a_missing_plugin_on_the_mix_passes_the_audio_through_and_tells_the_render() {
+    let mut r = Rig::new(&[dc]);
+    let [dry, _] = r.mix(SR, 256);
+    let absent = absent_plugin("render.missing.mix");
+    r.p.sequence_mut(r.seq).unwrap().master_effects.push(absent.clone());
+    let told = Told(&r.map, Default::default());
+    let out = mix_graph(&r.p, r.p.sequence(r.seq).unwrap(), SR, 256, &told, None);
+    assert_eq!(out.channels[0], dry, "passed through");
+    let told = told.1.into_inner().unwrap();
+    assert!(told.iter().any(|(e, _)| *e == absent.effect), "{told:?}");
+}

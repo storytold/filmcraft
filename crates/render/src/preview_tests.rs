@@ -398,3 +398,31 @@ fn a_plug_in_updated_in_place_changes_the_audio_previews() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_ne!(after, before, "the old version's previews are not the new one's");
 }
+
+#[test]
+fn a_plug_in_on_the_mix_is_part_of_the_audio_preview_key() {
+    use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+    let _turn = plugin_list_turn();
+    let (mut p, _, ocean, seq) = setup();
+    place_kind(&mut p, seq, TrackKind::Audio, ocean, 0, 48);
+    let d = PluginDescriptor {
+        format: PluginFormat::Clap,
+        uid: "preview.mix.test".into(),
+        name: "Mix".into(),
+        vendor: String::new(),
+        version: String::new(),
+        path: "/nonexistent/mix.clap".into(),
+        params: Vec::new(),
+        inputs: 2,
+        outputs: 2,
+        native_layout: String::new(),
+    };
+    filmcraft_project::plugin::remember(&d);
+    let fx = find_effect(&d.effect_id()).unwrap().instance();
+    p.sequence_mut(seq).unwrap().master_effects.push(fx);
+    let missing = audio_hashes(&p, seq);
+    filmcraft_project::plugin::set_scanned(vec![d]);
+    let installed = audio_hashes(&p, seq);
+    filmcraft_project::plugin::set_scanned(Vec::new());
+    assert_ne!(installed, missing, "installing the plug-in is other audio");
+}

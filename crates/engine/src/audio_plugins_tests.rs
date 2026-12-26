@@ -1116,3 +1116,27 @@ fn an_audio_preview_rendered_by_a_plugin_updated_as_it_started_is_not_saved() {
         .unwrap_or_default();
     assert!(files.is_empty(), "no preview and no part file: {files:?}");
 }
+
+#[test]
+fn a_plugin_on_the_mix_is_heard_and_its_latency_compensated() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let mix = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone()).recording();
+        let out = filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 48_000, 4_096, &provider).channels;
+        assert!(provider.plugins_passed_through().is_empty());
+        out
+    };
+    let dry = mix(&s);
+    assert!(dry.iter().flatten().any(|v| v.abs() > 1e-3), "the demo has sound there");
+    // a quarter of a second of delay, which the mix has to read ahead by
+    LATENCY.store(12_000, std::sync::atomic::Ordering::SeqCst);
+    s.execute("mixer.addInsert", json!({"strip": "Mix", "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    s.execute("mixer.setInsert", json!({"strip": "Mix", "slot": 0, "params": {"0": -6.0}})).unwrap();
+    let wet = mix(&s);
+    LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+    let k = 10f32.powf(-6.0 / 20.0);
+    let aligned = dry.iter().flatten().zip(wet.iter().flatten()).all(|(d, w)| (d * k - w).abs() < 1e-3);
+    assert!(aligned, "the Mix insert lowers every sample in place");
+}
