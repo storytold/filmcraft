@@ -11,7 +11,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
+use crate::mixer::{LiveMix, MixError, balance, graph_latency, mix_graph, mix_graph_checked, pan_law_mono};
 use crate::{SourceMap, mixer};
 
 #[path = "../tests/support/mixer.rs"]
@@ -827,6 +827,52 @@ fn a_graph_with_absurd_latency_is_refused_not_allocated() {
     // the refusal is remembered: the next block is silent too, without building the graph again
     let [l, _] = r.mix(1_000, 1_000);
     assert!(l.iter().all(|s| *s == 0.0));
+}
+
+/// A graph that crosses the latency limit only once a reference Graphic EQ is enabled is a
+/// refusal, not a silent mix: the checked entry point reports it, the plain one stays silent
+/// (logged), and disabling the insert recovers a real mix.
+#[test]
+fn a_reference_graphic_eq_crossing_the_latency_limit_is_a_refusal_not_silence() {
+    let mut r = Rig::new(&[impulse]);
+    // 47 submixes: the first carries the reference Graphic EQ plus four FFT Filters, the
+    // other 46 carry five each. 234 FFT Filters of 2048 samples = 479,232, under the
+    // 10 s (480,000-sample) limit; the EQ's 788 samples (660 centre + 128 partition)
+    // push the total to 480,020, over it, only while the EQ is enabled.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let eq = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    assert!(filmcraft_project::effect::reference_eq(&eq), "a fresh Graphic EQ runs the reference model");
+    let chain: Vec<_> = (0..47).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    r.submix(chain[0]).effects.push(eq);
+    for _ in 0..4 {
+        r.submix(chain[0]).effects.push(fft.clone());
+    }
+    for (i, id) in chain.iter().skip(1).enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(fft.clone());
+        }
+        let _ = i;
+    }
+    for (i, id) in chain.iter().enumerate() {
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+    }
+    r.track(0).mixer.output = Some(chain[0]);
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert_eq!(graph_latency(seq), 0, "the graph is refused, not built");
+    assert_eq!(
+        mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None),
+        Err(MixError::GraphTooLarge),
+        "the checked mix reports the refusal"
+    );
+    // The plain entry point keeps playback's silent fallback (now logged).
+    let [l, _] = r.mix(0, 1_000);
+    assert!(l.iter().all(|s| *s == 0.0));
+    // Disabling the insert brings the graph back under the limit and the impulse through.
+    r.submix(chain[0]).effects.last_mut().unwrap().enabled = false;
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert!(graph_latency(seq) > 0, "without the EQ the graph builds again");
+    let out = mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None).unwrap();
+    assert!(out.channels[0].iter().any(|s| *s != 0.0), "recovery mixes real audio");
 }
 
 #[test]
