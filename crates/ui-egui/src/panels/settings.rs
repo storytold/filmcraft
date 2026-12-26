@@ -71,8 +71,9 @@ pub struct SettingsDraft {
     /// script, not the person. OK then saves everything else and puts those values back.
     #[serde(default)]
     pub agents_by_control: bool,
-    /// Control input turned on Settings › Audio Plug-ins' startup scan in this window: OK saves
-    /// everything else and turns it off again ([`person_only_scan_at_startup`]).
+    /// The startup scan's value in the draft was last set by control input (an edit of it, or a
+    /// reset of its page), not by the person: OK then saves everything else and turns it off again
+    /// ([`person_only_scan_at_startup`]). The person's own edit of it clears this.
     #[serde(default)]
     pub scan_at_startup_by_control: bool,
     /// The last OK's save failed: the session already holds those values, so the next OK writes the
@@ -424,8 +425,9 @@ impl<'a> SettingsModel<'a> {
 
     /// Writes `value` at `key`, in the shape the schema stores it.
     fn store(&mut self, key: &str, value: PrefValue) {
-        if key == SCAN_AT_STARTUP && self.app.synthetic_pass {
-            self.draft.scan_at_startup_by_control = true;
+        // where the value now comes from: control input marks it, the person's own edit clears it
+        if key == SCAN_AT_STARTUP {
+            self.draft.scan_at_startup_by_control = self.app.synthetic_pass;
         }
         let current = get(&self.draft.values, key);
         let frames = |values: &Value| match settings::field(key).map(|f| f.kind) {
@@ -1324,6 +1326,23 @@ mod tests {
         assert!(app.session.execute("prefs.set", json!({"key": "plugins.scanAtStartup", "value": false})).is_ok());
         assert!(app.session.execute("prefs.set", json!({"key": "plugins.scanAtStartup", "value": true})).is_err());
         assert!(!app.session.prefs.plugins.scan_at_startup);
+    }
+
+    /// Control input that reset the page earlier does not keep the person's own tick from saving.
+    #[test]
+    fn the_persons_tick_after_a_control_input_reset_saves() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        open(&mut app, "plugins").unwrap();
+        let d = app.ui.settings.take().unwrap();
+        let mut model = SettingsModel::new(&mut app, egui::Context::default(), d);
+        model.app.synthetic_pass = true;
+        model.reset_page("plugins");
+        model.app.synthetic_pass = false;
+        model.set(SCAN_AT_STARTUP, PrefValue::Bool(true));
+        let mut d = model.draft;
+        assert!(!d.scan_at_startup_by_control, "the value is the person's");
+        save(&mut app, &mut d).unwrap();
+        assert!(app.session.prefs.plugins.scan_at_startup);
     }
 
     /// A save that failed after the session took the values is tried again by the next OK, instead
