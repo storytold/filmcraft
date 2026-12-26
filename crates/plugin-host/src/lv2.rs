@@ -346,7 +346,13 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
         }
         let mut ports: Vec<Port> = declared.iter().filter_map(|n| read_port(&g, n)).collect();
         ports.sort_by_key(|x| x.index);
-        let (params, value_types) = writable_params(&g, &p);
+        let (mut params, mut value_types) = writable_params(&g, &p);
+        // `patch:writable` values are sent as messages on an input atom port: without one they
+        // would never reach the plug-in, so they are not offered
+        if !ports.iter().any(|x| x.kind == PortKind::Atom && x.input) {
+            params.clear();
+            value_types.clear();
+        }
         let mut unsupported: Vec<String> =
             g.objects(&p, &lv2("requiredFeature")).filter_map(Node::iri).filter(|f| !SUPPORTED_FEATURES.contains(f)).map(str::to_string).collect();
         // every port is connected by its index: a port without a valid index, two ports with one,
@@ -485,7 +491,8 @@ mod tests {
              lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" ] ,\n\
              [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] ,\n\
              [ a lv2:InputPort , lv2:ControlPort ; lv2:index 2 ; lv2:symbol \"mute\" ; lv2:name \"Mute\" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ] ,\n\
-             [ a lv2:InputPort , lv2:ControlPort ; lv2:index 3 ; lv2:symbol \"enabled\" ; lv2:designation lv2:enabled ] .\n",
+             [ a lv2:InputPort , lv2:ControlPort ; lv2:index 3 ; lv2:symbol \"enabled\" ; lv2:designation lv2:enabled ] ,\n\
+             [ a lv2:InputPort , atom:AtomPort ; lv2:index 4 ; lv2:symbol \"control\" ; atom:bufferType atom:Sequence ] .\n",
         )
         .unwrap();
         let (found, refused) = scan(&dir).unwrap();
@@ -497,6 +504,13 @@ mod tests {
         assert!(d.param("enabled").is_none(), "a designated port is not a parameter");
         let b = &read_bundle(&dir).unwrap()[0];
         assert_eq!(b.binary, dir.join("Test Gain.so"));
+        // without the atom port the level could not be sent: it is not offered
+        let dsp = std::fs::read_to_string(dir.join("dsp.ttl")).unwrap();
+        let cut = dsp.find(" ,\n[ a lv2:InputPort , atom:AtomPort").unwrap();
+        std::fs::write(dir.join("dsp.ttl"), format!("{} .\n", &dsp[..cut])).unwrap();
+        let (found, _) = scan(&dir).unwrap();
+        assert!(found[0].param("urn:test:gain:level").is_none(), "a writable parameter with no atom port");
+        assert!(found[0].param("mute").is_some(), "the port controls stay");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -615,7 +629,8 @@ mod tests {
              <urn:test:bool#on> a lv2:Parameter ; rdfs:label \"On\" ; rdfs:range atom:Bool ; lv2:default true .\n\
              <urn:test:bool> a lv2:Plugin ; lv2:binary <b.so> ; patch:writable <urn:test:bool#on> ;\n\
              lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" ] ,\n\
-             [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] .\n",
+             [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] ,\n\
+             [ a lv2:InputPort , atom:AtomPort ; lv2:index 2 ; lv2:symbol \"control\" ; atom:bufferType atom:Sequence ] .\n",
         )
         .unwrap();
         let (found, _) = scan(&dir).unwrap();

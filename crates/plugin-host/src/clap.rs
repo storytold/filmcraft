@@ -566,8 +566,9 @@ struct ClapInstance {
     processing: bool,
     sample_rate: f32,
     max_block: usize,
-    /// A restart failed (or its new layout cannot run): the audio passes through.
-    broken: bool,
+    /// A restart failed (or its new layout cannot run): the audio passes through. Why, for
+    /// [`PluginInstance::failure`].
+    broken: Option<&'static str>,
     /// Activated (and not deactivated since): only then does `Drop` deactivate it.
     active: bool,
 }
@@ -616,7 +617,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize) ->
         processing: false,
         sample_rate,
         max_block,
-        broken: false,
+        broken: None,
         active: true,
     }))
 }
@@ -636,7 +637,7 @@ impl ClapInstance {
             self.processing = false;
         }
         let Some(plugin) = self.plugin.take() else {
-            self.broken = true;
+            self.broken = Some("it could not restart");
             return;
         };
         let (sr, max_block) = (self.sample_rate, self.max_block);
@@ -660,7 +661,7 @@ impl ClapInstance {
             // a main port wider than stereo cannot run (as at the scan): pass through
             Some((plugin, Some((ins, outs)), _)) if ins.first().or(outs.first()).is_some_and(|&w| w > 2) => {
                 self.plugin = Some(plugin);
-                self.broken = true;
+                self.broken = Some("after a restart its main ports are wider than stereo");
             }
             Some((plugin, Some((ins, outs)), latency)) => {
                 self.plugin = Some(plugin);
@@ -675,10 +676,10 @@ impl ClapInstance {
             Some((plugin, None, _)) => {
                 // not active again: its drop must not deactivate it a second time
                 self.plugin = Some(plugin);
-                self.broken = true;
+                self.broken = Some("it did not start again after a restart");
                 self.active = false;
             }
-            None => self.broken = true,
+            None => self.broken = Some("its restart did not complete"),
         }
     }
 }
@@ -720,7 +721,7 @@ impl PluginInstance for ClapInstance {
         if self.plugin.as_ref().is_some_and(|pl| pl.host.restart.swap(false, Ordering::AcqRel)) {
             self.restart();
         }
-        if self.broken {
+        if self.broken.is_some() {
             return;
         }
         let p = self.raw;
@@ -800,7 +801,11 @@ impl PluginInstance for ClapInstance {
     }
 
     fn reusable(&self) -> bool {
-        !self.broken && self.active && self.plugin.is_some()
+        self.broken.is_none() && self.active && self.plugin.is_some()
+    }
+
+    fn failure(&self) -> Option<&str> {
+        self.broken
     }
 }
 

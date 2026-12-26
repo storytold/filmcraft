@@ -230,6 +230,11 @@ enum Target {
     None,
 }
 
+/// The largest latency (samples) read from a latency port: far past what the mix compensates at
+/// any rate, so a latency it cannot compensate stays one (and the plug-in is bypassed) instead of
+/// becoming one it accepts with part of the delay uncompensated.
+const MAX_LATENCY: f32 = 1e9;
+
 pub(crate) struct Lv2Instance {
     _lib: Arc<Library>,
     _features: Features,
@@ -404,7 +409,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
     let mut silence = vec![0.0f32; n];
     let mut silence2 = vec![0.0f32; n];
     inst.process(&mut [&mut silence, &mut silence2]);
-    inst.latency = inst.latency_port.map_or(0, |i| inst.controls[i].clamp(0.0, 1_000_000.0) as usize);
+    inst.latency = inst.latency_port.map_or(0, |i| inst.controls[i].clamp(0.0, MAX_LATENCY) as usize);
     Ok(Box::new(inst))
 }
 
@@ -527,6 +532,11 @@ fn join(a: [u8; 4], b: [u8; 4]) -> [u8; 8] {
 }
 
 impl PluginInstance for Lv2Instance {
+    /// `patch:Set` messages a block's atom buffer could not hold wait for the next ones.
+    fn values_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     fn set_param(&mut self, index: usize, value: f64) {
         match self.targets.get(index) {
             Some(Target::Port(i, scale)) => {
@@ -565,7 +575,7 @@ impl PluginInstance for Lv2Instance {
             unsafe { run(self.handle, n as u32) };
         }
         if let Some(i) = self.latency_port {
-            self.latency = self.controls[i].clamp(0.0, 1_000_000.0) as usize;
+            self.latency = self.controls[i].clamp(0.0, MAX_LATENCY) as usize;
         }
         let outs = self.audio_out.len();
         // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through

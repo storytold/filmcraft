@@ -657,7 +657,9 @@ impl Unit {
         unsafe { AudioUnitReset(self.unit, SCOPE_GLOBAL, 0) };
     }
 
-    /// Latency in samples at the configured rate (capped at ten seconds).
+    /// Latency in samples at the configured rate, as reported (bounded at an hour, far past what
+    /// the mix compensates, so a latency it cannot compensate stays one and the plug-in is
+    /// bypassed rather than run with part of its delay uncompensated).
     fn latency(&self) -> usize {
         let mut v = 0f64;
         let mut size = std::mem::size_of::<f64>() as u32;
@@ -667,7 +669,7 @@ impl Unit {
         if st != 0 || !v.is_finite() {
             return 0;
         }
-        (v.clamp(0.0, 10.0) * self.sample_rate).round() as usize
+        (v.clamp(0.0, 3600.0) * self.sample_rate).round() as usize
     }
 
     fn set_param(&self, id: u32, value: f32) {

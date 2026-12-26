@@ -2,8 +2,10 @@
 // examples/gain.rs as published in vst3 0.3.0 on crates.io; MIT OR Apache-2.0,
 // Copyright (c) Micah Johnston). Changed for FilmCraft's tests: the plug-in's name and class ids,
 // the entry points moved to lib.rs, the crate-level attributes dropped, two argument names in
-// Rust style, and a main-bus width the tests can change (`filmcraft_fixture_vst3_channels`). See
-// ATTRIBUTION.md.
+// Rust style, a main-bus width the tests can change (`filmcraft_fixture_vst3_channels`), a
+// side-chain input bus they can add (`filmcraft_fixture_vst3_input_buses`), thread records for
+// processing calls, and activations they can make fail (`filmcraft_fixture_vst3_refuse_activation`).
+// See ATTRIBUTION.md.
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CString};
@@ -22,12 +24,31 @@ pub extern "C" fn filmcraft_fixture_vst3_channels(n: i32) {
     MAIN_CHANNELS.store(n, Ordering::SeqCst);
 }
 
+/// Activations refuse while set.
+static REFUSE_ACTIVATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the host's tests: makes activation fail (or work again).
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_refuse_activation(refuse: bool) {
+    REFUSE_ACTIVATION.store(refuse, Ordering::SeqCst);
+}
+
+/// The input buses: the main one, then mono side-chains (1 unless a test changes it).
+static INPUT_BUSES: AtomicI32 = AtomicI32::new(1);
+
+/// For the host's tests: sets the number of input buses.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_input_buses(n: i32) {
+    INPUT_BUSES.store(n, Ordering::SeqCst);
+}
+
 extern "C" {
     fn pthread_self() -> usize;
 }
 
-/// The thread of the last component initialize, setupProcessing, setActive and terminate call.
-static CALLED_ON: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
+/// The thread of the last component initialize, setupProcessing, setActive and terminate call,
+/// process call, and setProcessing(true) and setProcessing(false) call.
+static CALLED_ON: [std::sync::atomic::AtomicUsize; 7] = [const { std::sync::atomic::AtomicUsize::new(0) }; 7];
 
 fn record(call: usize) {
     // SAFETY: always callable.
@@ -35,7 +56,8 @@ fn record(call: usize) {
 }
 
 /// For the host's tests: the thread (`pthread_self`) of the last call of kind `call` (0
-/// initialize, 1 setupProcessing, 2 setActive, 3 terminate), 0 when there was none.
+/// initialize, 1 setupProcessing, 2 setActive, 3 terminate, 4 process, 5 setProcessing(true),
+/// 6 setProcessing(false)), 0 when there was none.
 #[no_mangle]
 pub extern "C" fn filmcraft_fixture_vst3_thread(call: u32) -> usize {
     CALLED_ON.get(call as usize).map_or(0, |c| c.load(Ordering::SeqCst))
@@ -131,7 +153,7 @@ impl IComponentTrait for GainProcessor {
     unsafe fn getBusCount(&self, media_type: MediaType, dir: BusDirection) -> i32 {
         match media_type as BusDirections {
             MediaTypes_::kAudio => match dir as BusDirections {
-                BusDirections_::kInput => 1,
+                BusDirections_::kInput => INPUT_BUSES.load(Ordering::SeqCst),
                 BusDirections_::kOutput => 1,
                 _ => 0,
             },
@@ -159,6 +181,18 @@ impl IComponentTrait for GainProcessor {
                         copy_wstring("Input", &mut bus.name);
                         bus.busType = BusTypes_::kMain as BusType;
                         bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+
+                        kResultOk
+                    }
+                    i if i < INPUT_BUSES.load(Ordering::SeqCst) => {
+                        let bus = &mut *bus;
+
+                        bus.mediaType = MediaTypes_::kAudio as MediaType;
+                        bus.direction = BusDirections_::kInput as BusDirection;
+                        bus.channelCount = 1;
+                        copy_wstring("Side-chain", &mut bus.name);
+                        bus.busType = BusTypes_::kAux as BusType;
+                        bus.flags = 0;
 
                         kResultOk
                     }
@@ -204,8 +238,11 @@ impl IComponentTrait for GainProcessor {
         kResultOk
     }
 
-    unsafe fn setActive(&self, _state: TBool) -> tresult {
+    unsafe fn setActive(&self, state: TBool) -> tresult {
         record(2);
+        if state != 0 && REFUSE_ACTIVATION.load(Ordering::SeqCst) {
+            return kResultFalse;
+        }
         kResultOk
     }
 
@@ -282,11 +319,13 @@ impl IAudioProcessorTrait for GainProcessor {
         kResultOk
     }
 
-    unsafe fn setProcessing(&self, _state: TBool) -> tresult {
+    unsafe fn setProcessing(&self, state: TBool) -> tresult {
+        record(if state != 0 { 5 } else { 6 });
         kResultOk
     }
 
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        record(4);
         let process_data = &*data;
 
         if let Some(param_changes) = ComRef::from_raw(process_data.inputParameterChanges) {
@@ -322,7 +361,8 @@ impl IAudioProcessorTrait for GainProcessor {
 
         let num_samples = process_data.numSamples as usize;
 
-        if process_data.numInputs != 1 || process_data.numOutputs != 1 {
+        // an entry for every bus, inactive ones too (which carry no channels here)
+        if process_data.numInputs != INPUT_BUSES.load(Ordering::SeqCst) || process_data.numOutputs != 1 {
             return kResultOk;
         }
 
@@ -330,6 +370,9 @@ impl IAudioProcessorTrait for GainProcessor {
             slice::from_raw_parts(process_data.inputs, process_data.numInputs as usize);
         let output_buses =
             slice::from_raw_parts(process_data.outputs, process_data.numOutputs as usize);
+        if input_buses[1..].iter().any(|b| b.numChannels != 0) {
+            return kResultOk;
+        }
 
         if input_buses[0].numChannels != 2 || output_buses[0].numChannels != 2 {
             return kResultOk;

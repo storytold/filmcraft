@@ -363,16 +363,26 @@ fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
     // started on one worker, processed and dropped on another (as the renderer's pool does)
     let id = d.params[0].id.clone();
     let e = effect(&d, &[(&id, 0.25)]);
-    let fx = std::thread::spawn(move || running(&e)).join().unwrap();
-    let lowered = std::thread::spawn(move || {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+    }
+    // SAFETY: always callable.
+    let me = || unsafe { pthread_self() };
+    let (fx, starter) = std::thread::spawn(move || (running(&e), me())).join().unwrap();
+    let (lowered, worker) = std::thread::spawn(move || {
         let mut fx = fx;
         let l = level(&mut fx);
         drop(fx);
-        l
+        (l, me())
     })
     .join()
     .unwrap();
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it ran: {lowered:.2} dB");
+    // processing stays on the threads that render: the one that settled it started processing,
+    // the one that rendered processed it and stopped processing when it went back to the pool
+    assert_eq!(thread_of(5), starter, "setProcessing(true) on the thread that first processed");
+    assert_eq!(thread_of(4), worker, "process on the rendering thread");
+    assert_eq!(thread_of(6), worker, "setProcessing(false) on the thread that processed last");
     // the dropped instance waits in the pool: a rescan retires it, and the next start shuts it down
     assert_eq!(thread_of(3), 0, "not terminated yet");
     filmcraft_project::plugin::set_scanned(report.plugins.clone());
@@ -383,11 +393,8 @@ fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
     for call in 1..4 {
         assert_eq!(thread_of(call), ui, "call {call} ran on the VST3 UI thread");
     }
-    unsafe extern "C" {
-        fn pthread_self() -> usize;
-    }
-    // SAFETY: always callable.
-    assert_ne!(ui, unsafe { pthread_self() }, "not the test's thread");
+    assert_ne!(ui, me(), "not the test's thread");
+    assert!(ui != starter && ui != worker, "nor a rendering one");
 }
 
 #[test]
@@ -407,6 +414,53 @@ fn a_vst3_plugin_with_wider_main_buses_is_refused_not_truncated() {
     set_channels(2);
     assert!(refused.as_deref().is_some_and(|r| r.contains("6 in and 6 out")), "{refused:?}");
     assert!(host.instantiate(&d, SR as f32, 2, 1024).is_ok(), "stereo still runs");
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its activation, through its export
+fn a_vst3_instance_whose_reset_fails_is_not_handed_to_the_next_render() {
+    let _turn = turn();
+    let (root, report) = scanned("vst3-reset");
+    let d = find(&report, PluginFormat::Vst3).clone();
+    let binary = root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH));
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(&binary) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let refuse = unsafe { lib.get::<extern "C" fn(bool)>(b"filmcraft_fixture_vst3_refuse_activation\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    let e = effect(&d, &[(&d.params[0].id, 0.25)]);
+    let mut fx = running(&e);
+    let _ = level(&mut fx);
+    // going back to the pool resets it: activating it again fails, so it is shut down
+    refuse(true);
+    drop(fx);
+    refuse(false);
+    let mut next = running(&e);
+    assert!(next.is_running(), "a fresh instance, not the broken one");
+    let lowered = level(&mut next);
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it runs: {lowered:.2} dB");
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its buses, through its export
+fn a_vst3_side_chain_bus_gets_an_entry_with_no_channels() {
+    let _turn = turn();
+    let (root, report) = scanned("side-chain");
+    let d = find(&report, PluginFormat::Vst3).clone();
+    let binary = root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH));
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(&binary) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let set_buses = unsafe { lib.get::<extern "C" fn(i32)>(b"filmcraft_fixture_vst3_input_buses\0") }.unwrap();
+    // the plug-in processes only when given an entry for each of its two input buses, the
+    // side-chain one with no channels
+    set_buses(2);
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // no idle instance of the old layout
+    // (a gain of 0.25 is -12 dB on the -9 dB input sine)
+    let lowered = level(&mut running(&effect(&d, &[(&d.params[0].id, 0.25)])));
+    set_buses(1);
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "the plug-in ran: {lowered:.2} dB");
 }
 
 #[test]
@@ -455,6 +509,33 @@ fn a_clap_plugin_that_asks_for_a_restart_is_restarted_with_its_new_latency() {
     restart(32);
     let _ = level(&mut fx);
     let _ = level(&mut fx);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_clap_plugin_that_does_not_start_again_after_a_restart_says_it_passes_through() {
+    use filmcraft_audio_dsp::AudioEffect as _;
+    let _turn = turn();
+    let (root, report) = scanned("restart-fails");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's exports, of these types.
+    let restart = unsafe { lib.get::<extern "C" fn(u32) -> u32>(b"filmcraft_fixture_clap_restart\0") }.unwrap();
+    // SAFETY: as above.
+    let refuse = unsafe { lib.get::<extern "C" fn(bool) -> u32>(b"filmcraft_fixture_clap_refuse_activation\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    let mut fx = running(&effect(&d, &[("0", -12.0)]));
+    assert!(fx.passing_through().is_none());
+    restart(32);
+    refuse(true);
+    let _ = level(&mut fx); // asks during this block
+    let after = level(&mut fx); // its restart fails before this one
+    refuse(false);
+    let why = fx.passing_through().map(|(_, w)| w.to_string());
+    assert!(!fx.is_running(), "it no longer runs");
+    assert!(why.as_deref().is_some_and(|w| w.contains("did not start again")), "{why:?}");
+    assert!((after + 9.03).abs() < 0.2, "its audio passes through: {after:.2} dB");
 }
 
 #[test]

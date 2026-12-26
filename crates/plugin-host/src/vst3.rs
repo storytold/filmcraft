@@ -989,14 +989,19 @@ struct Vst3Instance {
     outs: Vec<Vec<f32>>,
     in_ptrs: Vec<*mut f32>,
     out_ptrs: Vec<*mut f32>,
+    /// One entry per declared audio bus (the SDK wants every bus, inactive ones too): the main
+    /// bus first, the others with no channels.
+    in_buses: Vec<AudioBusBuffers>,
+    out_buses: Vec<AudioBusBuffers>,
     context: ProcessContext,
     sample_rate: f64,
     position: i64,
     latency: usize,
     /// Parameter changes reached the plug-in since its latency was read: read it again.
     latency_stale: bool,
-    /// Activated again after a reset failed: never processed or reused.
-    broken: bool,
+    /// Activated again after a reset failed: never processed or reused. Why, for
+    /// [`PluginInstance::failure`].
+    broken: Option<&'static str>,
     /// The component is active (false once activating it again failed: not deactivated twice).
     active: bool,
 }
@@ -1036,9 +1041,16 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         return Err(format!("its main buses have {bus_in} in and {bus_out} out channels (FilmCraft runs mono and stereo effects)"));
     }
     let (c_in, c_out) = (bus_in as usize, bus_out as usize);
-    for (dir, n) in [(int(BusDirections_::kInput), bus_in), (int(BusDirections_::kOutput), bus_out)] {
+    let mut bus_count = [0usize; 2];
+    for (k, (dir, n)) in [(int(BusDirections_::kInput), bus_in), (int(BusDirections_::kOutput), bus_out)].into_iter().enumerate() {
         // SAFETY: valid component; activating bus 0 when it exists.
         let buses = unsafe { component.getBusCount(int(MediaTypes_::kAudio), dir) };
+        if buses > MAX_BUSES {
+            // SAFETY: initialised above and not used again.
+            unsafe { component.terminate() };
+            return Err(format!("it declares {buses} audio buses (FilmCraft supplies up to {MAX_BUSES})"));
+        }
+        bus_count[k] = buses.max(1) as usize;
         for b in 0..buses {
             // SAFETY: an index below the bus count.
             unsafe { component.activateBus(int(MediaTypes_::kAudio), dir, b, u8::from(b == 0 && n > 0)) };
@@ -1085,17 +1097,27 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         outs,
         in_ptrs: Vec::new(),
         out_ptrs: Vec::new(),
+        in_buses: (0..bus_count[0]).map(|_| no_bus()).collect(),
+        out_buses: (0..bus_count[1]).map(|_| no_bus()).collect(),
         context,
         sample_rate: f64::from(sample_rate),
         position: 0,
         latency,
         latency_stale: false,
-        broken: false,
+        broken: None,
         active: true,
     };
     inst.in_ptrs = inst.ins.iter_mut().map(|c| c.as_mut_ptr()).collect();
     inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
     Ok(Box::new(inst))
+}
+
+/// Most audio buses a component may declare per direction.
+const MAX_BUSES: i32 = 64;
+
+/// The entry of a bus FilmCraft does not feed: no channels.
+fn no_bus() -> AudioBusBuffers {
+    AudioBusBuffers { numChannels: 0, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: std::ptr::null_mut() } }
 }
 
 impl Vst3Instance {
@@ -1105,7 +1127,7 @@ impl Vst3Instance {
         if n == 0 || channels.is_empty() {
             return false;
         }
-        if self.broken {
+        if self.broken.is_some() {
             return false;
         }
         let Some(parts) = &self.parts else { return false };
@@ -1118,16 +1140,29 @@ impl Vst3Instance {
         for (i, buf) in self.ins.iter_mut().enumerate() {
             buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
         }
-        let mut input = AudioBusBuffers {
-            numChannels: self.ins.len() as i32,
-            silenceFlags: 0,
-            __field0: AudioBusBuffers__type0 { channelBuffers32: self.in_ptrs.as_mut_ptr() },
-        };
-        let mut output = AudioBusBuffers {
-            numChannels: self.outs.len() as i32,
-            silenceFlags: 0,
-            __field0: AudioBusBuffers__type0 { channelBuffers32: self.out_ptrs.as_mut_ptr() },
-        };
+        // (set again each block: a plug-in may write to these entries)
+        for (k, b) in self.in_buses.iter_mut().enumerate() {
+            *b = if k == 0 {
+                AudioBusBuffers {
+                    numChannels: self.ins.len() as i32,
+                    silenceFlags: 0,
+                    __field0: AudioBusBuffers__type0 { channelBuffers32: self.in_ptrs.as_mut_ptr() },
+                }
+            } else {
+                no_bus()
+            };
+        }
+        for (k, b) in self.out_buses.iter_mut().enumerate() {
+            *b = if k == 0 {
+                AudioBusBuffers {
+                    numChannels: self.outs.len() as i32,
+                    silenceFlags: 0,
+                    __field0: AudioBusBuffers__type0 { channelBuffers32: self.out_ptrs.as_mut_ptr() },
+                }
+            } else {
+                no_bus()
+            };
+        }
         self.out_changes.clear();
         self.context.projectTimeSamples = self.position;
         self.context.continousTimeSamples = self.position;
@@ -1138,10 +1173,10 @@ impl Vst3Instance {
             processMode: int(ProcessModes_::kRealtime),
             symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
             numSamples: n as i32,
-            numInputs: 1,
-            numOutputs: 1,
-            inputs: &mut input,
-            outputs: &mut output,
+            numInputs: self.in_buses.len() as i32,
+            numOutputs: self.out_buses.len() as i32,
+            inputs: self.in_buses.as_mut_ptr(),
+            outputs: self.out_buses.as_mut_ptr(),
             inputParameterChanges: changes,
             outputParameterChanges: out_changes,
             inputEvents: std::ptr::null_mut(),
@@ -1156,8 +1191,10 @@ impl Vst3Instance {
         self.latency_stale |= delivered;
         self.changes.clear();
         self.position += n as i64;
-        if r != kResultOk && r != kResultFalse {
-            return delivered; // the plug-in failed this block: leave the input as it was
+        if r != kResultOk {
+            // the plug-in failed this block (kResultFalse included: the SDK does not say the
+            // output was written): leave the input as it was
+            return delivered;
         }
         let outs = self.outs.len();
         // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through
@@ -1172,7 +1209,7 @@ impl Vst3Instance {
 
     /// Reads the latency again (on the UI thread) when parameter changes reached the plug-in.
     fn read_latency_again(&mut self) {
-        if !std::mem::take(&mut self.latency_stale) || self.broken {
+        if !std::mem::take(&mut self.latency_stale) || self.broken.is_some() {
             return;
         }
         let Some(parts) = self.parts.take() else { return };
@@ -1187,7 +1224,7 @@ impl Vst3Instance {
                 self.parts = Some(parts);
                 self.latency = latency;
             }
-            None => self.broken = true,
+            None => self.broken = Some("its latency could not be read"),
         }
     }
 }
@@ -1214,7 +1251,7 @@ impl PluginInstance for Vst3Instance {
     }
 
     fn reset(&mut self) {
-        if self.broken {
+        if self.broken.is_some() {
             return; // not active: kept only to be shut down
         }
         let Some(parts) = self.parts.take() else { return };
@@ -1234,7 +1271,9 @@ impl PluginInstance for Vst3Instance {
         });
         // one that did not start again is kept only to be shut down (it stays initialised)
         self.active = again.as_ref().is_some_and(|(_, active)| *active);
-        self.broken |= !self.active;
+        if !self.active {
+            self.broken = self.broken.or(Some("it did not start again after a reset"));
+        }
         self.parts = again.map(|(parts, _)| parts);
         self.position = 0;
         // values sent before stay in effect: the plug-in keeps its parameters across activation
@@ -1245,7 +1284,11 @@ impl PluginInstance for Vst3Instance {
     }
 
     fn reusable(&self) -> bool {
-        !self.broken && self.parts.is_some()
+        self.broken.is_none() && self.parts.is_some()
+    }
+
+    fn failure(&self) -> Option<&str> {
+        self.broken
     }
 }
 
