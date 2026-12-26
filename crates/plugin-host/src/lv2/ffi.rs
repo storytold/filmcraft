@@ -304,6 +304,14 @@ fn cv_start(p: &super::Port, sample_rate: f32) -> f32 {
     }
 }
 
+/// The atom ports' buffers in port order, with whether each is an input. Each is sized by its own
+/// port, so one port's large `rsz:minimumSize` does not grow the others.
+fn atom_buffers(ports: &[super::Port]) -> Vec<(Vec<u64>, bool)> {
+    let atoms = ports.iter().filter(|p| p.kind == PortKind::Atom);
+    // whole words, never less than the size the plug-in asked for
+    atoms.map(|p| (vec![0u64; p.min_size.max(ATOM_BUFFER).div_ceil(8)], p.input)).collect()
+}
+
 pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let lib = open(&b.binary)?;
     let descriptor = find_descriptor(&lib, &b.uri).ok_or_else(|| format!("{} does not provide {}", b.binary.display(), b.uri))?;
@@ -334,7 +342,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         audio_out,
         controls: vec![0.0; b.ports.iter().filter(|p| p.kind == PortKind::Control).count()].into_boxed_slice(),
         latency_port: None,
-        atoms: Vec::new(),
+        atoms: atom_buffers(&b.ports),
         control_atom: None,
         _other: Vec::new(),
         targets: Vec::new(),
@@ -358,7 +366,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         ],
     };
     // connect every port
-    let (mut ai, mut ao) = (0, 0);
+    let (mut ai, mut ao, mut at) = (0, 0, 0);
     let mut control_index: HashMap<String, usize> = HashMap::new();
     let mut next_control = 0;
     for p in &b.ports {
@@ -391,9 +399,8 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
                 (&mut inst.controls[i] as *mut f32).cast()
             }
             PortKind::Atom => {
-                // whole words, never less than the size the plug-in asked for
-                inst.atoms.push((vec![0u64; atom_size.div_ceil(8)], p.input));
-                let i = inst.atoms.len() - 1;
+                let i = at;
+                at += 1;
                 if p.input && (p.designation == Designation::Control || inst.control_atom.is_none()) {
                     inst.control_atom = Some(i);
                 }
@@ -411,8 +418,8 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         let connect = unsafe { (*descriptor).connect_port };
         if let Some(connect) = connect {
             // SAFETY: connecting a port of this instance to a buffer it owns, sized for
-            // `max_block` frames (audio, CV), one float (control) or `atom_size` bytes (atom); the
-            // buffers are never reallocated while the instance lives.
+            // `max_block` frames (audio, CV), one float (control) or at least the port's own
+            // minimum size and `ATOM_BUFFER` bytes (atom); the buffers are never reallocated while the instance lives.
             unsafe { connect(handle, p.index, ptr) };
         }
     }
@@ -682,6 +689,36 @@ mod tests {
         assert!((cv_start(&port(true, true), 48_000.0) - 480.0).abs() < 1e-3);
         assert!((cv_start(&port(true, false), 48_000.0) - 0.01).abs() < 1e-6);
         assert_eq!(cv_start(&port(false, true), 48_000.0), 0.0, "an output is scratch");
+    }
+
+    #[test]
+    fn each_atom_buffer_is_sized_by_its_own_ports_requirement() {
+        let port = |kind: PortKind, input: bool, min_size: usize| super::super::Port {
+            index: 0,
+            kind,
+            input,
+            symbol: "p".into(),
+            name: "P".into(),
+            default: 0.0,
+            min: 0.0,
+            max: 1.0,
+            designation: Designation::None,
+            min_size,
+            toggled: false,
+            integer: false,
+            enumeration: Vec::new(),
+            unit: String::new(),
+            optional: false,
+            sample_rate: false,
+        };
+        let ports = [
+            port(PortKind::Atom, true, 0),
+            port(PortKind::Audio, true, 0),
+            port(PortKind::Atom, false, 4 * ATOM_BUFFER),
+            port(PortKind::Atom, false, ATOM_BUFFER + 1),
+        ];
+        let got: Vec<(usize, bool)> = atom_buffers(&ports).iter().map(|(b, input)| (b.len() * 8, *input)).collect();
+        assert_eq!(got, [(ATOM_BUFFER, true), (4 * ATOM_BUFFER, false), (ATOM_BUFFER + 8, false)]);
     }
 
     #[test]
