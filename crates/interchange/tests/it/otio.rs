@@ -212,6 +212,36 @@ fn project() -> (Project, filmcraft_project::ItemId) {
 }
 
 #[test]
+fn otio_keeps_clip_playback_and_audio_settings() {
+    use filmcraft_project::{AudioType, EssentialSound, FieldOptions, FieldProcessing, TimeInterpolation};
+
+    let (mut p, s) = project();
+    let seq = p.sequence_mut(s).unwrap();
+    let video = &mut seq.video_tracks[0].items[0];
+    video.frame_hold = Some(video.source_in);
+    video.hold_filters = true;
+    video.field_options = Some(FieldOptions { reverse_field_dominance: true, processing: FieldProcessing::AlwaysDeinterlace });
+    seq.video_tracks[0].items[1].time_interpolation = TimeInterpolation::FrameBlending;
+    let audio = &mut seq.audio_tracks[0].items[0];
+    audio.speed = 1.5;
+    audio.maintain_pitch = true;
+    audio.audio_stream = 1;
+    audio.essential = Some(EssentialSound::new(AudioType::Dialogue));
+
+    let (imp, _, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    let before = p.sequence(s).unwrap();
+    let after = imp.project.sequence(only_seq(&imp)).unwrap();
+    let held = &after.video_tracks[0].items[0];
+    assert!(held.hold_filters);
+    assert_eq!(held.field_options, before.video_tracks[0].items[0].field_options);
+    assert_eq!(after.video_tracks[0].items[1].time_interpolation, TimeInterpolation::FrameBlending);
+    let sound = &after.audio_tracks[0].items[0];
+    assert!(sound.maintain_pitch);
+    assert_eq!(sound.audio_stream, 1);
+    assert_eq!(sound.essential, before.audio_tracks[0].items[0].essential);
+}
+
+#[test]
 fn lossless_roundtrip_with_filmcraft_metadata() {
     let (p, s) = project();
     let (imp, text, rep) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
