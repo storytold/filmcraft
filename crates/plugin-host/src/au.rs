@@ -714,13 +714,10 @@ impl Unit {
             name = String::from_utf8_lossy(&bytes).into_owned();
         }
         let custom_unit = if info.unit == UNIT_CUSTOM { cf_string(info.unit_name) } else { String::new() };
-        if owned {
-            if info.flags & PARAM_FLAG_HAS_CF_NAME != 0 {
-                release(info.cf_name_string);
-            }
-            if info.unit == UNIT_CUSTOM {
-                release(info.unit_name);
-            }
+        // the flag hands over the parameter name only (AudioUnitProperties.h, `flags`: "release the
+        // parameter name"); `unitName` stays the unit's
+        if owned && info.flags & PARAM_FLAG_HAS_CF_NAME != 0 {
+            release(info.cf_name_string);
         }
         let value_strings = if info.unit == UNIT_INDEXED { self.value_strings(id) } else { Vec::new() };
         Some(RawParam {
@@ -782,6 +779,7 @@ fn unit_label(unit: u32, custom: &str) -> String {
         UNIT_CENTS | UNIT_ABSOLUTE_CENTS => "ct",
         UNIT_SAMPLE_FRAMES => "samples",
         UNIT_DEGREES => "°",
+        UNIT_METERS => "m",
         UNIT_OCTAVES => "oct",
         UNIT_BPM => "BPM",
         UNIT_BEATS => "beats",
@@ -794,7 +792,8 @@ fn unit_label(unit: u32, custom: &str) -> String {
 
 /// FilmCraft's description of one parameter (`None` for read-only, meter or broken ones).
 fn param_of(p: &RawParam) -> Option<PluginParam> {
-    if p.flags & PARAM_FLAG_WRITABLE == 0 || p.flags & PARAM_FLAG_METER_READ_ONLY != 0 || p.unit == UNIT_METERS {
+    // (kAudioUnitParameterUnit_Meters is a distance, not a level meter: such controls are kept)
+    if p.flags & PARAM_FLAG_WRITABLE == 0 || p.flags & PARAM_FLAG_METER_READ_ONLY != 0 {
         return None;
     }
     if !(p.min.is_finite() && p.max.is_finite() && p.max > p.min) {
@@ -931,5 +930,23 @@ mod tests {
         let d = parse_uid(&uid).unwrap();
         assert_eq!((d.component_type, d.component_sub_type, d.component_manufacturer), (TYPE_EFFECT, u32::from_be_bytes(*b"dely"), 0x0102_0304));
         assert!(parse_uid("aufx:dely").is_none());
+    }
+
+    #[test]
+    fn a_writable_distance_is_a_parameter_and_a_read_only_meter_is_not() {
+        let raw = |flags| RawParam {
+            id: 1,
+            name: "Distance".into(),
+            unit: UNIT_METERS,
+            custom_unit: String::new(),
+            min: 0.0,
+            max: 100.0,
+            default: 1.0,
+            flags,
+            value_strings: Vec::new(),
+        };
+        let distance = param_of(&raw(PARAM_FLAG_WRITABLE)).expect("a writable distance control");
+        assert!(matches!(&distance.kind, PluginParamKind::Number { unit, .. } if unit == "m"));
+        assert!(param_of(&raw(PARAM_FLAG_WRITABLE | PARAM_FLAG_METER_READ_ONLY)).is_none());
     }
 }

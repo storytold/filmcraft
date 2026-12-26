@@ -277,12 +277,16 @@ fn failures() -> &'static Mutex<HashMap<String, String>> {
 
 /// Replaces the plug-ins found on this computer (a scan's result, or the saved list at start-up).
 pub fn set_scanned(mut plugins: Vec<PluginDescriptor>) {
+    // one entry per plug-in (the first found), whatever its names: then the display order
+    let mut seen = std::collections::HashSet::new();
+    plugins.retain(|p| seen.insert((p.format, p.uid.clone())));
     plugins.sort_by(|a, b| (a.format, a.name.to_lowercase(), &a.uid).cmp(&(b.format, b.name.to_lowercase(), &b.uid)));
-    plugins.dedup_by(|a, b| a.format == b.format && a.uid == b.uid);
+    // the definitions and the list change together (the registry lock is taken first, then the
+    // definitions'): a project read meanwhile never installs its older definition over a scanned one
+    let mut r = registry().write().unwrap_or_else(|e| e.into_inner());
     for p in &plugins {
         define(p);
     }
-    let mut r = registry().write().unwrap_or_else(|e| e.into_inner());
     r.scanned = plugins;
     r.generation += 1;
     failures().lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -307,7 +311,7 @@ pub fn remember(descriptor: &PluginDescriptor) {
         return;
     }
     r.remembered.insert(id, descriptor.clone());
-    drop(r);
+    // defined under the registry lock: a scan cannot publish between the check and this
     define(descriptor);
 }
 
@@ -350,7 +354,10 @@ pub fn find_def(effect: &str) -> Option<&'static EffectDef> {
     if let Some((_, d)) = defs().lock().unwrap_or_else(|e| e.into_inner()).get(effect) {
         return Some(*d);
     }
-    descriptor(effect).map(|d| define(&d))
+    // looked up and defined under the registry lock, so a scan publishing meanwhile wins
+    let r = registry().read().unwrap_or_else(|e| e.into_inner());
+    let known = r.scanned.iter().find(|p| p.effect_id() == effect).or_else(|| r.remembered.get(effect)).cloned();
+    known.map(|d| define(&d))
 }
 
 /// A plug-in effect whose name is `name` (case-insensitive), the scanned ones first.
@@ -627,5 +634,27 @@ mod tests {
         for _ in 0..3 {
             assert!(std::ptr::eq(define(&v1), a) && std::ptr::eq(define(&v2), b), "no new definition per switch");
         }
+    }
+
+    #[test]
+    fn a_plugin_listed_twice_under_two_names_is_kept_once() {
+        let _turn = turn();
+        let one = |uid: &str, name: &str| PluginDescriptor {
+            format: PluginFormat::Clap,
+            uid: uid.into(),
+            name: name.into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: format!("/p/{name}.clap"),
+            params: Vec::new(),
+            inputs: 2,
+            outputs: 2,
+        };
+        // the same plug-in found through two folders with two names, another one sorting between
+        set_scanned(vec![one("dup", "Zeta"), one("mid", "Mid"), one("dup", "Alpha")]);
+        let listed = scanned();
+        assert_eq!(listed.iter().filter(|p| p.uid == "dup").count(), 1, "{listed:?}");
+        assert_eq!(scanned_descriptor("plugin:clap:dup").map(|d| d.name), Some("Zeta".into()), "the first found");
+        set_scanned(Vec::new());
     }
 }
