@@ -108,6 +108,20 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 | Text panel: Edit Segment (Return) | No inline transcript text editing (corrections go through `transcript.set`). |
 | Text panel: Follow Active Monitor (⇧C), Show Source Transcript (⇧Z) | Only sequence transcripts exist; source clips have no transcript view. |
 
+## Mouse Back and Forward buttons
+
+The side buttons of a mouse (usually buttons 4 and 5) walk the folders of the panel under the
+pointer, whether or not it has the focus:
+
+- **Project panel and bin panels:** Back shows the folder shown before, Forward returns. Each panel
+  keeps its own list of up to 64 folders each way, in memory only; it is gone when the panel closes
+  or another project opens. Deleted bins are passed over.
+- **Media Browser:** the same as its Go Back and Go Forward buttons.
+
+Over other panels, under a menu or a dialog, and with nowhere to go, the buttons do nothing. They
+cannot be assigned to commands. From the keyboard, a panel's breadcrumb goes to a folder above, and
+the Media Browser's Go Back, Go Forward and Up One Level buttons work as usual.
+
 ## Numpad keys
 
 FilmCraft's shortcut engine runs on egui, which maps numpad digits to the same `Key::Num*` variants as the main keyboard row. This means **numpad digits cannot currently be bound independently** of their main-keyboard equivalents — binding `0` on the numpad binds `0` everywhere, and vice versa.
