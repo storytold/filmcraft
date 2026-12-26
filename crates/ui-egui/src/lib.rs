@@ -417,6 +417,8 @@ pub struct FilmcraftApp {
     pub(crate) monitor_asked: HashMap<String, std::collections::VecDeque<FrameKey>>,
     /// The frame whose picture the Program monitor drew last: the frame due, or its stand-in.
     pub(crate) program_shown: Option<FrameKey>,
+    /// Program requested a GPU sequence plan in this dock pass, even if it is still pending.
+    pub(crate) program_plan_requested: Option<i64>,
     /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
@@ -482,6 +484,10 @@ pub struct FilmcraftApp {
 }
 
 pub struct GpuState {
+    scopes: app::gpu_scopes::LiveScopes,
+    /// The compositor's display-encoded output, held alongside its UI registration.
+    presented_view: Option<eframe::wgpu::TextureView>,
+    presented_epoch: u64,
     pub render_state: eframe::egui_wgpu::RenderState,
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
