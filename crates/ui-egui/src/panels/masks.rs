@@ -782,6 +782,20 @@ pub(crate) fn pen_take_back(app: &mut FilmcraftApp, ctx: &egui::Context, text_fo
     }
 }
 
+/// The media time whose Motion places `it` on the Program monitor at `ph`. A transition over the
+/// playhead draws its clips at the playhead itself, past their edges too; otherwise the playhead is
+/// held on one of the clip's frames, as in Effect Controls.
+fn shown_effect_time(app: &FilmcraftApp, it: &TrackItem, ph: Tick) -> Tick {
+    let track = app.session.active_sequence().and_then(|q| q.video_tracks.iter().find(|t| t.item(it.id).is_some()));
+    // the renderer draws the first transition over the playhead
+    let transition = track.and_then(|t| t.transitions.iter().find(|x| x.range().contains(ph)));
+    if transition.is_some_and(|x| x.from == Some(it.id) || x.to == Some(it.id)) {
+        it.effect_time_at(ph)
+    } else {
+        crate::panels::effect_controls::effect_time_now(it, ph, app.session.sequence_rate())
+    }
+}
+
 fn pen_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame: (u32, u32)) {
     let Some(draft) = app.ui.mask_pen.clone() else { return };
     let ph = app.session.playhead();
@@ -790,7 +804,7 @@ fn pen_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame: (u32
         app.ui.mask_pen = None;
         return;
     };
-    let mt = crate::panels::effect_controls::effect_time_now(&it, ph, app.session.sequence_rate());
+    let mt = shown_effect_time(app, &it, ph);
     let Some(to_screen) = clip_to_screen(app, &it, mt, pic, frame) else { return };
     let Some(to_clip) = to_screen.inverse() else { return };
     let col = Color32::from_rgb(0x5a, 0xb4, 0xff);

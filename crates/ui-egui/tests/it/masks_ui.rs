@@ -444,6 +444,46 @@ fn shift_constrains_pen_mask_segments_to_45_degrees() {
     assert!(ox > 10.0 && oy.abs() < 1e-6, "handle constrained horizontal: {pen}");
 }
 
+/// Past the out point, pen points land where the clip is drawn: at the playhead's Motion while a
+/// dissolve still shows the clip, and at its last frame's Motion after that.
+#[test]
+fn pen_mask_past_the_out_point_uses_the_displayed_motion() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let (id, last, end, after) = {
+        let session = &d.harness.state().session;
+        let seq = session.active_sequence().unwrap();
+        let track = &seq.video_tracks[0];
+        let it = &track.items[0];
+        let tr = track.transitions.iter().find(|t| t.from == Some(it.id)).expect("a dissolve on the cut");
+        assert!(tr.start < it.end() && it.end() < tr.end(), "centred on the cut");
+        let last = it.playhead_frame_in(it.end(), session.sequence_rate()).unwrap();
+        (it.id.0, last.0, it.end().0, tr.end().0)
+    };
+    // Motion jumps between the clip's last frame and its out point
+    for (time, x) in [(last, 960.0), (end, 1360.0)] {
+        d.exec("effects.setParam", json!({"clip": id, "effect": "motion", "param": "position", "value": [x, 540.0], "time": time, "keyframe": true}));
+    }
+    d.exec("timeline.select", json!({"clips": [id]}));
+    let mut first_x = |playhead: i64| {
+        d.exec("playhead.set", json!({"time": playhead}));
+        d.frames(3);
+        d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
+        d.frames(2);
+        let pic = d.rect("program.picture");
+        for (fx, fy) in [(0.5, 0.3), (0.8, 0.3), (0.8, 0.6), (0.5, 0.3)] {
+            d.ok("ui.click", json!({"x": pic[0] + pic[2] * fx, "y": pic[1] + pic[3] * fy}));
+            d.frames(2);
+        }
+        let m = d.masks();
+        v0(m.iter().rfind(|x| x["effectId"] == "opacity").unwrap_or_else(|| panic!("opacity mask: {m:?}")), 0).0
+    };
+    let (dissolving, held) = (first_x(end), first_x(after));
+    // the same point of the picture is 400 px further left in the clip moved right by 400
+    assert!((held - dissolving - 400.0).abs() < 1.0, "in the dissolve {dissolving}, after it {held}");
+    assert!((held - 960.0).abs() < 5.0, "the middle of the clip at its last frame: {held}");
+}
+
 /// Delete / Backspace and Cmd+Z take back the last pen point while a mask is drawn: the draft is
 /// outside the undo history, so the keys must not reach Clear (on the clip being masked) or Undo
 /// (of the previous project edit). The last point taken back closes the draft (#1345).
