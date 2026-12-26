@@ -800,21 +800,76 @@ fn make_offline_keeps_a_file_another_item_still_uses() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A still that is also a frame of an image sequence item stays on disk.
+/// The items are told apart by their key in the project: a damaged document can write another item's id inside one.
 #[test]
-fn make_offline_keeps_a_still_that_is_a_frame_of_an_image_sequence() {
-    let root = tmp_dir("relink-delete-frame");
+fn make_offline_keeps_the_file_of_an_item_that_carries_a_selected_id() {
+    let root = tmp_dir("relink-delete-same-id");
     std::fs::create_dir_all(&root).unwrap();
-    let frame = |n: u32| root.join(format!("shot_{n:04}.png"));
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    set_media_path(&mut s, items[1], &a.to_string_lossy());
+    std::sync::Arc::make_mut(&mut s.project).item_mut(items[1]).unwrap().id = items[0];
+    let r = s.execute("media.makeOffline", json!({"items": [items[0].0], "deleteFiles": true})).unwrap();
+    assert!(a.exists(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Three numbered stills in `root`; returns the path of picture `n`.
+fn numbered_stills(root: &std::path::Path) -> impl Fn(u32) -> std::path::PathBuf {
+    std::fs::create_dir_all(root).unwrap();
+    let root = root.to_path_buf();
+    let frame = move |n: u32| root.join(format!("shot_{n:04}.png"));
     for n in 1..=3 {
         image::RgbaImage::from_pixel(32, 18, image::Rgba([n as u8 * 40, 9, 7, 255])).save(frame(n)).unwrap();
     }
+    frame
+}
+
+/// A still that is also a picture of an image sequence item stays on disk, also once the sequence's first picture is
+/// gone. A picture numbered before the sequence starts is not one of its pictures.
+#[test]
+fn make_offline_keeps_a_still_that_is_a_frame_of_an_image_sequence() {
+    let root = tmp_dir("relink-delete-frame");
+    let frame = numbered_stills(&root);
+    let mut s = Session::default();
+    let sequence = s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap()["items"][0].clone();
+    let still = s.execute("file.import", json!({"paths": [frame(2)]})).unwrap()["items"][0].clone();
+    let offline = |s: &mut Session, item: &serde_json::Value| s.execute("media.makeOffline", json!({"items": [item], "deleteFiles": true})).unwrap();
+    let r = offline(&mut s, &still);
+    assert!(frame(2).exists(), "{r}");
+    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
+
+    offline(&mut s, &sequence);
+    assert!(!frame(1).exists(), "the sequence's own file goes, as before");
+    let r = offline(&mut s, &still);
+    assert!(frame(2).exists(), "the sequence was not selected: {r}");
+
+    let frame = numbered_stills(&root);
+    let mut s = Session::default();
+    s.execute("file.importImageSequence", json!({"path": frame(2)})).unwrap();
+    let still = s.execute("file.import", json!({"paths": [frame(1)]})).unwrap()["items"][0].clone();
+    let r = offline(&mut s, &still);
+    assert!(!frame(1).exists(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The other pictures of a sequence are those beside its first one, also when that one is a link to elsewhere.
+#[cfg(unix)]
+#[test]
+fn make_offline_keeps_a_frame_beside_a_first_picture_that_is_a_link() {
+    let root = tmp_dir("relink-delete-linked-first");
+    let frame = numbered_stills(&root);
+    let stored = root.join("store").join("plate.png");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    std::fs::rename(frame(1), &stored).unwrap();
+    std::os::unix::fs::symlink(&stored, frame(1)).unwrap();
     let mut s = Session::default();
     s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap();
     let still = s.execute("file.import", json!({"paths": [frame(2)]})).unwrap()["items"][0].clone();
     let r = s.execute("media.makeOffline", json!({"items": [still], "deleteFiles": true})).unwrap();
     assert!(frame(2).exists(), "{r}");
-    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
