@@ -341,7 +341,7 @@ impl CpalOut {
         Self {
             stream: None,
             fill: None,
-            clock: Arc::new(PlayClock::new()),
+            clock: Arc::new(PlayClock::new(cfg!(target_os = "linux"))),
             health: Arc::new(Health::default()),
             watchdog: Watchdog::default(),
             epoch: Instant::now(),
@@ -437,16 +437,17 @@ impl Health {
 ///
 /// - it never passes the frames handed over: a device that is not given frames stops, and the
 ///   clock waits on the count with it, so the UI's stall check still sees a stalled device;
-/// - it is never more than two of the device's largest pieces behind them. If it would be, it is
-///   moved up to that bound.
+/// - it is never more than two of the device's largest pieces behind them, or on Linux the
+///   largest observed burst of closely spaced callbacks if larger (burst allowance capped at 100 ms).
+///   If it would be, it is moved up to that bound.
 ///
 /// A callback only raises what the position may run to. It does not move the position unless the
 /// second bound does: one that comes early or late leaves the reading where it was, continuous
-/// and at the sample rate, while callbacks that hand over more than two of the largest pieces
-/// ahead of the position (three or more at once, or a device whose clock runs fast) move it up
-/// to that bound. A device that is topped up at every callback (WASAPI's shared mode) takes its
-/// whole buffer first and afterwards what it has played out; there the position is the frames
-/// the device has played out. A device that takes the same number of frames every time reads
+/// and at the sample rate, while callbacks that hand over more frames than the lag limit
+/// ahead of the position (e.g. a device whose clock runs fast) move it up to that bound.
+/// A device that is topped up at every callback (WASAPI's shared mode) takes its whole buffer
+/// first and afterwards what it has played out; there the position is the frames the device has
+/// played out. A device that takes the same number of frames every time reads
 /// from zero to one piece behind the start of the piece it took last, depending on how early its
 /// callbacks have come.
 struct PlayClock {
@@ -462,6 +463,11 @@ struct PlayClock {
     played: AtomicU64,
     /// The largest number of frames the stream's device has taken in one callback (audio thread).
     buffer: AtomicU64,
+    /// Linux audio servers can request a quantum in several callbacks instead of one.
+    tolerate_bursts: bool,
+    /// Frames in the ongoing burst and the largest capped burst seen on this stream (audio thread).
+    burst_frames: AtomicU64,
+    largest_burst_frames: AtomicU64,
     /// Where the clock was when frames were last handed over: whole frames, and the rest of a
     /// frame in frame-nanoseconds, so that nothing is lost from one callback to the next.
     position: AtomicU64,
@@ -500,13 +506,16 @@ impl ClockState {
 }
 
 impl PlayClock {
-    fn new() -> Self {
+    fn new(tolerate_bursts: bool) -> Self {
         Self {
             epoch: Instant::now(),
             rate: AtomicU64::new(0),
             seq: AtomicU64::new(0),
             played: AtomicU64::new(0),
             buffer: AtomicU64::new(0),
+            tolerate_bursts,
+            burst_frames: AtomicU64::new(0),
+            largest_burst_frames: AtomicU64::new(0),
             position: AtomicU64::new(0),
             fraction: AtomicU64::new(0),
             last_at: AtomicU64::new(0),
@@ -526,15 +535,17 @@ impl PlayClock {
 
     /// Back to zero, for a new `start`. Only called with no stream running.
     fn reset(&self) {
-        self.buffer.store(0, Ordering::SeqCst);
+        self.restarted();
         self.publish(ClockState { played: 0, position: 0, fraction: 0, at: 0 });
         self.reading_bits.store(0, Ordering::SeqCst);
     }
 
     /// A new stream replaces a dropped one (no stream is running): the frame count and the
-    /// position go on, and the new stream's device shows its own largest piece.
+    /// position go on, and the new stream's device establishes its own buffer and burst sizes.
     fn restarted(&self) {
         self.buffer.store(0, Ordering::SeqCst);
+        self.burst_frames.store(0, Ordering::SeqCst);
+        self.largest_burst_frames.store(0, Ordering::SeqCst);
     }
 
     /// The device took a buffer of `frames` (audio thread).
@@ -546,13 +557,38 @@ impl PlayClock {
         // The audio thread is the only writer while a stream runs, so it reads its own state
         // without the sequence lock.
         let before = self.state();
-        let (position, fraction) = before.run_to(at_ns, self.rate.load(Ordering::SeqCst));
+        let rate = self.rate.load(Ordering::SeqCst);
+        let (position, fraction) = before.run_to(at_ns, rate);
         let played = before.played.saturating_add(frames);
         let buffer = self.buffer.fetch_max(frames, Ordering::SeqCst).max(frames);
-        // no further behind than two of the device's largest pieces
-        let floor = played.saturating_sub(buffer.saturating_mul(2));
+        let floor = played.saturating_sub(self.lag_limit(rate, frames, buffer, at_ns.saturating_sub(before.at)));
         let (position, fraction) = if position < floor { (floor, 0) } else { (position, fraction) };
         self.publish(ClockState { played, position, fraction, at: at_ns });
+    }
+
+    /// Keep the existing two-buffer limit for regular callbacks. A Linux ALSA/PulseAudio
+    /// backend can deliver one quantum in several pieces a few microseconds apart: treating
+    /// these as separate periods moves the clock ahead, then leaves it waiting on the count.
+    /// Group callbacks arriving less than half a piece's play time apart. Keep the largest
+    /// group seen on this stream, just as we keep the largest individual piece: a later
+    /// regular callback need not mean the previously queued sound has played out.
+    /// Cap the burst allowance at 100 ms so an unpaced producer cannot accumulate arbitrary
+    /// lag; the original two-buffer allowance can still be larger for a large individual buffer.
+    fn lag_limit(&self, rate: u64, frames: u64, buffer: u64, gap_ns: u64) -> u64 {
+        let regular = buffer.saturating_mul(2);
+        if !self.tolerate_bursts {
+            return regular;
+        }
+        let current = self.burst_frames.load(Ordering::SeqCst);
+        let burst = if current != 0 && u128::from(gap_ns) * u128::from(rate) * 2 < u128::from(frames) * NS_PER_S {
+            current.saturating_add(frames)
+        } else {
+            frames
+        };
+        self.burst_frames.store(burst, Ordering::SeqCst);
+        let capped = burst.min(rate / 10);
+        let largest = self.largest_burst_frames.fetch_max(capped, Ordering::SeqCst).max(capped);
+        regular.max(largest)
     }
 
     fn state(&self) -> ClockState {
@@ -958,7 +994,7 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -
         config.buffer_size = cpal::BufferSize::Fixed(hw.buffer_size);
     }
     let fill = Arc::new(Mutex::new(fill));
-    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(PlayClock::new()), Arc::new(Health::default()))?;
+    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(PlayClock::new(false)), Arc::new(Health::default()))?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, fill))
 }
@@ -1164,7 +1200,7 @@ mod tests {
 
     #[test]
     fn the_device_callback_never_panics_and_counts_played_frames() {
-        let (played, health) = (PlayClock::new(), Health::default());
+        let (played, health) = (PlayClock::new(false), Health::default());
         let fill: Mutex<Fill> = Mutex::new(Box::new(|buf: &mut [f32], _| buf.fill(0.25)));
         let mut buf = [1.0_f32; 8];
         render(&fill, &mut buf, 2, &played, &health);
@@ -1217,9 +1253,94 @@ mod tests {
     const NS: u64 = 1_000_000_000;
 
     fn clock_at(rate: u32) -> PlayClock {
-        let clock = PlayClock::new();
+        let clock = PlayClock::new(false);
         clock.set_rate(rate);
         clock
+    }
+
+    /// A Linux audio server can deliver a whole quantum as four or five 511-frame callbacks
+    /// a few microseconds apart, then wait until it has played out. The two-piece limit used
+    /// to jump over frames within each burst and then hold the clock still between bursts.
+    #[test]
+    fn a_linux_callback_burst_does_not_skip_video_frames() {
+        let (rate, len) = (48_000_u32, 511_u64);
+        for pieces in [4_u64, 5] {
+            let clock = PlayClock::new(true);
+            clock.set_rate(rate);
+            // The observed four-piece pattern had intervals of 35, 32 and 30 µs.
+            // Approximate these intervals and repeat at the rate of one quantum.
+            let callback_at = |n: u64| n / pieces * pieces * len * NS / u64::from(rate) + n % pieces * 35_000;
+            let mut next = 0;
+            let mut previous = 0.0;
+            let mut reached = std::collections::BTreeSet::new();
+            for pass in 0..480_u64 {
+                let now = pass * NS / 240;
+                while callback_at(next) <= now {
+                    clock.advance_at(len, callback_at(next));
+                    next += 1;
+                }
+                let position = clock.estimate_position_at(now);
+                assert!(position >= previous && position <= clock.frames() as f64, "{pieces} pieces: {previous} -> {position}");
+                previous = position;
+                reached.insert((position / f64::from(rate) * 60.0) as u64);
+            }
+            assert!(reached.len() > 110 && missed(&reached).is_empty(), "{pieces} pieces: never reached {:?}", missed(&reached));
+        }
+    }
+
+    /// After filling its queue in a burst, a device may resume regular callbacks without
+    /// draining the queued sound at once. Forgetting that burst would jump the playhead.
+    #[test]
+    fn regular_callbacks_after_a_linux_burst_do_not_move_the_clock_ahead() {
+        let (rate, len) = (48_000_u32, 511_u64);
+        let clock = PlayClock::new(true);
+        clock.set_rate(rate);
+        for _ in 0..5 {
+            clock.advance_at(len, 0);
+        }
+        let mut next = 1;
+        let mut reached = std::collections::BTreeSet::new();
+        for pass in 0..240_u64 {
+            let now = pass * NS / 240;
+            while next * len * NS / u64::from(rate) <= now {
+                clock.advance_at(len, next * len * NS / u64::from(rate));
+                next += 1;
+            }
+            reached.insert((clock.estimate_position_at(now) / f64::from(rate) * 60.0) as u64);
+        }
+        assert!(reached.len() > 55 && missed(&reached).is_empty(), "never reached {:?}", missed(&reached));
+    }
+
+    /// An unpaced stream that keeps supplying frames in one burst must not make the lag grow
+    /// indefinitely; it must also stop advancing once its last submitted frame is reached.
+    #[test]
+    fn linux_burst_tolerance_cannot_grow_without_bound() {
+        let rate = 48_000_u32;
+        let clock = PlayClock::new(true);
+        clock.set_rate(rate);
+        for _ in 0..60 {
+            clock.advance_at(511, 0);
+        }
+        let reading = clock.estimate_at(0);
+        assert!(reading + u64::from(rate) / 10 >= clock.frames(), "lag: {}", clock.frames() - reading);
+        assert_eq!(clock.estimate_at(NS), clock.frames());
+        assert_eq!(clock.estimate_at(2 * NS), clock.frames());
+    }
+
+    /// A new device must establish its own lag limit, not inherit the burst of the old device.
+    #[test]
+    fn linux_burst_history_does_not_survive_stream_restart() {
+        let clock = PlayClock::new(true);
+        clock.set_rate(48_000);
+        for _ in 0..5 {
+            clock.advance_at(511, 0);
+        }
+        let before = clock.estimate_at(0);
+        clock.restarted();
+        clock.advance_at(128, 1_000_000);
+        let reading = clock.estimate_at(1_000_000);
+        assert!(reading >= before && reading <= clock.frames());
+        assert!(reading + 2 * 128 >= clock.frames(), "lag: {}", clock.frames() - reading);
     }
 
     /// One second of a device that takes `len` frames every `len / rate` seconds, with the clock
@@ -1563,7 +1684,7 @@ mod tests {
 
     #[test]
     fn a_panicking_mixer_plays_silence_and_fails_the_stream() {
-        let (played, health) = (PlayClock::new(), Health::default());
+        let (played, health) = (PlayClock::new(false), Health::default());
         let fill: Mutex<Fill> = Mutex::new(Box::new(|buf: &mut [f32], _| {
             buf.fill(0.5);
             panic!("mixer bug");
