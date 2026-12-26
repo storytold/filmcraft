@@ -112,6 +112,7 @@ impl EffectDef {
             essential: false,
             layer: None,
             analysis: None,
+            plugin: crate::plugin::descriptor(self.id).map(Box::new),
         }
     }
 }
@@ -178,6 +179,11 @@ pub struct EffectInstance {
     /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<StabilizerAnalysis>,
+    /// Third-party audio plug-ins only: the plug-in this instance runs (format, id, location, name
+    /// and parameters), so a project opened where the plug-in is missing still shows it
+    /// ([`crate::plugin`]). An optional field, so no schema step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<Box<crate::plugin::PluginDescriptor>>,
 }
 
 /// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).
@@ -1135,7 +1141,7 @@ pub fn effect_defs() -> &'static [EffectDef] {
 }
 
 pub fn find_effect(id: &str) -> Option<&'static EffectDef> {
-    effect_defs().iter().find(|e| e.id == id)
+    effect_defs().iter().find(|e| e.id == id).or_else(|| crate::plugin::find_def(id))
 }
 
 /// Case-insensitive lookup by id or display name.
@@ -1146,7 +1152,11 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
         "lumetri" | "lumetri color" | "color grade" => Some("lumetri"),
         _ => None,
     };
-    legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+    legacy_id
+        .and_then(find_effect)
+        .or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+        .or_else(|| crate::plugin::find_def(name))
+        .or_else(|| crate::plugin::find_def_by_name(name))
 }
 
 /// Names a user may type into the Effects panel search for an effect whose display label

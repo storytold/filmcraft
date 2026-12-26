@@ -29,6 +29,7 @@ pub mod mixer;
 pub mod multicam;
 pub mod offline;
 pub mod plan;
+pub mod plugins;
 pub mod preview;
 pub mod remix;
 pub mod scene;

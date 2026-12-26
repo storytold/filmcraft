@@ -36,7 +36,21 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
 // (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
 const GAIN_PREROLL_S: f64 = 0.020;
 
+/// The `dsp` of plug-in effects: their processor comes from [`crate::plugins`], not the DSP registry.
+pub(crate) const PLUGIN_DSP: &str = "plugin";
+
+/// A new processor for `e` (mapped by `m`): the DSP registry's, or a hosted plug-in's.
+pub(crate) fn create(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels: usize) -> Option<Box<dyn AudioEffect>> {
+    if m.dsp == PLUGIN_DSP {
+        return Some(Box::new(crate::plugins::instantiate(e, sample_rate, channels)));
+    }
+    filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels)
+}
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
+    if filmcraft_project::plugin::is_plugin_id(id) {
+        return Some(Mapping { dsp: PLUGIN_DSP, preroll: |_, _| crate::plugins::PREROLL_S, apply: crate::plugins::apply });
+    }
     Some(match id {
         "amplify" => Mapping { dsp: "amplify", preroll: |_, _| GAIN_PREROLL_S, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
         "dynamics" => Mapping {
@@ -295,14 +309,15 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
     let m = mapping(&e.effect)?;
-    let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
+    let mut d = create(e, &m, sample_rate, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
 }
 
 /// Processing latency (samples) of a project audio effect at `sample_rate`.
 pub fn latency(effect_id: &str, sample_rate: u32) -> usize {
-    mapping(effect_id).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
+    // a plug-in's latency is known once an instance runs; the chain reads it from there
+    mapping(effect_id).filter(|m| m.dsp != PLUGIN_DSP).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
 }
 
 fn shelf(d: &mut dyn AudioEffect, kind: f32, freq: f32, gain: f32) {
@@ -436,8 +451,8 @@ pub(crate) fn process_for_source(
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
             let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
+            for (e, m) in &act {
+                if let Some(d) = create(e, m, sr, width) {
                     fx.push(d);
                 }
             }
