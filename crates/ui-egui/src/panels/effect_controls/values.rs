@@ -67,7 +67,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (None, ParamTarget::Transition { key, .. }) => format!("{key}.param.{}", pd.id),
         _ => format!("effectControls.{pkey}"),
     };
-    let label = super::rows::param_label(pd);
+    let effect_id = effect.as_ref().map_or("", |(id, _)| id.as_str());
+    let label = super::rows::param_label(effect_id, pd);
     let text_key = match target {
         ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
             format!("effectControls.text.{idx}.{}", pd.id)
@@ -154,8 +155,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let entries: Vec<_> =
-                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
+            let entries: Vec<_> = options
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Entry::new(i as u32, super::rows::effect_text(effect_id, name)).key(format!("option.{i}")))
+                .collect();
             let events = Select::new(label, Bind::given(*v), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
