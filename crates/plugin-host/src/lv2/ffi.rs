@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use filmcraft_project::plugin::PluginDescriptor;
 use filmcraft_render::plugins::PluginInstance;
 
-use super::{Bundle, Designation, PortKind};
+use super::{Bundle, Designation, PortKind, ValueType};
 
 // ------------------------------------------------------------------ the C ABI
 
@@ -207,10 +207,10 @@ fn features(max_block: usize, sample_rate: f32, sequence: usize) -> Features {
 enum Target {
     /// The control port at this index into `controls`.
     Port(usize),
-    /// A `patch:Set` of this URID; doubles are sent as `atom:Double`.
+    /// A `patch:Set` of this URID, its value sent as the parameter's own atom type.
     Patch {
         urid: u32,
-        double: bool,
+        ty: ValueType,
     },
     None,
 }
@@ -231,11 +231,12 @@ pub(crate) struct Lv2Instance {
     /// Scratch buffers for CV and other ports.
     _other: Vec<Vec<f32>>,
     targets: Vec<Target>,
-    /// Parameter messages waiting for the next block: (URID, value, double).
-    pending: Vec<(u32, f64, bool)>,
+    /// Parameter messages waiting for the next block: (URID, value, atom type). Those that do
+    /// not fit one block's control buffer wait for the next.
+    pending: Vec<(u32, f64, ValueType)>,
     message: Vec<u8>,
     latency: usize,
-    urids: [u32; 9],
+    urids: [u32; 12],
 }
 
 // SAFETY: one thread at a time drives the instance (LV2's "audio" threading class); the
@@ -251,6 +252,9 @@ const U_DOUBLE: usize = 5;
 const U_SET: usize = 6;
 const U_PROPERTY: usize = 7;
 const U_VALUE: usize = 8;
+const U_INT: usize = 9;
+const U_LONG: usize = 10;
+const U_BOOL: usize = 11;
 
 /// Default atom buffer size, when the plug-in asks for none.
 const ATOM_BUFFER: usize = 16 * 1024;
@@ -289,8 +293,9 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         control_atom: None,
         _other: Vec::new(),
         targets: Vec::new(),
-        pending: Vec::new(),
-        message: Vec::with_capacity(256),
+        pending: Vec::with_capacity(d.params.len()),
+        // sized once: a block's messages never outgrow the control buffer
+        message: Vec::with_capacity(atom_size),
         latency: 0,
         urids: [
             atom("Sequence"),
@@ -302,6 +307,9 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
             map(&format!("{PATCH}Set")),
             map(&format!("{PATCH}property")),
             map(&format!("{PATCH}value")),
+            atom("Int"),
+            atom("Long"),
+            atom("Bool"),
         ],
     };
     // connect every port
@@ -363,7 +371,9 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         .iter()
         .map(|prm| match control_index.get(&prm.id) {
             Some(&i) => Target::Port(i),
-            None if prm.id.contains(':') => Target::Patch { urid: map(&prm.id), double: b.doubles.contains(&prm.id) },
+            None if prm.id.contains(':') => {
+                Target::Patch { urid: map(&prm.id), ty: b.value_types.iter().find(|(id, _)| *id == prm.id).map_or(ValueType::Float, |(_, t)| *t) }
+            }
             None => Target::None,
         })
         .collect();
@@ -396,73 +406,103 @@ impl Lv2Instance {
         }
     }
 
-    /// Writes the input atom sequences (the parameter messages into the control one) and resets
-    /// the output ones to their full capacity.
+    /// Writes the input atom sequences (the parameter messages into the control one, as many as
+    /// fit; the rest wait for the next block) and resets the output ones to their full capacity.
+    /// No allocation: `message` was sized for the buffer.
     fn prepare_atoms(&mut self) {
         let u = self.urids;
+        let control_capacity = self.control_atom.and_then(|i| self.atoms.get(i)).map_or(0, |(b, _)| b.len() * 8);
         let msg = &mut self.message;
-        msg.clear();
-        let push32 = |m: &mut Vec<u8>, v: u32| m.extend_from_slice(&v.to_ne_bytes());
-        for &(urid, value, double) in &self.pending {
-            // event: frames (i64), then an atom:Object (patch:Set) with patch:property and patch:value
-            let value_size: u32 = if double { 8 } else { 4 };
-            let value_pad = 8 - value_size as usize % 8;
-            let prop_size = 8 + 8 + 4 + 4; // key, context, atom header, URID (padded to 8)
-            let val_size = 8 + 8 + value_size as usize + if value_pad == 8 { 0 } else { value_pad };
-            let body = 8 + prop_size + val_size;
-            msg.extend_from_slice(&0i64.to_ne_bytes());
-            push32(msg, body as u32);
-            push32(msg, u[U_OBJECT]);
-            push32(msg, 0); // object id
-            push32(msg, u[U_SET]);
-            // patch:property → URID
-            push32(msg, u[U_PROPERTY]);
-            push32(msg, 0);
-            push32(msg, 4);
-            push32(msg, u[U_URID]);
-            push32(msg, urid);
-            push32(msg, 0); // pad
-            // patch:value → Float / Double
-            push32(msg, u[U_VALUE]);
-            push32(msg, 0);
-            push32(msg, value_size);
-            if double {
-                push32(msg, u[U_DOUBLE]);
-                msg.extend_from_slice(&value.to_ne_bytes());
-            } else {
-                push32(msg, u[U_FLOAT]);
-                msg.extend_from_slice(&(value as f32).to_ne_bytes());
-                push32(msg, 0); // pad
-            }
+        let mut sent = encode_messages(&self.pending, &u, control_capacity, msg);
+        if control_capacity == 0 {
+            sent = self.pending.len(); // nowhere to send them
         }
         for (i, (buf, input)) in self.atoms.iter_mut().enumerate() {
             let capacity = buf.len() * 8;
             if *input {
-                let events: &[u8] = if Some(i) == self.control_atom && msg.len() + 16 <= capacity { msg } else { &[] };
+                let events: &[u8] = if Some(i) == self.control_atom { msg } else { &[] };
                 // atom:Sequence header: size (body bytes), type; body: unit (0 = frames), pad
-                let mut head = Vec::with_capacity(16 + events.len());
-                head.extend_from_slice(&(8 + events.len() as u32).to_ne_bytes());
-                head.extend_from_slice(&u[U_SEQUENCE].to_ne_bytes());
-                head.extend_from_slice(&0u32.to_ne_bytes());
-                head.extend_from_slice(&0u32.to_ne_bytes());
-                head.extend_from_slice(events);
-                for (w, chunk) in buf.iter_mut().zip(head.chunks(8)) {
-                    let mut b = [0u8; 8];
-                    b[..chunk.len()].copy_from_slice(chunk);
-                    *w = u64::from_ne_bytes(b);
+                let header = [(8 + events.len() as u32).to_ne_bytes(), u[U_SEQUENCE].to_ne_bytes()];
+                if let Some(w) = buf.first_mut() {
+                    *w = u64::from_ne_bytes(join(header[0], header[1]));
+                }
+                if let Some(w) = buf.get_mut(1) {
+                    *w = 0;
+                }
+                for (w, chunk) in buf.iter_mut().skip(2).zip(events.chunks(8)) {
+                    *w = u64::from_ne_bytes(pad8(chunk));
                 }
             } else {
                 // an empty atom:Chunk of the whole buffer: room for the plug-in's output
-                let mut b = [0u8; 8];
-                b[..4].copy_from_slice(&((capacity - 8) as u32).to_ne_bytes());
-                b[4..].copy_from_slice(&u[U_CHUNK].to_ne_bytes());
                 if let Some(w) = buf.first_mut() {
-                    *w = u64::from_ne_bytes(b);
+                    *w = u64::from_ne_bytes(join(((capacity - 8) as u32).to_ne_bytes(), u[U_CHUNK].to_ne_bytes()));
                 }
             }
         }
-        self.pending.clear();
+        self.pending.drain(..sent);
     }
+}
+
+/// Encodes the `patch:Set` events for `pending` into `msg` (cleared first), as many as fit a
+/// control buffer of `capacity` bytes after the sequence header; returns how many.
+fn encode_messages(pending: &[(u32, f64, ValueType)], u: &[u32; 12], capacity: usize, msg: &mut Vec<u8>) -> usize {
+    msg.clear();
+    let push32 = |m: &mut Vec<u8>, v: u32| m.extend_from_slice(&v.to_ne_bytes());
+    let mut sent = 0;
+    for &(urid, value, ty) in pending {
+        // event: frames (i64), then an atom:Object (patch:Set) with patch:property and patch:value
+        let (type_urid, payload): (u32, [u8; 8]) = match ty {
+            ValueType::Float => (u[U_FLOAT], pad8(&(value as f32).to_ne_bytes())),
+            ValueType::Double => (u[U_DOUBLE], value.to_ne_bytes()),
+            ValueType::Int => (u[U_INT], pad8(&(value.round() as i32).to_ne_bytes())),
+            ValueType::Long => (u[U_LONG], (value.round() as i64).to_ne_bytes()),
+            ValueType::Bool => (u[U_BOOL], pad8(&i32::from(value >= 0.5).to_ne_bytes())),
+        };
+        let value_size: u32 = if matches!(ty, ValueType::Double | ValueType::Long) { 8 } else { 4 };
+        let prop_size = 8 + 8 + 4 + 4; // key, context, atom header, URID (padded to 8)
+        let val_size = 8 + 8 + 8; // key, context, atom header, value (padded to 8)
+        let body = 8 + prop_size + val_size;
+        let event = 8 + 8 + body;
+        // the sequence header (16 bytes) and these events must fit the control buffer
+        if 16 + msg.len() + event > capacity {
+            break;
+        }
+        msg.extend_from_slice(&0i64.to_ne_bytes());
+        push32(msg, body as u32);
+        push32(msg, u[U_OBJECT]);
+        push32(msg, 0); // object id
+        push32(msg, u[U_SET]);
+        // patch:property → URID
+        push32(msg, u[U_PROPERTY]);
+        push32(msg, 0);
+        push32(msg, 4);
+        push32(msg, u[U_URID]);
+        push32(msg, urid);
+        push32(msg, 0); // pad
+        // patch:value → the parameter's own type
+        push32(msg, u[U_VALUE]);
+        push32(msg, 0);
+        push32(msg, value_size);
+        push32(msg, type_urid);
+        msg.extend_from_slice(&payload);
+        sent += 1;
+    }
+    sent
+}
+
+/// `b` (at most 8 bytes) followed by zeros.
+fn pad8(b: &[u8]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let n = b.len().min(8);
+    out[..n].copy_from_slice(&b[..n]);
+    out
+}
+
+fn join(a: [u8; 4], b: [u8; 4]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[..4].copy_from_slice(&a);
+    out[4..].copy_from_slice(&b);
+    out
 }
 
 impl PluginInstance for Lv2Instance {
@@ -473,12 +513,13 @@ impl PluginInstance for Lv2Instance {
                     *c = value as f32;
                 }
             }
-            Some(Target::Patch { urid, double }) => {
-                let (urid, double) = (*urid, *double);
+            Some(Target::Patch { urid, ty }) => {
+                let (urid, ty) = (*urid, *ty);
                 if let Some(p) = self.pending.iter_mut().find(|p| p.0 == urid) {
                     p.1 = value;
                 } else {
-                    self.pending.push((urid, value, double));
+                    // one entry per parameter (reserved at start): no allocation here
+                    self.pending.push((urid, value, ty));
                 }
             }
             _ => {}
@@ -534,5 +575,51 @@ impl Drop for Lv2Instance {
             // SAFETY: the instance is deactivated and not used again.
             unsafe { f(self.handle) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const U: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+    /// Bytes per event: frames, the object's atom header and its 56-byte body.
+    const EVENT: usize = 72;
+
+    /// The value atom of the event at `i`: its type URID and its (padded) 8 bytes.
+    fn value_of(msg: &[u8], i: usize) -> (u32, [u8; 8]) {
+        let e = &msg[i * EVENT..(i + 1) * EVENT];
+        let ty = u32::from_ne_bytes(e[60..64].try_into().unwrap());
+        (ty, e[64..72].try_into().unwrap())
+    }
+
+    #[test]
+    fn each_patch_value_is_sent_as_its_own_atom_type() {
+        let pending = [
+            (100, 2.6, ValueType::Int),
+            (101, -3.0, ValueType::Long),
+            (102, 1.0, ValueType::Bool),
+            (103, 0.25, ValueType::Double),
+            (104, 0.5, ValueType::Float),
+        ];
+        let mut msg = Vec::new();
+        assert_eq!(encode_messages(&pending, &U, 4096, &mut msg), 5);
+        assert_eq!(value_of(&msg, 0), (U[U_INT], pad8(&3i32.to_ne_bytes())));
+        assert_eq!(value_of(&msg, 1), (U[U_LONG], (-3i64).to_ne_bytes()));
+        assert_eq!(value_of(&msg, 2), (U[U_BOOL], pad8(&1i32.to_ne_bytes())));
+        assert_eq!(value_of(&msg, 3), (U[U_DOUBLE], 0.25f64.to_ne_bytes()));
+        assert_eq!(value_of(&msg, 4), (U[U_FLOAT], pad8(&0.5f32.to_ne_bytes())));
+    }
+
+    #[test]
+    fn messages_that_do_not_fit_wait_instead_of_being_dropped() {
+        let pending: Vec<(u32, f64, ValueType)> = (0..10).map(|i| (i, f64::from(i), ValueType::Float)).collect();
+        let mut msg = Vec::new();
+        // room for the sequence header and three events
+        let sent = encode_messages(&pending, &U, 16 + 3 * EVENT + 10, &mut msg);
+        assert_eq!((sent, msg.len()), (3, 3 * EVENT), "whole events only");
+        let sent_next = encode_messages(&pending[sent..], &U, 16 + 3 * EVENT + 10, &mut msg);
+        assert_eq!(sent_next, 3, "the rest go in the next blocks");
     }
 }

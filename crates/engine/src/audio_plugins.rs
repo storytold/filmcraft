@@ -141,10 +141,11 @@ impl Drop for ScanTurn {
 
 /// Scans `folders` (the host's standard folders when empty), publishes the result and saves it
 /// in `dir` when given. Without a host, nothing is found. The folders are read a format at a
-/// time; `each` hears of every format before its folders are read (its index, the count, it).
-fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn Fn(usize, usize, PluginFormat)) -> SavedScan {
+/// time; `each` hears of every format before its folders are read (its index, the count, it) and
+/// answers whether to go on. `None`: it said stop (cancelled), and nothing was saved or published.
+pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn Fn(usize, usize, PluginFormat) -> bool) -> Option<SavedScan> {
     let Some(host) = filmcraft_render::plugins::host() else {
-        return SavedScan::default();
+        return Some(SavedScan::default());
     };
     let folders = if folders.is_empty() { host.default_folders() } else { folders.to_vec() };
     let mut formats: Vec<PluginFormat> = folders.iter().map(|f| f.0).collect();
@@ -152,7 +153,10 @@ fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn
     formats.dedup();
     let mut report = ScanReport { folders: folders.clone(), ..ScanReport::default() };
     for (i, format) in formats.iter().enumerate() {
-        each(i, formats.len(), *format);
+        // between host calls only: a native scan running is never interrupted
+        if !each(i, formats.len(), *format) {
+            return None;
+        }
         let of_format: Vec<(PluginFormat, PathBuf)> = folders.iter().filter(|f| f.0 == *format).cloned().collect();
         let part = host.scan(&of_format);
         for p in part.plugins {
@@ -162,6 +166,11 @@ fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn
             }
         }
         report.failures.extend(part.failures);
+    }
+    if let Some(last) = formats.last()
+        && !each(formats.len(), formats.len(), *last)
+    {
+        return None;
     }
     let mut scan = SavedScan::from_report(report);
     if let Some(dir) = dir {
@@ -174,7 +183,7 @@ fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn
         }
     }
     publish(scan.clone());
-    scan
+    Some(scan)
 }
 
 /// Scans `folders` (the host's standard folders when empty), publishes the result and saves it
@@ -186,7 +195,7 @@ pub fn scan(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>) -> SavedSca
             None => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
     };
-    scan_with(folders, dir, &|_, _, _| {})
+    scan_with(folders, dir, &|_, _, _| true).unwrap_or_default()
 }
 
 /// The data directory scans are saved in, when no session's preferences name one (the CLI).
@@ -223,7 +232,7 @@ pub(crate) fn start(dir: &Path, rescan: bool) {
             let Some(turn) = ScanTurn::take() else { return };
             let spawned = std::thread::Builder::new().name("audio-plugin-scan".into()).spawn(move || {
                 let _turn = turn;
-                let found = scan_with(&[], Some(&dir), &|_, _, _| {});
+                let found = scan_with(&[], Some(&dir), &|_, _, _| true).unwrap_or_default();
                 log::info!("audio plug-ins: {} found at start-up", found.plugins.len());
             });
             if let Err(e) = spawned {
@@ -371,10 +380,23 @@ fn start_job(s: &mut Session, folders: Vec<(PluginFormat, PathBuf)>, dir: Option
             let _turn = turn;
             let progress = &worker.progress;
             let found = scan_with(&folders, dir.as_deref(), &|i, n, format| {
+                if progress.cancel.load(Ordering::Acquire) {
+                    return false;
+                }
                 progress.total.store(n as u64, Ordering::Relaxed);
                 progress.done.store(i as u64, Ordering::Relaxed);
-                *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Scanning the {} folders", format.name());
+                if i < n {
+                    *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Scanning the {} folders", format.name());
+                }
+                true
             });
+            let Some(found) = found else {
+                // the list in use and the saved one stay as they were
+                *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = "Cancelled".into();
+                *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("cancelled".into()));
+                progress.finished.store(true, Ordering::Release);
+                return;
+            };
             progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
             *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = found_text(&found);
             let warnings = found.save_error.iter().map(|e| format!("the plug-in list was not saved: {e}")).collect();

@@ -61,7 +61,12 @@ mod native {
                 if *format == PluginFormat::AudioUnit {
                     continue;
                 }
-                for bundle in crate::folders::find(*format, folder) {
+                let (bundles, unreadable) = crate::folders::find(*format, folder);
+                for (dir, why) in unreadable {
+                    log::warn!("audio plug-in scan: {}: {why}", dir.display());
+                    report.failures.push((dir, why));
+                }
+                for bundle in bundles {
                     if seen.contains(&bundle) {
                         continue;
                     }

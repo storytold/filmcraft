@@ -96,20 +96,33 @@ fn extension(format: PluginFormat) -> &'static str {
     }
 }
 
-/// The plug-in bundles (or files) of `format` in `folder` and its sub-folders, sorted.
-pub(crate) fn find(format: PluginFormat, folder: &Path) -> Vec<PathBuf> {
+/// The plug-in bundles (or files) of `format` in `folder` and its sub-folders, sorted, and the
+/// folders that could not be read, with why (a folder that does not exist is not an error: most
+/// standard folders are absent on a given computer).
+pub(crate) fn find(format: PluginFormat, folder: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let mut out = Vec::new();
-    walk(format, folder, 0, &mut out);
+    let mut errors = Vec::new();
+    walk(format, folder, 0, &mut out, &mut errors);
     out.sort();
     out.dedup();
-    out
+    (out, errors)
 }
 
-fn walk(format: PluginFormat, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    entries.sort();
-    for path in entries {
+fn walk(format: PluginFormat, dir: &Path, depth: usize, out: &mut Vec<PathBuf>, errors: &mut Vec<(PathBuf, String)>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => return errors.push((dir.to_path_buf(), format!("the folder cannot be read: {e}"))),
+    };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for e in entries {
+        match e {
+            Ok(e) => paths.push(e.path()),
+            Err(e) => errors.push((dir.to_path_buf(), format!("the folder cannot be read in full: {e}"))),
+        }
+    }
+    paths.sort();
+    for path in paths {
         let is_bundle = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension(format)));
         if is_bundle {
             // an LV2 bundle is a folder; VST3 and CLAP plug-ins are a bundle folder or one file
@@ -117,7 +130,7 @@ fn walk(format: PluginFormat, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) 
                 out.push(path);
             }
         } else if path.is_dir() && depth < MAX_DEPTH {
-            walk(format, &path, depth + 1, out);
+            walk(format, &path, depth + 1, out, errors);
         }
     }
 }
@@ -133,11 +146,31 @@ mod tests {
         std::fs::create_dir_all(root.join("Vendor/Fx.vst3/Contents/inner.vst3")).unwrap();
         std::fs::create_dir_all(root.join("Other.lv2")).unwrap();
         std::fs::write(root.join("Single.vst3"), b"").unwrap();
-        let vst3 = find(PluginFormat::Vst3, &root);
+        let vst3 = find(PluginFormat::Vst3, &root).0;
         assert!(vst3.contains(&root.join("Vendor/Fx.vst3")));
         assert!(vst3.contains(&root.join("Single.vst3")));
         assert!(!vst3.iter().any(|p| p.ends_with("inner.vst3")), "a bundle is not searched inside");
-        assert_eq!(find(PluginFormat::Lv2, &root), vec![root.join("Other.lv2")]);
+        assert_eq!(find(PluginFormat::Lv2, &root).0, vec![root.join("Other.lv2")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_reported_and_a_missing_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("fc-plugin-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let locked = root.join("Locked Vendor");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable_anyway = std::fs::read_dir(&locked).is_ok(); // running as root
+        let (_, errors) = find(PluginFormat::Vst3, &root);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable_anyway {
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].0, locked);
+        }
+        assert!(find(PluginFormat::Vst3, &root.join("absent")).1.is_empty(), "a folder that is not there is no error");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

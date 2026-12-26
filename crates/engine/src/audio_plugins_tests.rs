@@ -244,3 +244,21 @@ fn missing_plugins_on_submixes_and_the_mix_are_listed() {
     let listed = s.execute("plugins.list", json!({})).unwrap();
     assert_eq!(listed["missing"][0]["effect"], "plugin:clap:test.engine-gain", "{listed}");
 }
+
+#[test]
+fn a_cancelled_scan_publishes_and_saves_nothing() {
+    let _turn = turn();
+    let _s = demo();
+    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-cancel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let folders = [(PluginFormat::Clap, PathBuf::from("/plugins/with-gain"))];
+    // stopped before the first folder, and after the last one (before saving)
+    for stop_at in [0, 1] {
+        let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|i, _, _| i < stop_at);
+        assert!(found.is_none(), "stop at {stop_at}");
+        assert!(!filmcraft_project::plugin::is_scanned("plugin:clap:test.engine-gain"), "nothing published");
+        assert!(!dir.join(crate::audio_plugins::CACHE_FILE).exists(), "nothing saved");
+    }
+    assert!(crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).is_some_and(|f| f.saved));
+    let _ = std::fs::remove_dir_all(&dir);
+}

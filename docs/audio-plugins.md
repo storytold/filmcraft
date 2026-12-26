@@ -86,7 +86,7 @@ and its `plugins.scan` saves there. An export reports every plug-in effect that 
 
 | Command | Does |
 |---|---|
-| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2"\|"au","path":str}]?,"background":bool?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`, and `saved` (false with `saveError` when the list could not be saved: the next start without a scan restores the previous one). It waits for the scan (and for one already running); with `"background": true` it returns `{"job": id}` at once and the job (`jobs.list`) ends with the count found. |
+| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2"\|"au","path":str}]?,"background":bool?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`, and `saved` (false with `saveError` when the list could not be saved: the next start without a scan restores the previous one). It waits for the scan (and for one already running); with `"background": true` it returns `{"job": id}` at once and the job (`jobs.list`) ends with the count found; cancelled (`jobs.cancel`, between formats) it keeps the previous list. `failures` also names plug-in folders that exist but cannot be read. |
 | `plugins.list` `{}` | The plug-ins found, the formats this build hosts (`available`, `formats`), `scanAtStartup`, and the project's plug-in effects that cannot run here (`missing`, with `reason`). |
 | `effects.list` `{"folder":"Audio Plug-ins"}` | Plug-ins as effects (`plugin:<format>:<id>`), with their parameters (`detail: true`). |
 | `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. |

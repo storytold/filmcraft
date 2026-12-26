@@ -399,6 +399,13 @@ fn leak(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
 }
 
+/// Every definition leaked so far, by effect id: a descriptor seen before (two projects that
+/// alternate between two versions of a plug-in) reuses its definition.
+fn variants() -> &'static Mutex<HashMap<String, Vec<(PluginDescriptor, &'static EffectDef)>>> {
+    static V: OnceLock<Mutex<HashMap<String, Vec<(PluginDescriptor, &'static EffectDef)>>>> = OnceLock::new();
+    V.get_or_init(Default::default)
+}
+
 /// The definition for `d`, leaked once per distinct descriptor.
 fn define(d: &PluginDescriptor) -> &'static EffectDef {
     let id = d.effect_id();
@@ -406,6 +413,11 @@ fn define(d: &PluginDescriptor) -> &'static EffectDef {
     if let Some((known, def)) = map.get(&id)
         && known == d
     {
+        return def;
+    }
+    let mut seen = variants().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, def)) = seen.get(&id).and_then(|v| v.iter().find(|(known, _)| known == d)) {
+        map.insert(id, (d.clone(), def));
         return def;
     }
     let params = d
@@ -446,6 +458,7 @@ fn define(d: &PluginDescriptor) -> &'static EffectDef {
         float32: true,
         yuv: false,
     }));
+    seen.entry(id.clone()).or_default().push((d.clone(), def));
     map.insert(id, (d.clone(), def));
     def
 }
@@ -584,5 +597,27 @@ mod tests {
         assert_eq!(read.plugin.as_ref().map(|d| d.uid.as_str()), Some("saved"));
         assert!(crate::find_effect("plugin:clap:saved").is_some_and(|d| d.param("1").is_some()), "reading it remembered the plug-in");
         assert!(missing_reason("plugin:clap:saved", read.plugin.as_deref()).is_some(), "and it is reported missing");
+    }
+
+    #[test]
+    fn alternating_versions_of_a_plugin_reuse_their_definitions() {
+        let _turn = turn();
+        let v1 = PluginDescriptor {
+            format: PluginFormat::Clap,
+            uid: "alternating".into(),
+            name: "Alternating".into(),
+            vendor: String::new(),
+            version: "1".into(),
+            path: String::new(),
+            params: Vec::new(),
+            inputs: 2,
+            outputs: 2,
+        };
+        let v2 = PluginDescriptor { version: "2".into(), ..v1.clone() };
+        let (a, b) = (define(&v1), define(&v2));
+        assert!(!std::ptr::eq(a, b), "two versions, two definitions");
+        for _ in 0..3 {
+            assert!(std::ptr::eq(define(&v1), a) && std::ptr::eq(define(&v2), b), "no new definition per switch");
+        }
     }
 }

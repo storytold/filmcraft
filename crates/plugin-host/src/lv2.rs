@@ -91,6 +91,16 @@ pub(crate) struct Port {
 }
 
 /// A plug-in as its bundle describes it.
+/// The atom type of a `patch:writable` parameter's value, as sent in a `patch:Set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueType {
+    Float,
+    Double,
+    Int,
+    Long,
+    Bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Bundle {
     pub uri: String,
@@ -101,8 +111,8 @@ pub(crate) struct Bundle {
     pub ports: Vec<Port>,
     /// `patch:writable` parameters.
     pub params: Vec<PluginParam>,
-    /// The URIs of those whose values are doubles (`atom:Double`) rather than floats.
-    pub doubles: Vec<String>,
+    /// The atom type each of those takes (`rdfs:range`), by URI.
+    pub value_types: Vec<(String, ValueType)>,
     /// Required features the host does not provide.
     pub unsupported: Vec<String>,
 }
@@ -238,25 +248,28 @@ fn param(s: ParamSpec) -> PluginParam {
     PluginParam { id: s.id, name: s.name, min, max, default: default.clamp(min.min(max), max.max(min)), kind, display: Vec::new() }
 }
 
-/// The `patch:writable` parameters of plug-in `p`, and the URIs of those that are doubles.
-fn writable_params(g: &Graph, p: &Node) -> (Vec<PluginParam>, Vec<String>) {
+/// The `patch:writable` parameters of plug-in `p`, and the atom type of each.
+fn writable_params(g: &Graph, p: &Node) -> (Vec<PluginParam>, Vec<(String, ValueType)>) {
     let mut params = Vec::new();
-    let mut doubles = Vec::new();
+    let mut types = Vec::new();
     for prm in g.objects(p, PATCH_WRITABLE) {
         let Some(id) = prm.iri() else { continue };
         let range = g.object(prm, RDFS_RANGE).and_then(Node::iri).unwrap_or("");
         let kind = range.strip_prefix(ATOM).unwrap_or("");
-        if !matches!(kind, "Float" | "Double" | "Int" | "Long" | "Bool") {
-            continue; // paths, strings: not values Effect Controls can edit
-        }
+        let value_type = match kind {
+            "Float" => ValueType::Float,
+            "Double" => ValueType::Double,
+            "Int" => ValueType::Int,
+            "Long" => ValueType::Long,
+            "Bool" => ValueType::Bool,
+            _ => continue, // paths, strings: not values Effect Controls can edit
+        };
         let label = text(g, prm, RDFS_LABEL).unwrap_or_else(|| id.rsplit([':', '#', '/']).next().unwrap_or(id).to_string());
         // a bypass the plug-in offers is the effect's own on/off switch in FilmCraft
         if label.eq_ignore_ascii_case("bypass") {
             continue;
         }
-        if kind == "Double" {
-            doubles.push(id.to_string());
-        }
+        types.push((id.to_string(), value_type));
         let min = number(g, prm, &lv2("minimum")).unwrap_or(0.0);
         let max = number(g, prm, &lv2("maximum")).unwrap_or(1.0);
         params.push(param(ParamSpec {
@@ -269,7 +282,7 @@ fn writable_params(g: &Graph, p: &Node) -> (Vec<PluginParam>, Vec<String>) {
             unit: unit_symbol(g, prm),
         }));
     }
-    (params, doubles)
+    (params, types)
 }
 
 /// Reads a bundle: its manifest, the files it points to, and the plug-ins they describe.
@@ -296,12 +309,12 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
         let mut ports: Vec<Port> = g.objects(&p, &lv2("port")).filter_map(|n| read_port(&g, n)).collect();
         ports.sort_by_key(|x| x.index);
         ports.dedup_by_key(|x| x.index);
-        let (params, doubles) = writable_params(&g, &p);
+        let (params, value_types) = writable_params(&g, &p);
         let unsupported =
             g.objects(&p, &lv2("requiredFeature")).filter_map(Node::iri).filter(|f| !SUPPORTED_FEATURES.contains(f)).map(str::to_string).collect();
         let vendor = g.object(&p, DOAP_MAINTAINER).and_then(|m| text(&g, m, FOAF_NAME)).unwrap_or_default();
         let name = text(&g, &p, DOAP_NAME).unwrap_or_else(|| uri.clone());
-        out.push(Bundle { uri, name, vendor, binary, bundle: dir.to_path_buf(), ports, params, doubles, unsupported });
+        out.push(Bundle { uri, name, vendor, binary, bundle: dir.to_path_buf(), ports, params, value_types, unsupported });
     }
     Ok(out)
 }

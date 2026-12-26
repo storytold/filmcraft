@@ -77,6 +77,9 @@ pub fn host() -> Option<Arc<dyn PluginHost>> {
 /// The largest block handed to a plug-in (the chain runs 256-frame blocks; tests may pass more).
 pub const MAX_BLOCK: usize = 1024;
 
+/// The most channels handed to a plug-in (every format here runs at most stereo; a 7.1.4 bed fits).
+pub const MAX_CHANNELS: usize = 16;
+
 /// Pre-roll for a fresh chain, in seconds: plug-ins don't say how long their tails are.
 pub const PREROLL_S: f64 = 0.5;
 
@@ -158,11 +161,25 @@ impl AudioEffect for PluginEffect {
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let Some(inst) = self.instance.as_mut() else { return };
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        if channels.iter().all(|c| c.len() == n) && n <= MAX_BLOCK {
+            // the chain's own blocks: as they are
+            inst.process(channels);
+            return;
+        }
+        // longer or uneven: MAX_BLOCK pieces of the shortest length, the slices on the stack (no
+        // allocation on the audio thread); channels past MAX_CHANNELS pass through
+        let width = channels.len().min(MAX_CHANNELS);
         let mut at = 0;
         while at < n {
             let end = (at + MAX_BLOCK).min(n);
-            let mut part: Vec<&mut [f32]> = channels.iter_mut().map(|c| &mut c[at..end]).collect();
-            inst.process(&mut part);
+            let mut part: [&mut [f32]; MAX_CHANNELS] = Default::default();
+            for (slot, c) in part.iter_mut().zip(channels.iter_mut()) {
+                *slot = &mut c[at..end];
+            }
+            inst.process(&mut part[..width]);
             at = end;
         }
     }
