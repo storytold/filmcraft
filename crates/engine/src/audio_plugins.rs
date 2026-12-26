@@ -272,9 +272,10 @@ pub fn scan(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>) -> SavedSca
 }
 
 /// A saved scan as this process may use it: an entry is kept only when its path names, from
-/// here, the library the scan found: absolute and canonical (links resolved; on Windows absolute
-/// and normalised, `..` and `/` included, as the scan saves them), so a relative path read from
-/// another working directory, or one through another folder, never names another file.
+/// here, the library the scan found: absolute and canonical (links resolved, on Windows too:
+/// [`filmcraft_render::plugins::canonical_path`], as the scan saves them), so a relative path read
+/// from another working directory, one through another folder, or one whose folder was redirected
+/// through a link since the scan, never names another file.
 /// The others are listed as failures (rescan to find them again).
 fn validated(mut scan: SavedScan) -> SavedScan {
     let same_library = |p: &PluginDescriptor| {
@@ -285,8 +286,7 @@ fn validated(mut scan: SavedScan) -> SavedScan {
         if !path.is_absolute() {
             return false;
         }
-        // (Windows: what `std::path::absolute` makes of it is what the scan saved)
-        if cfg!(windows) { std::path::absolute(path).is_ok_and(|a| a == path) && path.exists() } else { std::fs::canonicalize(path).is_ok_and(|c| c == path) }
+        filmcraft_render::plugins::canonical_path(path).is_ok_and(|c| c == path)
     };
     let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut scan.plugins).into_iter().partition(|p| same_library(p));
     scan.plugins = kept;

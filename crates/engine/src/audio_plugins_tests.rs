@@ -404,8 +404,8 @@ fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     let dir = tmp.path().to_path_buf();
     let real = dir.join("real.clap");
     std::fs::write(&real, b"").unwrap();
-    // the form the scan saves (Windows: absolute, not the `\\?\` form `canonicalize` gives)
-    let real = if cfg!(windows) { std::path::absolute(&real).unwrap() } else { std::fs::canonicalize(&real).unwrap() };
+    // the form the scan saves
+    let real = filmcraft_render::plugins::canonical_path(&real).unwrap();
     let mut here = gain(&real.to_string_lossy());
     here.uid = "test.here".into();
     let mut relative = gain("plugins/gain.clap");
@@ -420,6 +420,34 @@ fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     assert!(!filmcraft_project::plugin::is_scanned("plugin:clap:test.linked"), "nor a path that is not canonical");
     assert_eq!(crate::audio_plugins::last_scan().failures.len(), 2);
     // the next tests save nowhere, as before
+    *crate::audio_plugins::data_dir().lock().unwrap() = None;
+}
+
+#[test]
+fn a_saved_scan_entry_whose_folder_became_a_link_is_not_used() {
+    let _turn = turn();
+    let _s = demo();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = filmcraft_render::plugins::canonical_path(tmp.path()).unwrap();
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    std::fs::write(dir.join("elsewhere/gain.clap"), b"").unwrap();
+    // the scan saw `plugins/gain.clap`; since, `plugins` was made a link to another folder
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("plugins"));
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(dir.join("elsewhere"), dir.join("plugins"));
+    #[cfg(not(any(unix, windows)))]
+    let linked: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    if linked.is_err() {
+        return; // no right to make links here (Windows without developer mode)
+    }
+    let mut d = gain(&dir.join("plugins").join("gain.clap").to_string_lossy());
+    d.uid = "test.through-a-link".into();
+    let saved = crate::audio_plugins::SavedScan { plugins: vec![d], ..Default::default() };
+    std::fs::write(dir.join(crate::audio_plugins::CACHE_FILE), serde_json::to_string(&saved).unwrap()).unwrap();
+    crate::audio_plugins::use_saved(&dir);
+    assert!(!filmcraft_project::plugin::is_scanned("plugin:clap:test.through-a-link"), "the link's target is not what the scan found");
+    assert_eq!(crate::audio_plugins::last_scan().failures.len(), 1);
     *crate::audio_plugins::data_dir().lock().unwrap() = None;
 }
 

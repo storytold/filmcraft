@@ -100,9 +100,9 @@ fn extension(format: PluginFormat) -> &'static str {
 /// folders that could not be read, with why (a folder that does not exist is not an error: most
 /// standard folders are absent on a given computer).
 ///
-/// Paths are absolute and canonical (links resolved; on Windows absolute, without the `\\?\`
-/// form), so a saved scan names the same library whatever the working directory of the process
-/// that reads it, and a folder reached through two links is searched once.
+/// Paths are absolute and canonical (links resolved; on Windows without the `\\?\` form where
+/// it is not needed), so a saved scan names the same library whatever the working directory of
+/// the process that reads it, and a folder reached through two links is searched once.
 pub(crate) fn find(format: PluginFormat, folder: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let mut out = Vec::new();
     let mut errors = Vec::new();
@@ -121,15 +121,10 @@ pub(crate) fn find(format: PluginFormat, folder: &Path) -> (Vec<PathBuf>, Vec<(P
     (out, errors)
 }
 
-/// `path` absolute, with links resolved (Windows: absolute only).
+/// `path` absolute, with links resolved ([`filmcraft_render::plugins::canonical_path`], which a
+/// saved scan's entries are checked against when read back).
 pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
-    if cfg!(windows) {
-        let abs = std::path::absolute(path)?;
-        std::fs::metadata(&abs)?;
-        Ok(abs)
-    } else {
-        std::fs::canonicalize(path)
-    }
+    filmcraft_render::plugins::canonical_path(path)
 }
 
 fn walk(

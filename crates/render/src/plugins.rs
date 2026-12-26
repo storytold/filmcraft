@@ -30,6 +30,33 @@ pub struct ScanReport {
     pub folders: Vec<(PluginFormat, PathBuf)>,
 }
 
+/// `path` absolute with every link resolved: the form a scan saves a plug-in's path in, and the
+/// one a saved scan's entry must still have where it is read back, so a link redirected since the
+/// scan never makes it name another library. On Windows (where links and junctions are resolved
+/// too) without the `\\?\` prefix, unless the path needs it.
+pub fn canonical_path(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let c = std::fs::canonicalize(path)?;
+    if !cfg!(windows) {
+        return Ok(c);
+    }
+    // the plain form, when Windows reads it as the same path (not too long, no name it rewrites)
+    let plain = c.to_str().and_then(without_verbatim_prefix).map(PathBuf::from);
+    Ok(match plain {
+        Some(p) if p.as_os_str().len() < 260 && std::path::absolute(&p).is_ok_and(|a| a == p) => p,
+        _ => c,
+    })
+}
+
+/// `\\?\C:\x` as `C:\x`, `\\?\UNC\server\share\x` as `\\server\share\x`; `None` for anything else.
+fn without_verbatim_prefix(s: &str) -> Option<String> {
+    let rest = s.strip_prefix(r"\\?\")?;
+    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{unc}"));
+    }
+    let b = rest.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then(|| rest.to_string())
+}
+
 /// Loads and runs plug-ins (implemented by `filmcraft-plugin-host`).
 pub trait PluginHost: Send + Sync {
     /// The formats this build can host on this system.
@@ -639,6 +666,14 @@ mod tests {
     use filmcraft_project::plugin::{PluginParam, PluginParamKind};
 
     use super::*;
+
+    #[test]
+    fn a_windows_canonical_path_loses_only_a_verbatim_prefix_it_does_not_need() {
+        assert_eq!(without_verbatim_prefix(r"\\?\C:\Plug-ins\Gain.clap").as_deref(), Some(r"C:\Plug-ins\Gain.clap"));
+        assert_eq!(without_verbatim_prefix(r"\\?\UNC\server\share\Gain.clap").as_deref(), Some(r"\\server\share\Gain.clap"));
+        assert_eq!(without_verbatim_prefix(r"\\?\GLOBALROOT\Device\x"), None, "not a drive or share path");
+        assert_eq!(without_verbatim_prefix(r"C:\Plug-ins\Gain.clap"), None, "not verbatim");
+    }
 
     /// Records what it is sent; runs nothing.
     struct Recorder(Arc<Mutex<Vec<f64>>>);
