@@ -337,6 +337,8 @@ fn program_playback_status_is_not_told_while_the_multicam_preview_is_hidden() {
     assert!(d.app().playback.playing, "the play goes on");
     d.harness.state_mut().stop();
     assert_eq!(status_dots(&mut d), Vec::<String>::new(), "its earlier result no longer tells of its last play");
+    let stats = d.ok("perf.stats", json!({}));
+    assert!(stats["playback"]["health"].is_null(), "no frame was counted: {}", stats["playback"]);
 
     // hidden part way through: the picture comes back far from the last frame counted
     d.ok("ui.set", json!({"playback": {"hold": true}}));
@@ -348,8 +350,12 @@ fn program_playback_status_is_not_told_while_the_multicam_preview_is_hidden() {
     meter.start(1.0);
     (-500..-495).for_each(|frame| meter.refresh(frame, true));
     assert_eq!(status_dots(&mut d), Vec::<String>::new(), "what was counted before is not how the play goes now");
+    let stats = d.ok("perf.stats", json!({}));
+    assert!(stats["playback"]["health"].is_null(), "nor does perf.stats tell it: {}", stats["playback"]);
     d.exec("multicam.showPreviewMonitor", json!({"enabled": true}));
     d.frames(3);
+    let stats = d.ok("perf.stats", json!({}));
+    assert!(stats["playback"]["health"].is_string(), "with the picture up the play is measured again: {}", stats["playback"]);
     let dropped = d.app().playback.meter.counts().1;
     // far fewer than the 495 passed over without a picture; a few drop in this headless window anyway
     assert!(dropped < 200, "frames with no picture to show were not dropped: {dropped}");
