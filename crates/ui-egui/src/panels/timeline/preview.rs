@@ -399,10 +399,16 @@ mod tests {
 
     #[test]
     fn trimming_the_music_keeps_its_waveform_in_place() {
-        let (app, seq) = demo();
-        let music = music(&seq);
+        let (mut app, seq) = demo();
+        let id = music(&seq).id;
         for (edge, delta) in [(ClipEdge::In, 5), (ClipEdge::Out, -5), (ClipEdge::In, -1)] {
             let delta = Tick(delta * TICKS_PER_SECOND);
+            if edge == ClipEdge::In && delta < Tick::ZERO {
+                // the In edge goes back only over media an earlier trim cut off
+                let cut = serde_json::json!({"clip": id.0, "edge": "in", "mode": "regular", "delta": 5 * TICKS_PER_SECOND});
+                app.session.execute("timeline.trim", cut).unwrap();
+            }
+            let music = music(app.session.active_sequence().unwrap());
             let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: true });
             let shown = p.item(music.id).expect("the trimmed clip is drawn from its edited item");
             let want = match edge {
@@ -413,7 +419,7 @@ mod tests {
             assert_eq!((shown.start, shown.duration), (want.0, want.1));
             assert_same_media(&music, shown);
             if edge == ClipEdge::In {
-                assert_eq!(shown.source_in, music.source_in + delta, "5 s into the music, not the music squeezed");
+                assert_eq!(shown.source_in, music.source_in + delta, "further into the music, not the music squeezed");
             }
             assert_eq!(p.delta(music.id), Some(delta));
         }
