@@ -948,3 +948,37 @@ fn the_navigator_steps_along_the_lane_in_a_reversed_clip() {
     assert_eq!(step_keys(&mut d, row, true, 4), made, "Next goes right to each key, then has none left");
     assert_eq!(step_keys(&mut d, row, false, 4)[..], [made[1], made[0]], "Previous goes back left to each key");
 }
+
+/// Regression: a key on the clip's very last tick (the first frame's key of a clip reversed afterwards, or a key added
+/// with the playhead past the end) was sent to the frame after the clip. Next lands on the clip's last frame, and
+/// Add/Remove there removes the key instead of adding a second one.
+#[test]
+fn the_navigator_keeps_a_key_at_the_clips_end_on_its_last_frame() {
+    const SCALE: &str = "effectControls.motion.scale";
+    for (speed, reverse) in [(100.0, true), (100.0, false), (200.0, true), (33.3, false), (33.3, true)] {
+        let (mut d, clip) = Driver::demo();
+        let rate = d.harness.state().session.sequence_rate();
+        let item = |d: &Driver| d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone();
+        let key = |d: &mut Driver, time: i64| {
+            d.exec("playhead.set", json!({"time": time}));
+            d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "scale"}));
+        };
+        d.exec("clip.speedDuration", json!({"clips": [clip.id], "speed": speed, "ripple": false}));
+        let it = item(&d);
+        let (first, last) = (rate.frame_at(it.start), rate.frame_at(it.end() - Tick(1)));
+        if reverse {
+            key(&mut d, it.start.0);
+            d.exec("clip.speedDuration", json!({"clips": [clip.id], "speed": speed, "reverse": true, "ripple": false}));
+        } else {
+            key(&mut d, rate.tick_of(last + 1).0);
+        }
+        key(&mut d, rate.tick_of(first + 5).0);
+        assert_eq!(d.scale(&clip).0.len(), 2, "premise: two keys ({speed} %, reverse {reverse})");
+        d.exec("playhead.set", json!({"time": it.start.0}));
+        d.frames(2);
+        let stops = step_keys(&mut d, SCALE, true, 4);
+        assert_eq!(stops, [rate.tick_of(first + 5).0, rate.tick_of(last).0], "{speed} %, reverse {reverse}: Next ends on the last frame");
+        d.click(&format!("{SCALE}.addKeyframe"));
+        assert_eq!(d.scale(&clip).0.len(), 1, "{speed} %, reverse {reverse}: Add/Remove on the last frame removes the key");
+    }
+}

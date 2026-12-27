@@ -85,21 +85,32 @@ pub(crate) struct KeyNav {
 
 /// Whether the key of `it` at media time `k` stands on frame `frame`: at the media time the clip shows there, or between
 /// it and the next frame's. An audio clip moved by part of a frame puts its keys between frames, where the playhead,
-/// which stands on frames, never is.
+/// which stands on frames, never is. The frame the clip ends in reaches to the media the clip ends at, its last tick
+/// included: a key there (added past the end, or the first frame's of a clip reversed since) belongs to no later frame.
 fn stands_on(it: &TrackItem, rate: FrameRate, frame: i64, k: Tick) -> bool {
+    let next = rate.tick_of(frame.saturating_add(1));
     let mt = effect_time_now(it, rate.tick_of(frame));
     // the media time at the next frame: before `mt` in a reversed clip, `mt` itself in a held frame or past the clip
-    let after = effect_time_now(it, rate.tick_of(frame.saturating_add(1)));
+    let mut after = effect_time_now(it, next);
+    if rate.tick_of(frame) < it.end() && next >= it.end() {
+        if k == after {
+            return true;
+        }
+        after = it.effect_time_at(it.end());
+    }
     k == mt || (k > mt.min(after) && k < mt.max(after))
 }
 
 /// The frame the key of `it` at media time `k` stands on, where Next and Previous put the playhead. Its time in the
 /// sequence is worked back from its media time, rounded: on a slowed clip that can come out a tick before the frame the
-/// key was made on, so the frame beside it is taken when the key stands there. A key off the clip stands on none of its
-/// frames and keeps the frame its time falls in.
+/// key was made on, or at the clip's end, so the frames beside it are tried too, those that show the clip first. A key
+/// off the clip stands on none of them and keeps the frame its time falls in.
 fn key_frame(it: &TrackItem, rate: FrameRate, k: Tick) -> i64 {
     let frame = rate.frame_at(timeline_time_of(it, k));
-    [frame, frame.saturating_add(1), frame.saturating_sub(1)].into_iter().find(|&f| stands_on(it, rate, f, k)).unwrap_or(frame)
+    let near = [frame, frame.saturating_add(1), frame.saturating_sub(1)];
+    let shows_clip = |f: i64| rate.tick_of(f) < it.end() && rate.tick_of(f.saturating_add(1)) > it.start;
+    let on_clip = near.into_iter().find(|&f| shows_clip(f) && stands_on(it, rate, f, k));
+    on_clip.or_else(|| near.into_iter().find(|&f| stands_on(it, rate, f, k))).unwrap_or(frame)
 }
 
 /// The keys of `p` on `it` around the playhead. Next and Previous step by the keys' frames, in the order the lane draws
