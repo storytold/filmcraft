@@ -359,3 +359,24 @@ fn the_media_rows_count_a_drop_frame_source_drop_frame() {
     app.session.execute("playhead.set", json!({"time": rate.tick_of(2).0})).unwrap();
     assert_eq!(reads(&app, TcSource::Program, TcMode::Media), "00;01;00;02");
 }
+
+#[test]
+fn active_timecode_stays_with_the_focused_source_when_it_is_empty() {
+    let mut d = Driver::with_source();
+    d.ok("engine.execute", json!({"command": "window.floatPanel", "params": {"panel": "Timecode", "rect": [630, 100, 250, 220]}}));
+    d.set_frame(30);
+
+    // Focus Source while its timecode control is available, then empty it without changing focus.
+    d.ok("ui.click", json!({"id": "source.timecode"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.harness.state_mut().session.state.source_item = None;
+    d.frames(2);
+    let active = TimecodeRow { source: TcSource::Active, mode: TcMode::Current, display: None };
+    assert_eq!(row_text(d.harness.state(), &active).value, "--:--:--:--");
+    d.ok("ui.click", json!({"id": "program.timecode"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    let program = row_text(d.harness.state(), &TimecodeRow { source: TcSource::Program, ..active }).value;
+    assert_ne!(program, "--:--:--:--");
+    assert_eq!(row_text(d.harness.state(), &active).value, program);
+}
