@@ -320,7 +320,8 @@ Notes:
   In `timeline.place`, `track` is where the picture goes and `audioTrack` where the sound goes;
   an audio track given as `track` places the sound alone, on that track.
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
-  nearest frame.
+  nearest frame. A sound placed alone to the end of its media ends on the first frame at or after
+  that end, so its last milliseconds are kept; without `insert` it overwrites up to there.
 - `sequence.inspect` reports `durationFrames` as the number of frames, at the sequence's frame
   rate, that an Entire Sequence export renders: a sequence that ends partway through a frame
   counts that frame. An empty sequence is the exception: it reports 0, and its export renders one
