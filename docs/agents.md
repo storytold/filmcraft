@@ -429,7 +429,8 @@ Use `.ivf` for AV1, VP9 or experimental AV2 and `.266` for H.266/VVC. The mix go
 paths in a trusted directory. On Unix, group- or world-writable output directories need
 the sticky bit to protect staging files. For a two-file export the CLI publishes the WAV
 first and the video last. An interruption or a late conflict can leave just the WAV.
-Move that mix aside or choose a new output name before retrying. The CLI never replaces
+Choose a new output name or verify that the previous job has stopped before moving
+the mix aside and retrying. The CLI never replaces
 either destination. Even silent raw jobs refuse an existing WAV. All raw jobs reserve
 both names with a private directory (`cut.ivl` for `cut.ivf`, `cut.26l` for `cut.266`).
 Native WAV exports check the same reservation before opening a sidecar and refuse
