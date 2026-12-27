@@ -1,6 +1,7 @@
-//! What a key, a script, Loop or a panicked panel does to a voice-over take that is recording.
+//! What a key, a menu, a script, Loop or a panicked panel does to a voice-over take that is recording.
 
 use super::*;
+use craft::menu::{Backend, CommandRef, Dispatch, Event, MenuBar, NativeMenu};
 use filmcraft_engine::Session;
 use serde_json::json;
 use std::sync::{
@@ -47,6 +48,11 @@ struct Spoken {
 
 impl Spoken {
     fn start() -> Self {
+        Self::start_with(|_| {})
+    }
+
+    /// `prepare` sets the project up before the take begins.
+    fn start_with(prepare: impl FnOnce(&mut Session)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
@@ -54,6 +60,7 @@ impl Spoken {
         session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
         let spoken = Arc::new(AtomicUsize::new(0));
         session.voiceover.input = Some(Box::new(Talker { spoken: spoken.clone(), taken: 0 }));
+        prepare(&mut session);
         session.set_playhead(Tick::ZERO);
         session.execute("audio.voiceover.start", json!({})).unwrap();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
@@ -75,6 +82,19 @@ impl Spoken {
             let mut output = self.ctx.run_ui(egui::RawInput { time: Some(self.now), ..Default::default() }, |ui| self.app.advance_playback(ui.ctx()));
             output.textures_delta.clear();
         }
+    }
+
+    /// One whole frame of the app at the current host time: the logic pass and the UI pass.
+    fn frame(&mut self) {
+        crate::framework::install_headless(&self.ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut input = egui::RawInput { time: Some(self.now), ..Default::default() };
+        eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut input);
+        // the logic pass runs once before the frame, as eframe runs it, not again for a second egui pass
+        eframe::App::logic(&mut self.app, &self.ctx, &mut frame);
+        let mut output = self.ctx.run_ui(input, |ui| eframe::App::ui(&mut self.app, ui, &mut frame));
+        output.textures_delta.clear();
+        assert!(self.app.ui_error.is_none(), "a panel failed: {:?}", self.app.ui_error);
     }
 
     /// The placed take holds every one of the `seconds` spoken, each where it was said.
@@ -111,9 +131,26 @@ fn a_key_during_a_voice_over_take_keeps_what_was_said() {
         ("playhead.set", json!({"seconds": 1.0})),
         ("playhead.start", json!({})),
         ("playhead.end", json!({})),
-        ("markers.goToNext", json!({})),
+        // Home and End have no Source form: with Source focused they still move the sequence's playhead
+        ("playhead.start", json!({"monitor": "source"})),
+        ("playhead.selectedClipStart", json!({})),
+        ("playhead.selectedClipEnd", json!({})),
+        ("sequence.goToNextGap", json!({})),
+        ("sequence.goToPrevGap", json!({})),
+        ("sequence.goToNextGapInTrack", json!({})),
+        ("sequence.goToPrevGapInTrack", json!({})),
+        ("sequence.reverseMatchFrame", json!({})),
+        ("captions.goTo", json!({})),
+        ("captions.next", json!({})),
+        ("captions.previous", json!({})),
+        ("graphics.selectNextGraphic", json!({})),
+        ("graphics.selectPreviousGraphic", json!({})),
+        ("markers.goNext", json!({})),
+        ("markers.goPrev", json!({})),
+        ("markers.goToIn", json!({})),
         ("audio.voiceover.sync", json!({})),
     ];
+    let mut not_refused = Vec::new();
     for (command, params) in commands {
         let mut take = Spoken::start();
         take.speak(4);
@@ -121,9 +158,13 @@ fn a_key_during_a_voice_over_take_keeps_what_was_said() {
         let refused = crate::menus::invoke(&mut take.app, &ctx, command, params);
         take.speak(2);
         assert!(take.app.playback.playing && (take.app.playback.speed - 1.0).abs() < 1e-9, "{command}: the take runs on");
-        assert!(refused.is_err(), "{command}: {refused:?}");
+        // the message, not just any error: a command that does not exist or cannot run fails too
+        if refused.as_ref().err().map(String::as_str) != Some(FilmcraftApp::take_running_refusal()) {
+            not_refused.push((command, refused));
+        }
         take.assert_all_placed(6, command);
     }
+    assert!(not_refused.is_empty(), "{not_refused:?}");
 }
 
 /// A panel that asks for playback itself, and the automation's `ui.playback`, leave a running take alone too.
@@ -197,4 +238,44 @@ fn a_panic_during_a_voice_over_take_keeps_what_was_said() {
     take.app.play(1.0);
     take.speak(1);
     take.assert_all_placed(4, "panic");
+}
+
+/// A native menu backend with one item clicked.
+struct Clicked(Option<CommandRef>);
+
+impl Backend for Clicked {
+    fn sync(&mut self, _: &MenuBar) {}
+    fn drain(&mut self) -> Vec<Event> {
+        self.0.take().map(Event::Click).into_iter().collect()
+    }
+    fn attach(&mut self, _: Dispatch) {}
+}
+
+/// A native menu's click runs inside the UI pass, before the panels are drawn. A command there that leaves the playhead
+/// past the punch-out point, such as a paste, must not end the take.
+#[test]
+fn a_native_menu_command_does_not_punch_a_running_take_out() {
+    let mut take = Spoken::start_with(|session| {
+        session.execute("markers.markIn", json!({"seconds": 0.0})).unwrap();
+        session.execute("markers.markOut", json!({"seconds": 4.5})).unwrap();
+        session.execute("audio.voiceover.settings", json!({"postrollSeconds": 0.0})).unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).find(|i| i.duration.seconds() > 1.0).unwrap().id;
+        session.state.selection = vec![clip];
+        session.execute("edit.copy", json!({})).unwrap();
+    });
+    take.speak(4);
+    let before = take.app.session.playhead();
+    let clips = |app: &FilmcraftApp| {
+        let sequence = app.session.active_sequence().unwrap();
+        sequence.video_tracks.iter().chain(&sequence.audio_tracks).flat_map(|t| &t.items).map(|clip| (clip.start, clip.duration)).collect::<Vec<_>>()
+    };
+    let unpasted = clips(&take.app);
+    take.app.native_menu = Some(NativeMenu::new(Box::new(Clicked(Some(CommandRef::new("edit.paste"))))));
+    take.frame();
+    assert_ne!(clips(&take.app), unpasted, "premise: the menu's Paste ran: {}", take.app.ui.status);
+    assert_eq!(take.app.session.playhead(), before, "{}", take.app.ui.status);
+    // the next logic pass is where the punch-out check reads the playhead
+    take.frame();
+    assert!(take.app.session.voiceover.capturing(), "{}", take.app.ui.status);
+    take.assert_all_placed(4, "native paste");
 }

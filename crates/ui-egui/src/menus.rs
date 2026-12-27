@@ -312,10 +312,15 @@ pub fn invoke_with_paste(
 }
 
 /// Whether the command would start a running voice-over take's capture over, or move the playhead under it: another
-/// speed, a marked range, a seek, or the host's own restart of the capture. Play/Stop, Stop and the frame and edit
-/// steps end the take first, and are left alone, as are the Source monitor's transport and marks.
+/// speed, a marked range, a seek, or the host's own restart of the capture. Play/Stop, Stop, Play Around and the frame
+/// and edit steps end the take first, and are left alone, as are the Source monitor's transport and marks.
 fn breaks_a_take(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
-    let moves = matches!(
+    // only these have a Source monitor form; every other seek moves the sequence's playhead whatever has focus
+    let has_source_form = id.starts_with("playback.") || filmcraft_engine::source_monitor::source_command(id);
+    if has_source_form && (targets_source(app, params) || params.get("target").and_then(Value::as_str) == Some("source")) {
+        return false;
+    }
+    matches!(
         id,
         "playback.forward"
             | "playback.reverse"
@@ -324,11 +329,22 @@ fn breaks_a_take(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
             | "playback.inToOut"
             | "playback.toOut"
             | "playback.inToOutPreroll"
+            | "playhead.set"
             | "playhead.start"
             | "playhead.end"
-    ) || id.starts_with("markers.goTo");
-    let source = targets_source(app, params) || params.get("target").and_then(Value::as_str) == Some("source");
-    matches!(id, "playhead.set" | "audio.voiceover.sync") || (moves && !source)
+            | "playhead.selectedClipStart"
+            | "playhead.selectedClipEnd"
+            | "markers.goNext"
+            | "markers.goPrev"
+            | "captions.goTo"
+            | "captions.next"
+            | "captions.previous"
+            | "graphics.selectNextGraphic"
+            | "graphics.selectPreviousGraphic"
+            | "sequence.reverseMatchFrame"
+            | "audio.voiceover.sync"
+    ) || id.starts_with("markers.goTo")
+        || id.starts_with("sequence.goTo")
 }
 
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and

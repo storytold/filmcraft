@@ -491,6 +491,8 @@ impl FilmcraftApp {
         let tag = i18n::bcp47(i18n::lang());
         frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
+        // Read before the native menu's clicks run below, so what they move is held too.
+        let take_playhead = self.take_playhead();
         if ctx.current_pass_index() == 0 {
             // Whether this frame's input carries a control client's injected input (or the window takes control input
             // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
@@ -510,9 +512,8 @@ impl FilmcraftApp {
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        let take_playhead = self.take_playhead();
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
-        // Panels move the playhead themselves (a marker row, say): not under a running take.
+        // Panels and menus move the playhead themselves (a marker row, say): not under a running take.
         // Before the next logic pass, whose punch-out check reads the playhead.
         self.hold_take_playhead(take_playhead);
         if let Err(payload) = drawn {
