@@ -1561,18 +1561,17 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
-    // `sin` is in the media's time; a subclip's length is its own, so its media ends at the
-    // subclip's end (or the media's, when the subclip was cut past it). The media is the root of
-    // the chain: a nested subclip's parent is a subclip too, whose duration is only its own length
+    // `sin` is in the time of the root media (a nested subclip's parent is a subclip too), whose end counts: a
+    // subclip's own end is a chosen point in it, as an Out mark is
     let media_end = match &pi.kind {
         ItemKind::Subclip { range, .. } => {
-            s.project.resolve_media(item).and_then(|(root, _, _)| s.project.item(root)).map_or(range.end(), |m| range.end().min(full_duration(s, m)))
+            s.project.resolve_media(item).and_then(|(root, _, _)| s.project.item(root)).map_or(range.end(), |m| full_duration(s, m))
         }
         _ => full,
     };
     // a sound alone: no picture is placed, because none was asked for or the item has none (a
     // video track named or targeted places nothing for a sound)
-    let end = sound_end_inside_media(v.is_none() || !has_video, rate, (at, end), dur, media_end - sin);
+    let end = if v.is_none() || !has_video { sound_end(rate, (at, end), dur, media_end - sin) } else { end };
     let dur = end - at;
     let ids = place_item(
         s,
@@ -1590,17 +1589,17 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
 
-/// Where a placed clip that starts at `at` (on a frame) ends, given `end`, its end rounded to the
-/// nearest frame. A sound alone (`sound_only`) whose length is not a whole number of frames rounds
-/// up past the end of its media, which then holds silence: when the range asked for (`dur`) fits in
-/// the media left after the source In (`room`), it ends on the last frame inside the media instead.
-/// A picture, and a sound shorter than a frame, keep `end`.
-fn sound_end_inside_media(sound_only: bool, rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
-    if !sound_only || dur > room || end - at <= room {
+/// Where a sound placed alone at `at` (on a frame) ends, given `end`, its end rounded to the nearest frame. One asked
+/// for (`dur`) to the end of its media, which has `room` left after the source In, ends on the first frame at or after
+/// it: the nearest one can be the frame before, which cuts the last milliseconds off. A shorter one keeps `end`.
+fn sound_end(rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
+    if dur < room {
         return end;
     }
-    let inside = rate.snap(Tick(at.0.saturating_add(room.0)));
-    if inside > at { inside } else { end }
+    let media_end = Tick(at.0.saturating_add(room.0));
+    let on_frame = rate.snap(media_end);
+    let whole = if on_frame < media_end { rate.tick_of(rate.frame_at(media_end).saturating_add(1)) } else { on_frame };
+    end.max(whole)
 }
 
 /// Most items one `timeline.place` with `items` takes: a larger list is refused, not cut.

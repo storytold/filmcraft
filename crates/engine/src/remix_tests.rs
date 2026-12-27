@@ -131,12 +131,16 @@ fn mixed_audio_is_the_source_pieces() {
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let q = s.active_sequence().unwrap();
     let mix = filmcraft_render::audio::mix_sequence(&s.project, q, 0, total, &provider);
+    let frame = q.settings.frame_rate.frame_duration().to_units_floor(SR as i64) as usize + 1;
     let mut d = 0usize;
     let mut checked = 0;
     let mut worst = 0f32;
     for p in &plan.pieces {
         for k in (plan.xfade as usize..p.len as usize - plan.xfade as usize).step_by(31) {
-            let want = m[0][p.src as usize + k];
+            // the clip ends on the first frame at or after the music's end: silence for less than a frame
+            let at = p.src as usize + k;
+            assert!(at < m[0].len() + frame, "a piece reads sample {at} of {}", m[0].len());
+            let want = m[0].get(at).copied().unwrap_or(0.0);
             worst = worst.max((mix.channels[0][d + k] - want).abs());
             checked += 1;
         }
