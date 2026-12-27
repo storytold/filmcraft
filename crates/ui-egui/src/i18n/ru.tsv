@@ -3792,6 +3792,11 @@
 	360 Remove Keyframe	Удалить ключевой кадр 360
 	360 Previous Keyframe	Предыдущий ключевой кадр 360
 	360 Next Keyframe	Следующий ключевой кадр 360
+	360 Clear Keyframes	Очистить ключевые кадры 360
+	360 Apply View to Whole Clip	Применить вид ко всему клипу 360
+	360 Copy Keyframe	Копировать ключевой кадр 360
+	360 Paste Keyframe	Вставить ключевой кадр 360
+	360 Move Keyframe	Переместить ключевой кадр 360
 # The Reframe panel's and the monitor's 360 row: the view presets
 	Front	Вид спереди
 	Back	Вид сзади
@@ -3828,6 +3833,18 @@
 	Jitter	Дрожание
 	0 in either half follows the fused frame's size	Ноль в любой из половин — размер берётся по склеенному кадру
 	Insta360 360° recording	Запись Insta360 360°
+# The phase-4 keyframe buttons in the Reframe panel and the monitor's 360 row, and the strip's keyframe lane
+	Copy Keyframe	Копировать ключевой кадр
+	Paste Keyframe	Вставить ключевой кадр
+	Clear Keyframes	Очистить ключевые кадры
+	Apply to Whole Clip	Применить ко всему клипу
+	Split View Data	Разделить данные вида
+	Copy the view keyframes at the playhead	Копирует ключевые кадры вида на плейхеде
+	Put the copied keyframes at the playhead	Ставит скопированные ключевые кадры на плейхед
+	Clear every view angle's keyframes; the clip goes back to its static view	Очищает ключевые кадры всех углов вида; клип возвращается к статичному виду
+	The view at the playhead becomes the clip's whole-clip view; the keys go	Вид на плейхеде становится видом всего клипа; ключи удаляются
+	Split the clip and its view data at the playhead	Разделяет клип и его данные вида на плейхеде
+	360 view keyframes	Ключевые кадры вида 360
 # The camera's Roll, the View section and the stabilization's Advanced, under the "360" context
 360	Roll	Крен
 360	View	Вид

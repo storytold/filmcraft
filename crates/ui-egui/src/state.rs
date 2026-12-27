@@ -492,6 +492,9 @@ pub struct MonitorRuntime {
     /// The marker whose menu is open on the ruler, and where the menu hangs: the strip reports the request in one
     /// pass only, and the menu shows each pass until it closes.
     pub marker_menu: Option<(u64, craft::ui::contract::overlay::Anchor)>,
+    /// The 360 view keyframe's clip time the strip's diamond row grabbed in a drag: the drag's
+    /// commit moves the keys at that time, as the lane's own delta reports it.
+    pub(crate) keyframe_drag: Option<i64>,
 }
 
 /// One connected display offered by Full Screen on Monitor.

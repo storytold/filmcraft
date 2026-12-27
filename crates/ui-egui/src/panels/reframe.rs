@@ -94,6 +94,8 @@ pub(crate) struct View {
     pub(crate) direction_lock: bool,
     pub(crate) animated: bool,
     pub(crate) now: i64,
+    /// Whether a view keyframe sits on the copy clipboard — what gates the Paste button.
+    pub(crate) keyframe_copied: bool,
     /// The four view parameters' keyframe times, in the order yaw, pitch, roll, fov.
     pub(crate) keyframe_times: [Vec<i64>; 4],
 }
@@ -123,6 +125,7 @@ impl View {
             direction_lock: flag("directionLock"),
             animated: flag("animated"),
             now: info["time"].as_i64().unwrap_or(0),
+            keyframe_copied: flag("keyframeCopied"),
             keyframe_times: [times("yaw"), times("pitch"), times("roll"), times("fov")],
         }
     }
@@ -243,10 +246,12 @@ fn view_angles(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &V
     );
 }
 
-/// The keyframe controls: the view angles' add / remove / previous / next, as Studio's
-/// stopwatch row. Hidden in the 360 (equirect) view, where the angles do not show — Studio's
-/// own hint. Shared with the monitor's 360 row ([`super::insta360`]), which passes its own
-/// automation key so the two navigators stay told apart.
+/// The keyframe controls: the view angles' add / remove / previous / next as Studio's stopwatch
+/// row, and the phase-4 buttons — copy / paste at the playhead (C2), Clear all and Apply to
+/// Whole Clip (C1, C5), Split View Data (C3's data half, the razor with the clip). Hidden in the
+/// 360 (equirect) view, where the angles do not show — Studio's own hint. Shared with the
+/// monitor's 360 row ([`super::insta360`]), which passes its own automation key so the two
+/// navigators stay told apart.
 pub(crate) fn keyframe_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View, key: &str) {
     if !view.flat {
         Text::new(tl!("Keyframes are hidden in the 360 view")).shade(Shade::Muted).show(ui);
@@ -266,6 +271,60 @@ pub(crate) fn keyframe_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     if out.toggle {
         let name = if at_key { "clip.360KeyframeRemove" } else { "clip.360KeyframeAdd" };
         command(app, name, json!({"clip": clip.0}));
+    }
+    // The copy and the paste carry no time: each engine command pins the playhead to the clip
+    // when the parameter is absent, the same time the navigator's add / remove wrote to.
+    let mut copy = false;
+    let mut paste = false;
+    let mut clear = false;
+    let mut apply = false;
+    let mut split = false;
+    ui.horizontal_wrapped(|ui| {
+        copy = Button::new(tl!("Copy Keyframe"))
+            .tooltip(tl!("Copy the view keyframes at the playhead"))
+            .enabled(at_key)
+            .automation_key(format!("{key}.copy"))
+            .show(ui)
+            .clicked();
+        paste = Button::new(tl!("Paste Keyframe"))
+            .tooltip(tl!("Put the copied keyframes at the playhead"))
+            .enabled(view.keyframe_copied)
+            .automation_key(format!("{key}.paste"))
+            .show(ui)
+            .clicked();
+        clear = Button::new(tl!("Clear Keyframes"))
+            .tooltip(tl!("Clear every view angle's keyframes; the clip goes back to its static view"))
+            .enabled(view.animated)
+            .automation_key(format!("{key}.clear"))
+            .show(ui)
+            .clicked();
+        apply = Button::new(tl!("Apply to Whole Clip"))
+            .tooltip(tl!("The view at the playhead becomes the clip's whole-clip view; the keys go"))
+            .enabled(view.animated)
+            .automation_key(format!("{key}.apply"))
+            .show(ui)
+            .clicked();
+        // The razor with the clip splits it and carries the view data through the split.
+        split = Button::new(tl!("Split View Data"))
+            .tooltip(tl!("Split the clip and its view data at the playhead"))
+            .automation_key(format!("{key}.split"))
+            .show(ui)
+            .clicked();
+    });
+    if copy {
+        command(app, "clip.360KeyframeCopy", json!({"clip": clip.0}));
+    }
+    if paste {
+        command(app, "clip.360KeyframePaste", json!({"clip": clip.0}));
+    }
+    if clear {
+        command(app, "clip.360KeyframeClear", json!({"clip": clip.0}));
+    }
+    if apply {
+        command(app, "clip.360ApplyWhole", json!({"clip": clip.0}));
+    }
+    if split {
+        command(app, "timeline.razor", json!({"clip": clip.0, "time": app.session.playhead().0}));
     }
 }
 

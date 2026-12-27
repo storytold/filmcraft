@@ -1,8 +1,12 @@
 //! The time strip and the waveform under a monitor.
 
+use craft::behavior::{EditEvent, Selection, SelectionChange};
 use craft::timeline::{
     FollowMode, TimeView,
-    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
+    ui::{
+        DragEvent, KeyframeId, KeyframeLane, KeyframeMark, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView,
+        WaveData, WaveformStrip,
+    },
 };
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
@@ -12,7 +16,8 @@ use filmcraft_engine::{
     clip_ops::source_view,
     source_monitor::{RangeEdge, adjust_range},
 };
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_project::ClipId;
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -41,6 +46,44 @@ pub(crate) struct StripCtx {
     pub mark_in: Option<Tick>,
     /// The Out mark.
     pub mark_out: Option<Tick>,
+}
+
+/// The selected 360 clip's view keyframes, as the Program strip's diamond row shows them: one
+/// mark per clip time any of the four view angles is keyed at, at `it.start + the key's clip
+/// time` — the mapping the engine's `clip.360*` commands and the renderer's `view_of` both read
+/// the view at.
+struct Keys360 {
+    clip: ClipId,
+    /// The clip's span in sequence time: a dragged key stays inside it.
+    bounds: TimeRange,
+    marks: Vec<KeyframeMark>,
+}
+
+fn keys_360(app: &FilmcraftApp) -> Option<Keys360> {
+    let clip = super::reframe::target_360(app)?;
+    let (_, it) = app.session.active_sequence()?.find_item(clip)?;
+    let v = it.insta360.as_ref()?;
+    let params = [&v.yaw, &v.pitch, &v.roll, &v.fov];
+    let mut times: Vec<i64> = params.iter().flat_map(|p| p.keyframes.iter().map(|k| k.time.0)).collect();
+    if times.is_empty() {
+        return None;
+    }
+    times.sort_unstable();
+    times.dedup();
+    let marks = times
+        .into_iter()
+        .map(|t| {
+            // The diamond's glyph follows the first angle keyed at that time.
+            let interp = params
+                .iter()
+                .filter_map(|p| p.keyframes.iter().find(|k| k.time.0 == t))
+                .next()
+                .map(|k| super::effect_controls::keys::interpolation(k.interp))
+                .unwrap_or_default();
+            KeyframeMark::new(KeyframeId::new(t.unsigned_abs()), it.start + Tick(t), interp).key(t.to_string())
+        })
+        .collect();
+    Some(Keys360 { clip, bounds: TimeRange::new(it.start, it.end()), marks })
 }
 
 /// The time strip of `which`.
@@ -88,6 +131,12 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     });
     let mut marker_output = None;
     let mut ruler_output = None;
+    // The selected 360 clip's view keys, as the diamond row under the Program strip's ruler. The
+    // lane keeps no selection of its own: every pass starts from an empty one, so each press on
+    // a diamond reports the click (a seek) or the drag's grabbed key (the move's anchor).
+    let keys360 = if which == Which::Program { keys_360(app) } else { None };
+    let no_selection = Selection::new(vec![], None, None);
+    let mut lane_output = None;
     TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
         .strip()
         .bar()
@@ -111,11 +160,53 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                 let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                 marker_output = Some(strip);
                 ruler_output = Some(ruler);
-                // room under the ticks, so the zoom bar stands clear of them
-                Stack::new().fill_width().show(ui, |_, _| {});
+                if let Some(keys) = &keys360 {
+                    // C3's diamonds: a click seeks to the key's time, a drag moves every angle's
+                    // keys at it (the commit below), and the lane draws the drag as it goes.
+                    lane_output = Some(
+                        KeyframeLane::new(tl!("360 view keyframes"), &keys.marks, &no_selection)
+                            .playhead(ctx.time)
+                            .bounds(keys.bounds)
+                            .automation_key(format!("{prefix}.360keys"))
+                            .show(ui),
+                    );
+                } else {
+                    // room under the ticks, so the zoom bar stands clear of them
+                    Stack::new().fill_width().show(ui, |_, _| {});
+                }
             });
         });
     save_view(app, which, ctx, width, time_view, fitted);
+    if let Some(ref out) = lane_output
+        // A click on a diamond seeks to its time.
+        && let Some(id) = out.clicked
+        && let Some(mark) = keys360.as_ref().and_then(|keys| keys.marks.iter().find(|m| m.id == id))
+    {
+        seek(app, which, ctx.rate.snap(mark.time));
+    }
+    if let (Some(out), Some(keys)) = (lane_output, keys360.as_ref()) {
+        // The drag's start selects its grabbed key in the same pass as the delta's Begin; remember
+        // that key's clip time, so the commit moves the keys standing there by the lane's delta —
+        // one undo step. The lane draws the drag itself; the host applies nothing meanwhile.
+        if let Some(SelectionChange::Set(ids)) = &out.select
+            && let Some(id) = ids.first()
+            && let Some(mark) = keys.marks.iter().find(|m| m.id == *id)
+        {
+            monitor::runtime_mut(app, which).keyframe_drag = Some((mark.time - keys.bounds.start).0);
+        }
+        match &out.delta {
+            Some(EditEvent::Commit { after, .. }) => {
+                if after.0 != 0
+                    && let Some(from) = monitor::runtime(app, which).keyframe_drag
+                {
+                    super::reframe::command(app, "clip.360KeyframeMove", json!({ "clip": keys.clip.0, "time": from, "delta": after.0 }));
+                }
+                monitor::runtime_mut(app, which).keyframe_drag = None;
+            }
+            Some(EditEvent::Cancel { .. }) => monitor::runtime_mut(app, which).keyframe_drag = None,
+            _ => {}
+        }
+    }
     if let Some(output) = ruler_output {
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
