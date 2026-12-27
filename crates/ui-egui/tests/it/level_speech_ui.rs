@@ -518,3 +518,21 @@ fn level_speech_keeps_and_deletes_own_presets() {
     assert!(!pick(&mut d, "My voice"), "and from the dialog");
     d.click("levelSpeech.cancel");
 }
+
+/// A row writes its clip's start in the sequence's display format, as the Timeline does.
+#[test]
+fn level_speech_writes_starts_in_the_sequences_time_display() {
+    let (mut s, _) = session(&[("quiet", 0.1), ("loud", 0.8)]);
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (rate, drop) = (q.settings.frame_rate, q.settings.drop_frame);
+    let start = q.audio_tracks[0].items[1].start;
+    let written = |display| filmcraft_time::format_time(start, rate, drop, display, i64::from(SR));
+    let frames = written(filmcraft_time::TimeDisplay::Frames);
+    assert_ne!(frames, written(filmcraft_time::TimeDisplay::Timecode), "the premise: the two read differently");
+    let mut d = Driver::on(s);
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open());
+    assert!(d.harness.query_all_by_label_contains(&format!("A1 {frames} loud")).count() > 0, "the row starts at frame {frames}");
+    d.click("levelSpeech.cancel");
+}

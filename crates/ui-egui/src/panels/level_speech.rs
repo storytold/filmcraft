@@ -89,11 +89,11 @@ impl Plan {
 
     fn from_result(app: &FilmcraftApp, listed: &Value) -> Self {
         // the clip's start as the timeline writes time; seconds when there is no sequence to ask
-        let settings = app.session.active_sequence().map(|q| (q.settings.frame_rate, q.settings.drop_frame));
+        let settings = app.session.active_sequence().map(|q| &q.settings);
         let at = |ticks: i64| {
             let t = filmcraft_time::Tick(ticks);
             match settings {
-                Some((rate, drop)) => filmcraft_time::format_time(t, rate, drop, filmcraft_time::TimeDisplay::Timecode, 48000),
+                Some(q) => filmcraft_time::format_time(t, q.frame_rate, q.drop_frame, q.display, i64::from(q.sample_rate)),
                 None => format!("{:.1} s", t.seconds()),
             }
         };
