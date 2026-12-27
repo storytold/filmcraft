@@ -278,6 +278,12 @@ in that file's count: drop-frame when the clip counts drop-frame, and for a new 
 label uses `;` at 29.97 or 59.94 fps. A field that overflows carries into the next one first, so
 `01;00;00;30` is `01;00;01;00`.
 
+## Custom actions
+
+`engine.execute` runs `customActions.list`, `customActions.reload` and `customActions.run {file,
+action?}`, which runs an action file from the data folder on the selected clips as one undo step
+([custom-actions.md](custom-actions.md)).
+
 ## Parameter dialogs
 
 From a menu, a shortcut or `ui.menu.invoke`, a command sent without parameters opens the dialog

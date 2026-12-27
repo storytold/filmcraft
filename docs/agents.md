@@ -147,6 +147,12 @@ An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` i
 key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
+### Custom actions
+
+`customActions.list` shows the action files in the data folder, `customActions.reload` reads them
+again and `customActions.run {file, action?}` runs one action on the selected clips as one undo step.
+A file is data only and runs a short list of commands: [custom-actions.md](custom-actions.md).
+
 ### From an installed release
 
 The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
