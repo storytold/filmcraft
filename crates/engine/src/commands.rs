@@ -3802,7 +3802,7 @@ fn build() -> Vec<CommandSpec> {
                 .map(Tick)
                 .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                 .unwrap_or_default();
-            // `clips`: the selection a Shift drag stretches as a block, each clip by the dragged clip's factor
+            // `clips`: the selection a Shift drag stretches, each clip from its own fixed end by the dragged clip's factor
             let group: Vec<ClipId> =
                 p.get("clips").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
             if group.iter().any(|g| *g != c) {

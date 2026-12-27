@@ -31,7 +31,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
         ctx.request_discard("the timeline preview follows the gesture");
     } else if app.tl.preview.stretch_block() != block {
-        // Shift changed a running Rate Stretch between the block and the clip alone: drawn again as it now stands
+        // Shift changed a running Rate Stretch between the selection and the clip alone: drawn again as it now stands
         ctx.request_discard("the rate stretch preview follows Shift");
     }
     for edit in &edits {
@@ -235,7 +235,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 TrimKind::Trim => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked})),
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
                 TrimKind::Stretch => {
-                    // Shift on a selection: every selected clip by the dragged clip's factor, as a block
+                    // Shift on a selection: every selected clip by the dragged clip's factor, each from its own fixed end
                     let group = app.tl.preview.stretch_release(app, ClipId(clip.0));
                     let mut params = json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked});
                     if let Some(group) = group {
