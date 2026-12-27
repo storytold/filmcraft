@@ -346,6 +346,27 @@ fn with_transition(effect: &str, blur: Option<f64>) -> (Project, ItemId) {
     (p, seq)
 }
 
+/// A transition that draws no shutter costs the same at every Blur Amount: 3D Roll blurs one picture along its roll, and
+/// Plateau Wipe has a shutter only in its Perspective style with Motion Blur on.
+#[test]
+fn a_transition_that_draws_no_shutter_is_not_marked_for_one() {
+    let cost = |effect, params: &[(&str, ParamValue)], blur| {
+        let (mut p, seq) = with_transition(effect, Some(blur));
+        let x = &mut p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0].effect;
+        for (id, value) in params {
+            x.param_mut(id).unwrap().value = value.clone();
+        }
+        segment_at(&video_segments(&p, seq), 45).unwrap().cost_ms
+    };
+    let (stepped, lift) = (("style", ParamValue::Choice(0)), ("style", ParamValue::Choice(1)));
+    let (on, off) = (("blur_enabled", ParamValue::Bool(true)), ("blur_enabled", ParamValue::Bool(false)));
+    for (effect, params) in [("roll_3d", vec![]), ("plateau_wipe", vec![lift.clone(), off]), ("plateau_wipe", vec![stepped, on.clone()])] {
+        assert_eq!(cost(effect, &params, 60.0), cost(effect, &params, 0.0), "{effect} {params:?}");
+    }
+    let lifted = [lift, on];
+    assert!(cost("plateau_wipe", &lifted, 60.0) > cost("plateau_wipe", &lifted, 0.0), "the shutter that is drawn counts");
+}
+
 /// One clip with the Transform effect, its own shutter on or off.
 fn with_transform(shutter: bool) -> (Project, ItemId) {
     let (mut p, _, ocean, seq) = setup();
