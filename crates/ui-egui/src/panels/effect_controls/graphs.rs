@@ -70,13 +70,13 @@ fn speed_steps(n: usize, frame: f64) -> usize {
 }
 
 /// Fills one detail cell with the parameter's inline graph or its range labels.
-pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: ParamAt<'_>, speed: bool) {
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: ParamAt<'_>, speed: bool) -> bool {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
     let param = match mask {
         Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
         None => e.params.get(pd.id),
     };
-    let Some(param) = param else { return };
+    let Some(param) = param else { return false };
     let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
     let range_key = format!("{}:{speed}", rows::graph_key(clip, idx, &pkey));
     let n = (ui.available_width() / 2.0).max(8.0) as usize;
@@ -108,10 +108,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
         };
         scale.show(ui);
-        return;
+        return false;
     }
     if cell != Cell::DetailLane {
-        return;
+        return false;
     }
 
     let refs: Vec<KeyframeRef> =
@@ -182,6 +182,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         .layout(GraphLayout::Inline)
         .automation_key(format!("effectControls.{}.graph", pd.id))
         .show(ui);
+    let pointer_event = output.response.drag_started()
+        || output.response.dragged()
+        || output.response.clicked()
+        || output.response.double_clicked()
+        || output.selection.is_some()
+        || output.keys_moved.is_some()
+        || output.handle_moved.is_some()
+        || output.context.is_some();
     app.ui.graph_ranges.insert(range_key, range);
     if !speed {
         insert_on_double_click(app, ui, double, &output.response, at, &curves, range);
@@ -223,7 +231,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         match moved.side {
             HandleSide::In => params["inInfluence"] = json!(moved.influence),
             HandleSide::Out => params["outInfluence"] = json!(moved.influence),
-            _ => return,
+            _ => return pointer_event,
         }
         if let Err(error) = app.session.execute("effects.setKeyframe", params) {
             app.ui.status = error.to_string();
@@ -234,6 +242,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     {
         keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);
     }
+    pointer_event
 }
 
 /// A double-click on the value graph's empty plot adds a keyframe there, or sets the one at that frame: on a frame
