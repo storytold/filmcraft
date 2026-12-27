@@ -626,13 +626,13 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             let (fw, fh) = upright(&frame);
             let n = crate::decimation(fw as f32, size.0 as f32 * want);
             let (lw, lh) = ((fw as usize / n).max(1), (fh as usize / n).max(1));
-            // A Flat view's output size is the canvas the picture is reprojected into; the stage
-            // (and every op after the reprojection) then runs at that size, and the placement
-            // matrix below scales from it as from any other layer size. Equirect fills the
-            // sequenced frame: the frame size stands.
+            // A view's output size (every mode but the equirect one) is the canvas the picture
+            // is reprojected into; the stage (and every op after the reprojection) then runs at
+            // that size, and the placement matrix below scales from it as from any other layer
+            // size. Equirect fills the sequenced frame: the frame size stands.
             let (sw, sh) = match view {
                 Some(pose)
-                    if matches!(pose.mode, filmcraft_media::insta360::ViewMode::Flat)
+                    if !matches!(pose.mode, filmcraft_media::insta360::ViewMode::Equirect)
                         && pose.out_w > 0
                         && pose.out_h > 0
                         && (pose.out_w as usize, pose.out_h as usize) != (lw, lh) =>
@@ -662,7 +662,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 let mut ops: Vec<FxOp> = Vec::new();
                 if let Some(pose) = view {
                     let reproject = FxOp::Reproject {
-                        equirect: matches!(pose.mode, filmcraft_media::insta360::ViewMode::Equirect),
+                        mode: pose.mode,
                         yaw: pose.yaw,
                         pitch: pose.pitch,
                         roll: pose.roll,

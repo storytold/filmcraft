@@ -647,12 +647,13 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 }
 
 // ---- Insta360 reprojection: the fused dual-fisheye layout of `filmcraft_media::insta360`
-// (flat ray / equirect ray, the pose rotation and the equidistant mapping into the two
-// circles), mirroring `insta360::fused_uv` operation by operation.
+// (flat / equirect / planet rays, the pose rotation and the equidistant mapping into the
+// two circles), mirroring `insta360::fused_uv` operation by operation.
 
 const DEG: f32 = 0.017453292519943295;
 
-// The fused-image pixel a reprojected pixel samples: i1.x = equirect;
+// The fused-image pixel a reprojected pixel samples: i1.x = the view mode's id (0 flat,
+// 1 equirect, 2 tiny planet, 3 crystal ball — `ViewMode::shader_id`);
 // p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
 // degrees (the distortion control), clamped as the CPU's; p2 = the stabilization
 // correction quaternion (w, x, y, z), all-zero for none. The circles live in the
@@ -665,13 +666,26 @@ fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
     let uu = pc.x / w;
     let vv = pc.y / h;
     var dir: vec3<f32>;
-    if u.i1.x != 0u {
+    if u.i1.x == 1u {
         // equirect: longitude 2π(u − ¼), latitude 90° − 180°v
         let lon = 6.283185307179586 * (uu - 0.25);
         let lat = (0.5 - vv) * 3.141592653589793;
         let sl = sin(lon); let cl = cos(lon);
         let sp = sin(lat); let cp = cos(lat);
         dir = vec3(sl * cp, sp, cl * cp);
+    } else if u.i1.x >= 2u {
+        // planet views: the pixel's distance from the canvas centre, in half-heights, is
+        // the angle from the sphere's up axis (a tiny planet's centre-to-rim span is the
+        // field of view, a crystal ball's twice it), and its column the azimuth around it
+        let rx = (2.0 * uu - 1.0) * (w / h);
+        let ry = 2.0 * vv - 1.0;
+        let rr = min(sqrt(rx * rx + ry * ry), 1.0);
+        let span = min(u.p0.w * select(1.0, 2.0, u.i1.x == 3u), 180.0) * DEG;
+        let th = rr * span;
+        let phi = 6.283185307179586 * (uu - 0.25);
+        let st = sin(th); let ct = cos(th);
+        let sp2 = sin(phi); let cp2 = cos(phi);
+        dir = vec3(st * sp2, ct, st * cp2);
     } else {
         // flat perspective ray out of the front lens, vertical fov p0.w
         let tan_v = tan(0.5 * u.p0.w * DEG);

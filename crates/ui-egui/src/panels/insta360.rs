@@ -1,12 +1,11 @@
 //! The 360 row under a monitor's picture: a selected 360 clip's view at a glance — the 360
-//! badge, the Flat/360 toggle, the view's presets as chips and the keyframe controls, the
-//! Reframe panel's own controls in a compact strip. The panel stays their home; the row is the
-//! quick access under the picture, and every control writes the engine's `clip.360*` commands
-//! through the same helpers ([`super::reframe`]), so the two never hold a second state.
+//! badge, the viewfinder's mode toggle, the view's presets as chips and the keyframe controls,
+//! the Reframe panel's own controls in a compact strip. The panel stays their home; the row is
+//! the quick access under the picture, and every control writes the engine's `clip.360*`
+//! commands through the same helpers ([`super::reframe`]), so the two never hold a second state.
 
 use craft::ui::buttons::Button;
-use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Pad, PadEdges, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Badge;
 use craft::ui::layout_components::Stack;
 use filmcraft_engine::insta360::PRESET_TABLE;
@@ -29,20 +28,10 @@ pub(crate) fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Stack::new().fill_width().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         ui.horizontal_wrapped(|ui| {
             Badge::new(tl!("360°")).tooltip(tl!("Insta360 360° recording")).show(ui);
-            // The Flat/360 toggle, as the Reframe panel's Viewfinder.
-            let out = Segmented::new(
-                tl!("Viewfinder"),
-                Bind::given(view.flat),
-                &[Entry::new(true, tl!("Flat")).key("flat"), Entry::new(false, tl!("360")).key("360")],
-            )
-            .automation_key("monitor.360.viewfinder")
-            .show(ui);
-            if let Some(flat) = out.value()
-                && *flat != view.flat
-            {
-                let mode = if *flat { "flat" } else { "equirect" };
-                reframe::command(app, "clip.360View", json!({"clip": clip.0, "mode": mode}));
-            }
+            // The viewfinder's mode toggle, as the Reframe panel's — but content-sized: the row
+            // stands in a wrapped line beside the badge and the chips, and a fill-width toggle
+            // here would take a line of its own and squeeze the picture out of the monitor.
+            reframe::viewfinder(app, ui, clip, &view, "monitor.360.viewfinder", Sizing::Content);
             // The view's presets as chips, as the Reframe panel's.
             let mut chosen: Option<&'static str> = None;
             for preset in PRESET_TABLE {

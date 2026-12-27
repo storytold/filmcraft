@@ -6,8 +6,9 @@ size, the view's keyframes as a working set, the stabilization's own effect — 
 gyro stream stabilizing the live view (FlowState and its types, Direction Lock, Horizon Lock) —
 and the bake: the MediaSDK stitching a recording into an equirectangular master in the
 background — and the export, which renders the timeline through the same plan, the reframed
-view and its keyframes included. Tiny Planet / Crystal Ball and per-model lens calibration
-are later phases (below).
+view and its keyframes included. Phase 7's first step is in: **Tiny Planet and Crystal Ball** as
+the viewfinder's planet views (below). Per-model lens calibration and a Flat view over a baked
+equirect master are later phases (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -30,7 +31,7 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
 | The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
 | A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/media/src/insta360.rs` (the planet views' polar mapping), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
 from before the feature loads unchanged. The media-level `Interpretation::insta360` stays as the
@@ -44,7 +45,7 @@ Video**, the panel **Reframe**, the section **Stabilization**; "Insta360" appear
 badge's tooltip and the docs. The internal names keep it: the `insta360` modules and the
 `mediasdk` / `metadatasdk` crates, the `clip.360*` command ids, and the automation keys —
 `reframe.*` for the panel, `monitor.360.*` for the row (both panels' `Segmented` entries are keyed:
-`reframe.viewfinder.flat` / `…360`, `monitor.360.viewfinder.flat` / `…360`).
+`reframe.viewfinder.flat` / `…360` / `…tinyPlanet` / `…crystalBall`, and the row's likewise).
 
 The strings translate through the catalog like every other label. Preset names that collide with
 the alignment labels ("Left", "Right", "Top") take the `360 preset` context, and the camera's
@@ -64,10 +65,25 @@ panel's and the row's), `find_preset` and the tests:
 | Wide / Narrow / UltraWide / UltraWide+ / MaxView | only the FOV: 75 / 45 / 110 / 130 / 150 |
 | Horizon Lock 360 / 45 | only the Horizon Lock |
 | Natural View | yaw 0, pitch 0, FOV 75 **and** the lens calibration 103° |
+| Tiny Planet / Crystal Ball | the mode, yaw 0, pitch 0, FOV 90 (the planet views below) |
 
 The numbers are Studio's own preset values, reproduced clean-room through the port plan's table;
 the per-model XML profiles in Studio's `data` directory stay for phase 7's per-model calibration.
 The FOV limits are the model's: 30–150° (`FOV_MIN`/`FOV_MAX`), pitch clamped to ±89°.
+
+## The planet views (phase 7)
+
+`ViewMode` is `Flat | Equirect | TinyPlanet | CrystalBall` (`crates/media/src/insta360.rs`); the
+last two wrap the sphere onto the picture with a **polar projection** — the pixel's distance from
+the canvas centre in half-heights is the zenith angle, its angle around the centre the azimuth
+(`polar_ray`, the CPU's source of truth; `fx.wgsl`'s `reproject_uv` agrees through the uniform's
+mode id, `ViewMode::shader_id`). The view's centre is the zenith, and the FOV is the centre-to-rim
+span: **Tiny Planet** wraps the field of view itself onto the disc (FOV 90 puts the horizon at the
+rim); **Crystal Ball** doubles it (FOV 90 wraps the whole sphere, the nadir at the rim), both
+clamped to 180°. Pixels beyond the rim sample the rim's angle. The warp applies wherever a mode
+applies — drag, wheel, keyframes and the bake's master alike — and, like Flat, the planet views
+honor the clip's output size (Equirect is the one mode that fills the frame). `clip.360View`
+takes `"tinyPlanet"` / `"crystalBall"` as the mode; `clip.360Info` reports those names.
 
 ## Commands
 
@@ -182,10 +198,10 @@ keyframe times differ, and the Equirect export plays.
 
 ## Hooks the later phases build on
 
-- **Phase 7 (polish):** `ViewMode` is `Flat | Equirect` today; Tiny Planet and Crystal Ball extend
-  it, and the generic equidistant calibration (`calib_max_angle_deg`, the X3's 95°) yields to
-  per-model XML profiles. A Flat view over a baked equirect master is the same calibration's
-  work (sampling the equirect picture back into a perspective).
+- **Phase 7 (polish):** Tiny Planet and Crystal Ball are in (above); what stays is the generic
+  equidistant calibration (`calib_max_angle_deg`, the X3's 95°) yielding to per-model XML
+  profiles, and a Flat view over a baked equirect master — sampling the equirect picture back
+  into a perspective, the same calibration's work.
 
 ## Checking it by hand
 

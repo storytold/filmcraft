@@ -3813,6 +3813,10 @@
 360 preset	Left	Вид слева
 360 preset	Right	Вид справа
 360 preset	Top	Вид сверху
+# Tiny Planet and Crystal Ball are also the viewfinder's mode labels; the plain row covers both
+# the preset chips (under the "360 preset" context, which falls back to plain) and the toggle.
+	Tiny Planet	Мини-планета
+	Crystal Ball	Хрустальный шар
 # The Reframe panel's sections, controls and hints
 	Reframe	Reframe
 	Viewfinder	Видоискатель

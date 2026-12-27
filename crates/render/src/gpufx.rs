@@ -221,18 +221,20 @@ pub enum FxOp {
         gpu_capable: bool,
     },
     /// Insta360 reprojection: the fused dual-fisheye working image re-sampled through the
-    /// pose into the same frame — a flat perspective view (`equirect` false), or the sphere
-    /// unwrapped equirectangularly. Built from the item's interpretation, never from `eval`;
-    /// the reference math is [`filmcraft_media::insta360::fused_uv`], which the shader mirrors.
+    /// pose into the same frame — the view's own [`insta360::ViewMode`]: a flat perspective
+    /// view, the sphere unwrapped equirectangularly, or the planet views. Built from the
+    /// item's interpretation, never from `eval`; the reference math is
+    /// [`filmcraft_media::insta360::fused_uv`], which the shader mirrors.
     Reproject {
-        equirect: bool,
+        mode: insta360::ViewMode,
         yaw: f32,
         pitch: f32,
         roll: f32,
         fov_deg: f32,
         /// The lens calibration half-angle in degrees (the distortion control).
         max_angle_deg: f32,
-        /// The canvas a Flat view reprojects into; `0` in either half keeps the working size.
+        /// The canvas a view reprojects into (every mode but the equirect one); `0` in either
+        /// half keeps the working size.
         out_w: u32,
         out_h: u32,
         /// The stabilization correction: the reference the clip's flags built from its gyro
@@ -1147,9 +1149,9 @@ impl FxOp {
                     dec(v)
                 });
             }
-            FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab } => {
+            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab } => {
                 let pose = insta360::ViewPose {
-                    mode: if *equirect { insta360::ViewMode::Equirect } else { insta360::ViewMode::Flat },
+                    mode: *mode,
                     yaw: *yaw,
                     pitch: *pitch,
                     roll: *roll,
@@ -1160,7 +1162,7 @@ impl FxOp {
                     stab: *stab,
                 };
                 let (ow, oh) = (*out_w as usize, *out_h as usize);
-                if !*equirect && ow > 0 && oh > 0 && (img.w, img.h) != (ow, oh) {
+                if !matches!(mode, insta360::ViewMode::Equirect) && ow > 0 && oh > 0 && (img.w, img.h) != (ow, oh) {
                     *img = reproject_to(img, &pose, (ow, oh));
                 } else {
                     reproject(img, &pose);

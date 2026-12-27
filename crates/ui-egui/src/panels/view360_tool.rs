@@ -93,12 +93,13 @@ impl CanvasTool for View360Tool {
     }
 }
 
-/// The selected clip the tool acts on: a 360 one whose view is Flat — only then is the Program
-/// picture the camera's view, and only then does a drag turn it. None for any other selection.
+/// The selected clip the tool acts on: a 360 one whose view is one a drag turns — Flat, the
+/// tiny planet or the crystal ball, every mode but the equirect one, where the Program picture
+/// *is* the sphere rather than the camera's aim. None for any other selection.
 pub(crate) fn target(app: &mut FilmcraftApp) -> Option<ClipId> {
     let clip = reframe::target_360(app)?;
     let Ok(info) = app.session.execute("clip.360Info", json!({"clip": clip.0})) else { return None };
-    reframe::View::of(&info).flat.then_some(clip)
+    reframe::View::of(&info).aims().then_some(clip)
 }
 
 /// The gesture state machine, polled after every Program monitor pass with the clip it turns and

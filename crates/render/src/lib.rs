@@ -684,10 +684,11 @@ pub(crate) fn item_layer_ex(
     // A 360 recording: the fused dual-fisheye picture becomes the view it is reprojected through,
     // before any effect sees it.
     if let Some(pose) = view {
-        // A view's output size (Flat mode) becomes the canvas the view is reprojected into;
-        // the placement matrix below reads layer.w/h after this, so it follows on its own.
+        // A view's output size (every mode but the equirect one) becomes the canvas the view
+        // is reprojected into; the placement matrix below reads layer.w/h after this, so it
+        // follows on its own.
         let (ow, oh) = (pose.out_w as usize, pose.out_h as usize);
-        if ow > 0 && oh > 0 && matches!(pose.mode, insta360::ViewMode::Flat) && (ow, oh) != (layer.w, layer.h) {
+        if ow > 0 && oh > 0 && !matches!(pose.mode, insta360::ViewMode::Equirect) && (ow, oh) != (layer.w, layer.h) {
             layer = gpufx::reproject_to(&layer, &pose, (ow, oh));
         } else {
             gpufx::reproject(&mut layer, &pose);

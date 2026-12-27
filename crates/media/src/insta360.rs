@@ -78,7 +78,8 @@ pub fn lrv_sidecar(path: &Path) -> Option<PathBuf> {
 // ---- the view model: how a recording is reprojected (the item's interpretation)
 
 /// How a 360 recording's dual fisheyes become one picture: a flat perspective view looking
-/// out of the sphere, or the sphere itself unwrapped (the recording's own 2:1 layout).
+/// out of the sphere, the sphere itself unwrapped (the recording's own 2:1 layout), or the
+/// sphere wrapped onto a disc — the planet views.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewMode {
     /// A perspective camera looking out of the sphere.
@@ -86,11 +87,31 @@ pub enum ViewMode {
     Flat,
     /// The whole sphere unwrapped equirectangularly, filling the frame.
     Equirect,
+    /// The sphere's top half wrapped onto a disc: the zenith at the centre, the horizon at
+    /// the rim, the field of view the angle from the centre to the rim (the tiny planet).
+    TinyPlanet,
+    /// The whole sphere wrapped onto a disc: the zenith at the centre, the horizon at half
+    /// the radius, the nadir at the rim (the crystal ball).
+    CrystalBall,
+}
+
+impl ViewMode {
+    /// The mode id the GPU shader's uniform carries (0 flat, 1 equirect, 2 tiny planet,
+    /// 3 crystal ball) — [`crate::insta360`] and `fx.wgsl`'s `reproject_uv` agree on it.
+    pub fn shader_id(self) -> u32 {
+        match self {
+            ViewMode::Flat => 0,
+            ViewMode::Equirect => 1,
+            ViewMode::TinyPlanet => 2,
+            ViewMode::CrystalBall => 3,
+        }
+    }
 }
 
 /// One frame's view: a mode plus the camera pose aiming it. Angles are degrees: yaw turns the
 /// camera right, pitch looks up, roll turns the horizon; `fov_deg` is the vertical field of
-/// view of a Flat view (Equirect fills the sphere and ignores it).
+/// view of a Flat view, the planet views' centre-to-rim span (Equirect fills the sphere and
+/// ignores it).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewPose {
     pub mode: ViewMode,
@@ -174,6 +195,28 @@ pub fn equirect_ray(u: f32, v: f32) -> [f32; 3] {
     [sl * cp, sp, cl * cp]
 }
 
+/// The sphere direction a planet view's pixel shows — the polar mapping of [`ViewMode::TinyPlanet`]
+/// and [`ViewMode::CrystalBall`]: the pixel's distance from the canvas centre, in half-heights,
+/// is the angle from the sphere's up axis, and its column the azimuth around it. The centre pixel
+/// is the zenith `(0, 1, 0)`; the azimuth runs `2π·(u − ¼)`, the front lens at u ¼ as the
+/// equirect's seam. The span from the centre to the rim is the field of view for a tiny planet
+/// (90° puts the horizon exactly at the rim) and twice it for a crystal ball (90° wrapping the
+/// whole sphere, nadir at the rim); pixels past the rim sample the rim's own angle. Unit length.
+pub fn polar_ray(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> [f32; 3] {
+    let rx = (2.0 * u - 1.0) * (w / h);
+    let ry = 2.0 * v - 1.0;
+    let r = (rx * rx + ry * ry).sqrt().min(1.0);
+    let span = match pose.mode {
+        ViewMode::CrystalBall => (2.0 * pose.fov_deg).min(180.0),
+        _ => pose.fov_deg.min(180.0),
+    };
+    let theta = r * span.to_radians();
+    let phi = std::f32::consts::TAU * (u - 0.25);
+    let (st, ct) = (theta.sin(), theta.cos());
+    let (sp, cp) = (phi.sin(), phi.cos());
+    [st * sp, ct, st * cp]
+}
+
 /// Rotate a sphere direction by the pose — roll, then pitch, then yaw
 /// (`R = Ry(yaw)·Rx(pitch)·Rz(roll)`, the same convention as the immersive viewer), and
 /// last by the stabilization correction: the reference turn `C` is the outermost one, so
@@ -204,6 +247,7 @@ pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
     let dir = match pose.mode {
         ViewMode::Flat => flat_ray(u, v, w, h, pose),
         ViewMode::Equirect => equirect_ray(u, v),
+        ViewMode::TinyPlanet | ViewMode::CrystalBall => polar_ray(u, v, w, h, pose),
     };
     let dir = posed(dir, pose);
     // z >= 0 (within rounding at the seam): the front lens. The 190° lenses overlap by 5° at
@@ -375,11 +419,58 @@ mod tests {
         assert!(y < 16.0, "y = {y}");
     }
 
-    /// Every pixel of a flat view lands inside a lens circle: the two 190° fisheyes overlap
-    /// at the seam, so nothing samples outside the fused frame.
+    // ---- the planet views: the polar mapping onto the sphere
+
+    /// A planet view's centre pixel is the zenith: with no pose it looks straight up, which
+    /// the front lens sees at 90° of its radius — on its axis, above its centre.
+    #[test]
+    fn the_planet_view_centre_is_the_zenith() {
+        for mode in [ViewMode::TinyPlanet, ViewMode::CrystalBall] {
+            let pose = ViewPose { mode, ..ViewPose::default() };
+            let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+            assert!((x - 16.0).abs() < 1e-3, "x = {x}");
+            assert!(y < 16.0, "y = {y}");
+        }
+    }
+
+    /// The pose turns the planet like any view: pitching up 90° carries the zenith behind
+    /// the camera, and the centre pixel now samples the rear lens's centre.
+    #[test]
+    fn pitch_tilts_the_planet() {
+        let pose = ViewPose { mode: ViewMode::TinyPlanet, pitch: 90.0, ..ViewPose::default() };
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 48.0).abs() < 1e-3, "x = {x}");
+        assert!((y - 16.0).abs() < 1e-3, "y = {y}");
+    }
+
+    /// A tiny planet's rim is its field of view from the zenith: on a 2:1 fused frame the
+    /// pixel at u ¼ sits exactly one half-height left of centre — the rim at the front
+    /// lens's azimuth — and at a 90° field that rim pixel is the equator point the front
+    /// lens's axis sees, so the lens centre samples it.
+    #[test]
+    fn the_tiny_planet_rim_is_the_field_of_view() {
+        let pose = ViewPose { mode: ViewMode::TinyPlanet, ..ViewPose::default() };
+        let (x, y) = fused_uv(0.25, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3, "x = {x}");
+        assert!((y - 16.0).abs() < 1e-3, "y = {y}");
+    }
+
+    /// A crystal ball wraps the whole sphere: the same rim pixel wraps 180° to the nadir,
+    /// which the front lens sees at 90° of its radius on the far side of its axis — below
+    /// its centre, still inside the circle.
+    #[test]
+    fn the_crystal_ball_rim_is_the_nadir() {
+        let pose = ViewPose { mode: ViewMode::CrystalBall, ..ViewPose::default() };
+        let (x, y) = fused_uv(0.25, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3, "x = {x}");
+        assert!(y > 16.0 && y < 32.0, "y = {y}");
+    }
+
+    /// Every pixel of a planet view lands inside a lens circle too: the sphere's every
+    /// direction is within 95° of one lens's axis, whatever the pose.
     #[test]
     fn every_ray_lands_inside_a_lens() {
-        for mode in [ViewMode::Flat, ViewMode::Equirect] {
+        for mode in [ViewMode::Flat, ViewMode::Equirect, ViewMode::TinyPlanet, ViewMode::CrystalBall] {
             for yaw in [0.0, 45.0, 90.0, 180.0, 270.0] {
                 let pose = ViewPose { mode, yaw, pitch: 20.0, roll: 10.0, fov_deg: 120.0, ..Default::default() };
                 for i in 0..16 {

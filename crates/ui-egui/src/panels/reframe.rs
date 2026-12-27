@@ -77,7 +77,7 @@ pub(crate) fn is_360(app: &FilmcraftApp, it: &TrackItem) -> bool {
 
 /// The clip's view as `clip.360Info` reports it, at clip time `now`: everything the panel shows.
 pub(crate) struct View {
-    pub(crate) flat: bool,
+    pub(crate) mode: String,
     pub(crate) yaw: f64,
     pub(crate) pitch: f64,
     pub(crate) roll: f64,
@@ -108,7 +108,7 @@ impl View {
         let pixels = |key: &str| info["out"][key].as_u64().unwrap_or_default() as u32;
         let times = |key: &str| info["keyframeTimes"][key].as_array().map(|keys| keys.iter().filter_map(|k| k.as_i64()).collect()).unwrap_or_default();
         Self {
-            flat: info["mode"].as_str() != Some("equirect"),
+            mode: text("mode"),
             yaw: num("yaw"),
             pitch: num("pitch"),
             roll: num("roll"),
@@ -128,6 +128,13 @@ impl View {
             keyframe_copied: flag("keyframeCopied"),
             keyframe_times: [times("yaw"), times("pitch"), times("roll"), times("fov")],
         }
+    }
+
+    /// Whether the view is one a drag turns and the keyframes animate — every mode but the
+    /// equirect one, where the angles do not show (Studio's own hint) and the picture *is* the
+    /// sphere, not the camera's aim.
+    pub(crate) fn aims(&self) -> bool {
+        self.mode != "equirect"
     }
 }
 
@@ -154,17 +161,22 @@ fn section(app: &mut FilmcraftApp, ui: &mut egui::Ui, name: &str, mut body: impl
     }
 }
 
-/// The viewfinder: Flat's perspective view or the unwrapped sphere, as Studio's Viewfinder
-/// toggle. Writes the mode; the view's angles stay as they were.
-fn viewfinder(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View) {
-    let out = Segmented::new(tl!("Viewfinder"), Bind::given(view.flat), &[Entry::new(true, tl!("Flat")).key("flat"), Entry::new(false, tl!("360")).key("360")])
-        .sizing(Sizing::FillWidth)
-        .automation_key("reframe.viewfinder")
-        .show(ui);
-    if let Some(flat) = out.value()
-        && *flat != view.flat
-    {
-        let mode = if *flat { "flat" } else { "equirect" };
+/// The viewfinder: the four views a 360 recording takes — Flat's perspective view, the
+/// unwrapped sphere, the tiny planet and the crystal ball — as Studio's Viewfinder toggle.
+/// Writes the mode; the view's angles stay as they were. Shared with the monitor's 360 row
+/// ([`super::insta360`]), which passes its own automation key and keeps the toggle content-
+/// sized: the row stands in a wrapped line beside the badge and the chips, and a fill-width
+/// toggle there would take a line of its own and squeeze the picture away.
+pub(crate) fn viewfinder(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View, key: &str, sizing: Sizing) {
+    let modes = [
+        Entry::new("flat".to_string(), tl!("Flat")).key("flat"),
+        Entry::new("equirect".to_string(), tl!("360")).key("360"),
+        Entry::new("tinyPlanet".to_string(), tl!("Tiny Planet")).key("tinyPlanet"),
+        Entry::new("crystalBall".to_string(), tl!("Crystal Ball")).key("crystalBall"),
+    ];
+    let mut shown = view.mode.clone();
+    let out = Segmented::new(tl!("Viewfinder"), Bind::bound(&mut shown), &modes).sizing(sizing).automation_key(key).show(ui);
+    if let Some(mode) = out.value().filter(|mode| **mode != view.mode) {
         command(app, "clip.360View", json!({"clip": clip.0, "mode": mode}));
     }
 }
@@ -253,7 +265,7 @@ fn view_angles(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &V
 /// monitor's 360 row ([`super::insta360`]), which passes its own automation key so the two
 /// navigators stay told apart.
 pub(crate) fn keyframe_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View, key: &str) {
-    if !view.flat {
+    if !view.aims() {
         Text::new(tl!("Keyframes are hidden in the 360 view")).shade(Shade::Muted).show(ui);
         return;
     }
@@ -446,7 +458,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: egui::Rect) {
     let view = View::of(&info);
     Stack::new().fill().pad(Pad::Regular).scroll(Scroll::vertical()).show(ui, |ui, _| {
         TitleRow::new(name.clone()).strength(HeaderStrength::Strong).show(ui);
-        viewfinder(app, ui, clip, &view);
+        viewfinder(app, ui, clip, &view, "reframe.viewfinder", Sizing::FillWidth);
         presets(app, ui, clip);
         section(app, ui, "View", |app, ui| view_angles(app, ui, clip, &view));
         section(app, ui, "Keyframes", |app, ui| keyframe_controls(app, ui, clip, &view, "reframe.keyframes"));

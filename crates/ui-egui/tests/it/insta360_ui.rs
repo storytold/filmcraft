@@ -193,6 +193,28 @@ fn the_360_view_hides_the_keyframe_controls_and_says_so() {
     assert!(!d.ids("reframe.keyframes.").is_empty() && !d.ids("monitor.360.keyframes.").is_empty(), "the navigators are back");
 }
 
+/// The planet views (Tiny Planet, Crystal Ball) aim like Flat: the keyframe navigators stay, and
+/// the picture's drag still turns the view; the viewfinder's own segments toggle between them.
+#[test]
+fn the_planet_views_keep_the_viewfinder_aiming() {
+    let (mut d, clip) = driver360();
+    for (key, mode) in [("reframe.viewfinder.tinyPlanet", "tinyPlanet"), ("reframe.viewfinder.crystalBall", "crystalBall")] {
+        d.click(key);
+        let (_, _, _, m) = d.view(clip);
+        assert_eq!(m, mode, "the mode changed");
+        assert!(!d.ids("reframe.keyframes.").is_empty() && !d.ids("monitor.360.keyframes.").is_empty(), "{mode} keeps the navigators");
+    }
+    // A drag over the picture still turns the planet view's yaw.
+    d.click("reframe.viewfinder.tinyPlanet");
+    let (yaw0, ..) = d.view(clip);
+    let from = d.picture_center();
+    let to = from + egui::vec2(-140.0, 0.0);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    d.release(to, egui::Modifiers::NONE);
+    let (yaw1, ..) = d.view(clip);
+    assert!((yaw1 - yaw0).abs() > 1e-3, "the drag turned the planet view: {yaw0} to {yaw1}");
+}
+
 /// C3's diamonds: the Program strip's keyframe lane shows a key at every time any view angle is
 /// keyed, as a part named by its clip time; a click seeks the playhead to it, and a drag moves
 /// the keys at that time as one undo step that undo takes back.

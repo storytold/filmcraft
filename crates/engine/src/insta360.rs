@@ -296,9 +296,10 @@ fn query(id: &'static str, label: &'static str, params: &'static str, run: Run) 
 }
 
 /// One row of the preset chips: the angles a preset sets — the fields it leaves `None` it leaves
-/// as they are — plus the Horizon Lock and the lens calibration it may carry.
+/// as they are — plus the view mode, the Horizon Lock and the lens calibration it may carry.
 pub struct ViewPreset {
     pub name: &'static str,
+    pub mode: Option<insta360::ViewMode>,
     pub yaw: Option<f32>,
     pub pitch: Option<f32>,
     pub fov: Option<f32>,
@@ -308,23 +309,42 @@ pub struct ViewPreset {
 
 /// The view presets of the Reframe panel and the monitor's 360 row, Insta360 Studio's own
 /// numbers: the view presets aim the camera, the width presets change only the field of view,
-/// the Horizon Lock presets only the lock, and Natural View narrows the field with the lens'
-/// own calibration. The single source for the UI, [`find_preset`] and the tests.
+/// the Horizon Lock presets only the lock, Natural View narrows the field with the lens' own
+/// calibration, and the planet presets switch the view mode to the sphere wrapped onto a disc.
+/// The single source for the UI, [`find_preset`] and the tests.
 pub const PRESET_TABLE: &[ViewPreset] = &[
-    ViewPreset { name: "Front", yaw: Some(0.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
-    ViewPreset { name: "Back", yaw: Some(180.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
-    ViewPreset { name: "Left", yaw: Some(-90.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
-    ViewPreset { name: "Right", yaw: Some(90.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
-    ViewPreset { name: "Top", yaw: Some(0.0), pitch: Some(89.0), fov: Some(90.0), horizon: None, calib: None },
-    ViewPreset { name: "FPV", yaw: Some(0.0), pitch: Some(-10.0), fov: Some(100.0), horizon: None, calib: None },
-    ViewPreset { name: "Wide", yaw: None, pitch: None, fov: Some(75.0), horizon: None, calib: None },
-    ViewPreset { name: "Narrow", yaw: None, pitch: None, fov: Some(45.0), horizon: None, calib: None },
-    ViewPreset { name: "UltraWide", yaw: None, pitch: None, fov: Some(110.0), horizon: None, calib: None },
-    ViewPreset { name: "UltraWide+", yaw: None, pitch: None, fov: Some(130.0), horizon: None, calib: None },
-    ViewPreset { name: "MaxView", yaw: None, pitch: None, fov: Some(150.0), horizon: None, calib: None },
-    ViewPreset { name: "Horizon Lock 360", yaw: None, pitch: None, fov: None, horizon: Some(HorizonLock::Lock360), calib: None },
-    ViewPreset { name: "Horizon Lock 45", yaw: None, pitch: None, fov: None, horizon: Some(HorizonLock::Lock45), calib: None },
-    ViewPreset { name: "Natural View", yaw: Some(0.0), pitch: Some(0.0), fov: Some(75.0), horizon: None, calib: Some(103.0) },
+    ViewPreset { name: "Front", mode: None, yaw: Some(0.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Back", mode: None, yaw: Some(180.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Left", mode: None, yaw: Some(-90.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Right", mode: None, yaw: Some(90.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Top", mode: None, yaw: Some(0.0), pitch: Some(89.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "FPV", mode: None, yaw: Some(0.0), pitch: Some(-10.0), fov: Some(100.0), horizon: None, calib: None },
+    ViewPreset { name: "Wide", mode: None, yaw: None, pitch: None, fov: Some(75.0), horizon: None, calib: None },
+    ViewPreset { name: "Narrow", mode: None, yaw: None, pitch: None, fov: Some(45.0), horizon: None, calib: None },
+    ViewPreset { name: "UltraWide", mode: None, yaw: None, pitch: None, fov: Some(110.0), horizon: None, calib: None },
+    ViewPreset { name: "UltraWide+", mode: None, yaw: None, pitch: None, fov: Some(130.0), horizon: None, calib: None },
+    ViewPreset { name: "MaxView", mode: None, yaw: None, pitch: None, fov: Some(150.0), horizon: None, calib: None },
+    ViewPreset { name: "Horizon Lock 360", mode: None, yaw: None, pitch: None, fov: None, horizon: Some(HorizonLock::Lock360), calib: None },
+    ViewPreset { name: "Horizon Lock 45", mode: None, yaw: None, pitch: None, fov: None, horizon: Some(HorizonLock::Lock45), calib: None },
+    ViewPreset { name: "Natural View", mode: None, yaw: Some(0.0), pitch: Some(0.0), fov: Some(75.0), horizon: None, calib: Some(103.0) },
+    ViewPreset {
+        name: "Tiny Planet",
+        mode: Some(insta360::ViewMode::TinyPlanet),
+        yaw: Some(0.0),
+        pitch: Some(0.0),
+        fov: Some(90.0),
+        horizon: None,
+        calib: None,
+    },
+    ViewPreset {
+        name: "Crystal Ball",
+        mode: Some(insta360::ViewMode::CrystalBall),
+        yaw: Some(0.0),
+        pitch: Some(0.0),
+        fov: Some(90.0),
+        horizon: None,
+        calib: None,
+    },
 ];
 
 /// The preset named `name`, by any casing.
@@ -410,7 +430,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "clip.360View",
             "360 View…",
             &["Clip", "360 Video"],
-            r#"{"clip":id?,"mode":"flat"|"equirect"?,"yaw":num?,"pitch":num?,"roll":num?,"fov":num?,"time":ticks|frame|seconds|timecode? (clip time, default the playhead pinned to the clip),"keyframe":bool? (true: write a keyframe and animate),"merge":bool|key?,"begin":bool?}"#,
+            r#"{"clip":id?,"mode":"flat"|"equirect"|"tinyPlanet"|"crystalBall"?,"yaw":num?,"pitch":num?,"roll":num?,"fov":num?,"time":ticks|frame|seconds|timecode? (clip time, default the playhead pinned to the clip),"keyframe":bool? (true: write a keyframe and animate),"merge":bool|key?,"begin":bool?}"#,
             has_360,
             clip_360_view,
         ),
@@ -537,7 +557,9 @@ fn clip_360_view(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some("") => None,
         Some("flat") | Some("360") => Some(insta360::ViewMode::Flat),
         Some("equirect") | Some("equirectangular") => Some(insta360::ViewMode::Equirect),
-        Some(m) => return Err(bad(CMD, format!("mode must be \"flat\" or \"equirect\", got `{m}`"))),
+        Some("tinyPlanet") | Some("tinyplanet") | Some("asteroid") => Some(insta360::ViewMode::TinyPlanet),
+        Some("crystalBall") | Some("crystalball") => Some(insta360::ViewMode::CrystalBall),
+        Some(m) => return Err(bad(CMD, format!("mode must be \"flat\", \"equirect\", \"tinyPlanet\" or \"crystalBall\", got `{m}`"))),
     };
     if mode.is_none() && f64_p(p, "yaw").is_none() && f64_p(p, "pitch").is_none() && f64_p(p, "roll").is_none() && f64_p(p, "fov").is_none() {
         return Err(bad(CMD, "need `mode`, `yaw`, `pitch`, `roll` or `fov`"));
@@ -586,6 +608,9 @@ fn clip_360_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let ph = s.playhead();
     let keyframe = bool_p(p, "keyframe").unwrap_or(false);
     edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, t| {
+        if let Some(mode) = preset.mode {
+            v.mode = mode;
+        }
         if let Some(y) = preset.yaw {
             set_keyed(&mut v.yaw, t, keyframe, f64::from(y));
         }
@@ -986,6 +1011,8 @@ fn mode_name(mode: insta360::ViewMode) -> &'static str {
     match mode {
         insta360::ViewMode::Flat => "flat",
         insta360::ViewMode::Equirect => "equirect",
+        insta360::ViewMode::TinyPlanet => "tinyPlanet",
+        insta360::ViewMode::CrystalBall => "crystalBall",
     }
 }
 
@@ -1218,16 +1245,21 @@ mod cmd_tests {
         s.project.sequence(seq).unwrap().video_tracks[0].items[0].insta360.clone().unwrap_or_default()
     }
 
-    /// Every preset of the table sets exactly its angles, locks and calibration — and nothing
-    /// else moves: the fields a preset leaves out keep their defaults, nothing is keyed.
+    /// Every preset of the table sets exactly its angles, mode, locks and calibration — and
+    /// nothing else moves: the fields a preset leaves out keep their defaults, nothing is keyed.
     #[test]
     fn every_preset_sets_its_exact_angles() {
         let (mut s, seq, c) = session360("insta360-cmd-presets");
         for preset in PRESET_TABLE {
             s.execute("clip.360Reset", json!({ "clip": c.0, "what": "all" })).unwrap();
+            // The reset keeps the lens calibration by design, and Natural View moves it; every
+            // preset starts from the true default so the calib assertions below mean something.
+            s.execute("clip.360Distortion", json!({ "clip": c.0, "maxAngleDeg": 95.0 })).unwrap();
             let r = s.execute("clip.360Preset", json!({ "clip": c.0, "preset": preset.name })).unwrap();
             let v = view_of_clip(&s, seq);
             let d = Insta360Interpret::default();
+            let want_mode = preset.mode.unwrap_or_default();
+            assert_eq!(v.mode, want_mode, "{}", preset.name);
             if let Some(y) = preset.yaw {
                 assert_eq!(v.yaw.value, ParamValue::Float(f64::from(y)), "{}", preset.name);
             }
@@ -1250,8 +1282,8 @@ mod cmd_tests {
             assert!(!v.is_animated(), "{}", preset.name);
             // the command's and the info's reading agree with the stored view
             let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
-            assert_eq!(r["mode"], json!("flat"), "{}", preset.name);
-            assert_eq!(info["mode"], json!("flat"), "{}", preset.name);
+            assert_eq!(r["mode"], json!(mode_name(want_mode)), "{}", preset.name);
+            assert_eq!(info["mode"], json!(mode_name(want_mode)), "{}", preset.name);
             if let Some(y) = preset.yaw {
                 assert_eq!(info["yaw"], json!(f64::from(y)), "{}", preset.name);
             }
