@@ -362,6 +362,64 @@ fn an_empty_title_on_a_track_locked_meanwhile_stays() {
     assert_eq!(layer_kinds(&mut d, clip).len(), 2, "a locked track is left alone");
 }
 
+/// The empty title clip is removed after the next edit has started: what was selected for that edit stays selected,
+/// in another graphic or in the same one.
+#[test]
+fn clearing_an_empty_title_keeps_the_selection_of_the_next_edit() {
+    for same_clip in [false, true] {
+        let mut d = Driver::demo();
+        let (clip, before) = click_an_empty_title(&mut d);
+        // an edit that is not the session's own, so the empty layer goes as a step of its own
+        d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"opacity": 50}}));
+        let params = if same_clip { json!({"clip": clip, "text": "Other"}) } else { json!({"newClip": true, "text": "Other"}) };
+        let other = d.exec("graphics.newText", params);
+        let (next, layer) = (other["clip"].as_u64().unwrap(), other["layer"].as_u64().unwrap());
+        d.exec("graphics.selectLayer", json!({"clip": next, "layers": [layer]}));
+        d.ok("ui.menu.invoke", json!({"id": "graphics.beginTextEditing"}));
+        d.frames(3);
+        let left = layer_kinds(&mut d, next);
+        assert_eq!(left.len(), 1, "the premise: only the other title is left in its graphic (same clip: {same_clip})");
+        assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the empty title is gone (same clip: {same_clip})");
+        let state = &d.app().session.state;
+        assert_eq!(state.selection, [filmcraft_project::ClipId(next)], "its clip stays selected (same clip: {same_clip})");
+        assert_eq!(state.graphic_layers, [0], "its layer stays selected at its new place (same clip: {same_clip})");
+    }
+}
+
+/// An empty title the user has linked to another clip loses its empty layer only: clearing the clip would take the
+/// linked one with it.
+#[test]
+fn clearing_an_empty_title_leaves_a_clip_linked_to_it() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    let other = d.exec("graphics.newText", json!({"newClip": true, "text": "Other"}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.exec("clip.link", json!({"clips": [clip, other]}));
+    d.frames(2);
+    end_by_tool_change(&mut d);
+    assert_eq!(layer_kinds(&mut d, other).len(), 1, "the linked clip stays");
+    assert!(layer_kinds(&mut d, clip).is_empty(), "the empty layer went");
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 2, "both clips stay");
+}
+
+/// A graphic the playhead is not on has no text to type into: starting an edit there is refused and says so.
+#[test]
+fn a_text_edit_cannot_start_off_the_playhead() {
+    let mut d = Driver::demo();
+    d.exec("playhead.set", json!({"seconds": 2}));
+    let off = d.exec("graphics.newText", json!({"newClip": true, "text": "Later", "seconds": 1}))["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"seconds": 6}));
+    d.exec("graphics.selectLayer", json!({"clip": off, "layers": [0]}));
+    d.frames(2);
+    let by_menu = d.call("ui.menu.invoke", json!({"id": "graphics.beginTextEditing"}));
+    assert_eq!(by_menu["ok"], json!(false), "the command says no: {by_menu}");
+    assert!(!d.app().ui.status.is_empty(), "and the window says why");
+    let by_control = d.call("ui.set", json!({"gfxEdit": {"clip": off, "layer": 0, "caret": 0, "anchor": 0}}));
+    assert_eq!(by_control["ok"], json!(false), "so does ui.set: {by_control}");
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_none());
+}
+
 /// The value of `param` on the text layer of graphic clip `clip`, at its first frame.
 fn text_param(d: &mut Driver, clip: u64, param: &str) -> Option<filmcraft_project::ParamValue> {
     let s = &d.harness.state().session;

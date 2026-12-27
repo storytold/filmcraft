@@ -52,7 +52,8 @@ fn take_over(app: &mut FilmcraftApp, clip: u64, layer: usize) -> (usize, Option<
 
 /// Keep the edited text and end the session. A layer the Type tool made that ends its session with no text goes, with
 /// the clip made for it. While only the session's own steps are on top of the history they are taken back, and neither
-/// undo nor redo keeps them. With another edit on top the layer is deleted as a step of its own, and that edit stays.
+/// undo nor redo keeps them. With another edit on top the layer is deleted as a step of its own, and that edit stays:
+/// the clip goes with its only layer unless another clip is linked to it, and the selection is kept.
 pub(crate) fn end(app: &mut FilmcraftApp) {
     let Some(edit) = app.ui.gfx_edit.take() else { return };
     let Some(made) = &edit.created else { return };
@@ -64,15 +65,36 @@ pub(crate) fn end(app: &mut FilmcraftApp) {
         app.session.revert_to(made.before);
         return;
     }
-    let (command, params) =
-        if alone { ("edit.clear", json!({"clips": [edit.clip]})) } else { ("graphics.deleteLayer", json!({"clip": edit.clip, "layer": layer})) };
+    delete_keeping_selection(app, edit.clip, layer, alone);
+}
+
+/// Delete layer `layer` of `clip`, or the whole clip when `alone`. Both commands let go of the selection, which by now
+/// is often what the user picked next, so what is left of it is selected again.
+fn delete_keeping_selection(app: &mut FilmcraftApp, clip: u64, layer: usize, alone: bool) {
+    let selection = app.session.state.selection.clone();
+    let mut layers = app.session.state.graphic_layers.clone();
+    // the selected layers are those of the selected graphic: in this clip, the ones in front move down a place
+    if super::selected_graphic(app).is_some_and(|(selected, _)| selected.0 == clip) {
+        layers.retain(|&at| at != layer);
+        for at in &mut layers {
+            if *at > layer {
+                *at -= 1;
+            }
+        }
+    }
+    let (command, params) = if alone { ("edit.clear", json!({"clips": [clip]})) } else { ("graphics.deleteLayer", json!({"clip": clip, "layer": layer})) };
     if let Err(error) = app.session.execute(command, params) {
         app.ui.status = error.to_string();
+        return;
     }
+    let sequence = app.session.active_sequence();
+    let left = selection.into_iter().filter(|selected| sequence.is_some_and(|seq| seq.find_item(*selected).is_some())).collect();
+    app.session.state.selection = left;
+    app.session.state.graphic_layers = layers;
 }
 
 /// The session's layer while it has no text at any time and its track is not locked: its place among the clip's layers,
-/// and whether it is the only one.
+/// and whether the clip can go with it (it is the only layer, and clearing the clip takes no linked clip along).
 fn empty_text_layer(session: &Session, ed: &GfxEdit) -> Option<(usize, bool)> {
     let (layer, ..) = resolve_layer(session, ed)?;
     let sequence = session.active_sequence()?;
@@ -85,7 +107,8 @@ fn empty_text_layer(session: &Session, ed: &GfxEdit) -> Option<(usize, bool)> {
     let text = effect.params.get("text")?;
     let empty = |value: &ParamValue| matches!(value, ParamValue::Text(s) if s.is_empty());
     let none = if text.keyframes.is_empty() { empty(&text.value) } else { text.keyframes.iter().all(|key| empty(&key.value)) };
-    none.then_some((layer, indices.len() == 1))
+    let linked = filmcraft_engine::commands::with_links(session, &[it.id]).len() > 1;
+    none.then_some((layer, indices.len() == 1 && !linked))
 }
 
 /// Return the nonempty selected character range for the requested layer.
@@ -102,6 +125,10 @@ pub(crate) fn selection(app: &FilmcraftApp, clip: u64, layer: usize) -> Option<(
 pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     let mut edit: Option<GfxEdit> = serde_json::from_value(v.clone()).map_err(|e| format!("bad `gfxEdit`: {e}"))?;
     if let Some(edit) = &mut edit {
+        let clip = ClipId(edit.clip);
+        if app.session.active_sequence().is_some_and(|seq| seq.find_item(clip).is_some()) && !under_playhead(&app.session, edit.clip) {
+            return Err("bad `gfxEdit`: the playhead is not on that clip".into());
+        }
         (edit.layer, edit.created) = take_over(app, edit.clip, edit.layer);
         if let Some(text) = current_layer_text(&app.session, edit.clip, edit.layer) {
             let chars = |byte: usize| text.char_indices().take_while(|(start, _)| *start < byte).count();
@@ -131,7 +158,7 @@ pub(crate) fn control_offsets(app: &FilmcraftApp) -> Option<(usize, usize)> {
 
 /// The text is edited where it shows: a playhead before the clip's start or at or past its end leaves no text to type
 /// into.
-fn under_playhead(session: &Session, clip: u64) -> bool {
+pub(crate) fn under_playhead(session: &Session, clip: u64) -> bool {
     let playhead = session.playhead();
     session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip))).is_some_and(|(_, it)| playhead >= it.start && playhead < it.end())
 }

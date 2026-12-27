@@ -824,6 +824,9 @@ fn begin_text_editing(app: &mut FilmcraftApp) -> Result<Value, String> {
         .ok_or("the graphic has no text layer")?;
     let (clip, layer) = (list["clip"].as_u64().unwrap_or(0), pick["layer"].as_u64().unwrap_or(0) as usize);
     let len = pick["text"].as_str().map_or(0, |text| text.chars().count());
+    if !crate::panels::graphics::session::under_playhead(&app.session, clip) {
+        return Err(tl!("Move the playhead onto the graphic to edit its text").into());
+    }
     app.session.execute("graphics.selectLayer", json!({"clip": clip, "layers": [layer]})).map_err(|e| e.to_string())?;
     // like Premiere, the whole text is selected so typing replaces it
     crate::panels::graphics::session::start(app, clip, layer, TextSelection::new(0, len));
