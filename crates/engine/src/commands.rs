@@ -481,6 +481,17 @@ fn resolve_effect_alias(name: &str) -> Option<&'static str> {
 /// "Channel Volume") resolve to an applicable (non-intrinsic) effect whose kind matches the
 /// target clips' tracks.
 fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static filmcraft_project::EffectDef> {
+    effect_named(name, || {
+        s.active_sequence().is_some_and(|q| {
+            let clips = clips_p(s, p);
+            !clips.is_empty() && clips.iter().all(|c| q.find_item(*c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
+        })
+    })
+}
+
+/// The effect or transition that `effects.apply` takes `name` for. `on_audio` settles a display
+/// name that a video and an audio effect share.
+pub(crate) fn effect_named(name: &str, on_audio: impl FnOnce() -> bool) -> Option<&'static filmcraft_project::EffectDef> {
     if let Some(d) = filmcraft_project::find_effect(name) {
         return Some(d);
     }
@@ -494,11 +505,7 @@ fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static fi
     if cands.len() <= 1 {
         return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n));
     }
-    let on_audio = s.active_sequence().is_some_and(|q| {
-        let clips = clips_p(s, p);
-        !clips.is_empty() && clips.iter().all(|c| q.find_item(*c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
-    });
-    let want = if on_audio { filmcraft_project::EffectKind::Audio } else { filmcraft_project::EffectKind::Video };
+    let want = if on_audio() { filmcraft_project::EffectKind::Audio } else { filmcraft_project::EffectKind::Video };
     cands.iter().find(|d| !d.intrinsic && d.kind == want).or_else(|| cands.iter().find(|d| !d.intrinsic)).or(cands.first()).copied()
 }
 

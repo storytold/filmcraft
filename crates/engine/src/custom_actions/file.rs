@@ -3,6 +3,7 @@
 //! [`ActionFile::parse`] refuses a file that is too large, has too many parts, names a command
 //! outside [`ALLOWED_COMMANDS`], or gives a file path as a parameter.
 
+use filmcraft_project::EffectKind;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -253,6 +254,20 @@ impl RawStep {
                 return Err(format!("step `{command}`: `{key}` is filled in from the selection (use `target`)"));
             }
             check_param(command, key, value, 1, &mut count)?;
+        }
+        // `effects.apply` hands a transition on to a command that takes its clips from the selection,
+        // not from the list a step is given: `target` and `only` would be ignored
+        if command == "effects.apply"
+            && let Some(def) = self.params.get("effect").and_then(Value::as_str).and_then(|name| commands::effect_named(name, || false))
+        {
+            let instead = match def.kind {
+                EffectKind::VideoTransition => Some("sequence.applyVideoTransition"),
+                EffectKind::AudioTransition => Some("sequence.applyAudioTransition"),
+                _ => None,
+            };
+            if let Some(instead) = instead {
+                return Err(format!("step `{command}`: `{}` is a transition, which a step applies with `{instead}`", def.id));
+            }
         }
         Ok(Step { command, params: self.params, target, only })
     }

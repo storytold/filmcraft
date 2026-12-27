@@ -64,6 +64,8 @@ not read.
 `clip.enable` turns each clip on or off, the opposite of what it was. `clip.link` unlinks the clips
 when any of them is linked, else links them. `clip.scaleToFrameSize` and `markers.add` take no
 `target`; `clip.scaleToFrameSize` turns the setting on or off for every selected clip.
+`effects.apply` takes no transition here: use `sequence.applyVideoTransition` or
+`sequence.applyAudioTransition`.
 
 ## Which clips a step works on
 

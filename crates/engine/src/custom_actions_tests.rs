@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use filmcraft_project::{ClipId, TrackKind, Transition};
+use filmcraft_project::{ClipId, EffectKind, TrackKind, Transition};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -52,6 +52,11 @@ fn fade() -> String {
 /// The demo project without any transition, with [`fade`] loaded.
 fn fade_demo() -> Session {
     let mut s = demo(&data_dir(&[("fade", &fade())]));
+    clear_transitions(&mut s);
+    s
+}
+
+fn clear_transitions(s: &mut Session) {
     s.edit("Clear Transitions", |p, st| {
         let q = p.sequence_mut(st.active_sequence.unwrap()).unwrap();
         for t in q.all_tracks_mut() {
@@ -60,7 +65,6 @@ fn fade_demo() -> Session {
         Ok(())
     })
     .unwrap();
-    s
 }
 
 fn run(s: &mut Session, id: &str) -> crate::Result<Value> {
@@ -196,6 +200,38 @@ fn a_parameter_that_is_a_file_path_is_refused() {
     for name in ["Intro / Outro", "Take 2: wide", "50% slower"] {
         assert!(parses("clip.rename", json!({"name": name})), "`{name}` was refused");
     }
+}
+
+/// `effects.apply` hands a transition on to a command that works on the selection, not on the
+/// step's clips, so `only` and `target` would be ignored: the file is refused instead.
+#[test]
+fn a_transition_is_not_applied_as_an_effect() {
+    let step =
+        |effect: &str| json!({"command": "effects.apply", "target": "selectedVideoClips", "only": "freeStart", "params": {"effect": effect}}).to_string();
+    let mut s = demo(&data_dir(&[("t", &one_action("t", &step("cross_dissolve")))]));
+    clear_transitions(&mut s);
+    s.state.selection = clips(&s, TrackKind::Video, 0);
+    let before = Arc::clone(&s.project);
+    assert!(run(&mut s, "t").is_err(), "{:?}", transitions(&s, 0));
+    assert!(Arc::ptr_eq(&before, &s.project));
+    let why = listed(&mut s)[0]["error"].as_str().unwrap().to_string();
+    assert!(why.contains("sequence.applyVideoTransition"), "{why}");
+
+    let refused = |effect: &str| file::ActionFile::parse(one_action("t", &step(effect)).as_bytes()).err();
+    for def in filmcraft_project::effect_defs() {
+        let instead = match def.kind {
+            EffectKind::VideoTransition => "sequence.applyVideoTransition",
+            EffectKind::AudioTransition => "sequence.applyAudioTransition",
+            _ => continue,
+        };
+        assert!(refused(def.id).is_some_and(|why| why.contains(instead)), "{}", def.id);
+    }
+    // by display name too, in any letter case
+    for name in ["cross DISSOLVE", "Constant Power"] {
+        assert!(refused(name).is_some(), "{name}");
+    }
+    // a name that an effect shares with a transition is the effect, as for the command
+    assert_eq!(refused("Mosaic"), None);
 }
 
 #[test]
