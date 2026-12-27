@@ -152,14 +152,9 @@ impl FilmcraftApp {
             return;
         }
         let kept = self.timeline_setup.as_ref().and_then(|saved| saved.source_patching.clone());
-        let applied = self.offer_kept_patching(kept.as_ref());
+        self.offer_kept_patching(kept.as_ref());
         let state = &self.session.state;
         let shown = state.active_sequence.map(|id| (self.session.project_instance.clone(), id, state.targeting.get(&id).cloned()));
-        // What the kept setup has just given the sequence is not a change by the user, also when the sequence was
-        // already on screen (it has only now got its first video or audio track).
-        if applied {
-            self.patching_seen.clone_from(&shown);
-        }
         // Only a change made to the sequence while it is shown replaces the kept patching: showing a sequence with
         // fewer tracks, or one set up earlier, does not.
         let changed = matches!((&self.patching_seen, &shown), (Some((project, id, before)), Some((project_now, id_now, after)))
@@ -182,21 +177,30 @@ impl FilmcraftApp {
         self.timeline_setup = Some(now);
     }
 
-    /// Gives the shown sequence the kept patching the first time it is shown with video and audio tracks, and not again:
-    /// a track added later must not move the patch, which Undo of that track would leave on a track that is gone.
-    /// Returns whether that changed anything.
-    fn offer_kept_patching(&mut self, kept: Option<&filmcraft_engine::TargetingSetup>) -> bool {
+    /// Gives the shown sequence the kept patching when it is first shown, and not again: a track added later must not
+    /// move the patch, which Undo of that track would leave on a track that is gone. A sequence without video or without
+    /// audio tracks has had its turn too, and stays one nobody set up.
+    fn offer_kept_patching(&mut self, kept: Option<&filmcraft_engine::TargetingSetup>) {
         let (project, offered) = &mut self.patching_offered;
         if !std::sync::Arc::ptr_eq(project, &self.session.project_instance) {
             project.clone_from(&self.session.project_instance);
             offered.clear();
         }
-        let Some(id) = self.session.state.active_sequence else { return false };
-        let has_both = self.session.active_sequence().is_some_and(|q| !q.video_tracks.is_empty() && !q.audio_tracks.is_empty());
-        if !has_both || !offered.insert(id) {
-            return false;
+        // A sequence that is gone (Undo of New Sequence) leaves its id and its tracks' ids to the next one, so what
+        // the kept setup gave it goes with it. A patching the user changed since stays.
+        offered.retain(|id, given| {
+            let there = self.session.project.sequence(*id).is_some();
+            if !there && given.is_some() && self.session.state.targeting.get(id) == given.as_ref() {
+                self.session.state.targeting.remove(id);
+            }
+            there
+        });
+        let Some(id) = self.session.state.active_sequence else { return };
+        if offered.contains_key(&id) {
+            return;
         }
-        kept.is_some_and(|patching| self.session.apply_targeting_setup(patching))
+        let applied = kept.is_some_and(|patching| self.session.apply_targeting_setup(patching));
+        offered.insert(id, applied.then(|| self.session.targeting()));
     }
 
     /// Every sequence has its own Timeline view (zoom, scroll, track heights), as Premiere's

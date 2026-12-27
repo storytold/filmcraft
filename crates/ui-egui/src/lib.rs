@@ -457,8 +457,9 @@ pub struct FilmcraftApp {
     timeline_setup_unsaved: bool,
     /// The sequence `keep_timeline_setup` last looked at (with its project) and the patching it had set then.
     patching_seen: Option<(std::sync::Arc<()>, filmcraft_engine::project::ItemId, Option<filmcraft_engine::Targeting>)>,
-    /// The sequences, of the project named, that were already offered the kept patching (see `offer_kept_patching`).
-    patching_offered: (std::sync::Arc<()>, std::collections::HashSet<filmcraft_engine::project::ItemId>),
+    /// The sequences, of the project named, that were already offered the kept patching, each with what that gave it
+    /// if it changed anything (see `offer_kept_patching`).
+    patching_offered: (std::sync::Arc<()>, std::collections::HashMap<filmcraft_engine::project::ItemId, Option<filmcraft_engine::Targeting>>),
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,
