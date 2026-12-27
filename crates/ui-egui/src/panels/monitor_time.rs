@@ -39,6 +39,9 @@ pub(crate) fn zoom_time(app: &mut FilmcraftApp, ctx: &egui::Context, which: Whic
             (view.start, view.end, app.session.state.source_playhead)
         }
     };
+    // Use the ruler's own width when it has been drawn, so the maximum zoom matches the strip's mapping.
+    let stored_width = f64::from(monitor_view::view(app, which).strip_width);
+    let width = if stored_width > 0.0 { stored_width } else { f64::from(ctx.content_rect().width().max(1.0)) };
     let view = monitor_view::view_mut(app, which);
     if command == TimeCommand::Fit {
         view.time_zoom = None;
@@ -58,10 +61,13 @@ pub(crate) fn zoom_time(app: &mut FilmcraftApp, ctx: &egui::Context, which: Whic
     let current_span = current[1] - current[0];
     let playhead = ((playhead - origin).seconds() / span).clamp(0.0, 1.0);
     let factor = if command == TimeCommand::ZoomIn { KEY_ZOOM } else { 1.0 / KEY_ZOOM };
-    // The strip is at most as wide as the window; keep the same maximum zoom the Timeline view honors.
-    let width = f64::from(ctx.content_rect().width().max(1.0));
     let min_span = (width / (span * TimeView::MAX_ZOOM)).clamp(1.0e-9, 1.0);
-    let new_span = (current_span / factor).clamp(min_span, 1.0);
+    let new_span = if command == TimeCommand::ZoomIn {
+        // Stop at the strip's maximum zoom without widening a stored range that is already narrower.
+        (current_span / factor).max(min_span.min(current_span))
+    } else {
+        (current_span / factor).min(1.0)
+    };
     if new_span >= 1.0 {
         view.time_zoom = None;
     } else {
@@ -117,6 +123,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .collect();
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
+    monitor_view::view_mut(app, which).strip_width = width;
     let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
     let mut playhead = ctx.time;
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {

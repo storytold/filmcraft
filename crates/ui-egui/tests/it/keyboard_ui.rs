@@ -877,6 +877,23 @@ fn zoom_keys_follow_the_focused_monitor_rather_than_the_timeline() {
     d.key("\\");
     assert!(d.app().ui.program.time_zoom.is_none(), "Fit restores the Program Monitor's full span");
     assert!(timeline == d.app().ui.timeline.time.points_per_second, "Fit leaves the Timeline alone");
+    let elements = d.ok("ui.elements", json!({"prefix": "program.scrubBar"}));
+    let width = elements
+        .as_array()
+        .and_then(|es| es.iter().find(|e| e["id"] == "program.scrubBar"))
+        .and_then(|e| e["rect"].as_array())
+        .and_then(|r| r.get(2))
+        .and_then(Value::as_f64)
+        .expect("the Program Monitor ruler width");
+    let duration = d.app().session.active_sequence().unwrap().duration().seconds();
+    for _ in 0..24 {
+        d.key("=");
+    }
+    let zoomed = d.app().ui.program.time_zoom.expect("the Program Monitor zooms");
+    let pps = width / ((zoomed[1] - zoomed[0]) * duration);
+    assert!((pps - 24_000.0).abs() <= 240.0, "the Program Monitor reaches its ruler's maximum zoom: {pps} from width {width} over {duration}s");
+    d.key("\\");
+    assert!(d.app().ui.program.time_zoom.is_none(), "Fit restores the Program Monitor's full span after zooming in");
 
     click_timeline(&mut d);
     click_picture(&mut d, "source.picture");

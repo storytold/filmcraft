@@ -405,6 +405,9 @@ pub struct MonitorView {
     /// The part of the clip or sequence the time ruler under the picture shows, as fractions of its
     /// length (start, end), set with the zoom bar under the ruler; None = all of it.
     pub time_zoom: Option<[f64; 2]>,
+    /// The time strip's last drawn width in points, used for keyboard zoom limits.
+    #[serde(skip)]
+    pub strip_width: f32,
     pub safe_margins: bool,
     /// Centering Grid: rule-of-thirds lines and a centre cross over the picture help place a
     /// subject in the middle (or on a third) of the frame.
@@ -439,6 +442,7 @@ impl Default for MonitorView {
             zoom: None,
             pan: [0.0, 0.0],
             time_zoom: None,
+            strip_width: 0.0,
             safe_margins: false,
             center_grid: false,
             center_grid_pattern: CenterGridPattern::Thirds,
