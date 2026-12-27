@@ -1625,11 +1625,11 @@ impl Session {
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
-        if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
+        let imported = matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser"));
+        if imported {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }
-            relink::refresh(self);
         }
         // A history change swaps the whole project, offline flags and all, without touching the
         // pool. The watcher stops looking at the file of media made offline, so that file may have
@@ -1639,10 +1639,34 @@ impl Session {
         let offline_in = |p: &Project, id: ItemId| p.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
         let moved: std::collections::BTreeSet<ItemId> =
             self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
-        for id in moved {
+        for id in &moved {
             // The record says the flag as the swap left it: a job that queued from the other
             // side's snapshot is superseded by it, not the other way round.
-            self.media.let_go(id, MediaPool::made_offline_status(&self.project, id).map_or(OfflineChange::Online, OfflineChange::Set));
+            self.media.let_go(*id, MediaPool::made_offline_status(&self.project, *id).map_or(OfflineChange::Online, OfflineChange::Set));
+        }
+        // The swap may also change the file an item reads (an undone or redone Link Media or
+        // Replace Footage). The record of the file read before says nothing about this one: forget
+        // it, unless the flag's move above has just written one. Generated media reads no file: a
+        // Color Matte's colour is part of its reference, and its pictures keep their keys.
+        let repointed: Vec<ItemId> = self
+            .project
+            .items
+            .keys()
+            .copied()
+            .filter(|id| {
+                let (before, now) = (previous.item(*id).and_then(|it| it.as_media()), self.project.item(*id).and_then(|it| it.as_media()));
+                before.zip(now).is_some_and(|(before, now)| {
+                    before.media != now.media && [before, now].iter().any(|m| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
+                })
+            })
+            .collect();
+        for id in repointed.iter().filter(|id| !moved.contains(id)) {
+            self.media.let_go(*id, MediaPool::made_offline_status(&self.project, *id).map_or(OfflineChange::Clear, OfflineChange::Set));
+        }
+        // Look again for missing files after either: a moved flag (Make Offline, or a
+        // clip linked back to its own file) changes the list as much as a changed path.
+        if imported || !moved.is_empty() || !repointed.is_empty() {
+            relink::refresh(self);
         }
     }
 

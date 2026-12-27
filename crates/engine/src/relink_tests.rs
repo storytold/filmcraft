@@ -87,6 +87,56 @@ fn moved_media_opens_offline_and_relinks_others_by_folder() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What the Project panel's "Media missing" badge reads: the missing list and the pool's record.
+fn badged(s: &Session, id: ItemId) -> bool {
+    s.offline.missing.contains(&id) || s.media.offline_status(id).is_some()
+}
+
+#[test]
+fn undo_and_redo_of_a_relink_leave_no_stale_offline_record() {
+    let root = tmp_dir("relink-undo-record");
+    let (path, items) = saved_project(&root);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(root.join("Media"), &moved).unwrap();
+    let mut s = open(&path);
+    s.execute("media.relink", json!({"item": items[0].0, "path": moved.join("a.mov").to_string_lossy()})).unwrap();
+    assert!(!items.iter().any(|i| badged(&s, *i)), "relinked media is online");
+    s.execute("edit.undo", json!({})).unwrap();
+    // A view opens the old, missing paths and records them.
+    frame_rgba(&mut s, 3, 1.0);
+    s.execute("edit.redo", json!({})).unwrap();
+    let records: Vec<_> = items.iter().map(|i| s.media.offline_status(*i)).collect();
+    assert!(
+        !items.iter().any(|i| badged(&s, *i)),
+        "redo links the files again, before any view opens them: missing {:?}, records {records:?}",
+        s.offline.missing
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn undo_of_a_relink_marks_the_files_missing_before_a_view_opens_them() {
+    let root = tmp_dir("relink-undo-missing");
+    let (path, items) = saved_project(&root);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(root.join("Media"), &moved).unwrap();
+    let mut s = open(&path);
+    // Linking a clip that was made offline moves its flag as well as its path.
+    s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+    for made_offline in [true, false] {
+        if !made_offline {
+            s = open(&path);
+        }
+        s.execute("media.relink", json!({"item": items[0].0, "path": moved.join("a.mov").to_string_lossy()})).unwrap();
+        assert!(!items.iter().any(|i| badged(&s, *i)), "relinked media is online");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(items.iter().all(|i| s.offline.missing.contains(i)), "made offline {made_offline}: {:?}", s.offline.missing);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn auto_relink_by_prefix_and_by_folder_search() {
     let root = tmp_dir("relink-auto");
@@ -430,6 +480,49 @@ fn relinking_to_another_aspect_ratio_scales_the_anchor_per_axis_through_subclips
     assert_eq!(s.project.source_size(items[0]), Some((160, 96)));
     assert_eq!(anchors(&s), before, "undo brings back every animated value");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Linking a made-offline clip back to its own file changes the flag and not the path.
+#[test]
+fn redo_of_a_relink_to_the_same_path_leaves_the_file_unmarked() {
+    let root = tmp_dir("relink-redo-same-path");
+    let (path, items) = saved_project(&root);
+    let mut s = open(&path);
+    s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+    let file = root.join("Media/a.mov").to_string_lossy().into_owned();
+    s.execute("media.relink", json!({"item": items[0].0, "path": file})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("media.findMissing", json!({})).unwrap();
+    assert!(badged(&s, items[0]), "the premise: offline again, and listed");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!badged(&s, items[0]), "online again: {:?}", s.offline.missing);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn undo_of_make_offline_leaves_the_file_unmarked() {
+    let root = tmp_dir("relink-undo-make-offline");
+    let (path, items) = saved_project(&root);
+    let mut s = open(&path);
+    s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!badged(&s, items[0]), "online again: {:?}", s.offline.missing);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(badged(&s, items[0]), "offline again");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A Color Matte's colour is part of its media reference, and no file.
+#[test]
+fn undo_of_a_matte_color_keeps_the_pictures_of_the_old_color() {
+    let mut s = Session::default();
+    let r = s.execute("file.newColorMatte", json!({"color": "#ff0000"})).unwrap();
+    let id = ItemId(r["item"].as_u64().unwrap());
+    let before = s.media.picture_key(&s.project, id);
+    s.execute("project.matteColor", json!({"item": id.0, "color": "#00ff00"})).unwrap();
+    assert_ne!(s.media.picture_key(&s.project, id), before, "the premise: another colour, other pictures");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.media.picture_key(&s.project, id), before, "frames cached for the old colour are found again");
 }
 
 #[test]
