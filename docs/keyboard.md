@@ -48,9 +48,10 @@ On keyboards that use the function row for system controls, you may need Fn for 
 
 Ripple delete, on a clip or on a selected gap, moves what starts in or after the closed stretch left, on the tracks
 that lose a clip (or hold the gap) and on every track whose Sync Lock is on. A clip that starts before it, such as
-music under the cut, stays where it is, and linked picture and sound stay together. It is refused when a clip would
-land on another one or before the start of the sequence, and the message then names up to six clips in the way and
-counts any more. Locked tracks stay as they are.
+music under the cut, stays where it is. Linked picture and sound stay together: they go as far as the one on the
+track you edit, also when the other starts before the closed stretch. It is refused when a clip would land on another
+one or before the start of the sequence, and the message then names up to six clips in the way and counts any more.
+Locked tracks stay as they are.
 
 ## Keyboard-only commands (M3.12)
 

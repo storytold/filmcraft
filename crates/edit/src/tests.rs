@@ -371,6 +371,59 @@ fn a_ripple_delete_takes_a_moved_clips_fades_along() {
     assert_eq!(starts, vec![f(21), f(25), f(31)], "the bed's fade out stays, the sound's fades move");
 }
 
+/// A project an older build saved can hold two clips on top of each other. Where the edit leaves them as they are to
+/// each other, both staying or both moving as far, they are not in the way.
+#[test]
+fn a_ripple_delete_is_not_refused_for_an_overlap_it_does_not_change() {
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    fx.put(v1, 0, 20, 0);
+    fx.put(v1, 30, 10, 0);
+    for (start, dur) in [(0, 15), (5, 5), (50, 20), (55, 5)] {
+        let clip = fx.item(start, dur, 0);
+        fx.seq.track_mut(a1).unwrap().items.push(clip);
+    }
+    close_gap(&mut fx.seq, v1, f(25)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 20), (20, 10)]);
+    assert_eq!(fx.spans(a1), vec![(0, 15), (5, 5), (40, 20), (45, 5)]);
+}
+
+/// Linked sounds that follow different pictures can come apart: the crossfade between them has no cut left.
+#[test]
+fn a_ripple_delete_drops_the_crossfade_between_sounds_it_moves_apart() {
+    for of_a_gap in [true, false] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let before = fx.put(v1, 0, 20, 0);
+        let gone = (!of_a_gap).then(|| fx.put(v1, 20, 20, 0));
+        let after = fx.put(v1, 40, 20, 0);
+        let [first, second, third, fourth] = [30, 40, 50, 55].map(|start| fx.put(a1, start, if start < 50 { 10 } else { 5 }, 0));
+        for (clip, link) in [(before, 1), (second, 1), (after, 2), (first, 2)] {
+            fx.seq.find_item_mut(clip).unwrap().1.link = Some(link);
+        }
+        let cross = |id, from, to, start: i64| Transition {
+            id: TransitionId(id),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(start),
+            duration: f(4),
+            from: Some(from),
+            to: Some(to),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(a1).unwrap().transitions = vec![cross(1, first, second, 38), cross(2, third, fourth, 53)];
+        match gone {
+            Some(clip) => {
+                ripple_delete_items(&mut fx.seq, &[clip]).unwrap();
+            }
+            None => close_gap(&mut fx.seq, v1, f(30)).unwrap(),
+        }
+        assert_eq!(fx.spans(a1), vec![(10, 10), (30, 5), (35, 5), (40, 10)]);
+        let left: Vec<(TransitionId, Tick)> = fx.seq.track(a1).unwrap().transitions.iter().map(|t| (t.id, t.start)).collect();
+        assert_eq!(left, vec![(TransitionId(2), f(33))], "the one still on a cut moves with it");
+    }
+}
+
 #[test]
 fn ripple_delete_closes_the_time_free_on_every_track() {
     // four clips on V1 with their sounds on A1; the second sound starts 2 early and ends 2 late

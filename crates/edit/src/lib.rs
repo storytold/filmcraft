@@ -9,8 +9,8 @@
 //! - **Insert** pushes material right on the target tracks *and every sync-locked, unlocked track*.
 //! - **Lift** leaves a gap; **Extract** closes it (ripple) on targeted + sync-locked tracks.
 //! - **Ripple delete** removes items and closes the gap on their tracks and every sync-locked, unlocked track;
-//!   a clip that starts before the gap stays. It fails only when a clip would land on another one or before the
-//!   start of the sequence.
+//!   a clip that starts before the gap stays, unless it follows a linked clip that moves. It fails only when a clip
+//!   would land on another one or before the start of the sequence.
 //! - Trims: regular, ripple, roll, slip, slide and rate stretch, all limited by media handles and
 //!   neighbouring items.
 //!
@@ -594,8 +594,9 @@ fn ripple_shift(gaps: &[TimeRange]) -> impl Fn(Tick) -> Tick {
 ///
 /// On the edited and the sync-locked tracks a clip that starts before a gap stays where it is, also when it runs on
 /// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
-/// the edited track decides, or the first track's one when none is there. Refused when a clip would land on another
-/// one or before the start of the sequence, naming them. Locked tracks take no part.
+/// the edited track decides, or the first track's one when none is there, and its partners go as far as it does,
+/// wherever they start. Refused when a clip would land on another one or before the start of the sequence, naming
+/// them; clips that already overlap and move as far as each other are not in the way. Locked tracks take no part.
 ///
 /// One pass over the clips for all the gaps: the menus ask this several times a frame while a gap is selected.
 fn ripple_plan(seq: &Sequence, gaps: &[TimeRange], edited: impl Fn(TrackId) -> bool) -> Result<Vec<(ClipId, Tick)>> {
@@ -618,7 +619,7 @@ fn ripple_plan(seq: &Sequence, gaps: &[TimeRange], edited: impl Fn(TrackId) -> b
     let mut moves = Vec::new();
     let mut blocked = Blocked::default();
     for (n, t) in tracks.iter().enumerate() {
-        let mut clips: Vec<(Tick, bool, &TrackItem)> = Vec::with_capacity(t.items.len());
+        let mut clips: Vec<(Tick, Tick, &TrackItem)> = Vec::with_capacity(t.items.len());
         for i in &t.items {
             // several clips can share one link: the one it plays with longest decides, else the nearest
             let partner = i.link.and_then(|link| {
@@ -638,7 +639,7 @@ fn ripple_plan(seq: &Sequence, gaps: &[TimeRange], edited: impl Fn(TrackId) -> b
             if by != Tick::ZERO {
                 moves.push((i.id, by));
             }
-            clips.push((i.start - by, by != Tick::ZERO, i));
+            clips.push((i.start - by, by, i));
         }
         blocked.check(seq, t.id, clips);
     }
@@ -664,24 +665,26 @@ impl Blocked {
         self.count += 1;
     }
 
-    /// Look at one track's clips where they would end up: (new start, whether it moved, clip).
-    fn check(&mut self, seq: &Sequence, track: TrackId, mut clips: Vec<(Tick, bool, &TrackItem)>) {
+    /// Look at one track's clips where they would end up: (new start, how far it moved left, clip).
+    fn check(&mut self, seq: &Sequence, track: TrackId, mut clips: Vec<(Tick, Tick, &TrackItem)>) {
         clips.sort_by_key(|c| c.0);
         // the clip that reaches furthest so far
-        let mut last: Option<(Tick, bool, &TrackItem)> = None;
-        for (start, moved, i) in clips {
+        let mut last: Option<(Tick, Tick, &TrackItem)> = None;
+        for (start, by, i) in clips {
             // only the edit's own doing: a clip that stays may already start before the sequence (an imported project)
-            if moved && start < Tick::ZERO {
+            if by != Tick::ZERO && start < Tick::ZERO {
                 self.add(|| format!("{} \u{201c}{}\u{201d} would start before the sequence does", track_label(seq, track), i.name));
             }
-            if let Some((other_start, _, other)) = last
+            // two that move as far as each other overlap only if they already did (a project from an older build)
+            if let Some((other_start, other_by, other)) = last
                 && other_start + other.duration > start
+                && other_by != by
             {
-                let (a, b) = if moved { (i, other) } else { (other, i) };
+                let (a, b) = if by != Tick::ZERO { (i, other) } else { (other, i) };
                 self.add(|| format!("{} \u{201c}{}\u{201d} would land on \u{201c}{}\u{201d}", track_label(seq, track), a.name, b.name));
             }
             if last.is_none_or(|(s, _, l)| start + i.duration > s + l.duration) {
-                last = Some((start, moved, i));
+                last = Some((start, by, i));
             }
         }
     }
@@ -696,7 +699,8 @@ impl Blocked {
     }
 }
 
-/// Move each of the `moves` clips left, with the transitions into it and its fade out.
+/// Move each of the `moves` clips left, with the transitions into it and its fade out. A transition between two clips
+/// that no longer meet is dropped (linked sounds that follow different pictures can come apart).
 fn move_clips_left(seq: &mut Sequence, moves: Vec<(ClipId, Tick)>) {
     let moves: HashMap<ClipId, Tick> = moves.into_iter().collect();
     for t in seq.all_tracks_mut() {
@@ -707,11 +711,13 @@ fn move_clips_left(seq: &mut Sequence, moves: Vec<(ClipId, Tick)>) {
             x.start -= x.to.or(x.from).and_then(|c| moves.get(&c).copied()).unwrap_or(Tick::ZERO);
         }
         t.sort();
+        remove_orphan_transitions(t);
     }
 }
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap): what starts in or after it moves left on every
-/// sync-locked track, and a clip that starts before it stays ([`ripple_plan`]).
+/// sync-locked track, and a clip that starts before it stays unless it follows a linked clip that moves
+/// ([`ripple_plan`]).
 pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
     let (_, moves) = gap_plan(seq, track, t)?;
     move_clips_left(seq, moves);
