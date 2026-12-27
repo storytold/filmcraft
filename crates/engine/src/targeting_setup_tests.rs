@@ -4,6 +4,11 @@ use serde_json::json;
 
 use crate::{Session, TargetingSetup};
 
+/// The setup of the open sequence.
+fn open_setup(s: &Session) -> Option<TargetingSetup> {
+    s.state.active_sequence.and_then(|id| s.targeting_setup(id))
+}
+
 fn demo() -> Session {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
@@ -12,10 +17,10 @@ fn demo() -> Session {
 
 #[test]
 fn a_sequence_nobody_set_up_has_no_setup_to_keep() {
-    assert_eq!(demo().targeting_setup(), None);
+    assert_eq!(open_setup(&demo()), None);
     // nothing open: nothing to keep and nothing to give it to
     let mut empty = Session::default();
-    assert_eq!(empty.targeting_setup(), None);
+    assert_eq!(open_setup(&empty), None);
     assert!(!empty.apply_targeting_setup(&TargetingSetup::default()));
 }
 
@@ -25,13 +30,13 @@ fn a_setup_goes_to_another_session_by_the_places_of_the_tracks() {
     a.execute("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true})).unwrap();
     a.execute("timeline.setTargeting", json!({"track": "A1", "sourcePatch": false})).unwrap();
     a.execute("timeline.setTargeting", json!({"track": "A2", "targeted": false})).unwrap();
-    let setup = a.targeting_setup().expect("the user set it");
+    let setup = open_setup(&a).expect("the user set it");
     assert_eq!((setup.video_dest, setup.audio_dest), (Some(1), None));
     assert!(!setup.video_untargeted.contains(&1) && setup.audio_untargeted.contains(&1));
 
     let mut b = demo();
     assert!(b.apply_targeting_setup(&setup));
-    assert_eq!(b.targeting_setup(), Some(setup), "the same places");
+    assert_eq!(open_setup(&b), Some(setup), "the same places");
 }
 
 #[test]
@@ -67,7 +72,7 @@ fn a_patch_to_a_track_that_undo_took_away_is_not_kept_as_unpatched() {
     s.execute("timeline.setTargeting", json!({"track": added.0, "sourcePatch": true})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.active_sequence().unwrap().video_tracks.iter().all(|t| t.id != added), "premise: the track is gone");
-    assert_eq!(s.targeting_setup().unwrap().video_dest, Some(0));
+    assert_eq!(open_setup(&s).unwrap().video_dest, Some(0));
 }
 
 #[test]
@@ -86,7 +91,7 @@ fn a_sequence_without_video_or_audio_tracks_neither_takes_nor_gives_a_setup() {
     let mut s = demo();
     s.execute("file.newSequence", json!({"video": 0})).unwrap();
     s.execute("timeline.setTargeting", json!({"track": "A1", "targeted": false})).unwrap();
-    assert_eq!(s.targeting_setup(), None);
+    assert_eq!(open_setup(&s), None);
 }
 
 /// A setup says which tracks were switched off, so a track it never knew stays targeted, as on any sequence.
@@ -96,7 +101,7 @@ fn tracks_the_setup_never_knew_are_targeted() {
     small.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
     small.execute("timeline.setTargeting", json!({"track": "A1", "sourcePatch": false})).unwrap();
     let mut s = demo();
-    assert!(s.apply_targeting_setup(&small.targeting_setup().unwrap()));
+    assert!(s.apply_targeting_setup(&open_setup(&small).unwrap()));
     let seq = s.active_sequence().unwrap();
     assert!(seq.video_tracks.len() > 1 && seq.audio_tracks.len() > 1, "premise: more tracks than the setup saw");
     assert!(seq.all_tracks().all(|t| s.targeting().targeted.contains(&t.id)));
@@ -108,7 +113,7 @@ fn a_setup_that_changes_nothing_does_not_set_the_sequence_up() {
     let mut a = demo();
     a.execute("timeline.setTargeting", json!({"track": "V1", "sourcePatch": true})).unwrap();
     let mut s = demo();
-    s.apply_targeting_setup(&a.targeting_setup().unwrap());
+    s.apply_targeting_setup(&open_setup(&a).unwrap());
     s.execute("sequence.addTracks", json!({"video": 1, "audio": 1})).unwrap();
     let seq = s.active_sequence().unwrap();
     assert!(seq.all_tracks().all(|t| s.targeting().targeted.contains(&t.id)));
@@ -120,7 +125,7 @@ fn a_track_switched_off_in_the_setup_stays_off() {
     small.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
     small.execute("timeline.setTargeting", json!({"track": "A1", "targeted": false})).unwrap();
     let mut s = demo();
-    assert!(s.apply_targeting_setup(&small.targeting_setup().unwrap()));
+    assert!(s.apply_targeting_setup(&open_setup(&small).unwrap()));
     let seq = s.active_sequence().unwrap();
     let off = seq.audio_tracks[0].id;
     assert!(seq.all_tracks().all(|t| s.targeting().targeted.contains(&t.id) != (t.id == off)));

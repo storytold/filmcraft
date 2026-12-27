@@ -1794,11 +1794,11 @@ impl Session {
         }
     }
 
-    /// The active sequence's patching and targeting by the tracks' places, or `None` while they are still the default
+    /// The patching and targeting of sequence `id` by the tracks' places, or `None` while they are still the default
     /// nobody set. A patch to a track that is gone counts as one to the first track, not as unpatched.
-    pub fn targeting_setup(&self) -> Option<TargetingSetup> {
-        let seq = self.setup_sequence()?;
-        let tg = self.state.targeting.get(&self.state.active_sequence?)?;
+    pub fn targeting_setup(&self, id: ItemId) -> Option<TargetingSetup> {
+        let seq = self.setup_sequence(id)?;
+        let tg = self.state.targeting.get(&id)?;
         let place = |tracks: &[Track], id: Option<TrackId>| id.map(|id| tracks.iter().position(|t| t.id == id).unwrap_or(0));
         let off = |tracks: &[Track]| -> Vec<usize> { tracks.iter().enumerate().filter(|(_, t)| !tg.targeted.contains(&t.id)).map(|(i, _)| i).collect() };
         Some(TargetingSetup {
@@ -1819,7 +1819,7 @@ impl Session {
         if self.state.targeting.contains_key(&id) {
             return false;
         }
-        let Some(seq) = self.setup_sequence() else { return false };
+        let Some(seq) = self.setup_sequence(id) else { return false };
         let dest = |tracks: &[Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
         let targeted =
             |tracks: &[Track], off: &[usize]| -> Vec<TrackId> { tracks.iter().enumerate().filter(|(i, _)| !off.contains(i)).map(|(_, t)| t.id).collect() };
@@ -1835,10 +1835,10 @@ impl Session {
         true
     }
 
-    /// The active sequence, if it has tracks of both kinds: a setup taken from one without would say "unpatched" for
+    /// Sequence `id`, if it has tracks of both kinds: a setup taken from one without would say "unpatched" for
     /// the kind it lacks, and one given to it would leave the tracks added later unpatched and untargeted.
-    fn setup_sequence(&self) -> Option<&Sequence> {
-        self.active_sequence().filter(|q| !q.video_tracks.is_empty() && !q.audio_tracks.is_empty())
+    fn setup_sequence(&self, id: ItemId) -> Option<&Sequence> {
+        self.project.sequence(id).filter(|q| !q.video_tracks.is_empty() && !q.audio_tracks.is_empty())
     }
 
     /// The clip under the playhead on a targeted track, from top video track down, then audio.
