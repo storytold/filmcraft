@@ -322,6 +322,8 @@ impl FilmcraftApp {
         {
             audio.recover();
         }
+        // a device that still wakes up (Bluetooth headphones) is no stall
+        let waking = self.audio.as_ref().is_some_and(|a| a.waking());
         let clock = &mut self.source_playback.clock;
         if clock.anchor_time < 0.0 {
             clock.anchor_time = now;
@@ -329,7 +331,7 @@ impl FilmcraftApp {
         }
         let reading = if clock.audio_clock { self.audio.as_ref().and_then(|a| a.played_frames().map(|n| (n, a.sample_rate()))) } else { None };
         if let Some((frames, _)) = reading
-            && frames != clock.audio_seen.0
+            && (frames != clock.audio_seen.0 || waking)
         {
             clock.audio_seen = (frames, now);
         }

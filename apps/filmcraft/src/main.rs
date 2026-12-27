@@ -42,6 +42,7 @@ mod launch_profile;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
+mod wireless;
 
 use args::{Cli, Launch};
 use chrono::TimeZone;
@@ -734,11 +735,13 @@ fn app_creator(
         }
         // Keep device selection available even when the default device is unavailable.
         // Settings ▸ Audio Hardware is applied on the first frame (`apply_prefs`).
-        app.audio = Some(Box::new(audio::CpalOut::new()));
+        let output = audio::CpalOut::new();
+        let link = output.link();
+        app.audio = Some(Box::new(output));
         // The scrub grain gets its own output on its own thread (#2633): opening a device stream
         // can take ~0.6 s, which must never happen in a playhead-drag frame.
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
-        app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
+        app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate, link)));
         if let Some((rx, listening, disabled)) = server {
             // A listener that failed to bind has nothing to hold open.
             if let Some(listening) = listening {

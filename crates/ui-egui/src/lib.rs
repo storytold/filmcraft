@@ -161,6 +161,9 @@ pub struct Playback {
     /// The audio clock's last reading and when (monotonic host s) it last moved: a device that stops
     /// consuming samples hands the clock back to the wall clock (see [`AUDIO_STALL_S`]).
     audio_seen: (u64, f64),
+    /// The timeline has not moved since the play began, because the output wakes its device (see
+    /// [`AudioOut::waking`]).
+    audio_first_wake: bool,
     /// When playback lost its output (a failed open or a dead stream), when it is opened again
     /// (monotonic host s; 0 = not retrying). Pause/play proves a fresh stream works, so a stream the
     /// device keeps dropping is reopened on a timer (see [`AUDIO_RETRY_S`]).

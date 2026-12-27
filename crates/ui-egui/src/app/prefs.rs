@@ -120,7 +120,7 @@ impl FilmcraftApp {
             let now = self.now();
             self.playback.anchor_time = now;
             self.playback.audio_seen = (0, now);
-            self.start_audio(now);
+            self.start_audio(now, false);
         }
         if let Some(note) = self.audio.as_ref().and_then(|a| a.note()) {
             self.ui.status = note;

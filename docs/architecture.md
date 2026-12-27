@@ -419,6 +419,11 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   frames: shown when the exact picture was on screen while due, dropped otherwise (including frames
   passed over without a refresh, not while the window is hidden). `cargo xtask bench-playback`
   measures the whole path headlessly ([testing.md](testing.md) §5).
+  Bluetooth headphones (macOS only; told by the CoreAudio device UID) sleep while nothing plays and
+  lose what is sent while they wake. A stream on a sleeping one plays 0.8 s of silence before its
+  mixer and clock start, so the picture waits with the sound, and after a stream closes a silent one
+  keeps the headphones awake for 30 s (`apps/filmcraft/src/wireless.rs`). A stream opened again in
+  the middle of a voice-over take does not wait. Other outputs are not touched.
   Sequence audio goes through the mixer graph (`render::mixer`, §5.1); clip audio effects run on
   `audio-dsp` via `render::audio_fx`.
 
