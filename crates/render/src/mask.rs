@@ -173,9 +173,6 @@ pub fn effect_coverage(masks: &[Mask], t: Tick, px_scale: f32, w: usize, h: usiz
         .collect();
     let first = active.first()?;
     let n = w.checked_mul(h)?;
-    if n > 16_777_216 {
-        return None;
-    }
     let mut acc = vec![first.mode.start(); n];
     for m in active {
         let cov = if let Some(raster) = &m.raster {
@@ -329,6 +326,15 @@ mod tests {
         assert_eq!(effect_coverage(std::slice::from_ref(&m), Tick(20), 1.0, 2, 1).unwrap(), vec![1.0, 0.0]);
         assert!(effect_coverage(std::slice::from_ref(&m), Tick(9), 1.0, 2, 1).is_none());
         assert!(effect_coverage(&[m], Tick(30), 1.0, 2, 1).is_none());
+    }
+
+    /// `None` means "no masks", so a size limit here would show the whole picture unmasked.
+    #[test]
+    fn raster_masks_still_apply_above_sixteen_megapixels() {
+        let (w, h) = (4097, 4096);
+        let c = effect_coverage(&[raster()], Tick(20), 1.0, w, h).unwrap();
+        assert_eq!(c.len(), w * h);
+        assert_eq!((c[0], c[w - 1]), (1.0, 0.0));
     }
 
     #[test]

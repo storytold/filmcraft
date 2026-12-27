@@ -82,7 +82,7 @@ cancels stale previews and refreshes the current frame when it still has an Incl
 `masks.ai.settings {mode: fast|quality?, frames: 1..120?, band: 1..32?, view: region|alpha|composite?}` changes the draft;
 `masks.ai.generate {wait?}` creates a cancellable job. The job applies one undoable mask
 only after successful validation, provided the clip still matches its starting snapshot.
-The range is the clip's first `frames` source frames. `masks.list` includes raster dimensions,
+The range is the first `frames` source frames the clip plays (the highest ones when it is reversed). `masks.list` includes raster dimensions,
 mode, count and exact source range; `jobs.list`/`jobs.cancel` inspect/cancel inference.
 Include/Exclude points automatically request a one-frame preview. `masks.ai.preview {wait?}`
 requests it explicitly (including Refine corrections). Rapid requests cancel older previews;

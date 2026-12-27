@@ -25,6 +25,21 @@ Sources and revisions:
 - [ONNX operator specification](https://onnx.ai/onnx/operators/), opset 23;
   [RTen 0.27.0](https://docs.rs/rten/0.27.0/rten/).
 
+Do not swap in another checkpoint because its page carries a permissive tag. ViTMatte's
+Composition-1k checkpoints are trained on the Adobe Deep Image Matting dataset, whose
+agreement limits trained models to non-commercial use. A new checkpoint needs its own
+licence and training-data check.
+
+Training data, as reported in the [review of this
+feature](https://github.com/storytold/filmcraft/pull/2122#issuecomment-7904080145):
+
+- EdgeTAM: SA-1B (research purposes only), SA-V (CC BY 4.0), DAVIS, MOSE
+  (CC BY-NC-SA 4.0) and YouTube-VOS (non-commercial research).
+- This ViTMatte checkpoint: Distinctions-646, which has no stated licence.
+
+Whether that restricts openly licensed weights is an open question for all Craft
+projects: [craft-contrib#148](https://github.com/storytold/craft-contrib/issues/148).
+
 Graphs and footage stay in ignored `target/rotoscope`, with attribution sidecars.
 `models.rs` pins each graph's exact length/hash independently of the local manifest.
 `experiments/rotoscope/native-models.json` records the reproducible export package.

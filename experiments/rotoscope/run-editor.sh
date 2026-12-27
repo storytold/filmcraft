@@ -15,8 +15,13 @@ fi
 if ! "$PYTHON" experiments/rotoscope/export_native.py --check > "$ROTO_DATA/native-model-check.log" 2>&1; then
     "$PYTHON" experiments/rotoscope/export_native.py
 fi
+TARGET_DIR=${CARGO_TARGET_DIR:-target}
+case "$TARGET_DIR" in
+    /*) ;;
+    *) TARGET_DIR="$ROOT/$TARGET_DIR" ;;
+esac
 cargo +1.95 build -p filmcraft --features experimental-ai-rotoscope
 if [ "$#" -eq 0 ] && [ -f "$ROTO_DATA/FilmCraft-AI-Test.fcproj" ]; then
     set -- "$ROTO_DATA/FilmCraft-AI-Test.fcproj"
 fi
-FILMCRAFT_AI_ROTO_MODELS="$ROTO_DATA/models/native" "$ROOT/target/debug/filmcraft" --data-dir "$ROTO_DATA/editor-data" --no-recover --empty "$@"
+FILMCRAFT_AI_ROTO_MODELS="$ROTO_DATA/models/native" "$TARGET_DIR/debug/filmcraft" --data-dir "$ROTO_DATA/editor-data" --no-recover --empty "$@"

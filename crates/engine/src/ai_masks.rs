@@ -162,20 +162,43 @@ fn cancel_preview_jobs(s: &mut Session) {
     }
 }
 
+/// True when both drafts ask a full generation for the same alpha on the same clip.
+fn same_request(a: &Draft, b: &Draft) -> bool {
+    a.clip == b.clip && a.quality == b.quality && a.band == b.band && a.frames == b.frames && a.points == b.points
+}
+
 /// History restores the draft synchronously; stale jobs must never replace its preview.
+/// A full generation goes on when neither its clip nor its request changed.
 pub(crate) fn history_restored(s: &mut Session) {
-    for pending in &s.ai_mask_jobs {
-        if let Some(job) = s.jobs.iter().find(|job| job.id == pending.job) {
+    for pending in s.ai_mask_jobs.iter().filter(|j| !j.preview) {
+        let clip = s.project.sequence(pending.seq).and_then(|q| q.find_item(pending.clip)).map(|(_, it)| it);
+        let request = s.state.ai_mask.as_ref().is_none_or(|d| d.clip == pending.clip && !same_request(d, &pending.draft));
+        if (request || clip != Some(&pending.snapshot))
+            && let Some(job) = s.jobs.iter().find(|job| job.id == pending.job)
+        {
             job.progress.cancel.store(true, Ordering::Relaxed);
         }
     }
     cancel_previews(s);
     if s.ai_mask_backend.is_some()
         && can_preview_current(s)
+        && s.state.ai_mask.as_ref().is_some_and(|d| !has_full_job(s, d.clip))
         && let Err(error) = preview(s, &json!({}))
     {
         s.error_toast("masks.ai.preview", error.to_string());
     }
+}
+
+/// True when the displayed preview is a Quality result for the frame under the playhead.
+fn quality_preview_is_current(s: &Session, clip: ClipId) -> bool {
+    s.ai_mask_preview.as_ref().is_some_and(|preview| preview.clip == clip && preview.mask.quality)
+        && s.state.active_sequence.is_some_and(|seq| monitor_preview(s, seq, s.playhead()).is_some())
+}
+
+/// True while a preview is displayed or being calculated.
+fn has_preview(s: &Session) -> bool {
+    s.ai_mask_preview.is_some()
+        || s.ai_mask_jobs.iter().any(|j| j.preview && s.jobs.iter().find(|job| job.id == j.job).is_some_and(|job| !job.progress.cancel.load(Ordering::Relaxed)))
 }
 
 /// Require usable prompts or cached Quality alpha for the current source frame.
@@ -268,7 +291,13 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if has_full_job(s, clip) {
         return Err(bad("masks.ai.select", "wait for or cancel the current mask job"));
     }
-    let kind = pick(str_p(p, "kind").unwrap_or("foreground"))?;
+    let clear = bool_p(p, "clear").unwrap_or(false);
+    // Clearing points without naming a tool keeps the tool in use.
+    let kind = match str_p(p, "kind") {
+        Some(kind) => pick(kind)?,
+        None if clear => s.state.ai_mask.as_ref().filter(|d| d.clip == clip).map_or(Pick::Foreground, |d| d.pick),
+        None => Pick::Foreground,
+    };
     let mut draft = s.state.ai_mask.clone().filter(|d| d.clip == clip).unwrap_or(Draft {
         clip,
         pick: kind,
@@ -282,7 +311,6 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if kind == Pick::Refine {
         draft.quality = true;
     }
-    let clear = bool_p(p, "clear").unwrap_or(false);
     if clear {
         draft.points.clear();
         cancel_previews(s);
@@ -297,7 +325,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if kind == Pick::Refine
         && !clear
         && s.ai_mask_backend.is_some()
-        && s.ai_mask_preview.as_ref().is_none_or(|preview| !preview.mask.quality)
+        && !quality_preview_is_current(s, clip)
         && can_preview_current(s)
         && let Err(error) = preview(s, &json!({}))
     {
@@ -337,9 +365,14 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     s.state.ai_mask = Some(draft.clone());
-    if (p.get("mode").is_some() || p.get("band").is_some()) && !draft.points.is_empty() && s.ai_mask_preview.is_some() {
+    // A preview (shown or still being calculated) made with the old settings is out of date. It is
+    // calculated again only where the playhead's frame can have one.
+    if (p.get("mode").is_some() || p.get("band").is_some()) && has_preview(s) {
         cancel_previews(s);
-        if let Err(error) = preview(s, &json!({})) {
+        if s.ai_mask_backend.is_some()
+            && can_preview_current(s)
+            && let Err(error) = preview(s, &json!({}))
+        {
             s.error_toast("masks.ai.preview", error.to_string());
         }
     }
@@ -475,7 +508,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad("masks.ai.generate", "invalid source frame rate/time/speed"));
     }
-    let first = rate.frame_at(if preview { item.source_time_at(s.playhead()) } else { item.source_in });
+    let lowest = rate.frame_at(item.source_in);
+    let mut first = if preview { rate.frame_at(item.source_time_at(s.playhead())) } else { lowest };
     let mut base_mask = None;
     if preview {
         if s.playhead() < item.start || s.playhead() >= item.end() {
@@ -510,6 +544,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let available = ((source_end.0.saturating_sub(rate.tick_of(first).0).saturating_add(fd - 1)) / fd).max(1);
     let count = available.min(draft.frames as i64) as usize;
+    if !preview && item.reverse {
+        // A reversed clip plays from its highest source frame down: process the frames it shows first.
+        first = rate.frame_at(item.moving_source_time_at(item.start)).saturating_sub(count as i64 - 1).max(lowest);
+    }
     let times: Vec<Tick> = (0..count).map(|n| rate.tick_of(first.saturating_add(n as i64))).collect();
     let end = rate.tick_of(first.saturating_add(count as i64));
     if draft.points.iter().any(|p| {
@@ -523,7 +561,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             || p.y >= video.height as f64
             || p.kind == Pick::Off
     }) {
-        return Err(bad("masks.ai.generate", "prompts must fall in the processed range (the first Frames frames of this clip)"));
+        return Err(bad("masks.ai.generate", "prompts must fall in the processed range (the first Frames frames this clip plays)"));
     }
     let scale = (720.0 / video.width.max(video.height).max(1) as f64).min(1.0);
     let width = ((video.width as f64 * scale).round() as u32).max(1);

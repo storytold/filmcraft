@@ -432,7 +432,8 @@ fn raster_opacity_plan_uploads_cpu_baked_alpha_and_matches_render_sequence() {
     };
     let mut gpu = GpuCompositor::new(&dev, &q);
     gpu.composite(&plan);
-    let (_, _, actual) = gpu.read_output().unwrap();
+    let (width, height, actual) = gpu.read_output().unwrap();
+    assert_eq!((width, height, actual.len()), (w, h, expected.len()));
     let worst = expected.iter().zip(actual).map(|(a, b)| (*a as i16 - b as i16).unsigned_abs()).max().unwrap();
     assert!(worst <= 1, "CPU-baked raster layer upload difference: {worst}");
 }

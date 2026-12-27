@@ -508,3 +508,115 @@ fn editing_a_clip_during_inference_rejects_the_stale_result() {
     assert_eq!(raster_count(&s, clip), 0);
     assert!(s.jobs.last().unwrap().result.lock().unwrap().as_ref().unwrap().as_ref().unwrap_err().contains("clip changed"));
 }
+
+/// Wait for the newest job and hand its result to the session.
+fn finish_latest(s: &mut Session) {
+    let progress = s.jobs.last().unwrap().progress.clone();
+    let start = std::time::Instant::now();
+    while !progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::ai_masks::poll(s);
+}
+
+#[test]
+fn a_reversed_clip_generates_the_frames_it_plays_first() {
+    let (mut s, clip) = setup();
+    let seq = s.state.active_sequence.unwrap();
+    Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.reverse = true;
+    let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    s.set_playhead(item.start);
+    s.execute("masks.ai.point", json!({"x":400,"y":300,"preview":false})).unwrap();
+    s.execute("masks.ai.generate", json!({"wait":true})).unwrap();
+    assert_eq!(raster_count(&s, clip), 1, "a prompt on the first visible frame is in the processed range");
+    let done = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+    let mask = done.effect("opacity").unwrap().masks[0].raster.as_ref().unwrap();
+    assert_eq!(mask.frames.len(), 3);
+    assert!(mask.alpha_at(item.source_time_at(item.start)).is_some(), "the mask covers the start of playback");
+    assert!(mask.alpha_at(item.source_in).is_none(), "the last frames played are outside the budget");
+}
+
+#[test]
+fn clearing_points_keeps_the_tool() {
+    use crate::ai_masks::Pick;
+    let (mut s, _) = setup();
+    s.ai_mask_backend = None;
+    for (kind, pick) in [("background", Pick::Background), ("refine", Pick::Refine)] {
+        s.execute("masks.ai.select", json!({"kind":kind})).unwrap();
+        s.execute("masks.ai.point", json!({"x":400,"y":300})).unwrap();
+        s.execute("masks.ai.select", json!({"clear":true})).unwrap();
+        let draft = s.state.ai_mask.as_ref().unwrap();
+        assert!(draft.points.is_empty());
+        assert_eq!(draft.pick, pick);
+    }
+}
+
+#[test]
+fn entering_refine_replaces_a_quality_preview_of_another_frame() {
+    let (mut s, _) = setup();
+    s.execute("masks.ai.point", json!({"x":400,"y":300,"preview":false})).unwrap();
+    s.execute("masks.ai.generate", json!({"wait":true})).unwrap();
+    s.execute("masks.ai.preview", json!({"wait":true})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    assert!(crate::ai_masks::monitor_preview(&s, seq, s.playhead()).is_some());
+    s.execute("playhead.step", json!({"frames":1})).unwrap();
+    assert!(crate::ai_masks::monitor_preview(&s, seq, s.playhead()).is_none());
+    s.execute("masks.ai.select", json!({"kind":"refine"})).unwrap();
+    finish_latest(&mut s);
+    assert!(crate::ai_masks::monitor_preview(&s, seq, s.playhead()).is_some(), "Refine shows this frame without pressing Preview");
+}
+
+#[test]
+fn settings_refresh_previews_only_where_the_frame_can_have_one() {
+    let (mut s, _) = setup();
+    s.execute("masks.ai.point", json!({"x":400,"y":300,"preview":false})).unwrap();
+    // A preview still being calculated is replaced by one with the new setting.
+    s.execute("masks.ai.preview", json!({})).unwrap();
+    let jobs = s.jobs.len();
+    s.execute("masks.ai.settings", json!({"band":12})).unwrap();
+    assert_eq!(s.jobs.len(), jobs + 1);
+    finish_latest(&mut s);
+    assert!(s.ai_mask_preview.is_some());
+    // On a frame without a prompt the setting changes quietly.
+    s.execute("playhead.step", json!({"frames":1})).unwrap();
+    let jobs = s.jobs.len();
+    s.drain_events();
+    s.execute("masks.ai.settings", json!({"band":13})).unwrap();
+    assert_eq!(s.state.ai_mask.as_ref().unwrap().band, 13);
+    assert_eq!(s.jobs.len(), jobs);
+    assert!(!s.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { error: true, .. })));
+    assert!(s.ai_mask_preview.is_none(), "the old setting's preview is not shown again");
+}
+
+#[test]
+fn undoing_an_unrelated_edit_keeps_a_running_generation() {
+    use std::sync::{Mutex, mpsc};
+    struct Held(Mutex<mpsc::Receiver<()>>);
+    impl Backend for Held {
+        fn infer(&self, input: &Input, progress: &filmcraft_export::Progress) -> Result<RasterMask, String> {
+            self.0.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+            Fake.infer(input, progress)
+        }
+    }
+    // (undo the point as well, masks applied)
+    for (undo_point, applied) in [(false, 1), (true, 0)] {
+        let (mut s, clip) = setup();
+        let (release, held) = mpsc::channel();
+        s.ai_mask_backend = Some(Arc::new(Held(Mutex::new(held))));
+        s.execute("masks.ai.point", json!({"x":400,"y":300,"preview":false})).unwrap();
+        s.edit("Rename", |project, _| {
+            project.name = "Renamed".into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("masks.ai.generate", json!({})).unwrap();
+        s.undo().unwrap();
+        if undo_point {
+            s.undo().unwrap();
+        }
+        release.send(()).unwrap();
+        finish_latest(&mut s);
+        assert_eq!(raster_count(&s, clip), applied, "undo_point: {undo_point}");
+    }
+}
