@@ -9,7 +9,7 @@ use craft::host::queue::Priority;
 use craft::theme::TypeRole;
 use craft::timeline::ClipInfo;
 use craft::timeline::ui::{ClipFace, eased_thumbnail_tiles};
-use craft::ui::primitives::{ContentPainterCx, HAlign, TextRun};
+use craft::ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
 use egui::{Color32, Rect, Shape, Stroke, pos2, vec2};
 use filmcraft_engine::sequence_tools::{DuplicateFrames, duplicate_frames};
 use filmcraft_project::{ClipId, ItemId, TrackItem, TrackKind};
@@ -312,15 +312,36 @@ fn thumbnails(
     });
 }
 
-/// The ink of a clip's fx badge on the clip's `fill`: the warning hue for standard effects, the name's ink as secondary
-/// ink for changed intrinsics, each moved only as far as it needs to hold the text minimum of `contrast` there. A
-/// clip's body keeps its label colour in every theme, so the badge starts from the inks drawn on strong fills
-/// (`status.warn.solid`, as the lane's trim mark; `text.on_strong`, as the clip's name), not the panel inks a light
-/// theme darkens (`status.warn.fg`, `text.muted`), which vanish on the clip (row 1847).
-fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::theme::Rgba, contrast: craft::theme::Contrast) -> craft::theme::Rgba {
-    use craft::theme::{Opacity, ensure_contrast, over, text_contrast_min};
-    let ink = if standard { tokens.color.status.warn.solid } else { over(tokens.color.text.on_strong.faded(Opacity::SECONDARY), fill) };
-    ensure_contrast(ink, fill, text_contrast_min(contrast))
+/// The colours of a clip's fx badge: the plate under the letters and the letters on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FxBadge {
+    plate: craft::theme::Rgba,
+    letters: craft::theme::Rgba,
+}
+
+/// The fx badge of a clip filled with `fill`. Switched `on`, the letters take the clip's colour and stand on an opaque
+/// plate of the ink the clip's name uses (`text.on_strong`) where that holds the text minimum of `contrast` against the
+/// colour, and of black or white (whichever stands out more) where it does not. Switched off (every effect it stands
+/// for is off) it is a grey plate, the same on every clip: the text ink at the share a disabled thing keeps, with
+/// letters that read on it. The painter also strikes it through, so the two states do not differ by colour alone.
+fn fx_badge(tokens: &craft::theme::Tokens, on: bool, fill: craft::theme::Rgba, contrast: craft::theme::Contrast) -> FxBadge {
+    use craft::theme::{Opacity, Rgba, contrast_ratio, ensure_contrast, over, text_contrast_min};
+    let min = text_contrast_min(contrast);
+    if on {
+        let fill = fill.with_alpha(u8::MAX);
+        let light = tokens.color.text.on_strong.with_alpha(u8::MAX);
+        let plate = if contrast_ratio(light, fill) >= min {
+            light
+        } else if contrast_ratio(Rgba::BLACK, fill) >= contrast_ratio(Rgba::WHITE, fill) {
+            Rgba::BLACK
+        } else {
+            Rgba::WHITE
+        };
+        return FxBadge { plate, letters: fill };
+    }
+    let panel = tokens.color.surface.panel.with_alpha(u8::MAX);
+    let plate = over(tokens.color.text.normal.faded(Opacity::DISABLED), panel).with_alpha(u8::MAX);
+    FxBadge { plate, letters: ensure_contrast(panel, plate, min) }
 }
 
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
@@ -359,15 +380,30 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
-        // fx badge at the end of the name band: the warning tone for standard effects, quieter for changed intrinsics
+        // fx badge at the end of the name band: a plate in the clip's colours while an effect is on, grey and struck
+        // through while all are off
         if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
-            // The badge stands on the clip's label fill, as the lane paints it.
+            // The badge takes the clip's label colour, the fill the lane gives it.
             let palette = super::label_palette(app).0;
             let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];
-            let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
-            let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
+            let on = it.has_effects_switched_on();
+            let badge = fx_badge(tokens, on, fill.into(), sx.contrast());
+            let pad = tokens.space.pad.control;
             cx.with_draw(|draw| {
-                let _ = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
+                let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));
+                let layout = draw.layout(&run, face.name_band.width());
+                let size = layout.size();
+                // The plate keeps half a pad around the letters and stays inside the name band.
+                let plate = Rect::from_center_size(
+                    pos2(face.name_band.max.x - pad - size.x / 2.0, face.name_band.center().y),
+                    vec2(size.x + pad, (size.y + pad / 2.0).min(face.name_band.height())),
+                );
+                draw.fill(&PaintShape::Rect(plate, craft::ui::style::UiTokens::corner(tokens.shape.radius.sm)), sx.color(badge.plate));
+                draw.galley(pos2(plate.center().x - size.x / 2.0, plate.center().y - size.y / 2.0), &layout);
+                if !on {
+                    let strike = PaintShape::Path(vec![plate.left_bottom(), plate.right_top()]);
+                    draw.stroke(&strike, StrokeWidth::Hairline, sx.color(badge.letters));
+                }
             });
         }
         // corner triangles where the clip reaches the media's first/last frame (no handles)
@@ -543,34 +579,43 @@ mod tests {
         assert!(clips(&app).iter().all(|c| app.tl.duplicates.of(*c).is_some()), "both are marked again after redo");
     }
 
-    /// Both fx badges read on the clips they mark in every FilmCraft look, Light included: over each default media
-    /// label's fill, the badge ink holds the theme's text contrast minimum, the effects badge keeps the warning's warm
-    /// hue and the two badges stay apart (row 1847).
+    /// The fx badge's own colours hold on any clip colour, in every FilmCraft look, Light included. Switched on: a plate
+    /// that stands out from the clip, with the letters in the clip's colour. Switched off: an opaque grey plate with
+    /// letters that read on it, whatever the clip's colour.
     #[test]
-    fn fx_badges_hold_text_contrast_on_default_clip_fills_in_every_look() {
-        use craft::theme::{AppId, Appearance, Contrast, Mode, Size, TextSize, ThemeId, builtins, contrast_ratio, over, resolve, text_contrast_min};
-        use filmcraft_engine::settings::LabelPrefs;
+    fn the_fx_badge_reads_on_every_clip_colour_in_every_look() {
+        use craft::theme::{AppId, Appearance, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins, contrast_ratio, resolve, text_contrast_min};
+        use filmcraft_engine::settings::LabelPreset;
         let app = AppId::parse(crate::appearance::APP_ID).expect("FilmCraft's app id has the id form");
         let themes = builtins();
-        let prefs = LabelPrefs::default();
-        let d = &prefs.defaults;
-        let fills: Vec<_> = [d.movie, d.video, d.audio, d.still].iter().map(|l| crate::panels::labels::rgba(&prefs, *l, None).to_rgba()).collect();
+        let hex = |c: &str| Rgba::from_hex(c).unwrap_or_else(|| panic!("{c} is a colour"));
+        // every label colour of every built-in preset, and the colours a person can pick that are hardest for a badge
+        let mut fills: Vec<Rgba> = LabelPreset::builtins().iter().flat_map(|p| p.labels.iter().map(|l| hex(&l.color)).collect::<Vec<_>>()).collect();
+        fills.extend(["#000000", "#ffffff", "#777777", "#808080", "#ffff00", "#0000ff", "#ff0000"].map(hex));
+        let min = text_contrast_min(Contrast::Standard);
         for (theme, mode) in [("craft.studio", Mode::Dark), ("craft.pro", Mode::Dark), ("craft.pro", Mode::Light)] {
             let id = ThemeId::parse(theme).expect("a theme id");
             let def = themes.iter().find(|def| def.id == id).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
             let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
             let tokens = resolve(def, appearance, Some(&app)).tokens;
+            let off = fx_badge(&tokens, false, fills[0], Contrast::Standard);
             for fill in &fills {
-                let effects = fx_badge_ink(&tokens, true, *fill, Contrast::Standard);
-                let intrinsics = fx_badge_ink(&tokens, false, *fill, Contrast::Standard);
-                for (name, ink) in [("effects", effects), ("intrinsics", intrinsics)] {
-                    let ratio = contrast_ratio(over(ink, *fill), *fill);
-                    assert!(ratio >= text_contrast_min(Contrast::Standard), "{theme} {mode:?}: the {name} fx badge {ink:?} reads at {ratio:.2} on {fill:?}");
-                }
-                let [r, g, b, _] = effects.0;
-                assert!(r > b && g > b, "{theme} {mode:?}: the effects badge {effects:?} keeps the warning's warm hue on {fill:?}");
-                assert_ne!(effects, intrinsics, "{theme} {mode:?}: the two badges stay apart on {fill:?}");
+                let on = fx_badge(&tokens, true, *fill, Contrast::Standard);
+                assert_eq!(on.letters, *fill, "{theme} {mode:?}: the letters of a badge that is on are the clip's colour");
+                let (letters, plate) = (contrast_ratio(on.letters, on.plate), contrast_ratio(on.plate, *fill));
+                assert!(letters >= min, "{theme} {mode:?}: fx reads at {letters:.2} on its plate {:?} over {fill:?}", on.plate);
+                assert!(plate >= min, "{theme} {mode:?}: the plate {:?} stands out at {plate:.2} from {fill:?}", on.plate);
+                assert_eq!(on.plate.a(), 255, "{theme} {mode:?}: the plate is opaque");
+
+                let quiet = fx_badge(&tokens, false, *fill, Contrast::Standard);
+                assert_eq!(quiet, off, "{theme} {mode:?}: a badge that is off is the same grey on {fill:?} as on every clip");
+                assert_ne!(quiet.plate, on.plate, "{theme} {mode:?}: off is not on");
             }
+            let [r, g, b, _] = off.plate.0;
+            assert!(r.max(g).max(b) - r.min(g).min(b) < 16, "{theme} {mode:?}: the plate of a badge that is off is grey: {:?}", off.plate);
+            assert_eq!(off.plate.a(), 255, "{theme} {mode:?}: and opaque");
+            let reads = contrast_ratio(off.letters, off.plate);
+            assert!(reads >= min, "{theme} {mode:?}: fx reads at {reads:.2} on the grey plate");
         }
     }
 }

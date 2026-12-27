@@ -2004,3 +2004,27 @@ fn volumes_of_several_clips_are_one_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }
+
+/// The fx badge is on while an effect it stands for works on the clip: an effect switched off no longer counts, and a
+/// clip whose every such effect is off still carries them (the badge stays, drawn as off).
+#[test]
+fn a_clip_with_its_effects_switched_off_has_no_effect_switched_on() {
+    let mut s = demo();
+    let clip = v1(&s)[0].id;
+    let it = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert!(!it(&s).has_effects_switched_on(), "a clip without effects");
+
+    s.state.selection = vec![clip];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    assert!(it(&s).has_effects_switched_on(), "a standard effect is on");
+    let blur = it(&s).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": blur})).unwrap();
+    assert!(it(&s).has_standard_effects(), "the clip still carries the effect");
+    assert!(!it(&s).has_effects_switched_on(), "its only effect is off");
+
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": "motion", "param": "rotation", "value": 12.0})).unwrap();
+    assert!(it(&s).has_effects_switched_on(), "a changed intrinsic counts as the effects do");
+    let motion = it(&s).effects.iter().position(|e| e.effect == "motion").unwrap();
+    s.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": motion})).unwrap();
+    assert!(it(&s).has_modified_intrinsics() && !it(&s).has_effects_switched_on(), "and is off with its switch");
+}
