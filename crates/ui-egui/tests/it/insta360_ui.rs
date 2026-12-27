@@ -193,6 +193,70 @@ fn the_360_view_hides_the_keyframe_controls_and_says_so() {
     assert!(!d.ids("reframe.keyframes.").is_empty() && !d.ids("monitor.360.keyframes.").is_empty(), "the navigators are back");
 }
 
+/// C3's diamonds: the Program strip's keyframe lane shows a key at every time any view angle is
+/// keyed, as a part named by its clip time; a click seeks the playhead to it, and a drag moves
+/// the keys at that time as one undo step that undo takes back.
+#[test]
+fn the_strip_lane_seeks_and_drags_a_view_key() {
+    let (mut d, clip) = driver360();
+    let rate = FrameRate::FPS_24;
+    let t8 = rate.tick_of(8);
+    d.exec("clip.360KeyframeAdd", json!({"clip": clip, "time": t8.0}));
+    d.frames(3);
+    let key = format!("program.360keys.keyframe.{}", t8.0);
+    assert!(d.has(&key), "the diamond: {:?}", d.ids("program.360keys."));
+    // A click on the diamond seeks the playhead to the key's sequence time. A bare `ui.click` on a
+    // node runs the node's action; the lane's keys are hit regions, so the click goes as a
+    // pointer press at the node (fx/fy).
+    d.exec("playhead.set", json!({"time": rate.tick_of(20).0}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": key, "fx": 0.5, "fy": 0.5}));
+    d.frames(2);
+    assert_eq!(d.app().session.playhead(), t8, "the click sought to the key");
+    d.shot("insta360-strip-keyframe");
+    // A drag on the diamond moves the keys at its time — one undo step, undone as one.
+    let undo = d.undo_len();
+    let rect = d.element_rect(&key).unwrap_or_else(|| panic!("the diamond's rect: {key}"));
+    let from = center(rect);
+    let to = from + egui::vec2(120.0, 0.0);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    d.release(to, egui::Modifiers::NONE);
+    // `keyframeTimes` is a per-angle object; the yaw's alone answers where the keys stand.
+    let yaw_times = |d: &mut Driver| -> Vec<i64> {
+        let info = d.exec("clip.360Info", json!({"clip": clip}));
+        info["keyframeTimes"]["yaw"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect()
+    };
+    let moved = yaw_times(&mut d);
+    assert!(!moved.contains(&t8.0) && !moved.is_empty(), "the drag moved the key: {moved:?}");
+    assert_eq!(d.undo_len(), undo + 1, "the drag is one undo step");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(yaw_times(&mut d), vec![t8.0], "undo takes the drag back");
+}
+
+/// C2's copy and paste as buttons: the panel's Copy carries the keyed angles to the clipboard
+/// and Paste puts them at the playhead, exactly as the engine's commands do.
+#[test]
+fn the_copy_and_paste_buttons_carry_a_keyframe() {
+    let (mut d, clip) = driver360();
+    let rate = FrameRate::FPS_24;
+    let (t8, t16) = (rate.tick_of(8), rate.tick_of(16));
+    // A yaw key at frame 8 with the playhead on it: Copy is enabled.
+    d.exec("clip.360View", json!({"clip": clip, "yaw": 30.0, "keyframe": true, "time": t8.0}));
+    d.exec("playhead.set", json!({"time": t8.0}));
+    d.frames(3);
+    d.click("reframe.keyframes.copy");
+    d.frames(2);
+    // The playhead moves on to frame 16; Paste puts the copied keys there.
+    d.exec("playhead.set", json!({"time": t16.0}));
+    d.frames(2);
+    d.click("reframe.keyframes.paste");
+    d.frames(2);
+    let info = d.exec("clip.360Info", json!({"clip": clip}));
+    let times: Vec<i64> = info["keyframeTimes"]["yaw"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    assert!(times.contains(&t16.0), "the paste put a key at the playhead: {times:?}");
+}
+
 /// With nothing selected the panel and the row wait for a 360 clip.
 #[test]
 fn the_panel_and_the_row_wait_for_a_360_selection() {

@@ -1,9 +1,11 @@
 # 360° video (Insta360)
 
-Status: implemented through phase 3 of the port plan (2026-12-27): recognition and proxies, live
-reprojection, the Reframe panel, the monitor's 360 row, view presets, keyframes, Reorient, the
-stabilization settings and the Flat output size. Tiny Planet / Crystal Ball, per-model lens
-calibration and the stabilization's own effect are later phases (below).
+Status: implemented through phase 4 of the port plan (2026-12-27): recognition and proxies, live
+reprojection, the Reframe panel, the monitor's 360 row, view presets, Reorient, the
+stabilization settings, the Flat output size — and the view's keyframes as a working set: the
+navigator, copy / paste, Clear, Apply to Whole Clip, Split View Data and the strip's keyframe
+lane (diamonds that seek and drag). Tiny Planet / Crystal Ball, per-model lens calibration and
+the stabilization's own effect are later phases (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -20,7 +22,9 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The Reframe panel | `crates/ui-egui/src/panels/reframe.rs` (`PanelKind::Reframe`) |
 | The 360 row under a monitor's picture | `crates/ui-egui/src/panels/insta360.rs` |
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags) |
+| The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
+| A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets), `crates/project` / `crates/edit` (the rebase), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
 from before the feature loads unchanged. The media-level `Interpretation::insta360` stays as the
@@ -66,15 +70,39 @@ Every command takes an optional `clip` and defaults to the selection's first 360
 a keyframe at clip time; drags run it merged so one gesture is one undo step), `clip.360Preset`,
 `clip.360Reorient`, `clip.360Reset` (`all` / `reorient` / `view`), `clip.360Output`,
 `clip.360HorizonLock`, `clip.360Stabilization`, `clip.360Distortion`,
-`clip.360KeyframeAdd` / `Remove` / `Prev` / `Next`, and the `clip.360Info` query the panel and the
-row read. Reorient lives **outside** the keyframed `Param` angles: keyframes never overwrite it,
-and the view's `pose_at` adds it to whatever the keys say.
+`clip.360KeyframeAdd` / `Remove` / `Prev` / `Next`, the phase-4 keyframe set — `clip.360KeyframeClear`,
+`clip.360ApplyWhole`, `clip.360KeyframeCopy` / `Paste` / `Move` — and the `clip.360Info` query the
+panel, the row and the strip's lane read. Reorient lives **outside** the keyframed `Param` angles:
+keyframes never overwrite it, and the view's `pose_at` adds it to whatever the keys say.
+
+## The view's keyframes (phase 4)
+
+The four angles are plain `Param`s, so a keyframe is one of theirs: keyed at a **clip-relative**
+time (the engine's `clip_time` pins a parameterless time to the playhead inside the clip, and the
+renderer reads the view at `t − clip.start` — the same mapping the lane and the commands use).
+
+- **The navigator** (stopwatch row, in both the panel and the monitor's row) adds, removes, steps
+  to the previous / next key, all at the playhead.
+- **Copy / Paste** carry every angle's keys at the playhead through the session's clipboard
+  (`EditorState::keyframes_360`) and put them at the playhead's new clip time; `clip.360Info`
+  reports `keyframeCopied` so the Paste button gates on it.
+- **Clear** drops every angle's keys (the clip returns to its static view); **Apply to Whole
+  Clip** freezes the playhead's view as the static one and drops the keys — the two end an
+  animation differently.
+- **Split View Data** runs the razor with the clip: `timeline.razor` carries the
+  `insta360.split_at` hook, and `TrackItem::split_at` / `trim_in` rebase the key times onto the
+  footage they were keyed at (`Param::put_key` keeps a Param sorted through it), so a key never
+  slides when the clip is cut.
+- **The strip's lane** (C3): under the Program ruler, `KeyframeLane` draws one diamond per clip
+  time any angle is keyed at (automation keys `program.360keys.keyframe.<clipTicks>`). A click
+  seeks the playhead to the key; a drag grabs every angle's key at that time and, on release,
+  runs `clip.360KeyframeMove` with the lane's delta — one undo step, clamped to the clip's span.
+  The lane keeps no selection of its own; every press re-reports the grabbed key.
+- **Easing (C4)** needs no new code: a key carries its `Interpolation` and eases through
+  `Param`'s own evaluation, and the diamond's glyph follows the first angle keyed at its time.
 
 ## Hooks the later phases build on
 
-- **Phase 4 (keyframe UI):** the angles are already base `Param`s with keyframes and the navigator
-  commands exist; what remains is the Studio-shaped chrome — diamonds on the clip strip,
-  copy/paste, the Keyframe Transition easing and Split View Data.
 - **Phase 5 (stabilization):** `horizon_lock`, `flowstate`, `stab_mode` and `direction_lock` are
   stored and shown (and `directionLock: true` implies `flowstate` in the command) but change no
   picture yet; the effect lands with the gyro stream from `metadatasdk` and the bake flags.
@@ -92,5 +120,5 @@ build360.bat run            # or run with --control and drive clip.360* over the
 ```
 
 `FILMCRAFT_UI_SHOTS=<dir>` makes the it-tests render the UI and write PNGs (`insta360-reframe-panel`,
-`insta360-turned`, `insta360-360-view`, `insta360-empty-state`) to compare the layout against
-Studio's window.
+`insta360-turned`, `insta360-360-view`, `insta360-empty-state`, `insta360-strip-keyframe`) to
+compare the layout against Studio's window.
