@@ -1161,6 +1161,10 @@ fn import_source(
     crate::insta360::fill_from_camera(&mut info, std::path::Path::new(path));
     crate::insta360::fused_size(&mut info, std::path::Path::new(path));
     let sidecar = crate::insta360::sidecar_proxy(s, &info, path);
+    // the recording's IMU stream integrates into the item's gyro track here, in the import's
+    // own undo step; a file that is not a 360 recording, or whose stream the SDK does not read,
+    // carries none
+    let gyro = crate::insta360::fill_gyro(std::path::Path::new(path));
     let origin = record.clone();
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
@@ -1181,7 +1185,7 @@ fn import_source(
             ItemKind::Media(Box::new(MediaClip {
                 media: MediaRef::File { path: path_s },
                 info,
-                interpret: Default::default(),
+                interpret: filmcraft_project::Interpretation { gyro, ..Default::default() },
                 mark_in: None,
                 mark_out: None,
                 markers: vec![],

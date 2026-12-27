@@ -28,6 +28,8 @@ filmcraft-frame = { workspace = true }
 filmcraft-media = { workspace = true }
 # 360° support: the camera's own report of a recording (MediaSDK); a stub without the SDK.
 filmcraft-mediasdk = { workspace = true }
+# 360° support: the recording's IMU stream (MetaDataSDK); a stub without the SDK.
+filmcraft-metadatasdk = { workspace = true }
 craft-media = { workspace = true, features = ["mxf", "serde"] }
 filmcraft-codecs = { workspace = true }
 filmcraft-project = { workspace = true }

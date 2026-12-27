@@ -4210,6 +4210,7 @@ dependencies = [
  "filmcraft-matroska",
  "filmcraft-media",
  "filmcraft-mediasdk",
+ "filmcraft-metadatasdk",
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-scopes",

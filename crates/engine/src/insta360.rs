@@ -68,6 +68,45 @@ pub(crate) fn fill_from_camera(info: &mut MediaInfo, path: &Path) {
     }
 }
 
+/// The recording's gyro track: the IMU stream the MetaDataSDK parses, integrated into the media
+/// crate's decimated [`GyroTrack`](filmcraft_media::gyro::GyroTrack), the video's first frame
+/// offset into it. None for a file that is not a 360 recording, a build without the SDK, or a
+/// recording whose stream is empty — stabilization then has no motion to read, and the clip
+/// stands as the camera shot it.
+pub(crate) fn fill_gyro(path: &Path) -> Option<filmcraft_media::gyro::GyroTrack> {
+    if !insta360::is_360(&path.to_string_lossy()) {
+        return None;
+    }
+    let meta = filmcraft_metadatasdk::parse(path).ok()?;
+    let samples: Vec<filmcraft_media::gyro::GyroSampleIn> = meta.gyro.iter().map(|s| (s.timestamp_us, s.acceleration, s.rotation)).collect();
+    let track = filmcraft_media::gyro::GyroTrack::integrate(&samples, meta.first_timestamp_us);
+    (!track.is_empty()).then_some(track)
+}
+
+/// A 360 clip whose recording has no gyro track — a project saved before the track existed —
+/// gets one filled lazily, in its own undo step: the clip's file is resolved and its IMU stream
+/// integrated into the item ([`fill_gyro`]). A clip whose source is not a file, or whose file
+/// has no track, stands without one; the track rides the media, not the sequence, so the fill
+/// is a separate edit from the command's own.
+pub(crate) fn ensure_gyro(s: &mut Session, c: ClipId) -> Result<()> {
+    let (media_id, path) = {
+        let Some((_, it)) = s.active_sequence().and_then(|q| q.find_item(c)) else { return Ok(()) };
+        let Some((media_id, media, _)) = s.project.resolve_media(it.item) else { return Ok(()) };
+        match &media.media {
+            MediaRef::File { path } if media.interpret.gyro.is_none() => (media_id, path.clone()),
+            _ => return Ok(()),
+        }
+    };
+    let Some(track) = fill_gyro(Path::new(&path)) else { return Ok(()) };
+    s.edit("360 Gyro Track", |p, _| {
+        if let Some(m) = p.item_mut(media_id).and_then(|i| i.as_media_mut()) {
+            m.interpret.gyro = Some(track);
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 /// A dual-fisheye recording's fused picture is twice as wide as either lens: the item's video
 /// reports the fused layout — what its source ([`wrap_pair`]) hands out — so sizes, placement and
 /// the proxies' aspect all follow it. Without the sibling file on disk, or for a recording that
@@ -621,6 +660,8 @@ fn clip_360_output(s: &mut Session, p: &Value) -> Result<Value> {
 fn clip_360_horizon(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "clip.360HorizonLock";
     let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    // the lock reads the recording's motion: a track-less item gets its gyro filled first
+    ensure_gyro(s, c)?;
     let mode = match str_p(p, "mode") {
         Some("off") => HorizonLock::Off,
         Some("lock360") => HorizonLock::Lock360,
@@ -660,6 +701,8 @@ fn clip_360_stabilization(s: &mut Session, p: &Value) -> Result<Value> {
     if mode.is_none() && flow.is_none() && dir.is_none() {
         return Err(bad(CMD, "need `flowstate`, `mode` or `directionLock`"));
     }
+    // the stabilization reads the recording's motion: a track-less item gets its gyro filled
+    ensure_gyro(s, c)?;
     let at = time_p(s, p, "");
     let ph = s.playhead();
     edit_view(s, CMD, None, c, at, ph, |v, _| {
@@ -1412,5 +1455,62 @@ mod cmd_tests {
         let v = view_of_clip(&s, seq);
         assert_eq!(v.yaw.keyframes[0].time, Tick::ZERO, "the clamped key sits at frame 0");
         assert_eq!(v.yaw.keyframes[0].value, ParamValue::Float(30.0));
+    }
+
+    /// The gyro track the item `media_id` carries, if any.
+    fn gyro_of(s: &Session, media_id: ItemId) -> Option<filmcraft_media::gyro::GyroTrack> {
+        s.project.item(media_id).unwrap().as_media().unwrap().interpret.gyro.clone()
+    }
+
+    /// `fill_gyro` reads the recording's IMU stream: a plain file, or one the MetaDataSDK cannot
+    /// parse, carries no track; the real X3 recording integrates into a decimated track whose
+    /// clock starts at the video's first frame and whose up vector is unit.
+    #[test]
+    fn fill_gyro_reads_the_recording_or_nothing() {
+        let dir = tmp_dir("insta360-gyro");
+        let mp4 = dir.join("movie.mp4");
+        make_movie(&mp4, DemoScene::Aurora, 32, 32, 4);
+        assert!(fill_gyro(&mp4).is_none(), "a plain file has no gyro track");
+        // the camera's name over a file the MetaDataSDK cannot read: still no track
+        let fake = dir.join("VID_20260730_084643_00_001.insv");
+        std::fs::copy(&mp4, &fake).unwrap();
+        assert!(fill_gyro(&fake).is_none(), "a file the SDK cannot read has no track");
+        let Ok(path) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
+        let track = fill_gyro(Path::new(&path)).expect("the test recording's IMU stream integrates");
+        assert!(!track.orientations.is_empty(), "the stream integrates into orientations");
+        assert!(track.dt > 0.0 && track.dt < 1.0, "the track steps at its decimated rate: {}", track.dt);
+        assert!(track.t0 >= 0.0 && track.t0.is_finite(), "the video's first frame sits on the track's clock: {}", track.t0);
+        let n = (track.up.iter().map(|c| c * c).sum::<f32>()).sqrt();
+        assert!((n - 1.0).abs() < 1e-3, "up is a unit vector: {n}");
+    }
+
+    /// The import fills the recording's gyro track, and a clip whose item lost it — a project
+    /// saved before the track existed — gets it back lazily from the stabilization command that
+    /// reads the recording's motion.
+    #[test]
+    fn the_gyro_track_fills_at_import_and_lazily() {
+        let Ok(path) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
+        let path = Path::new(&path);
+        let (mut s, items, seq) = session_with(&[path]);
+        let media_id = items[0];
+        let track = gyro_of(&s, media_id).expect("the import integrates the recording's IMU stream");
+        let n0 = track.orientations.len();
+        assert!(n0 >= 2 && track.dt > 0.0);
+        // the item saved without a track: the stabilization command fills it, lazily
+        s.edit("drop the track", |p, _| {
+            p.item_mut(media_id).and_then(|i| i.as_media_mut()).unwrap().interpret.gyro = None;
+            Ok(())
+        })
+        .unwrap();
+        assert!(gyro_of(&s, media_id).is_none());
+        let c = clip_of(&s, seq);
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "flowstate": true })).unwrap();
+        let track = gyro_of(&s, media_id).expect("the command fills the track it reads");
+        assert_eq!(track.orientations.len(), n0, "the lazy fill integrates the same stream");
+        // and it fills once: the second command finds the track already there
+        let undo0 = s.history.undo.len();
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "mode": "fpv" })).unwrap();
+        assert!(s.history.undo.len() > undo0, "the flags still edit");
+        assert_eq!(gyro_of(&s, media_id).unwrap().orientations.len(), n0);
     }
 }
