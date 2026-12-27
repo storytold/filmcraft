@@ -77,7 +77,36 @@ fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<st
     } else {
         options.create(true).truncate(true);
     }
+    // Once open, the WAV itself excludes new raw exports. Serialize the check
+    // and open with raw publication so a native job cannot truncate a mix.
+    let wav = std::path::Path::new(path);
+    if wav.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        let video = wav.with_extension("");
+        if let Some(lock) = raw_lock_path(&video) {
+            std::fs::create_dir(&lock)?;
+            let opened = match video.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => options.open(path),
+                Err(e) => Err(e),
+                Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "WAV reserved by an existing raw video")),
+            };
+            std::fs::remove_dir(lock)?;
+            return opened;
+        }
+    }
     options.open(path)
+}
+
+/// A same-length reservation for a raw video and its WAV. Preserve case
+/// distinctions on case-sensitive volumes and let the filesystem resolve aliases.
+pub fn raw_lock_path(video: &std::path::Path) -> Option<std::path::PathBuf> {
+    let ext = video.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("ivf") {
+        Some(video.with_extension(ext.replace('f', "l").replace('F', "L")))
+    } else if ext == "266" {
+        Some(video.with_extension("26l"))
+    } else {
+        None
+    }
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can

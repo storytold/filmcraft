@@ -431,10 +431,14 @@ the sticky bit to protect staging files. For a two-file export the CLI publishes
 first and the video last. An interruption or a late conflict can leave just the WAV.
 Move that mix aside or choose a new output name before retrying. The CLI never replaces
 either destination. Even silent raw jobs refuse an existing WAV. All raw jobs reserve
-both names by creating a private `<output>.filmcraft-lock` directory until the job ends.
+both names with a private directory (`cut.ivl` for `cut.ivf`, `cut.26l` for `cut.266`).
+Native WAV exports check the same reservation before opening a sidecar and refuse
+to write one while the corresponding video exists, including silent video.
 If a crash leaves that directory, choose a fresh name or first verify that no job is
-using the directory before moving it aside. The encoder is stopped if a pipe write
-blocks for five minutes or if finalization exceeds 30 minutes after the input closes.
+using the directory before moving it aside. The CLI stops the encoder process group
+if a pipe write blocks for five minutes or finalization exceeds 30 minutes after EOF.
+The Matroska muxer has its own 30-minute deadline. Wrappers must keep their children
+in the same process group (Windows job) for timeout cleanup.
 The encoder takes a one-pass target bitrate in kbit/s (100 to 100000). AV2 needs at least
 64 × 64 pixels. Range, scale, GPU rendering and offline reporting work as above.
 The accepted settings are `bitrateKbps`, `frameSize`, `frameRate`, `scale`, `scaling`,

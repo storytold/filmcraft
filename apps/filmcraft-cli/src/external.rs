@@ -1,6 +1,7 @@
 //! Local, opt-in video encoders. Only the command line supplies executables.
 //! Neither project files nor commands sent to the engine can launch programs.
 use crate::{Args, Session};
+use command_group::{CommandGroup, GroupChild};
 use filmcraft_engine::export_tools::{range_param, sequence_param, settings_from_params};
 use filmcraft_export::{Format, Progress, Resolved, export_range, frame_span, sound_span, stream_i420};
 use serde_json::{Value, json};
@@ -94,9 +95,10 @@ fn staging(parent: &Path, raw: Option<&Path>) -> io::Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     // Atomic directory creation reserves the same pair for audio and silent jobs.
     // Use the actual basename so filesystem aliases (including case) agree.
-    let name = raw.and_then(Path::file_name);
+    let lock = raw.and_then(filmcraft_export::raw_lock_path);
+    let name = lock.as_deref().and_then(Path::file_name);
     if let Some(name) = name {
-        builder.prefix(name).rand_bytes(0).suffix(".filmcraft-lock");
+        builder.prefix(name).rand_bytes(0);
     } else {
         builder.prefix(".filmcraft-");
     }
@@ -166,9 +168,9 @@ impl Write for Input {
 
 // Keep stdout for the CLI's JSON, and close stdin and reap the child even on a failed write.
 fn encode(mut cmd: Command, timeout: Duration, finalize: Duration, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).group_spawn()?;
     let sent = std::thread::scope(|scope| -> Result<()> {
-        let pipe = child.stdin.take().ok_or("encoder input unavailable")?;
+        let pipe = child.inner().stdin.take().ok_or("encoder input unavailable")?;
         let (edge, events) = mpsc::sync_channel(2);
         let process = &mut child;
         let guard = std::thread::Builder::new().spawn_scoped(scope, move || {
@@ -186,8 +188,12 @@ fn encode(mut cmd: Command, timeout: Duration, finalize: Duration, write: impl F
         }
         result
     });
+    finish(child, sent, finalize, "video encoder timed out after end of input")
+}
+
+// EOF can leave buffered frames. Give draining and muxing independent budgets.
+fn finish(mut child: GroupChild, sent: Result<()>, finalize: Duration, message: &str) -> Result<()> {
     let result = sent.and_then(|()| {
-        // EOF can leave buffered frames. Give draining its own budget.
         let start = Instant::now();
         loop {
             if let Some(status) = child.try_wait()? {
@@ -195,7 +201,7 @@ fn encode(mut cmd: Command, timeout: Duration, finalize: Duration, write: impl F
             }
             let left = finalize.saturating_sub(start.elapsed());
             if left.is_zero() {
-                return Err("video encoder timed out after end of input".into());
+                return Err(message.into());
             }
             std::thread::sleep(left.min(Duration::from_millis(50)));
         }
@@ -206,7 +212,7 @@ fn encode(mut cmd: Command, timeout: Duration, finalize: Duration, write: impl F
     }
     let status = result?;
     if !status.success() {
-        return Err(format!("video encoder failed ({status})").into());
+        return Err(format!("external process failed ({status})").into());
     }
     Ok(())
 }
@@ -308,9 +314,10 @@ pub(super) fn export(s: &Session, a: &Args, mut p: Value, out: &str) -> Result<V
 fn mux(program: &Path, r: &Resolved, video: &Path, audio: Option<&Path>, movie: &Path) -> Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(["--quiet", "-o"]).arg(movie).args(["--default-duration", &format!("0:{}/{}fps", r.rate.num, r.rate.den)]).arg(video).args(audio);
-    let status = cmd.stdin(Stdio::null()).stdout(Stdio::null()).status()?;
-    if !status.success() || movie.metadata()?.len() == 0 {
-        return Err(format!("Matroska mux failed ({status})").into());
+    let child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).group_spawn()?;
+    finish(child, Ok(()), Duration::from_secs(1800), "Matroska muxer timed out")?;
+    if movie.metadata()?.len() == 0 {
+        return Err("Matroska muxer produced no movie".into());
     }
     Ok(())
 }
@@ -329,6 +336,38 @@ mod tests {
         assert!(staging(root.path(), Some(&other)).is_ok());
         drop(first);
         assert!(staging(root.path(), Some(&video)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_raw_name_still_reserves_the_pair() {
+        let root = tempfile::tempdir().unwrap();
+        let video = root.path().join(format!("{}.ivf", "x".repeat(237)));
+        let _lock = staging(root.path(), Some(&video)).unwrap();
+        assert!(staging(root.path(), Some(&video)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapper_cannot_leave_a_descendant_holding_the_input_open() {
+        let mut wrapper = Command::new("sh");
+        wrapper.args(["-c", "sleep 15; exit 0"]);
+        let start = Instant::now();
+        let err = encode(wrapper, Duration::from_millis(300), Duration::from_secs(1), |input| {
+            input.write_all(&vec![0; 4 * 1024 * 1024])?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("stopped reading"));
+        assert!(start.elapsed() < Duration::from_secs(8));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_muxer_has_a_separate_deadline() {
+        let child = Command::new("sleep").arg("15").group_spawn().unwrap();
+        let err = finish(child, Ok(()), Duration::from_millis(200), "mux timeout").unwrap_err();
+        assert_eq!(err.to_string(), "mux timeout");
     }
 
     #[cfg(unix)]
