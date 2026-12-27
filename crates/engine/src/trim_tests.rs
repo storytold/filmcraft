@@ -641,7 +641,7 @@ fn a_picture_and_its_sound_past_their_media_stay_together() {
         ("timeline.slip", json!({"clip": first, "deltaFrames": 5}), 0),
         ("timeline.slide", json!({"clip": second, "deltaFrames": 5}), 0),
         ("timeline.roll", json!({"left": first, "right": second, "delta": five.0}), 0),
-        ("trim.extendNextEdit", json!({}), 0),
+        ("trim.extendPreviousEdit", json!({}), 0),
         ("timeline.trim", json!({"clip": first, "edge": "out", "deltaFrames": -5}), -5),
         ("timeline.trim", json!({"clip": first, "edge": "out", "mode": "ripple", "deltaFrames": -5}), -5),
         ("timeline.slip", json!({"clip": first, "deltaFrames": -5}), -5),
@@ -658,7 +658,7 @@ fn a_picture_and_its_sound_past_their_media_stay_together() {
             let what = format!("{id} {params}, over {over:?}, alone {alone}, switch {switch}");
             let clip = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.clone();
             let before = [clips[0].0, clips[0].1].map(|c| clip(&s, c));
-            s.execute("playhead.set", json!({"frame": 48 + by})).unwrap();
+            s.execute("playhead.set", json!({"frame": if *id == "trim.extendPreviousEdit" { 53 } else { 48 + by }})).unwrap();
             let done = s.execute(id, params.clone());
             assert!(*by == 0 || done.is_ok(), "{what}: {done:?}");
             for (was, c) in before.iter().zip([clips[0].0, clips[0].1]) {
@@ -669,6 +669,25 @@ fn a_picture_and_its_sound_past_their_media_stay_together() {
             }
         }
     }
+}
+
+/// A slip that a sound past its media holds at nothing also leaves its picture, a rounding past the media, where it is.
+#[test]
+fn a_slip_held_at_nothing_moves_no_linked_clip() {
+    let (mut s, clips) = linked_cut();
+    let (id, frame) = (s.state.active_sequence.unwrap(), s.sequence_rate().frame_duration());
+    let first = [clips[0].0, clips[0].1];
+    let item = s.active_sequence().unwrap().find_item(first[0]).unwrap().1.item;
+    let media = crate::media_duration(&s.project, &s.media, item).unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap();
+    for (clip, over) in first.into_iter().zip([Tick(frame.0 / 2), Tick(frame.0 * 10)]) {
+        let it = q.find_item_mut(clip).unwrap().1;
+        it.source_in = media + over - it.duration;
+    }
+    let source_in = |s: &Session| first.map(|c| s.active_sequence().unwrap().find_item(c).unwrap().1.source_in);
+    let before = source_in(&s);
+    s.execute("timeline.slip", json!({"clip": first[0].0, "deltaFrames": 5})).unwrap();
+    assert_eq!(source_in(&s), before);
 }
 
 /// With Extend Audio With Silence on, the selected end of a sound goes past its file by the keys as by the pointer, and

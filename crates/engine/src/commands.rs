@@ -814,6 +814,10 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
     }
     for (c, d) in deltas {
         let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
+        // a group held at nothing stays: a slip of 0 brings a clip a rounding past its media back to it
+        if dd == Tick::ZERO {
+            continue;
+        }
         match edit::slip(q, *c, dd, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
