@@ -93,6 +93,8 @@ const LOOK: std::time::Duration = std::time::Duration::from_millis(33);
 struct Progress {
     /// The job runs: it no longer waits for a free lane.
     begun: AtomicBool,
+    /// The job has made its result, which waits to be taken or is about to.
+    ended: AtomicBool,
     /// The job is to end where it is, keeping what it read ([`PeakJobResult::Retry`]).
     stop: AtomicBool,
     /// The source the job reads; `None` for one that opens the file.
@@ -307,19 +309,24 @@ impl PeakCache {
         if self.scan_settled(key, &identity) {
             return None;
         }
+        let (queue, progress) = self.job(key, asked, Some(identity.clone()))?;
+        // the retained part is as long as what was read so far: copied only for a job that is sent
         let resume = retained_resume(&self.partial, key, &identity);
-        let known = resume.as_ref().map(|(_, peaks)| peaks.clone()).unwrap_or_default();
-        let (queue, progress) = self.job(key, asked, Some(identity.clone()), known)?;
+        if let Some((_, peaks)) = &resume {
+            progress.made(peaks);
+        }
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             progress.begun.store(true, Ordering::Relaxed);
-            match source_peaks_outcome_from(&*src, stream, dur, resume, &|peaks| progress.made(peaks)) {
+            let result = match source_peaks_outcome_from(&*src, stream, dur, resume, &|peaks| progress.made(peaks)) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity) }),
                 ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(identity) },
-            }
+            };
+            progress.ended.store(true, Ordering::Relaxed);
+            result
         });
         None
     }
@@ -327,13 +334,7 @@ impl PeakCache {
     /// The queue for a new job of `key`, and what the job tells its progress to; `None` while one is on its way (or before
     /// the first pump). A clip a monitor asks for takes the place of the Timeline's job of it that still waits, and of
     /// the other clips' reads the monitors had asked for: those stop, to go on from there when they are asked for again.
-    fn job(
-        &self,
-        key: PeakKey,
-        asked: bool,
-        identity: Option<ScanIdentity>,
-        known: Vec<(f32, f32)>,
-    ) -> Option<(&JobQueue<PeakKey, PeakJobResult>, Arc<Progress>)> {
+    fn job(&self, key: PeakKey, asked: bool, identity: Option<ScanIdentity>) -> Option<(&JobQueue<PeakKey, PeakJobResult>, Arc<Progress>)> {
         let timeline = self.lane.existing()?;
         let monitors = self.asked.existing();
         let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -343,6 +344,10 @@ impl PeakCache {
         }
         let begun = progress.get(&key).is_some_and(|last| last.begun.load(Ordering::Relaxed));
         if monitors.is_some_and(|queue| queue.contains(&key)) || (timeline.contains(&key) && (!asked || begun)) {
+            return None;
+        }
+        // Looked at after the queues: a job can end after the pass's pump, and its result then waits for the next one.
+        if progress.get(&key).is_some_and(|last| last.ended.load(Ordering::Relaxed)) {
             return None;
         }
         let queue = if asked {
@@ -355,20 +360,24 @@ impl PeakCache {
         } else {
             timeline
         };
-        let new = Arc::new(Progress { identity, list: Mutex::new(known), ..Default::default() });
-        progress.insert(key, new.clone());
+        let new = Arc::new(Progress { identity, ..Default::default() });
+        // a job of the Timeline that began just as it was dropped above is not left to read on
+        if let Some(last) = progress.insert(key, new.clone()) {
+            last.stop.store(true, Ordering::Relaxed);
+        }
         Some((queue, new))
     }
 
     /// Opens the file of `key`'s item in a job a monitor asked for, for a later pass to read its sound.
     fn open(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, key: PeakKey) {
-        let Some((queue, progress)) = self.job(key, true, None, Vec::new()) else { return };
+        let Some((queue, progress)) = self.job(key, true, None) else { return };
         let (project, media, services) = (app.session.project.clone(), app.session.media.clone(), app.session.services.clone());
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             progress.begun.store(true, Ordering::Relaxed);
             media.source_for(&project, key.0, &*services);
+            progress.ended.store(true, Ordering::Relaxed);
             PeakJobResult::Opened
         });
     }
@@ -393,10 +402,9 @@ impl PeakCache {
         let PeakCache { shown, made_from, failed, partial, lane, asked, progress, .. } = self;
         let progress = progress.get_mut().unwrap_or_else(|e| e.into_inner());
         while let Some(done) = [&*lane, &*asked].into_iter().find_map(|lane| lane.existing()?.try_recv()) {
+            // a job's progress is kept until its result is here: no other job of the key is sent before
+            progress.remove(&done.key);
             if keep(done.key) {
-                if matches!(done.result, PeakJobResult::Made(_) | PeakJobResult::Failed { .. }) {
-                    progress.remove(&done.key);
-                }
                 take(shown, made_from, failed, partial, done.key, done.result);
             }
         }
@@ -772,7 +780,9 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: I
     if let Some(peaks) = peaks.media_peaks(app, Some(ctx), key, true) {
         return Some((peaks.list.clone(), true));
     }
-    if [&peaks.lane, &peaks.asked].into_iter().any(|lane| lane.existing().is_some_and(|queue| queue.contains(&key))) {
+    // a result that came after this pass's pump is taken by the next one
+    let coming = |queue: &JobQueue<PeakKey, PeakJobResult>| queue.contains(&key) || queue.counts().finished > 0;
+    if [&peaks.lane, &peaks.asked].into_iter().any(|lane| lane.existing().is_some_and(coming)) {
         ctx.request_repaint_after(LOOK);
     }
     peaks.so_far(app, key).map(|list| (list, false))

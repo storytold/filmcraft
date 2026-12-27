@@ -390,6 +390,8 @@ fn forgetting_a_waveform_drops_the_read_a_monitor_asked_for() {
         pump_peaks(&mut bench.app, &bench.ctx);
     }
     assert!(bench.app.tl.peaks.get((item, 0)).is_none());
+    bench.monitor_until(item, "the sound is read again", |shown| shown == peaks_of(40));
+    assert_eq!(file.reads.load(Ordering::SeqCst), 2, "from its start, not from where the dropped read ended");
 }
 
 #[test]
@@ -404,4 +406,33 @@ fn a_sound_the_timeline_and_a_monitor_show_is_read_once() {
     file.reading.set(true);
     bench.monitor_until(item, "the sound shows", |shown| shown == peaks_of(40));
     assert_eq!((file.reads.load(Ordering::SeqCst), file.opened_on.lock().unwrap().len()), (1, 1), "read once and opened once");
+}
+
+/// A read that ends after the pump of a pass: its result waits to be taken, and no second read is sent meanwhile.
+#[test]
+fn a_read_that_has_ended_is_not_sent_again_before_it_is_taken() {
+    let mut bench = Bench::new();
+    let (item, file) = bench.sound(40, Some(20));
+    bench.monitor_until(item, "what was read of the sound shows", |shown| shown > 0);
+    wait_for_the_read(&file);
+    file.reading.set(true);
+    let start = Instant::now();
+    while bench.app.tl.peaks.asked.existing().is_none_or(|queue| queue.counts().finished == 0) {
+        assert!(start.elapsed() < PATIENCE / 2, "the read ends");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // a second read would stop short of the end here
+    file.reading.set(false);
+    // the rest of a pass that pumped before the read ended
+    bench.app.tl.peaks.media_peaks(&bench.app, Some(&bench.ctx), (item, 0), true);
+    let shown = bench.app.tl.peaks.so_far(&bench.app, (item, 0)).map(|list| list.len());
+    assert_eq!(shown, Some(peaks_of(40)), "what was read stays on show");
+    file.reading.set(true);
+    let start = Instant::now();
+    while !bench.app.tl.peaks.asked.idle() {
+        assert!(start.elapsed() < PATIENCE / 2, "the monitor's reads end");
+        pump_peaks(&mut bench.app, &bench.ctx);
+    }
+    assert!(bench.app.tl.peaks.get((item, 0)).is_some(), "the whole waveform is kept");
+    assert_eq!(file.reads.load(Ordering::SeqCst), 1, "read once");
 }
