@@ -22,6 +22,7 @@
 //! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -869,10 +870,10 @@ pub struct QueueItem {
     pub reached: Option<f64>,
     /// The files at its names as its last run began.
     #[serde(skip)]
-    pub(crate) before: Vec<ReplacedFile>,
+    pub(crate) before: HashSet<ReplacedFile>,
     /// The files its runs wrote, as the last one left them ([`queue_replaces`]).
     #[serde(skip)]
-    pub(crate) left: Vec<ReplacedFile>,
+    pub(crate) left: HashSet<ReplacedFile>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -985,12 +986,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     discard_sidecar(s, true, Some(&sidecar));
                 }
             }
-            // what its run wrote is the item's own: the app need not ask before a retry writes it again. A run that ended
-            // before it wrote leaves the file that was there
-            let mut left = ReplacedFile::of(s, &s.export_queue.items[i]);
-            let it = &mut s.export_queue.items[i];
-            left.retain(|file| !it.before.contains(file) || it.left.contains(file));
-            it.left = left;
+            keep_written(s, i);
             finished_any = true;
         }
         // an encode started earlier without waiting is still running: waiting means seeing it
@@ -1012,7 +1008,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             return;
         };
-        s.export_queue.items[i].before = ReplacedFile::of(s, &s.export_queue.items[i]);
+        s.export_queue.items[i].before = ReplacedFile::of(s, &s.export_queue.items[i]).into_iter().collect();
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
@@ -1026,12 +1022,21 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Failed;
                 x.error = Some(e.to_string());
+                keep_written(s, i);
             }
         }
         if !wait {
             return;
         }
     }
+}
+
+/// Notes what the ended run of item `i` wrote as the item's own, so that the app need not ask before a retry writes it
+/// again. A run that ended before it wrote leaves the file that was there, which is not.
+fn keep_written(s: &mut Session, i: usize) {
+    let now = ReplacedFile::of(s, &s.export_queue.items[i]);
+    let it = &mut s.export_queue.items[i];
+    it.left = now.into_iter().filter(|file| !it.before.contains(file) || it.left.contains(file)).collect();
 }
 
 fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
@@ -1093,11 +1098,17 @@ fn replaced_files(s: &Session, project: &Project, seq: ItemId, settings: &Export
     } else if let Some(stills) = Stills::of(project, seq, settings) {
         let dir = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let prefix = file_name(&stills.prefix);
+        // the number of the still a file name ends with, and what is before it
+        let numbered = |name: &str| {
+            let body = name.strip_suffix(stills.ext.as_str())?.strip_suffix('.')?;
+            let (lead, digits) = body.split_at_checked(body.len().checked_sub(stills.digits as usize)?)?;
+            let number = digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse::<u64>().ok())??;
+            (number < stills.count).then(|| (lead.to_owned(), number))
+        };
+        // a file system may list an accent in another spelling than the path has it, and still take both for one name
+        let is_same = |number| s.services.file_size(&filmcraft_export::image_sequence_path(&settings.path, number, stills.count)).is_ok();
         let written = |name: &String| {
-            let name = name.to_lowercase();
-            let digits = name.strip_prefix(prefix.as_str()).and_then(|rest| rest.strip_suffix(stills.ext.as_str())?.strip_suffix('.'));
-            let digits = digits.filter(|d| d.len() == stills.digits as usize && d.bytes().all(|b| b.is_ascii_digit()));
-            digits.and_then(|d| d.parse::<u64>().ok()).is_some_and(|number| number < stills.count)
+            numbered(&name.to_lowercase()).is_some_and(|(lead, number)| lead == prefix || (!lead.is_ascii() && !prefix.is_ascii() && is_same(number)))
         };
         found.extend(folder_names(s, dir).into_iter().filter(written));
         found.sort();
@@ -1115,7 +1126,7 @@ fn replaced_files(s: &Session, project: &Project, seq: ItemId, settings: &Export
 
 /// A file an export would replace, as it was when this was made: another file under its name later, or the same one
 /// written again, is not equal to it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReplacedFile {
     pub path: String,
     /// Its size and modification time, `None` where the host does not tell them.
@@ -1342,8 +1353,8 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             job: None,
             error: None,
             reached: None,
-            before: Vec::new(),
-            left: Vec::new(),
+            before: HashSet::new(),
+            left: HashSet::new(),
             project: project.clone(),
         });
         ids.push(id);

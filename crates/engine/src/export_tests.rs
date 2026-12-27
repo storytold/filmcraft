@@ -193,6 +193,12 @@ fn resolve_names_the_files_an_export_would_replace() {
     assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav", "captionSidecar": "srt"})), json!(["clip.wav", "clip.srt"]));
     assert_eq!(replaces(json!({"path": dir.path("shot.png"), "format": "png", "range": range})), json!(["shot003.png", "shot009.png"]));
     assert_eq!(replaces(json!({"path": sound, "format": "mxf-opatom"})), json!([channel_name]));
+
+    // where the file system takes an accent written as one letter or as two for the same name, both find the still
+    std::fs::write(dir.path("cafe\u{301}004.png"), b"earlier").unwrap();
+    let same = Path::new(&dir.path("caf\u{e9}004.png")).exists();
+    let found = replaces(json!({"path": dir.path("caf\u{e9}.png"), "format": "png", "range": range}));
+    assert_eq!(found.as_array().unwrap().len(), usize::from(same), "{found}");
 }
 
 /// A retry need not ask about the file the item's own run left, only about another one, or that one written again.

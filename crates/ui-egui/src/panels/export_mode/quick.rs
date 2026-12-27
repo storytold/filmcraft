@@ -218,8 +218,9 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     }
     if go && !busy {
         let params = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
-        let agreed = app.ui.export.quick_agreed.take();
-        ask::start(app, ui.ctx(), ask::Start::Quick, params, agreed.as_ref());
+        // kept for after Cancel; another name or a changed file is not equal to it
+        let agreed = app.ui.export.quick_agreed.iter().cloned().collect();
+        ask::start(app, ui.ctx(), ask::Start::Quick, params, &agreed);
         close = true;
     }
     if close {

@@ -235,7 +235,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             }
         } else {
             let params = export_params(app);
-            ask::start(app, ui.ctx(), ask::Start::Export, params, None);
+            ask::start(app, ui.ctx(), ask::Start::Export, params, &Default::default());
         }
     }
     if send.get() && !locked {
@@ -243,7 +243,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
         }
-        ask::start(app, ui.ctx(), ask::Start::Queue, p, None);
+        ask::start(app, ui.ctx(), ask::Start::Queue, p, &Default::default());
     }
 }
 

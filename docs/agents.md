@@ -252,10 +252,10 @@ progress and stop it:
   `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
 - `export.resolve` with `checkFiles: true` lists in `replaces` the names of the files there now that the export would
   replace: its file or the stills of an image sequence, its caption file and the channel files of an OP-Atom MXF. With
-  `queued: true` it goes by the name `export.queue.add` would give the export, numbered if a queued one writes to it.
-  `file.exportMedia`, `export.quick` and `export.queue.add` never ask: a file with the name is replaced. The app's own
-  Export, Send to Queue and Quick Export ask first, and so do the queue's Start and Retry about files that were made or
-  changed since.
+  `queued: true` it goes by the name `export.queue.add` would give this one export, numbered if a queued one writes to
+  it; `sequences` and `ranges` are not looked at. Commands never ask, `export.queue.start` and `export.queue.retry`
+  included: a file with the name is replaced. In the app's window the Export, Send to Queue and Quick Export buttons ask
+  first, and so do the queue's Start and Retry buttons about files that were made or changed since.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).

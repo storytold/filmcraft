@@ -867,13 +867,17 @@ fn export_asks_before_it_replaces_a_file() {
     std::fs::write(&file, b"earlier").unwrap();
     d.click("export.button");
     assert!(d.app().session.jobs.is_empty(), "nothing is exported before the answer");
+    std::fs::write(&file, b"written while the question is open").unwrap();
+    d.click("export.replace.ok");
+    d.frames(2);
+    assert!(d.app().session.jobs.is_empty(), "the answer was about the file as it was");
     assert!(says(&d, "“clip.wav” already exists"), "the question names the file");
     assert!(says(&d, &format!("Folder: {}", d.dir.to_string_lossy())), "and the folder");
     d.snapshot("export-replace");
     d.ok("ui.key", json!({"key": "Enter"}));
     d.frames(2);
     assert!(!d.has("export.replace.ok") && d.app().session.jobs.is_empty(), "Enter is Cancel");
-    assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+    assert_eq!(std::fs::read(&file).unwrap(), b"written while the question is open");
 
     d.click("export.button");
     d.click("export.replace.ok");
@@ -913,6 +917,10 @@ fn the_queue_asks_about_files_made_or_changed_while_it_waited() {
     assert!(d.queue().iter().all(|item| item["status"] == "ready") && !d.app().session.export_queue.running);
     assert_eq!(std::fs::read(&second).unwrap(), b"made meanwhile");
     d.click("export.queue.start");
+    std::fs::write(&second, b"written while the question is open").unwrap();
+    d.click("export.replace.ok");
+    d.frames(2);
+    assert!(says(&d, "“clip_2.wav” already exists") && !d.app().session.export_queue.running, "asked again");
     d.click("export.replace.ok");
     d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
     assert!(std::fs::read(&second).unwrap().starts_with(b"RIFF"));
@@ -1000,8 +1008,11 @@ fn quick_export_asks_once_and_comes_back_after_cancel() {
     d.click("header.quickExport");
     d.click("quickExport.location");
     d.answer_pick(Picked::Saved { path: PathBuf::from(&file), file_type: None });
-    d.click("quickExport.go");
-    assert!(says(&d, "“quick.srt” already exists"));
-    assert!(!says(&d, "These files are replaced too"));
-    d.click("export.replace.cancel");
+    for _ in 0..2 {
+        d.click("quickExport.go");
+        assert!(says(&d, "“quick.srt” already exists"));
+        assert!(!says(&d, "These files are replaced too"));
+        d.click("export.replace.cancel");
+        d.frames(3);
+    }
 }

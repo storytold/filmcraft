@@ -3,7 +3,7 @@
 //!
 //! Automation ids: `export.replace.ok`, `export.replace.cancel`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
-/// The most files one question lists after the first.
-const NAMED: usize = 6;
+/// The most files one question lists after the first: enough for a 5.1 OP-Atom export with its caption file.
+const NAMED: usize = 7;
 
 /// An export command of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,9 +28,9 @@ pub(crate) enum Start {
 /// What Replace does.
 enum Asked {
     /// Starts an export, which replaces these files.
-    Export(Start, Value, Vec<ReplacedFile>),
+    Export(Start, Value, HashSet<ReplacedFile>),
     /// Runs a command that starts the queue, in which these exports replace these files.
-    Queue(&'static str, Value, Vec<(u64, Vec<ReplacedFile>)>),
+    Queue(&'static str, Value, Vec<(u64, HashSet<ReplacedFile>)>),
 }
 
 #[derive(Default)]
@@ -38,11 +38,12 @@ pub(crate) struct ExportAsk {
     question: Option<(DialogId, Asked)>,
     /// The files each queued export may replace, as they were when the user agreed: another file under the name of one is
     /// asked about again.
-    agreed: HashMap<u64, Vec<ReplacedFile>>,
+    agreed: HashMap<u64, HashSet<ReplacedFile>>,
 }
 
-/// Starts an export, or first asks when it would replace a file. `agreed` is a file the save dialog has asked about.
-pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, params: Value, agreed: Option<&ReplacedFile>) {
+/// Starts an export, or first asks when it would replace a file not `agreed` to: the save dialog or this question has
+/// asked about those, as they were then.
+pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, params: Value, agreed: &HashSet<ReplacedFile>) {
     // the engine knows what it will write; an export it refuses says why as it is run
     let mut check = params.clone();
     check["checkFiles"] = json!(true);
@@ -52,7 +53,8 @@ pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, p
     let path = resolved["settings"]["path"].as_str().unwrap_or_default();
     let names = resolved["replaces"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned);
     let files = ReplacedFile::beside(&app.session, path, names);
-    let open: Vec<_> = files.iter().filter(|file| Some(*file) != agreed).cloned().collect();
+    let open: Vec<_> = files.iter().filter(|file| !agreed.contains(*file)).cloned().collect();
+    let files = files.into_iter().collect();
     if open.is_empty() {
         run(app, start, params, files);
     } else {
@@ -66,12 +68,12 @@ pub(super) fn start_queue(app: &mut FilmcraftApp, ctx: &egui::Context, command: 
     let queue = &app.session.export_queue.items;
     app.export_ask.agreed.retain(|id, _| queue.iter().any(|item| item.id == *id));
     let replaces = queue_replaces(&app.session, params["id"].as_u64());
-    let mut files: Vec<ReplacedFile> = Vec::new();
+    let (mut files, mut seen) = (Vec::new(), HashSet::new());
     for (id, replaced) in &replaces {
         let agreed = app.export_ask.agreed.get(id);
         for file in replaced.iter().filter(|file| !agreed.is_some_and(|agreed| agreed.contains(file))) {
             // two exports may write one caption file
-            if !files.contains(file) {
+            if seen.insert(file.clone()) {
                 files.push(file.clone());
             }
         }
@@ -79,6 +81,7 @@ pub(super) fn start_queue(app: &mut FilmcraftApp, ctx: &egui::Context, command: 
     if files.is_empty() {
         super::queue::run(app, command, params);
     } else {
+        let replaces = replaces.into_iter().map(|(id, files)| (id, files.into_iter().collect())).collect();
         ask(app, ctx, &files, Asked::Queue(command, params, replaces));
     }
 }
@@ -107,7 +110,7 @@ fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, files: &[ReplacedFile], aske
 }
 
 /// Starts the export. `agreed` are the files the user agreed to replace.
-fn run(app: &mut FilmcraftApp, start: Start, params: Value, agreed: Vec<ReplacedFile>) {
+fn run(app: &mut FilmcraftApp, start: Start, params: Value, agreed: HashSet<ReplacedFile>) {
     let command = match start {
         Start::Export => "file.exportMedia",
         Start::Queue => "export.queue.add",
@@ -129,19 +132,20 @@ fn run(app: &mut FilmcraftApp, start: Start, params: Value, agreed: Vec<Replaced
     }
 }
 
-/// Every frame: acts on the answer to the question.
+/// Every frame: acts on the answer to the question. Replace looks again: a file made or changed while the question was
+/// open is asked about in turn.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some((id, _)) = &app.export_ask.question else { return };
     let Some(answer) = super::super::dialogs::host(ctx).with(|host| host.take_by_id::<StandardPrompt>(*id)) else { return };
     let Some((_, asked)) = app.export_ask.question.take() else { return };
     let replace = matches!(answer, DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed);
     match asked {
-        Asked::Export(start, params, files) if replace => run(app, start, params, files),
+        Asked::Export(start, params, files) if replace => self::start(app, ctx, start, params, &files),
         // back to where the name can be changed
         Asked::Export(Start::Quick, ..) => app.ui.export.quick_open = true,
         Asked::Queue(command, params, files) if replace => {
             app.export_ask.agreed.extend(files);
-            super::queue::run(app, command, params);
+            start_queue(app, ctx, command, params);
         }
         Asked::Export(..) | Asked::Queue(..) => {}
     }
