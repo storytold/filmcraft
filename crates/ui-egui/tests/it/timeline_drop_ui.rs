@@ -104,9 +104,13 @@ fn still(name: &str) -> PathBuf {
 
 /// A 0.5 s mono 48 kHz 16-bit WAV tone (audio only).
 fn tone(name: &str) -> PathBuf {
+    tone_of(name, 24_000)
+}
+
+/// A mono 48 kHz 16-bit WAV tone of `n` samples (audio only).
+fn tone_of(name: &str, n: u32) -> PathBuf {
     let p = fixture(name);
     let rate = 48_000u32;
-    let n = rate / 2;
     let mut data = Vec::with_capacity(n as usize * 2);
     for i in 0..n {
         let s = (f32::sin(2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32) * 0.5 * i16::MAX as f32) as i16;
@@ -368,6 +372,30 @@ impl Driver {
     }
 }
 
+impl Driver {
+    /// Hovers `paths` over A1, drops them there, and holds each A1 band against the clip it stood for.
+    fn assert_preview_matches_drop(&mut self, paths: &[PathBuf]) {
+        self.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+        self.frames(4);
+        let at = self.point_on_row("timeline.track.A1.target");
+        let hovered: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let (bands, _) = self.hover_files(at, &hovered, false);
+        assert_eq!(bands.len(), paths.len(), "one band a file, on A1: {bands:?}");
+        self.drop_files(at, paths);
+        self.frames(2);
+        let mut clips: Vec<_> = self.app().session.active_sequence().unwrap().audio_tracks[0].items.iter().map(|c| (c.start, c.id.0)).collect();
+        clips.sort();
+        let status = self.status();
+        assert_eq!(clips.len(), paths.len(), "status: {status}");
+        // `bands` is ordered by key: A1, A1.2, A1.3, the order of the files
+        for (band, (_, id)) in bands.values().zip(clips) {
+            let clip = self.element_rect(&format!("timeline.clip.{id}")).expect("the clip is drawn");
+            assert!((band[0] - clip[0]).abs() < 1.0, "the band starts where its clip does: {bands:?}, clip {clip:?}");
+            assert!((band[2] - clip[2]).abs() < 1.0, "the band is as long as its clip: {bands:?}, clip {clip:?}");
+        }
+    }
+}
+
 fn ids(bands: &std::collections::BTreeMap<String, [f64; 4]>) -> Vec<&str> {
     bands.keys().map(String::as_str).collect()
 }
@@ -424,6 +452,22 @@ fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
     let (bands, _) = d.hover_files(v1, &[&wav_path], false);
     assert_eq!(ids(&bands), ["timeline.dropPreview.A1"], "a WAV fills A1 only: {bands:?}");
     assert!(bands["timeline.dropPreview.A1"][2] < widths[0], "the tone's half second is shorter than the movie: {bands:?}");
+}
+
+/// Sounds that end between two frames are placed up to the next one, so their preview is too, and each
+/// following file starts there. The same holds for a movie's sound where there is no video track.
+#[test]
+fn os_file_hover_previews_sounds_where_they_are_placed() {
+    let mut d = Driver::new_sequence();
+    // 12.4 frames at 24 fps
+    let sounds: Vec<PathBuf> = ["preview_end_a.wav", "preview_end_b.wav", "preview_end_c.wav"].into_iter().map(|n| tone_of(n, 24_800)).collect();
+    d.assert_preview_matches_drop(&sounds);
+
+    // 10 frames at 24 fps are 10.4 frames at 25 fps
+    d.exec("file.newSequence", json!({"name":"Sound only","width":64,"height":36,"fps":25,"video":0}));
+    d.app().session.prefs.timeline.clip_mismatch_warning = false;
+    let movies = [movie("preview_end_a.mov", 10, true), movie("preview_end_b.mov", 10, true)];
+    d.assert_preview_matches_drop(&movies);
 }
 
 /// With Import image sequences on, a lone numbered still previews at the length of the sequence it

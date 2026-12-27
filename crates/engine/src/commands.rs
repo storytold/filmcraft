@@ -990,7 +990,9 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
             Err(e) => return Err(e.into()),
             Ok(x) => {
                 any = true;
-                if x.abs() < d.abs() {
+                // an Out edge past its media's end is pulled back further than asked: its partners go with it
+                let pulled_back = edge == Edge::Out && x < Tick::ZERO && x < d;
+                if x.abs() < d.abs() || pulled_back {
                     d = x;
                 }
             }
@@ -1000,6 +1002,17 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
         return Err(edit::EditError::Locked.into());
     }
     Ok(d)
+}
+
+/// How far a trim of `edge` moved the trimmed clip, from its range `before` and its length `after`:
+/// an edge already past the end of its media is pulled back to it, further than the delta asked for,
+/// so the reply names the move that was made. `fallback` when the clip is not found.
+fn applied_trim_delta(before: Option<TimeRange>, after: Option<Tick>, edge: Edge, fallback: Tick) -> Tick {
+    match (before, after, edge) {
+        (Some(b), Some(a), Edge::In) => b.duration - a,
+        (Some(b), Some(a), Edge::Out) => a - b.duration,
+        _ => fallback,
+    }
 }
 
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's
@@ -1550,6 +1563,17 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
+    // `sin` is in the time of the root media (a nested subclip's parent is a subclip too), whose end counts: a
+    // subclip's own end is a chosen point in it, as an Out mark is
+    let media_end = match &pi.kind {
+        ItemKind::Subclip { range, .. } => {
+            s.project.resolve_media(item).and_then(|(root, _, _)| s.project.item(root)).map_or(range.end(), |m| full_duration(s, m))
+        }
+        _ => full,
+    };
+    // a sound alone: no picture is placed, because none was asked for or the item has none (a
+    // video track named or targeted places nothing for a sound)
+    let end = if v.is_none() || !has_video { sound_end(rate, (at, end), dur, media_end - sin) } else { end };
     let dur = end - at;
     let ids = place_item(
         s,
@@ -1565,6 +1589,20 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         },
     )?;
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where a sound placed alone at `at` (on a frame) ends, given `end`, its end rounded to the nearest frame. One asked
+/// for (`dur`) to the end of its media, which has `room` left after the source In, ends on the first frame at or after
+/// it: the nearest one can be the frame before, which cuts the last milliseconds off. A shorter one keeps `end`.
+/// The Timeline's drop preview asks this too, so it shows what is placed.
+pub fn sound_end(rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
+    if dur < room {
+        return end;
+    }
+    let media_end = Tick(at.0.saturating_add(room.0));
+    let on_frame = rate.snap(media_end);
+    let whole = if on_frame < media_end { rate.tick_of(rate.frame_at(media_end).saturating_add(1)) } else { on_frame };
+    end.max(whole)
 }
 
 /// Most items one `timeline.place` with `items` takes: a larger list is refused, not cut.
@@ -3635,7 +3673,8 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     }
-                    Ok(dd)
+                    let after = q.find_item(c).map(|(_, i)| i.duration);
+                    Ok(applied_trim_delta(before, after, edge, dd))
                 });
                 s.command_origin = outer;
                 Ok(json!({"delta": applied?.0}))
