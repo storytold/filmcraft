@@ -6,9 +6,9 @@ size, the view's keyframes as a working set, the stabilization's own effect — 
 gyro stream stabilizing the live view (FlowState and its types, Direction Lock, Horizon Lock) —
 and the bake: the MediaSDK stitching a recording into an equirectangular master in the
 background — and the export, which renders the timeline through the same plan, the reframed
-view and its keyframes included. Phase 7's first step is in: **Tiny Planet and Crystal Ball** as
-the viewfinder's planet views (below). Per-model lens calibration and a Flat view over a baked
-equirect master are later phases (below).
+view and its keyframes included. Phase 7's first steps are in: **Tiny Planet and Crystal Ball** as
+the viewfinder's planet views, and the **per-model lens calibration** (both below). A Flat view
+over a baked equirect master is a later phase (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -18,7 +18,7 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 
 | Piece | Place |
 | --- | --- |
-| Recognition, `.lrv` proxies, pair stitching, the SDK bindings | `crates/media` (`insta360`), `crates/mediasdk`, `crates/metadatasdk` |
+| Recognition, `.lrv` proxies, pair stitching, the SDK bindings, the per-model calibration (`MODEL_CALIB`, `model_max_angle`) | `crates/media` (`insta360`), `crates/mediasdk`, `crates/metadatasdk` |
 | The clip's view model (`Insta360Interpret`, `Param` angles, `ViewPose`, `pose_at`) | `crates/project/src/insta360.rs`, stored per clip as `TrackItem::insta360` |
 | The live reprojection (GPU `FxOp::Reproject`, the fused layout, the output size) | `crates/render`, `crates/gpu` (`fx.wgsl`) |
 | The commands and the preset table | `crates/engine/src/insta360.rs` |
@@ -31,12 +31,14 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
 | The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
 | A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/media/src/insta360.rs` (the planet views' polar mapping), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/media/src/insta360.rs` (the planet views' polar mapping, the per-model calibration), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
-from before the feature loads unchanged. The media-level `Interpretation::insta360` stays as the
+from before the feature loads unchanged. The media-level `Interpretation::insta360` is the
 fallback — a clip without its own view reads its media's — which is also what the Source monitor
-and same-name files from different folders use.
+and same-name files from different folders use; the import **seeds** it with the recording's
+camera model's lens calibration ([The per-model calibration](#the-per-model-calibration-phase-7)),
+so a fresh clip reprojects through the camera's own lens from the first frame.
 
 ## Naming
 
@@ -68,8 +70,32 @@ panel's and the row's), `find_preset` and the tests:
 | Tiny Planet / Crystal Ball | the mode, yaw 0, pitch 0, FOV 90 (the planet views below) |
 
 The numbers are Studio's own preset values, reproduced clean-room through the port plan's table;
-the per-model XML profiles in Studio's `data` directory stay for phase 7's per-model calibration.
-The FOV limits are the model's: 30–150° (`FOV_MIN`/`FOV_MAX`), pitch clamped to ±89°.
+the per-model lens calibration is a separate table of Studio's own (below). The FOV limits are the
+model's: 30–150° (`FOV_MIN`/`FOV_MAX`), pitch clamped to ±89°.
+
+## The per-model calibration (phase 7)
+
+The equidistant warp calibrates through the view's `max_angle_deg` — the camera model's own lens
+half-angle, the Distortion control. Studio carries it as a **compiled per-model table** in its
+`studio_worker.dll`: 35 records whose calibration-angle column runs 91° (the first 360 cameras) to
+100° (the newest), paired row-for-row with the camera-name list the recordings' EXIF carries — the
+only exact 35↔35 match in the binary. [`MODEL_CALIB`](../../crates/media/src/insta360.rs)
+reproduces that table clean-room: every name on it in both the canonical spelling metadatasdk's
+`camera_type` matches and the EXIF spelling the camera's own files carry, plus the Antigravity A1
+in both spellings — 39 entries, 91° to 100°. `model_max_angle(camera)` resolves a recording's
+camera type, case aside; a model the table does not carry — the PanoClip lens accessory, a file
+whose metadata names no camera — keeps the generic 95° ([`MAX_ANGLE_DEG`]). The X3's 94° is the
+table's; the port plan's "X3's 95°" came from lens-spec research, not this table.
+
+**The import seeds the media's view** with it (`recording_view` in
+[`crates/engine/src/insta360.rs`](../../crates/engine/src/insta360.rs)): a recording the
+MetaDataSDK reads carries `Interpretation::insta360` whose pose is its model's calibration —
+Studio's out-of-box behaviour. A clip that grows a view (`clip.360View`, the keyframe commands)
+**inherits** that calibration into its own `Insta360Interpret` (`fresh_view`); `clip.360Distortion`
+then overrides it with the clip's own. `clip.360Info` reports the **effective** calibration — the
+clip's own when it has one, the media's otherwise — which is what the warp calibrates through
+either way and what the Reframe panel's Distortion field shows. A file the SDK cannot parse — the
+tests' fake `.insv`s, a baked master — seeds no view and stands on the generic constant.
 
 ## The planet views (phase 7)
 
@@ -198,10 +224,9 @@ keyframe times differ, and the Equirect export plays.
 
 ## Hooks the later phases build on
 
-- **Phase 7 (polish):** Tiny Planet and Crystal Ball are in (above); what stays is the generic
-  equidistant calibration (`calib_max_angle_deg`, the X3's 95°) yielding to per-model XML
-  profiles, and a Flat view over a baked equirect master — sampling the equirect picture back
-  into a perspective, the same calibration's work.
+- **Phase 7 (polish):** Tiny Planet and Crystal Ball and the per-model lens calibration are in
+  (above); what stays is a Flat view over a baked equirect master — sampling the equirect picture
+  back into a perspective, the calibration's work — and the CameraSDK's USB live view.
 
 ## Checking it by hand
 

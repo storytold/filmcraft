@@ -83,6 +83,22 @@ pub(crate) fn fill_gyro(path: &Path) -> Option<filmcraft_media::gyro::GyroTrack>
     (!track.is_empty()).then_some(track)
 }
 
+/// The media-level view a 360 recording's import seeds: the camera the metadata names
+/// calibrating its lenses ([`insta360::model_max_angle`], the generic constant for a model the
+/// per-model table does not carry) over the default Flat view — the recording's own lens
+/// calibration as its picture's, so a clip without its own view reprojects through it (the
+/// renderer's media fallback, `view_of`) and a clip that grows one inherits it ([`media_calib`]).
+/// None for a file that is not a 360 recording or that the MetaDataSDK does
+/// not read: such a file seeds no view, and stands as the raw fused picture it is.
+pub(crate) fn recording_view(path: &Path) -> Option<insta360::Insta360View> {
+    if !insta360::is_360(&path.to_string_lossy()) {
+        return None;
+    }
+    let meta = filmcraft_metadatasdk::parse(path).ok()?;
+    let angle = insta360::model_max_angle(&meta.camera_type);
+    Some(insta360::Insta360View { pose: insta360::ViewPose { max_angle_deg: angle, ..Default::default() } })
+}
+
 /// A 360 clip whose recording has no gyro track — a project saved before the track existed —
 /// gets one filled lazily, in its own undo step: the clip's file is resolved and its IMU stream
 /// integrated into the item ([`fill_gyro`]). A clip whose source is not a file, or whose file
@@ -807,10 +823,11 @@ fn clip_360_keyframe_add(s: &mut Session, p: &Value) -> Result<Value> {
     let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
     let at = time_p(s, p, "");
     let ph = s.playhead();
+    let calib = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| media_calib(s, it));
     s.edit_sequence_as(CMD, None, |q, _, _| {
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
         let t = clip_time(at, ph, it);
-        let v = it.insta360.get_or_insert_with(Default::default);
+        let v = it.insta360.get_or_insert_with(|| fresh_view(calib));
         for prm in view_params_mut(v) {
             prm.add_keyframe(t);
         }
@@ -987,9 +1004,24 @@ fn clip_360_info(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(read360(s, c, p))
 }
 
+/// The lens calibration the clip's media carries: the per-model one the import seeded from the
+/// camera ([`recording_view`]), `None` for media the import seeded no view for.
+fn media_calib(s: &Session, it: &TrackItem) -> Option<f32> {
+    s.project.resolve_media(it.item)?.1.interpret.insta360.as_ref().map(|v| v.pose.max_angle_deg)
+}
+
+/// A 360 clip's view as the commands create it: the default interpretation seeded with the
+/// recording's own lens calibration when its media carries one — a clip that grows a view
+/// starts from its camera's calibration, not the generic one. Resolved before the edit
+/// ([`media_calib`]), whose closure has no Project to resolve the media inside.
+fn fresh_view(calib: Option<f32>) -> Insta360Interpret {
+    Insta360Interpret { calib_max_angle_deg: calib.unwrap_or(insta360::MAX_ANGLE_DEG), ..Default::default() }
+}
+
 /// One gesture's edit into a 360 clip's interpretation: `at`/`ph` resolve the clip time (as
 /// `effects.setParam` pins its keyframes), the merge key shares the undo step with the gesture's
-/// earlier writes.
+/// earlier writes. A view the edit creates inherits the recording's lens calibration
+/// ([`fresh_view`]).
 fn edit_view(
     s: &mut Session,
     label: &str,
@@ -999,10 +1031,11 @@ fn edit_view(
     ph: Tick,
     f: impl FnOnce(&mut Insta360Interpret, Tick) -> Result<()>,
 ) -> Result<()> {
+    let calib = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| media_calib(s, it));
     s.edit_sequence_as(label, merge, |q, _, _| {
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
         let t = clip_time(at, ph, it);
-        let v = it.insta360.get_or_insert_with(Default::default);
+        let v = it.insta360.get_or_insert_with(|| fresh_view(calib));
         f(v, t)
     })
 }
@@ -1028,7 +1061,10 @@ fn stab_mode_name(mode: StabMode) -> &'static str {
 
 /// `clip.360Info`'s reading: the clip's interpretation at `time` when named, else the playhead
 /// pinned to the clip. The angles are the parameters' own at that time — the reorient base
-/// rides on top of them at render, never in the keys.
+/// rides on top of them at render, never in the keys. The lens calibration is the clip's
+/// effective one: its own view's, or the media's when the clip has none (the per-model
+/// calibration the import seeded, [`recording_view`]) — what the warp calibrates through either
+/// way.
 fn read360(s: &Session, c: ClipId, p: &Value) -> Value {
     let Some((_, it)) = s.active_sequence().and_then(|q| q.find_item(c)) else {
         return json!({ "clip": c.0 });
@@ -1036,6 +1072,7 @@ fn read360(s: &Session, c: ClipId, p: &Value) -> Value {
     let t = clip_time(time_p(s, p, ""), s.playhead(), it);
     let default = Insta360Interpret::default();
     let v = it.insta360.as_ref().unwrap_or(&default);
+    let calib = it.insta360.as_ref().map(|v| v.calib_max_angle_deg).or_else(|| media_calib(s, it)).unwrap_or(insta360::MAX_ANGLE_DEG);
     json!({
         "clip": c.0,
         "time": t.0,
@@ -1053,7 +1090,7 @@ fn read360(s: &Session, c: ClipId, p: &Value) -> Value {
             HorizonLock::Lock45 => "lock45",
         },
         "out": { "width": v.out_w, "height": v.out_h },
-        "calibMaxAngleDeg": f64::from(v.calib_max_angle_deg),
+        "calibMaxAngleDeg": f64::from(calib),
         "flowstate": v.flowstate,
         "stabMode": stab_mode_name(v.stab_mode),
         "directionLock": v.direction_lock,
@@ -1586,5 +1623,42 @@ mod cmd_tests {
         s.execute("clip.360Stabilization", json!({ "clip": c.0, "mode": "fpv" })).unwrap();
         assert!(s.history.undo.len() > undo0, "the flags still edit");
         assert_eq!(gyro_of(&s, media_id).unwrap().orientations.len(), n0);
+    }
+
+    /// The import seeds a 360 recording's media with its camera model's lens calibration —
+    /// Studio's out-of-box behaviour — and a clip that grows a view inherits it; the clip's own
+    /// calibration, once set, wins. A file the MetaDataSDK cannot parse seeds no view, and the
+    /// generic constant stands.
+    #[test]
+    fn the_calibration_seeds_the_media_and_the_clip_inherits() {
+        // the fake recording: a file the SDK cannot read seeds no view
+        let dir = tmp_dir("insta360-calib");
+        let fake = dir.join("VID_20260730_084643_00_001.insv");
+        make_movie(&fake, DemoScene::Aurora, 32, 32, 8);
+        let (mut s, items, seq) = session_with(&[&fake]);
+        let media = s.project.item(items[0]).unwrap().as_media().unwrap();
+        assert!(media.interpret.insta360.is_none(), "a file the SDK cannot read seeds no view");
+        let c = clip_of(&s, seq);
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["calibMaxAngleDeg"], json!(insta360::MAX_ANGLE_DEG), "the generic constant stands");
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 30.0 })).unwrap();
+        assert_eq!(view_of_clip(&s, seq).calib_max_angle_deg, insta360::MAX_ANGLE_DEG, "the fresh view keeps the generic constant");
+
+        let Ok(path) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
+        let (mut s, items, seq) = session_with(&[Path::new(&path)]);
+        let media = s.project.item(items[0]).unwrap().as_media().unwrap();
+        let seeded = media.interpret.insta360.as_ref().expect("the import seeds the recording's view");
+        assert_eq!(seeded.pose.max_angle_deg, 94.0, "the test recording is an Insta360 X3");
+        let c = clip_of(&s, seq);
+        // before the clip has a view of its own, the info reads the media's calibration
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["calibMaxAngleDeg"], json!(94.0));
+        // the clip grows a view: it inherits the camera's calibration
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 30.0 })).unwrap();
+        assert_eq!(view_of_clip(&s, seq).calib_max_angle_deg, 94.0, "the fresh view inherits the media's calibration");
+        // the clip's own calibration wins over the media's
+        s.execute("clip.360Distortion", json!({ "clip": c.0, "maxAngleDeg": 100.0 })).unwrap();
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["calibMaxAngleDeg"], json!(100.0));
     }
 }

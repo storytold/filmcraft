@@ -120,7 +120,8 @@ pub struct ViewPose {
     pub roll: f32,
     pub fov_deg: f32,
     /// The equidistant projection's half-angle the lenses are calibrated through (the
-    /// distortion control): the X3's 95°, clamped by the warp.
+    /// distortion control): the camera model's own ([`MODEL_CALIB`]) or the generic
+    /// constant, clamped by the warp.
     #[serde(default = "default_max_angle")]
     pub max_angle_deg: f32,
     /// The canvas a Flat view is reprojected into, `0` in either half following the fused
@@ -141,10 +142,68 @@ fn default_max_angle() -> f32 {
     MAX_ANGLE_DEG
 }
 
-/// The X3's equidistant half-angle in degrees, and the limits the warp clamps it to.
+/// The generic equidistant half-angle in degrees — the calibration a model the per-model
+/// table ([`MODEL_CALIB`]) does not carry keeps — and the limits the warp clamps it to.
 pub const MAX_ANGLE_DEG: f32 = 95.0;
 pub const MAX_ANGLE_DEG_MIN: f32 = 50.0;
 pub const MAX_ANGLE_DEG_MAX: f32 = 120.0;
+
+/// The equidistant half-angle each Insta360 model's lenses are calibrated through, in degrees —
+/// Studio's per-model lens calibration, reproduced clean-room from its compiled table: the
+/// calibration-angle column of Studio's per-model profile table runs 91° (the first 360
+/// cameras) to 100° (the newest) down the model list, and these are that column beside the
+/// names the camera's metadata reports — the canonical model names, the EXIF spellings the
+/// camera's own files carry included. The row-to-name pairing is Studio's own list order; a
+/// model the table does not carry — the PanoClip lens accessory, a file whose metadata names
+/// no camera — keeps [`MAX_ANGLE_DEG`].
+pub const MODEL_CALIB: &[(&str, f32)] = &[
+    ("Insta360 4K", 91.0),
+    ("air", 92.0),
+    ("Insta360 Ace", 92.0),
+    ("Insta360 Ace Pro", 92.5),
+    ("Insta360 Nano", 92.5),
+    ("Insta360 Air", 92.5),
+    ("Insta360 ONE", 92.5),
+    ("Insta360 Lite", 92.8),
+    ("Insta360 Nano S", 93.0),
+    ("Insta360 One2", 93.0),
+    ("Insta360 ONE X", 93.0),
+    ("Insta360 EVO", 93.5),
+    ("Insta360 Go", 93.5),
+    ("Insta360 OneR", 93.5),
+    ("Insta360 ONE R", 93.5),
+    ("Insta360 ONE X2", 93.5),
+    ("Insta360 ONE H", 93.5),
+    ("Insta360 GO 2", 93.8),
+    ("Insta360 OneRS", 94.0),
+    ("Insta360 ONE RS", 94.0),
+    ("Insta360 Sphere", 94.0),
+    ("Insta360 X3", 94.0),
+    ("Insta360 GO 3", 94.2),
+    ("Insta360 PC", 94.5),
+    ("Insta360 X4", 94.5),
+    ("Insta360 DM", 95.0),
+    ("Insta360 GO 3S", 95.0),
+    ("Insta360 Ace Pro 2", 95.0),
+    ("Insta360 X5", 95.0),
+    ("Insta360 X4 Air", 95.0),
+    ("Insta360 GO Ultra", 96.0),
+    ("Insta360 DFP", 96.0),
+    ("Insta360 GTR", 98.0),
+    ("Antigravity A1", 100.0),
+    ("Insta360 Antigravity A1", 100.0),
+    ("Insta360 X6", 100.0),
+    ("Insta360 Luna Ultra", 100.0),
+    ("Insta360 Luna Pro", 100.0),
+    ("Insta360 Ace Pro 3", 100.0),
+];
+
+/// The equidistant calibration half-angle the camera `camera` (a recording's metadata
+/// `camera_type`) calibrates its lenses through, in degrees: the per-model table's entry for
+/// the name, case aside, else [`MAX_ANGLE_DEG`] — a model the table does not carry.
+pub fn model_max_angle(camera: &str) -> f32 {
+    MODEL_CALIB.iter().find(|(name, _)| name.eq_ignore_ascii_case(camera)).map_or(MAX_ANGLE_DEG, |(_, angle)| *angle)
+}
 
 impl Default for ViewPose {
     fn default() -> Self {
@@ -168,7 +227,8 @@ impl Insta360View {
 }
 
 /// The equidistant projection's half-angle each fisheye covers: the lenses see 190° apiece
-/// (95° either side of the lens axis), the X3's calibration constant.
+/// (95° either side of the lens axis) — the generic calibration, in radians, that a model
+/// [`MODEL_CALIB`]'s table does not carry keeps.
 pub const MAX_ANGLE: f32 = 95.0_f32.to_radians();
 
 /// The sphere direction a Flat view's pixel looks along, camera space:
@@ -308,6 +368,29 @@ mod tests {
         assert_eq!(lrv_sidecar(front).as_deref(), Some(sidecar));
         assert_eq!(lrv_sidecar(rear).as_deref(), Some(sidecar));
         assert_eq!(lrv_sidecar(Path::new("Scene 01.insv")), None);
+    }
+
+    // ---- the per-model lens calibration
+
+    /// A model the table carries resolves to its angle — case aside, and through the EXIF
+    /// spellings the camera's files carry — and a model it does not keeps the generic one.
+    #[test]
+    fn the_model_calibration_resolves_the_cameras() {
+        assert_eq!(model_max_angle("Insta360 X3"), 94.0);
+        assert_eq!(model_max_angle("Insta360 X4"), 94.5);
+        assert_eq!(model_max_angle("insta360 x4"), 94.5, "the case is aside");
+        assert_eq!(model_max_angle("Insta360 One2"), 93.0, "the ONE X's EXIF spelling");
+        assert_eq!(model_max_angle("Insta360 ONE X"), 93.0);
+        assert_eq!(model_max_angle("Insta360 GO 2"), 93.8);
+        assert_eq!(model_max_angle("Antigravity A1"), 100.0);
+        assert_eq!(model_max_angle("Insta360 X6"), 100.0);
+        assert_eq!(model_max_angle("Insta360 PanoClip"), MAX_ANGLE_DEG, "a model the table does not carry");
+        assert_eq!(model_max_angle(""), MAX_ANGLE_DEG);
+        assert_eq!(model_max_angle("GoPro"), MAX_ANGLE_DEG);
+        // every entry stays inside the warp's clamp
+        for (name, angle) in MODEL_CALIB {
+            assert!((*angle).clamp(MAX_ANGLE_DEG_MIN, MAX_ANGLE_DEG_MAX) == *angle, "{name}: {angle}");
+        }
     }
 
     // The warp math on a fused 64×32 frame: the front circle is centred (16, 16) and the

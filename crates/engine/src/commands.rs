@@ -1165,6 +1165,11 @@ fn import_source(
     // own undo step; a file that is not a 360 recording, or whose stream the SDK does not read,
     // carries none
     let gyro = crate::insta360::fill_gyro(std::path::Path::new(path));
+    // and a 360 recording's media carries its camera model's lens calibration as its view's:
+    // a clip without its own view reprojects through the camera's own calibration — Studio's
+    // out-of-box behaviour — and one that grows a view inherits it. A file the SDK does not
+    // read seeds no view, and stands as the raw fused picture it is.
+    let media_view = crate::insta360::recording_view(std::path::Path::new(path));
     let origin = record.clone();
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
@@ -1185,7 +1190,7 @@ fn import_source(
             ItemKind::Media(Box::new(MediaClip {
                 media: MediaRef::File { path: path_s },
                 info,
-                interpret: filmcraft_project::Interpretation { gyro, ..Default::default() },
+                interpret: filmcraft_project::Interpretation { gyro, insta360: media_view, ..Default::default() },
                 mark_in: None,
                 mark_out: None,
                 markers: vec![],

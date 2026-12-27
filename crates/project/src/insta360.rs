@@ -89,7 +89,8 @@ pub struct Insta360Interpret {
     #[serde(default)]
     pub out_h: u32,
     /// The lens calibration's equidistant half-angle, degrees (the distortion control):
-    /// the X3's 95°.
+    /// the camera model's own — a clip's view is seeded with its recording's
+    /// ([`filmcraft_media::insta360::MODEL_CALIB`]) — else the generic constant.
     #[serde(default = "default_max_angle")]
     pub calib_max_angle_deg: f32,
     /// FlowState Stabilization.
