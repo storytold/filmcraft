@@ -801,16 +801,21 @@ struct Headset {
     broken: AtomicBool,
     played: std::sync::atomic::AtomicU64,
     opens: AtomicUsize,
+    /// The first sample the last stream was given to play.
+    first: std::sync::Mutex<f32>,
 }
 
 impl AudioOut for Arc<Headset> {
-    fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+    fn start(&mut self, mut fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
         self.opens.fetch_add(1, Ordering::Relaxed);
         if self.broken.load(Ordering::Relaxed) {
             return Err("device unavailable".into());
         }
         self.played.store(0, Ordering::Relaxed);
         self.lost.store(false, Ordering::Relaxed);
+        let mut buf = [0.0; 2048];
+        fill(&mut buf, 2);
+        *self.first.lock().unwrap() = buf[0];
         Ok(48_000)
     }
     fn stop(&mut self) {}
@@ -828,12 +833,34 @@ struct Take {
     ctx: egui::Context,
     headset: Arc<Headset>,
     discards: Arc<AtomicUsize>,
+    /// The first sample of the stream opened at time 0.
+    at_zero: f32,
+}
+
+/// The level of [`ramp_session`]'s sound at `seconds`: every time has its own.
+fn ramp(seconds: f64) -> f64 {
+    0.1 + 0.05 * seconds
+}
+
+/// Eight seconds of sound on A2 whose level tells where on the timeline it is from.
+fn ramp_session() -> Session {
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
+    let inter: Vec<f32> = (0..48_000 * 8).flat_map(|i| [ramp(f64::from(i) / 48_000.0) as f32; 2]).collect();
+    let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, 48_000).into();
+    let item = filmcraft_engine::commands::import_bytes(&mut session, "/ramp.wav", bytes, None).unwrap();
+    session.execute("timeline.place", json!({"item":item.0,"audioTrack":"A2","seconds":0.0})).unwrap();
+    session
 }
 
 impl Take {
     fn start() -> Self {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
+        Self::on(session)
+    }
+
+    fn on(mut session: Session) -> Self {
         let discards = Arc::new(AtomicUsize::new(0));
         session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
         session.set_playhead(Tick::ZERO);
@@ -844,7 +871,15 @@ impl Take {
         app.set_now_for_test(10.0);
         app.play(1.0);
         app.end_preroll(10.0);
-        Self { app, ctx: egui::Context::default(), headset, discards }
+        let at_zero = *headset.first.lock().unwrap();
+        Self { app, ctx: egui::Context::default(), headset, discards, at_zero }
+    }
+
+    /// The last opened stream of a [`ramp_session`] starts with the sound of where the playhead is.
+    fn assert_heard_from_the_playhead(&self) {
+        let level = f64::from(*self.headset.first.lock().unwrap()) / f64::from(self.at_zero) * ramp(0.0);
+        let (heard, shown) = ((level - ramp(0.0)) / (ramp(1.0) - ramp(0.0)), self.app.session.playhead().seconds());
+        assert!((heard - shown).abs() < 0.2, "the output plays the sound of {heard} s, the playhead shows {shown} s");
     }
 
     fn step(&mut self, now: f64) {
@@ -870,12 +905,13 @@ impl Take {
 /// An output that pauses for less than a stall and then plays again: the microphone did not pause.
 #[test]
 fn an_output_that_pauses_in_the_middle_of_a_take_does_not_shift_it() {
-    let mut take = Take::start();
+    let mut take = Take::on(ramp_session());
     let synced = take.discards.load(Ordering::Relaxed);
     take.headset.played.store(48_000, Ordering::Relaxed);
     take.assert_in_step(11.0);
     let opens = take.headset.opens.load(Ordering::Relaxed);
     take.assert_in_step(11.5);
+    take.assert_heard_from_the_playhead();
     take.headset.played.store(24_000, Ordering::Relaxed);
     take.assert_in_step(12.0);
     assert!(take.app.playback.audio_clock, "the sound is back");
@@ -926,6 +962,23 @@ fn an_output_that_keeps_failing_to_open_in_a_take_does_not_shift_it() {
     }
     assert!(take.headset.opens.load(Ordering::Relaxed) >= opens + 8, "premise: it was retried");
     take.end();
+}
+
+/// A retry comes a while after the last frame shown: sound and picture both start from where the clock got to.
+#[test]
+fn a_retried_output_plays_the_sound_of_the_frame_shown() {
+    let mut take = Take::on(ramp_session());
+    take.app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.headset.lost.store(true, Ordering::Relaxed);
+    take.step(11.25);
+    let (opens, held) = (take.headset.opens.load(Ordering::Relaxed), take.app.session.playhead());
+    take.step(11.75 + AUDIO_RETRY_S);
+    assert_eq!(take.headset.opens.load(Ordering::Relaxed), opens + 1, "premise: it was retried");
+    assert!(take.app.session.playhead() > held, "premise: the clock ran on while the output was gone");
+    take.assert_heard_from_the_playhead();
+    take.app.stop();
 }
 
 /// Loop does not restart a take at the Out point: that dropped everything recorded.

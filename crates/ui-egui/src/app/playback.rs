@@ -225,9 +225,11 @@ impl FilmcraftApp {
         }
     }
 
+    /// Open the output with the sound from the clock's anchor, which the caller has set.
     pub(super) fn start_audio(&mut self, now: f64) {
         let Some(seq_id) = self.session.state.active_sequence else { return };
-        let start_tick = self.session.playhead();
+        // not the playhead: that is the last frame shown, and the clock can have run on since
+        let start_tick = self.playback.anchor_tick;
         self.release_scrub_output();
         let Some(a) = self.audio.as_mut() else { return };
         let mut sr = a.sample_rate();
