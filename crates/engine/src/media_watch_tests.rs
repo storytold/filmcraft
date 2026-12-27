@@ -486,52 +486,6 @@ fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an
     assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
 }
 
-/// Auto Reframe keeps where it found the subject. A file rendered again may show it elsewhere: the framing is then
-/// that of a session that never saw the old picture.
-#[test]
-fn auto_reframe_looks_again_when_the_file_changes() {
-    // a white square on black, on one side of a 320 x 180 picture
-    let draw = |path: &std::path::Path, x: u32| {
-        let square = |px: u32, py: u32| (x..x + 50).contains(&px) && (65..115).contains(&py);
-        image::RgbaImage::from_fn(320, 180, |px, py| image::Rgba(if square(px, py) { [255; 4] } else { [0, 0, 0, 255] })).save(path).unwrap();
-    };
-    let portrait = |path: &std::path::Path| {
-        let (mut s, items, _) = session_with(&[path]);
-        let mut p = (*s.project).clone();
-        let rate = s.sequence_rate();
-        let seq = p.new_sequence("Portrait", SequenceSettings { width: 180, height: 320, frame_rate: rate, ..Default::default() }, 1, 1, None);
-        let range = TimeRange::new(Tick::ZERO, rate.tick_of(10));
-        let mut vi = p.make_track_item(items[0], TrackKind::Video, Tick::ZERO, range, rate).unwrap();
-        for e in &mut vi.effects {
-            filmcraft_project::resolve_auto_points(e, (180, 320), (320, 180));
-        }
-        let clip = vi.id.0;
-        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
-        s.project = Arc::new(p);
-        s.state.active_sequence = Some(seq);
-        s.state.open_sequences = vec![seq];
-        s.execute("effects.apply", json!({"clips": [clip], "effect": "auto_reframe"})).unwrap();
-        s
-    };
-    let root = tmp_dir("watch-reframe");
-    let a = root.join("a.png");
-    draw(&a, 10);
-    let mut s = portrait(&a);
-    refresh(&mut s);
-    let before = frame_rgba(&mut s, 3, 1.0).2;
-    assert!(before.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count() > 1000, "premise: the square is in the frame");
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    draw(&a, 260);
-    assert_eq!(refresh(&mut s)["refreshed"].as_array().unwrap().len(), 1);
-    let after = frame_rgba(&mut s, 3, 1.0).2;
-    let fresh = tmp_dir("watch-reframe-ref").join("a.png");
-    draw(&fresh, 260);
-    let reference = frame_rgba(&mut portrait(&fresh), 3, 1.0).2;
-    let lit = |f: &[u8]| f.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count();
-    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square: {}", lit(&reference));
-    assert!(psnr(&after, &reference) > 40.0, "framed as the new picture alone would be");
-}
-
 /// A white square on black, `x` pixels from the left of a 320 x 180 picture.
 fn square_at(path: &std::path::Path, x: u32) {
     let square = |px: u32, py: u32| (x..x + 50).contains(&px) && (65..115).contains(&py);
@@ -575,6 +529,30 @@ fn portrait(paths: &[&std::path::Path]) -> (Session, Option<ItemId>) {
     (s, nest)
 }
 
+/// What frame `frame` looks like in a session that saw no other picture than the one at `path`. Ask for it after the
+/// picture under test: a position that a session keeps must not be there for that one to find.
+fn framed_alone(path: &std::path::Path, frame: i64) -> Vec<u8> {
+    frame_rgba(&mut portrait(&[path]).0, frame, 1.0).2
+}
+
+/// Auto Reframe keeps where it found the subject. A file rendered again may show it elsewhere.
+#[test]
+fn auto_reframe_looks_again_when_the_file_changes() {
+    let root = tmp_dir("watch-reframe");
+    let (a, fresh) = (root.join("a.png"), root.join("fresh.png"));
+    square_at(&a, 10);
+    square_at(&fresh, 260);
+    let (mut s, _) = portrait(&[&a]);
+    refresh(&mut s);
+    assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the square is in the frame");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    square_at(&a, 260);
+    assert_eq!(refresh(&mut s)["refreshed"].as_array().unwrap().len(), 1);
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(lit(&after) > 1000, "the square of the new picture is in the frame: {} lit pixels", lit(&after));
+    assert!(psnr(&after, &framed_alone(&fresh, 3)) > 40.0, "framed as the new picture alone would be");
+}
+
 /// Item ids and clip ranges are the same in a copy of a project with other footage.
 #[test]
 fn auto_reframe_frames_another_project_by_its_own_picture() {
@@ -585,14 +563,13 @@ fn auto_reframe_frames_another_project_by_its_own_picture() {
     let (first, second) = (root.join("first.fcproj"), root.join("second.fcproj"));
     let (mut other, _) = portrait(&[&b]);
     other.execute("file.saveAs", json!({"path": second.to_string_lossy()})).unwrap();
-    let reference = frame_rgba(&mut other, 3, 1.0).2;
-    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
     let (mut s, _) = portrait(&[&a]);
     s.execute("file.saveAs", json!({"path": first.to_string_lossy()})).unwrap();
     assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the first project is framed");
     s.execute("file.open", json!({"path": second.to_string_lossy()})).unwrap();
     let after = frame_rgba(&mut s, 3, 1.0).2;
-    assert!(psnr(&after, &reference) > 40.0, "framed by its own picture: {} lit pixels", lit(&after));
+    assert!(lit(&after) > 1000, "framed by its own picture: {} lit pixels", lit(&after));
+    assert!(psnr(&after, &frame_rgba(&mut other, 3, 1.0).2) > 40.0, "as that project alone frames it");
 }
 
 /// Write a movie that shows the square of [`square_at`] and put it in `path`'s place, as a render app does: whoever
@@ -620,7 +597,6 @@ fn auto_reframe_of_a_job_on_the_old_file_does_not_frame_the_new_one() {
     let (a, fresh) = (root.join("a.mov"), root.join("fresh.mov"));
     square_movie(&a, 10);
     square_movie(&fresh, 260);
-    let reference = frame_rgba(&mut portrait(&[&fresh]).0, 7, 1.0).2;
     let old = frame_rgba(&mut portrait(&[&a]).0, 7, 1.0).2;
     let (mut s, _) = portrait(&[&a]);
     refresh(&mut s);
@@ -635,8 +611,8 @@ fn auto_reframe_of_a_job_on_the_old_file_does_not_frame_the_new_one() {
     assert_eq!(refresh(&mut s)["refreshed"].as_array().unwrap().len(), 1);
     assert!(psnr(&job_frame(7), &old) > 40.0, "premise: the job goes on with the old picture");
     let after = frame_rgba(&mut s, 7, 1.0).2;
-    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
-    assert!(psnr(&after, &reference) > 40.0, "framed by the new picture: {} lit pixels", lit(&after));
+    assert!(lit(&after) > 1000, "framed by the new picture: {} lit pixels", lit(&after));
+    assert!(psnr(&after, &framed_alone(&fresh, 7)) > 40.0, "as the new file alone is framed");
 }
 
 /// An export opens each file anew, also one replaced on disk that no look has seen yet: it frames what it reads.
@@ -646,8 +622,6 @@ fn auto_reframe_of_a_job_frames_a_file_replaced_before_any_refresh() {
     let (a, fresh) = (root.join("a.mov"), root.join("fresh.mov"));
     square_movie(&a, 10);
     square_movie(&fresh, 260);
-    let reference = frame_rgba(&mut portrait(&[&fresh]).0, 3, 1.0).2;
-    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
     let (mut s, _) = portrait(&[&a]);
     refresh(&mut s);
     assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the old picture is framed");
@@ -656,7 +630,8 @@ fn auto_reframe_of_a_job_frames_a_file_replaced_before_any_refresh() {
     let job = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
     let t = project.sequence(seq).unwrap().settings.frame_rate.tick_of(3);
     let frame = filmcraft_render::render_sequence_rgba8(&project, seq, t, Default::default(), &job).2;
-    assert!(psnr(&frame, &reference) > 40.0, "framed by the new picture: {} lit pixels", lit(&frame));
+    assert!(lit(&frame) > 1000, "framed by the new picture: {} lit pixels", lit(&frame));
+    assert!(psnr(&frame, &framed_alone(&fresh, 3)) > 40.0, "as the new file alone is framed");
 }
 
 #[test]
@@ -670,13 +645,47 @@ fn auto_reframe_of_a_nest_looks_again_after_an_edit_inside_it() {
         p.sequence_mut(nest).unwrap().video_tracks[1].items[0].enabled = false;
         s.project = Arc::new(p);
     };
-    let (mut fresh, nest) = portrait(&[&a, &b]);
-    switch_off_the_upper(&mut fresh, nest.unwrap());
-    let reference = frame_rgba(&mut fresh, 3, 1.0).2;
-    assert!(lit(&reference) > 1000, "premise: a fresh look finds the lower square");
     let (mut s, nest) = portrait(&[&a, &b]);
     assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the upper square is framed");
     switch_off_the_upper(&mut s, nest.unwrap());
     let after = frame_rgba(&mut s, 3, 1.0).2;
-    assert!(psnr(&after, &reference) > 40.0, "framed by what the nest shows now: {} lit pixels", lit(&after));
+    assert!(lit(&after) > 1000, "framed by what the nest shows now: {} lit pixels", lit(&after));
+    let (mut fresh, nest) = portrait(&[&a, &b]);
+    switch_off_the_upper(&mut fresh, nest.unwrap());
+    assert!(psnr(&after, &frame_rgba(&mut fresh, 3, 1.0).2) > 40.0, "as a session that never saw the upper one frames it");
+}
+
+/// A portrait sequence that Auto Reframes a graphic of the landscape size: a square shape centred `x` pixels from the
+/// left. Returns the session and the graphic clip.
+fn portrait_graphic(x: u32) -> (Session, u64) {
+    let still = tmp_dir("watch-reframe-graphic").join("still.png");
+    square_at(&still, 10);
+    let (mut s, _, landscape) = session_with(&[&still]);
+    let made = s.execute("graphics.newRectangle", json!({"position": [x, 90], "size": [50, 50]})).unwrap();
+    let clip = made["clip"].as_u64().unwrap();
+    let mut p = (*s.project).clone();
+    let rate = s.sequence_rate();
+    let mut v = p.sequence(landscape).unwrap().video_tracks.iter().flat_map(|t| &t.items).find(|i| i.id.0 == clip).unwrap().clone();
+    v.start = Tick::ZERO;
+    for e in &mut v.effects {
+        filmcraft_project::resolve_auto_points(e, (180, 320), (320, 180));
+    }
+    let seq = p.new_sequence("Portrait", SequenceSettings { width: 180, height: 320, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "auto_reframe"})).unwrap();
+    (s, clip)
+}
+
+/// A graphic's picture is its layers, which are kept on the clip.
+#[test]
+fn auto_reframe_of_a_graphic_looks_again_after_a_shape_moves() {
+    let (mut s, clip) = portrait_graphic(35);
+    assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the shape is framed");
+    s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"position": [285, 90]}})).unwrap();
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(lit(&after) > 1000, "the shape is framed where it is now: {} lit pixels", lit(&after));
+    assert!(psnr(&after, &frame_rgba(&mut portrait_graphic(285).0, 3, 1.0).2) > 40.0, "as a graphic made there is framed");
 }
