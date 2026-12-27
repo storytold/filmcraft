@@ -273,7 +273,7 @@ impl RawStep {
     }
 }
 
-/// Text that could name a file in any way: a separator, a step to another folder, a drive, a home
+/// Text that could name a file outside the current folder: a separator, a step to another folder, a drive, a home
 /// folder. A letter and a colon before a space ("Q: What now?") is no drive, and a "~" before
 /// several words ("~5 minutes") no home folder.
 fn could_name_a_file(text: &str) -> bool {
@@ -312,7 +312,7 @@ fn check_literal(key: &str, text: &str) -> Result<(), String> {
         return Err(format!("the text of `{key}` holds a `{{placeholder}}`, which this version of FilmCraft does not fill in"));
     }
     // outside the free texts a parameter names something (an effect, a label, an option), and such a
-    // name has no separator: nothing that could name a file reaches a file-typed setting
+    // name has no separator: nothing with a folder, a drive or an address in it gets through
     let strict = !FREE_TEXT_KEYS.contains(&key) && could_name_a_file(text);
     if strict || looks_like_path(text) {
         return Err(path_refusal(key));

@@ -83,7 +83,8 @@ it works on as it does for any caller: the selection, or the playhead.
 - If a step fails, what the run did is taken back and the message names the file, the step and the
   command. A project that was saved can then still count as changed.
 - A run in which no step ran is an error.
-- A parameter is never a file path or an address. Only `name` and `comment` may hold a `/` or `\`.
+- A parameter that holds a folder, a drive or an address such as `https://` is refused. Only `name` and
+  `comment` may hold a `/` or `\`.
 - A file is at most 64 KB. Symbolic links are not followed; on macOS and Linux neither are hard
   links. At most 200 folders are read, in name order.
 - Two files with the same `id`: the first folder in name order wins. The ids `search`, `reload`,
