@@ -256,10 +256,11 @@ fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRat
         .unwrap_or((it.item, at))
 }
 
-// A reversed In trim changes the duration while keeping source_in fixed. A move
-// preserves duration, and an Out trim preserves start.
+// An In trim changes the duration and the media at the clip's start, also where the start stays
+// (a Ripple In; a reversed clip keeps source_in too). A move and a slip preserve duration, and an
+// Out trim preserves the media at the start.
 fn leading_trim_tile(it: &TrackItem, stored: &TrackItem, offset: Tick) -> bool {
-    offset == Tick::ZERO && it.start != stored.start && it.duration != stored.duration
+    offset == Tick::ZERO && it.duration != stored.duration && it.source_time_at(it.start) != stored.source_time_at(stored.start)
 }
 
 /// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
@@ -430,6 +431,28 @@ mod tests {
         let mut out = stored.clone();
         filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, true);
         assert!(!leading_trim_tile(&out, &stored, Tick::ZERO));
+    }
+
+    #[test]
+    fn trim_head_for_a_ripple_in_that_keeps_the_start() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        let mut stored = seq.video_tracks[0].items[0].clone();
+        for reverse in [false, true] {
+            stored.reverse = reverse;
+            for delta in [frame, -frame] {
+                let mut preview = stored.clone();
+                filmcraft_edit::move_edge(&mut preview, filmcraft_edit::Edge::In, delta, false);
+                assert_eq!(preview.start, stored.start);
+                assert!(leading_trim_tile(&preview, &stored, Tick::ZERO), "reverse {reverse}, {delta:?}");
+                assert!(!leading_trim_tile(&preview, &stored, frame));
+            }
+            let mut out = stored.clone();
+            filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, false);
+            assert!(!leading_trim_tile(&out, &stored, Tick::ZERO), "reverse {reverse}");
+        }
     }
 
     #[test]
