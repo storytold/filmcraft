@@ -243,6 +243,20 @@ fn import_image_sequence_from_the_file_menu_and_media_browser() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A folder comes in as a bin even when a file in it can't be read, so the command succeeds: the
+/// status line has to say what was left out.
+#[test]
+fn import_from_media_browser_says_what_it_could_not_import() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("broken.png"), b"not a picture").unwrap();
+    let mut d = Driver::new();
+    d.exec("mediaBrowser.select", json!({"paths": [dir.path().to_string_lossy()]}));
+    let r = d.ok("ui.menu.invoke", json!({"id": "file.importFromMediaBrowser"}));
+    assert_eq!(r["items"], json!([]), "{r}");
+    let status = d.app().ui.status.clone();
+    assert!(status.contains("broken.png"), "{status}");
+}
+
 #[test]
 fn find_dialog_goes_to_a_marker_in_another_sequence() {
     let mut d = Driver::new();

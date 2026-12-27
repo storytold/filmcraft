@@ -109,8 +109,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 if paths.is_empty() {
                     return Err(bad("file.importFromMediaBrowser", "select files in the Media Browser"));
                 }
-                // as the panel's Import: a folder becomes a bin, and its Import as Image Sequence
-                // switch applies unless `imageSequence` is given
+                // as the panel's Import: its Import as Image Sequence switch applies unless
+                // `imageSequence` is given; a folder becomes a bin, or with image sequences on
+                // gives its numbered frames as one sequence
                 s.execute("mediaBrowser.import", json!({"paths": paths, "imageSequence": p.get("imageSequence"), "bin": p.get("bin")}))
             },
         ),

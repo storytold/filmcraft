@@ -484,8 +484,8 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
 }
 
 /// File ▸ Import from Media Browser imports the selection as the panel's Import does: with Import
-/// as Image Sequence on the selected frames give one sequence, a folder becomes a bin, and one undo
-/// takes it all back.
+/// as Image Sequence on the selected frames or a folder of them give one sequence, with it off a
+/// folder becomes a bin, and one undo takes it all back.
 #[test]
 fn the_menu_import_matches_the_media_browser_import() {
     let dir = tmp_dir("imgseq-menu");

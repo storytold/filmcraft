@@ -1437,6 +1437,14 @@ fn route_command(
     if filled_clipboard {
         put_clip_names_on_system_clipboard(app, ctx);
     }
+    // a folder comes in as a bin whatever its files do, so what was left out has to be said
+    if id == "file.importFromMediaBrowser"
+        && let Ok(value) = &r
+        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+        && !errors.is_empty()
+    {
+        app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    }
     r
 }
 
