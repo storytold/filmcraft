@@ -673,6 +673,9 @@ pub struct UiState {
     /// share of the panel). Dragging the divider sets it (#643).
     #[serde(default)]
     pub effect_controls_split: f32,
+    /// Effect Controls shows a clip's keyframe area beside its effect list; off, the list takes the whole width (#6548).
+    #[serde(default = "shown")]
+    pub effect_controls_keyframes: bool,
     pub show_menu_bar: bool,
     /// The header bar (Home, Import, Edit, Export, workspaces). An app that embeds FilmCraft can hide it.
     #[serde(default = "shown")]
@@ -921,6 +924,7 @@ impl Default for UiState {
             collapsed_fx: vec![],
             essential_sound_presets: Default::default(),
             effect_controls_split: 0.0,
+            effect_controls_keyframes: true,
             show_menu_bar: true,
             show_header: true,
             show_status_bar: true,
