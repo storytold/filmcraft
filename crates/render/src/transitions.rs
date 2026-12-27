@@ -59,7 +59,7 @@ pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, fram
 pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
     let p = tr.progress(t) as f32;
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
-    let frames = (frame.0 > 0 && tr.duration.0 > 0).then(|| (tr.duration.0 as f64 / frame.0 as f64) as f32);
+    let frames = (frame.0 > 0 && tr.duration.0 > 0).then_some((tr.duration.0 as f64 / frame.0 as f64) as f32);
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
     if tr.reverse {
         apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale, frames)
@@ -205,6 +205,9 @@ pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
     match t.e.effect.as_str() {
         "push" => push_shutter(t.e, t.p, t.frames, t.wf, t.hf),
         "film_roll" => motion::film_roll_blur(t),
+        // one picture blurred along the roll, not a shutter
+        "roll_3d" => (0.0, 1),
+        "plateau_wipe" if !(filmcraft_project::vtransition::plateau_lift(t.e) && t.flag("blur_enabled")) => (0.0, 1),
         "slice" => motion::slice_blur(t),
         "earthquake" => grunge::earthquake_blur(t),
         "block_motion" => motion::block_motion_blur(t),
