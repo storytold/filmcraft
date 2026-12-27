@@ -990,7 +990,9 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
             Err(e) => return Err(e.into()),
             Ok(x) => {
                 any = true;
-                if x.abs() < d.abs() {
+                // an Out edge past its media's end is pulled back further than asked: its partners go with it
+                let pulled_back = edge == Edge::Out && x < Tick::ZERO && x < d;
+                if x.abs() < d.abs() || pulled_back {
                     d = x;
                 }
             }

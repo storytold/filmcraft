@@ -407,3 +407,43 @@ fn a_marked_sound_still_goes_to_the_nearest_frame() {
     s.execute("timeline.place", json!({"item": items[0].0, "track": "A1", "time": 0, "sourceIn": 0, "duration": asked.0})).unwrap();
     assert_eq!(sounds(&s, 0)[0].duration, rate.tick_of(10));
 }
+
+/// Links the sound of [`two_sounds_between_frames`] on A1, which ends past its media, with `other`, a sound on A2 that
+/// ends on the same frame and has media left.
+fn link_to_a_placed_sound() -> (Session, filmcraft_project::ClipId, filmcraft_project::ClipId) {
+    let (mut s, items, _) = two_sounds_between_frames();
+    let placed = s.execute("timeline.place", json!({"item": items[0].0, "track": "A1", "time": 0})).unwrap();
+    let sound = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let made = s.execute("file.newOfflineFile", json!({"name": "Long", "video": false, "audio": true, "fps": 1000, "seconds": 2})).unwrap();
+    let end = s.active_sequence().unwrap().find_item(sound).unwrap().1.duration;
+    let placed = s.execute("timeline.place", json!({"item": made["item"], "track": "A2", "time": 0, "sourceIn": 0, "duration": end.0})).unwrap();
+    let other = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    s.execute("clip.link", json!({"clips": [sound.0, other.0]})).unwrap();
+    (s, sound, other)
+}
+
+fn end_of(s: &Session, clip: filmcraft_project::ClipId) -> Tick {
+    s.active_sequence().unwrap().find_item(clip).unwrap().1.end()
+}
+
+/// An Out trim that pulls a sound back to its media's end, further than asked, takes its linked sounds with it: they
+/// still end together, and `trim_delta` (the engine's answer to what a trim would do) and the reply name that move,
+/// whichever of them is trimmed.
+#[test]
+fn linked_sounds_are_pulled_back_to_the_media_end_together() {
+    for (mode, trim_mode) in [("regular", filmcraft_edit::TrimMode::Regular), ("ripple", filmcraft_edit::TrimMode::Ripple)] {
+        for (trim_the_placed, tenths) in [(true, 1), (false, 1), (true, -1), (false, -1)] {
+            let (mut s, sound, other) = link_to_a_placed_sound();
+            let clip = if trim_the_placed { sound } else { other };
+            let before = end_of(&s, clip);
+            let delta = Tick(s.sequence_rate().frame_duration().0 / 10 * tenths);
+            let answered = crate::commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, trim_mode, delta).unwrap();
+            let r = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": mode, "delta": delta.0})).unwrap();
+            let made = end_of(&s, clip) - before;
+            assert!(made < Tick::ZERO, "fixture: the edge is pulled back");
+            assert_eq!(end_of(&s, sound), end_of(&s, other), "{mode}, {trim_the_placed}, {tenths}: linked sounds end together");
+            assert_eq!(Tick(r["delta"].as_i64().unwrap()), made, "{mode}: the reply is the move made");
+            assert_eq!(answered, made, "{mode}: `trim_delta` answers the move made");
+        }
+    }
+}
