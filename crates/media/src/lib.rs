@@ -16,6 +16,7 @@ pub mod digits;
 pub mod dpx;
 mod exact;
 pub mod generators;
+pub mod gyro;
 pub mod insta360;
 pub mod pending;
 pub mod raw;

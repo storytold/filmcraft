@@ -85,7 +85,7 @@ int MdGetGps(const void* parser_ptr, int index, MdGpsSample* out) {
         return 1;
     }
     const GpsDataItem_t& item = parser->gps[static_cast<size_t>(index)];
-    out->timestamp_ms = item.timestampMs;
+    out->timestamp_us = item.timestampMs;
     out->latitude = item.latitude;
     out->north_south = item.north_south;
     out->longitude = item.longitude;

@@ -15,12 +15,12 @@ use std::ffi::{CStr, CString};
 #[cfg(metadatasdk_linked)]
 use std::os::raw::{c_char, c_int};
 
-/// One gyro sample: the accelerometer in m/s² and the gyroscope's angular
-/// velocity in rad/s, timestamped on the camera clock in milliseconds.
+/// One gyro sample: the accelerometer in g and the gyroscope's angular
+/// velocity in rad/s, timestamped on the camera clock in microseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GyroSample {
-    pub timestamp_ms: i64,
-    /// Accelerometer [x, y, z], m/s².
+    pub timestamp_us: i64,
+    /// Accelerometer [x, y, z], g (≈ 1 at rest).
     pub acceleration: [f64; 3],
     /// Angular velocity [x, y, z], rad/s.
     pub rotation: [f64; 3],
@@ -29,7 +29,8 @@ pub struct GyroSample {
 /// One GPS fix recorded with the clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpsSample {
-    pub timestamp_ms: i64,
+    /// On the camera clock, the same microseconds as the gyro samples.
+    pub timestamp_us: i64,
     pub latitude: f64,
     /// `'N'` or `'S'`.
     pub north_south: char,
@@ -47,8 +48,9 @@ pub struct ParsedMeta {
     pub camera_type: String,
     pub fireware_version: String,
     pub serial_number: String,
-    /// The first gyro timestamp in milliseconds; the gyro stream's base.
-    pub first_timestamp_ms: i64,
+    /// The video's first frame on the camera clock, microseconds — the gyro
+    /// stream pre-rolls before it.
+    pub first_timestamp_us: i64,
     pub gyro: Vec<GyroSample>,
     /// Empty on cameras or modes without GPS.
     pub gps: Vec<GpsSample>,
@@ -81,7 +83,7 @@ struct MdGyroSample {
 #[cfg(metadatasdk_linked)]
 #[repr(C)]
 struct MdGpsSample {
-    timestamp_ms: i64,
+    timestamp_us: i64,
     latitude: f64,
     /// The C `char` is one byte; `u8` keeps the ASCII fix direction castable.
     north_south: u8,
@@ -138,7 +140,7 @@ pub fn parse(path: &Path) -> Result<ParsedMeta, MetaDataSdkError> {
                 if unsafe { MdGetGyro(parser, i as c_int, &mut sample) } != 0 {
                     break;
                 }
-                gyro.push(GyroSample { timestamp_ms: sample.timestamp, acceleration: sample.acceleration, rotation: sample.rotation });
+                gyro.push(GyroSample { timestamp_us: sample.timestamp, acceleration: sample.acceleration, rotation: sample.rotation });
             }
             let mut gps = Vec::with_capacity(gps_count);
             for i in 0..gps_count {
@@ -147,7 +149,7 @@ pub fn parse(path: &Path) -> Result<ParsedMeta, MetaDataSdkError> {
                     break;
                 }
                 gps.push(GpsSample {
-                    timestamp_ms: sample.timestamp_ms,
+                    timestamp_us: sample.timestamp_us,
                     latitude: sample.latitude,
                     north_south: sample.north_south as char,
                     longitude: sample.longitude,
@@ -159,7 +161,7 @@ pub fn parse(path: &Path) -> Result<ParsedMeta, MetaDataSdkError> {
                 camera_type: c_str(unsafe { MdCameraType(parser) }),
                 fireware_version: c_str(unsafe { MdFireWareVersion(parser) }),
                 serial_number: c_str(unsafe { MdSerialNumber(parser) }),
-                first_timestamp_ms: unsafe { MdFirstTimeStamp(parser) },
+                first_timestamp_us: unsafe { MdFirstTimeStamp(parser) },
                 gyro,
                 gps,
             })

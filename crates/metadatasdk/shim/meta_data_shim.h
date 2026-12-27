@@ -11,8 +11,8 @@
 extern "C" {
 #endif
 
-/// One gyro sample (ins::GyroDataItem_t): accelerometer in m/s^2, rotation
-/// in rad/s, timestamp on the camera clock in milliseconds.
+/// One gyro sample (ins::GyroDataItem_t): accelerometer in g, rotation
+/// in rad/s, timestamp on the camera clock in microseconds.
 typedef struct MdGyroSample {
     int64_t timestamp;
     double acceleration[3];
@@ -21,7 +21,7 @@ typedef struct MdGyroSample {
 
 /// One GPS fix (ins::GpsDataItem_t).
 typedef struct MdGpsSample {
-    int64_t timestamp_ms;
+    int64_t timestamp_us;
     double latitude;
     char north_south; ///< 'N' or 'S'
     double longitude;
@@ -49,8 +49,8 @@ const char* MdCameraType(const void* parser);
 const char* MdFireWareVersion(const void* parser);
 const char* MdSerialNumber(const void* parser);
 
-/// The first gyro timestamp in milliseconds (what the gyro stream is
-/// relative to); 0 when the parser has none.
+/// The video's first frame on the camera clock, microseconds (the gyro
+/// stream pre-rolls before it); 0 when the parser has none.
 int64_t MdFirstTimeStamp(const void* parser);
 
 /// Release the parser.
