@@ -646,7 +646,7 @@ are recorded as this build reads their files.
 - `duration` (true): within one frame;
 - `mediaStart` (false): the start timecode;
 - `metadata` (true): frame size, frame rate and audio channels. A still has no rate of its own: it takes the
-  Indeterminate Media Timebase, and two stills are not compared by it.
+  Indeterminate Media Timebase (with `force` too), and two stills are not compared by it.
 
 A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
 and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the

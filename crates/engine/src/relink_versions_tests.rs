@@ -491,5 +491,14 @@ fn a_re_rendered_still_is_replaced_whatever_the_indeterminate_timebase() {
         assert_eq!(done["replaced"].as_array().map(Vec::len), Some(1), "{setting}: {done}");
         assert_eq!(rate(&s), expected, "{setting}");
     }
+    // Replace Footage links past the failed Clip ID check, and a still takes the setting there too: under another file
+    // name, and under the same name from another folder.
+    s.prefs.media.indeterminate_timebase = "25".into();
+    for (path, shade) in [(new.join("card_r4.png"), 40), (root.join("Again/card_r4.png"), 50)] {
+        png(&path, shade);
+        s.execute("media.replaceFootage", json!({"item": item.0, "path": path.to_string_lossy()})).unwrap();
+        assert!(same_file(&path_of(&s, item), &path));
+        assert_eq!(rate(&s), FrameRate::FPS_25, "{}", path.display());
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -241,6 +241,18 @@ impl Candidate {
     }
 }
 
+/// The info a media item takes from a file it is linked to. A still has no rate of its own: it takes the Indeterminate
+/// Media Timebase, as an import does.
+fn linked_info(s: &Session, src: &filmcraft_media::SharedSource) -> MediaInfo {
+    let mut info = src.info().clone();
+    if info.kind == filmcraft_media::MediaKind::Still
+        && let Some(v) = info.video.as_mut()
+    {
+        v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
+    }
+    info
+}
+
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
@@ -288,14 +300,9 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if c.problems.is_empty() {
         match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
-                let mut info = src.info().clone();
-                // A still has no rate of its own: it takes the Indeterminate Media Timebase, as an import does, and
-                // two stills are not told apart by it (the setting may have changed since the import).
-                let still = info.kind == filmcraft_media::MediaKind::Still;
-                if still && let Some(v) = info.video.as_mut() {
-                    v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
-                }
-                let stills = still && m.info.kind == filmcraft_media::MediaKind::Still;
+                let info = linked_info(s, &src);
+                // two stills are not told apart by their rate: the setting may have changed since the import
+                let stills = info.kind == filmcraft_media::MediaKind::Still && m.info.kind == filmcraft_media::MediaKind::Still;
                 let fd = m.info.frame_rate().frame_duration();
                 if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
                     c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
@@ -652,7 +659,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
             .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
             .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
-        c.info = Some(src.info().clone());
+        c.info = Some(linked_info(s, &src));
         c.source = Some(src);
         c.record = Some(record);
     }
