@@ -60,18 +60,7 @@ fn saved(picked: [f32; 3], params: &[(&str, ParamValue)]) -> EffectInstance {
 }
 
 fn keyed_at(src: &Image, e: &EffectInstance, px_scale: f32) -> Image {
-    let cx = FxCtx {
-        t: Tick::ZERO,
-        px_scale,
-        mask_scale: 1.0,
-        seconds: 0.0,
-        timecode: "",
-        clip_name: "",
-        project: None,
-        env: None,
-        frame_rate: 25.0,
-        working: filmcraft_color::WorkingSpace::Rec709,
-    };
+    let cx = FxCtx { px_scale, ..crate::effects::tests::cx() };
     let mut out = src.clone();
     apply(&mut out, e, &cx);
     out

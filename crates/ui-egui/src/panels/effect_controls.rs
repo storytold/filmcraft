@@ -126,10 +126,10 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
     let mut selected = it.clone();
-    // Show the new controls on old gradients and Color Keys without rewriting the saved clip. The
+    // Show the new controls on old gradients without rewriting the saved clip. The
     // first edit stores the parameter through effects.setParam or toggleAnimation.
     for e in &mut selected.effects {
-        if matches!(e.effect.as_str(), "vr_color_gradients" | "color_key")
+        if e.effect == "vr_color_gradients"
             && let Some(def) = e.def()
         {
             for pd in &def.params {
@@ -138,6 +138,10 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
                 }
             }
         }
+    }
+    // A Color Key saved before Remove Fringe shows the switch, off, in the same way.
+    for e in selected.effects.iter_mut().filter(|e| e.effect == "color_key") {
+        e.params.entry("fringe".to_owned()).or_insert_with(|| filmcraft_project::Param::new(ParamValue::Bool(false)));
     }
     let mut out = vec![(clip, selected, kind)];
     if kind == TrackKind::Video {
