@@ -329,6 +329,9 @@ struct DecodePass {
     late_before: Option<i64>,
     drop_before: Option<i64>,
     draft: bool,
+    /// When recovering after dropped output, replay from the original run's start rather than
+    /// `decode_start(s, sample)` so fallback pictures from an earlier GOP are still restored.
+    force_start: Option<usize>,
 }
 
 thread_local! {
@@ -1103,17 +1106,20 @@ impl GopCache {
         // need not be downloaded from a hardware decoder: reference surfaces stay on the GPU
         // while only wanted frames are synced and read back.
         let drop_before = if filmcraft_media::cancel::exact() { None } else { late_before.map(|l| l.min(want_pts)) };
-        let pass = DecodePass { sample: i, want_pts, late_before, drop_before, draft };
+        let pass = DecodePass { sample: i, want_pts, late_before, drop_before, draft, force_start: None };
         let (taken, dropped_any) = self.decode_until_pass(st, s, pass)?;
         if let Some(t) = taken {
             return Ok(t);
         }
         // A damaged or quirky stream might not emit `want_pts` itself, so the nearest picture
         // before it was dropped in this run (either in this pass or an earlier cancelled catch-up
-        // pass): restart once with full readback to preserve fallback parity.
+        // pass, possibly starting in an earlier GOP): restart once from the run's original start
+        // with full readback to preserve fallback parity.
         if dropped_any {
+            let replay_start = st.start.min(decode_start(s, i));
             st.next = usize::MAX;
-            let (fallback, _) = self.decode_until_pass(st, s, DecodePass { drop_before: None, ..pass })?;
+            let (fallback, _) =
+                self.decode_until_pass(st, s, DecodePass { drop_before: None, force_start: Some(replay_start), ..pass })?;
             if let Some(t) = fallback {
                 return Ok(t);
             }
@@ -1124,9 +1130,9 @@ impl GopCache {
     /// One pass of [`Self::decode_until`]; returns the taken frame (if any) and whether the
     /// decoder dropped any intermediate output picture before `pass.drop_before`.
     fn decode_until_pass(&self, st: &mut State, s: &dyn VideoSamples, pass: DecodePass) -> crate::Result<(Option<Taken>, bool)> {
-        let DecodePass { sample: i, want_pts, late_before, drop_before, draft } = pass;
+        let DecodePass { sample: i, want_pts, late_before, drop_before, draft, force_start } = pass;
         let n = s.count();
-        let mut key = decode_start(s, i);
+        let mut key = force_start.unwrap_or_else(|| decode_start(s, i));
         // Continue the running decoder when it has passed the wanted sample's sync sample and
         // either has not reached the sample yet or has been fed it without outputting it yet
         // (a frame-threaded decoder holds many pictures in flight). Otherwise the frame was

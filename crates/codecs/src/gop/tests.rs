@@ -1750,6 +1750,7 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
         resets: Arc<AtomicUsize>,
         omit_pts: Option<i64>,
         cancel_at: Option<(i64, Arc<AtomicBool>)>,
+        gop: usize,
     }
 
     impl VideoSamples for SkipSamples {
@@ -1759,8 +1760,8 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
         fn pts(&self, i: usize) -> i64 {
             i as i64 * 1000
         }
-        fn sync_before(&self, _i: usize) -> usize {
-            0
+        fn sync_before(&self, i: usize) -> usize {
+            (i / self.gop) * self.gop
         }
         fn sample_at(&self, t: i64) -> Option<usize> {
             let i = (t / 1000) as usize;
@@ -1782,7 +1783,7 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
     }
 
     // 1. Catch-up seek to frame 10 only reads back frame 10, not frames 0..9.
-    let s = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: None, cancel_at: None };
+    let s = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: None, cancel_at: None, gop: 20 };
     let c = GopCache::new(None);
     let f = c.frame_late(&s, 10_000, Some(10_000)).unwrap();
     assert_eq!(index_of(&f), 10);
@@ -1790,7 +1791,7 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
 
     // 2. Cancelling mid-seek after dropping 0..=4 records out_max so asking for frame 3 re-seeks.
     let cancel = Arc::new(AtomicBool::new(false));
-    let s2 = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: None, cancel_at: Some((4_000, cancel.clone())) };
+    let s2 = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: None, cancel_at: Some((4_000, cancel.clone())), gop: 20 };
     let c2 = GopCache::new(None);
     let err = filmcraft_media::cancel::with_cancel(&cancel, || c2.frame_late(&s2, 15_000, Some(15_000)));
     assert!(matches!(err, Err(CodecError::Cancelled)));
@@ -1801,7 +1802,7 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
     assert_eq!(s2.resets.load(Ordering::Relaxed), 2, "dropped frame 3 triggered a re-seek instead of missing");
 
     // 3. When the wanted sample emits no picture, retry with full readback returns the nearest prior frame.
-    let s3 = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: Some(10_000), cancel_at: None };
+    let s3 = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: Some(10_000), cancel_at: None, gop: 20 };
     let c3 = GopCache::new(None);
     let f9 = c3.frame_late(&s3, 10_000, Some(10_000)).unwrap();
     assert_eq!(index_of(&f9), 9, "fallback to full readback returned the nearest prior picture");
@@ -1814,6 +1815,7 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
         resets: Default::default(),
         omit_pts: Some(5_000),
         cancel_at: Some((4_000, cancel4.clone())),
+        gop: 20,
     };
     let c4 = GopCache::new(None);
     let err4 = filmcraft_media::cancel::with_cancel(&cancel4, || c4.frame_late(&s4, 15_000, Some(15_000)));
@@ -1822,4 +1824,28 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
     cancel4.store(false, Ordering::Relaxed);
     let f4 = c4.frame(&s4, 5_000).unwrap();
     assert_eq!(index_of(&f4), 4, "ordinary request after cancelled drop pass restarted for fallback");
+
+    // 5. Across a sync-point boundary (sync points at 0 and 10): cancelling catch-up after
+    //    dropping 0..=9 (continuing from GOP 0 across the sync point at 10) and then requesting
+    //    a missing sample 10 replays from sample 0 (the original run start) so frame 9 is
+    //    restored instead of failing.
+    let cancel5 = Arc::new(AtomicBool::new(false));
+    let s5 = SkipSamples {
+        reads: Default::default(),
+        resets: Default::default(),
+        omit_pts: Some(10_000),
+        cancel_at: Some((9_000, cancel5.clone())),
+        gop: 10,
+    };
+    let c5 = GopCache::new(None);
+    // Prime the run at GOP 0: read frame 0 (caches 0), then catch up to 11_000 across sync point 10
+    // (st.next = 1 <= 10, near = true), dropping 1..=9 and cancelling right after 9_000.
+    assert_eq!(index_of(&c5.frame(&s5, 0).unwrap()), 0);
+    let err5 = filmcraft_media::cancel::with_cancel(&cancel5, || c5.frame_late(&s5, 11_000, Some(11_000)));
+    assert!(matches!(err5, Err(CodecError::Cancelled)));
+    assert_eq!(s5.reads.load(Ordering::Relaxed), 1, "only frame 0 was read back before catch-up dropped 1..=9");
+    // Now an ordinary request for missing sample 10 continues from 10 and must replay from 0 to recover frame 9.
+    cancel5.store(false, Ordering::Relaxed);
+    let f9_cross = c5.frame(&s5, 10_000).unwrap();
+    assert_eq!(index_of(&f9_cross), 9, "cross-GOP recovery replayed from original run start");
 }
