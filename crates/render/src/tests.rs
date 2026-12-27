@@ -227,6 +227,35 @@ fn plan_matches_reference_renderer() {
     }
 }
 
+/// Spherize, Wave Warp and Corner Pin run on the GPU effect stage: a clip with one is planned as
+/// a layer that carries the effect, and the plan's CPU execution is the reference render.
+#[test]
+fn distortion_warps_plan_on_the_gpu_effect_stage() {
+    let cases: [(&str, &[(&str, ParamValue)]); 3] = [
+        ("spherize", &[("radius", ParamValue::Float(60.0))]),
+        ("wave_warp", &[]),
+        ("corner_pin", &[("upper_right", ParamValue::Vec2(filmcraft_geom::Vec2::new(250.0, 30.0)))]),
+    ];
+    for (id, params) in cases {
+        let (mut p, _, ocean, seq, map) = setup();
+        let clip = place(&mut p, seq, 0, ocean, 0, 48);
+        let mut e = filmcraft_project::find_effect(id).expect("effect").instance();
+        for (k, v) in params {
+            e.param_mut(k).expect("param").value = v.clone();
+        }
+        p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(e);
+        let opts = RenderOptions { scale: 0.5, ..Default::default() };
+        let t = FrameRate::FPS_24.tick_of(12);
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let plan::FramePlan::Layers { layers, .. } = &plan else { panic!("{id}: the frame left the GPU") };
+        assert!(layers.iter().any(|l| l.fx.as_ref().is_some_and(|fx| !fx.ops.is_empty())), "{id}: no layer carries the effect");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(max < 1e-5, "{id}: {max}");
+    }
+}
+
 #[test]
 fn push_plan_preserves_reference_track_order_and_reverse() {
     let (mut p, red, ocean, seq, map) = setup();

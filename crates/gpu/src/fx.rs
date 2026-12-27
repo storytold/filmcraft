@@ -57,6 +57,9 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_SPHERIZE: u32 = 37;
+const OP_WAVE_WARP: u32 = 38;
+const OP_CORNER_PIN: u32 = 39;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -102,9 +105,9 @@ struct Step {
     combine: bool,
     /// A blur pass of Unsharp Mask (the original stays untouched until the combine).
     unsharp_blur: bool,
-    /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
-    /// texture.
-    kernel: Vec<(i32, i32, f32)>,
+    /// A table read as the aux texture: Bokeh Blur's gather kernel
+    /// (`filmcraft_render::vfx::bokeh_kernel`, `[dx, dy, weight, 0]`) or Wave Warp's sines.
+    kernel: Vec<[f32; 4]>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -118,13 +121,13 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
 /// Texels a row of a kernel texture holds.
 const KERNEL_ROW: usize = 64;
 
-/// Bokeh Blur's kernel as a texture: entry `k` at (`k` % [`KERNEL_ROW`], `k` / [`KERNEL_ROW`]),
+/// A step's table as a texture: entry `k` at (`k` % [`KERNEL_ROW`], `k` / [`KERNEL_ROW`]),
 /// (dx, dy, weight, 0). At most 2500 entries: 40 rows.
-fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i32, f32)]) -> wgpu::TextureView {
+fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[[f32; 4]]) -> wgpu::TextureView {
     let rows = kernel.len().div_ceil(KERNEL_ROW).max(1);
     let mut texels = vec![0f32; rows * KERNEL_ROW * 4];
-    for (t, &(dx, dy, wt)) in texels.as_chunks_mut::<4>().0.iter_mut().zip(kernel) {
-        *t = [dx as f32, dy as f32, wt, 0.0];
+    for (t, e) in texels.as_chunks_mut::<4>().0.iter_mut().zip(kernel) {
+        *t = *e;
     }
     let size = wgpu::Extent3d { width: KERNEL_ROW as u32, height: rows as u32, depth_or_array_layers: 1 };
     let t = device.create_texture(&wgpu::TextureDescriptor {
@@ -208,7 +211,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 }
                 let kernel = filmcraft_render::vfx::bokeh_kernel(*sides, *rot, *rr, *rings);
                 let mut gather = step(OP_BOKEH, [ww, wh, kernel.len() as u32, 0], &[]);
-                gather.kernel = kernel;
+                gather.kernel = kernel.iter().map(|&(dx, dy, wt)| [dx as f32, dy as f32, wt, 0.0]).collect();
                 out.push(gather);
                 if *levels > 0 {
                     // `Image::transformed` by scale(w / ww, h / wh): its inverse, in f64 as there
@@ -240,6 +243,20 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
         FxOp::VFlip => out.push(step(OP_VFLIP, [0; 4], &[])),
         FxOp::Mirror { cx, cy, nx, ny } => out.push(step(OP_MIRROR, [0; 4], &[*cx, *cy, *nx, *ny])),
+        FxOp::Spherize { cx, cy, r } => out.push(step(OP_SPHERIZE, [0; 4], &[*cx, *cy, *r])),
+        FxOp::WaveWarp { height, width, ux, uy, phase } => {
+            // The sine argument reaches thousands of radians for narrow waves, beyond f32: it is
+            // split into a column and a row part, whose sines and cosines are computed here in f64
+            // and recombined in the shader (sin(a + b) = sin a cos b + cos a sin b).
+            let k = std::f64::consts::TAU / *width as f64;
+            let col = (0..w).map(|x| (x as f64 + 0.5) * *ux as f64 * k);
+            let row = (0..h).map(|y| (y as f64 + 0.5) * *uy as f64 * k - *phase as f64);
+            let mut s = step(OP_WAVE_WARP, [0; 4], &[*height, 0.0, *ux, *uy]);
+            s.kernel = col.chain(row).map(|a| [a.sin() as f32, a.cos() as f32, 0.0, 0.0]).collect();
+            out.push(s);
+        }
+        FxOp::CornerPin { inv: Some(m) } => out.push(step(OP_CORNER_PIN, [0; 4], &m.map(|v| v as f32))),
+        FxOp::CornerPin { inv: None } => {}
         FxOp::Offset { dx, dy, blend } => out.push(step(OP_OFFSET, [0; 4], &[*dx, *dy, *blend])),
         FxOp::AscCdl { slope: s, offset: o, power: p, sat } => {
             out.push(step(OP_ASC_CDL, [0; 4], &[s[0], s[1], s[2], *sat, o[0], o[1], o[2], 0.0, p[0], p[1], p[2]]));

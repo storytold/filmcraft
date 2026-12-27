@@ -433,6 +433,20 @@ fn corner_pin_maps_corners() {
     }
 }
 
+/// Corner Pin's inverse stays in f64 on the CPU: a quad 0.82 px right of the layer still samples
+/// the first column, which lands 0.001 outside the unit square (#6551 review).
+#[test]
+fn corner_pin_keeps_the_f64_edge() {
+    let img = Image::filled(320, 180, [1.0, 1.0, 1.0, 1.0]);
+    let mut e = inst("corner_pin");
+    for (k, x, y) in [("upper_left", 0.82, 0.0), ("upper_right", 320.82, 0.0), ("lower_right", 320.82, 180.0), ("lower_left", 0.82, 180.0)] {
+        set(&mut e, k, ParamValue::Vec2(Vec2::new(x, y)));
+    }
+    let o = run("corner_pin", &e, &img, &cx());
+    let a = o.get(0, 90)[3];
+    assert!(a > 0.1 && a < 0.3, "first column alpha {a}");
+}
+
 #[test]
 fn magnify_and_spherize_enlarge_the_centre() {
     let img = picture(60, 60);

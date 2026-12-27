@@ -22,6 +22,9 @@ use filmcraft_time::Tick;
 
 const EXACT: f32 = 1e-4;
 const FLIPS: f64 = 0.01;
+/// [`EXACT`] for a 1920×1080 warp: near x = 1920 an f32 pixel coordinate only has steps of
+/// 1.2e-4 px, so a resample lands up to one step away from the CPU's (Mirror: 1.4e-4 to 1.8e-4).
+const FULL_HD: f32 = 2.5e-4;
 
 fn cx(t: Tick, px_scale: f32) -> FxCtx<'static> {
     FxCtx {
@@ -240,6 +243,22 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("vertical_flip", vec![], false),
         ("mirror", vec![("center", pt(20.0, 10.0)), ("angle", fl(30.0))], false),
         ("mirror", vec![("angle", fl(200.0))], false),
+        ("spherize", vec![("radius", fl(18.0))], false),
+        ("spherize", vec![("radius", fl(40.0)), ("center", pt(20.0, 12.0))], false),
+        ("spherize", vec![("radius", fl(0.3))], false),
+        ("wave_warp", vec![], false),
+        ("wave_warp", vec![("height", fl(-6.5)), ("width", fl(9.0)), ("direction", fl(30.0))], false),
+        ("corner_pin", vec![], false),
+        (
+            "corner_pin",
+            vec![("upper_left", pt(5.0, 3.0)), ("upper_right", pt(60.0, 8.0)), ("lower_right", pt(64.0, 38.0)), ("lower_left", pt(2.0, 35.0))],
+            false,
+        ),
+        (
+            "corner_pin",
+            vec![("upper_left", pt(25.0, 12.0)), ("upper_right", pt(42.0, 10.0)), ("lower_right", pt(80.0, 50.0)), ("lower_left", pt(-10.0, 45.0))],
+            false,
+        ),
         ("offset", vec![("shift", pt(10.0, 30.0)), ("blend", fl(25.0))], false),
         ("offset", vec![("shift", pt(-1e5, 7.25))], false),
         ("asc_cdl", vec![("r_slope", fl(1.4)), ("g_offset", fl(-0.1)), ("b_power", fl(2.2)), ("saturation", fl(1.6))], false),
@@ -580,6 +599,56 @@ fn gpu_effect_chains_match_cpu() {
         let (worst, flips) = compare(&cpu.px, &gpu);
         eprintln!("{names:?}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
         assert!(worst < EXACT * 2.0 && flips == 0.0, "{names:?}: {worst}, {flips}");
+    }
+}
+
+/// Wave Warp's phase grows with time: an hour into a clip the GPU still matches the CPU.
+#[test]
+fn wave_warp_matches_cpu_late_in_a_clip() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (48u32, 32u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let e = effect("wave_warp", &[("height", fl(4.0)), ("width", fl(12.0)), ("speed", fl(7.3))]);
+    let mut last: Option<Vec<f32>> = None;
+    for seconds in [3600.0, 3600.37] {
+        let op = FxOp::eval(&e, &FxCtx { seconds, ..cx(Tick::from_seconds_f64(seconds), 1.0) }, w as usize, h as usize).expect("wave warp op");
+        assert!(op.gpu_ok());
+        let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+        op.apply(&mut cpu);
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst <= EXACT && flips == 0.0, "{seconds} s: {worst:.2e}, {flips}");
+        assert_ne!(last.as_ref(), Some(&gpu), "{seconds} s: the wave moves with time");
+        last = Some(gpu);
+    }
+}
+
+/// A narrow wave on a full HD frame has a sine argument in the thousands of radians: the GPU still
+/// matches the CPU there, within the f32 coordinate precision of the frame (#6551 review).
+#[test]
+fn wave_warp_matches_cpu_on_a_full_hd_frame() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (1920u32, 1080u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    for params in [vec![], vec![("width", fl(1.0))], vec![("height", fl(25.0)), ("width", fl(3.0)), ("direction", fl(10.0)), ("speed", fl(2.0))]] {
+        let e = effect("wave_warp", &params);
+        let op = FxOp::eval(&e, &FxCtx { seconds: 0.3, ..cx(Tick::from_seconds_f64(0.3), 1.0) }, w as usize, h as usize).expect("wave warp op");
+        assert!(op.gpu_ok());
+        let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+        op.apply(&mut cpu);
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst <= FULL_HD && flips == 0.0, "{params:?}: {worst:.2e}, {flips}");
     }
 }
 

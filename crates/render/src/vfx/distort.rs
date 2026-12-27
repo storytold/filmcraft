@@ -47,19 +47,17 @@ pub(crate) fn h_apply(m: &H3, x: f64, y: f64) -> Option<(f64, f64)> {
     Some(((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
 }
 
-/// Corner Pin: the layer's corners moved to four points (a projective warp).
-pub fn corner_pin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let (w, h) = (img.w as f64, img.h as f64);
-    let q = [pv(e, "upper_left", cx, img), pv(e, "upper_right", cx, img), pv(e, "lower_right", cx, img), pv(e, "lower_left", cx, img)];
+/// Corner Pin's inverse map for a `w`×`h` working image: destination pixel → unit square, row-major
+/// (None when the corners are the layer's own or the quad is degenerate: nothing moves).
+pub(crate) fn corner_pin_inverse(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<H3> {
+    let img = Image { w, h, px: Vec::new() };
+    let (w, h) = (w as f64, h as f64);
+    let q = [pv(e, "upper_left", cx, &img), pv(e, "upper_right", cx, &img), pv(e, "lower_right", cx, &img), pv(e, "lower_left", cx, &img)];
     let ident = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
     if q.iter().zip(&ident).all(|(a, b)| (*a - *b).length() < 1e-6) {
-        return;
+        return None;
     }
-    let Some(inv) = h_inverse(&square_to_quad(q)) else { return };
-    warp_opt(img, |x, y| {
-        let (u, v) = h_apply(&inv, x, y)?;
-        (u >= -1e-3 && v >= -1e-3 && u <= 1.0 + 1e-3 && v <= 1.0 + 1e-3).then_some((u * w, v * h))
-    });
+    h_inverse(&square_to_quad(q))
 }
 
 /// Magnify (and Magnify (Legacy)): a circular or square loupe.
@@ -92,25 +90,6 @@ pub fn magnify(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 p[i] += (out[i] - p[i]) * k;
             }
         }
-    });
-}
-
-/// Spherize: wraps the layer around a sphere of the given radius (centre magnified 2×).
-pub fn spherize(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let r = (fv(e, "radius", cx) * cx.px_scale) as f64;
-    if r < 0.5 {
-        return;
-    }
-    let c = pv(e, "center", cx, img);
-    warp(img, |x, y| {
-        let (dx, dy) = (x - c.x, y - c.y);
-        let d = dx.hypot(dy);
-        if d >= r || d < 1e-9 {
-            return (x, y);
-        }
-        let n = d / r;
-        let k = 1.0 - 0.5 * (1.0 - n * n).sqrt();
-        (c.x + dx * k, c.y + dy * k)
     });
 }
 
