@@ -7,8 +7,9 @@ gyro stream stabilizing the live view (FlowState and its types, Direction Lock, 
 and the bake: the MediaSDK stitching a recording into an equirectangular master in the
 background — and the export, which renders the timeline through the same plan, the reframed
 view and its keyframes included. Phase 7's first steps are in: **Tiny Planet and Crystal Ball** as
-the viewfinder's planet views, and the **per-model lens calibration** (both below). A Flat view
-over a baked equirect master is a later phase (below).
+the viewfinder's planet views, and the **per-model lens calibration** (both below); the CameraSDK's
+USB camera branch is deferred (below). A Flat view over a baked equirect master is a later phase
+(below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -225,8 +226,29 @@ keyframe times differ, and the Equirect export plays.
 ## Hooks the later phases build on
 
 - **Phase 7 (polish):** Tiny Planet and Crystal Ball and the per-model lens calibration are in
-  (above); what stays is a Flat view over a baked equirect master — sampling the equirect picture
-  back into a perspective, the calibration's work — and the CameraSDK's USB live view.
+  (above); the CameraSDK's USB camera branch is deferred (below). What stays of the phase is a
+  Flat view over a baked equirect master — sampling the equirect picture back into a perspective,
+  the calibration's work.
+
+## The camera branch (deferred)
+
+The CameraSDK's USB path — a camera plugged into the machine, its files listed, downloaded and
+imported — is **not part of the port**. The plan lists it among phase 7's deferred items, the
+function spec gives it no letter (neither the core minimum nor the second echelon carries it),
+and the spec itself calls it a separate branch: not needed for editing from files, it is the
+«камера в FilmCraft» path. Nothing in the editing scope needs it — the recordings arrive by card
+or folder like any other media, and the branch would add the device workflow on top: the
+discovery, the file list, the download with its progress, the camera's own controls.
+
+What the slice would be when the branch is taken: a `camerasdk` crate mirroring `metadatasdk`'s
+shape — a `build.rs` gated on `INSTA360_CAMERASDK_DIR`, a C++ shim over `DeviceDiscovery` and
+`Camera`, a stub beside it — engine commands over it (list the devices, list a camera's files,
+download under a job's progress), and an import entry that takes the downloaded recordings as
+ordinary media; the pairing, the proxies and the per-model calibration then all follow from the
+files' own names and metadata. The open question only a device answers: whether the SDK's
+teardown is process-fatal like the MediaSDK's — the bake's helper process — or lives in the
+editor's address space. No camera is connected to this machine today, and the branch stays
+deferred until one is.
 
 ## Checking it by hand
 
