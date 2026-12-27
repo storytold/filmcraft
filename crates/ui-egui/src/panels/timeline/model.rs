@@ -642,15 +642,17 @@ fn reach(app: &FilmcraftApp, seq: &Sequence, kind: TrackKind, it: &TrackItem, st
     if kind != TrackKind::Audio {
         return Some(media);
     }
+    let (end, frame) = (start + it.duration, seq.settings.frame_rate.frame_duration());
+    let over = |by: Tick| by >= frame && filmcraft_engine::keeps_silence(&app.session.project, &app.session.media, seq, it.id);
     let endless = app.session.extend_audio && !it.reverse && app.ui.tool != crate::state::Tool::Slip;
-    let end = start + it.duration;
-    if endless {
-        Some(TimeRange::from_bounds(media.start.min(start), media.end().max(end) + FAR))
-    } else if end - media.end() >= seq.settings.frame_rate.frame_duration() {
-        Some(TimeRange::from_bounds(media.start.min(start), end))
-    } else {
-        Some(media)
-    }
+    // a reversed sound has its silence at its start
+    let from = if over(media.start - start) { start } else { media.start };
+    let to = match endless {
+        true => media.end().max(end) + FAR,
+        false if over(end - media.end()) => end,
+        false => media.end(),
+    };
+    Some(TimeRange::from_bounds(from, to))
 }
 
 #[cfg(test)]

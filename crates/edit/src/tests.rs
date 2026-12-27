@@ -26,7 +26,7 @@ impl Fx {
         Self { seq, next: 10_000 }
     }
     fn ctx<'a>(next: &'a mut u64) -> EditCtx<'a> {
-        EditCtx { next_id: next, media_duration: &media, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+        EditCtx { next_id: next, media_duration: &media, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
     }
     fn v(&self, i: usize) -> TrackId {
         self.seq.video_tracks[i].id
@@ -415,7 +415,7 @@ fn a_graphic_extends_from_its_left_edge() {
     let g = fx.put(v1, 20, 10, 0);
     fx.put(v1, 0, 8, 0);
     fn ctx(n: &mut u64) -> EditCtx<'_> {
-        EditCtx { next_id: n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+        EditCtx { next_id: n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
     }
     let mut n = fx.next;
     // dragging the left edge 30 frames earlier stops at the previous clip, 12 frames away
@@ -442,7 +442,7 @@ fn a_graphic_ripple_extends_from_its_left_edge() {
     let v1 = fx.v(0);
     let g = fx.put(v1, 20, 10, 0);
     let mut n = fx.next;
-    let mut ctx = EditCtx { next_id: &mut n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1) };
+    let mut ctx = EditCtx { next_id: &mut n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true };
     let d = ripple_trim_group(&mut fx.seq, &[g], Edge::In, -f(5), &mut ctx).unwrap();
     assert_eq!(d, -f(5));
     let it = fx.seq.find_item(g).unwrap().1;
@@ -458,7 +458,7 @@ fn graphic_media(i: ItemId) -> Option<Tick> {
 }
 
 fn graphic_ctx(n: &mut u64) -> EditCtx<'_> {
-    EditCtx { next_id: n, media_duration: &graphic_media, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    EditCtx { next_id: n, media_duration: &graphic_media, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
 }
 
 #[test]
@@ -715,7 +715,7 @@ fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
     };
     let mut n = fx.next;
     fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
-        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
     }
 
     // Out edge on a frame boundary with 100 samples (sub-frame) of unused source remaining
@@ -838,7 +838,7 @@ fn linked_group_trim_aligns_exact_audio_media_boundary_to_video_frame() {
     };
     let mut n = fx.next;
     fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
-        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
     }
 
     // Linked A/V pair where audio has 100 samples left past Out while video has plenty

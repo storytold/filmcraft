@@ -238,12 +238,19 @@ fn reset_shift(s: &mut Session) {
     s.state.trim_shift = TrimShift::default();
 }
 
+/// Whether `clip` is a picture on a track that is not locked.
+fn is_open_picture(q: &Sequence, clip: ClipId) -> bool {
+    q.find_item(clip).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind != TrackKind::Audio && !t.locked)
+}
+
 /// Trim every selected edit point; `delta_for` gives each point's own movement, read from the sequence as it is when that point is reached.
 fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Option<Tick>) -> Result<Vec<Value>> {
     if s.state.edit_points.is_empty() {
         return Err(EngineError::Other("no edit points selected".into()));
     }
     let pts = s.state.edit_points.clone();
+    // Extend Audio With Silence is for sound alone: with the end of a picture selected too, none of the sounds goes past its file
+    let silence = s.extend_audio && !s.active_sequence().is_some_and(|q| pts.iter().any(|p| p.out && is_open_picture(q, p.clip)));
     let mut applied = Vec::new();
     let mut edited = Vec::new();
     for ep in &pts {
@@ -262,7 +269,7 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
             }
             k => (
                 "timeline.trim",
-                json!({"clip": ep.clip.0, "edge": if ep.out { "out" } else { "in" }, "mode": if k == TrimKind::Ripple { "ripple" } else { "regular" }, "delta": delta.0}),
+                json!({"clip": ep.clip.0, "edge": if ep.out { "out" } else { "in" }, "mode": if k == TrimKind::Ripple { "ripple" } else { "regular" }, "delta": delta.0, "silence": silence}),
             ),
         };
         // the step records the trim kind's own id instead of the outer `trim.*` command

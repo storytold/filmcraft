@@ -609,3 +609,97 @@ fn standalone_audio_timeline_trim_preserves_sample_handles() {
     let unlinked = s.execute("timeline.trim", json!({"clip": a_clip.0, "edge": "out", "mode": "regular", "delta": sample, "linked": false})).unwrap();
     assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
 }
+
+/// A picture and its linked sound that both end past their media (Replace With Clip, a nest whose sequence got shorter)
+/// are edited by one amount and stay in sync, whichever edit takes them: the sound's silence there is no tail made on
+/// purpose.
+#[test]
+fn a_picture_and_its_sound_past_their_media_stay_together() {
+    let past_media = |alone: bool| {
+        let (mut s, clips) = linked_cut();
+        let rate = s.sequence_rate();
+        let id = s.state.active_sequence.unwrap();
+        let item = s.active_sequence().unwrap().find_item(clips[0].0).unwrap().1.item;
+        let media = crate::media_duration(&s.project, &s.media, item).unwrap();
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap();
+        for clip in [clips[0].0, clips[0].1] {
+            // 48 frames long, the last 10 past the media
+            q.find_item_mut(clip).unwrap().1.source_in = media - rate.tick_of(38);
+        }
+        if alone {
+            q.all_tracks_mut().for_each(|t| t.items.retain(|i| [clips[0].0, clips[0].1].contains(&i.id)));
+        }
+        (s, clips)
+    };
+    let (_, clips) = past_media(false);
+    let (first, second) = (clips[0].0.0, clips[1].0.0);
+    let edits = [
+        (false, "timeline.trim", json!({"clip": first, "edge": "out", "mode": "ripple", "deltaFrames": 5})),
+        (false, "timeline.trim", json!({"clip": first, "edge": "out", "deltaFrames": -5})),
+        (false, "timeline.slip", json!({"clip": first, "deltaFrames": -5})),
+        (false, "timeline.slip", json!({"clip": first, "deltaFrames": 5})),
+        (false, "timeline.slide", json!({"clip": second, "deltaFrames": -5})),
+        (false, "timeline.roll", json!({"left": first, "right": second, "delta": -Session::default().sequence_rate().tick_of(5).0})),
+        (false, "trim.extendNextEdit", json!({})),
+        (true, "trim.extendNextEdit", json!({})),
+        (true, "trim.extendPreviousEdit", json!({})),
+    ];
+    for (alone, id, params) in edits {
+        let (mut s, clips) = past_media(alone);
+        let frame = if id == "trim.extendPreviousEdit" { 60 } else { 43 };
+        s.execute("playhead.set", json!({"frame": frame})).unwrap();
+        s.execute(id, params.clone()).unwrap();
+        let q = s.active_sequence().unwrap();
+        for (picture, sound) in clips {
+            let at = |c: ClipId| q.find_item(c).map(|(_, i)| (i.start, i.duration, i.source_in));
+            assert_eq!(at(picture), at(sound), "{id} {params}, alone {alone}");
+        }
+    }
+}
+
+/// With Extend Audio With Silence on, the selected end of a sound goes past its file by the keys as by the pointer, and
+/// stops with a picture when the end of one is selected too, linked or not.
+#[test]
+fn the_keys_take_the_end_of_sound_alone_into_silence() {
+    for with_picture in [false, true] {
+        let (mut s, clips) = linked_cut();
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.extend_audio = true;
+        let id = s.state.active_sequence.unwrap();
+        let (picture, sound) = clips[1];
+        let item = s.active_sequence().unwrap().find_item(sound).unwrap().1.item;
+        let media = crate::media_duration(&s.project, &s.media, item).unwrap();
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap();
+        for clip in [picture, sound] {
+            let it = q.find_item_mut(clip).unwrap().1;
+            it.source_in = media - it.duration;
+        }
+        s.execute("trim.selectEditPoint", json!({"clip": sound.0, "edge": "out", "kind": "trim"})).unwrap();
+        if with_picture {
+            s.execute("trim.selectEditPoint", json!({"clip": picture.0, "edge": "out", "kind": "trim", "add": true})).unwrap();
+        }
+        assert_eq!(s.state.edit_points.len(), 1 + usize::from(with_picture));
+        s.execute("trim.nudge", json!({"frames": 5})).unwrap();
+        let end = |c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.end();
+        let more = if with_picture { 0 } else { 5 };
+        assert_eq!(end(sound), s.sequence_rate().tick_of(96 + more), "with a picture: {with_picture}");
+        assert_eq!(end(picture), s.sequence_rate().tick_of(96));
+    }
+}
+
+/// The end of a subclip made from one that restricts trims stops at that one's range, also with the switch on.
+#[test]
+fn a_subclip_of_a_restricted_one_does_not_go_on_in_silence() {
+    use filmcraft_project::{ItemKind, Label};
+    let (mut s, clips) = linked_cut();
+    s.extend_audio = true;
+    let (id, sound) = (s.state.active_sequence.unwrap(), clips[1].1);
+    let it = s.active_sequence().unwrap().find_item(sound).unwrap().1.clone();
+    let range = filmcraft_time::TimeRange::from_bounds(it.source_in, it.source_out());
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let inner = p.add_item("Inner", Label::Iris, ItemKind::Subclip { parent: it.item, range, restrict_trims: true }, None);
+    let outer = p.add_item("Outer", Label::Iris, ItemKind::Subclip { parent: inner, range, restrict_trims: false }, None);
+    p.sequence_mut(id).unwrap().find_item_mut(sound).unwrap().1.item = outer;
+    s.execute("timeline.trim", json!({"clip": sound.0, "edge": "out", "deltaFrames": 12, "linked": false})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(sound).unwrap().1.duration, it.duration);
+}

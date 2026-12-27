@@ -6,6 +6,7 @@
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
 use egui::{Event, Modifiers, PointerButton, pos2};
+use filmcraft_edit::Edge;
 use filmcraft_project::ClipId;
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -42,8 +43,13 @@ impl Driver {
 
     /// Drags the Out edge of `clip` by `by` points with `mods` held and lets go.
     fn drag_out(&mut self, clip: u64, by: f32, mods: Modifiers) {
+        self.drag(clip, Edge::Out, by, mods);
+    }
+
+    /// Drags `edge` of `clip` by `by` points with `mods` held and lets go.
+    fn drag(&mut self, clip: u64, edge: Edge, by: f32, mods: Modifiers) {
         let [x, y, w, _] = self.element_rect(&format!("timeline.clip.{clip}")).expect("the clip").map(|v| v as f32);
-        let from = pos2(x + w - 2.0, y + 8.0);
+        let from = pos2(if edge == Edge::In { x + 2.0 } else { x + w - 2.0 }, y + 8.0);
         let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods };
         self.event(Event::ModifiersChanged(mods));
         self.event(Event::PointerMoved(from));
@@ -116,6 +122,30 @@ fn a_sound_a_rounding_past_its_file_comes_back_to_it() {
     d.frames(2);
     d.drag_out(music, 60.0, Modifiers::NONE);
     assert_eq!(d.length(music), media);
+}
+
+/// A reversed sound made longer than its file has the silence at its start: a drag of its In edge takes from it what the
+/// pointer went, and a clip that is nothing but silence can be dragged too.
+#[test]
+fn the_start_of_a_reversed_sound_goes_where_the_pointer_does() {
+    for silence_only in [false, true] {
+        let (mut d, [music, ..]) = Driver::whole_clips();
+        {
+            let session = &mut d.harness.state_mut().session;
+            let id = session.state.active_sequence.expect("sequence");
+            let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(id).expect("sequence");
+            let it = seq.find_item_mut(ClipId(music)).expect("clip").1;
+            let (whole, more) = (it.duration, Tick(8 * filmcraft_time::TICKS_PER_SECOND));
+            it.reverse = true;
+            it.duration = if silence_only { more } else { whole + more };
+            it.source_in = if silence_only { whole + Tick(more.0 / 8) } else { it.source_in };
+        }
+        d.frames(3);
+        let before = d.length(music);
+        d.drag(music, Edge::In, 20.0, Modifiers::NONE);
+        let took = (before - d.length(music)).seconds();
+        assert!((took - 2.0).abs() < 0.25, "two seconds, silence only {silence_only}: {took:?}");
+    }
 }
 
 /// A sound linked to a picture stops at the file's end with it; with Option held the sound alone goes on.

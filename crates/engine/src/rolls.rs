@@ -102,7 +102,13 @@ impl<'a> RollLimits<'a> {
         let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
         let starts = |id: ItemId| crate::media_start(&s.project, id);
         let mut next = s.project.next_id;
-        let ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: self.min_duration };
+        let ctx = EditCtx {
+            next_id: &mut next,
+            media_duration: &durations,
+            media_start: &starts,
+            min_duration: self.min_duration,
+            keeps_silence: &|c| s.keeps_silence(c),
+        };
         self.clamp(&self.cuts(left, right), delta, &ctx)
     }
 

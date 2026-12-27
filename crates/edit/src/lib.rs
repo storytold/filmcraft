@@ -63,6 +63,9 @@ pub struct EditCtx<'a> {
     pub media_start: &'a dyn Fn(ItemId) -> Tick,
     /// Minimum item duration (one sequence frame).
     pub min_duration: Tick,
+    /// Whether a sound that plays past the end of its media keeps the silence there. Not one linked to a picture that was
+    /// past its media's end as well when the edit began (a nest whose sequence got shorter): those two come back together.
+    pub keeps_silence: &'a dyn Fn(ClipId) -> bool,
 }
 
 impl EditCtx<'_> {
@@ -749,7 +752,8 @@ fn media_len(ctx: &EditCtx, item: &TrackItem) -> Option<Tick> {
 /// than its file on purpose (an effect rings out in the silence there): it has no more media, and keeps what it has.
 fn tail(ctx: &EditCtx, item: &TrackItem, kind: TrackKind, media: Tick) -> Tick {
     let left = media - item.source_out();
-    let silent = kind == TrackKind::Audio && left <= -src_of(ctx.min_duration, item.speed);
+    let frames_over = -(left.0 as f64 / item.speed.abs().max(1e-9)).floor() / ctx.min_duration.0.max(1) as f64;
+    let silent = kind == TrackKind::Audio && frames_over >= 1.0 && (ctx.keeps_silence)(item.id);
     if silent { Tick::ZERO } else { left }
 }
 
