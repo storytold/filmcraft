@@ -77,8 +77,7 @@ use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
 #[cfg(test)]
 use run::gif_delay_cs;
-pub(crate) use run::sound_span;
-pub use run::{export, export_range, frame_span, on_own_threads, validate_range};
+pub use run::{export, export_range, frame_span, on_own_threads, sound_span, stream_i420, validate_range};
 #[cfg(test)]
 pub(crate) use stats::take_hw_encode_decline;
 pub use stats::{

@@ -576,6 +576,35 @@ fn run_keep_going_reports_failures() {
 }
 
 #[test]
+fn external_export_protects_an_existing_audio_sidecar_before_starting_the_encoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("cut.ivf");
+    let audio = dir.path().join("cut.ivf.wav");
+    let encoder = dir.path().join("vpxenc");
+    std::fs::write(&encoder, []).unwrap();
+    std::fs::write(&audio, b"original mix").unwrap();
+    let o = cli(&["--demo", "export", video.to_str().unwrap(), "--format", "vp9", "--external-encoder", encoder.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("already exists"));
+    assert!(!video.exists());
+    assert_eq!(std::fs::read(audio).unwrap(), b"original mix");
+}
+
+#[test]
+fn external_export_refuses_a_relative_executable_or_a_queued_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("cut.ivf");
+    let args = ["--demo", "export", out.to_str().unwrap(), "--format", "av1", "--external-encoder", "SvtAv1EncApp"];
+    let o = cli(&args);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("absolute path"));
+    let o = crate::filmcraft_command().args(args).arg("--queue").output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--queue"));
+    assert!(!out.exists());
+}
+
+#[test]
 fn export_wav_waits_for_job() {
     let dir = private_dir("fc-cli-x");
     let out = dir.join("still.wav");

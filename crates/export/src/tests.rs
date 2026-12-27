@@ -51,6 +51,24 @@ fn tmp(name: &str) -> String {
 }
 
 #[test]
+fn streamed_i420_covers_the_requested_frames_and_preserves_plane_order() {
+    let (p, seq, sources) = project();
+    let rate = FrameRate::FPS_24;
+    let settings =
+        ExportSettings { frame_size: Some((160, 90)), range: Some(TimeRange::from_bounds(rate.tick_of(22), rate.tick_of(25))), ..Default::default() };
+    let mut raw = Vec::new();
+    stream_i420(&p, seq, &settings, &sources, &mut raw).unwrap();
+    let luma = 160 * 90;
+    let size = luma * 3 / 2;
+    assert_eq!(raw.len(), 3 * size);
+    // Two red frames, then black beyond the end of the clip.
+    assert_eq!(&raw[..size], &raw[size..2 * size]);
+    assert!(raw[0] > raw[2 * size]);
+    assert!(raw[luma] < raw[2 * size + luma]);
+    assert!(raw[luma + luma / 4] > raw[2 * size + luma + luma / 4]);
+}
+
+#[test]
 fn mjpeg_mov_roundtrip() {
     let (p, seq, m) = project();
     let path = tmp("out.mov");

@@ -11,6 +11,8 @@ const VALUED: &[&str] = &[
     "--save-as",
     "--bridge",
     "--format",
+    "--external-encoder",
+    "--external-muxer",
     "--scale",
     "--quality",
     "--seconds",

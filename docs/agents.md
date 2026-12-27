@@ -411,6 +411,33 @@ echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --projec
 filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
 
+For an optional local software encode, give trusted, independently installed programs by
+absolute path on the command line. FilmCraft does not search for, install or bundle them.
+These options are unavailable to projects, presets, the queue, the bridge and MCP.
+Without `--external-encoder`, the ordinary export path and its hardware choices are unchanged.
+
+```sh
+filmcraft-cli --project p.fcproj export out.ivf --format av1 --external-encoder /path/to/SvtAv1EncApp --settings '{"bitrateKbps":4000}'
+filmcraft-cli --project p.fcproj export out.266 --format vvc --external-encoder /path/to/vvencapp --start 0 --end 5
+filmcraft-cli --project p.fcproj export test.ivf --format av2 --external-encoder /path/to/svtav2 --no-audio
+filmcraft-cli --project p.fcproj export out.mkv --format vp9 --external-encoder /path/to/vpxenc --external-muxer /path/to/mkvmerge
+```
+
+The CLI streams opaque SDR pictures (8-bit 4:2:0) at the output rate to the encoder.
+Use `.ivf` for AV1, VP9 or experimental AV2 and `.266` for H.266/VVC. The mix goes to
+`<output>.wav` unless you pass `--no-audio`. Use a new output path for each run.
+The encoder takes a one-pass target bitrate in kbit/s (100 to 100000). AV2 needs at least
+64 × 64 pixels. Range, scale, GPU rendering and offline reporting work as above.
+The accepted settings are `bitrateKbps`, `frameSize`, `frameRate`, `scale`, `scaling`,
+`effects`, `burnCaptions` and `includeAudio`.
+
+For one Matroska file with AAC, use `.mkv` and supply a muxer that accepts
+`--quiet -o OUTPUT --default-duration 0:NUM/DENfps VIDEO [AUDIO]`. It must support
+the elementary input and MPEG-4 audio. For example, mkvmerge 104 reads AV1 and VP9
+in IVF. Raw VVC needs a compatible muxer that assigns presentation times in display
+order. AV2 is restricted to IVF. A muxer failure fails the export and leaves no
+finished MKV.
+
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.
