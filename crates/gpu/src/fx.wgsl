@@ -654,7 +654,8 @@ const DEG: f32 = 0.017453292519943295;
 
 // The fused-image pixel a reprojected pixel samples: i1.x = equirect;
 // p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
-// degrees (the distortion control), clamped as the CPU's. The circles live in the
+// degrees (the distortion control), clamped as the CPU's; p2 = the stabilization
+// correction quaternion (w, x, y, z), all-zero for none. The circles live in the
 // working image's own pixels and the source draw maps the fused frame onto the
 // working image, so the canvas may be any size.
 fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
@@ -687,6 +688,17 @@ fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
     dir = vec3(dir.x, dir.y * cp2 + dir.z * sp2, dir.z * cp2 - dir.y * sp2);
     let sy = sin(u.p0.x * DEG); let cy = cos(u.p0.x * DEG);
     dir = vec3(dir.x * cy + dir.z * sy, dir.y, dir.z * cy - dir.x * sy);
+    // the stabilization correction: the outermost turn of the view, after the Euler pose
+    let qw = u.p2.x; let qx = u.p2.y; let qy = u.p2.z; let qz = u.p2.w;
+    if qw * qw + qx * qx + qy * qy + qz * qz > 0.0 {
+        let xx = qy * dir.z - qz * dir.y;
+        let yy = qz * dir.x - qx * dir.z;
+        let zz = qx * dir.y - qy * dir.x;
+        let wx = qy * zz - qz * yy;
+        let wy = qz * xx - qx * zz;
+        let wz = qx * yy - qy * xx;
+        dir = vec3(dir.x + 2.0 * (qw * xx + wx), dir.y + 2.0 * (qw * yy + wy), dir.z + 2.0 * (qw * zz + wz));
+    }
     // the lens that sees it (the seam epsilon as the CPU's), equidistant into its circle
     let front = dir.z >= -1e-6;
     let cx = select(1.5 * h, 0.5 * h, front);

@@ -235,6 +235,10 @@ pub enum FxOp {
         /// The canvas a Flat view reprojects into; `0` in either half keeps the working size.
         out_w: u32,
         out_h: u32,
+        /// The stabilization correction: the reference the clip's flags built from its gyro
+        /// track minus the live one, applied as the outermost turn of the view. `None` when
+        /// no flag asks for one.
+        stab: Option<[f32; 4]>,
     },
 }
 
@@ -731,7 +735,9 @@ impl FxOp {
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
             }
-            FxOp::Reproject { yaw, pitch, roll, fov_deg, max_angle_deg, .. } => fin(&[*yaw, *pitch, *roll, *fov_deg, *max_angle_deg]),
+            FxOp::Reproject { yaw, pitch, roll, fov_deg, max_angle_deg, stab, .. } => {
+                fin(&[*yaw, *pitch, *roll, *fov_deg, *max_angle_deg]) && stab.is_none_or(|q| q.iter().all(|v| v.is_finite()))
+            }
         }
     }
 
@@ -1141,7 +1147,7 @@ impl FxOp {
                     dec(v)
                 });
             }
-            FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h } => {
+            FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab } => {
                 let pose = insta360::ViewPose {
                     mode: if *equirect { insta360::ViewMode::Equirect } else { insta360::ViewMode::Flat },
                     yaw: *yaw,
@@ -1151,6 +1157,7 @@ impl FxOp {
                     max_angle_deg: *max_angle_deg,
                     out_w: *out_w,
                     out_h: *out_h,
+                    stab: *stab,
                 };
                 let (ow, oh) = (*out_w as usize, *out_h as usize);
                 if !*equirect && ow > 0 && oh > 0 && (img.w, img.h) != (ow, oh) {

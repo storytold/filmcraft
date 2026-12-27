@@ -108,6 +108,12 @@ pub struct ViewPose {
     pub out_w: u32,
     #[serde(default)]
     pub out_h: u32,
+    /// The stabilization correction: the reference orientation the clip's stabilization
+    /// flags build from its gyro track, minus the live one — `C = S·q⁻¹` (a Hamilton
+    /// `(w, x, y, z)` quaternion), applied as the outermost turn of the view, after the
+    /// Euler pose ([`posed`]). `None` when no flag asks for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stab: Option<[f32; 4]>,
 }
 
 fn default_max_angle() -> f32 {
@@ -121,7 +127,7 @@ pub const MAX_ANGLE_DEG_MAX: f32 = 120.0;
 
 impl Default for ViewPose {
     fn default() -> Self {
-        Self { mode: ViewMode::default(), yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0, max_angle_deg: MAX_ANGLE_DEG, out_w: 0, out_h: 0 }
+        Self { mode: ViewMode::default(), yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0, max_angle_deg: MAX_ANGLE_DEG, out_w: 0, out_h: 0, stab: None }
     }
 }
 
@@ -169,7 +175,9 @@ pub fn equirect_ray(u: f32, v: f32) -> [f32; 3] {
 }
 
 /// Rotate a sphere direction by the pose — roll, then pitch, then yaw
-/// (`R = Ry(yaw)·Rx(pitch)·Rz(roll)`, the same convention as the immersive viewer).
+/// (`R = Ry(yaw)·Rx(pitch)·Rz(roll)`, the same convention as the immersive viewer), and
+/// last by the stabilization correction: the reference turn `C` is the outermost one, so
+/// a ray the user aims is displayed where the stabilized reference would have it.
 pub fn posed(dir: [f32; 3], pose: &ViewPose) -> [f32; 3] {
     let (y, p, r) = (pose.yaw.to_radians(), pose.pitch.to_radians(), pose.roll.to_radians());
     let (sr, cr) = (r.sin(), r.cos());
@@ -177,7 +185,11 @@ pub fn posed(dir: [f32; 3], pose: &ViewPose) -> [f32; 3] {
     let (sp, cp) = (p.sin(), p.cos());
     let d = [d[0], d[1] * cp + d[2] * sp, d[2] * cp - d[1] * sp];
     let (sy, cy) = (y.sin(), y.cos());
-    [d[0] * cy + d[2] * sy, d[1], d[2] * cy - d[0] * sy]
+    let d = [d[0] * cy + d[2] * sy, d[1], d[2] * cy - d[0] * sy];
+    match pose.stab {
+        Some(q) => crate::gyro::quat_rotate_f32(q, d),
+        None => d,
+    }
 }
 
 /// Where a reprojected frame's pixel samples the fused dual-fisheye image.
@@ -298,6 +310,55 @@ mod tests {
         let (x, y) = fused_uv(0.75, 0.5, 64.0, 32.0, &pose);
         assert!((x - 16.0).abs() < 1e-2, "x = {x}");
         assert!(y < 16.0, "y = {y}");
+    }
+
+    // ---- the stabilization correction: the outermost turn of the view
+
+    /// The identity correction changes nothing: a pose carrying it poses exactly like the
+    /// same pose without one.
+    #[test]
+    fn the_identity_correction_changes_nothing() {
+        let bare = ViewPose { yaw: 30.0, pitch: -15.0, roll: 10.0, fov_deg: 110.0, ..Default::default() };
+        let fixed = ViewPose { stab: Some([1.0, 0.0, 0.0, 0.0]), ..bare };
+        for dir in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, -0.8, 0.5]] {
+            let a = posed(dir, &bare);
+            let b = posed(dir, &fixed);
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() < 1e-6, "{dir:?}: {a:?} vs {b:?}");
+            }
+            let (x1, y1) = fused_uv(0.4, 0.6, 64.0, 32.0, &bare);
+            let (x2, y2) = fused_uv(0.4, 0.6, 64.0, 32.0, &fixed);
+            assert!((x1 - x2).abs() < 1e-4 && (y1 - y2).abs() < 1e-4, "({x1},{y1}) vs ({x2},{y2})");
+        }
+    }
+
+    /// A quarter-turn about the view's own axis is the same roll by either name: the
+    /// correction and the Euler angles turn the horizon together.
+    #[test]
+    fn a_roll_correction_is_the_same_roll() {
+        let q = crate::gyro::quat_axis_angle([0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2).map(|x| x as f32);
+        let euler = ViewPose { roll: 90.0, ..Default::default() };
+        let stab = ViewPose { stab: Some(q), ..Default::default() };
+        for dir in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.4, 0.9, 0.2]] {
+            let a = posed(dir, &euler);
+            let b = posed(dir, &stab);
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() < 1e-5, "{dir:?}: {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    /// The correction is the outermost turn: `C·(pose·dir)`, not `pose·(C·dir)`. The
+    /// pitch swings +Y to −Z; a correction about +Y applied last carries that to −X,
+    /// while the other order would leave it at −Z.
+    #[test]
+    fn the_correction_comes_last() {
+        let qy = crate::gyro::quat_axis_angle([0.0, 1.0, 0.0], std::f64::consts::FRAC_PI_2).map(|x| x as f32);
+        let pose = ViewPose { pitch: 90.0, stab: Some(qy), ..Default::default() };
+        let d = posed([0.0, 1.0, 0.0], &pose);
+        assert!((d[0] + 1.0).abs() < 1e-5 && d[1].abs() < 1e-5 && d[2].abs() < 1e-5, "{d:?}");
+        let before = posed(crate::gyro::quat_rotate_f32(qy, [0.0, 1.0, 0.0]), &ViewPose { pitch: 90.0, ..Default::default() });
+        assert!(before[0].abs() < 1e-5 && before[1].abs() < 1e-5 && (before[2] + 1.0).abs() < 1e-5, "{before:?}");
     }
 
     /// The equirectangular view wraps the sphere onto the frame: u ¼ is the front lens's

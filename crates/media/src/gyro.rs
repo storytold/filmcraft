@@ -72,6 +72,19 @@ pub fn quat_rotate(q: Quat, v: [f64; 3]) -> [f64; 3] {
     [v[0] + 2.0 * (w * cx + dx), v[1] + 2.0 * (w * cy + dy), v[2] + 2.0 * (w * cz + dz)]
 }
 
+/// The single-precision [`quat_rotate`]: the warp applies the stabilization correction
+/// ([`crate::insta360::posed`]) to f32 ray directions, and the shader runs the same math.
+pub fn quat_rotate_f32(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    let cx = y * v[2] - z * v[1];
+    let cy = z * v[0] - x * v[2];
+    let cz = x * v[1] - y * v[0];
+    let dx = y * cz - z * cy;
+    let dy = z * cx - x * cz;
+    let dz = x * cy - y * cx;
+    [v[0] + 2.0 * (w * cx + dx), v[1] + 2.0 * (w * cy + dy), v[2] + 2.0 * (w * cz + dz)]
+}
+
 /// The rotation of `angle` radians about `axis`.
 pub fn quat_axis_angle(axis: [f64; 3], angle: f64) -> Quat {
     let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
@@ -342,6 +355,19 @@ mod tests {
         near(back[0], 1.0, 1e-9);
         near(back[1], 0.0, 1e-9);
         near(back[2], 0.0, 1e-9);
+    }
+
+    /// The single-precision rotation agrees with the f64 one to the precision the warp
+    /// carries it in.
+    #[test]
+    fn the_f32_rotation_matches_the_f64_one() {
+        let q = quat_axis_angle([0.3, 0.5, -0.8], 1.1);
+        let v = [0.2f64, -0.7, 0.4];
+        let a = quat_rotate(q, v);
+        let b = quat_rotate_f32(q.map(|x| x as f32), v.map(|x| x as f32));
+        for i in 0..3 {
+            near(b[i] as f64, a[i], 1e-5);
+        }
     }
 
     /// Slerp between an orientation and a quarter-turn passes through the half-turn.

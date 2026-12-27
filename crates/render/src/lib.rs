@@ -587,7 +587,14 @@ pub(crate) fn item_layer(
 pub(crate) fn view_of(project: &Project, item: &TrackItem, t: Tick) -> Option<insta360::ViewPose> {
     if let Some(v) = &item.insta360 {
         let rel = t - item.start;
-        return Some(v.pose_at(if rel < Tick::ZERO { Tick::ZERO } else { rel }));
+        let mut pose = v.pose_at(if rel < Tick::ZERO { Tick::ZERO } else { rel });
+        if v.wants_stabilization() {
+            // the gyro is the media's stream; it is read at the frame's media time, the
+            // clip's own timeline only placing the keyed angles
+            let gyro = project.resolve_media(item.item).and_then(|(_, media, _)| media.interpret.gyro.as_ref());
+            pose.stab = gyro.and_then(|g| v.stab_correction(g, item.effect_time_at(t)));
+        }
+        return Some(pose);
     }
     view_of_media(project, item.item, item.effect_time_at(t))
 }

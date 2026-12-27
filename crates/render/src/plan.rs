@@ -670,6 +670,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                         max_angle_deg: pose.max_angle_deg,
                         out_w: pose.out_w,
                         out_h: pose.out_h,
+                        stab: pose.stab,
                     };
                     if reproject.gpu_ok() {
                         ops.push(reproject);

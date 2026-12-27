@@ -7,6 +7,7 @@
 //! angles are clip time — `0` at the clip's first frame — so split, trim and speed changes
 //! keep the keyframes where the clip put them.
 
+use filmcraft_media::gyro::{GyroTrack, Quat, heading_basis, heading_of, pitch_of, quat_inv, quat_mul, quat_slerp, ref_from_angles, roll_of};
 use filmcraft_media::insta360::{ViewMode, ViewPose};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,21 @@ pub enum StabMode {
 pub const FOV_MIN: f32 = 30.0;
 pub const FOV_MAX: f32 = 150.0;
 pub const PITCH_LIMIT: f32 = 89.0;
+
+/// The stabilization smoothing windows in seconds (±): the chordal mean of the gyro track
+/// the FlowState modes' references are built from. FPV rides a loose one — drone footage
+/// keeps its motion, only the fast shake comes out.
+const STAB_WINDOW_S: f64 = 0.4;
+const FPV_WINDOW_S: f64 = 1.5;
+/// Tilt Recovery: the seconds a tilt held off the first frame's takes to recover to it.
+const TILT_RECOVERY_S: f64 = 2.0;
+/// The pitch band (radians) a tilt counts as back at the anchor's within.
+const TILT_BAND: f64 = 2.0_f64.to_radians();
+/// Jitter restoration keeps this much of the correction — the rest of the shake rides
+/// along, the recording's own average motion preserved (immersion).
+const JITTER_KEEP: f64 = 0.5;
+/// Horizon Lock 45°: the heading holds within this much of the anchor's, radians.
+const LOCK45_SPAN: f64 = 45.0_f64.to_radians();
 
 /// A 360 clip's interpretation: the view its dual fisheyes are reprojected through, the
 /// angles as parameters (static or keyframed), plus the reorient base, the output size, the
@@ -126,12 +142,104 @@ impl Insta360Interpret {
             max_angle_deg: self.calib_max_angle_deg,
             out_w: self.out_w,
             out_h: self.out_h,
+            // the stabilization correction is a separate query — `stab_correction` rides the
+            // pose in from the caller, which owns the media's gyro track
+            stab: None,
         }
     }
 
     /// Whether any view angle is keyed over time.
     pub fn is_animated(&self) -> bool {
         self.yaw.is_animated() || self.pitch.is_animated() || self.roll.is_animated() || self.fov.is_animated()
+    }
+
+    /// Whether any stabilization flag asks the warp for a correction from the gyro track.
+    pub fn wants_stabilization(&self) -> bool {
+        self.flowstate || self.direction_lock || !matches!(self.horizon_lock, HorizonLock::Off)
+    }
+
+    /// The stabilization correction at video time `t` of the media's own timeline: the
+    /// reference orientation the clip's flags build from the track, minus the live one —
+    /// `C = S·q⁻¹` — for the warp to apply as the outermost turn of the view
+    /// ([`ViewPose::stab`]). `None` when no flag asks or the track is empty; a flag whose
+    /// reference equals the live orientation yields the identity.
+    pub fn stab_correction(&self, gyro: &GyroTrack, t: Tick) -> Option<[f32; 4]> {
+        if !self.wants_stabilization() || gyro.is_empty() {
+            return None;
+        }
+        let t = t.seconds();
+        let q = gyro.orientation_at(t);
+        let c = quat_mul(self.stab_reference(gyro, q, t), quat_inv(q));
+        Some([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+    }
+
+    /// The reference orientation `S` the flags build at video time `t` from the live one
+    /// `q`: the stabilization type's motion reference first (FlowState), then Direction
+    /// Lock's anchor heading, then Horizon Lock's leveling. With no flag matching, the
+    /// reference is the live orientation itself.
+    fn stab_reference(&self, gyro: &GyroTrack, q: Quat, t: f64) -> Quat {
+        let up = gyro.up.map(|x| x as f64);
+        let (right, forward) = heading_basis(up);
+        // the reference with the heading and pitch of `s` but a level horizon
+        let level = |s: Quat| ref_from_angles(heading_of(s, up, right, forward), pitch_of(s, up), 0.0, up, right, forward);
+        let anchor_heading = heading_of(gyro.orientation_at(0.0), up, right, forward);
+        // 1. the motion reference the stabilization type builds (FlowState's modes)
+        let mut s = match (self.flowstate, self.stab_mode) {
+            (true, StabMode::Standard) => gyro.smoothed(t, STAB_WINDOW_S),
+            (true, StabMode::Advanced) => level(gyro.smoothed(t, STAB_WINDOW_S)),
+            (true, StabMode::Fpv) => gyro.smoothed(t, FPV_WINDOW_S),
+            // Tilt Recovery: the smoothed heading and roll, the pitch eased back to the
+            // first frame's over the recovery time
+            (true, StabMode::TiltRecovery) => {
+                let s2 = gyro.smoothed(t, STAB_WINDOW_S);
+                let p = self.tilt_recovery_pitch(gyro, t, up);
+                ref_from_angles(heading_of(s2, up, right, forward), p, roll_of(s2, up), up, right, forward)
+            }
+            // Jitter: half of the correction — the recording's average shake rides along
+            (true, StabMode::Jitter) => quat_slerp(q, gyro.smoothed(t, STAB_WINDOW_S), JITTER_KEEP),
+            _ => q,
+        };
+        // 2. Direction Lock: the heading holds at the first frame's, the tilt and roll of
+        // the reference stay
+        if self.direction_lock {
+            s = ref_from_angles(anchor_heading, pitch_of(s, up), roll_of(s, up), up, right, forward);
+        }
+        // 3. Horizon Lock: level to the full turn, or level with the heading held within
+        // ±45° of the anchor's
+        match self.horizon_lock {
+            HorizonLock::Off => {}
+            HorizonLock::Lock360 => s = level(s),
+            HorizonLock::Lock45 => {
+                let h = heading_of(s, up, right, forward).clamp(anchor_heading - LOCK45_SPAN, anchor_heading + LOCK45_SPAN);
+                s = ref_from_angles(h, pitch_of(s, up), 0.0, up, right, forward);
+            }
+        }
+        s
+    }
+
+    /// Tilt Recovery's pitch at video time `t`: the live pitch, eased back to the first
+    /// frame's — the last moment within the band of it starts the ramp, the whole ramp
+    /// taking [`TILT_RECOVERY_S`] seconds; a tilt never held within the band recovers at
+    /// once.
+    fn tilt_recovery_pitch(&self, gyro: &GyroTrack, t: f64, up: [f64; 3]) -> f64 {
+        let anchor = pitch_of(gyro.orientation_at(0.0), up);
+        let live = pitch_of(gyro.orientation_at(t), up);
+        // the last stored orientation whose pitch is back within the band
+        let dt = gyro.dt.max(1e-6) as f64;
+        let last = (((t + gyro.t0 as f64) / dt).round() as isize).clamp(0, gyro.orientations.len() as isize - 1);
+        let held_from = gyro
+            .orientations
+            .iter()
+            .take(last as usize + 1)
+            .enumerate()
+            .rev()
+            .find(|&(_, o)| {
+                let q: Quat = [o[0] as f64, o[1] as f64, o[2] as f64, o[3] as f64];
+                (pitch_of(q, up) - anchor).abs() < TILT_BAND
+            })
+            .map(|(i, _)| i as f64 * dt - gyro.t0 as f64);
+        let ramp = held_from.map(|h| ((t - h) / TILT_RECOVERY_S).clamp(0.0, 1.0)).unwrap_or(1.0);
+        live + (anchor - live) * ramp
     }
 
     /// Set a view angle at clip time `t`: the static value while nothing is keyed, a
@@ -192,9 +300,51 @@ fn retimed(p: &Param, seam: Tick, f: impl Fn(Tick) -> Option<Tick>) -> Param {
 mod tests {
     use super::*;
     use crate::keyframe::{Interpolation, Keyframe};
+    use filmcraft_media::gyro::{QUAT_ID, quat_axis_angle};
 
     fn float(v: f32) -> ParamValue {
         ParamValue::Float(v as f64)
+    }
+
+    fn tick(secs: f64) -> Tick {
+        Tick::from_seconds_f64(secs)
+    }
+
+    /// A synthetic track at the storage rate: the stored sample `k` sits at video time
+    /// `k·dt` with orientation `f(k·dt)`; the world's up is +Y, `t0` is 0.
+    fn track(n: usize, f: impl Fn(f64) -> Quat) -> GyroTrack {
+        let dt = 0.01_f32;
+        GyroTrack { up: [0.0, 1.0, 0.0], dt, t0: 0.0, orientations: (0..n).map(|k| f(k as f64 * f64::from(dt)).map(|x| x as f32)).collect() }
+    }
+
+    /// The rocking track: a slow yaw pan (0.15 rad/s) under a 2 Hz ±25° roll shake, 6 s.
+    fn rocking() -> GyroTrack {
+        track(600, |t| {
+            quat_mul(
+                quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t),
+                quat_axis_angle([0.0, 0.0, 1.0], 25.0_f64.to_radians() * (4.0 * std::f64::consts::PI * t).sin()),
+            )
+        })
+    }
+
+    /// A pure roll shake about the front lens's axis: 2 Hz, ±25°, 6 s. The chordal mean of
+    /// its samples cancels the shake exactly (the ±25-sample pairing flips `sin`), so the
+    /// modes' effects read off it without tolerance games.
+    fn shake() -> GyroTrack {
+        track(600, |t| quat_axis_angle([0.0, 0.0, 1.0], 25.0_f64.to_radians() * (4.0 * std::f64::consts::PI * t).sin()))
+    }
+
+    /// The effective world orientation the stabilized view shows: the correction composed
+    /// back onto the live one — `C·q = S`, the reference the flags built.
+    fn effective(g: &GyroTrack, v: &Insta360Interpret, t: Tick) -> Quat {
+        let c = v.stab_correction(g, t).unwrap();
+        quat_mul([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64], g.orientation_at(t.seconds()))
+    }
+
+    /// The rotation angle of a correction, degrees.
+    fn deg_of(c: [f32; 4]) -> f64 {
+        let q: Quat = c.map(|x| x as f64);
+        2.0 * (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt().atan2(q[0].abs()).to_degrees()
     }
 
     /// A clip without the `insta360` field, as a project saved before the field loads.
@@ -366,5 +516,150 @@ mod tests {
         assert!((v.pose_at(Tick(100)).yaw - 90.0).abs() < 1e-3);
         // the eased start is slower than linear at the quarter point
         assert!(v.pose_at(Tick(25)).yaw < 45.0, "quarter = {}", v.pose_at(Tick(25)).yaw);
+    }
+
+    #[test]
+    fn no_flag_and_no_track_correct_nothing() {
+        let g = rocking();
+        // the default clip asks for no correction
+        let v = Insta360Interpret::default();
+        assert!(!v.wants_stabilization());
+        assert!(v.stab_correction(&g, tick(2.5)).is_none());
+        // every flag on its own asks for one
+        for v in [
+            Insta360Interpret { flowstate: true, ..Default::default() },
+            Insta360Interpret { direction_lock: true, ..Default::default() },
+            Insta360Interpret { horizon_lock: HorizonLock::Lock360, ..Default::default() },
+            Insta360Interpret { horizon_lock: HorizonLock::Lock45, ..Default::default() },
+        ] {
+            assert!(v.wants_stabilization());
+            assert!(v.stab_correction(&g, tick(2.5)).is_some());
+        }
+        // a flag with an empty track still has nothing to correct with
+        let empty = GyroTrack { up: [0.0, 1.0, 0.0], dt: 0.01, t0: 0.0, orientations: vec![] };
+        let v = Insta360Interpret { flowstate: true, ..Default::default() };
+        assert!(v.stab_correction(&empty, tick(2.5)).is_none());
+    }
+
+    #[test]
+    fn flowstate_removes_the_shake_and_keeps_the_pan() {
+        let g = rocking();
+        let up = [0.0, 1.0, 0.0];
+        let (right, forward) = heading_basis(up);
+        // 2.625 s: a +25° roll peak over a 22.6° pan
+        let t = tick(2.625);
+        let q = g.orientation_at(t.seconds());
+        assert!(roll_of(q, up).to_degrees().abs() > 20.0, "live roll = {}", roll_of(q, up).to_degrees());
+        assert!((heading_of(q, up, right, forward).to_degrees() - 22.5).abs() < 0.5);
+        // the stabilized view levels the horizon and still shows the pan's direction
+        let v = Insta360Interpret { flowstate: true, ..Default::default() };
+        let s = effective(&g, &v, t);
+        assert!(roll_of(s, up).to_degrees().abs() < 6.0, "roll = {}", roll_of(s, up).to_degrees());
+        assert!((heading_of(s, up, right, forward).to_degrees() - 22.5).abs() < 3.0, "heading = {}", heading_of(s, up, right, forward).to_degrees());
+        // the shake-only track cancels exactly: nothing left to ride
+        let gs = shake();
+        let s = effective(&gs, &v, tick(0.125));
+        assert!(roll_of(s, up).abs() < 0.5_f64.to_radians(), "roll = {}", roll_of(s, up).to_degrees());
+    }
+
+    #[test]
+    fn a_slow_pan_passes_straight_through() {
+        // a pure slow pan: the chordal mean of a window around a linear pan is the pan
+        // itself, so Standard's correction is the identity to within the discretisation
+        let g = track(300, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t));
+        let v = Insta360Interpret { flowstate: true, ..Default::default() };
+        let c = v.stab_correction(&g, tick(2.5)).unwrap();
+        assert!(deg_of(c) < 0.5, "correction = {}°", deg_of(c));
+    }
+
+    #[test]
+    fn direction_lock_holds_the_first_frame_s_heading() {
+        let g = track(300, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.3 * t));
+        let up = [0.0, 1.0, 0.0];
+        let (right, forward) = heading_basis(up);
+        let t = tick(2.0);
+        // the live camera has panned 34° off its first frame's heading
+        let q = g.orientation_at(t.seconds());
+        assert!(heading_of(q, up, right, forward).to_degrees() > 30.0);
+        // the locked view still shows the first frame's direction
+        let v = Insta360Interpret { direction_lock: true, ..Default::default() };
+        let s = effective(&g, &v, t);
+        assert!(heading_of(s, up, right, forward).abs() < 1.0_f64.to_radians(), "heading = {}", heading_of(s, up, right, forward).to_degrees());
+        assert!(pitch_of(s, up).abs() < 1.0_f64.to_radians());
+    }
+
+    #[test]
+    fn horizon_lock_levels_and_45_holds_the_heading() {
+        let up = [0.0, 1.0, 0.0];
+        let (right, forward) = heading_basis(up);
+        // Lock360 on the shake-only track levels the horizon wherever the shake sits
+        let g = shake();
+        let v = Insta360Interpret { horizon_lock: HorizonLock::Lock360, ..Default::default() };
+        for t in [0.125, 0.375, 1.125] {
+            let s = effective(&g, &v, tick(t));
+            assert!(roll_of(s, up).abs() < 0.5_f64.to_radians(), "t = {t}: roll = {}", roll_of(s, up).to_degrees());
+        }
+        // Lock45 on a fast pan: inside ±45° of the anchor's heading it holds, beyond it
+        // clamps at 45°
+        let g2 = track(300, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.5 * t));
+        let v45 = Insta360Interpret { horizon_lock: HorizonLock::Lock45, ..Default::default() };
+        let s_near = effective(&g2, &v45, tick(1.0)); // heading 28.6°
+        assert!((heading_of(s_near, up, right, forward).to_degrees() - 28.6).abs() < 2.0);
+        let s_far = effective(&g2, &v45, tick(2.5)); // heading 71.6°
+        assert!((heading_of(s_far, up, right, forward).to_degrees() - 45.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn jitter_keeps_half_the_shake() {
+        let up = [0.0, 1.0, 0.0];
+        let g = shake();
+        let v = Insta360Interpret { flowstate: true, stab_mode: StabMode::Jitter, ..Default::default() };
+        // at a +25° peak the slerped reference sits at half the shake: 12.5°
+        let s = effective(&g, &v, tick(0.125));
+        let r = roll_of(s, up).to_degrees();
+        assert!(r > 11.0 && r < 14.0, "roll = {r}");
+        // Standard on the same moment levels it (the shake cancels exactly)
+        let std = Insta360Interpret { flowstate: true, ..Default::default() };
+        assert!(roll_of(effective(&g, &std, tick(0.125)), up).abs() < 0.5_f64.to_radians());
+    }
+
+    #[test]
+    fn fpv_rides_a_looser_window() {
+        // a 90° yaw step at 0.5 s, held after: the short window settles onto it, the
+        // 1.5 s FPV window still feels the material before the step
+        let pan = quat_axis_angle([0.0, 1.0, 0.0], 90.0_f64.to_radians());
+        let g = track(600, |t| {
+            if t <= 0.5 {
+                QUAT_ID
+            } else if t < 0.6 {
+                quat_slerp(QUAT_ID, pan, (t - 0.5) / 0.1)
+            } else {
+                pan
+            }
+        });
+        let t = tick(1.0);
+        let std = Insta360Interpret { flowstate: true, ..Default::default() };
+        assert!(deg_of(std.stab_correction(&g, t).unwrap()) < 0.5);
+        let fpv = Insta360Interpret { flowstate: true, stab_mode: StabMode::Fpv, ..Default::default() };
+        assert!(deg_of(fpv.stab_correction(&g, t).unwrap()) > 5.0);
+    }
+
+    #[test]
+    fn tilt_recovery_returns_the_tilt_to_the_first_frame() {
+        // the camera tilts up 30° over a second at t = 1 s, then holds
+        let g = track(600, |t| {
+            let p = 30.0_f64.to_radians() * ((t - 1.0) / 1.0).clamp(0.0, 1.0);
+            quat_axis_angle([1.0, 0.0, 0.0], -p)
+        });
+        let up = [0.0, 1.0, 0.0];
+        let tr = Insta360Interpret { flowstate: true, stab_mode: StabMode::TiltRecovery, ..Default::default() };
+        let std = Insta360Interpret { flowstate: true, ..Default::default() };
+        // at 4 s the tilt has long been held: Standard rides it, Recovery is back at the
+        // first frame's pitch
+        assert!(pitch_of(effective(&g, &std, tick(4.0)), up).to_degrees() > 25.0);
+        assert!(pitch_of(effective(&g, &tr, tick(4.0)), up).abs() < 1.0_f64.to_radians());
+        // mid-recovery it eases: between the anchor and the live tilt
+        let mid = pitch_of(effective(&g, &tr, tick(2.0)), up).to_degrees();
+        assert!(mid > 5.0 && mid < 25.0, "mid-recovery pitch = {mid}");
     }
 }

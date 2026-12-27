@@ -1008,3 +1008,79 @@ fn an_output_size_resizes_the_flat_view() {
     let c = img.get(32, 16);
     assert!(c[0] > 0.9 && c[2] < 0.1, "the resized view's picture composites: {c:?}");
 }
+
+// ── Stabilization (phase 5): the clip's flags build a correction from the media's gyro track ──
+
+/// A yaw-ramp track at the storage rate: the camera pans 64°/s about its up, `n` samples
+/// long (the world's up is +Y, `t0` is 0 — the conventions [`fused_setup`]'s harness reads).
+fn yaw_ramp_track(n: usize, deg_per_s: f64) -> filmcraft_media::gyro::GyroTrack {
+    let dt = 0.01_f32;
+    filmcraft_media::gyro::GyroTrack {
+        up: [0.0, 1.0, 0.0],
+        dt,
+        t0: 0.0,
+        orientations: (0..n)
+            .map(|k| {
+                let q = filmcraft_media::gyro::quat_axis_angle([0.0, 1.0, 0.0], deg_per_s.to_radians() * f64::from(dt) * k as f64);
+                [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]
+            })
+            .collect(),
+    }
+}
+
+/// The clip's stabilization flags read the media's gyro track: Direction Lock holds the
+/// first frame's heading — at 1.875 s into a 64°/s pan (120° on) the body-relative view is
+/// welded to the camera and shows the front lens, while the locked view still shows the
+/// recording's first frame's direction, out of the rear lens.
+#[test]
+fn direction_lock_pins_the_view_to_the_recording_start() {
+    let (mut p, id, seq, map, _) = fused_setup(false);
+    let cid = place(&mut p, seq, 0, id, 0, 48);
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.gyro = Some(yaw_ramp_track(200, 64.0));
+    let t = FrameRate::FPS_24.tick_of(45);
+    let set = |p: &mut Project, v: filmcraft_project::Insta360Interpret| p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(cid).unwrap().insta360 = Some(v);
+    set(&mut p, filmcraft_project::Insta360Interpret::default());
+    let img = render_sequence(&p, seq, t, RenderOptions::default(), &map);
+    assert!(img.get(32, 16)[0] > 0.9, "the unstabilized view is welded to the camera: front lens");
+
+    set(&mut p, filmcraft_project::Insta360Interpret { direction_lock: true, ..Default::default() });
+    let img = render_sequence(&p, seq, t, RenderOptions::default(), &map);
+    let c = img.get(32, 16);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "locked to the first frame's heading, the rear lens shows: {c:?}");
+}
+
+/// A roll correction turns the sample about the lens circle's centre — the stabilized frame
+/// differs from the unstabilized one by the shake's own roll: a view pitched 60° up samples
+/// 10 px off the front lens circle's centre, and the correction that cancels a +40° camera
+/// roll swings the sample across the front half's split into another colour.
+#[test]
+fn a_roll_correction_turns_the_sample_about_the_lens() {
+    // the fused picture: the front half split red (x < 20) and blue (x ≥ 20), the rear green
+    let (w, h) = (64usize, 32usize);
+    let mut px = Vec::with_capacity(w * h * 4);
+    for _ in 0..h {
+        for x in 0..w {
+            let c = if x < 20 {
+                [1.0, 0.0, 0.0, 1.0]
+            } else if x < 32 {
+                [0.0, 0.0, 1.0, 1.0]
+            } else {
+                [0.0, 1.0, 0.0, 1.0]
+            };
+            px.extend_from_slice(&c);
+        }
+    }
+    let src = Image { w, h, px };
+    let pose = insta360::ViewPose { pitch: 60.0, ..Default::default() };
+    let bare = gpufx::reproject_to(&src, &pose, (w, h));
+    let c = bare.get(32, 16);
+    assert!(c[0] > 0.9 && c[1] < 0.1 && c[2] < 0.1, "the body-relative view samples at phi 0: red {c:?}");
+
+    // the correction that cancels a +40° camera roll: the sample swings 40° about the
+    // circle's centre, across the split into the blue
+    let q = filmcraft_media::gyro::quat_axis_angle([0.0, 0.0, 1.0], -40.0_f64.to_radians());
+    let rolled = insta360::ViewPose { pitch: 60.0, stab: Some([q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]), ..Default::default() };
+    let img = gpufx::reproject_to(&src, &rolled, (w, h));
+    let c = img.get(32, 16);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "the rolled correction swings the sample into the blue: {c:?}");
+}
