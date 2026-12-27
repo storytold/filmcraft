@@ -444,6 +444,10 @@ impl FilmcraftApp {
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
+        // the Timeline as it was left, before a command of the first pass changes it
+        if self.timeline_setup.is_none() {
+            self.keep_timeline_setup(false, false);
+        }
         // the engine takes the end of a sound past its file as the switch says, from the first pass on
         self.session.extend_audio = self.ui.extras.extend_audio;
         // a native file dialog's answer first, so the panels draw what it chose (#260)

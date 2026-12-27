@@ -196,10 +196,11 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let (out, range) = if transcode {
             let rate = m.frame_rate();
             let (lo, hi) = ranges[&id];
-            // a sound made longer than its file can be used in the silence after it alone: the file's last frame stands for that
-            let last = (m.info.duration - rate.frame_duration()).max(Tick::ZERO);
-            let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO)).min(rate.tick_of(rate.frame_at(last)));
-            let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
+            // a sound made longer than its file can be used in the silence after it alone: the file's last frame stands for
+            // that, whole also where the file ends within it
+            let last = rate.frame_at((m.info.duration - Tick(1)).max(Tick::ZERO));
+            let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO)).min(rate.tick_of(last));
+            let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(rate.tick_of(last + 1)).max(a + rate.frame_duration());
             // named for what the transcode writes, which follows the file as it opens
             let opened = s.media.full_res_source(&s.project, id, &*s.services);
             let (_, ext) = crate::proxies::output_format(opened.as_ref().map_or(&m.info, |src| src.info()), pr);

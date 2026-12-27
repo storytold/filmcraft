@@ -200,3 +200,22 @@ fn the_switch_is_kept_and_off_in_older_settings() {
     std::fs::write(&path, older.to_string()).expect("written");
     assert!(!on(TimelineSetup::load(&path)), "an older file has it off");
 }
+
+/// A switch left on holds from the first pass, before a frame is drawn, and one that a command turns off in that pass
+/// stays off when the first frame comes.
+#[test]
+fn the_kept_switch_holds_before_the_first_frame() {
+    use filmcraft_ui_egui::{FilmcraftApp, state::TimelineSetup};
+    let dir = tempfile::tempdir().expect("a folder");
+    let on = TimelineSetup { extend_audio: true, ..Default::default() };
+    on.save(&dir.path().join(TimelineSetup::FILE)).expect("saved");
+    let mut session = demo_session();
+    session.prefs_path = Some(dir.path().join("preferences.json"));
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &ctx);
+    app.logic_inner(&ctx);
+    assert!(app.session.extend_audio, "on from the first pass");
+    filmcraft_ui_egui::menus::invoke(&mut app, &ctx, COMMAND, json!({"on": false})).expect("the switch");
+    app.logic_inner(&ctx);
+    assert!(!app.session.extend_audio, "the kept setup is read once");
+}

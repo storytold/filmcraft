@@ -146,6 +146,78 @@ fn consolidate_of_a_clip_past_its_files_end_stays_in_the_file() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A sound can end between two frames, and a clip can use that part of a frame alone: the trimmed copy starts with it.
+#[test]
+fn consolidate_keeps_the_part_of_a_frame_a_file_ends_with() {
+    let root = tmp_dir("pm-part");
+    let (mut s, items, _) = project(&root);
+    let seq = s.state.active_sequence.unwrap();
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    match p.items.get_mut(&items[0]).map(|i| &mut i.kind) {
+        Some(filmcraft_project::ItemKind::Media(m)) => m.info.duration = rate.tick_of(48) + filmcraft_time::Tick(rate.frame_duration().0 / 4),
+        other => panic!("not media: {other:?}"),
+    }
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks.iter_mut().for_each(|t| t.items.retain(|i| i.item != items[0]));
+    q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).filter(|i| i.item == items[0]).for_each(|i| i.source_in = rate.tick_of(48));
+    s.project = std::sync::Arc::new(p);
+    let dest = root.join("Consolidated");
+    let options = json!({"destination": dest.to_string_lossy(), "mode": "consolidate", "handles": 0, "preset": "prores_hq", "wait": true});
+    let r = s.execute("file.projectManager", options).unwrap();
+    let trim = &r["files"].as_array().unwrap().iter().find(|f| f["item"] == json!(items[0].0)).unwrap()["trim"];
+    assert_eq!(trim["start"], json!(rate.tick_of(48).0), "{r}");
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    assert!(jobs[0]["result"].get("error").is_none(), "a movie's picture may end before that part: {jobs}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// With handles the copy takes the last part of a frame of the file along too, as long as the clip that uses it needs.
+#[test]
+fn consolidate_with_handles_keeps_the_part_of_a_frame_a_sound_ends_with() {
+    let root = tmp_dir("pm-part-handles");
+    let (mut s, _, _) = project(&root);
+    let path = root.join("Media").join("tone.wav");
+    let frame = filmcraft_time::FrameRate::FPS_24.frame_duration();
+    // 48 kHz mono, a quarter of a frame longer than 48 frames of 24 a second
+    let samples = 48 * 2000 + 500u32;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + samples * 2).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1u16, 1].into_iter().flat_map(u16::to_le_bytes));
+    wav.extend([48_000u32, 96_000].into_iter().flat_map(u32::to_le_bytes));
+    wav.extend([2u16, 16].into_iter().flat_map(u16::to_le_bytes));
+    wav.extend(b"data");
+    wav.extend((samples * 2).to_le_bytes());
+    wav.extend((0..samples).flat_map(|i| (if i % 100 < 50 { 8000i16 } else { -8000 }).to_le_bytes()));
+    std::fs::write(&path, wav).unwrap();
+    s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+    let tone = s.project.items.values().find(|i| i.name == "tone.wav").unwrap().id;
+    let length = s.project.item(tone).unwrap().as_media().unwrap().info.duration;
+    assert_eq!(length, filmcraft_time::Tick(frame.0 * 48 + frame.0 / 4), "the premise");
+    let rate = s.project.item(tone).unwrap().as_media().unwrap().frame_rate();
+    let used = rate.tick_of(rate.frame_at(length));
+    assert!(used < length && length - used <= filmcraft_time::Tick(rate.frame_duration().0 / 2), "the premise: a small part of a frame");
+    let mut p = (*s.project).clone();
+    let clip =
+        p.make_track_item(tone, filmcraft_project::TrackKind::Audio, filmcraft_time::Tick::ZERO, filmcraft_time::TimeRange::from_bounds(used, length), rate);
+    p.sequence_mut(s.state.active_sequence.unwrap()).unwrap().audio_tracks[0].items = vec![clip.unwrap()];
+    s.project = std::sync::Arc::new(p);
+    let dest = root.join("Consolidated");
+    let options = json!({"destination": dest.to_string_lossy(), "mode": "consolidate", "handles": 4, "preset": "prores_hq", "wait": true});
+    let r = s.execute("file.projectManager", options).unwrap();
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    assert!(jobs[0]["result"].get("error").is_none(), "{jobs}");
+    let t = opened(r["project"].as_str().unwrap());
+    let copy = t.project.item(tone).unwrap().as_media().unwrap().info.duration;
+    let start =
+        t.project.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| &q.audio_tracks).flat_map(|t| &t.items).find(|i| i.item == tone).unwrap().source_in;
+    assert!(copy - start >= length - used, "the copy goes on to {copy:?}, the clip starts at {start:?}: {r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A project can describe a file otherwise than it now is: a read anew of a replaced file keeps the
 /// description of the one before. A trimmed copy is made of the file as it opens, and is named for
 /// what it holds: a movie the project describes as sound gets the preset's movie file, and a sound
