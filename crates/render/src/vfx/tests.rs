@@ -858,6 +858,34 @@ fn ultra_key_matte_is_continuous_across_the_neutral_boundary() {
     assert!(inside > 0.05 && inside < 0.95, "a nearly grey key: {inside}");
 }
 
+/// #3618 review: a neutral key colour has no screen tint, so spill suppression leaves the kept
+/// foreground alone. Under a green key it still acts, and it fades out across the same band.
+#[test]
+fn ultra_key_suppresses_no_spill_for_a_neutral_key_colour() {
+    let foreground = [0.2, 0.6, 0.3];
+    // the Colour output: the foreground's colour after spill suppression, whatever its alpha
+    let colour = |key: [f32; 3]| {
+        let mut e = inst("ultra_key");
+        set(&mut e, "key_color", ParamValue::Color([key[0], key[1], key[2], 1.0]));
+        set(&mut e, "output", ParamValue::Choice(2));
+        let p = run("ultra_key", &e, &solid(2, 1, foreground), &cx()).get(0, 0);
+        [p[0], p[1], p[2]]
+    };
+    let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let untouched = dec(foreground);
+    for key in [[0.5, 0.5, 0.5], [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]] {
+        let out = colour(key);
+        assert!(apart(out, untouched) < 1e-4, "key {key:?} changes the foreground: {out:?}");
+    }
+    let green = colour([0.0, 0.8, 0.2]);
+    assert!(apart(green, untouched) > 0.02, "a green key still suppresses spill: {green:?}");
+    // from a grey key to one with a clear green tint, in small steps
+    let ramp: Vec<_> = (0..=80).map(|i| colour([0.5, 0.5 + i as f32 * 0.0005, 0.5])).collect();
+    let total = apart(ramp[0], ramp[80]);
+    let worst = ramp.windows(2).map(|w| apart(w[0], w[1])).fold(0.0f32, f32::max);
+    assert!(worst < total / 8.0, "spill suppression jumps by {worst} of {total}");
+}
+
 /// 4-Color Gradient has a position for each colour (#3682); the old fixed ones are the defaults.
 #[test]
 fn four_color_gradient_points_default_to_the_old_positions_and_move() {

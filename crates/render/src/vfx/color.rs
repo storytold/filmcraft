@@ -235,8 +235,10 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         alpha.par_iter_mut().for_each(|a| *a = ((*a - mid) * g + mid).clamp(0.0, 1.0));
     }
     // spill suppression + colour correction on the foreground
-    let spill = pf("spill", fv(e, "spill", cx)) / 100.0;
-    let desat = pf("desaturate", fv(e, "desaturate", cx)) / 100.0;
+    // a neutral key colour has no screen tint to remove, and `dom` would fall to green: spill suppression fades out with
+    // the chroma matte, both of its parts, so an animated key colour does not jump
+    let spill = pf("spill", fv(e, "spill", cx)) / 100.0 * (1.0 - neutral);
+    let desat = pf("desaturate", fv(e, "desaturate", cx)) / 100.0 * (1.0 - neutral);
     let range = pf("range", fv(e, "range", cx)) / 100.0;
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
