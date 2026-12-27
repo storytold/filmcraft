@@ -1903,6 +1903,48 @@ fn a_group_rate_stretch_keeps_pictures_on_frames_and_a_zero_stretch_changes_noth
     assert_eq!(fx.seq.find_item(snd).unwrap().1.start, between, "the sound keeps its start, its fixed end");
 }
 
+/// Sound linked to a picture takes its speed, so sound that played faster than its picture gets longer when the pair is
+/// shortened a little, and shorter only when it is shortened a lot. With the next clip right after that sound, the small
+/// drags do not fit and a long one does: it is made, not given up because the small ones failed.
+#[test]
+fn a_group_rate_stretch_makes_a_long_shortening_that_fits_although_a_short_one_does_not() {
+    for edge in [Edge::Out, Edge::In] {
+        let mut fx = Fx::new();
+        let (v1, v2, a1) = (fx.v(0), fx.v(1), fx.a(0));
+        // the pair's fixed end is shared; the sound is half as long, at twice the speed, with a clip at its other end
+        let (snd_at, next_at, inward) = match edge {
+            Edge::Out => (100, 150, -1),
+            Edge::In => (150, 140, 1),
+        };
+        let pic = fx.put(v1, 100, 100, 0);
+        let snd = fx.put(a1, snd_at, 50, 0);
+        fx.put(a1, next_at, 10, 0);
+        let other = fx.put(v2, 300, 100, 0);
+        for clip in [pic, snd] {
+            fx.seq.find_item_mut(clip).unwrap().1.link = Some(1);
+        }
+        fx.seq.find_item_mut(snd).unwrap().1.speed = 2.0;
+        let before = fx.seq.clone();
+        let mut n = fx.next;
+        let mut stretch = |seq: &mut Sequence, frames: i64| {
+            rate_stretch_group(seq, &[pic, snd, other], pic, edge, f(inward * frames), &mut Fx::ctx(&mut n)).unwrap();
+            seq.check().unwrap();
+        };
+        stretch(&mut fx.seq, 20);
+        assert_eq!(fx.seq, before, "{edge:?}: at no length up to this one does the sound fit");
+        stretch(&mut fx.seq, 60);
+        let len = |seq: &Sequence, c: ClipId| seq.find_item(c).unwrap().1.duration;
+        assert_eq!(len(&fx.seq, pic), len(&before, pic) - f(60), "{edge:?}: the dragged edge moves by the delta");
+        assert_eq!(len(&fx.seq, snd), len(&fx.seq, pic), "{edge:?}: the sound plays at its picture's speed");
+        assert!(len(&fx.seq, other) < len(&before, other), "{edge:?}: the other selected clip takes the factor too");
+
+        // a request further than the dragged clip is long stops at the shortest clips there are
+        fx.seq = before.clone();
+        stretch(&mut fx.seq, 1000);
+        assert_eq!(len(&fx.seq, pic), f(1), "{edge:?}");
+    }
+}
+
 /// A group that touches a clip it does not hold cannot grow: a request eight times as far costs about as many tries as a
 /// short one, so the caller's delta does not decide how long the edit keeps the session busy.
 #[test]

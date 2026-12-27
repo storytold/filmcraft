@@ -1310,7 +1310,8 @@ thread_local! {
 /// media has at it. With a picture in the group the pictures' moved edges land on frames, and a `delta` of no whole
 /// frame changes nothing. The stretch stops where a clip would reach a clip it does not hold or another clip of the
 /// group on its track, before the sequence start, or where a clip would get shorter than `ctx.min_duration`; clips that
-/// touch cannot be made longer together. Returns `lead`'s new speed.
+/// touch cannot be made longer together. Sound that played faster than its picture gets longer on a small shortening,
+/// so with no room after it only a shortening large enough to fit is made. Returns `lead`'s new speed.
 pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, ctx: &mut EditCtx) -> Result<f64> {
     let mut open = Vec::with_capacity(clips.len());
     for &c in clips {
@@ -1458,10 +1459,13 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
         if grid { Tick(rate.tick_of(edge_frame.saturating_add(k)).0.saturating_sub(edge_at.0)) } else { Tick(k) }
     };
     let found = if grid {
-        // Every moved time of the group moves the way the dragged edge does, and rounding to frames keeps that order, so the
-        // limits ahead of the move (no clip reaches the next clip of the group or one it does not hold) hold up to
-        // some stretch and not past it. A halving search finds that stretch first: the request's size alone does not
-        // decide how many frames are tried.
+        // Lengthening, every moved end goes further the longer the request, so the limits ahead of the move (no clip
+        // reaches the next clip of the group or one it does not hold) hold up to some stretch and not past it. A halving
+        // search finds that stretch first: the request's size alone does not decide how many frames are tried.
+        // Shortening has no such order: linked sound takes its picture's speed, so sound that played faster than its
+        // picture gets longer on a small shortening and shorter only on a large one. There every frame is tried from the
+        // request back, no further than the dragged clip is long (and a frame or two for the rounding).
+        let shortens = (edge == Edge::Out) == (want < 0);
         let ahead = |k: i64| -> bool {
             #[cfg(test)]
             GROUP_STRETCH_TRIES.with(|n| n.set(n.get() + 1));
@@ -1470,6 +1474,10 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
             span > Tick::ZERO && clear(&place_all(span))
         };
         let (mut lo, mut hi) = (0_i64, want.saturating_abs());
+        if shortens {
+            lo = hi.min(rate.frame_at(lead_len).saturating_add(2));
+            hi = lo;
+        }
         while lo < hi {
             let mid = hi - (hi - lo) / 2;
             if ahead(mid) { lo = mid } else { hi = mid - 1 }
@@ -1510,7 +1518,7 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
             lead_speed_now = it.speed;
         }
     }
-    // the cuts inside the block moved: their transitions go with them
+    // the transitions on the moved edges (fades, cuts) follow them
     transitions_follow_cuts(&before, seq);
     Ok(lead_speed_now)
 }
