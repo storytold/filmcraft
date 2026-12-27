@@ -543,6 +543,22 @@ fn export_mode_file_name_can_be_emptied_and_retyped() {
     assert_eq!(d.app().ui.export.file_name, "Final");
 }
 
+#[test]
+fn export_mode_shows_the_saved_name_only_where_it_is_not_the_typed_one() {
+    let mut d = Driver::new("file-name-ending");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    let ext = d.app().ui.export.settings.extension();
+    for (typed, told) in [(format!("Final.{ext}"), false), (format!("Final?.{ext}"), true), ("Final".to_string(), false)] {
+        d.click("export.fileName");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.ok("ui.type", json!({"text": typed}));
+        d.frames(2);
+        assert_eq!(d.app().ui.export.file_name, typed);
+        assert_eq!(d.harness.query_by_label_contains("Will save as").is_some(), told, "{typed}");
+    }
+}
+
 /// Sample Size lists every size (16, 24, 32 bit and 32 bit float) the way Audio Format lists every
 /// codec: what the chosen audio format and container cannot store is shown greyed out and cannot
 /// be picked, and a size that stops being available (float after switching to FLAC) becomes

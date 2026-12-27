@@ -164,11 +164,12 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     }
 }
 
-/// The name that will be used on disk, shared by the path and the settings preview.
+/// The name that will be used on disk, shared by the path and the settings preview. An extension
+/// that was typed is not added again.
 fn output_file_name(ex: &ExportUi) -> String {
     // The user picks the folder in Location; the name must stay one component.
     let name = filmcraft_engine::export_tools::file_safe(&ex.file_name);
-    format!("{name}.{}", ex.settings.extension())
+    if filmcraft_engine::export_tools::has_extension(&name, &ex.settings) { name } else { format!("{name}.{}", ex.settings.extension()) }
 }
 
 /// Full output path of the current settings.
@@ -313,6 +314,32 @@ mod mkv_ui_tests {
         assert_eq!(name, format!("My edit_.{}", ex.settings.extension()));
         let path = output_path(&ex);
         assert_eq!(std::path::Path::new(&path).file_name().and_then(|name| name.to_str()), Some(name.as_str()));
+    }
+
+    #[test]
+    fn a_typed_ending_is_not_added_again() {
+        let named = |format, typed: &str| {
+            let ex = ExportUi {
+                settings: ExportSettings { format, ..Default::default() },
+                file_name: typed.into(),
+                location: "/exports".into(),
+                ..Default::default()
+            };
+            assert!(output_path(&ex).ends_with(&output_file_name(&ex)));
+            output_file_name(&ex)
+        };
+        let ext = Format::Wav.extension();
+        for typed in [format!("take.{ext}"), format!("take.{}", ext.to_uppercase()), format!("take.2.{ext}")] {
+            assert_eq!(named(Format::Wav, &typed), typed);
+        }
+        // the engine takes these spellings of a format's ending too
+        for (format, typed) in [(Format::JpegSequence, "still.jpeg"), (Format::TiffSequence, "still.tiff")] {
+            assert_eq!(named(format, typed), typed);
+        }
+        // a dot in the name, or the ending of another format, is part of the name
+        for typed in ["take 1.5", "take.mov", ext] {
+            assert_eq!(named(Format::Wav, typed), format!("{typed}.{ext}"));
+        }
     }
 
     #[test]
