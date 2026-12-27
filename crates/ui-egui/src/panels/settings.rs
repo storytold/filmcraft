@@ -1124,7 +1124,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     }
     if output.closed.is_some() || draft.closing {
         // A click has a trailing redraw and Escape has a key-up. Both need their original viewport.
-        if draft.viewport == egui::ViewportId::ROOT || craft::ui::runtime::windows::WindowHost::of(ui.ctx()).injected_idle() {
+        if draft.viewport == egui::ViewportId::ROOT {
+            return false;
+        }
+        let host = craft::ui::runtime::windows::WindowHost::of(ui.ctx());
+        if !draft.closing {
+            crate::control::close_input(app, &host, draft.viewport);
+        }
+        if host.injected_idle() {
             return false;
         }
         draft.closing = true;

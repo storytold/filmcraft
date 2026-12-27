@@ -1236,6 +1236,9 @@ fn route_command(
             return Ok(serde_json::Value::Null);
         }
         "app.about" => {
+            if cfg!(target_os = "macos") && app.ui.settings.is_some() {
+                return Err("finish Preferences before opening About FilmCraft".into());
+            }
             app.dialog = Some(crate::Dialog::About);
             return Ok(Value::Null);
         }

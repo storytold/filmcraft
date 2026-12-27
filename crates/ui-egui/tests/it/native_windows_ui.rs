@@ -295,6 +295,72 @@ fn timeline_coordinates_are_unavailable_while_preferences_owns_input() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn about_waits_for_preferences_to_finish() {
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let response = d.call("ui.menu.invoke", json!({"id": "app.about"}));
+    assert_eq!(response["ok"], false, "About must not displace a live Preferences draft");
+    assert!(!d.elements("settings.cancel").is_empty());
+    d.ok("ui.click", json!({"id": "settings.cancel"}));
+    d.frames(4);
+    assert!(!d.elements("panel.Timeline").is_empty());
+    d.ok("ui.menu.invoke", json!({"id": "app.about"}));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn preferences_does_not_take_a_held_editor_drags_release() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    let host = WindowHost::of(&d.harness.ctx);
+    d.ok("ui.drag", json!({"from": {"x": 4, "y": 4}, "to": {"x": 12, "y": 4}, "steps": 2, "hold": true, "shift": true}));
+    assert!(d.harness.ctx.input(|i| i.pointer.primary_down()));
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert!(!d.elements("settings.cancel").is_empty());
+    d.ok("ui.release", json!({"x": 12, "y": 4}));
+    d.frames(4);
+    // A second release queues nothing if the editor already let go.
+    host.inject_release(egui::ViewportId::ROOT, None, Released::All);
+    assert!(host.injected_idle(), "the editor still holds the press or modifiers");
+    d.ok("ui.click", json!({"id": "settings.cancel"}));
+    d.frames(4);
+    assert!(!d.harness.ctx.input(|i| i.pointer.primary_down()));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn preferences_does_not_reopen_with_a_drag_held() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let child = WINDOW.with(|w| w.borrow().viewport.unwrap().0);
+    let (req, reply) = ControlRequest::new("ui.drag", json!({"from": {"x": 8, "y": 8}, "to": {"x": 48, "y": 8}, "steps": 12, "shift": true}));
+    d.tx.send(req).unwrap();
+    d.frames(6);
+    assert!(d.harness.ctx.input_for(child, |i| i.pointer.primary_down()));
+    WINDOW.with(|w| w.borrow_mut().events.push(key_event(egui::Key::Escape, true, egui::Modifiers::NONE)));
+    d.frames(36);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null());
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert_eq!(WINDOW.with(|w| w.borrow().viewport.unwrap().0), child);
+    let host = WindowHost::of(&d.harness.ctx);
+    host.inject_release(child, None, Released::All);
+    assert!(host.injected_idle(), "a closed Preferences window left a drag held");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn control_reaches_preferences_in_its_own_window() {
     let mut d = Driver::new(5);
     d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);

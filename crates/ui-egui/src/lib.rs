@@ -255,6 +255,8 @@ pub struct FilmcraftApp {
     /// The running `ui.drag`, advanced one step at a time in the control step so it can
     /// follow a pointer hold; later requests wait for it.
     pub(crate) control_drag: Option<control::ControlDrag>,
+    /// A completed hold still owns the primary release if another window takes input.
+    pub(crate) held_drag: Option<egui::ViewportId>,
     /// A `ui.drag` step was withdrawn and the drag has ended: its held reply gets
     /// the input-cancelled error at the pass's end, not success.
     pub(crate) control_drag_withdrawn: bool,

@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use craft::automation::Reply;
 use craft::automation::screenshot::ScreenshotParams;
 use craft::automation::synthetic::{Click, Move, Release};
-use craft::ui::runtime::windows::WindowHost;
+use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::ViewportId;
 use serde_json::{Map, Value, json};
 
@@ -120,6 +120,29 @@ fn modifier_fields(p: &Value) -> Map<String, Value> {
 /// goes back to the editor, even if the native window is still being torn down.
 fn input_window(app: &FilmcraftApp) -> ViewportId {
     app.ui.settings.as_ref().map_or(ViewportId::ROOT, |draft| draft.viewport)
+}
+
+/// A held drag outlives the request. An unrelated key or button release stays with the current window.
+fn release(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    let release = Release::from_params(p)?;
+    let owner = app.held_drag.filter(|_| matches!(release.released, Released::All | Released::Button(craft_behavior::PointerButton::Primary)));
+    release.inject(&WindowHost::of(ctx), owner.unwrap_or_else(|| input_window(app)), &no_document)?;
+    if owner.is_some() {
+        app.held_drag = None;
+    }
+    Ok(())
+}
+
+/// Let the last pass of a closing Preferences window drain its own held input before its id can be reused.
+pub(crate) fn close_input(app: &mut FilmcraftApp, host: &WindowHost, window: ViewportId) {
+    if app.control_drag.as_ref().is_some_and(|drag| drag.window == window) {
+        app.control_drag = None;
+        app.control_drag_withdrawn = true;
+    }
+    if app.held_drag == Some(window) {
+        app.held_drag = None;
+    }
+    host.inject_release(window, None, Released::All);
 }
 
 /// The screen rect of the one node the window's access tree (of the last presented frame) reports
@@ -224,6 +247,9 @@ fn drag(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), St
     take_drag_commands(ctx, window);
     let host = WindowHost::of(ctx);
     press.inject(&host, window, &no_document)?;
+    if hold {
+        app.held_drag = Some(window);
+    }
     app.control_drag = Some(ControlDrag {
         window,
         from: a,
@@ -1030,6 +1056,10 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             ok(Value::Null)
         }
         "ui.drag" => match drag(app, ctx, p) {
+            Ok(()) => Reply::AfterInput,
+            Err(e) => err(e),
+        },
+        "ui.release" => match release(app, ctx, p) {
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
         },
