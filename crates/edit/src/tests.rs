@@ -2145,3 +2145,67 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
 }
+
+/// A sound made longer than its file plays silence there, and an effect rings out in it. Trims, slips, rolls and slides
+/// leave that tail as long as it is; a picture past its media's end is pulled back to it.
+#[test]
+fn a_sound_longer_than_its_media_keeps_its_silence() {
+    let mut fx = Fx::new();
+    let track = fx.a(0);
+    // 40 frames of media, then 60 of silence
+    let long = fx.put(track, 100, 100, 960);
+    let next = fx.put(track, 200, 50, 100);
+    let later = fx.put(track, 250, 50, 100);
+    let mut n = fx.next;
+    let length = |seq: &Sequence, id: ClipId| seq.find_item(id).unwrap().1.duration;
+
+    for mode in [TrimMode::Regular, TrimMode::Ripple] {
+        let mut seq = fx.seq.clone();
+        assert_eq!(trim(&mut seq, long, Edge::Out, mode, f(5), &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO, "{mode:?}: no more silence");
+        assert_eq!(length(&seq, long), f(100));
+        assert_eq!(trim(&mut seq, long, Edge::Out, mode, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5), "{mode:?}: what was asked");
+        assert_eq!(length(&seq, long), f(95));
+    }
+    let mut seq = fx.seq.clone();
+    assert_eq!(roll(&mut seq, long, next, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5));
+    assert_eq!((length(&seq, long), length(&seq, next)), (f(95), f(55)));
+    assert_eq!(roll(&mut fx.seq.clone(), long, next, f(5), &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO, "a roll adds no silence");
+    let mut seq = fx.seq.clone();
+    assert_eq!(slide(&mut seq, next, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5));
+    assert_eq!((length(&seq, long), length(&seq, later)), (f(95), f(55)));
+    // a slip that would leave less of the media in the clip stops; one that shows more of it goes
+    assert_eq!(slip(&mut fx.seq.clone(), long, f(5), &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO);
+    assert_eq!(slip(&mut fx.seq.clone(), long, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5));
+
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let picture = fx.put(track, 100, 100, 960);
+    let mut n = fx.next;
+    trim(&mut fx.seq, picture, Edge::Out, TrimMode::Regular, -f(5), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.seq.find_item(picture).unwrap().1.source_out(), f(1000), "a picture has nothing to show there");
+}
+
+/// A reversed sound made longer than its media has its silence at its start: a slide or roll of the cut before it moves
+/// the cut by what was asked, and takes from the silence or adds nothing to it.
+#[test]
+fn a_reversed_sound_longer_than_its_media_rolls_and_slides_by_what_was_asked() {
+    let mut fx = Fx::new();
+    let track = fx.a(0);
+    let before = fx.put(track, 50, 50, 100);
+    let slid = fx.put(track, 100, 50, 100);
+    // 40 frames of media, 60 of silence before them
+    let long = fx.put(track, 150, 100, 960);
+    fx.seq.find_item_mut(long).unwrap().1.reverse = true;
+    let mut n = fx.next;
+    let start = |seq: &Sequence| seq.find_item(long).unwrap().1.start;
+
+    for (asked, moved) in [(f(1), f(1)), (-f(1), Tick::ZERO)] {
+        let mut seq = fx.seq.clone();
+        assert_eq!(slide(&mut seq, slid, asked, &mut Fx::ctx(&mut n)).unwrap(), moved, "slide by {asked:?}");
+        assert_eq!(start(&seq), f(150) + moved);
+        let mut seq = fx.seq.clone();
+        assert_eq!(roll(&mut seq, slid, long, asked, &mut Fx::ctx(&mut n)).unwrap(), moved, "roll by {asked:?}");
+        assert_eq!(start(&seq), f(150) + moved);
+        assert_eq!(seq.find_item(before).unwrap().1.end(), f(100));
+    }
+}

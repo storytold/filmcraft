@@ -181,7 +181,8 @@ fn collect_needs(
                     };
                     let dur = m.info.duration;
                     if dur > Tick::ZERO {
-                        end = end.min(dur);
+                        // a sound made longer than its file is supplied with its silence, which effects ring out in
+                        end = end.min(dur.max(hi));
                     }
                     if opts.whole_media {
                         start = Tick::ZERO;

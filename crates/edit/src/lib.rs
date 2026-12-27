@@ -744,6 +744,15 @@ fn media_len(ctx: &EditCtx, item: &TrackItem) -> Option<Tick> {
     (ctx.media_duration)(item.item)
 }
 
+/// Media after the source Out of a clip on a track of `kind` (its tail handle, media ticks), of the `media` it has in all.
+/// Less than 0 for a clip that ends past its media: an edit pulls it back. A sound a frame or more past it was made longer
+/// than its file on purpose (an effect rings out in the silence there): it has no more media, and keeps what it has.
+fn tail(ctx: &EditCtx, item: &TrackItem, kind: TrackKind, media: Tick) -> Tick {
+    let left = media - item.source_out();
+    let silent = kind == TrackKind::Audio && left <= -src_of(ctx.min_duration, item.speed);
+    if silent { Tick::ZERO } else { left }
+}
+
 /// Media available before a clip's source In (its head handle, media ticks).
 fn head(ctx: &EditCtx, item: &TrackItem) -> Tick {
     // media with no length (an image, graphic, or adjustment layer, ..) has no set time,
@@ -900,7 +909,7 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
                 // a reversed clip's Out edge consumes media before source_in
                 Some(head(ctx, it))
             } else {
-                media.map(|m| m - it.source_out())
+                media.map(|m| tail(ctx, it, tr.kind, m))
             };
             if let Some(remain) = remain.filter(|r| *r != Tick::MAX) {
                 let ext = Tick((remain.0 as f64 / speed).floor() as i64);
@@ -1256,8 +1265,16 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     Ok(d)
 }
 
-/// The delta [`roll`] moves the cut between `l` and `r` by for `delta`; `on_cut` are the transitions on that cut.
-pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<Item = &'a Transition>, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+/// The delta [`roll`] moves the cut between `l` and `r`, on a track of `kind`, by for `delta`; `on_cut` are the
+/// transitions on that cut.
+pub fn roll_limit<'a>(
+    l: &TrackItem,
+    r: &TrackItem,
+    kind: TrackKind,
+    on_cut: impl IntoIterator<Item = &'a Transition>,
+    delta: Tick,
+    ctx: &EditCtx,
+) -> Result<Tick> {
     if l.end() != r.start {
         return Err(EditError::Other("items are not adjacent".into()));
     }
@@ -1272,11 +1289,11 @@ pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<It
     if l.reverse {
         d = d.min(Tick((head(ctx, l).0 as f64 / l.speed.abs()).floor() as i64));
     } else if let Some(m) = media_len(ctx, l) {
-        d = d.min(Tick(((m - l.source_out()).0 as f64 / l.speed.abs()).floor() as i64));
+        d = d.min(Tick((tail(ctx, l, kind, m).0 as f64 / l.speed.abs()).floor() as i64));
     }
     if r.reverse {
         if let Some(m) = media_len(ctx, r) {
-            d = d.max(-Tick(((m - r.source_out()).0 as f64 / r.speed.abs()).floor() as i64));
+            d = d.max(-Tick((tail(ctx, r, kind, m).0 as f64 / r.speed.abs()).floor() as i64));
         }
     } else {
         d = d.max(-Tick((head(ctx, r).0 as f64 / r.speed.abs()).floor() as i64));
@@ -1286,12 +1303,13 @@ pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<It
 
 /// Rolling edit between two adjacent items on one track: moves the cut by `delta`.
 pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    unlocked_track(seq, left)?;
+    let tid = unlocked_track(seq, left)?;
     unlocked_track(seq, right)?;
+    let kind = seq.track(tid).ok_or(EditError::NoTrack(tid))?.kind;
     let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
     let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
     let on_cut = seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right));
-    let d = roll_limit(l, r, on_cut, delta, ctx)?;
+    let d = roll_limit(l, r, kind, on_cut, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -1318,10 +1336,11 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
 
 /// Slip: change which part of the media an item shows without moving it.
 pub fn slip(seq: &mut Sequence, clip: ClipId, delta_media: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    unlocked_track(seq, clip)?;
+    let tid = unlocked_track(seq, clip)?;
+    let kind = seq.track(tid).ok_or(EditError::NoTrack(tid))?.kind;
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
-    let used = src_of(it.duration, it.speed);
-    let max_in = media_len(ctx, it).map(|m| m - used).unwrap_or(Tick::MAX);
+    // where the source Out is at the media's end; a sound that plays on past it slips earlier from where it is, not later
+    let max_in = media_len(ctx, it).map(|m| it.source_in + tail(ctx, it, kind, m)).unwrap_or(Tick::MAX);
     let lo = if (ctx.media_duration)(it.item).is_none() || it.frame_hold.is_some() {
         // media with no length has no set time, therefore no floor either, and a frame hold
         // shows its held frame wherever it is slipped to.
@@ -1353,7 +1372,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
             // a reversed neighbour grows by pulling earlier media in front of its source In
             d = d.min(Tick((head(ctx, p).0 as f64 / p.speed.abs()).floor() as i64));
         } else if let Some(m) = media_len(ctx, p) {
-            d = d.min(Tick(((m - p.source_out()).0 as f64 / p.speed.abs()).floor() as i64));
+            d = d.min(Tick((tail(ctx, p, tr.kind, m).0 as f64 / p.speed.abs()).floor() as i64));
         }
     } else {
         d = d.max(-(it.start - neighbours(tr, clip).0));
@@ -1363,7 +1382,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         if n.reverse {
             // a reversed neighbour grows leftwards by pulling later media behind its source Out
             if let Some(m) = media_len(ctx, n) {
-                d = d.max(-Tick(((m - n.source_out()).0 as f64 / n.speed.abs()).floor() as i64));
+                d = d.max(-Tick((tail(ctx, n, tr.kind, m).0 as f64 / n.speed.abs()).floor() as i64));
             }
         } else {
             d = d.max(-Tick((head(ctx, n).0 as f64 / n.speed.abs()).floor() as i64));

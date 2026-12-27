@@ -112,6 +112,7 @@ impl<'a> RollLimits<'a> {
             if track.locked { Err(EditError::Locked) } else { Ok(*item) }
         };
         let transitions = self.transitions.get(&cut).into_iter().flatten().copied();
-        roll_limit(clip(cut.0)?, clip(cut.1)?, transitions, delta, ctx).map_err(EngineError::from)
+        let kind = self.clips.get(&cut.0).ok_or(EditError::NoItem(cut.0))?.0.kind;
+        roll_limit(clip(cut.0)?, clip(cut.1)?, kind, transitions, delta, ctx).map_err(EngineError::from)
     }
 }

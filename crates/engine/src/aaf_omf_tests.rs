@@ -253,6 +253,37 @@ fn omf_renders_clip_effects_into_embedded_audio() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A sound made longer than its file is supplied over its whole length: a reverb rendered into it rings out in the
+/// silence, and a piece that is all silence does not stop the export, whether its effects are rendered or not.
+#[test]
+fn a_sound_longer_than_its_file_is_exported_with_its_silence() {
+    let (mut s, _items, seq, dir) = setup("omf-silence");
+    let rate = FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    let track = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+    // the files are 48 frames long: 24 frames of sound and 48 of silence, then a piece that is all silence
+    (track.items[0].source_in, track.items[0].duration) = (rate.tick_of(24), rate.tick_of(72));
+    (track.items[1].source_in, track.items[1].duration, track.items[1].start) = (rate.tick_of(60), rate.tick_of(10), rate.tick_of(72));
+    let clip = track.items[0].id;
+    s.project = Arc::new(p);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "studio_reverb"})).unwrap();
+    for rendered in [true, false] {
+        let path = dir.join(format!("silence-{rendered}.omf")).to_string_lossy().into_owned();
+        s.execute("file.exportOmf", json!({"path": path, "renderAudioEffects": rendered, "trimAudio": true, "handles": 0, "sequence": seq.0})).unwrap();
+        let r = s.execute("file.importAaf", json!({"path": path})).unwrap();
+        let q = s.project.sequence(imported_seq(&r)).unwrap().clone();
+        let a = &q.audio_tracks[0].items;
+        assert_eq!(a.iter().map(|c| c.duration).collect::<Vec<_>>(), [rate.tick_of(72), rate.tick_of(10)], "rendered {rendered}");
+        let loudest = |from: i64, frames: i64| {
+            let start = (a[0].source_in + rate.tick_of(from)).to_units_floor(48_000);
+            audio_of(&s, a[0].item, start, rate.tick_of(frames).to_units_floor(48_000) as usize)[0].iter().fold(0f32, |m, x| m.max(x.abs()))
+        };
+        assert!(loudest(0, 24) > 0.001, "rendered {rendered}: the sound");
+        assert_eq!(loudest(25, 12) > 0.0, rendered, "rendered {rendered}: the reverb rings out only where it is rendered");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `setup`, with both clips nested into "Inner" (one linked picture + sound nest on V1 / A1) and
 /// −6.0206 dB (half amplitude) on the nest's sound clip.
 fn setup_nested(name: &str) -> (Session, Vec<ItemId>, ItemId, ItemId, std::path::PathBuf) {

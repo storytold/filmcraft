@@ -123,6 +123,29 @@ fn consolidate_trims_to_used_ranges_with_handles() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A clip in the silence after its file's end is no reason to read there: the trimmed copy is of the file's last frame.
+#[test]
+fn consolidate_of_a_clip_past_its_files_end_stays_in_the_file() {
+    let root = tmp_dir("pm-silence");
+    let (mut s, items, _) = project(&root);
+    let seq = s.state.active_sequence.unwrap();
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks.iter_mut().for_each(|t| t.items.retain(|i| i.item != items[0]));
+    q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).filter(|i| i.item == items[0]).for_each(|i| i.source_in = rate.tick_of(60));
+    s.project = std::sync::Arc::new(p);
+    let dest = root.join("Consolidated");
+    let options = json!({"destination": dest.to_string_lossy(), "mode": "consolidate", "handles": 4, "preset": "prores_hq", "wait": true});
+    let r = s.execute("file.projectManager", options).unwrap();
+    let trim = &r["files"].as_array().unwrap().iter().find(|f| f["item"] == json!(items[0].0)).unwrap()["trim"];
+    assert_eq!((&trim["start"], &trim["end"]), (&json!(rate.tick_of(47).0), &json!(rate.tick_of(48).0)), "{r}");
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    assert!(jobs[0]["result"].get("error").is_none(), "{jobs}");
+    opened(r["project"].as_str().unwrap());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A project can describe a file otherwise than it now is: a read anew of a replaced file keeps the
 /// description of the one before. A trimmed copy is made of the file as it opens, and is named for
 /// what it holds: a movie the project describes as sound gets the preset's movie file, and a sound

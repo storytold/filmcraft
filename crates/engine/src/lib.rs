@@ -692,6 +692,9 @@ pub struct Session {
     pub export_offline: std::collections::HashMap<u64, Arc<std::sync::Mutex<Vec<media_pool::OfflineMedia>>>>,
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
     pub prefs: autosave::Preferences,
+    /// Extend Audio With Silence, the window's switch (not project data): `timeline.trim` takes the end of a sound past
+    /// the end of its media unless its `silence` says otherwise.
+    pub extend_audio: bool,
     pub prefs_path: Option<std::path::PathBuf>,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
@@ -896,6 +899,7 @@ impl Session {
             jobs: Vec::new(),
             export_offline: Default::default(),
             prefs: Default::default(),
+            extend_audio: false,
             prefs_path: None,
             persistence: None,
             snapshot_dirs: Vec::new(),
