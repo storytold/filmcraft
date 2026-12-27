@@ -836,3 +836,52 @@ fn an_ultra_key_preset_saved_without_keyframes_keeps_its_picture() {
         assert_rows(&s, clip, key, setting, "pedestal");
     }
 }
+
+/// A new value for a keyframe is a change of its slider too, as the value graph makes it. A request that leaves the value
+/// as it is (the graph sends it for a key dragged sideways, the handles send no value) keeps the preset.
+#[test]
+fn a_keyframe_value_edited_under_an_ultra_key_preset_leaves_the_preset() {
+    let (mut s, clip, key) = keyed_greens();
+    for (command, setting) in [("effects.setKeyframe", 1), ("effects.moveKeyframe", 2)] {
+        preset_over_stale_values(&mut s, clip, key, setting);
+        plant_keys(&mut s, clip, key, &["pedestal"]);
+        let at = instance(&s, clip, key).params["pedestal"].keyframes[0].clone();
+        let edit = |s: &mut Session, value: Option<f64>| {
+            let mut p = json!({"clip": clip, "effect": key, "param": "pedestal", "mediaTime": at.time.0, "to": at.time.0, "outInfluence": 0.5});
+            if let Some(v) = value {
+                p["value"] = json!(v);
+            }
+            s.execute(command, p).unwrap();
+        };
+        for same in [None, at.value.as_f64()] {
+            edit(&mut s, same);
+            assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(setting), "{command} {same:?}");
+        }
+        let project = s.project.to_json();
+        let new = away(setting, "pedestal");
+        assert_ne!(Some(new), at.value.as_f64());
+        edit(&mut s, Some(new));
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3), "{command}");
+        assert_eq!(instance(&s, clip, key).params["pedestal"].keyframes[0].value.as_f64(), Some(new));
+        assert_rows(&s, clip, key, setting, "pedestal");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.to_json(), project, "one undo, {command}");
+    }
+}
+
+/// Setting has no stopwatch, but automation can give it a keyframe. A preset saved without keyframes from an animated
+/// slider stores Custom then too: the Setting key must not bring the ready preset back.
+#[test]
+fn an_ultra_key_preset_saved_without_keyframes_drops_a_setting_keyframe() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 0);
+    plant_keys(&mut s, clip, key, &["pedestal"]);
+    s.execute("effects.addKeyframe", json!({"clip": clip, "effect": key, "param": "setting"})).unwrap();
+    let before = picture(&s);
+    s.execute("presets.save", json!({"clip": clip, "name": "key", "keyframes": "none", "effects": [key]})).unwrap();
+    s.execute("presets.applyEffect", json!({"clip": clip, "index": key, "preset": "key"})).unwrap();
+    assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+    assert!(!instance(&s, clip, key).params["setting"].is_animated());
+    assert_rows(&s, clip, key, 0, "pedestal");
+    assert!(picture(&s) == before, "the picture it was saved from");
+}

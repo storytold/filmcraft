@@ -4761,10 +4761,13 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             None
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
-        // a first keyframe starts from the value a preset shows, and the last one deleted leaves its value behind
+        // a first keyframe starts from the value a preset shows, the last one deleted leaves its value behind, and a new
+        // value for a keyframe is a change of its slider
+        let key = mtime.and_then(|t| e.params.get(&pid)?.keyframes.iter().find(|k| k.time == t));
         let changes_keys = match op {
             "add" => true,
-            "delete" => mtime.is_some_and(|t| e.params.get(&pid).is_some_and(|x| x.keyframes.iter().any(|k| k.time == t))),
+            "delete" => key.is_some(),
+            "set" | "move" => key.zip(p.get("value")).is_some_and(|(k, v)| json_to_param(&k.value, v).is_some_and(|v| v != k.value)),
             _ => false,
         };
         if p.get("mask").is_none_or(Value::is_null) && changes_keys {
