@@ -1437,15 +1437,19 @@ fn route_command(
     if filled_clipboard {
         put_clip_names_on_system_clipboard(app, ctx);
     }
-    // a folder comes in as a bin whatever its files do, so what was left out has to be said
+    say_what_was_not_imported(app, id, &r);
+    r
+}
+
+/// A folder comes in as a bin whatever its files do, so what was left out has to be said.
+fn say_what_was_not_imported(app: &mut FilmcraftApp, id: &str, reply: &Result<Value, String>) {
     if id == "file.importFromMediaBrowser"
-        && let Ok(value) = &r
+        && let Ok(value) = reply
         && let Some(errors) = value.get("errors").and_then(Value::as_array)
         && !errors.is_empty()
     {
         app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
     }
-    r
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes
