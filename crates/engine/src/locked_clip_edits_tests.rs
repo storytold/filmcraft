@@ -163,10 +163,20 @@ fn pasting_and_removing_attributes_leave_locked_clips_alone() {
         set(&mut s, b[1], "volume", "level", -6.0);
         lock(&mut s, a1, true);
         let (picture, sound) = (effects(&s, b[0]), effects(&s, b[1]));
-        let answer = s.execute(command, json!({})).unwrap();
-        assert_eq!((answer["clips"].as_u64(), answer["skippedLocked"].as_u64()), (Some(1), Some(1)), "{command}: {answer}");
-        assert_ne!(effects(&s, b[0]), picture, "{command} changes the unlocked picture");
-        assert_eq!(effects(&s, b[1]), sound, "{command} leaves the locked sound alone");
+        // the locked sound is reached by selecting it, and through its picture alone
+        for selection in [&b[..], &b[..1]] {
+            s.state.selection = selection.to_vec();
+            let (project, steps) = (s.project.clone(), s.history.undo.len());
+            let answer = s.execute(command, json!({})).unwrap();
+            assert_eq!((answer["clips"].as_u64(), answer["skippedLocked"].as_u64()), (Some(1), Some(1)), "{command}: {answer}");
+            assert_ne!(effects(&s, b[0]), picture, "{command} changes the unlocked picture");
+            assert_eq!(effects(&s, b[1]), sound, "{command} leaves the locked sound alone");
+            assert_eq!(s.history.undo.len(), steps + 1, "{command}");
+            assert!(s.undo().is_some(), "{command} is one undo step");
+            assert_eq!(s.project, project, "undoing {command}");
+        }
+        s.state.selection = b.to_vec();
+        s.execute(command, json!({})).unwrap();
 
         lock(&mut s, v1, true);
         let (project, steps) = (s.project.clone(), s.history.undo.len());

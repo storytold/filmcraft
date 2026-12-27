@@ -96,6 +96,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     {
         let pasted = app.session.execute(id, choice).map_err(|e| e.to_string());
         app.ui.status = match &pasted {
+            Ok(answer) if attributes_dialog::left_locked_clips(answer) => {
+                tl!("Attributes pasted with the last choice, except on locked tracks. Copy a clip to choose again.").to_string()
+            }
             Ok(_) => tl!("Attributes pasted with the last choice. Copy a clip to choose again.").to_string(),
             Err(e) => e.clone(),
         };
@@ -536,8 +539,11 @@ impl FormOwner for Owner {
         let value = serde_json::to_value(&result.fields).unwrap_or(Value::Null);
         let params = finish(&self.command, &value, &self.info);
         match app.session.execute(&self.command, params.clone()) {
-            Ok(_) => {
+            Ok(answer) => {
                 result.remember(ctx);
+                if attributes_dialog::left_locked_clips(&answer) {
+                    app.ui.status = tl!("Clips on locked tracks were left as they are.").to_string();
+                }
                 if self.command == attributes_dialog::PASTE
                     && attributes_dialog::keeps_choice(&result.fields)
                     && self.info["copied"] == attributes_dialog::copied(&app.session)

@@ -250,6 +250,36 @@ fn paste_attributes_leaves_masks_alone_unless_some_were_copied() {
     assert_eq!(opacity(&mut d).1, 1, "the copied mask replaces them");
 }
 
+/// The dialog closes as it does when every clip took the attributes, so the status bar says that a locked clip did not:
+/// after OK, and when the choice kept until the next copy is pasted without the dialog.
+#[test]
+fn paste_attributes_says_that_locked_clips_were_left_alone() {
+    let mut d = Driver::demo();
+    let (source, target) = open_paste_attributes(&mut d);
+    let sound = d.app().session.active_sequence().unwrap().audio_tracks[0].id.0;
+    d.exec("timeline.setTrack", json!({"track": sound, "locked": true}));
+    d.exec("timeline.select", json!({"clips": [target]}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "skipUntilCopy", "value": true}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!d.dialog_open("pasteAttributes"));
+    assert_eq!(motion(&mut d, "rotation"), 45.0, "the picture is not locked");
+    assert!(d.app().ui.status.contains("locked tracks"), "{}", d.app().ui.status);
+
+    d.app().ui.status.clear();
+    d.menu("edit.pasteAttributes");
+    assert!(!d.dialog_open("pasteAttributes"), "the kept choice is pasted");
+    assert!(d.app().ui.status.contains("locked tracks"), "{}", d.app().ui.status);
+
+    // nothing is locked: nothing to say
+    d.exec("timeline.setTrack", json!({"track": sound, "locked": false}));
+    copy_and_open(&mut d, source, target);
+    d.app().ui.status.clear();
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!d.app().ui.status.contains("locked tracks"), "{}", d.app().ui.status);
+}
+
 #[test]
 fn paste_attributes_stays_away_until_the_next_copy() {
     let mut d = Driver::demo();
