@@ -163,12 +163,13 @@ impl Front {
     /// Decode one VP8 frame and return it if `show_frame` is set.
     #[cfg(test)]
     pub fn decode_frame(&mut self, accel: &mut dyn Accel, frame: &[u8]) -> Result<Option<VideoFrame>, String> {
-        self.decode_frame_opt(accel, frame, true)
+        self.decode_frame_opt(accel, frame, true).map(|(frame, _)| frame)
     }
 
     /// Decode one VP8 frame; when `read_output` is false, reference surfaces are still updated
-    /// on the GPU without reading pixels back.
-    pub fn decode_frame_opt(&mut self, accel: &mut dyn Accel, frame: &[u8], read_output: bool) -> Result<Option<VideoFrame>, String> {
+    /// on the GPU without reading pixels back. Returns `(frame, dropped_shown)` where
+    /// `dropped_shown` is true only when `show_frame` was set and `read_output` suppressed it.
+    pub fn decode_frame_opt(&mut self, accel: &mut dyn Accel, frame: &[u8], read_output: bool) -> Result<(Option<VideoFrame>, bool), String> {
         if frame.len() < 3 {
             return Err("VP8 frame shorter than 3-byte tag".into());
         }
@@ -281,7 +282,11 @@ impl Front {
             (u32::from(header.copy_to_golden), u32::from(header.copy_to_altref)),
         );
 
-        if tag.show_frame && read_output { Ok(Some(accel.read(target)?)) } else { Ok(None) }
+        if tag.show_frame {
+            if read_output { Ok((Some(accel.read(target)?), false)) } else { Ok((None, true)) }
+        } else {
+            Ok((None, false))
+        }
     }
 }
 
@@ -548,5 +553,27 @@ mod tests {
         assert_eq!(s.slice.partition_size[0] as usize + s.slice.macroblock_offset.div_ceil(8) as usize, first_part_size as usize);
         assert_eq!(s.slice.partition_size[1] as usize, encoded.data.len() - 10 - first_part_size as usize, "the token partition is the rest");
         assert_eq!(s.data.as_slice(), &encoded.data[10..], "the slice data starts after the key frame header");
+    }
+
+    #[test]
+    fn decode_frame_opt_reports_dropped_only_for_shown_frames() {
+        let (w, h) = (33u32, 17u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, (i * 7) as u8, (i * 13) as u8, 255]).collect();
+        let params = craft_video::vp8::Vp8Params { quality: 60, loop_filter: Some(17) };
+        let shown_key = craft_video::vp8::encode_rgba(&rgba, w, h, &params).unwrap().data;
+        let hidden_inter = inter_frame();
+
+        let mut front = Front::new(w, h);
+        let mut accel = MockAccel { surfaces: [1, 2, 3, 4], decoded: 0, submitted: Vec::new() };
+
+        // Shown key frame with read_output=false suppresses output -> dropped_shown=true.
+        let (frame, dropped) = front.decode_frame_opt(&mut accel, &shown_key, false).unwrap();
+        assert!(frame.is_none());
+        assert!(dropped, "suppressing a shown frame must report dropped_shown=true");
+
+        // Hidden inter frame (show_frame=0) with read_output=false -> dropped_shown=false.
+        let (frame, dropped) = front.decode_frame_opt(&mut accel, &hidden_inter, false).unwrap();
+        assert!(frame.is_none());
+        assert!(!dropped, "hidden frames have no display output and must not report dropped_shown");
     }
 }

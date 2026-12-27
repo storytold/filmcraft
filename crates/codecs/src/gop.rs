@@ -226,6 +226,11 @@ struct State {
     /// Highest pts output in this run. Earlier pictures can still be in flight
     /// when a later disposable sample is skipped.
     out_max: i64,
+    /// Whether this decoder run has dropped any intermediate output picture via
+    /// [`VideoDecoder::set_drop_output_before`]. Persists across a cancelled catch-up pass so a
+    /// subsequent ordinary request that continues the run still falls back to a full restart if
+    /// its wanted picture is not emitted.
+    dropped_output: bool,
     skipped: VecDeque<usize>,
     /// Decoded frames by presentation pts (bounded).
     frames: BTreeMap<i64, Arc<VideoFrame>>,
@@ -277,6 +282,7 @@ impl State {
             out.push(d);
         }
         self.next = usize::MAX;
+        self.dropped_output = false;
         out
     }
 
@@ -753,6 +759,7 @@ impl GopCache {
                 next: usize::MAX,
                 start: 0,
                 out_max: i64::MIN,
+                dropped_output: false,
                 skipped: VecDeque::new(),
                 frames: BTreeMap::new(),
                 drafts: Default::default(),
@@ -1102,8 +1109,10 @@ impl GopCache {
             return Ok(t);
         }
         // A damaged or quirky stream might not emit `want_pts` itself, so the nearest picture
-        // before it was dropped above: retry once with full readback to preserve fallback parity.
-        if dropped_any && drop_before.is_some() {
+        // before it was dropped in this run (either in this pass or an earlier cancelled catch-up
+        // pass): restart once with full readback to preserve fallback parity.
+        if dropped_any {
+            st.next = usize::MAX;
             let (fallback, _) = self.decode_until_pass(st, s, DecodePass { drop_before: None, ..pass })?;
             if let Some(t) = fallback {
                 return Ok(t);
@@ -1137,6 +1146,7 @@ impl GopCache {
             st.next = key;
             st.start = key;
             st.out_max = i64::MIN;
+            st.dropped_output = false;
             st.skipped.clear();
         }
         let limit = (i.max(st.next) + 64).min(n);
@@ -1149,7 +1159,6 @@ impl GopCache {
         let _ = decoder.take_dropped_pts();
         // what this decode produced, kept apart from the cache: eviction may drop the only eligible fallback
         let mut mine: Option<Taken> = None;
-        let mut dropped_any = false;
         let keep = |mine: &mut Option<Taken>, t: Option<Taken>| {
             if let Some(t) = t
                 && mine.as_ref().is_none_or(|m| t.pts > m.pts)
@@ -1179,7 +1188,7 @@ impl GopCache {
             let out = timed(|| decoder.decode(&data, s.pts(k)))?;
             if let Some(p) = decoder.take_dropped_pts() {
                 st.out_max = st.out_max.max(p);
-                dropped_any = true;
+                st.dropped_output = true;
             }
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
@@ -1196,7 +1205,7 @@ impl GopCache {
                     let out = timed(|| d.flush());
                     if let Some(p) = d.take_dropped_pts() {
                         st.out_max = st.out_max.max(p);
-                        dropped_any = true;
+                        st.dropped_output = true;
                     }
                     out
                 })
@@ -1204,9 +1213,10 @@ impl GopCache {
             keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
         }
-        // If `want_pts` was not produced and intermediate frames were dropped, report `None`
-        // so the caller can fall back to full readback instead of returning a distant stale frame.
-        if dropped_any && st.cached(want_pts, draft).is_none() && mine.as_ref().is_none_or(|m| m.pts < want_pts) {
+        // If `want_pts` was not produced and this run dropped intermediate frames (in this pass or
+        // an earlier cancelled catch-up pass), report `None` so the caller can restart with full
+        // readback instead of failing or returning a distant stale frame.
+        if st.dropped_output && st.cached(want_pts, draft).is_none() && mine.as_ref().is_none_or(|m| m.pts < want_pts) {
             return Ok((None, true));
         }
         // nearest decoded frame at or before the wanted pts (robust to decoder pts quirks); a closer
@@ -1217,7 +1227,7 @@ impl GopCache {
             (None, Some(m)) => Some(m),
             (None, None) => None,
         };
-        Ok((best, dropped_any))
+        Ok((best, st.dropped_output))
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,

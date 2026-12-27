@@ -1805,4 +1805,21 @@ fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on
     let c3 = GopCache::new(None);
     let f9 = c3.frame_late(&s3, 10_000, Some(10_000)).unwrap();
     assert_eq!(index_of(&f9), 9, "fallback to full readback returned the nearest prior picture");
+
+    // 4. Cancelling a catch-up pass after dropping 0..=4 and continuing with an ordinary request
+    //    for a missing frame (pts 5000) still restarts with full readback and returns frame 4.
+    let cancel4 = Arc::new(AtomicBool::new(false));
+    let s4 = SkipSamples {
+        reads: Default::default(),
+        resets: Default::default(),
+        omit_pts: Some(5_000),
+        cancel_at: Some((4_000, cancel4.clone())),
+    };
+    let c4 = GopCache::new(None);
+    let err4 = filmcraft_media::cancel::with_cancel(&cancel4, || c4.frame_late(&s4, 15_000, Some(15_000)));
+    assert!(matches!(err4, Err(CodecError::Cancelled)));
+    assert_eq!(s4.reads.load(Ordering::Relaxed), 0);
+    cancel4.store(false, Ordering::Relaxed);
+    let f4 = c4.frame(&s4, 5_000).unwrap();
+    assert_eq!(index_of(&f4), 4, "ordinary request after cancelled drop pass restarted for fallback");
 }

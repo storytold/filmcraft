@@ -399,8 +399,8 @@ mod linux {
                 Front::Av1(f) => f.decode(sample, pts),
                 Front::Vp8 { front, session } => {
                     let read_output = !self.drop_before.is_some_and(|cut| pts < cut);
-                    let frame = front.decode_frame_opt(session.as_mut(), sample, read_output).map_err(CodecError::Decode)?;
-                    if !read_output {
+                    let (frame, dropped_shown) = front.decode_frame_opt(session.as_mut(), sample, read_output).map_err(CodecError::Decode)?;
+                    if dropped_shown {
                         self.vp8_dropped_max = Some(self.vp8_dropped_max.map_or(pts, |m| m.max(pts)));
                     }
                     Ok(frame.into_iter().map(|frame| DecodedFrame { frame, pts, draft: false }).collect())
