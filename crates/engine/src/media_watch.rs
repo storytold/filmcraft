@@ -672,20 +672,28 @@ impl Session {
     /// ([`Self::carry_details`]). An image sequence only takes them from a sequence at the same
     /// rate. Where no item holds them (the items that did were taken off the path by the steps
     /// taken back at once, or no item was ever given what the read found: a read anew, a file that
-    /// won't open), and for an item whose own details never came from a file (no identity: media
-    /// an EDL names, say), only the record comes. A later history change brings the rest once an
-    /// item holds it: a record that matches the read beside another identity marks an item still
-    /// behind.
+    /// won't open), only the record comes. A later history change brings the rest once an item
+    /// holds it: where both have an identity, a record that matches the read beside another one
+    /// marks an item still behind. An item whose own details never came from a file (no identity:
+    /// media an EDL names, say) takes only the record at every history change.
     ///
-    /// Here, and where a read anew lands, an item's record changes without the read that changes it
-    /// opening a source for it, so an item whose record changes lets go of the sources opened under
-    /// the old one ([`Self::take_records`]).
+    /// Here, and where a read anew lands, an item's record or details change without the read that
+    /// changes them opening a source for it, so such an item lets go of the sources opened under
+    /// the old ones ([`Self::take_records`], [`MediaPool::drop_sources`]).
     pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
         let newer = self.newer_reads(|_| true);
         // and the items an earlier history change gave only the record
-        let behind = self.reads_where(|_| true, |m, read| m.last_read.as_ref() == Some(read) && m.identity != read.identity);
-        for (id, read) in newer.iter().chain(&behind) {
+        let behind =
+            self.reads_where(|_| true, |m, read| m.last_read.as_ref() == Some(read) && m.identity.zip(read.identity).is_some_and(|(own, found)| own != found));
+        for (id, read) in &newer {
             self.carry_details(*id, read, previous);
+        }
+        for (id, read) in behind {
+            // its record stays, but what the pool opened for it may answer with the old details: its
+            // proxy's source does, and so does the slate of media made offline
+            if self.carry_details(id, &read, previous) {
+                self.media.drop_sources(id, OfflineChange::Keep);
+            }
         }
         self.take_records(newer);
     }
@@ -699,11 +707,13 @@ impl Session {
     /// moves them by the difference between it and a linked file's, so after an undone link the
     /// file's own start here would make the same link move nothing. It keeps its label, recounted
     /// where the file counts its timecode another way now.
-    fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) {
-        let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return };
+    ///
+    /// Whether the item took any.
+    fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) -> bool {
+        let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return false };
         // without an identity of its own, the item's details are what a document says, not a file
         if read.identity.is_none() || m.identity.is_none() {
-            return;
+            return false;
         }
         // The rate of a sequence is chosen for each item as it is imported, and its length follows
         // from it: details an item holds at another rate are not this item's.
@@ -717,12 +727,12 @@ impl Session {
                     && (m.info.kind != MediaKind::ImageSequence || k.info.frame_rate() == m.info.frame_rate())
             })
         };
-        let Some(before) = previous.item(id).filter(holds).or_else(|| previous.items.values().find(holds)) else { return };
-        let Some(known) = before.as_media() else { return };
+        let Some(before) = previous.item(id).filter(holds).or_else(|| previous.items.values().find(holds)) else { return false };
+        let Some(known) = before.as_media() else { return false };
         let p = Arc::make_mut(&mut self.project);
         let size = p.source_size(id);
         if let Some(it) = p.item_mut(id) {
-            let Some(m) = it.as_media_mut() else { return };
+            let Some(m) = it.as_media_mut() else { return false };
             let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
             // a sequence's info name is its item's name
             let name = std::mem::take(&mut m.info.name);
@@ -746,6 +756,7 @@ impl Session {
         if let (Some(from), Some(to)) = (size, p.source_size(id)) {
             crate::relink::rescale_anchors(p, id, from, to);
         }
+        true
     }
 
     /// Each item whose path `at` takes gets the latest read there as its record.

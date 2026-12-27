@@ -395,6 +395,44 @@ fn an_item_given_only_the_record_takes_what_was_read_at_a_later_history_change()
     assert_eq!(identity(&s, item), read);
 }
 
+/// The same later history change for an item with a proxy in use: the source the pool opened under the old details is
+/// let go of, so the proxy stands in at the picture size the item has now.
+#[test]
+fn a_proxy_of_an_item_that_takes_the_details_later_stands_in_at_the_new_size() {
+    let root = tmp_dir("watch-history-record-first-proxy");
+    let (frame, proxy) = (root.join("shot_0001.png"), root.join("proxy.mov"));
+    let write = |w, h| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        image::RgbaImage::new(w, h).save(&frame).unwrap();
+    };
+    write(32, 18);
+    make_movie(&proxy, DemoScene::Aurora, 32, 18, 2);
+    let mut s = Session::default();
+    let import = |s: &mut Session, rate: u32| {
+        let p = json!({"paths": [frame.to_string_lossy()], "imageSequence": true, "fps": rate});
+        ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let item = import(&mut s, 24);
+    write(32, 32);
+    // only the record comes, as above
+    import(&mut s, 30);
+    s.undo();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy(), "force": true})).unwrap();
+    s.media.set_use_proxies(true);
+    let shown = |s: &Session| {
+        let source = s.media.source_for(&s.project, item, &*s.services).unwrap();
+        let frame = source.video_frame(filmcraft_media::FrameRequest { time: Tick(0), scale: 1.0 }).unwrap();
+        (frame.width, frame.height)
+    };
+    let (w, h) = shown(&s);
+    assert!(w > h, "premise: the proxy at the old size");
+    import(&mut s, 24);
+    s.undo();
+    assert_eq!(s.project.source_size(item), Some((32, 32)), "premise: the details came");
+    let (w, h) = shown(&s);
+    assert_eq!(w, h);
+}
+
 #[test]
 fn a_file_still_being_written_is_tried_again() {
     let root = tmp_dir("watch-partial");

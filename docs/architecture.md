@@ -251,9 +251,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   another size, as at a relink. The start timecode does not come along: the clips brought back
   were placed against their own, which Align Timecode compares with a linked file's. It keeps its
   label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
-  the read found, or the brought-back item's details never came from a file (media an EDL names),
-  only the record comes; a later history change brings the rest once an item holds it. An item
-  whose record changes so lets go of the source opened under the old one.
+  the read found, only the record comes; a later history change brings the rest once an item
+  holds it. A brought-back item whose details never came from a file (media an EDL names) takes
+  only the record. An item whose record or details change so lets go of the sources opened under
+  the old ones, its proxy's included.
   Export
   always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
   they never take turns with the monitors on one decoder. Exports and Render Previews open one of
