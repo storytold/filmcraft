@@ -1,4 +1,5 @@
-//! Bake the contributor credits into the binary as static Rust tables. Nothing is read at run time.
+//! Bake the contributor credits into the binary as static Rust tables of the `Row` and `ModelRow`
+//! structs that `src/panels/about.rs` declares. Nothing is read at run time.
 //!
 //! - contributors/contributors.json: commit stats per GitHub username, with a mark for whose
 //!   people.toml entry is verified.
@@ -54,8 +55,8 @@ fn rows(json: &Value, k: &str) -> Vec<Value> {
 
 fn generate(json: &Value, people: &toml::Table) -> String {
     let mut o = String::new();
-    let _ = writeln!(o, "pub static TOTAL_COMMITS: u64 = {};", n(json, "commits"));
-    let _ = writeln!(o, "pub static CONTRIBUTORS: &[Contributor] = &[");
+    let _ = writeln!(o, "static TOTAL_COMMITS: u64 = {};", n(json, "commits"));
+    let _ = writeln!(o, "static CONTRIBUTORS: &[Row] = &[");
     for c in rows(json, "contributors") {
         let login = c.get("login").and_then(Value::as_str).unwrap_or("");
         if login.is_empty() {
@@ -69,7 +70,7 @@ fn generate(json: &Value, people: &toml::Table) -> String {
             field("display_name").filter(|s| !s.trim().is_empty()).or_else(|| if synced { c.get("github_name").and_then(Value::as_str) } else { None });
         let _ = writeln!(
             o,
-            "    Contributor {{ login: {login:?}, display_name: {}, real_name: {}, prs: {}, commits: {}, lines_added: {}, lines_deleted: {}, binary_added: {}, binary_deleted: {}, first_commit: {}, last_commit: {} }},",
+            "    Row {{ login: {login:?}, display_name: {}, real_name: {}, prs: {}, commits: {}, lines_added: {}, lines_deleted: {}, binary_added: {}, binary_deleted: {}, first_commit: {}, last_commit: {} }},",
             name(display),
             name(field("real_name")),
             n(&c, "prs"),
@@ -83,11 +84,11 @@ fn generate(json: &Value, people: &toml::Table) -> String {
         );
     }
     let _ = writeln!(o, "];");
-    let _ = writeln!(o, "pub static MODELS: &[Model] = &[");
+    let _ = writeln!(o, "static MODELS: &[ModelRow] = &[");
     for m in rows(json, "models") {
         let _ = writeln!(
             o,
-            "    Model {{ company: {}, model: {}, version: {}, commits: {}, lines_added: {}, lines_deleted: {} }},",
+            "    ModelRow {{ company: {}, model: {}, version: {}, commits: {}, lines_added: {}, lines_deleted: {} }},",
             s(&m, "company"),
             s(&m, "model"),
             s(&m, "version"),

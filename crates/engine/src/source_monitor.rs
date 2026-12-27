@@ -71,6 +71,7 @@ pub fn adjust_range(bounds: TimeRange, range: TimeRange, rate: FrameRate, edge: 
 
 pub fn source_command(id: &str) -> bool {
     id.starts_with("markers.markSplit")
+        || id.starts_with(crate::marker_color_commands::PREFIX)
         || id.starts_with("markers.goToSplit")
         || matches!(
             id,
@@ -191,7 +192,7 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                 None => cursor,
                 Some(v) => Tick(v.as_i64().ok_or_else(|| bad(id, "time must be integer ticks"))?),
             };
-            if time < view.start || time >= view.end {
+            if !view.contains(time) {
                 return Err(bad(id, "marker time is outside the Source clip"));
             }
             let duration = duration(p, &view, id)?.min(Tick(view.end.0.saturating_sub(time.0)));

@@ -1,6 +1,6 @@
 //! Clip-level audio: clip gain → clip effects → Volume / Channel Volume / Panner, audio transitions
 //! and speed changes (varispeed resampling, or a time stretch that keeps the pitch with Maintain
-//! Audio Pitch, see [`crate::stretch`]), summed per track. The track/submix/Mix graph that
+//! Audio Pitch, see `stretch`), summed per track. The track/submix/Mix graph that
 //! consumes it is [`crate::mixer`].
 //!
 //! Stereo, mono and adaptive tracks carry two channels. 5.1 tracks carry six (L, R, C, LFE, Ls,
@@ -107,13 +107,33 @@ pub(crate) fn track_input_at(
     let live =
         ClipLive { vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(), pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(), depth };
     let range = TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
-    let mut tbuf = AudioBuffer::silence(sr, w, frames);
+    let mut dry = AudioBuffer::silence(sr, w, frames);
     for item in track.items.iter().filter(|i| i.enabled && i.range().overlaps(&range)) {
-        mix_item(project, item, item, win, sources, &mut tbuf, &live);
+        mix_item(project, item, item, win, sources, &mut dry, &live);
     }
-    // audio transitions: attenuate the covered region of each side
+    // Each transition replaces its span in track order. Keep the underlying clip mix
+    // available so an overlapping fade always starts from the audio of the active piece.
+    let mut transitioned = None;
     for tr in &track.transitions {
         if !tr.range().overlaps(&range) {
+            continue;
+        }
+        let output = transitioned.get_or_insert_with(|| dry.clone());
+        // A one-sided fade across multicamera edits follows what each piece actually
+        // plays. Reading only the anchor's handles would play its angle over later cuts.
+        if let Some(span) = track.multicam_fade_span(tr) {
+            let fade_start = tr.start.to_units_floor(sr as i64);
+            let duration = tr.duration.to_units_floor(sr as i64).max(1) as f32;
+            let first = start.max(fade_start).max(span.start.to_units_floor(sr as i64));
+            let end = (start + frames as i64).min(tr.end().to_units_floor(sr as i64)).min(span.end().to_units_floor(sr as i64));
+            for sample in first..end {
+                let (outgoing, incoming) = transitions::audio_gains(&tr.effect.effect, (sample - fade_start) as f32 / duration);
+                let gain = if tr.to.is_some() { incoming } else { outgoing };
+                let i = (sample - start) as usize;
+                for (dst, src) in output.channels.iter_mut().zip(&dry.channels) {
+                    dst[i] = src[i] * gain;
+                }
+            }
             continue;
         }
         // Re-mix: recompute the covered samples with crossfade gains. Both sides play over the
@@ -129,9 +149,6 @@ pub(crate) fn track_input_at(
         }
         let n = (s1 - s0) as usize;
         let off = (s0 - start) as usize;
-        for ch in tbuf.channels.iter_mut() {
-            ch[off..off + n].fill(0.0);
-        }
         let mut a = AudioBuffer::silence(sr, w, n);
         let mut b = AudioBuffer::silence(sr, w, n);
         if let (Some(f), Some(orig)) = (&from, from_src) {
@@ -146,11 +163,11 @@ pub(crate) fn track_input_at(
             let p = (base + i as f32) / dur;
             let (ga, gb) = transitions::audio_gains(&tr.effect.effect, p);
             for c in 0..w {
-                tbuf.channels[c][off + i] += a.channels[c][i] * ga + b.channels[c][i] * gb;
+                output.channels[c][off + i] = a.channels[c][i] * ga + b.channels[c][i] * gb;
             }
         }
     }
-    tbuf
+    transitioned.unwrap_or(dry)
 }
 
 /// `item` lengthened to cover `[t0, t1)` with its media timing unchanged: the part before its in
@@ -224,13 +241,13 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w)
+        effected(item, &read, a0, n, sr, w, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w)
+        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -329,9 +346,9 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Vec<Vec<f32>> {
+fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process(item, a0, n, sr, &read) } else { read(a0, n) }
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -350,7 +367,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2);
+        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;

@@ -24,6 +24,26 @@ pub fn grids(layers: &[(&Grid, [f32; 3])], reference: f32, gain: f32) -> (usize,
     let Some((first, _)) = layers.first() else { return (0, 0, Vec::new()) };
     let (w, h) = (first.cols, first.rows);
     let mut out = vec![0u8; w * h * 4];
+    // One trace alone (each trace of a parade, a luma waveform) needs no sum: a cell's pixel
+    // depends only on its count, so the pixels come from a table of counts.
+    if let [(g, col)] = layers {
+        let pixel = |c: u32| {
+            let i = intensity(c, reference, gain);
+            rgba8([0.0 + col[0] * i, 0.0 + col[1] * i, 0.0 + col[2] * i])
+        };
+        let table = count_table(g, w * h, pixel);
+        for row in 0..h {
+            let dst = (h - 1 - row) * w;
+            for x in 0..w {
+                let c = g.data[row * w + x];
+                if c > 0 {
+                    let px = table.get(c as usize).copied().unwrap_or_else(|| pixel(c));
+                    out[(dst + x) * 4..(dst + x) * 4 + 4].copy_from_slice(&px);
+                }
+            }
+        }
+        return (w, h, out);
+    }
     let mut acc = vec![[0f32; 3]; w * h];
     for (g, col) in layers {
         if g.cols != w || g.rows != h {
@@ -44,16 +64,27 @@ pub fn grids(layers: &[(&Grid, [f32; 3])], reference: f32, gain: f32) -> (usize,
         }
     }
     for (o, a) in out.as_chunks_mut::<4>().0.iter_mut().zip(&acc) {
-        let m = a[0].max(a[1]).max(a[2]);
-        if m <= 0.0 {
-            continue;
-        }
-        o[0] = (a[0].min(1.0) * 255.0).round() as u8;
-        o[1] = (a[1].min(1.0) * 255.0).round() as u8;
-        o[2] = (a[2].min(1.0) * 255.0).round() as u8;
-        o[3] = (m.min(1.0) * 255.0).round() as u8;
+        *o = rgba8(*a);
     }
     (w, h, out)
+}
+
+/// `f(count)` for every count from 0 to the largest among the first `cells` cells of `g`, so each
+/// cell looks its pixel up instead of taking a logarithm. The table stops at count `cells`, so it
+/// never costs much more than the cells it serves; larger counts call `f` themselves.
+fn count_table<T>(g: &Grid, cells: usize, f: impl Fn(u32) -> T) -> Vec<T> {
+    let max = g.data.iter().take(cells).copied().max().unwrap_or(0);
+    (0..=max.min(u32::try_from(cells).unwrap_or(u32::MAX))).map(f).collect()
+}
+
+/// A summed trace colour as premultiplied RGBA8 (transparent where nothing was drawn).
+#[inline]
+fn rgba8(a: [f32; 3]) -> [u8; 4] {
+    let m = a[0].max(a[1]).max(a[2]);
+    if m <= 0.0 {
+        return [0; 4];
+    }
+    [(a[0].min(1.0) * 255.0).round() as u8, (a[1].min(1.0) * 255.0).round() as u8, (a[2].min(1.0) * 255.0).round() as u8, (m.min(1.0) * 255.0).round() as u8]
 }
 
 /// The reference count of a waveform cell: half a column.

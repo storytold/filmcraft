@@ -17,6 +17,73 @@ fn linked_cut() -> (Session, [(ClipId, ClipId); 2]) {
     (s, clips)
 }
 
+#[test]
+fn shortened_fades_leave_the_neighbour_or_gap_visible_and_undo_together() {
+    use filmcraft_project::{Transition, TransitionId};
+    use filmcraft_render::{RenderOptions, plan};
+
+    for ripple in [true, false] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Fade routing", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        for (frame, color) in [(0, "#ff0000"), (8, "#00ff00")] {
+            let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": color})).unwrap()["item"].as_u64().unwrap();
+            s.execute("timeline.place", json!({"item": matte, "track": "V1", "frame": frame, "duration": rate.tick_of(8).0})).unwrap();
+        }
+        let track = &s.active_sequence().unwrap().video_tracks[0];
+        let (track, red, green) = (track.id, track.items[0].id, track.items[1].id);
+        s.edit_sequence("Add fade", |seq, ctx, _| {
+            filmcraft_edit::add_transition(
+                seq,
+                track,
+                Transition {
+                    id: TransitionId(0),
+                    effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+                    start: Tick::ZERO,
+                    duration: rate.tick_of(6),
+                    from: None,
+                    to: Some(red),
+                    align: Default::default(),
+                    reverse: false,
+                },
+                ctx,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let rgb = |s: &Session, frame| -> [u8; 3] {
+            let plan = plan::plan_frame(
+                &s.project,
+                s.state.active_sequence.unwrap(),
+                rate.tick_of(frame),
+                RenderOptions::default(),
+                plan::DeviceCaps::ALL,
+                &s.media.provider(s.project.clone(), s.services.clone()),
+            );
+            let image = plan::execute_cpu(&plan);
+            let center = 4 * (image.w * (image.h / 2) + image.w / 2);
+            image.over_black_rgba8()[center..center + 3].try_into().unwrap()
+        };
+        let green_rgb = rgb(&s, 8);
+        assert!(green_rgb[1] > 200 && green_rgb[0] < 10, "the neighbour must render green: {green_rgb:?}");
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        if ripple {
+            s.execute("timeline.trim", json!({"clip": red.0, "edge": "out", "mode": "ripple", "deltaFrames": -5})).unwrap();
+        } else {
+            s.execute("timeline.rateStretch", json!({"clip": red.0, "edge": "out", "deltaFrames": -5})).unwrap();
+        }
+        let seq = s.active_sequence().unwrap();
+        assert_eq!(seq.find_item(red).unwrap().1.end(), rate.tick_of(3));
+        assert_eq!(seq.find_item(green).unwrap().1.start, rate.tick_of(if ripple { 3 } else { 8 }));
+        assert_eq!(rgb(&s, 3), if ripple { green_rgb } else { [0; 3] }, "first frame outside the shortened clip, ripple={ripple}");
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+
 /// #3085: selecting either side of a picture cut also selects its linked sound edge.
 #[test]
 fn linked_edit_point_selection_and_shift_toggle() {
