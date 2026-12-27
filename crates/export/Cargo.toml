@@ -11,9 +11,9 @@ workspace = true
 
 [dependencies]
 craft-audio = { workspace = true }
-craft-jpeg = { git = "https://github.com/mozkomor1/craft-libs", rev = "49c609809c1b47c75b451443e099d052c60cd9c4" }
+craft-jpeg = { git = "https://github.com/mozkomor1/craft-libs", rev = "9c992afcb08e511848e163df382f74acc3e60cec" }
 craft-exr = { workspace = true }
-craft-png = { git = "https://github.com/mozkomor1/craft-libs", rev = "49c609809c1b47c75b451443e099d052c60cd9c4" }
+craft-png = { git = "https://github.com/mozkomor1/craft-libs", rev = "9c992afcb08e511848e163df382f74acc3e60cec" }
 craft-tga = { workspace = true }
 craft-tiff = { workspace = true, features = ["plain-rgba16"] }
 craft-dpx = { workspace = true }

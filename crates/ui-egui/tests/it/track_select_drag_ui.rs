@@ -181,7 +181,7 @@ fn track_select_forward_skips_a_locked_music_track_and_still_moves_the_rest() {
 /// With snapping on, a Track Select Forward drag let go within reach of the first clip's start lands the
 /// group's first edge (the second V1 clip's start) on it, as a Selection-tool drag of the same clips does;
 /// with snapping off the same drag stops where the pointer lets go, short of it.
-fn track_select_forward_drag(snapping: bool) -> (Tick, Tick) {
+fn track_select_forward_drag(snapping: bool) -> (Tick, Tick, Tick, Tick, Tick) {
     let mut d = if snapping { Driver::demo() } else { Driver::demo_snap_off() };
     // A2's music spans from 0 across the edit; lock it so the carried group can move left to 0.
     d.exec("timeline.setTrack", json!({"track": "A2", "locked": true}));
@@ -195,16 +195,20 @@ fn track_select_forward_drag(snapping: bool) -> (Tick, Tick) {
     let edge_x = d.rect(&format!("timeline.clip.{second_id}"))[0];
     // Let go two points short of landing the group's first edge on the target.
     let to_x = x + (target_x - edge_x) + 2.0;
+    let px_per_tick = (edge_x - target_x) / (from - target).0 as f64;
+    let expected_no_snap = target + Tick((2.0 / px_per_tick).round() as i64);
+    let frame_dur = q.frame_rate().frame_duration();
     d.ok("ui.set", json!({"tool": "TrackSelectForward"}));
     d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": to_x, "y": y}, "steps": 12}));
     d.frames(3);
-    (d.spans()[&second_id].0, target)
+    (d.spans()[&second_id].0, target, from, expected_no_snap, frame_dur)
 }
 
 #[test]
 fn a_track_select_forward_drag_snaps_like_a_selection_drag() {
-    let (landed, target) = track_select_forward_drag(true);
+    let (landed, target, _, _, _) = track_select_forward_drag(true);
     assert_eq!(landed, target, "with snapping on, the group's first edge lands on the cut it neared");
-    let (landed, target) = track_select_forward_drag(false);
-    assert_ne!(landed, target, "with snapping off, the same drag stops where the pointer does");
+    let (landed, target, from, expected, frame_dur) = track_select_forward_drag(false);
+    assert!(landed > target && landed < from, "with snapping off, the drag moves short of the target instead of snapping or staying put");
+    assert!((landed - expected).0.abs() <= frame_dur.0, "with snapping off, landed ({landed:?}) matches pointer position ({expected:?}) within one frame");
 }
