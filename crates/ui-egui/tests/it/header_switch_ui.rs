@@ -24,7 +24,7 @@ impl Driver {
 #[test]
 fn an_alt_click_on_a_mute_leaves_only_that_track_audible_and_a_second_one_puts_the_mutes_back() {
     let mut d = Driver::open(demo_session(), builder());
-    // a header of one line: on one of two, Mute takes no clicks yet (#6039)
+    // short audio tracks, so each header is one line
     d.app().ui.timeline.audio_track_h = 32.0;
     d.frames(5);
     d.press_switch("timeline.track.A1.muted", json!({}));
