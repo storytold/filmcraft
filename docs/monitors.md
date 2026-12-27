@@ -152,7 +152,7 @@ and end as fractions of the duration, `null` for all of it). Automation ids: `<m
 ## Export Frame
 
 The camera button in either monitor opens Export Frame. Drag its white header to move the dialog.
-The suggested name is the source filename without its extension, or the sequence name, without an added `.Still` suffix. Choose a name, format and depth,
+The suggested name is the source filename without its extension, or the sequence name, or, when that file already exists in the folder, the first free numbered name in the form `<name>.Still001`, `<name>.Still002` and so on, so exporting several stills in a row does not keep offering the same name. Choose a name, format and depth,
 use Browse to choose the destination folder (or edit Path), and click OK. Existing files require
 an explicit Replace confirmation. Cancel, the header close button, Escape, and clicking outside
 the dialog (including the top menus or mode tabs) dismiss it without writing anything.

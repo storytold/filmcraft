@@ -275,3 +275,32 @@ fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
         }
     }
 }
+
+#[test]
+fn repeated_still_exports_offer_the_next_free_name() {
+    let mut d = Driver::new();
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("stills");
+    std::fs::create_dir_all(&folder).unwrap();
+    d.app().session.execute("prefs.set", json!({"key":"general.defaultOutputFolder", "value": folder})).unwrap();
+    let open = |d: &mut Driver| {
+        d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+        d.frames(2);
+    };
+    open(&mut d);
+    assert_eq!(d.value_of("exportFrame.name"), "Program clip");
+    d.click("exportFrame.export");
+    assert!(folder.join("Program clip.png").is_file(), "{}", d.app().ui.status);
+
+    open(&mut d);
+    assert_eq!(d.value_of("exportFrame.name"), "Program clip.Still001");
+    d.click("exportFrame.export");
+    assert!(folder.join("Program clip.Still001.png").is_file(), "{}", d.app().ui.status);
+
+    // A taken numbered name is skipped for the next free one.
+    std::fs::write(folder.join("Program clip.Still002.png"), b"keep").unwrap();
+    open(&mut d);
+    assert_eq!(d.value_of("exportFrame.name"), "Program clip.Still003");
+    d.click("exportFrame.export");
+    assert!(folder.join("Program clip.Still003.png").is_file(), "{}", d.app().ui.status);
+}
