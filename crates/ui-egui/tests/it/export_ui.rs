@@ -242,7 +242,11 @@ fn maximum_bitrate_field_shows_the_max_the_export_uses() {
         let summary = summary_max_mbps(&mut d);
         assert!(max >= target, "{step}: the maximum {max} is at least the target {target}");
         assert!((max - summary).abs() < 0.05, "{step}: the field's maximum {max} is the summary's {summary}");
-        type_into(&mut d, "export.video.max", &format!("{:.1}", target / 5.0));
+        if step == "raised target" {
+            type_into(&mut d, "export.video.max", &format!("{:.1}", target / 5.0));
+        } else {
+            assert!((max - target).abs() < 0.05, "{step}: the maximum {max} stops at the target {target}");
+        }
     }
 }
 
