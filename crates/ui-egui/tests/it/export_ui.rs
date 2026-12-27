@@ -204,6 +204,48 @@ fn export_mode_settings_and_summary() {
     d.snapshot("export-mode");
 }
 
+/// The Mbps a bitrate field shows ("20.0 Mbps").
+fn field_mbps(d: &mut Driver, id: &str) -> f64 {
+    let field = d.find_element(id).unwrap();
+    field["value"].as_str().and_then(|v| v.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{field}"))
+}
+
+/// The maximum the video summary names ("..., Max 75.00 Mbps, ...").
+fn summary_max_mbps(d: &mut Driver) -> f64 {
+    let sum = d.find_element("export.summary.video").unwrap()["label"].as_str().unwrap().to_string();
+    sum.split("Max ").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{sum}"))
+}
+
+fn type_into(d: &mut Driver, id: &str, text: &str) {
+    d.click(id);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": text}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+}
+
+/// Maximum Bitrate shows the maximum the export uses, which the summary names: after the target is raised past the
+/// preset's maximum, and after a maximum below the target is typed.
+#[test]
+fn maximum_bitrate_field_shows_the_max_the_export_uses() {
+    let mut d = Driver::new("max-bitrate");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    d.ok("ui.set", json!({"export": {"preset": "YouTube 1080p Full HD"}}));
+    d.frames(3);
+    let preset_max = field_mbps(&mut d, "export.video.max");
+    type_into(&mut d, "export.video.target", &format!("{:.1}", preset_max * 2.5));
+    let target = field_mbps(&mut d, "export.video.target");
+    assert!(target > preset_max, "the target is above the preset's maximum: {target} {preset_max}");
+    for step in ["raised target", "maximum typed below the target"] {
+        let max = field_mbps(&mut d, "export.video.max");
+        let summary = summary_max_mbps(&mut d);
+        assert!(max >= target, "{step}: the maximum {max} is at least the target {target}");
+        assert!((max - summary).abs() < 0.05, "{step}: the field's maximum {max} is the summary's {summary}");
+        type_into(&mut d, "export.video.max", &format!("{:.1}", target / 5.0));
+    }
+}
+
 thread_local! {
     /// Whether this test thread has a hardware H.264 encoder that takes constant QP.
     static H264_CQP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
