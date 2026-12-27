@@ -62,7 +62,7 @@ pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
 pub const PARAM_BLOCK: i64 = 64;
 /// Longest pre-roll for a fresh graph (seconds).
 const MAX_PREROLL_S: f64 = 3.0;
-/// Longest effect tail played past the end of a sequence (seconds; see [`effect_tail`]).
+/// Cap on the insert effect tail (seconds) before graph latency is added (see [`effect_tail`]).
 pub const MAX_TAIL_S: f64 = 10.0;
 /// Most keyframe times checked for the longest tail ([`Plan::peak_tail_s`]).
 const MAX_TAIL_TIMES: usize = 4096;
@@ -774,9 +774,10 @@ pub fn graph_latency(seq: &Sequence) -> usize {
 
 /// How long the mixer graph keeps sounding once the timeline falls silent at its end: the longest
 /// tail of the track, submix and Mix inserts (reverb, echo, dynamics release) at any point their
-/// automation reaches, plus the graph
-/// latency, capped at [`MAX_TAIL_S`]. Zero when no insert can ring on. Playback keeps the sound
-/// running this long past the sequence end so effect tails decay instead of being cut (#2731).
+/// automation reaches, capped at [`MAX_TAIL_S`], plus the graph latency (so the returned duration
+/// can exceed [`MAX_TAIL_S`] by the graph latency). Zero when no insert can ring on. Playback keeps
+/// the sound running this long past the sequence end so effect tails decay instead of being cut
+/// (#2731).
 pub fn effect_tail(seq: &Sequence) -> Tick {
     let plan = Plan::build(seq, &HashMap::new());
     let sr = seq.settings.sample_rate.max(1);
