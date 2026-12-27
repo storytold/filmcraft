@@ -34,13 +34,15 @@ impl Fx {
     fn a(&self, i: usize) -> TrackId {
         self.seq.audio_tracks[i].id
     }
+    /// A clip with an id of its own: `next` stays free for the pieces an edit makes.
     fn item(&mut self, start: i64, dur: i64, src_in: i64) -> TrackItem {
+        let id = self.next;
         self.next += 1;
         TrackItem {
             custom_label_color: None,
-            id: ClipId(self.next),
+            id: ClipId(id),
             item: ItemId(1),
-            name: format!("c{}", self.next),
+            name: format!("c{id}"),
             label: Label::Iris,
             start: f(start),
             duration: f(dur),
@@ -1553,6 +1555,9 @@ proptest! {
             }
             fx.next = fx.next.max(n);
             prop_assert!(fx.seq.check().is_ok(), "{:?}", fx.seq.check());
+            let mut ids: Vec<ClipId> = fx.seq.all_tracks().flat_map(|t| t.items.iter().map(|x| x.id)).collect();
+            ids.sort_unstable();
+            prop_assert!(ids.windows(2).all(|w| w[0] != w[1]), "two clips with one id");
             for t in fx.seq.all_tracks() { for i in &t.items { prop_assert!(i.start >= Tick::ZERO); } }
         }
     }
