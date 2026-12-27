@@ -72,6 +72,10 @@ pub trait VideoDecoder: Send {
 /// workers already decode different files in parallel.
 const BACKGROUND_H264_THREADS: usize = 2;
 
+/// Worker threads of the HEVC decoders made for background work, for the same reason as
+/// [`BACKGROUND_H264_THREADS`]. HEVC had no cap: a thumbnail spawned a 16-thread decoder.
+const BACKGROUND_HEVC_THREADS: usize = 2;
+
 /// The NAL units of a length-prefixed (avcC / hvcC) sample one at a time, empty ones too, up to the
 /// first that is cut short. For looking something up: [`filmcraft_bitstream::length_prefixed_nals`],
 /// which the decoders need, lists all of them first, and the list of a damaged sample's empty units
@@ -445,6 +449,12 @@ pub fn h264_threads() -> usize {
     craft_video::h264::decode::default_threads()
 }
 
+/// The worker threads of a full HEVC decoder. craft-video's HEVC default is private; its
+/// formula (available parallelism, at most 16) is the H.264 one's, so it is mirrored here.
+pub fn hevc_threads() -> usize {
+    craft_video::h264::decode::default_threads()
+}
+
 pub fn h264_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     match &e.codec {
         CodecConfig::Avc(a) => Some(H264Decoder::new(a.to_bytes()).map(|d| Box::new(d) as Box<dyn VideoDecoder>)),
@@ -458,17 +468,34 @@ pub struct HevcDecoder {
     dec: craft_video::hevc::decode::Decoder,
     length_size: usize,
     highest_tid: Option<u8>,
+    /// Worker threads (a background decoder gets fewer).
+    threads: usize,
 }
 
 impl HevcDecoder {
+    /// The worker threads for a decoder made now.
+    fn threads_now() -> usize {
+        if filmcraft_media::cancel::background() { BACKGROUND_HEVC_THREADS.min(hevc_threads()) } else { hevc_threads() }
+    }
+
+    fn make_with(threads: usize, hvcc: &[u8]) -> Result<craft_video::hevc::decode::Decoder> {
+        let mut dec = craft_video::hevc::decode::Decoder::with_threads(threads);
+        if !hvcc.is_empty() {
+            dec.configure_hvcc(hvcc).map_err(hevc_error)?;
+        }
+        Ok(dec)
+    }
+
     pub fn new(hvcc: Vec<u8>) -> Result<Self> {
-        let dec = craft_video::hevc::decode::Decoder::from_hvcc(&hvcc).map_err(hevc_error)?;
+        let threads = Self::threads_now();
+        let dec = Self::make_with(threads, &hvcc)?;
         let (length_size, highest_tid) = hvcc_length_size_and_tid(&hvcc);
-        Ok(Self { hvcc, dec, length_size, highest_tid })
+        Ok(Self { hvcc, dec, length_size, highest_tid, threads })
     }
     /// A decoder for Annex B byte-stream samples (start codes, in-band parameter sets: TS).
     pub fn annexb() -> Self {
-        Self { hvcc: Vec::new(), dec: craft_video::hevc::decode::Decoder::new(), length_size: 0, highest_tid: None }
+        let threads = Self::threads_now();
+        Self { hvcc: Vec::new(), dec: craft_video::hevc::decode::Decoder::with_threads(threads), length_size: 0, highest_tid: None, threads }
     }
     fn convert(p: craft_video::hevc::decode::Picture) -> DecodedFrame {
         use craft_video::hevc::decode::{ChromaFormat, Plane};
@@ -523,14 +550,15 @@ impl VideoDecoder for HevcDecoder {
         self.dec.flush().into_iter().map(Self::convert).collect()
     }
     fn reset(&mut self) {
-        if self.hvcc.is_empty() {
-            self.dec = craft_video::hevc::decode::Decoder::new();
-        } else if let Ok(d) = craft_video::hevc::decode::Decoder::from_hvcc(&self.hvcc) {
+        if let Ok(d) = Self::make_with(self.threads, &self.hvcc) {
             self.dec = d;
         }
     }
     fn name(&self) -> &str {
         "FilmCraft HEVC"
+    }
+    fn thread_limited(&self) -> bool {
+        self.threads < hevc_threads()
     }
     fn is_disposable(&self, sample: &[u8]) -> bool {
         hevc_disposable(sample, self.length_size, self.highest_tid)
@@ -1231,6 +1259,25 @@ mod hevc_convert_tests {
             PixelData::Yuv16 { planes, chroma, .. } => Some((*chroma, planes[1].len())),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_background_hevc_decoder_is_thread_limited_and_a_foreground_one_is_not() {
+        use filmcraft_media::cancel::with_background;
+
+        use super::{HevcDecoder, hevc_threads};
+        use crate::VideoDecoder as _;
+
+        if hevc_threads() > 2 {
+            let mut limited = with_background(true, HevcDecoder::annexb);
+            assert!(limited.thread_limited(), "a background HEVC decoder reports itself limited");
+            assert!(limited.threads < hevc_threads(), "background threads are capped below the full decoder's");
+            let capped = limited.threads;
+            limited.reset();
+            assert_eq!(limited.threads, capped, "reset keeps the capped thread count");
+        }
+        let full = HevcDecoder::annexb();
+        assert!(!full.thread_limited(), "a foreground HEVC decoder is not limited");
     }
 
     #[test]
