@@ -1996,3 +1996,46 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+/// The phase-6 export: a timeline holding a keyframed 360 clip exports the reframed view —
+/// the file lasts the exported range, and the pictures at the two keyframe times differ the
+/// way the keyframes asked. The same clip in Equirect exports the whole sphere filling the
+/// frame, and that file plays too.
+#[test]
+fn exporting_a_keyframed_360_clip_renders_its_views() {
+    let Ok(insv) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
+    let dir = Scratch::new("export-360");
+    let (mut s, _, seq) = crate::media_test_util::session_with(&[Path::new(&insv)]);
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    // An animated view: yaw 0 at the clip's start, yaw 120 near the end of the first second.
+    s.execute("clip.360View", json!({ "clip": clip.0, "yaw": 0.0, "fov": 90.0, "seconds": 0.0, "keyframe": true })).unwrap();
+    s.execute("clip.360View", json!({ "clip": clip.0, "yaw": 120.0, "seconds": 0.9, "keyframe": true })).unwrap();
+    let path = dir.path("reframed.mov");
+    s.execute(
+        "file.exportMedia",
+        json!({ "path": path, "format": "mjpeg", "scale": 0.25, "range": "custom", "startSeconds": 0.0, "endSeconds": 1.0, "wait": true }),
+    )
+    .unwrap();
+    let src = filmcraft_codecs::open_bytes("reframed.mov", std::fs::read(&path).unwrap().into()).expect("the export opens");
+    let seconds = src.info().duration.seconds();
+    assert!((seconds - 1.0).abs() < 0.1, "the export lasts {seconds} s, not the range's 1 s");
+    let at = |t: f64| {
+        let f = src.video_frame(filmcraft_media::FrameRequest::full(filmcraft_time::Tick::from_seconds_f64(t))).expect("a frame decodes");
+        f.to_rgba8()
+    };
+    let (a, b) = (at(0.1), at(0.8));
+    assert_eq!(a.len(), b.len());
+    let diff: u64 = a.iter().zip(&b).map(|(x, y)| (*x as i64 - *y as i64).unsigned_abs()).sum();
+    assert!(diff > a.len() as u64 / 8, "the two keyframe pictures are too alike ({diff} of {})", a.len());
+    // The same clip in Equirect: the sphere fills the frame, and the file plays.
+    s.execute("clip.360View", json!({ "clip": clip.0, "mode": "equirect" })).unwrap();
+    let eq_path = dir.path("equirect.mov");
+    s.execute(
+        "file.exportMedia",
+        json!({ "path": eq_path, "format": "mjpeg", "scale": 0.25, "range": "custom", "startSeconds": 0.4, "endSeconds": 0.5, "wait": true }),
+    )
+    .unwrap();
+    let eq = filmcraft_codecs::open_bytes("equirect.mov", std::fs::read(&eq_path).unwrap().into()).expect("the equirect export opens");
+    let f = eq.video_frame(filmcraft_media::FrameRequest::full(filmcraft_time::Tick::from_seconds_f64(0.45))).expect("a frame decodes");
+    assert!(f.width > 0 && f.height > 0, "the equirect export has a picture");
+}

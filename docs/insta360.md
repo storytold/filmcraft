@@ -5,7 +5,9 @@ reprojection, the Reframe panel, the monitor's 360 row, view presets, Reorient, 
 size, the view's keyframes as a working set, the stabilization's own effect — the recording's
 gyro stream stabilizing the live view (FlowState and its types, Direction Lock, Horizon Lock) —
 and the bake: the MediaSDK stitching a recording into an equirectangular master in the
-background. Tiny Planet / Crystal Ball and per-model lens calibration are later phases (below).
+background — and the export, which renders the timeline through the same plan, the reframed
+view and its keyframes included. Tiny Planet / Crystal Ball and per-model lens calibration
+are later phases (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -28,7 +30,7 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
 | The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
 | A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
 from before the feature loads unchanged. The media-level `Interpretation::insta360` stays as the
@@ -165,6 +167,18 @@ stopped or failed bake removes the file it reserved; a replaced document discard
 - The imported master reads as `ViewMode::Equirect` (the whole sphere filling the frame): a Flat
   view over a baked master is the phase-7 calibration's work. The master rides as ordinary media;
   it carries no gyro, so a bake bakes in the stabilization the recording's own flags asked for.
+
+## The export
+
+Exporting renders the timeline through the same plan the monitor shows, so a 360 clip exports
+its reframed view — Flat reprojects into the picture, Equirect fills the frame — with the view's
+keyframes applied per frame (`view_of` reads the clip's `Param`s at the frame's time). The
+bake is the optional stage before the final: bake the recording into its master (seam quality
+from the SDK's own stitcher), place the master, and export from it — the master is ordinary
+media by then. `exporting_a_keyframed_360_clip_renders_its_views` (in
+[`crates/engine/src/export_tests.rs`](../../crates/engine/src/export_tests.rs)) checks the
+chain on the real recording: the file lasts the exported range, the pictures at the two
+keyframe times differ, and the Equirect export plays.
 
 ## Hooks the later phases build on
 
