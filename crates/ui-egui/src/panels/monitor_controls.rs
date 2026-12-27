@@ -346,7 +346,8 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     if let Some(rect) = slot {
         let playing = app.program_playing();
         let health = if playing {
-            Some(app.playback.meter.health())
+            // a play nothing measures is not said to be in time
+            (!crate::panels::monitor::grid_alone(app)).then(|| app.playback.meter.health())
         } else {
             let sequence = app.session.state.active_sequence;
             sequence.and_then(|sequence| app.playback.results.last(app.session.document_epoch, sequence, &app.playback.meter))

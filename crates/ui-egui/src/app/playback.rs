@@ -49,7 +49,8 @@ impl FilmcraftApp {
             // Export's preview shows its pictures elsewhere: nothing is counted for the sequence, whose status keeps
             // telling its last Program play, unless the play goes on into Edit and the Program monitor shows it.
             let sequence = self.session.state.active_sequence.filter(|_| self.ui.mode != state::Mode::Export);
-            self.playback.results.begin(self.session.document_epoch, sequence, &self.playback.meter);
+            let waiting = self.playback.preroll.is_some();
+            self.playback.results.begin(self.session.document_epoch, sequence, &mut self.playback.meter, waiting);
             self.playback.meter.start(speed);
         }
         self.playback.playing = true;

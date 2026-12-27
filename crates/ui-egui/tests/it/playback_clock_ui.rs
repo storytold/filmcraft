@@ -273,6 +273,88 @@ fn program_playback_status_stays_after_stop_for_each_sequence() {
     assert!(status(&mut d).is_empty(), "a newly opened project has not played");
 }
 
+/// The names of the status dots shown, after the window has drawn.
+fn status_dots(d: &mut Driver) -> Vec<String> {
+    use crate::support::Drive as _;
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    d.frames(3);
+    let names = ["Playing in time", "Dropping frames", "Dropping most frames", "Last play:"];
+    d.harness.query_all(By::new()).filter_map(|n| n.accesskit_node().label()).filter(|l| names.iter().any(|name| l.starts_with(name))).collect()
+}
+
+/// A sequence switched under a running play ends the count of the one before as Stop would: the frame whose picture
+/// never came was dropped once the clock ran, and is not counted before that.
+#[test]
+fn a_sequence_switched_under_a_play_counts_the_frame_it_was_waiting_for() {
+    use crate::support::{Drive as _, Launch as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    let demo = d.app().session.state.active_sequence.unwrap().0;
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    let other = d.app().session.state.active_sequence.unwrap().0;
+
+    for (clock_runs, frames, expected) in [(false, 1, vec![]), (true, 2, vec!["Last play: dropped frames".to_owned()])] {
+        let app = d.harness.state_mut();
+        app.play(1.0);
+        if clock_runs {
+            app.playback.preroll = None;
+            app.playback.meter.refresh(0, true);
+        }
+        app.playback.meter.refresh(frames - 1, false);
+        // without stepping the window in between, so the Program monitor counts nothing more for the sequence left
+        app.session.execute("sequence.open", json!({"item": demo})).unwrap();
+        d.frames(3);
+        assert!(d.app().playback.playing, "the play goes on");
+        d.harness.state_mut().stop();
+        d.exec("sequence.open", json!({"item": other}));
+        assert_eq!(status_dots(&mut d), expected, "clock running: {clock_runs}");
+    }
+}
+
+/// With the multi-camera grid alone in the Program monitor its picture is not up, so nothing measures the play: no dot
+/// claims it is in time, and the frames passed meanwhile are not dropped ones once the picture is back.
+#[test]
+fn program_playback_status_is_not_told_while_the_multicam_preview_is_hidden() {
+    use crate::support::{Drive as _, Launch as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    let demo = d.app().session.state.active_sequence.unwrap().0;
+    d.harness.state_mut().play(1.0);
+    d.frames(3);
+    d.harness.state_mut().stop();
+    assert!(!status_dots(&mut d).is_empty(), "the demo sequence has played with its picture up");
+    d.exec("file.newSequence", json!({"name": "Other"}));
+
+    d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
+    d.exec("multicam.showPreviewMonitor", json!({"enabled": false}));
+    // switched under the play without stepping the window: the empty sequence would end it
+    d.harness.state_mut().play(1.0);
+    d.harness.state_mut().session.execute("sequence.open", json!({"item": demo})).unwrap();
+    assert_eq!(status_dots(&mut d), Vec::<String>::new(), "nothing is measured");
+    assert!(d.app().playback.playing, "the play goes on");
+    d.harness.state_mut().stop();
+    assert_eq!(status_dots(&mut d), Vec::<String>::new(), "its earlier result no longer tells of its last play");
+
+    // hidden part way through: the picture comes back far from the last frame counted
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.exec("multicam.showPreviewMonitor", json!({"enabled": true}));
+    d.harness.state_mut().play(1.0);
+    d.frames(3);
+    d.exec("multicam.showPreviewMonitor", json!({"enabled": false}));
+    let meter = &mut d.harness.state_mut().playback.meter;
+    meter.start(1.0);
+    (-500..-495).for_each(|frame| meter.refresh(frame, true));
+    assert_eq!(status_dots(&mut d), Vec::<String>::new(), "what was counted before is not how the play goes now");
+    d.exec("multicam.showPreviewMonitor", json!({"enabled": true}));
+    d.frames(3);
+    let dropped = d.app().playback.meter.counts().1;
+    // far fewer than the 495 passed over without a picture; a few drop in this headless window anyway
+    assert!(dropped < 200, "frames with no picture to show were not dropped: {dropped}");
+}
+
 /// The status slot keeps its width whatever the time field's: a short display format (frames) leaves it as wide as the
 /// default one does.
 #[test]
