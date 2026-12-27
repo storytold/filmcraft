@@ -532,3 +532,23 @@ fn a_window_on_one_of_two_like_inserts_keeps_it_and_its_touched_lane() {
     d.frames(2);
     assert_eq!(level(&mut d, 1), Some(-45.0), "{:?}", d.inserts("A1"));
 }
+
+#[test]
+fn removing_one_of_two_identical_inserts_closes_the_window_on_it() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let mut d = <Driver as crate::support::Launch>::demo_snap_off();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+    d.frames(3);
+    let slot = d.element("mixer.A1.fx.1").expect("the second slot");
+    d.ok("ui.click", json!({"x": slot[0] + slot[2] / 2.0, "y": slot[1] + slot[3] / 2.0, "count": 2}));
+    d.frames(3);
+    let w = opened(0);
+    d.exec("mixer.removeInsert", json!({"strip": "A1", "slot": 1}));
+    d.frames(2);
+    assert!(w.dropped.load(Ordering::SeqCst), "not moved to its twin");
+}

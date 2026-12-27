@@ -414,6 +414,11 @@ fn moved_to(old: &[EffectInstance], new: &[EffectInstance], slot: usize) -> Opti
         // edited where it is
         return new.get(slot).filter(|e| same_id(e)).map(|_| slot);
     }
+    // one of several identical ones is gone: which one cannot be told
+    let copies = |chain: &[EffectInstance]| chain.iter().filter(|e| *e == was).count();
+    if copies(old) > 1 && copies(new) < copies(old) {
+        return None;
+    }
     // effects added or removed: those before and after the change keep their order
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count().min(old.len().min(new.len()).saturating_sub(prefix));

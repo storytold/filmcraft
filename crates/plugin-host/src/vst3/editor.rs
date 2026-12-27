@@ -329,7 +329,12 @@ fn vst_key(key: &x11::Key) -> (char16, int16, int16) {
     let held = |x_mask: u32, flag: u32| if key.state & x_mask != 0 { flag } else { 0 };
     // Shift, Control (VST3's "command" outside macOS), Alt and Super
     let modifiers = held(1, kShiftKey) | held(4, kCommandKey) | held(8, kAlternateKey) | held(64, kControlKey);
-    (key.character, code as int16, modifiers as int16)
+    // with Control held X gives a control byte as text: the letter is still the keysym
+    let character = match key.keysym {
+        sym @ (0x20..=0x7e | 0xa0..=0xff) if key.character == 0 => sym as u16,
+        _ => key.character,
+    };
+    (character, code as int16, modifiers as int16)
 }
 
 impl Hosted for Editor {
@@ -338,6 +343,9 @@ impl Hosted for Editor {
         let open = self.window.pump_keys(&mut |key| {
             let Some(view) = view else { return false };
             let (character, code, modifiers) = vst_key(key);
+            if character == 0 && code == 0 {
+                return false;
+            }
             // SAFETY: an attached view, on the UI thread.
             let answer = unsafe { if key.down { view.onKeyDown(character, code, modifiers) } else { view.onKeyUp(character, code, modifiers) } };
             answer == kResultTrue
@@ -450,6 +458,8 @@ mod tests {
         let typed = vst_key(&key(0x61, 97, 1));
         assert_eq!((typed.0, typed.1), (97, 0), "a letter is its character");
         assert_ne!(typed.2, 0, "with shift");
+        let chord = vst_key(&key(0x61, 0, 4));
+        assert_eq!(chord.0, 97, "Ctrl+A keeps its letter");
         let left = vst_key(&key(0xff51, 0, 0));
         assert_eq!((left.0, left.1 as u32, left.2), (0, KEY_LEFT, 0));
     }

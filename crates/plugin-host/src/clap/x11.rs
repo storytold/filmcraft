@@ -295,8 +295,8 @@ pub(crate) struct Window {
     /// `_XEMBED` and `_XEMBED_INFO`.
     xembed: c_ulong,
     xembed_info: c_ulong,
-    /// Child windows, and whether each was told it is embedded (it has `_XEMBED_INFO`).
-    children: Vec<(c_ulong, bool)>,
+    /// Child windows, and for each one told it is embedded its last `_XEMBED_INFO` flags.
+    children: Vec<(c_ulong, Option<c_ulong>)>,
 }
 
 impl Window {
@@ -427,7 +427,8 @@ impl Window {
     fn embed(&mut self, child: c_ulong) {
         let Some(flags) = self.embed_flags(child) else { return };
         let Some(entry) = self.children.iter_mut().find(|c| c.0 == child) else { return };
-        if !std::mem::replace(&mut entry.1, true) {
+        let before = entry.1.replace(flags);
+        if before.is_none() {
             self.tell_child(child, XEMBED_EMBEDDED_NOTIFY, self.window as c_long);
             self.tell_child(child, XEMBED_WINDOW_ACTIVATE, 0);
         }
@@ -435,7 +436,8 @@ impl Window {
         unsafe {
             if flags & XEMBED_MAPPED != 0 {
                 (self.x.map_raised)(self.display, child);
-            } else {
+            // one that never asked to be mapped maps itself: only a withdrawn request unmaps
+            } else if before.is_some_and(|b| b & XEMBED_MAPPED != 0) {
                 (self.x.unmap_window)(self.display, child);
             }
         }
@@ -445,7 +447,7 @@ impl Window {
         if self.children.iter().any(|c| c.0 == child) || self.children.len() >= 64 {
             return;
         }
-        self.children.push((child, false));
+        self.children.push((child, None));
         // SAFETY: our open display; asks for the child's property changes.
         unsafe { (self.x.select_input)(self.display, child, PROPERTY_CHANGE_MASK) };
         self.embed(child);
@@ -453,7 +455,7 @@ impl Window {
 
     fn tell_embedded(&self, message: c_long) {
         for &(child, embedded) in &self.children {
-            if embedded {
+            if embedded.is_some() {
                 self.tell_child(child, message, 0);
             }
         }
@@ -462,7 +464,7 @@ impl Window {
     /// Passes a key on to the XEmbed children, as the embedder holds the X focus.
     fn forward(&self, mut key: KeyEvent) {
         for &(child, embedded) in &self.children {
-            if embedded {
+            if embedded.is_some() {
                 key.window = child;
                 let mut event = Event { pad: [0; 24] };
                 event.key = key;

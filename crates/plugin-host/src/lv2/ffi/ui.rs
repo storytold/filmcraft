@@ -50,9 +50,10 @@ fn sequence_sets(buffer: &[u64]) -> Vec<(u32, f64)> {
     sets
 }
 
-/// Equal within `f32` precision, which plug-ins keep their values in.
-fn same(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-6 * a.abs().max(b.abs())
+/// Equal within the `f32` precision a plug-in keeps a parameter spanning `range` in (normalised,
+/// as some do, so the error does not shrink near zero).
+fn same(a: f64, b: f64, range: f64) -> bool {
+    (a - b).abs() <= 1e-6 * range.abs().max(a.abs())
 }
 
 impl Lv2Instance {
@@ -238,6 +239,8 @@ struct Editor {
     /// Declared after the UI's handle: `Drop` cleans the UI up before the instance goes.
     instance: Option<Box<Lv2Instance>>,
     known: Vec<f64>,
+    /// Each parameter's maximum less its minimum.
+    ranges: Vec<f64>,
     /// The port a `patch:Set` reaches the UI on: the plug-in's output atom port when it has one.
     notify: Option<u32>,
     events: Arc<dyn EditorEvents>,
@@ -290,7 +293,7 @@ impl Editor {
         for (urid, value) in instance.run_silent() {
             let Some(index) = self.patch_index(urid) else { continue };
             let Some(known) = self.known.get_mut(index) else { continue };
-            if !same(*known, value) {
+            if !same(*known, value, self.ranges.get(index).copied().unwrap_or(0.0)) {
                 *known = value;
                 if sent != Some(index) {
                     self.events.value(index, value);
@@ -478,6 +481,7 @@ fn open_here(
         targets,
         instance,
         known: values.to_vec(),
+        ranges: d.params.iter().map(|p| p.max - p.min).collect(),
         notify: atom_port(false).or_else(|| atom_port(true)),
         events: Arc::clone(&events),
         _features: features,
