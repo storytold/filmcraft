@@ -24,8 +24,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use filmcraft_edit::{Edge, TrimMode};
 use filmcraft_project::{ClipId, Project, Sequence, TrackId, TrackKind};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 use crate::{EngineError, Result, Session};
 
@@ -218,6 +219,12 @@ fn trim_all(s: &mut Session, delta: Tick) -> Result<Value> {
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
+}
+
+/// The whole number of frames nearest `t`. Where a frame is not a whole number of ticks (23 fps), a move by n frames
+/// can come back a tick short of the time of n frames, which counting down would make n − 1.
+fn nearest_frames(rate: FrameRate, t: Tick) -> i64 {
+    rate.frame_at(rate.snap_nearest(t))
 }
 
 /// Add an applied movement of the primary edit point to the Trim Monitor's shift counters.
@@ -425,10 +432,10 @@ pub fn monitor_info(s: &Session) -> Value {
         "editPoints": s.state.edit_points.len(),
         "outgoing": out_c.and_then(|c| side_json(s, seq, c, true)),
         "incoming": in_c.and_then(|c| side_json(s, seq, c, false)),
-        "outShift": rate.frame_at(s.state.trim_shift.out_shift),
-        "inShift": rate.frame_at(s.state.trim_shift.in_shift),
+        "outShift": nearest_frames(rate, s.state.trim_shift.out_shift),
+        "inShift": nearest_frames(rate, s.state.trim_shift.in_shift),
         "largeTrimOffset": s.prefs.trim.large_trim_offset,
-        "dynamic": tp.dynamic.as_ref().map(|d| json!({"offsetFrames": rate.frame_at(d.offset), "offset": d.offset.0, "speed": d.speed, "atLimit": d.at_limit})),
+        "dynamic": tp.dynamic.as_ref().map(|d| json!({"offsetFrames": nearest_frames(rate, d.offset), "offset": d.offset.0, "speed": d.speed, "atLimit": d.at_limit})),
         "playAround": tp.around.as_ref().map(|a| json!({"start": a.start.0, "end": a.end.0, "loop": a.looping})),
     })
 }
@@ -552,18 +559,27 @@ pub fn shuttle(s: &mut Session, p: &Value) -> Result<Value> {
     d.anchor_clock = clock;
     d.anchor_offset = d.offset;
     d.at_limit = false;
-    Ok(json!({"speed": speed, "offsetFrames": rate.frame_at(d.offset)}))
+    Ok(json!({"speed": speed, "offsetFrames": nearest_frames(rate, d.offset)}))
 }
 
 /// `trim.tick {clock}`: advance dynamic trimming / loop playback to `clock` (call once per frame).
 pub fn tick(s: &mut Session, clock: f64) -> Result<Value> {
     if let Some(d) = s.trim_play.dynamic.clone() {
-        let want = d.anchor_offset + frames_for(s, (clock - d.anchor_clock).max(0.0) * d.speed);
+        let rate = s.sequence_rate();
+        let travel = frames_for(s, (clock - d.anchor_clock).max(0.0) * d.speed);
+        // whole frames are added as frames: where a frame is not a whole number of ticks, two of their times can add
+        // up to a tick off a third
+        let want = if rate.snap_nearest(d.anchor_offset) == d.anchor_offset {
+            rate.tick_of(nearest_frames(rate, d.anchor_offset) + nearest_frames(rate, travel))
+        } else {
+            d.anchor_offset + travel
+        };
         if want != d.offset {
-            let got = apply_dynamic(s, want)?;
+            let (got, limited) = apply_dynamic(s, want)?;
             if let Some(dd) = s.trim_play.dynamic.as_mut() {
-                dd.offset = got;
-                if got != want {
+                // where a frame is not a whole number of ticks, as many frames as asked can be a tick off `want`
+                dd.offset = if got.0.saturating_sub(want.0).saturating_abs() <= 1 { want } else { got };
+                if limited {
                     // ran into a limit: hold there (K still commits)
                     dd.at_limit = true;
                     dd.speed = 0.0;
@@ -592,29 +608,42 @@ fn status(s: &Session) -> Value {
     let tp = &s.trim_play;
     json!({
         "playing": tp.active(),
-        "dynamic": tp.dynamic.as_ref().map(|d| json!({"offsetFrames": rate.frame_at(d.offset), "speed": d.speed, "atLimit": d.at_limit})),
+        "dynamic": tp.dynamic.as_ref().map(|d| json!({"offsetFrames": nearest_frames(rate, d.offset), "speed": d.speed, "atLimit": d.at_limit})),
         "playhead": s.playhead().0,
     })
 }
 
 /// Re-apply `offset` to the project as it was before the dynamic trim, without touching the undo
-/// history or the journal. Returns the offset that could actually be applied.
-fn apply_dynamic(s: &mut Session, offset: Tick) -> Result<Tick> {
-    let Some(d) = s.trim_play.dynamic.clone() else { return Ok(Tick::ZERO) };
+/// history or the journal. Returns the offset that could actually be applied, and whether a limit
+/// held it back: a picture's edge also lands on a frame, which alone is not a limit.
+fn apply_dynamic(s: &mut Session, offset: Tick) -> Result<(Tick, bool)> {
+    let Some(d) = s.trim_play.dynamic.clone() else { return Ok((Tick::ZERO, false)) };
     let (undo_len, journal_len, limit) = (s.history.undo.len(), s.journal.len(), s.history.limit);
     let redo = std::mem::take(&mut s.history.redo);
     s.history.limit = usize::MAX;
     s.project = d.before.clone();
+    // what the trim of the primary edit point makes of `offset` before any limit
+    let unlimited = match (s.active_sequence(), s.state.edit_points.first()) {
+        (Some(q), Some(ep)) if ep.kind != TrimKind::Roll => {
+            let mode = if ep.kind == TrimKind::Ripple { TrimMode::Ripple } else { TrimMode::Regular };
+            let edge = if ep.out { Edge::Out } else { Edge::In };
+            crate::commands::whole_frame_delta(q, &crate::commands::with_links(s, &[ep.clip]), edge, mode, offset)
+        }
+        _ => offset,
+    };
     let r = if offset == Tick::ZERO { Ok(vec![json!(0)]) } else { trim_all_raw(s, &|_, _| Some(offset)) };
-    let applied = match r {
-        Ok(a) => a.first().and_then(Value::as_i64).map(Tick).unwrap_or_default(),
+    let (applied, limited) = match r {
+        Ok(a) => {
+            let applied = a.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
+            (applied, applied != unlimited)
+        }
         Err(_) => {
             // refused outright (e.g. it would break sync): stay where we were
             s.project = d.before.clone();
             if d.offset != Tick::ZERO {
                 let _ = trim_all_raw(s, &|_, _| Some(d.offset));
             }
-            d.offset
+            (d.offset, true)
         }
     };
     s.history.undo.truncate(undo_len);
@@ -627,7 +656,7 @@ fn apply_dynamic(s: &mut Session, offset: Tick) -> Result<Tick> {
     if let Some(t) = s.active_sequence().and_then(|q| s.state.edit_points.first().and_then(|e| edit_time(q, e))) {
         s.set_playhead(t);
     }
-    Ok(applied)
+    Ok((applied, limited))
 }
 
 /// `trim.shuttleStop {clock?}` (K in trim mode): stop dynamic trimming and commit it as one undo
@@ -663,7 +692,7 @@ pub fn commit(s: &mut Session) -> Value {
         s.history.undo.remove(0);
     }
     s.history.redo.clear();
-    json!({"committed": true, "label": label, "offsetFrames": rate.frame_at(d.offset), "offset": d.offset.0})
+    json!({"committed": true, "label": label, "offsetFrames": nearest_frames(rate, d.offset), "offset": d.offset.0})
 }
 
 /// `trim.cancelDynamic` (Esc): drop a dynamic trim in progress, restoring the edit.

@@ -984,7 +984,7 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
 /// puts it on a frame is kept, also from an edge between two frames. Any other delta puts it on the nearest frame.
 /// Linked sound moves by as much. Sound on its own keeps `delta` as asked. The media and neighbour limits apply
 /// afterwards.
-fn whole_frame_delta(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick) -> Tick {
+pub(crate) fn whole_frame_delta(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick) -> Tick {
     let picture = clips.iter().find_map(|c| {
         let (track, item) = q.find_item(*c)?;
         q.track(track).filter(|t| t.kind != TrackKind::Audio && !t.locked)?;
