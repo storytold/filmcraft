@@ -430,7 +430,11 @@ paths in a trusted directory. On Unix, group- or world-writable output directori
 the sticky bit to protect staging files. For a two-file export the CLI publishes the WAV
 first and the video last. An interruption or a late conflict can leave just the WAV.
 Move that mix aside or choose a new output name before retrying. The CLI never replaces
-either destination. A pipe write blocked for five minutes stops the encoder.
+either destination. Even silent raw jobs refuse an existing WAV. All raw jobs reserve
+both names by creating a private `<output>.filmcraft-lock` directory until the job ends.
+If a crash leaves that directory, choose a fresh name or first verify that no job is
+using the directory before moving it aside. The encoder is stopped if a pipe write
+blocks for five minutes or if finalization exceeds 30 minutes after the input closes.
 The encoder takes a one-pass target bitrate in kbit/s (100 to 100000). AV2 needs at least
 64 × 64 pixels. Range, scale, GPU rendering and offline reporting work as above.
 The accepted settings are `bitrateKbps`, `frameSize`, `frameRate`, `scale`, `scaling`,

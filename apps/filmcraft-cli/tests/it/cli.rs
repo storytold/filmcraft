@@ -586,6 +586,9 @@ fn external_export_protects_an_existing_audio_sidecar_before_starting_the_encode
     let o = cli(&["--demo", "export", video.to_str().unwrap(), "--format", "vp9", "--external-encoder", encoder.to_str().unwrap()]);
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("already exists"));
+    let silent = cli(&["--demo", "export", video.to_str().unwrap(), "--format", "vp9", "--external-encoder", encoder.to_str().unwrap(), "--no-audio"]);
+    assert!(!silent.status.success());
+    assert!(String::from_utf8_lossy(&silent.stderr).contains("already exists"));
     assert!(!video.exists());
     assert_eq!(std::fs::read(audio).unwrap(), b"original mix");
 }

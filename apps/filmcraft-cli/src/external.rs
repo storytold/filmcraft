@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempPath;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -90,9 +90,16 @@ fn program<'a>(a: &'a Args, option: &str, name: &str) -> Result<&'a Path> {
 
 // The encoder and muxer reopen their outputs by name. Keep those names private until
 // publication, on the destination filesystem so no-clobber moves stay on one volume.
-fn staging(parent: &Path) -> io::Result<tempfile::TempDir> {
+fn staging(parent: &Path, raw: Option<&Path>) -> io::Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".filmcraft-");
+    // Atomic directory creation reserves the same pair for audio and silent jobs.
+    // Use the actual basename so filesystem aliases (including case) agree.
+    let name = raw.and_then(Path::file_name);
+    if let Some(name) = name {
+        builder.prefix(name).rand_bytes(0).suffix(".filmcraft-lock");
+    } else {
+        builder.prefix(".filmcraft-");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -102,7 +109,26 @@ fn staging(parent: &Path) -> io::Result<tempfile::TempDir> {
         }
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    builder.tempdir_in(parent)
+    let workspace = builder.tempdir_in(parent).map_err(|e| {
+        if name.is_some() && e.kind() == io::ErrorKind::AlreadyExists {
+            io::Error::new(e.kind(), "output reserved by another or interrupted export, choose a new path")
+        } else {
+            e
+        }
+    })?;
+    Ok(workspace)
+}
+
+fn check_outputs(video: &Path, wav: Option<&Path>) -> Result<()> {
+    // symlink_metadata also catches a dangling sidecar link.
+    for path in std::iter::once(video).chain(wav) {
+        match path.symlink_metadata() {
+            Ok(_) => return Err("output already exists, choose a new path".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 fn publish_pair(video: TempPath, path: &Path, audio: TempPath, wav: &Path) -> Result<()> {
@@ -139,7 +165,7 @@ impl Write for Input {
 }
 
 // Keep stdout for the CLI's JSON, and close stdin and reap the child even on a failed write.
-fn encode(mut cmd: Command, timeout: Duration, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
+fn encode(mut cmd: Command, timeout: Duration, finalize: Duration, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
     let sent = std::thread::scope(|scope| -> Result<()> {
         let pipe = child.stdin.take().ok_or("encoder input unavailable")?;
@@ -160,11 +186,25 @@ fn encode(mut cmd: Command, timeout: Duration, write: impl FnOnce(&mut dyn Write
         }
         result
     });
-    if sent.is_err() {
+    let result = sent.and_then(|()| {
+        // EOF can leave buffered frames. Give draining its own budget.
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            let left = finalize.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Err("video encoder timed out after end of input".into());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
+    });
+    if result.is_err() {
         let _ = child.kill();
+        child.wait()?;
     }
-    let status = child.wait()?;
-    sent?;
+    let status = result?;
     if !status.success() {
         return Err(format!("video encoder failed ({status})").into());
     }
@@ -226,14 +266,13 @@ pub(super) fn export(s: &Session, a: &Args, mut p: Value, out: &str) -> Result<V
     let (first, end) = frame_span(r.rate, range);
     let frames = end - first;
     let wav = format!("{out}.wav");
-    if path.try_exists()? || (!mkv && settings.include_audio && Path::new(&wav).try_exists()?) {
-        return Err("output already exists, choose a new path".into());
-    }
+    let workspace = staging(dir, (!mkv).then_some(path))?;
+    let sidecar = (!mkv).then_some(Path::new(&wav));
+    check_outputs(path, sidecar)?;
     let sources = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
-    let workspace = staging(dir)?;
     let dir = workspace.path();
     let video = staged(dir, codec.extension())?;
-    encode(codec.command(encoder, &r, frames, &video), Duration::from_secs(300), |input| {
+    encode(codec.command(encoder, &r, frames, &video), Duration::from_secs(300), Duration::from_secs(1800), |input| {
         stream_i420(project, seq, &settings, &sources, input)?;
         Ok(())
     })?;
@@ -260,6 +299,7 @@ pub(super) fn export(s: &Session, a: &Args, mut p: Value, out: &str) -> Result<V
         publish_pair(video, path, file, Path::new(&wav))?;
         result["audioPath"] = json!(wav);
     } else {
+        check_outputs(path, sidecar)?;
         video.persist_noclobber(path)?;
     }
     Ok(result)
@@ -280,9 +320,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raw_jobs_reserve_both_names_until_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let video = root.path().join("cut.ivf");
+        let other = root.path().join("other.ivf");
+        let first = staging(root.path(), Some(&video)).unwrap();
+        assert!(staging(root.path(), Some(&video)).is_err());
+        assert!(staging(root.path(), Some(&other)).is_ok());
+        drop(first);
+        assert!(staging(root.path(), Some(&video)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_encoder_that_stalls_after_eof_is_reaped() {
+        let mut idle = Command::new("sh");
+        idle.args(["-c", "cat >/dev/null && exec sleep 15"]);
+        let err = encode(idle, Duration::from_secs(1), Duration::from_millis(200), |input| {
+            input.write_all(b"last frame")?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("after end of input"));
+    }
+
+    #[test]
     fn a_late_wav_collision_does_not_publish_a_silent_video() {
         let root = tempfile::tempdir().unwrap();
-        let dir = staging(root.path()).unwrap();
+        let dir = staging(root.path(), None).unwrap();
         let video = root.path().join("out.ivf");
         let wav = root.path().join("out.ivf.wav");
         let picture = staged(dir.path(), "ivf").unwrap();
@@ -298,7 +363,7 @@ mod tests {
     fn an_encoder_that_never_reads_the_pipe_is_stopped() {
         let mut idle = Command::new("sleep");
         idle.arg("15");
-        let err = encode(idle, Duration::from_millis(150), |input| {
+        let err = encode(idle, Duration::from_millis(150), Duration::from_secs(1), |input| {
             input.write_all(&vec![0; 4 * 1024 * 1024])?;
             Ok(())
         })
