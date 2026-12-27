@@ -319,6 +319,41 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
+    /// Whether playback still waits for its first picture. Ends that wait once the picture is ready or the wait is over.
+    fn waits_for_picture(&mut self, ctx: &egui::Context, now: f64) -> bool {
+        if let Some(since) = self.playback.preroll {
+            let since = if since < 0.0 { now } else { since };
+            self.playback.preroll = Some(since);
+            if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
+                self.end_preroll(now);
+            } else {
+                // Native frame workers wake egui. Keep only a timeout wake
+                // while the first picture is pending. Web workers need a pump.
+                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
+                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Open the sound output again when it failed mid-play and the wait for the next try is over.
+    fn retry_output(&mut self, now: f64) {
+        if self.playback.audio_clock || self.playback.audio_retry_at <= 0.0 || now < self.playback.audio_retry_at {
+            return;
+        }
+        // The output failed mid-play: open it again where the wall clock got to (what
+        // pause/play does by hand), so a recovering device brings the sound back.
+        self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+        // (from the clock, not the last frame shown: the wall clock has run on since)
+        let elapsed = Tick::from_seconds_f64((now - self.playback.anchor_time) * self.playback.speed);
+        self.playback.anchor_tick = (self.playback.anchor_tick + elapsed).max(Tick::ZERO);
+        self.playback.anchor_time = now;
+        self.playback.audio_seen = (0, now);
+        self.start_audio(now);
+    }
+
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
@@ -343,34 +378,13 @@ impl FilmcraftApp {
             }
         }
         let now = self.now();
-        if let Some(since) = self.playback.preroll {
-            let since = if since < 0.0 { now } else { since };
-            self.playback.preroll = Some(since);
-            if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
-                self.end_preroll(now);
-            } else {
-                // Native frame workers wake egui. Keep only a timeout wake
-                // while the first picture is pending. Web workers need a pump.
-                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
-                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-                return;
-            }
+        if self.waits_for_picture(ctx, now) {
+            return;
         }
         if self.playback.anchor_time < 0.0 {
             self.playback.anchor_time = now;
         }
-        if !self.playback.audio_clock && self.playback.audio_retry_at > 0.0 && now >= self.playback.audio_retry_at {
-            // The output failed mid-play: open it again where the wall clock got to (what
-            // pause/play does by hand), so a recovering device brings the sound back.
-            self.playback.audio_retry_at = now + AUDIO_RETRY_S;
-            // (from the clock, not the last frame shown: the wall clock has run on since)
-            let elapsed = Tick::from_seconds_f64((now - self.playback.anchor_time) * self.playback.speed);
-            self.playback.anchor_tick = (self.playback.anchor_tick + elapsed).max(Tick::ZERO);
-            self.playback.anchor_time = now;
-            self.playback.audio_seen = (0, now);
-            self.start_audio(now);
-        }
+        self.retry_output(now);
         let rate = self.session.sequence_rate();
         // read first: a restart that `recover` gives up on can leave the new device's rate
         let clock_rate = self.audio.as_ref().map_or(0, |a| a.sample_rate());
