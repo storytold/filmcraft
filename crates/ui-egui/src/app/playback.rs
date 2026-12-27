@@ -114,6 +114,7 @@ impl FilmcraftApp {
             panels::multicam::on_play(self);
             // voice-over: the capture starts with the audio clock
             panels::voiceover::on_play(self);
+            self.playback.take_end = self.session.voiceover.capturing().then_some(self.playback.anchor_tick);
         }
     }
 
@@ -169,6 +170,7 @@ impl FilmcraftApp {
         self.playback.stop_at = None;
         self.playback.rest_at = None;
         self.playback.preroll = None;
+        self.playback.take_end = None;
         self.playback.meter.finish();
         self.frames.stop_prefetch();
         if let Some(a) = self.audio.as_mut() {
@@ -406,6 +408,7 @@ impl FilmcraftApp {
             _ => now - self.playback.anchor_time,
         };
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
+        self.playback.take_end = self.session.voiceover.capturing().then_some(t);
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;

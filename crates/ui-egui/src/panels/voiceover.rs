@@ -53,7 +53,10 @@ pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, Strin
 }
 
 fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let t = app.session.playhead();
+    stop_at(app, app.session.playhead())
+}
+
+fn stop_at(app: &mut FilmcraftApp, t: Tick) -> Result<Value, String> {
     let r = app.session.execute("audio.voiceover.stop", json!({"time": t.0})).map_err(|e| e.to_string())?;
     app.ui.status = match r["path"].as_str() {
         Some(p) => tlf!("Voice-over recorded: {p}", p),
@@ -69,6 +72,15 @@ pub fn on_play(app: &mut FilmcraftApp) {
         if let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": t.0})) {
             app.ui.status = e.to_string();
         }
+    }
+}
+
+/// Finish the take at `end`, a time of the recorded sequence, whichever sequence is shown.
+pub(crate) fn finish_at(app: &mut FilmcraftApp, end: Tick) {
+    if app.session.voiceover.capturing()
+        && let Err(e) = stop_at(app, end)
+    {
+        app.ui.status = e;
     }
 }
 

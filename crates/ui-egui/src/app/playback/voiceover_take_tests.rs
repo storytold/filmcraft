@@ -260,6 +260,49 @@ fn a_panic_during_a_voice_over_take_keeps_what_was_said() {
     take.assert_all_placed(4, "panic");
 }
 
+/// A second, empty sequence with its playhead at the start, not shown when the take begins: its id.
+fn add_other_sequence(session: &mut Session) -> u64 {
+    let shown = session.state.active_sequence.unwrap();
+    session.execute("file.newSequence", json!({"name": "Other"})).unwrap();
+    let other = session.state.active_sequence.unwrap();
+    session.set_playhead(Tick::ZERO);
+    session.execute("sequence.open", json!({"item": shown.0})).unwrap();
+    other.0
+}
+
+/// A panel that panics places the take where the recording had got to, not where another sequence's playhead stands:
+/// whether that sequence was opened in the very frame of the panic or some passes before it.
+#[test]
+fn a_panic_with_another_sequence_shown_keeps_what_was_said() {
+    for same_frame in [true, false] {
+        let mut other = 0;
+        let mut take = Spoken::start_with(|session| other = add_other_sequence(session));
+        let recorded = take.app.session.state.active_sequence.unwrap().0;
+        take.speak(4);
+        let open = CommandRef { id: "sequence.open".into(), params: json!({"item": other}) };
+        let spoken = if same_frame {
+            take.app.native_menu = Some(NativeMenu::new(Box::new(Clicked(Some(open)))));
+            4
+        } else {
+            take.app.session.execute(&open.id, open.params).unwrap();
+            take.speak(2);
+            6
+        };
+        crate::control_holds::inject_panic(&mut take.app);
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(egui::RawInput { time: Some(take.now), ..Default::default() }, |ui| {
+            eframe::App::logic(&mut take.app, ui.ctx(), &mut frame);
+            eframe::App::ui(&mut take.app, ui, &mut frame);
+        });
+        output.textures_delta.clear();
+        assert!(take.app.ui_error.is_some(), "premise: the panel panicked");
+        assert_eq!(take.app.session.state.active_sequence.map(|s| s.0), Some(other), "premise: the other sequence is shown");
+        take.app.session.execute("sequence.open", json!({"item": recorded})).unwrap();
+        take.assert_all_placed(spoken, if same_frame { "opened in the same frame" } else { "opened before" });
+    }
+}
+
 /// A native menu backend with one item clicked.
 struct Clicked(Option<CommandRef>);
 
