@@ -143,14 +143,20 @@ fn apply_default_transitions(s: &mut Session, p: &Value) -> Result<Value> {
 /// Apply Video / Audio Transition (⌘D / ⇧⌘D) with clips or edit points of `kind` selected: the
 /// transition goes at the selected clips' edges (as Apply Default Transitions to Selection), or at
 /// the selected edit points, instead of at the playhead (#1124). `None` when nothing of `kind` is
-/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge. An edge
-/// on a locked track refuses the whole command before anything changes, so the unlocked part of
-/// the selection is not left half done with no sign of what was left out.
+/// selected. Clips named in `p`'s `clips` take the place of the selection, and the call then never
+/// goes on to the edit points or the playhead. `p`'s settings (`effect`, `frames`, `params`,
+/// `reverse`) apply to every edge. An edge on a locked track refuses the whole command before
+/// anything changes, so the unlocked part of the selection is not left half done with no sign of
+/// what was left out.
 pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Option<Value>> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let on_kind = |c: ClipId| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == kind);
-    let clips: Vec<ClipId> = s.state.selection.iter().copied().filter(|c| on_kind(*c)).collect();
-    let edges = if clips.is_empty() {
+    let named = match p.get("clips") {
+        Some(_) => crate::commands::target_clips_p(s, p, "transition")?,
+        None => None,
+    };
+    let clips: Vec<ClipId> = named.as_ref().unwrap_or(&s.state.selection).iter().copied().filter(|c| on_kind(*c)).collect();
+    let edges = if named.is_none() && clips.is_empty() {
         s.state.edit_points.iter().filter(|e| on_kind(e.clip)).map(|e| (kind, e.clip, if e.out { "out" } else { "in" })).collect()
     } else {
         clip_edges(q, &clips)
@@ -160,7 +166,7 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
         Some(only) => edges.into_iter().filter(|e| e.2 == only).collect(),
         None => edges,
     };
-    if clips.is_empty() && edges.is_empty() {
+    if named.is_none() && clips.is_empty() && edges.is_empty() {
         return Ok(None);
     }
     if edges.iter().any(|e| q.find_item(e.1).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.locked)) {
