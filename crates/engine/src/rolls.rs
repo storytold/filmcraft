@@ -102,13 +102,7 @@ impl<'a> RollLimits<'a> {
         let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
         let starts = |id: ItemId| crate::media_start(&s.project, id);
         let mut next = s.project.next_id;
-        let ctx = EditCtx {
-            next_id: &mut next,
-            media_duration: &durations,
-            media_start: &starts,
-            min_duration: self.min_duration,
-            keeps_silence: &|c| s.keeps_silence(c),
-        };
+        let ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: self.min_duration };
         self.clamp(&self.cuts(left, right), delta, &ctx)
     }
 
@@ -118,7 +112,6 @@ impl<'a> RollLimits<'a> {
             if track.locked { Err(EditError::Locked) } else { Ok(*item) }
         };
         let transitions = self.transitions.get(&cut).into_iter().flatten().copied();
-        let kind = self.clips.get(&cut.0).ok_or(EditError::NoItem(cut.0))?.0.kind;
-        roll_limit(clip(cut.0)?, clip(cut.1)?, kind, transitions, delta, ctx).map_err(EngineError::from)
+        roll_limit(clip(cut.0)?, clip(cut.1)?, transitions, delta, ctx).map_err(EngineError::from)
     }
 }

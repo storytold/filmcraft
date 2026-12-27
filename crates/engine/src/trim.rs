@@ -250,7 +250,7 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
     }
     let pts = s.state.edit_points.clone();
     // Extend Audio With Silence is for sound alone: with the end of a picture selected too, none of the sounds goes past its file
-    let silence = s.extend_audio && !s.active_sequence().is_some_and(|q| pts.iter().any(|p| p.out && is_open_picture(q, p.clip)));
+    let silence = s.extend_audio && !s.active_sequence().is_some_and(|q| pts.iter().any(|p| (p.out || p.kind == TrimKind::Roll) && is_open_picture(q, p.clip)));
     let mut applied = Vec::new();
     let mut edited = Vec::new();
     for ep in &pts {

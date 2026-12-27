@@ -1018,13 +1018,7 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     let durations = |id: ItemId| if silent.contains(&id) { None } else { crate::media_duration(&s.project, &s.media, id) };
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
-    let ctx = edit::EditCtx {
-        next_id: &mut next,
-        media_duration: &durations,
-        media_start: &starts,
-        min_duration: q.settings.frame_rate.frame_duration(),
-        keeps_silence: &|c| s.keeps_silence(c),
-    };
+    let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
     clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
 }
 
@@ -1762,7 +1756,7 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let min = rate.frame_duration();
         let mut next = p.next_id;
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
-        let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min, keeps_silence: &|_| true };
+        let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
         let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
         let ids = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         if insert
@@ -3620,7 +3614,6 @@ fn build() -> Vec<CommandSpec> {
                         media_duration: &durations,
                         media_start: ctx.media_start,
                         min_duration: ctx.min_duration,
-                        keeps_silence: ctx.keeps_silence,
                     };
                     let before = q.find_item(c).map(|(_, i)| i.range());
                     // clamp across all linked partners, then apply the common delta

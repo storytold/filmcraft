@@ -634,22 +634,19 @@ fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
 }
 
 /// The span the edges of `it`, on a track of `kind` of `seq`, can be dragged in when it is shown at `start`: its whole
-/// media, and for a sound the silence it plays after that; one less than a frame past its media comes back to it. While
-/// Extend Audio With Silence is on that silence has no end, except for a reversed clip, whose end is its media's start,
-/// and for the Slip tool, which moves the media inside the clip.
+/// media, and what the clip has past that (a sound's silence, the empty end of a nest whose sequence got shorter); one
+/// less than a frame past its media comes back to it. While Extend Audio With Silence is on the silence of a sound has no
+/// end, except for a reversed clip, whose end is its media's start, and for the Slip tool, which moves the media inside
+/// the clip.
 fn reach(app: &FilmcraftApp, seq: &Sequence, kind: TrackKind, it: &TrackItem, start: Tick) -> Option<TimeRange> {
     let media = media_span(it, app.session.project.item(it.item)?.duration(), start)?;
-    if kind != TrackKind::Audio {
-        return Some(media);
-    }
     let (end, frame) = (start + it.duration, seq.settings.frame_rate.frame_duration());
-    let over = |by: Tick| by >= frame && filmcraft_engine::keeps_silence(&app.session.project, &app.session.media, seq, it.id);
-    let endless = app.session.extend_audio && !it.reverse && app.ui.tool != crate::state::Tool::Slip;
-    // a reversed sound has its silence at its start
-    let from = if over(media.start - start) { start } else { media.start };
+    let endless = kind == TrackKind::Audio && app.session.extend_audio && !it.reverse && app.ui.tool != crate::state::Tool::Slip;
+    // a reversed clip goes past its media at its start
+    let from = if media.start - start >= frame { start } else { media.start };
     let to = match endless {
         true => media.end().max(end) + FAR,
-        false if over(end - media.end()) => end,
+        false if end - media.end() >= frame => end,
         false => media.end(),
     };
     Some(TimeRange::from_bounds(from, to))

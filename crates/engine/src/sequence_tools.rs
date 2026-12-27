@@ -752,7 +752,7 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
         let mut next = p.next_id;
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let min = seq.settings.frame_rate.frame_duration();
-        let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min, keeps_silence: &|_| true };
+        let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
         let new = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         for (kind, lane, t) in transitions {
             if let Some(tr) = dest.get(&(audio(kind), lane)).and_then(|id| seq.track_mut(*id)) {

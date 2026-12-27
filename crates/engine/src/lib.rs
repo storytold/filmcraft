@@ -1535,11 +1535,6 @@ impl Session {
         self.edit_sequence_as(label, None, f)
     }
 
-    /// [`keeps_silence`] for a clip of the sequence in front.
-    pub fn keeps_silence(&self, clip: ClipId) -> bool {
-        self.active_sequence().is_none_or(|q| keeps_silence(&self.project, &self.media, q, clip))
-    }
-
     /// [`Session::edit_sequence`] that shares one undo step with the previous edit of the same
     /// `merge` key, like [`Session::edit_merged`] (a drag is one undoable change).
     pub fn edit_sequence_as<R>(
@@ -1552,16 +1547,14 @@ impl Session {
         let media = self.media.clone();
         let body = move |p: &mut Project, st: &mut EditorState| {
             let project_snapshot = std::sync::Arc::new(p.clone());
-            let (snap, before) = (project_snapshot.clone(), project_snapshot.clone());
-            let pool = media.clone();
-            let keeps = move |clip: ClipId| before.sequence(seq_id).is_none_or(|q| keeps_silence(&before, &pool, q, clip));
+            let snap = project_snapshot.clone();
             let durations = move |id: ItemId| -> Option<Tick> { media_duration(&project_snapshot, &media, id) };
             let starts = move |id: ItemId| media_start(&snap, id);
             let min = p.sequence(seq_id).map(|s| s.settings.frame_rate.frame_duration()).unwrap_or(Tick(1));
             let mut next = p.next_id;
             let r = {
                 let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
-                let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min, keeps_silence: &keeps };
+                let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
                 f(seq, &mut ctx, st)?
             };
             p.next_id = next;
@@ -1895,19 +1888,6 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
         };
     }
     None
-}
-
-/// Whether the sound `clip` of `seq`, which plays past the end of its media, was made longer than it on purpose: `false`
-/// when a picture linked to it is a frame or more past its own media too, as in a nest whose sequence got shorter. Those
-/// two have the same end, and an edit that brings one back to its media brings the other.
-pub fn keeps_silence(p: &Project, pool: &MediaPool, seq: &Sequence, clip: ClipId) -> bool {
-    let Some(link) = seq.find_item(clip).and_then(|(_, it)| it.link) else { return true };
-    let frame = seq.settings.frame_rate.frame_duration();
-    let over = |it: &filmcraft_project::TrackItem| {
-        it.frame_hold.is_none() && media_duration(p, pool, it.item).is_some_and(|m| (it.source_out() - m).0 as f64 >= frame.0 as f64 * it.speed.abs())
-    };
-    let pictures = seq.all_tracks().filter(|t| t.kind != TrackKind::Audio).flat_map(|t| &t.items);
-    !pictures.filter(|it| it.link == Some(link)).any(over)
 }
 
 /// Whether clips of the item `id` stop at a subclip's range: its own, or that of one it was made from.

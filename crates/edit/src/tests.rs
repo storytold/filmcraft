@@ -26,7 +26,7 @@ impl Fx {
         Self { seq, next: 10_000 }
     }
     fn ctx<'a>(next: &'a mut u64) -> EditCtx<'a> {
-        EditCtx { next_id: next, media_duration: &media, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
+        EditCtx { next_id: next, media_duration: &media, media_start: &|_| Tick::ZERO, min_duration: f(1) }
     }
     fn v(&self, i: usize) -> TrackId {
         self.seq.video_tracks[i].id
@@ -415,7 +415,7 @@ fn a_graphic_extends_from_its_left_edge() {
     let g = fx.put(v1, 20, 10, 0);
     fx.put(v1, 0, 8, 0);
     fn ctx(n: &mut u64) -> EditCtx<'_> {
-        EditCtx { next_id: n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
+        EditCtx { next_id: n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1) }
     }
     let mut n = fx.next;
     // dragging the left edge 30 frames earlier stops at the previous clip, 12 frames away
@@ -442,7 +442,7 @@ fn a_graphic_ripple_extends_from_its_left_edge() {
     let v1 = fx.v(0);
     let g = fx.put(v1, 20, 10, 0);
     let mut n = fx.next;
-    let mut ctx = EditCtx { next_id: &mut n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true };
+    let mut ctx = EditCtx { next_id: &mut n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1) };
     let d = ripple_trim_group(&mut fx.seq, &[g], Edge::In, -f(5), &mut ctx).unwrap();
     assert_eq!(d, -f(5));
     let it = fx.seq.find_item(g).unwrap().1;
@@ -458,7 +458,7 @@ fn graphic_media(i: ItemId) -> Option<Tick> {
 }
 
 fn graphic_ctx(n: &mut u64) -> EditCtx<'_> {
-    EditCtx { next_id: n, media_duration: &graphic_media, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
+    EditCtx { next_id: n, media_duration: &graphic_media, media_start: &|_| Tick::ZERO, min_duration: f(1) }
 }
 
 #[test]
@@ -715,7 +715,7 @@ fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
     };
     let mut n = fx.next;
     fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
-        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
     }
 
     // Out edge on a frame boundary with 100 samples (sub-frame) of unused source remaining
@@ -838,7 +838,7 @@ fn linked_group_trim_aligns_exact_audio_media_boundary_to_video_frame() {
     };
     let mut n = fx.next;
     fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
-        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1), keeps_silence: &|_| true }
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
     }
 
     // Linked A/V pair where audio has 100 samples left past Out while video has plenty
@@ -2147,7 +2147,7 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
 }
 
 /// A sound made longer than its file plays silence there, and an effect rings out in it. Trims, slips, rolls and slides
-/// leave that tail as long as it is; a picture past its media's end is pulled back to it.
+/// leave that tail as long as it is, and so they do the end of a picture that is past its media.
 #[test]
 fn a_sound_longer_than_its_media_keeps_its_silence() {
     let mut fx = Fx::new();
@@ -2181,8 +2181,9 @@ fn a_sound_longer_than_its_media_keeps_its_silence() {
     let track = fx.v(0);
     let picture = fx.put(track, 100, 100, 960);
     let mut n = fx.next;
-    trim(&mut fx.seq, picture, Edge::Out, TrimMode::Regular, -f(5), &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!(fx.seq.find_item(picture).unwrap().1.source_out(), f(1000), "a picture has nothing to show there");
+    for (asked, moved) in [(f(5), Tick::ZERO), (-f(5), -f(5))] {
+        assert_eq!(trim(&mut fx.seq.clone(), picture, Edge::Out, TrimMode::Regular, asked, &mut Fx::ctx(&mut n)).unwrap(), moved);
+    }
 }
 
 /// A reversed sound made longer than its media has its silence at its start: a slide or roll of the cut before it moves

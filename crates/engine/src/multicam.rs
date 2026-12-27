@@ -310,7 +310,7 @@ fn seq_edit<R>(p: &mut Project, seq_id: ItemId, media: &Arc<MediaPool>, f: impl 
     let mut next = p.next_id;
     let r = {
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
-        let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min, keeps_silence: &|_| true };
+        let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
         f(seq, &mut ctx)?
     };
     p.next_id = next;

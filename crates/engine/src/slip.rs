@@ -35,13 +35,7 @@ pub fn preview(s: &Session, clip: ClipId, delta: Tick) -> Result<Value> {
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next_id = s.project.next_id;
     let rate = seq.settings.frame_rate;
-    let mut ctx = edit::EditCtx {
-        next_id: &mut next_id,
-        media_duration: &durations,
-        media_start: &starts,
-        min_duration: rate.frame_duration(),
-        keeps_silence: &|c| s.keeps_silence(c),
-    };
+    let mut ctx = edit::EditCtx { next_id: &mut next_id, media_duration: &durations, media_start: &starts, min_duration: rate.frame_duration() };
     slip_linked(&mut q, &mut ctx, &clips, delta)?;
 
     let applied = q.find_item(clip).map(|(_, it)| it.source_in - before.source_in).unwrap_or_default();

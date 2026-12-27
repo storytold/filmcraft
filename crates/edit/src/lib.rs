@@ -63,9 +63,6 @@ pub struct EditCtx<'a> {
     pub media_start: &'a dyn Fn(ItemId) -> Tick,
     /// Minimum item duration (one sequence frame).
     pub min_duration: Tick,
-    /// Whether a sound that plays past the end of its media keeps the silence there. Not one linked to a picture that was
-    /// past its media's end as well when the edit began (a nest whose sequence got shorter): those two come back together.
-    pub keeps_silence: &'a dyn Fn(ClipId) -> bool,
 }
 
 impl EditCtx<'_> {
@@ -747,14 +744,14 @@ fn media_len(ctx: &EditCtx, item: &TrackItem) -> Option<Tick> {
     (ctx.media_duration)(item.item)
 }
 
-/// Media after the source Out of a clip on a track of `kind` (its tail handle, media ticks), of the `media` it has in all.
-/// Less than 0 for a clip that ends past its media: an edit pulls it back. A sound a frame or more past it was made longer
-/// than its file on purpose (an effect rings out in the silence there): it has no more media, and keeps what it has.
-fn tail(ctx: &EditCtx, item: &TrackItem, kind: TrackKind, media: Tick) -> Tick {
+/// Media after the source Out of a clip (its tail handle, media ticks), of the `media` it has in all. A clip a rounding
+/// past that end is less than a frame over it: less than 0, and an edit brings it back. One that is further over (a sound
+/// made longer than its file, in whose silence an effect rings out; a nest whose sequence got shorter) has no more media,
+/// and keeps what it has.
+fn tail(ctx: &EditCtx, item: &TrackItem, media: Tick) -> Tick {
     let left = media - item.source_out();
-    let frames_over = -(left.0 as f64 / item.speed.abs().max(1e-9)).floor() / ctx.min_duration.0.max(1) as f64;
-    let silent = kind == TrackKind::Audio && frames_over >= 1.0 && (ctx.keeps_silence)(item.id);
-    if silent { Tick::ZERO } else { left }
+    let on_timeline = Tick((left.0 as f64 / item.speed.abs().max(1e-9)).floor() as i64);
+    if on_timeline <= -ctx.min_duration { Tick::ZERO } else { left }
 }
 
 /// Media available before a clip's source In (its head handle, media ticks).
@@ -913,7 +910,7 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
                 // a reversed clip's Out edge consumes media before source_in
                 Some(head(ctx, it))
             } else {
-                media.map(|m| tail(ctx, it, tr.kind, m))
+                media.map(|m| tail(ctx, it, m))
             };
             if let Some(remain) = remain.filter(|r| *r != Tick::MAX) {
                 let ext = Tick((remain.0 as f64 / speed).floor() as i64);
@@ -1269,16 +1266,8 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     Ok(d)
 }
 
-/// The delta [`roll`] moves the cut between `l` and `r`, on a track of `kind`, by for `delta`; `on_cut` are the
-/// transitions on that cut.
-pub fn roll_limit<'a>(
-    l: &TrackItem,
-    r: &TrackItem,
-    kind: TrackKind,
-    on_cut: impl IntoIterator<Item = &'a Transition>,
-    delta: Tick,
-    ctx: &EditCtx,
-) -> Result<Tick> {
+/// The delta [`roll`] moves the cut between `l` and `r` by for `delta`; `on_cut` are the transitions on that cut.
+pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<Item = &'a Transition>, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
     if l.end() != r.start {
         return Err(EditError::Other("items are not adjacent".into()));
     }
@@ -1293,11 +1282,11 @@ pub fn roll_limit<'a>(
     if l.reverse {
         d = d.min(Tick((head(ctx, l).0 as f64 / l.speed.abs()).floor() as i64));
     } else if let Some(m) = media_len(ctx, l) {
-        d = d.min(Tick((tail(ctx, l, kind, m).0 as f64 / l.speed.abs()).floor() as i64));
+        d = d.min(Tick((tail(ctx, l, m).0 as f64 / l.speed.abs()).floor() as i64));
     }
     if r.reverse {
         if let Some(m) = media_len(ctx, r) {
-            d = d.max(-Tick((tail(ctx, r, kind, m).0 as f64 / r.speed.abs()).floor() as i64));
+            d = d.max(-Tick((tail(ctx, r, m).0 as f64 / r.speed.abs()).floor() as i64));
         }
     } else {
         d = d.max(-Tick((head(ctx, r).0 as f64 / r.speed.abs()).floor() as i64));
@@ -1307,13 +1296,12 @@ pub fn roll_limit<'a>(
 
 /// Rolling edit between two adjacent items on one track: moves the cut by `delta`.
 pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    let tid = unlocked_track(seq, left)?;
+    unlocked_track(seq, left)?;
     unlocked_track(seq, right)?;
-    let kind = seq.track(tid).ok_or(EditError::NoTrack(tid))?.kind;
     let (_, l) = seq.find_item(left).ok_or(EditError::NoItem(left))?;
     let (_, r) = seq.find_item(right).ok_or(EditError::NoItem(right))?;
     let on_cut = seq.all_tracks().flat_map(|t| &t.transitions).filter(|x| x.from == Some(left) && x.to == Some(right));
-    let d = roll_limit(l, r, kind, on_cut, delta, ctx)?;
+    let d = roll_limit(l, r, on_cut, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -1340,11 +1328,10 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
 
 /// Slip: change which part of the media an item shows without moving it.
 pub fn slip(seq: &mut Sequence, clip: ClipId, delta_media: Tick, ctx: &mut EditCtx) -> Result<Tick> {
-    let tid = unlocked_track(seq, clip)?;
-    let kind = seq.track(tid).ok_or(EditError::NoTrack(tid))?.kind;
+    unlocked_track(seq, clip)?;
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
-    // where the source Out is at the media's end; a sound that plays on past it slips earlier from where it is, not later
-    let max_in = media_len(ctx, it).map(|m| it.source_in + tail(ctx, it, kind, m)).unwrap_or(Tick::MAX);
+    // where the source Out is at the media's end; a clip that goes on past it slips earlier from where it is, not later
+    let max_in = media_len(ctx, it).map(|m| it.source_in + tail(ctx, it, m)).unwrap_or(Tick::MAX);
     let lo = if (ctx.media_duration)(it.item).is_none() || it.frame_hold.is_some() {
         // media with no length has no set time, therefore no floor either, and a frame hold
         // shows its held frame wherever it is slipped to.
@@ -1376,7 +1363,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
             // a reversed neighbour grows by pulling earlier media in front of its source In
             d = d.min(Tick((head(ctx, p).0 as f64 / p.speed.abs()).floor() as i64));
         } else if let Some(m) = media_len(ctx, p) {
-            d = d.min(Tick((tail(ctx, p, tr.kind, m).0 as f64 / p.speed.abs()).floor() as i64));
+            d = d.min(Tick((tail(ctx, p, m).0 as f64 / p.speed.abs()).floor() as i64));
         }
     } else {
         d = d.max(-(it.start - neighbours(tr, clip).0));
@@ -1386,7 +1373,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         if n.reverse {
             // a reversed neighbour grows leftwards by pulling later media behind its source Out
             if let Some(m) = media_len(ctx, n) {
-                d = d.max(-Tick((tail(ctx, n, tr.kind, m).0 as f64 / n.speed.abs()).floor() as i64));
+                d = d.max(-Tick((tail(ctx, n, m).0 as f64 / n.speed.abs()).floor() as i64));
             }
         } else {
             d = d.max(-Tick((head(ctx, n).0 as f64 / n.speed.abs()).floor() as i64));

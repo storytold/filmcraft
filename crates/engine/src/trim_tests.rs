@@ -610,49 +610,63 @@ fn standalone_audio_timeline_trim_preserves_sample_handles() {
     assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
 }
 
-/// A picture and its linked sound that both end past their media (Replace With Clip, a nest whose sequence got shorter)
-/// are edited by one amount and stay in sync, whichever edit takes them: the sound's silence there is no tail made on
-/// purpose.
+/// A picture and its linked sound that end past their media (Replace With Clip, a nest whose sequence got shorter), by
+/// as much or the sound by more, are edited by one amount, the one asked for: no edit pulls either back to its media.
 #[test]
 fn a_picture_and_its_sound_past_their_media_stay_together() {
-    let past_media = |alone: bool| {
+    // each clip is 48 frames long; the first two end `over` frames past their media, or stand alone
+    let past_media = |over: [i64; 2], alone: bool, switch: bool| {
         let (mut s, clips) = linked_cut();
+        s.extend_audio = switch;
         let rate = s.sequence_rate();
         let id = s.state.active_sequence.unwrap();
-        let item = s.active_sequence().unwrap().find_item(clips[0].0).unwrap().1.item;
+        let first = [clips[0].0, clips[0].1];
+        let item = s.active_sequence().unwrap().find_item(first[0]).unwrap().1.item;
         let media = crate::media_duration(&s.project, &s.media, item).unwrap();
         let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap();
-        for clip in [clips[0].0, clips[0].1] {
-            // 48 frames long, the last 10 past the media
-            q.find_item_mut(clip).unwrap().1.source_in = media - rate.tick_of(38);
+        for (clip, over) in first.into_iter().zip(over) {
+            q.find_item_mut(clip).unwrap().1.source_in = media - rate.tick_of(48 - over);
         }
         if alone {
-            q.all_tracks_mut().for_each(|t| t.items.retain(|i| [clips[0].0, clips[0].1].contains(&i.id)));
+            q.all_tracks_mut().for_each(|t| t.items.retain(|i| first.contains(&i.id)));
         }
         (s, clips)
     };
-    let (_, clips) = past_media(false);
-    let (first, second) = (clips[0].0.0, clips[1].0.0);
+    let (s, clips) = past_media([10, 10], false, false);
+    let (first, second, five) = (clips[0].0.0, clips[1].0.0, s.sequence_rate().tick_of(5));
     let edits = [
-        (false, "timeline.trim", json!({"clip": first, "edge": "out", "mode": "ripple", "deltaFrames": 5})),
-        (false, "timeline.trim", json!({"clip": first, "edge": "out", "deltaFrames": -5})),
-        (false, "timeline.slip", json!({"clip": first, "deltaFrames": -5})),
-        (false, "timeline.slip", json!({"clip": first, "deltaFrames": 5})),
-        (false, "timeline.slide", json!({"clip": second, "deltaFrames": -5})),
-        (false, "timeline.roll", json!({"left": first, "right": second, "delta": -Session::default().sequence_rate().tick_of(5).0})),
-        (false, "trim.extendNextEdit", json!({})),
-        (true, "trim.extendNextEdit", json!({})),
-        (true, "trim.extendPreviousEdit", json!({})),
+        // more of a clip that has no more media: nothing
+        ("timeline.trim", json!({"clip": first, "edge": "out", "deltaFrames": 5}), 0),
+        ("timeline.trim", json!({"clip": first, "edge": "out", "mode": "ripple", "deltaFrames": 5}), 0),
+        ("timeline.slip", json!({"clip": first, "deltaFrames": 5}), 0),
+        ("timeline.slide", json!({"clip": second, "deltaFrames": 5}), 0),
+        ("timeline.roll", json!({"left": first, "right": second, "delta": five.0}), 0),
+        ("trim.extendNextEdit", json!({}), 0),
+        ("timeline.trim", json!({"clip": first, "edge": "out", "deltaFrames": -5}), -5),
+        ("timeline.trim", json!({"clip": first, "edge": "out", "mode": "ripple", "deltaFrames": -5}), -5),
+        ("timeline.slip", json!({"clip": first, "deltaFrames": -5}), -5),
+        ("timeline.slide", json!({"clip": second, "deltaFrames": -5}), -5),
+        ("timeline.roll", json!({"left": first, "right": second, "delta": -five.0}), -5),
+        ("trim.extendNextEdit", json!({}), -5),
     ];
-    for (alone, id, params) in edits {
-        let (mut s, clips) = past_media(alone);
-        let frame = if id == "trim.extendPreviousEdit" { 60 } else { 43 };
-        s.execute("playhead.set", json!({"frame": frame})).unwrap();
-        s.execute(id, params.clone()).unwrap();
-        let q = s.active_sequence().unwrap();
-        for (picture, sound) in clips {
-            let at = |c: ClipId| q.find_item(c).map(|(_, i)| (i.start, i.duration, i.source_in));
-            assert_eq!(at(picture), at(sound), "{id} {params}, alone {alone}");
+    for (over, alone, switch) in [[10, 10], [2, 30]].into_iter().flat_map(|o| [(o, false, false), (o, false, true), (o, true, false), (o, true, true)]) {
+        for (id, params, by) in &edits {
+            if alone && !["timeline.trim", "timeline.slip"].contains(id) {
+                continue;
+            }
+            let (mut s, clips) = past_media(over, alone, switch);
+            let what = format!("{id} {params}, over {over:?}, alone {alone}, switch {switch}");
+            let clip = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.clone();
+            let before = [clips[0].0, clips[0].1].map(|c| clip(&s, c));
+            s.execute("playhead.set", json!({"frame": 48 + by})).unwrap();
+            let done = s.execute(id, params.clone());
+            assert!(*by == 0 || done.is_ok(), "{what}: {done:?}");
+            for (was, c) in before.iter().zip([clips[0].0, clips[0].1]) {
+                let is = clip(&s, c);
+                let moved = if *id == "timeline.slip" { is.source_in - was.source_in } else { is.duration - was.duration };
+                assert_eq!(moved, s.sequence_rate().tick_of(*by), "{what}");
+                assert_eq!(is.start, was.start, "{what}");
+            }
         }
     }
 }
