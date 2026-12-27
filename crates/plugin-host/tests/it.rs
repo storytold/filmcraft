@@ -1099,6 +1099,50 @@ fn an_lv2_editor_takes_values_and_writes_them_back() {
     assert!(!window.is_open());
 }
 
+/// The shape framework-built bundles have: the UI typed in the manifest, described in a file of
+/// its own, and requiring `instance-access`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_lv2_editor_requiring_instance_access_edits_an_instance_of_its_own() {
+    let _turn = turn();
+    if !display() {
+        return;
+    }
+    let (root, _) = scanned("lv2-instance-editor");
+    let bundle = root.join("lv2/Test Gain.lv2");
+    let manifest = MANIFEST_TTL.to_string()
+        + "<urn:filmcraft:test-gain#instance-ui> a <http://lv2plug.in/ns/extensions/ui#X11UI> ;\n\
+           <http://lv2plug.in/ns/lv2core#binary> <test-gain.so> ; <http://www.w3.org/2000/01/rdf-schema#seeAlso> <ui.ttl> .\n";
+    std::fs::write(bundle.join("manifest.ttl"), manifest).unwrap();
+    std::fs::write(
+        bundle.join("ui.ttl"),
+        "@prefix lv2: <http://lv2plug.in/ns/lv2core#> . @prefix ui: <http://lv2plug.in/ns/extensions/ui#> .\n\
+         <urn:filmcraft:test-gain#instance-ui> lv2:requiredFeature ui:idleInterface , ui:parent , <http://lv2plug.in/ns/ext/instance-access> .\n",
+    )
+    .unwrap();
+    let dsp = DSP_TTL.replace("ui#ui> <urn:filmcraft:test-gain#ui>", "ui#ui> <urn:filmcraft:test-gain#instance-ui>").replace(
+        "[ a lv2:OutputPort , lv2:ControlPort ; lv2:index 6",
+        "[ a lv2:OutputPort , atom:AtomPort ; atom:bufferType atom:Sequence ; atom:supports patch:Message ;\n\
+             lv2:index 8 ; lv2:symbol \"notify\" ; lv2:name \"Notify\" ] ,\n\
+             [ a lv2:OutputPort , lv2:ControlPort ; lv2:index 6",
+    );
+    assert!(dsp.contains("instance-ui") && dsp.contains("lv2:index 8"));
+    std::fs::write(bundle.join("dsp.ttl"), dsp).unwrap();
+    let host = filmcraft_plugin_host::Host;
+    let report = host.scan(&install_folders(&root));
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    let lv2 = find(&report, PluginFormat::Lv2);
+    assert!(host.has_editor(lv2), "{:?}", report.failures);
+    let heard = Arc::new(Heard::default());
+    let mut window = host.open_editor(lv2, "Gain - A1", &[0.0, 0.0], heard.clone()).expect("an editor");
+    // the UI changes its instance and tells nobody: the instance's own output does
+    window.set_param(0, 10.5);
+    assert_eq!(heard.take(1), ["value 1 -12"]);
+    // the project's value reaches the instance the UI reads
+    window.set_param(1, -5.5);
+    assert_eq!(heard.take(1), ["value 0 -1"]);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_lv2_editor_outside_its_bundle_is_not_offered() {

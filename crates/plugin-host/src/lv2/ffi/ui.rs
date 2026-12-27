@@ -1,8 +1,11 @@
 //! An LV2 plug-in's X11 UI (the `ui` extension, LV2UI), embedded in our window. LV2 keeps a UI
-//! apart from the DSP instance, so no processing instance is involved (`instance-access` is not
-//! offered): the UI is told the port values (`port_event`), and what it writes back
+//! apart from the DSP instance, so no processing instance is involved: the UI is told the port values (`port_event`), and what it writes back
 //! (`write_function`, a control port or a `patch:Set`) becomes editor values. There are no
 //! gestures in that protocol, so the app groups the values that come together.
+//!
+//! A UI that requires `instance-access` is given an instance of its own, never one that processes
+//! audio. It may change that instance without telling the host, so the instance is run on silence
+//! each tick and the `patch:Set` messages it puts out are read too.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -10,12 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_project::plugin::PluginDescriptor;
-use filmcraft_render::plugins::{EditorEvents, EditorWindow};
+use filmcraft_render::plugins::{EditorEvents, EditorWindow, PluginInstance};
 
-use super::{ATOM_BUFFER, Feature, PATCH, ValueType, atom, encode_messages, features, identity, map};
+use super::{ATOM_BUFFER, Feature, Lv2Instance, PATCH, ValueType, atom, encode_messages, features, identity, map, start_instance};
 use crate::clap::x11;
 use crate::editor::{Hosted, Job};
-use crate::lv2::{Bundle, PortKind, UiInfo};
+use crate::lv2::{Bundle, INSTANCE_ACCESS, PortKind, UiInfo};
 use crate::ui_thread::UiThread;
 
 static UI_THREAD: UiThread = UiThread::new("lv2-ui");
@@ -23,6 +26,43 @@ static UI_THREAD: UiThread = UiThread::new("lv2-ui");
 /// The sample rate a UI is told (it runs apart from any audio), and so the factor of
 /// `lv2:sampleRate` ports.
 const SAMPLE_RATE: f32 = 48_000.0;
+
+/// The block the editor's own instance runs each tick.
+const EDITOR_BLOCK: usize = 256;
+
+/// The `patch:Set`s (URID, value) in an output sequence as the plug-in left it.
+fn sequence_sets(buffer: &[u64]) -> Vec<(u32, f64)> {
+    let bytes: Vec<u8> = buffer.iter().flat_map(|w| w.to_ne_bytes()).collect();
+    let mut sets = Vec::new();
+    // left as the host wrote it (a `Chunk`) by a plug-in that put nothing out
+    if read_u32(&bytes, 4) != Some(atom("Sequence")) {
+        return sets;
+    }
+    let end = read_u32(&bytes, 0).map_or(0, |s| (s as usize).saturating_add(8).min(bytes.len()));
+    // after the sequence's header: each event is its time, then an atom padded to 8
+    let mut at = 16;
+    while at + 16 <= end {
+        let Some(size) = read_u32(&bytes, at + 8).map(|s| s as usize) else { break };
+        sets.extend(bytes.get(at + 8..end).and_then(patch_set));
+        let Some(next) = size.div_ceil(8).checked_mul(8).and_then(|s| s.checked_add(at + 16)) else { break };
+        at = next;
+    }
+    sets
+}
+
+/// Equal within `f32` precision, which plug-ins keep their values in.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(b.abs())
+}
+
+impl Lv2Instance {
+    /// Runs one silent block and returns what the plug-in put out about its parameters.
+    fn run_silent(&mut self) -> Vec<(u32, f64)> {
+        let (mut left, mut right) = ([0.0f32; EDITOR_BLOCK], [0.0f32; EDITOR_BLOCK]);
+        self.process(&mut [&mut left, &mut right]);
+        self.atoms.iter().filter(|a| !a.1).flat_map(|a| sequence_sets(&a.0)).collect()
+    }
+}
 
 /// What a UI wrote may wait for one tick.
 const MAX_WRITTEN: usize = 4096;
@@ -194,6 +234,10 @@ struct Editor {
     asked: Box<Controller>,
     window: x11::Window,
     targets: Vec<Target>,
+    /// The instance an `instance-access` UI edits, and each parameter's value as last heard.
+    /// Declared after the UI's handle: `Drop` cleans the UI up before the instance goes.
+    instance: Option<Box<Lv2Instance>>,
+    known: Vec<f64>,
     /// The port a `patch:Set` reaches the UI on: the plug-in's output atom port when it has one.
     notify: Option<u32>,
     events: Arc<dyn EditorEvents>,
@@ -208,20 +252,48 @@ impl Editor {
         for (port, protocol, bytes) in written {
             if protocol == 0 {
                 let Some(v) = bytes.get(..4).and_then(|b| b.try_into().ok()).map(f32::from_ne_bytes) else { continue };
-                for (i, t) in self.targets.iter().enumerate() {
-                    if let Target::Port(p, scale) = t
-                        && *p == port
+                for i in 0..self.targets.len() {
+                    if let Some(&Target::Port(p, scale)) = self.targets.get(i)
+                        && p == port
                     {
-                        self.events.value(i, f64::from(v / *scale));
+                        self.wrote(i, f64::from(v / scale));
                     }
                 }
             } else if protocol == atom("eventTransfer")
                 && let Some((urid, v)) = patch_set(&bytes)
+                && let Some(i) = self.patch_index(urid)
             {
-                for (i, t) in self.targets.iter().enumerate() {
-                    if matches!(t, Target::Patch(u, _) if *u == urid) {
-                        self.events.value(i, v);
-                    }
+                self.wrote(i, v);
+            }
+        }
+    }
+
+    fn patch_index(&self, urid: u32) -> Option<usize> {
+        self.targets.iter().position(|t| matches!(t, Target::Patch(u, _) if *u == urid))
+    }
+
+    /// The UI wrote `value`: its instance takes it, and the app is told.
+    fn wrote(&mut self, index: usize, value: f64) {
+        if let Some(instance) = &mut self.instance {
+            instance.set_param(index, value);
+        }
+        if let Some(k) = self.known.get_mut(index) {
+            *k = value;
+        }
+        self.events.value(index, value);
+    }
+
+    /// Runs the UI's instance: values it changed on its own are told. `sent` is the parameter the
+    /// app just gave it, whose answer (rounded as the plug-in likes) is not an edit.
+    fn run_instance(&mut self, sent: Option<usize>) {
+        let Some(instance) = &mut self.instance else { return };
+        for (urid, value) in instance.run_silent() {
+            let Some(index) = self.patch_index(urid) else { continue };
+            let Some(known) = self.known.get_mut(index) else { continue };
+            if !same(*known, value) {
+                *known = value;
+                if sent != Some(index) {
+                    self.events.value(index, value);
                 }
             }
         }
@@ -256,10 +328,18 @@ impl Hosted for Editor {
             self.window.resize(w, h);
         }
         self.tell();
+        self.run_instance(None);
         !gone
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
+        if let Some(instance) = &mut self.instance {
+            instance.set_param(index, value);
+            if let Some(k) = self.known.get_mut(index) {
+                *k = value;
+            }
+            self.run_instance(Some(index));
+        }
         match self.targets.get(index) {
             Some(&Target::Port(port, scale)) => self.port_event(port, 0, &(value as f32 * scale).to_ne_bytes()),
             Some(&Target::Patch(urid, ty)) => {
@@ -297,6 +377,22 @@ fn post(job: Job) {
     UI_THREAD.post(job);
 }
 
+/// The features a UI is instantiated with: every one of `UI_FEATURES`, `instance-access` only
+/// with an instance to give.
+fn ui_features(parent: std::ffi::c_ulong, resize: &Resize, instance: Option<*mut c_void>) -> super::Features {
+    let mut features = features(1024, SAMPLE_RATE, ATOM_BUFFER);
+    let ui = "http://lv2plug.in/ns/extensions/ui#";
+    features.add(&format!("{ui}parent"), parent as usize as *mut c_void);
+    features.add(&format!("{ui}resize"), (resize as *const Resize).cast_mut().cast());
+    for name in ["idleInterface", "noUserResize", "fixedSize"] {
+        features.add(&format!("{ui}{name}"), std::ptr::null_mut());
+    }
+    if let Some(handle) = instance {
+        features.add(INSTANCE_ACCESS, handle);
+    }
+    features
+}
+
 pub(crate) fn open(
     bundle: Bundle,
     ui: UiInfo,
@@ -324,14 +420,26 @@ fn open_here(
         .find(|(u, _)| u == ui.uri.as_bytes())
         .map(|(_, d)| *d)
         .ok_or_else(|| format!("{} does not provide {}", ui.binary.display(), ui.uri))?;
-    let window = x11::Window::create(title, 640, 480)?;
+    let mut window = x11::Window::create(title, 640, 480)?;
+    if ui.fixed_size {
+        window.fix_size(640, 480);
+    }
+    // the instance shows the project's values before the UI reads it
+    let instance = if ui.instance_access {
+        let mut instance = Box::new(start_instance(bundle, d, SAMPLE_RATE, 2, EDITOR_BLOCK)?);
+        for (index, value) in values.iter().enumerate() {
+            instance.set_param(index, *value);
+        }
+        // what it puts out for these is its own reading of them, not an edit
+        instance.run_silent();
+        Some(instance)
+    } else {
+        None
+    };
     let asked: Box<Controller> = Box::default();
     let controller = (&*asked as *const Controller).cast_mut().cast::<c_void>();
     let resize = Box::new(Resize { handle: controller, ui_resize: resize_cb });
-    let mut features = features(1024, SAMPLE_RATE, ATOM_BUFFER);
-    features.add("http://lv2plug.in/ns/extensions/ui#parent", window.id() as usize as *mut c_void);
-    features.add("http://lv2plug.in/ns/extensions/ui#resize", (&*resize as *const Resize).cast_mut().cast());
-    features.add("http://lv2plug.in/ns/extensions/ui#idleInterface", std::ptr::null_mut());
+    let features = ui_features(window.id(), &resize, instance.as_ref().map(|i| i.handle));
     let mut bundle_path = bundle.bundle.to_string_lossy().into_owned();
     if !bundle_path.ends_with(std::path::MAIN_SEPARATOR) {
         bundle_path.push(std::path::MAIN_SEPARATOR);
@@ -352,7 +460,7 @@ fn open_here(
         // SAFETY: the UI's own function with a C string.
         unsafe { f(c"http://lv2plug.in/ns/extensions/ui#idleInterface".as_ptr()) }
     });
-    let targets = d
+    let targets: Vec<Target> = d
         .params
         .iter()
         .map(|prm| match bundle.param_ports().find(|p| p.symbol == prm.id) {
@@ -360,7 +468,7 @@ fn open_here(
             None => Target::Patch(map(&prm.id), bundle.value_types.iter().find(|(id, _)| *id == prm.id).map_or(ValueType::Float, |(_, t)| *t)),
         })
         .collect();
-    let atom_port = |input: bool| bundle.ports.iter().find(|p| p.kind == PortKind::Atom && p.input == input).map(|p| p.index);
+    let atom_port = |input: bool| bundle.ports.iter().find(|p| p.kind == PortKind::Atom && p.input == input && p.patch).map(|p| p.index);
     let mut editor = Editor {
         handle,
         descriptor,
@@ -368,6 +476,8 @@ fn open_here(
         asked,
         window,
         targets,
+        instance,
+        known: values.to_vec(),
         notify: atom_port(false).or_else(|| atom_port(true)),
         events: Arc::clone(&events),
         _features: features,
@@ -385,4 +495,20 @@ fn open_here(
         editor.set_param(index, *value);
     }
     Ok(Box::new(crate::editor::add(Box::new(editor), events, post)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_feature_discovery_accepts_is_passed_to_the_ui() {
+        let resize = Resize { handle: std::ptr::null_mut(), ui_resize: resize_cb };
+        let f = ui_features(1, &resize, Some(std::ptr::dangling_mut::<u8>().cast()));
+        // SAFETY: the URI strings the list owns.
+        let passed: Vec<&str> = f.list.iter().filter_map(|x| unsafe { CStr::from_ptr(x.uri) }.to_str().ok()).collect();
+        for wanted in crate::lv2::UI_FEATURES {
+            assert!(passed.contains(wanted), "{wanted} is accepted but not passed");
+        }
+    }
 }

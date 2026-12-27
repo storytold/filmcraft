@@ -34,9 +34,13 @@ struct UridMap {
 }
 
 struct Gain {
-    ports: [*mut f32; 8],
+    ports: [*mut f32; 9],
     trim_db: f32,
+    /// Set by the instance-access UI: the next block puts the trim out.
+    announce: bool,
     urids: [u32; 6],
+    /// atom:Sequence and atom:URID.
+    seq_urid: [u32; 2],
 }
 
 const SET: usize = 0;
@@ -67,7 +71,8 @@ unsafe extern "C" fn instantiate(_d: *const Descriptor, _sr: f64, _path: *const 
             m(c"urn:filmcraft:test-gain:trim"),
             m(c"http://lv2plug.in/ns/ext/atom#Object"),
         ];
-        Box::into_raw(Box::new(Gain { ports: [std::ptr::null_mut(); 8], trim_db: 0.0, urids })) as *mut c_void
+        let seq_urid = [m(c"http://lv2plug.in/ns/ext/atom#Sequence"), m(c"http://lv2plug.in/ns/ext/atom#URID")];
+        Box::into_raw(Box::new(Gain { seq_urid, ports: [std::ptr::null_mut(); 9], trim_db: 0.0, announce: false, urids })) as *mut c_void
     }
 }
 
@@ -126,6 +131,17 @@ unsafe extern "C" fn run(h: *mut c_void, n: u32) {
         let enabled = *g.ports[7] > 0.5;
         // a setting that brings latency, as a look-ahead does: twice as much below -18 dB
         *g.ports[6] = if gain_db < -18.0 { 2.0 * LATENCY } else { LATENCY };
+        // the notify port, in the bundles that declare one: a sequence of one patch:Set, or empty
+        let notify = g.ports[8] as *mut u32;
+        if !notify.is_null() {
+            let [set, property, value, float, trim, object] = g.urids;
+            let size: u32 = if std::mem::take(&mut g.announce) { 80 } else { 8 };
+            // sequence header and body header, then: time, atom header, object, two properties
+            let msg: [u32; 22] = [
+                size, g.seq_urid[0], 0, 0, 0, 0, 56, object, 0, set, property, 0, 4, g.seq_urid[1], trim, 0, value, 0, 4, float, g.trim_db.to_bits(), 0,
+            ];
+            std::ptr::copy_nonoverlapping(msg.as_ptr(), notify, (8 + size as usize) / 4);
+        }
         let k = if enabled { crate::db(gain_db + g.trim_db) } else { 1.0 };
         for ch in 0..2 {
             let src = std::slice::from_raw_parts(g.ports[ch], n as usize);
@@ -309,5 +325,87 @@ static UI_DESCRIPTOR: UiDescriptor = UiDescriptor {
 };
 
 pub fn ui_descriptor(index: u32) -> *const c_void {
-    if index == 0 { &UI_DESCRIPTOR as *const UiDescriptor as *const c_void } else { std::ptr::null() }
+    match index {
+        0 => &UI_DESCRIPTOR as *const UiDescriptor as *const c_void,
+        1 => &INSTANCE_UI_DESCRIPTOR as *const UiDescriptor as *const c_void,
+        _ => std::ptr::null(),
+    }
 }
+
+// The `instance-access` UI: it edits the instance it is handed. Told a gain of 10.5 it sets the
+// instance's trim to -12 dB itself, telling the host nothing; once the instance's trim is
+// -5.5 dB (the host's value reached it) it writes a gain of -1 dB.
+
+struct InstanceUi {
+    write: WriteFunction,
+    controller: *mut c_void,
+    instance: *mut Gain,
+    reported: bool,
+}
+
+unsafe extern "C" fn instance_ui_instantiate(
+    _d: *const UiDescriptor,
+    _plugin: *const c_char,
+    _path: *const c_char,
+    write: WriteFunction,
+    controller: *mut c_void,
+    _widget: *mut *mut c_void,
+    features: *const *const Feature,
+) -> *mut c_void {
+    let mut instance = std::ptr::null_mut::<Gain>();
+    let mut at = features;
+    unsafe {
+        while !(*at).is_null() {
+            let f = &**at;
+            if CStr::from_ptr(f.uri) == c"http://lv2plug.in/ns/ext/instance-access" {
+                instance = f.data.cast();
+            }
+            at = at.add(1);
+        }
+    }
+    if instance.is_null() {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(InstanceUi { write, controller, instance, reported: false })) as *mut c_void
+}
+
+unsafe extern "C" fn instance_ui_cleanup(h: *mut c_void) {
+    unsafe { drop(Box::from_raw(h as *mut InstanceUi)) };
+}
+
+unsafe extern "C" fn instance_ui_port_event(h: *mut c_void, port: u32, _size: u32, protocol: u32, buffer: *const c_void) {
+    let ui = unsafe { &mut *(h as *mut InstanceUi) };
+    if protocol == 0 && port == 4 && unsafe { (buffer as *const f32).read_unaligned() } == 10.5 {
+        let g = unsafe { &mut *ui.instance };
+        g.trim_db = -12.0;
+        g.announce = true;
+    }
+}
+
+unsafe extern "C" fn instance_ui_idle(h: *mut c_void) -> i32 {
+    let ui = unsafe { &mut *(h as *mut InstanceUi) };
+    if !ui.reported && unsafe { (*ui.instance).trim_db } == -5.5 {
+        ui.reported = true;
+        let gain = -1.0f32;
+        unsafe { (ui.write)(ui.controller, 4, 4, 0, (&gain as *const f32).cast()) };
+    }
+    0
+}
+
+static INSTANCE_IDLE: IdleInterface = IdleInterface { idle: instance_ui_idle };
+
+unsafe extern "C" fn instance_ui_extension_data(uri: *const c_char) -> *const c_void {
+    if unsafe { CStr::from_ptr(uri) } == c"http://lv2plug.in/ns/extensions/ui#idleInterface" {
+        &INSTANCE_IDLE as *const IdleInterface as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+static INSTANCE_UI_DESCRIPTOR: UiDescriptor = UiDescriptor {
+    uri: c"urn:filmcraft:test-gain#instance-ui".as_ptr(),
+    instantiate: instance_ui_instantiate,
+    cleanup: instance_ui_cleanup,
+    port_event: instance_ui_port_event,
+    extension_data: instance_ui_extension_data,
+};

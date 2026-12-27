@@ -96,6 +96,10 @@ pub(crate) struct Port {
     /// `lv2:sampleRate`: its default and bounds are fractions of the sample rate (the value the
     /// port gets is the fraction times the processing rate).
     pub sample_rate: bool,
+    /// Atom ports: takes `patch` messages (says so in `atom:supports`, or names no event type).
+    pub patch: bool,
+    /// `rsz:asLargeAs`: the symbol of the port whose buffer this one is at least as large as.
+    pub as_large_as: Option<String>,
 }
 
 /// A plug-in as its bundle describes it.
@@ -224,6 +228,12 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
         unit: if g.has(p, &lv2("portProperty"), &lv2("sampleRate")) { "× sample rate".to_string() } else { unit_symbol(g, p) },
         sample_rate: g.has(p, &lv2("portProperty"), &lv2("sampleRate")),
         optional: g.has(p, &lv2("portProperty"), &lv2("connectionOptional")),
+        patch: {
+            let supports = format!("{ATOM}supports");
+            let mut types = g.objects(p, &supports).filter_map(Node::iri).peekable();
+            types.peek().is_none() || types.any(|t| t.starts_with(PATCH_NS))
+        },
+        as_large_as: g.object(p, RSZ_AS_LARGE_AS).and_then(|n| n.text().or_else(|| n.iri().and_then(|i| i.rsplit(['#', '/']).next()))).map(str::to_string),
     })
 }
 
@@ -244,6 +254,22 @@ fn unit_symbol(g: &Graph, s: &Node) -> String {
         _ => "",
     }
     .to_string()
+}
+
+const PATCH_NS: &str = "http://lv2plug.in/ns/ext/patch#";
+const RSZ_AS_LARGE_AS: &str = "http://lv2plug.in/ns/ext/resize-port#asLargeAs";
+
+/// Raises each port's size to that of the port its `rsz:asLargeAs` names (chains included).
+fn resolve_as_large_as(ports: &mut [Port]) {
+    // sizes only grow and each pass carries them one link further, so a cycle ends too
+    for _ in 0..ports.len() {
+        let sizes: Vec<(String, usize)> = ports.iter().map(|p| (p.symbol.clone(), p.min_size)).collect();
+        for port in ports.iter_mut() {
+            if let Some(other) = port.as_large_as.as_ref().and_then(|s| sizes.iter().find(|x| x.0 == *s)) {
+                port.min_size = port.min_size.max(other.1);
+            }
+        }
+    }
 }
 
 /// The largest atom buffer a port may ask for (`rsz:minimumSize`).
@@ -355,10 +381,11 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
         }
         let mut ports: Vec<Port> = declared.iter().filter_map(|n| read_port(&g, n)).collect();
         ports.sort_by_key(|x| x.index);
+        resolve_as_large_as(&mut ports);
         let (mut params, mut value_types) = writable_params(&g, &p);
-        // `patch:writable` values are sent as messages on an input atom port: without one they
+        // `patch:writable` values are sent as messages on an input atom port that takes them: without one they
         // would never reach the plug-in, so they are not offered
-        if !ports.iter().any(|x| x.kind == PortKind::Atom && x.input) {
+        if !ports.iter().any(|x| x.kind == PortKind::Atom && x.input && x.patch) {
             params.clear();
             value_types.clear();
         }
@@ -409,6 +436,10 @@ impl Bundle {
                 "port {} {:?} {} {:?} {} {} {} {:?}\n",
                 p.index, p.kind, p.input, p.designation, p.min_size, p.optional, p.sample_rate, p.symbol
             ));
+            // only when it says so, so the layouts saved for other plug-ins still match
+            if p.kind == PortKind::Atom && !p.patch {
+                text.push_str("no patch\n");
+            }
         }
         for (uri, t) in &self.value_types {
             text.push_str(&format!("value {uri:?} {t:?}\n"));
@@ -532,7 +563,7 @@ const UI: &str = "http://lv2plug.in/ns/extensions/ui#";
 
 /// The features an X11 UI may require.
 #[cfg(target_os = "linux")]
-const UI_FEATURES: &[&str] = &[
+pub(crate) const UI_FEATURES: &[&str] = &[
     "http://lv2plug.in/ns/ext/urid#map",
     "http://lv2plug.in/ns/ext/urid#unmap",
     "http://lv2plug.in/ns/ext/options#options",
@@ -542,13 +573,22 @@ const UI_FEATURES: &[&str] = &[
     "http://lv2plug.in/ns/extensions/ui#idleInterface",
     "http://lv2plug.in/ns/extensions/ui#noUserResize",
     "http://lv2plug.in/ns/extensions/ui#fixedSize",
+    INSTANCE_ACCESS,
 ];
+
+/// The feature that hands a UI the plug-in instance it edits.
+#[cfg(target_os = "linux")]
+pub(crate) const INSTANCE_ACCESS: &str = "http://lv2plug.in/ns/ext/instance-access";
 
 /// A plug-in's X11 UI as its bundle describes it.
 #[cfg(target_os = "linux")]
 pub(crate) struct UiInfo {
     pub uri: String,
     pub binary: PathBuf,
+    /// It requires `instance-access`: it edits an instance of the plug-in directly.
+    pub instance_access: bool,
+    /// It asks that the user cannot resize its window.
+    pub fixed_size: bool,
 }
 
 /// The first X11 UI of plug-in `uri` in bundle `dir` that the host can run: a binary inside the
@@ -580,7 +620,11 @@ fn read_ui(dir: &Path, uri: &str) -> Option<UiInfo> {
         }
         let missing = g.objects(ui, &lv2("requiredFeature")).filter_map(Node::iri).any(|f| !UI_FEATURES.contains(&f));
         let binary = g.object(ui, &format!("{UI}binary")).or_else(|| g.object(ui, &lv2("binary"))).and_then(Node::iri).and_then(uri_to_path)?;
-        (!missing).then(|| ui.iri().map(|u| UiInfo { uri: u.to_string(), binary })).flatten()
+        let asks = |predicate: &str, feature: &str| g.objects(ui, &lv2(predicate)).filter_map(Node::iri).any(|f| f == feature);
+        let instance_access = asks("requiredFeature", INSTANCE_ACCESS);
+        let fixed_size =
+            ["noUserResize", "fixedSize"].iter().any(|f| asks("requiredFeature", &format!("{UI}{f}")) || asks("optionalFeature", &format!("{UI}{f}")));
+        (!missing).then(|| ui.iri().map(|u| UiInfo { uri: u.to_string(), binary, instance_access, fixed_size })).flatten()
     })
 }
 
@@ -656,6 +700,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert!(found.is_empty(), "{found:?}");
         assert!(refused.iter().any(|r| r.contains("100000000 bytes")), "{refused:?}");
+    }
+
+    #[test]
+    fn atom_ports_say_their_size_and_what_they_take() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-atoms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("Atoms.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n@prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n@prefix rsz: <http://lv2plug.in/ns/ext/resize-port#> .\n\
+             @prefix patch: <http://lv2plug.in/ns/ext/patch#> .\n@prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             <urn:test:p> a lv2:Parameter ; rdfs:range atom:Float .\n\
+             <urn:test:atoms> a lv2:Plugin ; lv2:binary <a.so> ; patch:writable <urn:test:p> ;\n\
+             lv2:port [ a atom:AtomPort , lv2:OutputPort ; lv2:index 0 ; lv2:symbol \"out\" ; rsz:asLargeAs \"in\" ] ,\n\
+             [ a atom:AtomPort , lv2:InputPort ; lv2:index 1 ; lv2:symbol \"in\" ; rsz:minimumSize 65536 ; atom:supports midi:MidiEvent ] .\n",
+        )
+        .unwrap();
+        let b = read_bundle(&dir).unwrap().remove(0);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(b.ports[0].min_size >= b.ports[1].min_size && b.ports[1].min_size > 0, "as large as the input it names");
+        assert!(b.ports[0].patch && !b.ports[1].patch);
+        assert!(b.params.is_empty(), "no input takes its messages");
     }
 
     #[cfg(unix)]

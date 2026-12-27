@@ -24,6 +24,21 @@ union Event {
     pad: [c_long; 24],
 }
 
+/// `XSizeHints`, for the flags of a minimum and a maximum size.
+#[derive(Default)]
+#[repr(C)]
+struct SizeHints {
+    flags: c_long,
+    /// x, y, width, height (obsolete).
+    geometry: [c_int; 4],
+    min: [c_int; 2],
+    max: [c_int; 2],
+    /// Increments, aspect ratios, base size and gravity.
+    rest: [c_int; 9],
+}
+
+const P_MIN_MAX_SIZE: c_long = (1 << 4) | (1 << 5);
+
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct ClientMessage {
@@ -67,6 +82,7 @@ struct Xlib {
     next_event: unsafe extern "C" fn(*mut Display, *mut Event) -> c_int,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     sync: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
+    set_normal_hints: unsafe extern "C" fn(*mut Display, c_ulong, *mut SizeHints),
     set_error_handler: unsafe extern "C" fn(Option<ErrorHandler>) -> Option<ErrorHandler>,
     _lib: libloading::Library,
 }
@@ -103,6 +119,7 @@ fn load() -> Option<Xlib> {
         next_event: symbol!(b"XNextEvent\0"),
         flush: symbol!(b"XFlush\0"),
         sync: symbol!(b"XSync\0"),
+        set_normal_hints: symbol!(b"XSetWMNormalHints\0"),
         set_error_handler: symbol!(b"XSetErrorHandler\0"),
         _lib: lib,
     })
@@ -161,6 +178,8 @@ pub(crate) struct Window {
     protocols: c_ulong,
     delete: c_ulong,
     gone: bool,
+    /// The user cannot resize it (its plug-in asked so).
+    fixed: bool,
 }
 
 impl Window {
@@ -199,7 +218,7 @@ impl Window {
         }
         // SAFETY: as above. Synced, so that a plug-in's own connection finds the window.
         unsafe { (x.sync)(display, 0) };
-        Ok(Window { x, display, window, protocols, delete, gone: false })
+        Ok(Window { x, display, window, protocols, delete, gone: false, fixed: false })
     }
 
     /// The window's id: the parent a plug-in embeds its editor in.
@@ -207,7 +226,19 @@ impl Window {
         self.window
     }
 
+    /// Holds the window at `width` × `height`, and at what later resizes give it.
+    pub(crate) fn fix_size(&mut self, width: u32, height: u32) {
+        self.fixed = true;
+        self.resize(width, height);
+    }
+
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
+        if self.fixed {
+            let size = [width.clamp(1, 16_384) as c_int, height.clamp(1, 16_384) as c_int];
+            let mut hints = SizeHints { flags: P_MIN_MAX_SIZE, min: size, max: size, ..SizeHints::default() };
+            // SAFETY: our open display and window; `hints` is laid out as `XSizeHints`.
+            unsafe { (self.x.set_normal_hints)(self.display, self.window, &mut hints) };
+        }
         // SAFETY: our open display and window.
         unsafe {
             (self.x.resize_window)(self.display, self.window, width.clamp(1, 16_384), height.clamp(1, 16_384));

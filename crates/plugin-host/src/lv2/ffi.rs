@@ -336,6 +336,13 @@ fn patch_urids() -> [u32; 12] {
     ]
 }
 
+/// Which atom port (counted among them) parameter messages go to: an input that takes them, the
+/// `lv2:control` one first.
+fn control_atom(ports: &[super::Port]) -> Option<usize> {
+    let atoms = || ports.iter().filter(|p| p.kind == PortKind::Atom).enumerate().filter(|(_, p)| p.input && p.patch);
+    atoms().find(|(_, p)| p.designation == Designation::Control).or_else(|| atoms().next()).map(|(i, _)| i)
+}
+
 /// The atom ports' buffers in port order, with whether each is an input. Each is sized by its own
 /// port, so one port's large `rsz:minimumSize` does not grow the others.
 fn atom_buffers(ports: &[super::Port]) -> Vec<(Vec<u64>, bool)> {
@@ -345,6 +352,10 @@ fn atom_buffers(ports: &[super::Port]) -> Vec<(Vec<u64>, bool)> {
 }
 
 pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+    start_instance(b, d, sample_rate, channels, max_block).map(|i| Box::new(i) as Box<dyn PluginInstance>)
+}
+
+fn start_instance(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Lv2Instance, String> {
     let lib = open(&b.binary)?;
     let descriptor = find_descriptor(&lib, &b.uri).ok_or_else(|| format!("{} does not provide {}", b.binary.display(), b.uri))?;
     let atom_size = b.ports.iter().filter(|p| p.kind == PortKind::Atom).map(|p| p.min_size).max().unwrap_or(0).max(ATOM_BUFFER);
@@ -375,7 +386,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         controls: vec![0.0; b.ports.iter().filter(|p| p.kind == PortKind::Control).count()].into_boxed_slice(),
         latency_port: None,
         atoms: atom_buffers(&b.ports),
-        control_atom: None,
+        control_atom: control_atom(&b.ports),
         _other: Vec::new(),
         targets: Vec::new(),
         pending: Vec::with_capacity(d.params.len()),
@@ -420,9 +431,6 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
             PortKind::Atom => {
                 let i = at;
                 at += 1;
-                if p.input && (p.designation == Designation::Control || inst.control_atom.is_none()) {
-                    inst.control_atom = Some(i);
-                }
                 inst.atoms[i].0.as_mut_ptr().cast()
             }
             PortKind::Cv => {
@@ -460,7 +468,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
     let mut silence2 = vec![0.0f32; n];
     inst.process(&mut [&mut silence, &mut silence2]);
     inst.latency = inst.latency_port.map_or(0, |i| inst.controls[i].clamp(0.0, MAX_LATENCY) as usize);
-    Ok(Box::new(inst))
+    Ok(inst)
 }
 
 impl Lv2Instance {
@@ -672,6 +680,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parameter_messages_go_to_the_input_that_takes_them() {
+        let port = |input: bool, patch: bool| super::super::Port {
+            index: 0,
+            kind: super::super::PortKind::Atom,
+            input,
+            symbol: "a".into(),
+            name: "A".into(),
+            default: 0.0,
+            min: 0.0,
+            max: 1.0,
+            designation: super::super::Designation::None,
+            min_size: 0,
+            patch,
+            as_large_as: None,
+            toggled: false,
+            integer: false,
+            enumeration: Vec::new(),
+            unit: String::new(),
+            optional: false,
+            sample_rate: false,
+        };
+        // a MIDI-only input before the one that takes patch messages
+        assert_eq!(control_atom(&[port(true, false), port(false, true), port(true, true)]), Some(2));
+        assert_eq!(control_atom(&[port(true, false)]), None);
+    }
+
+    #[test]
     fn an_executable_identity_does_not_wait_for_a_library_loading() {
         // a scan holds the library list while a library loads (its initialisers may be slow)
         let held = libraries().lock().unwrap_or_else(|e| e.into_inner());
@@ -698,6 +733,8 @@ mod tests {
             max: 1.0,
             designation: super::super::Designation::None,
             min_size: 0,
+            patch: true,
+            as_large_as: None,
             toggled: false,
             integer: false,
             enumeration: Vec::new(),
@@ -727,6 +764,8 @@ mod tests {
             integer: false,
             enumeration: Vec::new(),
             unit: String::new(),
+            patch: true,
+            as_large_as: None,
             optional: false,
             sample_rate: false,
         };
