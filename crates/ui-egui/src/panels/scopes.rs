@@ -157,8 +157,8 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
         (out.source == source && out.pq == pq).then(|| (ScopeFrame { signal: out.signal.clone(), key, pq, space, exact: key == wanted }, out.measured))
     });
     let (cached, current) = kept.map_or((None, None), |(s, m)| (Some(s), Some(m)));
-    // The render last handed to the worker for this slot, queued or running as well as finished:
-    // a stand-in is never older than it, or an older measurement queued behind a newer one would
+    // The render last handed to the worker for this slot, while it is queued or running: a
+    // stand-in is never older than it, or an older measurement queued behind a newer one would
     // replace it and move the signal backwards.
     let asked_id = egui::Id::unique(("scope-signal-asked", slot));
     let asked = || ctx.data(|d| d.get_temp::<((u64, filmcraft_project::ItemId), FrameKey, bool)>(asked_id));
@@ -197,9 +197,13 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
                 && k.revision >= floor
                 && k.revision.saturating_add(crate::frames::PLAYING_REVISION_LAG) >= rev
         });
-        // The render the worker was last asked to measure in this document (its signal is
-        // `cached` once done), else the one it last measured, unless from a later revision.
-        let asked = asked().filter(|(s, _, pq)| *s == source && !*pq).map(|(_, m, _)| m);
+        // The render the worker was last asked to measure in this document while work for the
+        // slot is still queued or running (once it is idle its newest result, `cached`, says what
+        // was measured: a request the worker took as already running or done may never have
+        // replaced a queued one for another frame), else the one it last measured, unless from a
+        // later revision.
+        let outstanding = app.scope_worker.busy(&wslot);
+        let asked = asked().filter(|(s, _, pq)| outstanding && *s == source && !*pq).map(|(_, m, _)| m);
         let current = asked.or(current).filter(|m| m.revision <= rev);
         if let Some((measured, img)) = newest_cached(shown, own, current, |k| app.frames.get(k)) {
             note_asked(measured, false);
