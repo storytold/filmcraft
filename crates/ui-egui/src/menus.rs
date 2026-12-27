@@ -736,6 +736,30 @@ fn route(
     result
 }
 
+/// View ▸ Zoom In / Zoom Out / Zoom to Sequence: a focused monitor zooms its own time ruler, else the
+/// zoom commands reach the Timeline's view (#7197).
+fn view_zoom(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+    use craft::timeline::ui::view::TimeCommand;
+    let command = match id {
+        "view.zoomIn" => TimeCommand::ZoomIn,
+        "view.zoomOut" => TimeCommand::ZoomOut,
+        _ => TimeCommand::Fit,
+    };
+    let monitor = match app.ui.focused {
+        PanelKind::Program => Some(crate::panels::monitor::Which::Program),
+        PanelKind::Source => Some(crate::panels::monitor::Which::Source),
+        _ => None,
+    };
+    if let Some(which) = monitor {
+        return if crate::panels::monitor_time::zoom_time(app, ctx, which, command) { Ok(Value::Null) } else { Err("there is no Timeline to zoom".into()) };
+    }
+    let fired = craft::ui::runtime::commands::fire(ctx, command, craft::ui::runtime::commands::FireSource::Menu);
+    if !fired {
+        return Err("there is no Timeline to zoom".into());
+    }
+    Ok(Value::Null)
+}
+
 fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -1150,19 +1174,7 @@ fn route_command(
             app.playback.looping = !app.playback.looping;
             return Ok(json!({"loop": app.playback.looping}));
         }
-        "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
-            use craft::timeline::ui::view::TimeCommand;
-            let command = match id {
-                "view.zoomIn" => TimeCommand::ZoomIn,
-                "view.zoomOut" => TimeCommand::ZoomOut,
-                _ => TimeCommand::Fit,
-            };
-            let fired = craft::ui::runtime::commands::fire(ctx, command, craft::ui::runtime::commands::FireSource::Menu);
-            if !fired {
-                return Err("there is no Timeline to zoom".into());
-            }
-            return Ok(Value::Null);
-        }
+        "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => return view_zoom(app, ctx, id),
         // the whole interface back to Settings ▸ Appearance ▸ UI Scale, after Ctrl+Plus or a mouse
         // mapped to page zoom scaled it (#2253)
         "view.resetInterfaceZoom" => {

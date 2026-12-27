@@ -19,6 +19,10 @@ Tests: `crates/engine/src/keyboard_tests.rs` (no key used twice in one scope; be
 keyboard commands, with undo) and `crates/ui-egui/tests/it/keyboard_ui.rs` (no dangling ids in the
 tables, no conflicts in FilmCraft Default or the Premiere preset, keys pressed in the headless app).
 
+## Zoom keys and the focused panel
+
+With the Program or Source Monitor focused, `=` and `-` zoom that monitor's time ruler and `\` fits it, leaving the Timeline's zoom untouched. The timeline strip under another monitor keeps its own view. With the Timeline focused, the same keys zoom the Timeline. View ▸ Zoom In, Zoom Out and Zoom to Sequence follow the focused panel the same way. Test: `zoom_keys_follow_the_focused_monitor_rather_than_the_timeline` in `crates/ui-egui/tests/it/keyboard_ui.rs`.
+
 ## Edit (A B T, F9 F10)
 
 Choose **Edit ▸ Keyboard Shortcuts… ▸ Edit (A B T, F9 F10)** for a layout based on
