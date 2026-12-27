@@ -261,14 +261,14 @@ fn transcode_with_file(
 
 /// An output created exclusively while choosing its name. Unless kept after a successful
 /// transcode, dropping it removes only that file (including on a cancelled or rejected job).
-struct ReservedOutput {
+pub(crate) struct ReservedOutput {
     path: PathBuf,
     file: Option<Arc<std::fs::File>>,
     keep: bool,
 }
 
 impl ReservedOutput {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -276,7 +276,7 @@ impl ReservedOutput {
         self.file.clone()
     }
 
-    fn preserve(&mut self) {
+    pub(crate) fn preserve(&mut self) {
         self.keep = true;
     }
 }
@@ -296,7 +296,7 @@ impl Drop for ReservedOutput {
 }
 
 /// Reserve a numbered output name without following a later replacement of its pathname.
-fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
+pub(crate) fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     let mut n = 1;
     loop {

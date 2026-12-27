@@ -288,7 +288,7 @@ fn side_by_side<T: Copy + Default>(a: &[T], b: &[T], w: usize, h: usize) -> Vec<
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
-fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run) -> CommandSpec {
+pub(crate) fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run) -> CommandSpec {
     CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 fn query(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
@@ -343,7 +343,7 @@ fn is_360_item(s: &Session, item: ItemId) -> bool {
 /// The clip a 360 command addresses: `clip` when named and on the active sequence, else the
 /// first selected 360 clip, else the first selected clip (the commands then say what a clip
 /// that is not a 360 one takes).
-fn clip_target(s: &Session, p: &Value) -> Option<ClipId> {
+pub(crate) fn clip_target(s: &Session, p: &Value) -> Option<ClipId> {
     if let Some(c) = clip_p(p, "clip") {
         return s.active_sequence().and_then(|q| q.find_item(c).map(|_| c));
     }
@@ -360,7 +360,7 @@ fn clip_target(s: &Session, p: &Value) -> Option<ClipId> {
     fallback
 }
 
-fn has_360(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn has_360(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     let q = s.active_sequence().ok_or("no sequence is open")?;
     let any = s.state.selection.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| is_360_item(s, it.item)));

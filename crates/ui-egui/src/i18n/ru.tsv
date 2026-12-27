@@ -3797,6 +3797,7 @@
 	360 Copy Keyframe	Копировать ключевой кадр 360
 	360 Paste Keyframe	Вставить ключевой кадр 360
 	360 Move Keyframe	Переместить ключевой кадр 360
+	Bake 360…	Запечь 360…
 # The Reframe panel's and the monitor's 360 row: the view presets
 	Front	Вид спереди
 	Back	Вид сзади

@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod autosave;
+pub mod bake;
 pub mod captions;
 pub mod clip_ops;
 pub mod color;
@@ -732,6 +733,8 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
+    /// 360 bakes whose master has not been imported into the project yet.
+    pub bake_jobs: Vec<bake::PendingBake>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: media_watch::PendingReads,
@@ -918,6 +921,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
+            bake_jobs: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
             media_revisions: Default::default(),
@@ -1027,6 +1031,7 @@ impl Session {
         masks::poll(self);
         scene_detect::poll(self);
         stabilizer::poll(self);
+        bake::poll(self);
         self.poll_reads();
         transcript::poll(self);
         export_tools::pump_queue(self, false);
@@ -1154,6 +1159,11 @@ impl Session {
                 stabilizer::cancel_job(self, job);
             }
             stabilizer::poll(self);
+        }
+        // Likewise, a finished 360 bake is imported into the project before the next headless
+        // command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
+        if self.exec_depth == 0 && !self.bake_jobs.is_empty() {
+            bake::poll(self);
         }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {

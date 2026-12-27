@@ -54,7 +54,7 @@ pub struct PendingStabilizer {
 }
 
 /// A worker's progress/status text, refused once [`poll`] has published the terminal status.
-fn write_status(status: &Mutex<String>, settled: &AtomicBool, text: impl FnOnce() -> String) {
+pub(crate) fn write_status(status: &Mutex<String>, settled: &AtomicBool, text: impl FnOnce() -> String) {
     let mut current = status.lock().unwrap_or_else(|e| e.into_inner());
     if !settled.load(Ordering::Relaxed) {
         *current = text();

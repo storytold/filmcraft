@@ -1,10 +1,11 @@
 # 360° video (Insta360)
 
-Status: implemented through phase 5 of the port plan (2026-12-27): recognition and proxies, live
+Status: implemented through phase 6 of the port plan (2026-12-27): recognition and proxies, live
 reprojection, the Reframe panel, the monitor's 360 row, view presets, Reorient, the Flat output
-size, the view's keyframes as a working set, and the stabilization's own effect — the recording's
-gyro stream stabilizing the live view (FlowState and its types, Direction Lock, Horizon Lock).
-Tiny Planet / Crystal Ball, per-model lens calibration and the bake are later phases (below).
+size, the view's keyframes as a working set, the stabilization's own effect — the recording's
+gyro stream stabilizing the live view (FlowState and its types, Direction Lock, Horizon Lock) —
+and the bake: the MediaSDK stitching a recording into an equirectangular master in the
+background. Tiny Planet / Crystal Ball and per-model lens calibration are later phases (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -18,6 +19,8 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The clip's view model (`Insta360Interpret`, `Param` angles, `ViewPose`, `pose_at`) | `crates/project/src/insta360.rs`, stored per clip as `TrackItem::insta360` |
 | The live reprojection (GPU `FxOp::Reproject`, the fused layout, the output size) | `crates/render`, `crates/gpu` (`fx.wgsl`) |
 | The commands and the preset table | `crates/engine/src/insta360.rs` |
+| The bake job (the stitch, its progress, the import of the master) | `crates/engine/src/bake.rs` |
+| The bake helper process (the SDK in its own address space) | `crates/mediasdk/src/bin/mediasdk_bake.rs` |
 | The gyro track (quat math, IMU integration, smoothing) | `crates/media/src/gyro.rs`; filled from the `metadatasdk` IMU stream at import and lazily by the stabilization commands (`crates/engine/src/insta360.rs`) |
 | The stabilization correction | `crates/project/src/insta360.rs` (`stab_correction`), applied by the warp as `ViewPose.stab` |
 | The Reframe panel | `crates/ui-egui/src/panels/reframe.rs` (`PanelKind::Reframe`) |
@@ -25,7 +28,7 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
 | The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
 | A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
 from before the feature loads unchanged. The media-level `Interpretation::insta360` stays as the
@@ -73,7 +76,8 @@ a keyframe at clip time; drags run it merged so one gesture is one undo step), `
 `clip.360HorizonLock`, `clip.360Stabilization`, `clip.360Distortion`,
 `clip.360KeyframeAdd` / `Remove` / `Prev` / `Next`, the phase-4 keyframe set — `clip.360KeyframeClear`,
 `clip.360ApplyWhole`, `clip.360KeyframeCopy` / `Paste` / `Move` — and the `clip.360Info` query the
-panel, the row and the strip's lane read. Reorient lives **outside** the keyframed `Param` angles:
+panel, the row and the strip's lane read. `clip.360Bake` (in `crates/engine/src/bake.rs`) starts
+the MediaSDK's stitch of the recording. Reorient lives **outside** the keyframed `Param` angles:
 keyframes never overwrite it, and the view's `pose_at` adds it to whatever the keys say.
 
 ## The view's keyframes (phase 4)
@@ -132,14 +136,42 @@ time); the media-level fallback view stays unstabilized — it carries no flags.
 Direction Lock with it. `bake_request` in `crates/engine/src/insta360.rs` maps the two flags onto
 the MediaSDK's `StitchRequest` for the phase-6 bake.
 
+## The bake (phase 6)
+
+`clip.360Bake` (Clip ▸ 360 Video) hands the clip's recording to the MediaSDK and stitches it
+into an equirectangular `.mp4` master in the background — the stabilizer's job shape: a `Job`
+with the SDK's own 0..=100 percent as its progress, `jobs.cancel` cancelling the stitch, and
+`bake::poll` (before every headless command and on every UI frame) importing the finished file
+into the project, giving it the equirect 360 interpretation and publishing the job's result. A
+stopped or failed bake removes the file it reserved; a replaced document discards the bake.
+
+- The request is [`bake_request`](../../crates/engine/src/insta360.rs)'s: the clip's own
+  interpretation carries the stabilization (FlowState, Direction Lock), the picture settings
+  follow the probe's conventions. `stitchType` picks the SDK's stitcher
+  (`template` / `optFlow` / `dynamicStitch` / `aiStitch`, default optical flow); `wait` runs the
+  job to its end on the calling thread (the CLI and the tests). The output size follows the
+  recording's own picture — a packed 2:1 keeps its size, a square single lens doubles into 2:1 —
+  because the SDK refuses an unset size.
+- The stitch runs in `mediasdk_bake.exe` ([`crates/mediasdk/src/bin/mediasdk_bake.rs`](../../crates/mediasdk/src/bin/mediasdk_bake.rs))
+  beside the executable that asked, over a `PROGRESS`/`INFO`/`OK`/`ERROR` stdout protocol: the
+  SDK's GPU contexts and its teardown are process-fatal when they share an address space with
+  the editor's (wgpu, Media Foundation), so an abort must cost the job, never the app, and
+  cancel is the engine killing the helper. With no helper beside the executable — the tests, a
+  bare CLI — the engine stitches in-process instead. Build it a release (`build360.bat build -p
+  filmcraft-mediasdk --bin mediasdk_bake --release`) and copy it beside the editor.
+- The output goes to the `destination` folder when given, else the project's Captured and
+  Generated scratch folder's `Bakes`, else a `Bakes` folder next to the recording, under the
+  recording's own name with a `_360` suffix, numbered on a collision — the proxies' convention.
+- The imported master reads as `ViewMode::Equirect` (the whole sphere filling the frame): a Flat
+  view over a baked master is the phase-7 calibration's work. The master rides as ordinary media;
+  it carries no gyro, so a bake bakes in the stabilization the recording's own flags asked for.
+
 ## Hooks the later phases build on
 
-- **Phase 6 (bake and export):** `bake_request` already maps a clip's interpretation onto the
-  SDK's `StitchRequest` (the stabilization flags, the picture settings at defaults); the bake job
-  and the export read the same interpretation `clip.360Output` resizes the live reprojection with.
 - **Phase 7 (polish):** `ViewMode` is `Flat | Equirect` today; Tiny Planet and Crystal Ball extend
   it, and the generic equidistant calibration (`calib_max_angle_deg`, the X3's 95°) yields to
-  per-model XML profiles.
+  per-model XML profiles. A Flat view over a baked equirect master is the same calibration's
+  work (sampling the equirect picture back into a perspective).
 
 ## Checking it by hand
 
