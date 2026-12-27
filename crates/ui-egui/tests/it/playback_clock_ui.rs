@@ -178,6 +178,81 @@ fn program_playback_status_is_a_dot_that_also_tells_most_frames_dropping() {
     }
 }
 
+/// After Stop the dot goes on telling how the sequence's last play went, until its next play starts. Each sequence has
+/// its own, and a play stopped before its clock started has nothing to tell.
+#[test]
+fn program_playback_status_stays_after_stop_for_each_sequence() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    /// The names of the status dots shown.
+    fn status(d: &mut Driver) -> Vec<String> {
+        d.frames(3);
+        let names = ["Playing in time", "Dropping frames", "Dropping most frames", "Last play:"];
+        d.harness.query_all(By::new()).filter_map(|n| n.accesskit_node().label()).filter(|l| names.iter().any(|name| l.starts_with(name))).collect()
+    }
+    /// Count frames of the running play, without stepping the window.
+    fn count(d: &mut Driver, frames: std::ops::Range<i64>, exact: bool) {
+        frames.for_each(|frame| d.harness.state_mut().playback.meter.refresh(frame, exact));
+    }
+    fn play(d: &mut Driver) {
+        d.harness.state_mut().play(1.0);
+    }
+    fn stop(d: &mut Driver) {
+        d.harness.state_mut().stop();
+    }
+
+    let mut d = Driver::demo();
+    assert!(status(&mut d).is_empty(), "nothing has played yet");
+    let first = d.app().session.state.active_sequence.unwrap().0;
+
+    // stopped before the first picture was up: no frame was dropped, and there is nothing to tell
+    play(&mut d);
+    count(&mut d, 0..1, false);
+    stop(&mut d);
+    assert!(status(&mut d).is_empty(), "a play that never started");
+
+    play(&mut d);
+    count(&mut d, 0..200, true);
+    count(&mut d, 200..201, false);
+    count(&mut d, 201..210, true);
+    stop(&mut d);
+    assert_eq!(status(&mut d), ["Last play: dropped frames"]);
+
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    let other = d.app().session.state.active_sequence.unwrap().0;
+    assert!(status(&mut d).is_empty(), "the new sequence has not played");
+    play(&mut d);
+    count(&mut d, 0..100, true);
+    stop(&mut d);
+    assert_eq!(status(&mut d), ["Last play: in time"]);
+    d.exec("sequence.open", json!({"item": first}));
+    assert_eq!(status(&mut d), ["Last play: dropped frames"], "the first sequence keeps its own");
+
+    // the next play starts clean, and most of its frames drop
+    d.exec("sequence.open", json!({"item": other}));
+    play(&mut d);
+    assert_eq!(d.app().playback.meter.counts(), (0, 0));
+    count(&mut d, 0..100, false);
+    // another sequence switched in under the running play: the result of the one that played is kept
+    d.exec("sequence.open", json!({"item": first}));
+    d.frames(3);
+    assert!(d.app().playback.playing, "the play goes on");
+    assert!(d.app().playback.meter.counts().1 < 90, "and is counted afresh for the sequence switched in");
+    stop(&mut d);
+    d.exec("sequence.open", json!({"item": other}));
+    assert_eq!(status(&mut d), ["Last play: dropped most frames"]);
+
+    d.exec("sequence.open", json!({"item": first}));
+    play(&mut d);
+    count(&mut d, 0..100, true);
+    stop(&mut d);
+    assert_eq!(status(&mut d), ["Last play: in time"]);
+    // another project says nothing of the one before it, whose ids it may share
+    d.exec("file.openDemoProject", json!({"force": true}));
+    assert!(status(&mut d).is_empty(), "a newly opened project has not played");
+}
+
 /// The status slot keeps its width whatever the time field's: a short display format (frames) leaves it as wide as the
 /// default one does.
 #[test]

@@ -1474,6 +1474,16 @@ impl PlaybackMeter {
         }
     }
 
+    /// Whether this play has a frame to tell about.
+    pub(crate) fn counted(&self) -> bool {
+        self.counts() != (0, 0)
+    }
+
+    /// Leave the frame now due out of the count: its play was stopped before its clock started.
+    pub(crate) fn discard_current(&mut self) {
+        self.current = None;
+    }
+
     /// Continue from `frame` without counting what happened since the last refresh (the window
     /// was hidden, so nothing could be shown).
     pub fn resync(&mut self, frame: i64, exact: bool) {
@@ -1492,6 +1502,52 @@ impl PlaybackMeter {
         match self.current {
             Some((_, true)) => (self.shown + 1, self.dropped),
             _ => (self.shown, self.dropped),
+        }
+    }
+}
+
+/// Which play the Program [`PlaybackMeter`] counts, and how each other sequence's last play went, so the playback status
+/// can still tell it after Stop. It covers the open project only and is not saved.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlaybackResults {
+    /// The `document_epoch` the results belong to.
+    document: u64,
+    /// The sequence whose play the meter counts; `None` for a play no sequence's status tells about.
+    metered: Option<ItemId>,
+    last: HashMap<ItemId, PlaybackHealth>,
+}
+
+impl PlaybackResults {
+    /// The meter is about to start over, on a play of `sequence` in `document`: keep what `meter` holds for the sequence
+    /// it counted, and forget `sequence`'s earlier play.
+    pub(crate) fn begin(&mut self, document: u64, sequence: Option<ItemId>, meter: &PlaybackMeter) {
+        if self.document != document {
+            self.last.clear();
+        } else if let Some(metered) = self.metered
+            && meter.counted()
+        {
+            self.last.insert(metered, meter.health());
+        }
+        self.document = document;
+        self.metered = sequence;
+        if let Some(sequence) = sequence {
+            self.last.remove(&sequence);
+        }
+    }
+
+    /// Whether the meter counts a play of another sequence than `sequence`: the sequence was switched under a play.
+    pub(crate) fn counts_another(&self, document: u64, sequence: ItemId) -> bool {
+        self.metered.is_some_and(|metered| (self.document, metered) != (document, sequence))
+    }
+
+    /// How the last play of `sequence` went, `None` when it has had none that counted a frame.
+    pub(crate) fn last(&self, document: u64, sequence: ItemId, meter: &PlaybackMeter) -> Option<PlaybackHealth> {
+        if self.document != document {
+            None
+        } else if self.metered == Some(sequence) {
+            meter.counted().then(|| meter.health())
+        } else {
+            self.last.get(&sequence).copied()
         }
     }
 }

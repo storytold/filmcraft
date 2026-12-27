@@ -170,6 +170,8 @@ pub struct Playback {
     pub audio_stats: std::sync::Arc<play_ahead::AudioStats>,
     /// Shown / dropped frame accounting for the current (or last) play.
     pub meter: frames::PlaybackMeter,
+    /// Whose play `meter` counts, and how the other sequences' last plays went.
+    pub(crate) results: frames::PlaybackResults,
     /// Waiting for the first frames before starting the clock: when the wait began (monotonic host time,
     /// s; negative = not yet stamped), and whether the Program monitor has them ready.
     pub preroll: Option<f64>,

@@ -308,22 +308,25 @@ impl craft::ui::primitives::Glyph for PlaybackDot {
     }
 }
 
-/// The playback status: a dot whose accessible name and tooltip are the translated status.
-fn playback_status(health: PlaybackHealth) -> craft::ui::display::Icon<'static> {
+/// The playback status: a dot whose accessible name and tooltip are the translated status, of the running play while
+/// `playing`, else of the last one.
+fn playback_status(health: PlaybackHealth, playing: bool) -> craft::ui::display::Icon<'static> {
     use craft::theme::variant::Tone;
     use craft::ui::primitives::IconSpec;
 
-    let (label, dot, tone) = match health {
-        PlaybackHealth::InTime => (tl!("Playing in time"), &PlaybackDot::Full, Tone::Good),
-        PlaybackHealth::Dropping => (tl!("Dropping frames"), &PlaybackDot::Pointed, Tone::Warn),
-        PlaybackHealth::DroppingMost => (tl!("Dropping most frames"), &PlaybackDot::Empty, Tone::Bad),
+    let (now, last, dot, tone) = match health {
+        PlaybackHealth::InTime => (tl!("Playing in time"), tl!("Last play: in time"), &PlaybackDot::Full, Tone::Good),
+        PlaybackHealth::Dropping => (tl!("Dropping frames"), tl!("Last play: dropped frames"), &PlaybackDot::Pointed, Tone::Warn),
+        PlaybackHealth::DroppingMost => (tl!("Dropping most frames"), tl!("Last play: dropped most frames"), &PlaybackDot::Empty, Tone::Bad),
     };
+    let label = if playing { now } else { last };
     craft::ui::display::Icon::new(IconSpec::glyph(dot)).label(label).tone(tone)
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
 /// and the view choices between them, on a centred line of their own when the three do not fit one line. The Program
-/// bar also holds the playback status, a dot, in a slot after the current time. It stands close under the picture and
+/// bar also holds the playback status, a dot, in a slot after the current time: that of the running play, and after Stop
+/// that of the sequence's last play. It stands close under the picture and
 /// over the strip, as production's controls row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
     let mut slot = None;
@@ -333,16 +336,23 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             if which == Which::Program {
                 // Keep the row the same size through Play, drops and Stop. Reflowing the
                 // bar on Stop costs a layout pass while the audio meters are settling.
-                let dot = playback_status(PlaybackHealth::default()).measure_in(ui, craft::behavior::Proposal::Ideal).x;
+                let dot = playback_status(PlaybackHealth::default(), true).measure_in(ui, craft::behavior::Proposal::Ideal).x;
                 slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(dot, field.y)));
             }
         }
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),
     });
-    if let Some(rect) = slot
-        && app.program_playing()
-    {
-        playback_status(app.playback.meter.health()).show_at(ui, rect);
+    if let Some(rect) = slot {
+        let playing = app.program_playing();
+        let health = if playing {
+            Some(app.playback.meter.health())
+        } else {
+            let sequence = app.session.state.active_sequence;
+            sequence.and_then(|sequence| app.playback.results.last(app.session.document_epoch, sequence, &app.playback.meter))
+        };
+        if let Some(health) = health {
+            playback_status(health, playing).show_at(ui, rect);
+        }
     }
 }

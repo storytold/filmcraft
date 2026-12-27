@@ -168,6 +168,14 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.monitor_inexact = true;
     }
     if playing {
+        // a sequence switched under a running Program play: what follows is counted as a play of the new one
+        if which == Which::Program
+            && let Some(sequence) = app.session.state.active_sequence
+            && app.playback.results.counts_another(app.session.document_epoch, sequence)
+        {
+            app.playback.results.begin(app.session.document_epoch, Some(sequence), &app.playback.meter);
+            app.playback.meter.start(app.playback.speed);
+        }
         let clock = if which == Which::Program { &mut app.playback } else { &mut app.source_playback.clock };
         if std::mem::take(&mut clock.hidden) {
             clock.meter.resync(frame, exact);
