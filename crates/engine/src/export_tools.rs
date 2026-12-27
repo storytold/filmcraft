@@ -867,9 +867,12 @@ pub struct QueueItem {
     pub error: Option<String>,
     /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
     pub reached: Option<f64>,
-    /// The files its last run left ([`queue_replaces`]).
+    /// The files at its names as its last run began.
     #[serde(skip)]
-    pub left: Vec<ReplacedFile>,
+    pub(crate) before: Vec<ReplacedFile>,
+    /// The files its runs wrote, as the last one left them ([`queue_replaces`]).
+    #[serde(skip)]
+    pub(crate) left: Vec<ReplacedFile>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -982,10 +985,12 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     discard_sidecar(s, true, Some(&sidecar));
                 }
             }
-            // what is there when its run ends is the item's own: the app need not ask before a retry writes it again
-            let it = &s.export_queue.items[i];
-            let left = ReplacedFile::beside(s, &it.settings.path, replaced_files(s, &it.project, it.sequence, &it.settings));
-            s.export_queue.items[i].left = left;
+            // what its run wrote is the item's own: the app need not ask before a retry writes it again. A run that ended
+            // before it wrote leaves the file that was there
+            let mut left = ReplacedFile::of(s, &s.export_queue.items[i]);
+            let it = &mut s.export_queue.items[i];
+            left.retain(|file| !it.before.contains(file) || it.left.contains(file));
+            it.left = left;
             finished_any = true;
         }
         // an encode started earlier without waiting is still running: waiting means seeing it
@@ -1007,6 +1012,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             return;
         };
+        s.export_queue.items[i].before = ReplacedFile::of(s, &s.export_queue.items[i]);
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
@@ -1127,16 +1133,27 @@ impl ReplacedFile {
         let dir = Path::new(output).parent().unwrap_or(Path::new(""));
         names.into_iter().map(|name| Self::now(s, dir.join(name).to_string_lossy().into_owned())).collect()
     }
+
+    /// The files a run of `item` would replace now.
+    fn of(s: &Session, item: &QueueItem) -> Vec<Self> {
+        Self::beside(s, &item.settings.path, replaced_files(s, &item.project, item.sequence, &item.settings))
+    }
 }
 
 /// The files there now that running the queue would replace, for each export that would: the ones that wait, and the
-/// ended one `retry` as [`queue_retry`] would run it. Not the files an item's own last run left, unchanged since.
+/// ended one `retry` as [`queue_retry`] would run it, with the number it may get. Not the files an item wrote itself,
+/// unchanged since.
 pub fn queue_replaces(s: &Session, retry: Option<u64>) -> Vec<(u64, Vec<ReplacedFile>)> {
-    let renamed = |i: &QueueItem| i.status != QueueStatus::Ready && QueueClaims::of(s, Some(i.id)).free_path(s, &i.project, i.sequence, &i.settings).is_some();
     let runs = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Ready || retry == Some(i.id));
     // a bin export replaces no file
-    let replaces = runs.filter(|i| !i.settings.exclusive_output && !renamed(i)).map(|i| {
-        let mut files = ReplacedFile::beside(s, &i.settings.path, replaced_files(s, &i.project, i.sequence, &i.settings));
+    let replaces = runs.filter(|i| !i.settings.exclusive_output).map(|i| {
+        let mut files = match QueueClaims::of(s, Some(i.id)).free_path(s, &i.project, i.sequence, &i.settings) {
+            Some(path) if i.status != QueueStatus::Ready => {
+                let settings = ExportSettings { path, ..i.settings.clone() };
+                ReplacedFile::beside(s, &settings.path, replaced_files(s, &i.project, i.sequence, &settings))
+            }
+            _ => ReplacedFile::of(s, i),
+        };
         files.retain(|file| !i.left.contains(file));
         (i.id, files)
     });
@@ -1325,6 +1342,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             job: None,
             error: None,
             reached: None,
+            before: Vec::new(),
             left: Vec::new(),
             project: project.clone(),
         });
@@ -1511,6 +1529,11 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
+    if bool_p(p, "queued").unwrap_or(false)
+        && let Some(path) = QueueClaims::of(s, None).free_path(s, &project, seq, &settings)
+    {
+        settings.path = path;
+    }
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
@@ -1741,7 +1764,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("export.presets.import", "Import Export Presets", r#"{"path":str}"#, always, presets_import, true),
         spec("export.presets.export", "Export Export Presets", r#"{"path":str,"names":[str]?}"#, always, presets_export, false),
         spec("export.formats", "List Export Formats", "{}", always, formats, false),
-        spec("export.resolve", "Resolve Export Settings", "{…settings params, \"path\":str?, \"checkFiles\":bool?}", has_seq, resolve, false),
+        spec("export.resolve", "Resolve Export Settings", "{…settings params, \"path\":str?, \"queued\":bool?, \"checkFiles\":bool?}", has_seq, resolve, false),
         spec(
             "export.queue.add",
             "Send to Export Queue",

@@ -46,19 +46,17 @@ pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, p
     // the engine knows what it will write; an export it refuses says why as it is run
     let mut check = params.clone();
     check["checkFiles"] = json!(true);
+    // a name another queued export writes gets a number in the queue
+    check["queued"] = json!(start == Start::Queue);
     let resolved = app.session.execute("export.resolve", check).unwrap_or_default();
     let path = resolved["settings"]["path"].as_str().unwrap_or_default();
     let names = resolved["replaces"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned);
-    let mut files = ReplacedFile::beside(&app.session, path, names);
-    // a name another queued export writes gets a number in the queue, so nothing is replaced
-    if start == Start::Queue && is_queued(app, path) {
-        files.clear();
-    }
-    if files.iter().all(|file| Some(file) == agreed) {
+    let files = ReplacedFile::beside(&app.session, path, names);
+    let open: Vec<_> = files.iter().filter(|file| Some(*file) != agreed).cloned().collect();
+    if open.is_empty() {
         run(app, start, params, files);
     } else {
-        let listed = files.clone();
-        ask(app, ctx, &listed, Asked::Export(start, params, files));
+        ask(app, ctx, &open, Asked::Export(start, params, files));
     }
 }
 
@@ -68,10 +66,15 @@ pub(super) fn start_queue(app: &mut FilmcraftApp, ctx: &egui::Context, command: 
     let queue = &app.session.export_queue.items;
     app.export_ask.agreed.retain(|id, _| queue.iter().any(|item| item.id == *id));
     let replaces = queue_replaces(&app.session, params["id"].as_u64());
-    let mut files = Vec::new();
+    let mut files: Vec<ReplacedFile> = Vec::new();
     for (id, replaced) in &replaces {
         let agreed = app.export_ask.agreed.get(id);
-        files.extend(replaced.iter().filter(|file| !agreed.is_some_and(|agreed| agreed.contains(file))).cloned());
+        for file in replaced.iter().filter(|file| !agreed.is_some_and(|agreed| agreed.contains(file))) {
+            // two exports may write one caption file
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
     }
     if files.is_empty() {
         super::queue::run(app, command, params);
@@ -101,12 +104,6 @@ fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, files: &[ReplacedFile], aske
     }
     let id = super::super::dialogs::host(ctx).with(|host| host.open(prompt.instance("export.replace")));
     app.export_ask.question = Some((id, asked));
-}
-
-/// Whether an export in the queue writes or has written `path`.
-fn is_queued(app: &FilmcraftApp, path: &str) -> bool {
-    use filmcraft_engine::export_tools::QueueStatus::{Done, Encoding, Ready};
-    app.session.export_queue.items.iter().any(|item| matches!(item.status, Ready | Encoding | Done) && item.settings.path == path)
 }
 
 /// Starts the export. `agreed` are the files the user agreed to replace.

@@ -931,6 +931,32 @@ fn the_queue_asks_about_files_made_or_changed_while_it_waited() {
     assert_eq!(std::fs::read(&file).unwrap(), b"someone else's");
 }
 
+/// A name with the queue's number is asked about for what is beside it. A file two waiting exports replace is named once.
+#[test]
+fn the_queue_asks_about_a_caption_file_beside_its_number() {
+    let mut d = Driver::new("replace-captions");
+    short_wave(&mut d);
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.app().ui.export.settings.caption_sidecar = Some("srt".into());
+    d.frames(2);
+    std::fs::write(d.path("clip_2.srt"), b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.replace.ok"));
+    d.click("export.sendToQueue");
+    assert!(says(&d, "“clip_2.srt” already exists"));
+    d.click("export.replace.cancel");
+    assert_eq!(d.queue().len(), 1);
+
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    d.exec("export.queue.add", json!({"path": d.path("clip.aiff"), "format": "aiff", "captionSidecar": "srt", "range": range}));
+    std::fs::write(d.path("clip.srt"), b"made meanwhile").unwrap();
+    d.frames(2);
+    d.click("export.queue.start");
+    assert!(says(&d, "“clip.srt” already exists"));
+    assert!(!says(&d, "These files are replaced too"), "both write it, it is named once");
+    d.click("export.replace.cancel");
+}
+
 /// Quick Export asks too, and Cancel brings it back so another name can be typed. A file chosen in the save dialog,
 /// which has asked already, is not asked about twice, unless it changed since.
 #[test]
@@ -964,4 +990,18 @@ fn quick_export_asks_once_and_comes_back_after_cancel() {
     }
     d.wait_until("the export", exports_done);
     assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+
+    // what the save dialog has not asked about is asked about alone
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.exec("export.presets.save", json!({"name": "With captions", "from": "Waveform Audio 48 kHz 16-bit", "captionSidecar": "srt"}));
+    std::fs::write(d.path("quick.srt"), b"earlier").unwrap();
+    d.app().ui.export.quick_preset = "With captions".into();
+    d.frames(2);
+    d.click("header.quickExport");
+    d.click("quickExport.location");
+    d.answer_pick(Picked::Saved { path: PathBuf::from(&file), file_type: None });
+    d.click("quickExport.go");
+    assert!(says(&d, "“quick.srt” already exists"));
+    assert!(!says(&d, "These files are replaced too"));
+    d.click("export.replace.cancel");
 }
