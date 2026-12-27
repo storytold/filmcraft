@@ -219,6 +219,288 @@ fn rayon_frame_requests_while_decoding_on_rayon_never_deadlock() {
     }
 }
 
+/// Numeric value of a newly spawned thread's [`std::thread::ThreadId`] (monotonic per process).
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_thread_id() -> u64 {
+    let id = std::thread::spawn(|| std::thread::current().id()).join().expect("probe thread");
+    let s = format!("{id:?}");
+    s.trim_start_matches("ThreadId(").trim_end_matches(')').parse().expect("ThreadId debug format")
+}
+
+/// #7221: reading non-intra pictures repeatedly from a rayon worker must not spawn a short-lived
+/// OS thread (`decode-wait`) on every decoder invocation.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rayon_non_intra_frames_do_not_spawn_a_thread_per_call() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("1-thread rayon pool");
+    let s = samples(305, 305, 0, false);
+    let c = GopCache::new(None);
+    // Warm up frame 0 so the shared decode pool is initialized before measuring spawns.
+    pool.install(|| assert_eq!(index_of(&c.frame(&s, 0).expect("warmup frame")), 0));
+
+    let before = probe_thread_id();
+    let frames = 300usize;
+    pool.install(|| {
+        for i in 1..=frames {
+            assert_eq!(index_of(&c.frame(&s, i as i64 * 1000).expect("frame")), i);
+        }
+    });
+    let after = probe_thread_id();
+    let spawned = after.saturating_sub(before + 1);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), frames + 1, "every requested frame must decode");
+    assert!(spawned < (frames as u64) / 4, "expected no per-call OS thread spawns across {frames} rayon decodes, observed {spawned}");
+
+    // Seeking and end-of-stream flushing on a delayed non-intra decoder from a rayon worker also
+    // return exact pictures without per-call thread spawns.
+    let delayed = samples(60, 15, 3, false);
+    let cd = GopCache::new(None);
+    let before_seek = probe_thread_id();
+    pool.install(|| {
+        for i in [59usize, 14, 44, 29, 59] {
+            assert_eq!(index_of(&cd.frame(&delayed, i as i64 * 1000).expect("delayed frame")), i);
+        }
+    });
+    let after_seek = probe_thread_id();
+    let seek_spawned = after_seek.saturating_sub(before_seek + 1);
+    assert!(seek_spawned < 4, "expected no per-call OS thread spawns on seek/flush, observed {seek_spawned}");
+}
+
+/// #480 + #7221: a 1-thread rayon pool and multi-cache concurrent rayon requests must stay
+/// deadlock-free when decoders themselves fan out onto rayon.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn single_thread_rayon_pool_and_multi_cache_requests_never_deadlock() {
+    use rayon::prelude::*;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let done = Arc::new(AtomicUsize::new(0));
+    let counted = done.clone();
+    std::thread::spawn(move || {
+        // 1-thread rayon pool with slice-threaded decoder + rotation.
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("1-thread rayon pool");
+        let s = ParSamples(samples(120, 30, 4, false));
+        let c = GopCache::new(None).with_rotation(1);
+        one.install(|| {
+            (0..64usize).into_par_iter().with_max_len(1).for_each(|k| {
+                let i = (k * 19) % 120;
+                assert_eq!(index_of(&c.frame(&s, i as i64 * 1000).expect("frame")), i);
+                counted.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        // 2-thread rayon pool with two caches locked in opposite orders (guards against
+        // cross-pool work stealing while holding a cache lock).
+        let two = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("2-thread rayon pool");
+        let sa = ParSamples(samples(90, 30, 2, false));
+        let sb = ParSamples(samples(90, 30, 2, false));
+        let ca = GopCache::new(None).with_rotation(1);
+        let cb = GopCache::new(None).with_rotation(1);
+        two.install(|| {
+            (0..64usize).into_par_iter().with_max_len(1).for_each(|k| {
+                let i = (k * 13) % 90;
+                if k % 2 == 0 {
+                    assert_eq!(index_of(&ca.frame(&sa, i as i64 * 1000).expect("frame a")), i);
+                    assert_eq!(index_of(&cb.frame(&sb, i as i64 * 1000).expect("frame b")), i);
+                } else {
+                    assert_eq!(index_of(&cb.frame(&sb, i as i64 * 1000).expect("frame b")), i);
+                    assert_eq!(index_of(&ca.frame(&sa, i as i64 * 1000).expect("frame a")), i);
+                }
+                counted.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        let _ = tx.send(());
+    });
+    if let Err(frames) = wait_while_answered(&rx, &done, Duration::from_secs(30)) {
+        panic!("rayon frame requests deadlocked after {frames} frames");
+    }
+}
+
+/// A decoder that returns a normal decode error, panics in a rayon slice task, or panics on
+/// `flush`, while subsequent instances decode normally. Verifies normal errors keep the decoder,
+/// panics release the decoder from the pool count, and future callers recover cleanly.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn panicking_decoder_on_rayon_recovers_without_poisoning_or_stalling() {
+    #[derive(Clone, Copy)]
+    enum Mode {
+        ErrThenPanic,
+        PanicOnFlush,
+        Normal,
+    }
+    struct FaultyDec {
+        mode: Mode,
+        failed_once: bool,
+        inner: Box<dyn VideoDecoder>,
+    }
+    impl VideoDecoder for FaultyDec {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            if matches!(self.mode, Mode::ErrThenPanic) {
+                if !self.failed_once {
+                    self.failed_once = true;
+                    return Err(CodecError::Decode("recoverable sample error".into()));
+                }
+                use rayon::prelude::*;
+                (0..16usize).into_par_iter().with_max_len(1).for_each(|k| {
+                    assert!(k != 7, "simulated slice decoder panic");
+                });
+            }
+            self.inner.decode(sample, pts)
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            assert!(!matches!(self.mode, Mode::PanicOnFlush), "simulated flush panic");
+            self.inner.flush()
+        }
+        fn reset(&mut self) {
+            self.inner.reset();
+        }
+        fn name(&self) -> &str {
+            "faulty"
+        }
+    }
+    struct FaultySamples {
+        base: Samples,
+        made: AtomicUsize,
+    }
+    impl VideoSamples for FaultySamples {
+        fn count(&self) -> usize {
+            self.base.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.base.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            self.base.sync_before(i)
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.base.sample_at(t)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            self.base.read(i)
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            let mode = match self.made.fetch_add(1, Ordering::Relaxed) {
+                0 => Mode::ErrThenPanic,
+                1 => Mode::PanicOnFlush,
+                _ => Mode::Normal,
+            };
+            Ok(Box::new(FaultyDec { mode, failed_once: false, inner: self.base.make_decoder()? }))
+        }
+    }
+
+    let gop_pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
+    // `delay = 3` forces an end-of-stream `flush()` when asking for the last frame.
+    let s = FaultySamples { base: samples(30, 30, 3, false), made: AtomicUsize::new(0) };
+    let c = GopCache::in_pool(None, gop_pool.clone());
+    let rayon_pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("1-thread rayon pool");
+
+    rayon_pool.install(|| {
+        // Normal decode error preserves the live decoder in the cache.
+        let err = c.frame(&s, 1_000);
+        assert!(matches!(err, Err(CodecError::Decode(ref msg)) if msg == "recoverable sample error"), "got {err:?}");
+        assert_eq!(gop_pool.decoders.load(Ordering::Relaxed), 1, "recoverable decode error must keep decoder");
+        assert_eq!(s.made.load(Ordering::Relaxed), 1);
+
+        // Slice panic on the same decoder releases it cleanly without poisoning the cache.
+        let err = c.frame(&s, 1_000);
+        assert!(matches!(err, Err(CodecError::Decode(_))), "expected decode error after panic, got {err:?}");
+        assert_eq!(gop_pool.decoders.load(Ordering::Relaxed), 0, "panicked decoder must be released from pool count");
+
+        // Flush panic on the second decoder also releases it cleanly.
+        let err = c.frame(&s, 29_000);
+        assert!(matches!(err, Err(CodecError::Decode(_))), "expected decode error after flush panic, got {err:?}");
+        assert_eq!(gop_pool.decoders.load(Ordering::Relaxed), 0, "flush-panicked decoder must be released from pool count");
+
+        // Subsequent call on the same cache recovers with a fresh third decoder.
+        assert_eq!(index_of(&c.frame(&s, 29_000).expect("recovered frame")), 29);
+        assert_eq!(gop_pool.decoders.load(Ordering::Relaxed), 1);
+        assert_eq!(s.made.load(Ordering::Relaxed), 3);
+    });
+}
+
+/// Request thread-locals (`wants_resident_nv12`, `draft`, `cancelled`) propagate to `decode_pool`
+/// when called from another rayon pool, and are restored afterward.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rayon_worker_propagates_context_and_runs_decoder_on_decode_pool() {
+    struct ProbeDec {
+        inner: Box<dyn VideoDecoder>,
+        seen: Arc<Mutex<Vec<(std::thread::ThreadId, Option<String>, bool, bool, bool)>>>,
+    }
+    impl VideoDecoder for ProbeDec {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            let cur = std::thread::current();
+            self.seen.lock().expect("seen").push((
+                cur.id(),
+                cur.name().map(str::to_owned),
+                filmcraft_frame::wants_resident_nv12(),
+                filmcraft_media::cancel::draft(),
+                filmcraft_media::cancel::cancelled(),
+            ));
+            self.inner.decode(sample, pts)
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            self.inner.flush()
+        }
+        fn reset(&mut self) {
+            self.inner.reset();
+        }
+        fn name(&self) -> &str {
+            "probe"
+        }
+    }
+    struct ProbeSamples {
+        base: Samples,
+        seen: Arc<Mutex<Vec<(std::thread::ThreadId, Option<String>, bool, bool, bool)>>>,
+    }
+    impl VideoSamples for ProbeSamples {
+        fn count(&self) -> usize {
+            self.base.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.base.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            self.base.sync_before(i)
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.base.sample_at(t)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            self.base.read(i)
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(ProbeDec { inner: self.base.make_decoder()?, seen: self.seen.clone() }))
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut base = samples(20, 20, 0, false);
+    base.cancel_on_read = Some((0, cancel_flag.clone()));
+    let s = ProbeSamples { base, seen: seen.clone() };
+    let c = GopCache::new(None);
+    let rayon_pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("1-thread rayon pool");
+
+    let caller_tid = rayon_pool.install(|| {
+        let tid = std::thread::current().id();
+        let f = filmcraft_media::cancel::with_cancel(&cancel_flag, || {
+            filmcraft_frame::with_resident_nv12(true, || filmcraft_media::cancel::with_draft(true, || c.frame(&s, 0)))
+        })
+        .expect("frame 0");
+        assert_eq!(index_of(&f), 0);
+        let f = c.frame(&s, 1_000).expect("frame 1");
+        assert_eq!(index_of(&f), 1);
+        tid
+    });
+
+    let records = seen.lock().expect("seen");
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0].0, caller_tid, "decode must run on decode_pool, not the caller's rayon worker");
+    assert!(records[0].1.as_deref().is_some_and(|n| n.starts_with("decode-")), "expected decode pool thread, got {:?}", records[0].1);
+    assert_eq!((records[0].2, records[0].3, records[0].4), (true, true, true));
+    assert_ne!(records[1].0, caller_tid, "subsequent decode must also run on decode_pool");
+    assert!(records[1].1.as_deref().is_some_and(|n| n.starts_with("decode-")), "expected decode pool thread, got {:?}", records[1].1);
+    assert_eq!((records[1].2, records[1].3, records[1].4), (false, false, false));
+}
+
 /// Waits for `rx` while `done` keeps growing. Returns `Err` with the count in `done` once
 /// `limit` has passed since the count last grew (or since the call, before it grows).
 fn wait_while_answered(rx: &std::sync::mpsc::Receiver<()>, done: &AtomicUsize, limit: Duration) -> Result<(), usize> {
