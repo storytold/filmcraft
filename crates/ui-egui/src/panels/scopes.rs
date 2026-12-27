@@ -134,6 +134,16 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
     let rate = q.settings.frame_rate;
     let rev = app.session.render_revision();
     let source = (app.session.document_epoch, seq_id);
+    // A frame key names a sequence by its project-local id and has no document in it, and the
+    // frame server keeps its renders when another project replaces this one. Revisions only
+    // grow, so a render from before the first revision this panel saw in this document is of
+    // another one and never stands in.
+    let floor_id = egui::Id::unique(("scope-document-floor", slot));
+    let floor = ctx.data_mut(|d| {
+        let first = d.get_temp::<(u64, u64)>(floor_id).filter(|(epoch, _)| *epoch == source.0).map_or(rev, |(_, first)| first.min(rev));
+        d.insert_temp(floor_id, (source.0, first));
+        first
+    });
     let fkey = FrameKey { target: Target::Sequence(seq_id), frame, size: 250, revision: rev, draft: false };
     // A signal's key is its document and sequence and the render it measured.
     let key_of = |measured: FrameKey| hash_of((source, signal_key(measured, pq)));
@@ -147,6 +157,12 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
         (out.source == source && out.pq == pq).then(|| (ScopeFrame { signal: out.signal.clone(), key, pq, space, exact: key == wanted }, out.measured))
     });
     let (cached, current) = kept.map_or((None, None), |(s, m)| (Some(s), Some(m)));
+    // The render last handed to the worker for this slot, queued or running as well as finished:
+    // a stand-in is never older than it, or an older measurement queued behind a newer one would
+    // replace it and move the signal backwards.
+    let asked_id = egui::Id::unique(("scope-signal-asked", slot));
+    let asked = || ctx.data(|d| d.get_temp::<((u64, filmcraft_project::ItemId), FrameKey, bool)>(asked_id));
+    let note_asked = |measured: FrameKey, pq: bool| ctx.data_mut(|d| d.insert_temp(asked_id, (source, measured, pq)));
     if cached.as_ref().is_some_and(|s| s.exact) {
         return cached;
     }
@@ -156,6 +172,7 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
         let last: Option<web_time::Instant> = ctx.data(|d| d.get_temp(at));
         if !app.playback.playing || last.is_none_or(|t| now.duration_since(t) >= HDR_INTERVAL) {
             ctx.data_mut(|d| d.insert_temp(at, now));
+            note_asked(fkey, true);
             let (project, pool, services, t) = (app.session.project.clone(), app.session.media.clone(), app.session.services.clone(), rate.tick_of(frame));
             app.scope_worker.submit(ctx, &wslot, key, move || {
                 let provider = pool.provider(project.clone(), services);
@@ -171,17 +188,21 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
         // instead of the picture from before the drag (#4567). The Program monitor's picture
         // of this frame counts too: its jobs come first, so while each render takes longer than
         // a pass the scopes' own ones wait for the mouse to rest.
-        let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG);
+        let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG).filter(|k| k.revision >= floor);
         let shown = app.program_shown.filter(|k| {
             k.target == fkey.target
                 && k.frame == frame
                 && !k.draft
                 && k.revision <= rev
+                && k.revision >= floor
                 && k.revision.saturating_add(crate::frames::PLAYING_REVISION_LAG) >= rev
         });
-        // The render the worker last measured (its signal is `cached`), unless from a later revision.
-        let current = current.filter(|m| m.revision <= rev);
+        // The render the worker was last asked to measure in this document (its signal is
+        // `cached` once done), else the one it last measured, unless from a later revision.
+        let asked = asked().filter(|(s, _, pq)| *s == source && !*pq).map(|(_, m, _)| m);
+        let current = asked.or(current).filter(|m| m.revision <= rev);
         if let Some((measured, img)) = newest_cached(shown, own, current, |k| app.frames.get(k)) {
+            note_asked(measured, false);
             app.scope_worker.submit(ctx, &wslot, key_of(measured), move || {
                 Some(Arc::new(SignalOut { source, signal: Arc::new(Signal::from_rgba8(img.w, img.h, &img.px)), pq: false, measured }) as Done)
             });
