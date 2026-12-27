@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::automation::Reply;
 use craft::automation::screenshot::ScreenshotParams;
-use craft::automation::synthetic::{Click, Move, Release};
+use craft::automation::synthetic::{At, Click, Move, Release};
 use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::ViewportId;
 use serde_json::{Map, Value, json};
@@ -122,13 +122,19 @@ fn input_window(app: &FilmcraftApp) -> ViewportId {
     app.ui.settings.as_ref().map_or(ViewportId::ROOT, |draft| draft.viewport)
 }
 
-/// A held drag outlives the request. An unrelated key or button release stays with the current window.
-fn release(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
+/// The host tracks holds per window. A release only queues events where the named input is held.
+fn release(app: &FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    let host = WindowHost::of(ctx);
+    let window = input_window(app);
     let release = Release::from_params(p)?;
-    let owner = app.held_drag.filter(|_| matches!(release.released, Released::All | Released::Button(craft_behavior::PointerButton::Primary)));
-    release.inject(&WindowHost::of(ctx), owner.unwrap_or_else(|| input_window(app)), &no_document)?;
-    if owner.is_some() {
-        app.held_drag = None;
+    release.inject(&host, window, &no_document)?;
+    if window != ViewportId::ROOT {
+        // A named control belongs to Preferences. Never move the editor pointer to its bounds.
+        let at = match release.at {
+            Some(At::Screen(pos)) => Some(pos),
+            _ => None,
+        };
+        host.inject_release(ViewportId::ROOT, at, release.released);
     }
     Ok(())
 }
@@ -138,9 +144,6 @@ pub(crate) fn close_input(app: &mut FilmcraftApp, host: &WindowHost, window: Vie
     if app.control_drag.as_ref().is_some_and(|drag| drag.window == window) {
         app.control_drag = None;
         app.control_drag_withdrawn = true;
-    }
-    if app.held_drag == Some(window) {
-        app.held_drag = None;
     }
     host.inject_release(window, None, Released::All);
 }
@@ -247,9 +250,6 @@ fn drag(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), St
     take_drag_commands(ctx, window);
     let host = WindowHost::of(ctx);
     press.inject(&host, window, &no_document)?;
-    if hold {
-        app.held_drag = Some(window);
-    }
     app.control_drag = Some(ControlDrag {
         window,
         from: a,

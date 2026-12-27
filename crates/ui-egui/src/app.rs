@@ -63,7 +63,6 @@ impl FilmcraftApp {
             control: None,
             resizes: Vec::new(),
             control_drag: None,
-            held_drag: None,
             control_drag_withdrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,

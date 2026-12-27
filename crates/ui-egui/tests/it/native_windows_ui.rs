@@ -361,6 +361,72 @@ fn preferences_does_not_reopen_with_a_drag_held() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_held_click_in_the_editor_can_end_while_preferences_is_open() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.ok("ui.click", json!({"x": 4, "y": 4, "hold": true}));
+    assert!(d.harness.ctx.input(|i| i.pointer.primary_down()));
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert!(!d.elements("settings.cancel").is_empty());
+    assert_eq!(d.call("ui.release", json!({"key": "A", "button": "left"}))["ok"], false);
+    d.ok("ui.release", json!({"button": "left"}));
+    let host = WindowHost::of(&d.harness.ctx);
+    host.inject_release(egui::ViewportId::ROOT, None, Released::All);
+    assert!(host.injected_idle(), "the editor still holds the click");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_release_in_preferences_ends_the_editors_file_hover() {
+    use craft::ui::runtime::windows::WindowHost;
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    let host = WindowHost::of(&d.harness.ctx);
+    let editor = egui::ViewportId::ROOT;
+    let hover = json!({"paths": ["held.png"], "phase": "hover"});
+    d.ok("ui.fileDrag", hover.clone());
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert!(!d.elements("settings.cancel").is_empty());
+    assert_eq!(host.injected_files(editor).len(), 1);
+    d.ok("ui.release", json!({"button": "left"}));
+    assert_eq!(host.injected_files(editor).len(), 1, "a button release leaves the hover alone");
+    d.ok("ui.release", json!({}));
+    assert!(host.injected_files(editor).is_empty());
+    d.ok("ui.fileDrag", hover);
+    assert_eq!(host.injected_files(editor).len(), 1);
+    d.ok("ui.release", json!({}));
+    assert!(host.injected_files(editor).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_completed_editor_drag_does_not_take_a_preferences_release() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    for hold in [true, false] {
+        d.ok("ui.drag", json!({"from": {"x": 4, "y": 4}, "to": {"x": 12, "y": 4}, "steps": 2, "hold": hold}));
+        assert_eq!(d.harness.ctx.input(|i| i.pointer.primary_down()), hold);
+    }
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let child = WINDOW.with(|w| w.borrow().viewport.unwrap().0);
+    d.ok("ui.click", json!({"x": 8, "y": 8, "hold": true}));
+    assert!(d.harness.ctx.input_for(child, |i| i.pointer.primary_down()));
+    d.ok("ui.release", json!({"button": "left"}));
+    let host = WindowHost::of(&d.harness.ctx);
+    host.inject_release(child, None, Released::All);
+    assert!(host.injected_idle(), "Preferences still holds the click after an earlier editor drag");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn control_reaches_preferences_in_its_own_window() {
     let mut d = Driver::new(5);
     d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
