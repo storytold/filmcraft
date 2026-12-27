@@ -256,6 +256,17 @@ impl PeakCache {
         partial.retain(|key, _| key.0 != item);
     }
 
+    /// Stops the monitors' reads of every item but `shown`, the clip in the Source monitor: they end where they are,
+    /// to go on from there when their clip is shown again. Once a pass, for a clip shown without a job of its own (its
+    /// waveform is there, or the Timeline reads it) stops them too, and so does a Source monitor with no clip.
+    pub(crate) fn stop_reads_but(&self, shown: Option<ItemId>) {
+        let Some(monitors) = self.asked.existing() else { return };
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, read) in progress.iter().filter(|(key, _)| Some(key.0) != shown && monitors.contains(key)) {
+            read.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Drops every cached peak list. Jobs still running finish into the dropped queue and are discarded.
     pub fn clear(&mut self) {
         *self = PeakCache::default();
@@ -286,9 +297,11 @@ impl PeakCache {
             self.open(app, ctx, key);
             // a host that runs its jobs as they are sent has opened it by now
             if !is_open() {
-                let (root, media, _) = app.session.project.resolve_media(item)?;
-                let media = format!("{:?}", media.media);
-                return self.shown.get(&key).filter(|p| p.identity.as_ref().is_some_and(|made| made.root == root && made.media == media));
+                // The same file: all the item records of it is as it was for the list. Only the pool's picture key
+                // may differ, which moves whenever the pool lets go of a source.
+                return self.shown.get(&key).filter(|p| {
+                    p.identity.as_ref().is_some_and(|made| ScanIdentity { picture: made.picture, ..scan_identity(app, item, made.audio.clone()) } == *made)
+                });
             }
         }
         // The source and the identity of the file supplying its audio, from one lookup: shown

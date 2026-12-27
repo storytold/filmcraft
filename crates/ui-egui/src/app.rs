@@ -463,6 +463,7 @@ impl FilmcraftApp {
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
+        self.tl.peaks.stop_reads_but(self.session.state.source_item);
         self.logic_os_requests(ctx);
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.

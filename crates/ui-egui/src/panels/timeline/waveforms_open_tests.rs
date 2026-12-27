@@ -10,7 +10,7 @@ use egui::Context;
 use filmcraft_engine::Session;
 use filmcraft_frame::AudioBuffer;
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource};
-use filmcraft_project::{ItemId, ItemKind, Label, MediaRef};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, Label, MediaRef};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use super::{ASKED_LANES, QueueOptions, pump_peaks, request_peaks};
@@ -306,6 +306,55 @@ fn a_waveform_stays_on_show_while_its_file_is_opened_again() {
     file.opening.set(false);
     bench.app.session.media.clear();
     assert_eq!(bench.monitor(item), Some(peaks_of(2)));
+}
+
+/// The file was written over and read anew while the clip is closed: the waveform of what was in it before is not shown
+/// while the new contents are opened.
+#[test]
+fn a_waveform_of_a_file_read_anew_does_not_show_while_it_is_opened_again() {
+    let mut bench = Bench::new();
+    let (item, file) = bench.sound(2, None);
+    bench.monitor_until(item, "the monitor shows the sound", |shown| shown == peaks_of(2));
+    file.opening.set(false);
+    // what a read anew does: the item records it and the pool lets go of its source
+    let project = Arc::make_mut(&mut bench.app.session.project);
+    let ItemKind::Media(media) = &mut project.item_mut(item).unwrap().kind else { panic!("a sound file") };
+    let MediaRef::File { path } = &media.media else { panic!("a sound file") };
+    media.last_read = Some(FileRecord { file: path.clone(), stamp: None, identity: None });
+    bench.app.session.media.clear();
+    assert_eq!(bench.monitor(item), None);
+}
+
+/// Going back to a clip whose waveform is there already: no job is sent for it, and the long read of the clip left
+/// behind stops all the same.
+#[test]
+fn opening_a_clip_whose_waveform_is_there_stops_the_read_of_the_one_before() {
+    let mut bench = Bench::new();
+    // a day, read slowly
+    let (long, file) = bench.sound(DAY, None);
+    let (short, _) = bench.sound(2, None);
+    let session = std::mem::take(&mut bench.app.session);
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        crate::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session, &cc.egui_ctx)
+    });
+    harness.step();
+    let start = Instant::now();
+    let mut open = |item: ItemId, what: &str, until: &dyn Fn(&FilmcraftApp) -> bool| {
+        harness.state_mut().session.execute("source.open", serde_json::json!({"item": item.0})).unwrap();
+        loop {
+            harness.step();
+            if until(harness.state()) {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE / 2, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    open(short, "the short sound's waveform is made", &|app| app.tl.peaks.get((short, 0)).is_some());
+    open(long, "the premise: the long sound is being read", &|_| file.reads.load(Ordering::SeqCst) > 0);
+    open(short, "the long sound's read stops", &|app| app.tl.peaks.asked.idle());
+    assert!(harness.state().tl.peaks.get((long, 0)).is_none(), "the premise: it was not read to its end");
 }
 
 #[test]
