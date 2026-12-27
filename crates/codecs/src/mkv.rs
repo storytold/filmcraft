@@ -860,6 +860,15 @@ impl MediaSource for MkvSource {
         Ok(self.video.frame_late(&MkvVideo { src: self, track: ti }, target, late)?)
     }
 
+    fn sync_times(&self) -> Vec<Tick> {
+        let Some(ti) = self.vtrack else { return Vec::new() };
+        let Some(t) = self.file.tracks.get(ti) else { return Vec::new() };
+        let mut times: Vec<Tick> = t.samples.iter().filter(|s| s.keyframe).map(|s| to_tick(t, s.pts.max(0))).collect();
+        times.sort_unstable();
+        times.dedup();
+        times
+    }
+
     /// The frame as decoded, with the track's display rotation left to the caller (#3467).
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
         let ti = self.vtrack.ok_or(MediaError::NoStream("video"))?;
@@ -1127,5 +1136,23 @@ mod vp9_feature_compat_tests {
         let retried = src.audio(960, 480, 48_000).unwrap();
         let fresh = super::MkvSource::open("fresh.mkv", bytes).unwrap().audio(960, 480, 48_000).unwrap();
         assert_eq!(retried.channels, fresh.channels, "the retry decodes from reset state, like a fresh source");
+    }
+
+    #[test]
+    fn sync_times_lists_video_keyframes_in_ascending_order() {
+        use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+        use filmcraft_media::MediaSource as _;
+        use filmcraft_time::TICKS_PER_SECOND;
+
+        let mut track = TrackSpec::new(TrackKind::Video, "V_VP8");
+        track.video_size = Some((16, 16));
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![track], MuxOptions::default()).unwrap();
+        // Keyframes at 0 ms and 1000 ms, with inter frames between them.
+        for (ms, key) in [(0i64, true), (500, false), (1000, true), (1500, false)] {
+            w.write_frame(0, ms * 1_000_000, key, &[0u8; 8], Some(500_000_000)).unwrap();
+        }
+        let bytes: Arc<[u8]> = w.finish().unwrap().into_inner().into();
+        let src = super::MkvSource::open("keys.webm", bytes).unwrap();
+        assert_eq!(src.sync_times(), vec![filmcraft_time::Tick::ZERO, filmcraft_time::Tick(TICKS_PER_SECOND)]);
     }
 }

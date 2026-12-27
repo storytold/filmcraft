@@ -273,6 +273,12 @@ pub trait MediaSource: Send + Sync {
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
         self.video_frame(req).map(|f| (f, 0))
     }
+    /// Presentation times of the independently decodable (sync/key) frames, ascending:
+    /// decoding exactly one of them needs no walk from an earlier frame. Sources that
+    /// cannot enumerate theirs return none (callers fall back to decoding through).
+    fn sync_times(&self) -> Vec<Tick> {
+        Vec::new()
+    }
     /// `frames` audio frames starting at sample index `start` (at `sample_rate`, media time).
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer>;
     /// Dimensions of the primary stream returned by [`audio`](Self::audio). Wrappers that route
