@@ -182,6 +182,12 @@ step (Track Select Forward / Backward drags use it so subtitles stay with the di
 as far as the clips (they would overlap captions that stay, or one is on a locked track) the call fails and
 nothing moves; it cannot be combined with `copy`, and the result lists them as `captions`.
 
+**Trimming clips**: `timeline.trim {clip, edge, mode, delta | deltaFrames, linked?}` → `{delta}`, the move made in ticks.
+When the trim takes a picture, the picture's moved edge goes by frames: a `delta` of whole frames moves it by as many,
+also from between two frames; a `delta` that puts it on a frame is kept; any other `delta` puts it on the nearest frame.
+Linked sound moves by the same amount. Sound on its own keeps the exact `delta`, between frames included. A media or
+neighbour limit that falls between two frames can still stop an edge there. A Timeline edge drag shows this same delta.
+
 **Trim mode** (`crates/engine/src/trim.rs`): `trim.selectEditPoint` / `trim.selectNearest` enter trim
 mode (the Program monitor becomes the Trim Monitor, ids `trimMonitor.*`); `trim.monitor` returns what
 it shows. With Linked Selection on, selecting an edge includes its unlocked linked partners, even

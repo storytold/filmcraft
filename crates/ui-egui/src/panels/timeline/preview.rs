@@ -261,11 +261,15 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
+                let mode = if matches!(kind, TrimKind::Ripple) { filmcraft_edit::TrimMode::Ripple } else { filmcraft_edit::TrimMode::Regular };
+                // whole frames of a picture, inside the media and the neighbours, as the commit; a caption keeps the delta
+                let delta = &filmcraft_engine::commands::trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).unwrap_or(*delta);
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
-                        g.edge_moved(it, engine_edge(*edge), *delta);
+                        // as the release: a ripple keeps the start
+                        g.edge_moved(it, engine_edge(*edge), *delta, mode == filmcraft_edit::TrimMode::Regular);
                     }
                 }
                 g.deltas.push((*clip, *delta));
@@ -277,10 +281,10 @@ impl ClipGesture {
                 let pairs = filmcraft_engine::commands::linked_roll_pairs(seq, *left, *right, app.session.state.linked_selection);
                 for (pl, pr) in pairs {
                     if let Some((_, l)) = seq.find_item(pl) {
-                        g.edge_moved(l, filmcraft_edit::Edge::Out, *delta);
+                        g.edge_moved(l, filmcraft_edit::Edge::Out, *delta, true);
                     }
                     if let Some((_, r)) = seq.find_item(pr) {
-                        g.edge_moved(r, filmcraft_edit::Edge::In, *delta);
+                        g.edge_moved(r, filmcraft_edit::Edge::In, *delta, true);
                     }
                 }
                 g.deltas.push((*left, *delta));
@@ -323,10 +327,10 @@ impl ClipGesture {
         if linked { filmcraft_engine::commands::with_links(&app.session, &[clip]) } else { vec![clip] }
     }
 
-    /// The item as the edge move leaves it, and its place in the preview.
-    fn edge_moved(&mut self, it: &TrackItem, edge: filmcraft_edit::Edge, delta: Tick) {
+    /// The item as the edge move leaves it, and its place in the preview. `move_start`: an In edge takes the start along.
+    fn edge_moved(&mut self, it: &TrackItem, edge: filmcraft_edit::Edge, delta: Tick, move_start: bool) {
         let mut e = it.clone();
-        filmcraft_edit::move_edge(&mut e, edge, delta, true);
+        filmcraft_edit::move_edge(&mut e, edge, delta, move_start);
         self.spans.insert(e.id, (e.start, e.duration, None));
         self.items.insert(e.id, e);
     }
@@ -395,9 +399,46 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_trim_is_drawn_where_the_release_lands() {
+        let (_, seq) = demo();
+        let rate = seq.settings.frame_rate;
+        let five_and_a_third = Tick(rate.tick_of(5).0 + rate.frame_duration().0 / 3);
+        let clips = &seq.video_tracks[0].items;
+        let (first, last) = (clips[0].id, clips[clips.len() - 1].id);
+        // between two frames, into the next clip, and a ripple of the In edge, which keeps the start
+        for (clip, edge, kind, delta) in [
+            (last, ClipEdge::Out, TrimKind::Trim, -five_and_a_third),
+            (last, ClipEdge::Out, TrimKind::Ripple, -five_and_a_third),
+            (first, ClipEdge::Out, TrimKind::Trim, rate.tick_of(10)),
+            (last, ClipEdge::In, TrimKind::Trim, five_and_a_third),
+            (last, ClipEdge::In, TrimKind::Ripple, five_and_a_third),
+        ] {
+            let (mut app, _) = demo();
+            // without sync lock, the ripple is not refused for the music under the cut
+            for t in seq.all_tracks() {
+                app.session.execute("timeline.setTrack", serde_json::json!({"track": t.id.0, "syncLock": false})).unwrap();
+            }
+            let preview = update(&app, ClipEdit::Trim { clip: fw_clip(clip), edge, kind, delta, linked: true });
+            let partners = filmcraft_engine::commands::with_links(&app.session, &[clip]);
+            let mode = if matches!(kind, TrimKind::Ripple) { "ripple" } else { "regular" };
+            let side = if edge == ClipEdge::In { "in" } else { "out" };
+            let r = app.session.execute("timeline.trim", serde_json::json!({"clip": clip.0, "edge": side, "mode": mode, "delta": delta.0})).unwrap();
+            assert_eq!(r["delta"].as_i64(), preview.delta(clip).map(|d| d.0), "{mode} {side} by {delta:?}");
+            let after = app.session.active_sequence().unwrap();
+            for c in partners {
+                let (_, item) = after.find_item(c).unwrap();
+                assert_eq!(preview.span(c), Some((item.start, item.duration, None)), "{mode} {side} by {delta:?}");
+            }
+        }
+    }
+
+    #[test]
     fn trimming_the_music_keeps_its_waveform_in_place() {
-        let (app, seq) = demo();
-        let music = music(&seq);
+        let (mut app, seq) = demo();
+        // the music starts the sequence: cut its head first, so its In edge has room to be pulled back out
+        let id = music(&seq).id;
+        app.session.execute("timeline.trim", serde_json::json!({"clip": id.0, "edge": "in", "delta": 2 * TICKS_PER_SECOND})).unwrap();
+        let music = music(app.session.active_sequence().unwrap());
         for (edge, delta) in [(ClipEdge::In, 5), (ClipEdge::Out, -5), (ClipEdge::In, -1)] {
             let delta = Tick(delta * TICKS_PER_SECOND);
             let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: true });

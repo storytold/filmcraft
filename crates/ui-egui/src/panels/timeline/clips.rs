@@ -256,10 +256,21 @@ fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRat
         .unwrap_or((it.item, at))
 }
 
-// A reversed In trim changes the duration while keeping source_in fixed. A move
-// preserves duration, and an Out trim preserves start.
+// An In trim changes the duration and moves the media at the clip's start by the trimmed media,
+// also where the start stays (a Ripple In; a reversed clip keeps source_in too). A move and a slip
+// preserve duration, and an Out trim keeps the media at the start up to one tick of rounding (a
+// reversed clip with a changed speed).
 fn leading_trim_tile(it: &TrackItem, stored: &TrackItem, offset: Tick) -> bool {
-    offset == Tick::ZERO && it.start != stored.start && it.duration != stored.duration
+    let media_moved = it.source_time_at(it.start) - stored.source_time_at(stored.start);
+    offset == Tick::ZERO && it.duration != stored.duration && Tick(media_moved.0.saturating_abs()) > Tick(1)
+}
+
+/// How far to shift a clip's duplicate frame ranges, which are timeline ranges of the `stored` clip, to draw them on
+/// the previewed item `it`, shown from `shown_start`. A move takes the media along with the start. A Ripple In keeps
+/// the start and moves the media under it by the change of length.
+fn stripe_offset(it: &TrackItem, stored: &TrackItem, shown_start: Tick) -> Tick {
+    let under_the_start = if it.start == stored.start && leading_trim_tile(it, stored, Tick::ZERO) { it.duration - stored.duration } else { Tick::ZERO };
+    shown_start - it.start + under_the_start
 }
 
 /// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
@@ -400,7 +411,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && let Some(d) = app.tl.duplicates.markers(app, cx.painter.ctx()).get(&it.id)
         {
             let col = DUPLICATE_FRAME_COLORS.get(d.color).or(DUPLICATE_FRAME_COLORS.last()).copied().unwrap_or(Color32::WHITE);
-            for (x0, x1) in stripe_spans(&d.ranges, info.range.start - it.start, axis, body, (visible.min.x, visible.max.x)) {
+            for (x0, x1) in stripe_spans(&d.ranges, stripe_offset(it, stored, info.range.start), axis, body, (visible.min.x, visible.max.x)) {
                 cx.data_shapes([Shape::rect_filled(Rect::from_min_max(pos2(x0, body.max.y - tokens.stroke.heavy), pos2(x1, body.max.y)), 0.0, col)]);
             }
         }
@@ -430,6 +441,65 @@ mod tests {
         let mut out = stored.clone();
         filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, true);
         assert!(!leading_trim_tile(&out, &stored, Tick::ZERO));
+    }
+
+    #[test]
+    fn trim_head_for_a_ripple_in_that_keeps_the_start() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        let mut stored = seq.video_tracks[0].items[0].clone();
+        for reverse in [false, true] {
+            stored.reverse = reverse;
+            for delta in [frame, -frame] {
+                let mut preview = stored.clone();
+                filmcraft_edit::move_edge(&mut preview, filmcraft_edit::Edge::In, delta, false);
+                assert_eq!(preview.start, stored.start);
+                assert!(leading_trim_tile(&preview, &stored, Tick::ZERO), "reverse {reverse}, {delta:?}");
+                assert!(!leading_trim_tile(&preview, &stored, frame));
+                // the media moves under the kept start, and its duplicate frame stripes go with it
+                let marked = stored.start + Tick(frame.0 * 3);
+                let drawn = marked + stripe_offset(&preview, &stored, preview.start);
+                assert_eq!(preview.source_time_at(drawn), stored.source_time_at(marked), "reverse {reverse}, {delta:?}");
+                // a regular trim takes the start along and leaves the media where it was
+                let mut regular = stored.clone();
+                filmcraft_edit::move_edge(&mut regular, filmcraft_edit::Edge::In, delta, true);
+                assert_eq!(stripe_offset(&regular, &stored, regular.start), Tick::ZERO);
+            }
+            let mut out = stored.clone();
+            filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, false);
+            assert!(!leading_trim_tile(&out, &stored, Tick::ZERO), "reverse {reverse}");
+            assert_eq!(stripe_offset(&out, &stored, out.start), Tick::ZERO, "reverse {reverse}");
+            // a move shows the stored item at another start
+            assert_eq!(stripe_offset(&stored, &stored, stored.start + frame), frame);
+        }
+    }
+
+    #[test]
+    fn trim_out_of_a_reversed_clip_with_a_changed_speed_keeps_the_head() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        let mut stored = seq.video_tracks[0].items[0].clone();
+        stored.reverse = true;
+        stored.speed = 150.0 / 113.0;
+        filmcraft_edit::move_edge(&mut stored, filmcraft_edit::Edge::Out, Tick(-frame.0 * 10), false);
+        let mut rounded = 0;
+        for frames in 1..=30 {
+            let mut out = stored.clone();
+            filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, Tick(-frame.0 * frames), false);
+            rounded += usize::from(out.source_time_at(out.start) != stored.source_time_at(stored.start));
+            assert_eq!(stripe_offset(&out, &stored, out.start), Tick::ZERO, "{frames} frames");
+            assert!(!leading_trim_tile(&out, &stored, Tick::ZERO), "{frames} frames");
+        }
+        assert!(rounded > 0, "no trim moved the media at the start by rounding");
+        // a Ripple In of the same clip still holds the head tile and shifts the stripes
+        let mut preview = stored.clone();
+        filmcraft_edit::move_edge(&mut preview, filmcraft_edit::Edge::In, frame, false);
+        assert!(leading_trim_tile(&preview, &stored, Tick::ZERO));
+        assert_eq!(stripe_offset(&preview, &stored, preview.start), preview.duration - stored.duration);
     }
 
     #[test]
