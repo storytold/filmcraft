@@ -942,7 +942,7 @@ fn route_command(
                 crate::panels::settings::set_mode(app, ctx, mode);
                 Ok(Value::Null)
             }
-            _ => Err("themes are imported and set up in Settings ▸ Appearance".into()),
+            _ => Err("not a theme command FilmCraft runs: choose a theme in Settings ▸ Appearance".into()),
         };
     }
     if id == "file.exportFrame" {
@@ -1700,5 +1700,21 @@ mod tests {
         let shown = app.theme.shown(&Scope::Suite);
         assert_eq!(shown.mode, Some(ModeChoice::System));
         assert_eq!((shown.theme_light, shown.theme_dark), (picked.theme_light, picked.theme_dark));
+    }
+
+    /// A fixed mode with no theme chosen for it checks the theme FilmCraft shows there, not the system row.
+    #[test]
+    fn a_fixed_mode_with_no_theme_checks_filmcrafts_own() {
+        use craft::menu::ItemKind;
+        use craft::theme::ModeChoice;
+        let ctx = egui::Context::default();
+        for (mode, own, dark) in [(ModeChoice::Light, "light", false), (ModeChoice::Dark, "darkest", true)] {
+            let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+            crate::panels::settings::set_mode(&mut app, &ctx, mode);
+            let menu = crate::menu_model::build(&app);
+            let checked = |choice: ThemeChoice| menu.find(&choice.command()).map(|item| item.kind);
+            assert_eq!(checked(ThemeChoice::theme(crate::appearance::theme_for(own).0, dark)), Some(ItemKind::Radio(true)), "{mode:?}");
+            assert_eq!(checked(ThemeChoice::Mode(ModeChoice::System)), Some(ItemKind::Radio(false)), "{mode:?}");
+        }
     }
 }

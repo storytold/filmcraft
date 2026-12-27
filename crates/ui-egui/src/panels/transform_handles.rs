@@ -228,13 +228,14 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
         Some(ApplyBy::ClickOutside { at, .. }) => {
             execute(app, "effects.select", json!({"none": true}));
             // A frame can hold the click's release and the second press of a double click. The box has that press too,
-            // so the picture under it is selected here.
+            // so the picture under it is selected here. A press at another place is no double click.
+            let near = ui.ctx().options(|options| options.input_options.max_click_dist);
             let pressed_again = ui.input(|input| {
                 let mut buttons = input.events.iter().filter_map(|event| match event {
-                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => Some(*pressed),
+                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, pos, .. } => Some((*pressed, *pos)),
                     _ => None,
                 });
-                buttons.next_back() == Some(true)
+                matches!((buttons.next_back(), buttons.next_back()), (Some((true, second)), Some((false, first))) if second.distance(first) <= near)
             });
             if pressed_again
                 && app.ui.gfx_edit.is_none()

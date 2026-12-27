@@ -326,6 +326,24 @@ fn transform_effect_handles_and_double_click_selection() {
         .as_u64()
         .unwrap();
     assert_eq!(d.selected_effect(), json!({"clip": under, "effect": "motion", "instance": 0}));
+
+    // a click outside the box lets go of the effect; a press elsewhere in the frame of its release is no double click
+    d.exec("effects.select", json!({"clip": overlay, "effect": "motion"}));
+    d.frames(30);
+    let at = |fx: f64, fy: f64| egui::pos2((pic[0] + pic[2] * fx) as f32, (pic[1] + pic[3] * fy) as f32);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let (first, second) = (at(0.2, 0.2), at(0.6, 0.2));
+    for events in [
+        vec![egui::Event::PointerMoved(first)],
+        vec![button(first, true)],
+        vec![button(first, false), egui::Event::PointerMoved(second), button(second, true)],
+        vec![button(second, false)],
+    ] {
+        d.harness.input_mut().events.extend(events);
+        d.frames(1);
+    }
+    d.frames(2);
+    assert_eq!(d.selected_effect(), Value::Null);
 }
 
 /// Backspace with an effect selected in Effect Controls removes that effect, not the clip (#1354);
