@@ -1,4 +1,4 @@
-//! The VideoToolbox H.264 and HEVC encoders behind `filmcraft_export::VideoEncoder` (macOS; safe code
+//! The VideoToolbox H.264, HEVC and ProRes encoders behind `filmcraft_export::VideoEncoder` (macOS; safe code
 //! around [`crate::videotoolbox_encode`]).
 //!
 //! H.264 hardware encoding is opt-in per export (`ExportSettings::hardware_encoding`, `Auto`): its output
@@ -12,10 +12,16 @@
 //! HEVC (`Format::Hevc`) has no built-in encoder, so choosing the format is the opt-in, the same
 //! configurations are declined, and a declined export fails with "encoder not available" instead of
 //! falling back; [`hevc_available`] tells the format list whether this machine can do it at all.
+//!
+//! ProRes 422 (Proxy, LT, 422, HQ) is opt-in the same way as H.264 and declines to the built-in
+//! encoder for 4444 / 4444 XQ, alpha, HDR, MXF and the other cases above. Render previews ask for
+//! it when Settings ▸ Media ▸ "Enable ProRes hardware accelerated encoding" is on.
 
 use std::sync::{Once, OnceLock};
 
-use filmcraft_export::{BitrateMode, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, H264Profile, HardwareEncoding, VideoEncoder};
+use filmcraft_export::{
+    BitrateMode, ColorSignal, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, H264Profile, HardwareEncoding, VideoEncoder,
+};
 use filmcraft_isobmff::{AvcConfig, HevcConfig, SampleEntry};
 use filmcraft_time::FrameRate;
 
@@ -29,6 +35,9 @@ pub fn config_for(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Result
     }
     if s.format.is_mxf() {
         return Err("MXF carries an Annex B stream".into());
+    }
+    if s.format == Format::ProRes {
+        return prores_config(w, h, rate, s);
     }
     if s.bitrate_mode == BitrateMode::Vbr2Pass || !matches!(s.h264_pass, H264Pass::Single) {
         return Err("two-pass encoding".into());
@@ -74,6 +83,39 @@ pub fn config_for(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Result
             BitrateMode::Cbr => VtRate::Cbr { kbps },
             _ => VtRate::Vbr { target_kbps: kbps, max_kbps },
         },
+    })
+}
+
+/// The ProRes session for an export: 4:2:2 profiles of an SDR picture without alpha. The profile
+/// sets the data rate, so the bitrate settings do not apply.
+fn prores_config(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Result<VtConfig, String> {
+    let fourcc = filmcraft_export::prores_profile(&s.prores_profile).fourcc();
+    if !matches!(&fourcc, b"apco" | b"apcs" | b"apcn" | b"apch") {
+        return Err("ProRes 4444 is the built-in encoder's".into());
+    }
+    if s.keeps_alpha() {
+        return Err("alpha".into());
+    }
+    if s.signal.is_hdr() {
+        return Err("HDR".into());
+    }
+    if !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+        return Err("odd picture size".into());
+    }
+    if s.pixel_aspect.is_some_and(|(n, d)| n != d) {
+        return Err("non-square pixels".into());
+    }
+    let timescale = u32::try_from(rate.num).ok().filter(|n| *n > 0).ok_or("invalid frame rate")?;
+    let frame_duration = u32::try_from(rate.den).ok().filter(|d| *d > 0).ok_or("invalid frame rate")?;
+    Ok(VtConfig {
+        width: w,
+        height: h,
+        timescale,
+        frame_duration,
+        keyframe_interval: 1,
+        profile: VtProfile::ProRes(fourcc),
+        // unused: a ProRes profile has its own data rate
+        rate: VtRate::Vbr { target_kbps: 0, max_kbps: 0 },
     })
 }
 
@@ -135,6 +177,7 @@ pub fn videotoolbox_encoder_factory(
     let name = match format {
         Format::H264 if s.hardware_encoding == HardwareEncoding::Auto => "H.264",
         Format::Hevc => "HEVC",
+        Format::ProRes if s.hardware_encoding == HardwareEncoding::Auto => "ProRes",
         _ => return None,
     };
     let config = match config_for(w, h, rate, s) {
@@ -148,7 +191,7 @@ pub fn videotoolbox_encoder_factory(
     match HardwareEncoder::open(config) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
-            Some(Ok(Box::new(enc)))
+            Some(Ok(Box::new(enc.with_signal(s.signal))))
         }
         Err(why) => {
             log::info!("hardware {name} encoding declined: {why}");
@@ -189,16 +232,28 @@ pub struct HardwareEncoder {
     v: Vec<u8>,
     /// Compressed frames returned so far.
     decoded: i64,
+    /// The colour the export declares (written to a ProRes sample entry, as the built-in encoder does).
+    signal: ColorSignal,
 }
 
 impl HardwareEncoder {
     /// The encoder for `config` (see [`open_with`]), or why there is none.
     pub fn open(config: VtConfig) -> Result<Self, String> {
+        if config.profile.codec() == VtCodec::ProRes {
+            // ProRes codes 10-bit 4:2:2 and the export renders it from floats: no 8-bit session
+            return Ok(Self::around(VtEncoder::with_x422_input(config)?));
+        }
         Ok(Self::around(open_with(config, VtEncoder::with_rgba_input)?))
     }
 
     fn around(vt: VtEncoder) -> Self {
-        HardwareEncoder { vt, y: Vec::new(), u: Vec::new(), v: Vec::new(), decoded: 0 }
+        HardwareEncoder { vt, y: Vec::new(), u: Vec::new(), v: Vec::new(), decoded: 0, signal: ColorSignal::default() }
+    }
+
+    /// Declare the export's colour in the sample entry.
+    pub fn with_signal(mut self, signal: ColorSignal) -> Self {
+        self.signal = signal;
+        self
     }
 
     /// Whether VideoToolbox converts the RGBA pictures itself (else the CPU converts them to 4:2:0 first).
@@ -259,6 +314,15 @@ impl VideoEncoder for HardwareEncoder {
             }
             // `encode` refuses to go on without a usable record, so a stream that got this far has one
             (VtCodec::Hevc, p) => SampleEntry::hevc(p.as_ref().and_then(|p| hevc_config(p).ok()).unwrap_or_default(), w, h),
+            (VtCodec::ProRes, _) => {
+                let fourcc = match c.profile {
+                    VtProfile::ProRes(f) => f,
+                    _ => *b"apch",
+                };
+                let mut e = SampleEntry::prores(filmcraft_isobmff::FourCc(fourcc), w, h);
+                self.signal.apply_to(&mut e, true);
+                e
+            }
         }
     }
 
@@ -269,11 +333,18 @@ impl VideoEncoder for HardwareEncoder {
     fn encode(&mut self, f: &EncoderFrame) -> filmcraft_export::Result<Vec<EncodedPacket>> {
         let c = self.vt.config();
         let codec = c.profile.codec();
-        if f.hdr.is_some() {
-            return Err(ExportError::Unsupported("hardware encoding does not take HDR pictures".into()));
-        }
         if (f.width, f.height) != (c.width, c.height) {
             return Err(ExportError::Encode(format!("picture is {}x{}, the encoder was created for {}x{}", f.width, f.height, c.width, c.height)));
+        }
+        if codec == VtCodec::ProRes {
+            // the floats of an SDR ProRes export (`config_for` declines HDR), or its RGBA8
+            let (packets, converted) = self.vt.encode_rgb422(f.index, f.hdr, f.rgba).map_err(ExportError::Encode)?;
+            filmcraft_export::note_stage(filmcraft_export::Stage::Convert, converted);
+            filmcraft_export::note_hw_encode_frame();
+            return self.samples(packets);
+        }
+        if f.hdr.is_some() {
+            return Err(ExportError::Unsupported("hardware encoding does not take HDR pictures".into()));
         }
         let (w, h) = (f.width as usize, f.height as usize);
         if f.rgba.len() < w.saturating_mul(h).saturating_mul(4) {

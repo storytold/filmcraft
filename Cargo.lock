@@ -4438,6 +4438,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-video-toolbox",
  "pollster 1.0.1",
+ "rayon",
  "tempfile",
  "wgpu",
  "windows",

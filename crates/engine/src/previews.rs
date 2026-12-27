@@ -667,6 +667,10 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     let job = crate::Job::new(id, format!("Rendering {} preview segment{}", todo.len(), if todo.len() == 1 { "" } else { "s" }), crate::JobKind::Preview);
     job.progress.total.store(frames.max(1) as u64, Ordering::Relaxed);
     let project = s.project.clone();
+    // Settings ▸ Media ▸ "Enable ProRes hardware accelerated encoding": the segments go to the
+    // platform's ProRes encoder where it takes them (the built-in one otherwise)
+    let hardware_encoding =
+        if s.prefs.media.prores_hardware_encoding { filmcraft_export::HardwareEncoding::Auto } else { filmcraft_export::HardwareEncoding::Off };
     // Previews are cached by content and reused with proxies on or off: always full resolution,
     // from their own copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
@@ -699,6 +703,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                 part_of_batch: true,
                 // previews stand in for the monitor picture: display-referred SDR
                 sdr: true,
+                hardware_encoding,
                 ..Default::default()
             };
             match filmcraft_export::export(&project, seq, &settings, &provider, &prog) {
