@@ -483,6 +483,42 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// File ▸ Import from Media Browser imports the selection as the panel's Import does: with Import
+/// as Image Sequence on the selected frames give one sequence, a folder becomes a bin, and one undo
+/// takes it all back.
+#[test]
+fn the_menu_import_matches_the_media_browser_import() {
+    let dir = tmp_dir("imgseq-menu");
+    let frames = write_frames(&dir, "shot_", &[1, 2, 3, 4], "png");
+    let folder = dir.to_string_lossy().to_string();
+    let run = |command: &str, selected: &[String], switch: bool, params: Value| {
+        let mut s = Session::default();
+        s.execute("mediaBrowser.settings", json!({"importAsImageSequence": switch})).unwrap();
+        s.execute("mediaBrowser.select", json!({"paths": selected})).unwrap();
+        let before = (s.project.root.clone(), s.project.items.len());
+        let r = s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert_eq!(r["errors"], json!([]), "{command}: {r}");
+        let counts = ["items", "bins", "imageSequences"].map(|key| r[key].as_array().map(Vec::len));
+        let imported = s.project.items.len();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!((s.project.root.clone(), s.project.items.len()), before, "{command}: one undo step");
+        (counts, imported)
+    };
+    // the switch decides, unless `imageSequence` is given
+    for (selected, switch, params) in [
+        (frames[..3].to_vec(), true, json!({})),
+        (frames[..3].to_vec(), false, json!({})),
+        (frames[..3].to_vec(), true, json!({"imageSequence": false})),
+        (vec![folder.clone()], false, json!({})),
+        (vec![folder], true, json!({})),
+    ] {
+        let panel = run("mediaBrowser.import", &selected, switch, params.clone());
+        let menu = run("file.importFromMediaBrowser", &selected, switch, params.clone());
+        assert_eq!(menu, panel, "{selected:?}, switch {switch}, {params}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_frame_replaced_as_the_sequence_opens_matches_the_recorded_identity() {
     let dir = tempfile::tempdir().unwrap();

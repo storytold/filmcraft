@@ -60,7 +60,9 @@ animated AVIF file is outside this workflow.
    `shot_0002.png` and `shot_0003.png`.
 2. Set **Edit ▸ Preferences ▸ Media ▸ Indeterminate Media Timebase** to the frame rate you want.
 3. Choose **File ▸ Import Image Sequence…** and select the first numbered frame you want. In the
-   **Media Browser**, you can instead right-click that frame and choose **Import as Image Sequence**.
+   **Media Browser**, you can instead right-click that frame and choose **Import as Image Sequence**,
+   or turn on the panel's **Import as Image Sequence** switch and choose **File ▸ Import from Media
+   Browser** or the panel's **Import**.
 4. FilmCraft adds one clip to the Project panel. Drag it to the Timeline as you would a video clip.
 
 The selected image sets the starting frame. If the numbering has a gap later in the sequence,
