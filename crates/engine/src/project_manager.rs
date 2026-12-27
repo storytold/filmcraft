@@ -196,13 +196,15 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let (out, range) = if transcode {
             let rate = m.frame_rate();
             let (lo, hi) = ranges[&id];
+            // the project can describe a file otherwise than it opens, a replaced one for example: the copy goes by the file
+            let opened = s.media.full_res_source(&s.project, id, &*s.services);
+            let length = opened.as_ref().map_or(m.info.duration, |src| src.info().duration);
             // a sound made longer than its file can be used in the silence after it alone: the file's last frame stands for
             // that, whole also where the file ends within it
-            let last = rate.frame_at((m.info.duration - Tick(1)).max(Tick::ZERO));
+            let last = rate.frame_at((length - Tick(1)).max(Tick::ZERO));
             let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO)).min(rate.tick_of(last));
             let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(rate.tick_of(last + 1)).max(a + rate.frame_duration());
-            // named for what the transcode writes, which follows the file as it opens
-            let opened = s.media.full_res_source(&s.project, id, &*s.services);
+            // named for what the transcode writes
             let (_, ext) = crate::proxies::output_format(opened.as_ref().map_or(&m.info, |src| src.info()), pr);
             let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);
