@@ -198,6 +198,8 @@ fn a_ripple_delete_leaves_a_clip_that_starts_before_the_gap_and_moves_the_rest_t
         fx.put(a1, 0, 100, 0);
         fx.put(a2, 22, 3, 0);
         fx.put(a2, 50, 5, 0);
+        // an imported project can hold a clip before the start of the sequence: it does not move, so it is not in the way
+        fx.put(a2, -5, 3, 0);
         match gone {
             Some(clip) => assert_eq!(ripple_delete_items(&mut fx.seq, &[clip]).unwrap(), vec![TimeRange::new(f(20), f(10))]),
             None => {
@@ -208,7 +210,7 @@ fn a_ripple_delete_leaves_a_clip_that_starts_before_the_gap_and_moves_the_rest_t
         assert_eq!(fx.spans(v1), vec![(0, 20), (20, 10)]);
         assert_eq!(fx.spans(v2), vec![(25, 5)]);
         assert_eq!(fx.spans(a1), vec![(0, 100)], "the music bed stays");
-        assert_eq!(fx.spans(a2), vec![(12, 3), (40, 5)], "a sound that starts in the gap moves with what follows");
+        assert_eq!(fx.spans(a2), vec![(-5, 3), (12, 3), (40, 5)], "a sound that starts in the gap moves with what follows");
     }
 }
 

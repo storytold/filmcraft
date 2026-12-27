@@ -670,7 +670,8 @@ impl Blocked {
         // the clip that reaches furthest so far
         let mut last: Option<(Tick, bool, &TrackItem)> = None;
         for (start, moved, i) in clips {
-            if start < Tick::ZERO {
+            // only the edit's own doing: a clip that stays may already start before the sequence (an imported project)
+            if moved && start < Tick::ZERO {
                 self.add(|| format!("{} \u{201c}{}\u{201d} would start before the sequence does", track_label(seq, track), i.name));
             }
             if let Some((other_start, _, other)) = last
