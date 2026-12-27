@@ -359,3 +359,33 @@ fn the_media_rows_count_a_drop_frame_source_drop_frame() {
     app.session.execute("playhead.set", json!({"time": rate.tick_of(2).0})).unwrap();
     assert_eq!(reads(&app, TcSource::Program, TcMode::Media), "00;01;00;02");
 }
+
+#[test]
+fn program_target_compares_in_out_duration_without_following_the_playhead() {
+    let mut d = Driver::with_source();
+    d.exec("markers.markIn", json!({"target": "program", "frame": 100}));
+    let set_out = |d: &mut Driver, out: i64| {
+        d.exec("markers.markOut", json!({"target": "program", "frame": out}));
+        d.frames(2);
+    };
+    set_out(&mut d, 349);
+    d.set_frame(120);
+    d.ok("engine.execute", json!({"command": "window.floatPanel", "params": {"panel": "Timecode", "rect": [80, 100, 430, 330]}}));
+    d.wait_for("timecode.targetFrames");
+    let project = d.harness.state().session.project.clone();
+    let difference = |d: &mut Driver| {
+        let id = "timecode.targetDifference";
+        let elements = d.ok("ui.elements", json!({"prefix": id}));
+        elements.as_array().unwrap().iter().find(|element| element["id"] == id).unwrap()["label"].as_str().unwrap().to_owned()
+    };
+    d.type_into("timecode.targetFrames", "240", "Enter");
+    assert_eq!(difference(&mut d), "+10");
+    assert_eq!(d.frame(), 120);
+    assert!(std::sync::Arc::ptr_eq(&project, &d.harness.state().session.project));
+    set_out(&mut d, 339);
+    assert_eq!(difference(&mut d), "0");
+    set_out(&mut d, 334);
+    assert_eq!(difference(&mut d), "-5");
+    d.set_frame(200);
+    assert_eq!(difference(&mut d), "-5");
+}
