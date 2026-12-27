@@ -243,11 +243,30 @@ media by then. `exporting_a_keyframed_360_clip_renders_its_views` (in
 chain on the real recording: the file lasts the exported range, the pictures at the two
 keyframe times differ, and the Equirect export plays.
 
+## Golden tests
+
+Two golden scenes in [`crates/golden/tests/golden.rs`](../../crates/golden/tests/golden.rs)
+pin the whole 360 rendering chain pixel-for-pixel, with the media replaced by a procedural
+colour chart — six longitude sectors with a 30° grid, the white front-axis mark, the polar cap —
+painted in both camera layouts (the fused dual-fisheye pair and the equirect panorama) at
+640×320, so the fused frame tiles the two lens circles exactly:
+
+- `insta360_view` — a clip-level view (yaw 25°, pitch 15°, FOV 75°) over a fused source: the
+  dual-fisheye → Flat reproject through the whole stack (fused_uv, the equidistant model,
+  placement letterboxing 2:1 into 16:9).
+- `insta360_baked_master` — a clip's Flat view over a baked equirect master (`src_equirect`
+  inherited from the media view, I360.22): yaw 180° shows the chart's back hemisphere, pinning
+  the longitude/latitude sampling of a source that is itself a panorama.
+
+Both run on the CPU and the GPU compositor alike (`gpu_matches_cpu_on_golden_scenes`), so a
+change to `fused_uv`, the shader, or the reproject plumbing that moves a pixel shows up here
+before it can reach an export.
+
 ## Hooks the later phases build on
 
 - **Phase 7 (polish):** Tiny Planet and Crystal Ball, the per-model lens calibration, the Flat
-  view over a baked master and the i18n completeness (above) are in; the CameraSDK's USB camera
-  branch is deferred (below). What stays of the phase is the golden tests and the final
+  view over a baked master, the i18n completeness and the golden tests (above) are in; the
+  CameraSDK's USB camera branch is deferred (below). What stays of the phase is the final
   comparison of the layout against Studio's window.
 
 ## The camera branch (deferred)

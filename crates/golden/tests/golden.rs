@@ -13,10 +13,10 @@ use std::sync::Arc;
 use filmcraft_color::{ColorInfo, ColorSpace, Gamut, Primaries, Transfer};
 use filmcraft_geom::Vec2;
 use filmcraft_media::generators::GeneratorSource;
-use filmcraft_media::{DemoScene, Generator, MediaSource, SharedSource};
+use filmcraft_media::{DemoScene, Generator, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_project::{
-    ClipId, EffectInstance, ItemId, ItemKind, Label, Mask, MaskMode, MaskPath, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackItem,
-    TrackKind, Transition, TransitionId, find_effect,
+    ClipId, EffectInstance, Insta360Interpret, ItemId, ItemKind, Label, Mask, MaskMode, MaskPath, MediaClip, MediaRef, Param, ParamValue, Project,
+    SequenceSettings, TrackItem, TrackKind, Transition, TransitionId, find_effect,
 };
 use filmcraft_render::{RenderOptions, SourceMap, render_sequence};
 use filmcraft_testkit::golden::{Rgba8, Tolerance, assert_golden, diff};
@@ -206,6 +206,149 @@ impl MediaSource for Encoded {
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         self.inner.audio(start, frames, sample_rate)
+    }
+}
+
+// ---- the 360° sources: a chart painted into the camera's layouts ----
+
+/// The panorama chart's equidistant half-angle: the generic calibration the warp defaults to,
+/// the same the fused layout's circles are computed with.
+const PANO_MAX_ANGLE: f32 = filmcraft_media::insta360::MAX_ANGLE_DEG;
+
+/// The sphere direction a fused dual-fisheye pixel looks out of: the inverse of
+/// [`insta360::fused_uv`](filmcraft_media::insta360) on the camera's own working image — the
+/// front lens fills the left circle, the rear the right one, both of radius `h / 2`. `None`
+/// outside both circles.
+fn fused_dir(px: f32, py: f32, w: f32, h: f32) -> Option<[f32; 3]> {
+    let r = h / 2.0;
+    let (front, cx) = if px < w / 2.0 { (true, r) } else { (false, 1.5 * h) };
+    let dx = px - cx;
+    let dy = h / 2.0 - py;
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > r {
+        return None;
+    }
+    let theta = (d / r) * PANO_MAX_ANGLE.to_radians();
+    // the rear lens mirrors the sphere across its axis: its pixel offset names the negated
+    // direction's longitude, so `atan2(-dx, …)` yields that direction's own azimuth
+    let phi = if front { dx.atan2(dy) } else { (-dx).atan2(dy) };
+    let (st, ct) = (theta.sin(), theta.cos());
+    Some([st * phi.sin(), st * phi.cos(), if front { ct } else { -ct }])
+}
+
+/// The chart's colour for a sphere direction: six longitude sectors, a 30° lon/lat grid, white
+/// poles and a white mark near the front axis (+Z) — a deterministic picture every layout of a
+/// 360 recording can be painted into, so a golden image names the view's aim.
+fn chart(dir: [f32; 3]) -> [u8; 3] {
+    let lon = dir[0].atan2(dir[2]);
+    let lat = dir[1].clamp(-1.0, 1.0).asin();
+    let deg = 180.0 / std::f32::consts::PI;
+    let lnd = lon * deg;
+    let latd = lat * deg;
+    // the six sectors: front red, then clockwise through yellow, green, cyan, blue, magenta
+    let sector = (((lnd + 30.0).rem_euclid(360.0)) / 60.0) as usize;
+    let base: [f32; 3] = match sector {
+        0 => [0.85, 0.15, 0.15],
+        1 => [0.9, 0.75, 0.1],
+        2 => [0.2, 0.7, 0.2],
+        3 => [0.1, 0.65, 0.8],
+        4 => [0.25, 0.3, 0.85],
+        _ => [0.7, 0.25, 0.7],
+    };
+    let mut c = base;
+    // the 30° grid, darkened: a longitude or a latitude line every 30°
+    let near = |v: f32| {
+        let f = (v.rem_euclid(30.0) + 30.0).rem_euclid(30.0);
+        f.min(30.0 - f) < 1.2
+    };
+    if near(lnd) || near(latd) {
+        c = c.map(|q| q * 0.45);
+    }
+    // the poles and the mark near the front axis
+    if latd.abs() > 88.0 {
+        c = [0.95, 0.95, 0.95];
+    }
+    if dir[2] > 0.9962 {
+        c = [0.97, 0.97, 0.97];
+    }
+    c.map(|q| (q.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// A 360 recording's working image as a source: a chart painted into one of the camera's two
+/// layouts — the fused dual-fisheye (the front lens' circle first, `equirect` false) or the
+/// baked master's equirect panorama (true). 640×320, so `w = 2h` and the fused circles tile
+/// the frame exactly. The picture is static: every frame is the chart.
+struct Pano {
+    info: MediaInfo,
+    equirect: bool,
+}
+
+impl Pano {
+    fn new(equirect: bool) -> Self {
+        let info = MediaInfo {
+            name: if equirect { "master_equirect.mp4".into() } else { "VID_20260730_084643_00_004.insv".into() },
+            kind: MediaKind::Movie,
+            duration: RATE.tick_of(480),
+            video: Some(VideoStreamInfo {
+                width: 640,
+                height: 320,
+                frame_rate: RATE,
+                par: (1, 1),
+                codec: "insv".into(),
+                pixel_format: "rgba".into(),
+                color: ColorInfo::SRGB_FULL,
+                has_alpha: false,
+                bitrate: None,
+                hdr: None,
+                color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
+            }),
+            audio_streams: Vec::new(),
+            container: "INSV".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        Self { info, equirect }
+    }
+}
+
+impl MediaSource for Pano {
+    fn info(&self) -> &MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        let v = self.info.video.as_ref().unwrap();
+        let (w, h) = (v.width as usize, v.height as usize);
+        let (wf, hf) = (w as f32, h as f32);
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let dir = if self.equirect {
+                    // the equirect picture's own inverse: longitude and latitude of the pixel
+                    let lon = std::f32::consts::TAU * ((x as f32 + 0.5) / wf - 0.25);
+                    let lat = std::f32::consts::PI * (0.5 - (y as f32 + 0.5) / hf);
+                    let (sl, cl) = (lon.sin(), lon.cos());
+                    let (sp, cp) = (lat.sin(), lat.cos());
+                    [sl * cp, sp, cl * cp]
+                } else {
+                    match fused_dir(x as f32 + 0.5, y as f32 + 0.5, wf, hf) {
+                        Some(d) => d,
+                        None => {
+                            px[(y * w + x) * 4..][..4].copy_from_slice(&[0, 0, 0, 255]);
+                            continue;
+                        }
+                    }
+                };
+                let c = chart(dir);
+                px[(y * w + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(v.width, v.height, px)))
+    }
+    fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
     }
 }
 
@@ -611,6 +754,62 @@ fn vfx_stylize() -> Scene {
     b.at(12)
 }
 
+/// A panorama chart as a media item: the [`Pano`] source (640×320, the camera's own working
+/// image) in place of a generator's.
+fn pano_item(b: &mut Builder, equirect: bool) -> ItemId {
+    let src = Pano::new(equirect);
+    let info = src.info().clone();
+    let id = b.p.add_item(
+        &info.name.clone(),
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: info.name.clone() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    b.map.0.insert(id, Arc::new(src) as SharedSource);
+    id
+}
+
+/// The 360° view: a fused dual-fisheye recording reprojected through a clip's view — yaw 25°,
+/// pitch 15°, a 75° field of view. The chart's sectors and grid name where the camera aims.
+fn insta360_view() -> Scene {
+    let mut b = Builder::new(1);
+    let id = pano_item(&mut b, false);
+    let c = b.place(0, id, 0, 48);
+    b.clip(c).insta360 = Some(Insta360Interpret {
+        yaw: Param::new(ParamValue::Float(25.0)),
+        pitch: Param::new(ParamValue::Float(15.0)),
+        fov: Param::new(ParamValue::Float(75.0)),
+        ..Default::default()
+    });
+    b.at(12)
+}
+
+/// A Flat view over a baked equirect master: the media's equirect layout is inherited onto the
+/// clip's view (the baked master's own picture), so the yawed clip re-frames the panorama chart
+/// through it — the back of the sphere instead of the front.
+fn insta360_baked_master() -> Scene {
+    let mut b = Builder::new(1);
+    let id = pano_item(&mut b, true);
+    b.p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View {
+        pose: filmcraft_media::insta360::ViewPose { mode: filmcraft_media::insta360::ViewMode::Equirect, src_equirect: true, ..Default::default() },
+    });
+    let c = b.place(0, id, 0, 48);
+    b.clip(c).insta360 = Some(Insta360Interpret { yaw: Param::new(ParamValue::Float(180.0)), ..Default::default() });
+    b.at(12)
+}
+
 /// (name, title, scene).
 fn scenes() -> Vec<(&'static str, &'static str, fn() -> Scene)> {
     vec![
@@ -640,6 +839,8 @@ fn scenes() -> Vec<(&'static str, &'static str, fn() -> Scene)> {
         ("vfx_spacer_stroke_shadow", "Spacer, Stroke and Long Shadow over a Gradient", vfx_spacer_stroke_shadow),
         ("vfx_vr_rotate", "VR Rotate Sphere", vfx_vr_rotate),
         ("vfx_stylize", "Channel Mix, Color Emboss and Rounded Crop", vfx_stylize),
+        ("insta360_view", "Insta360 view: dual fisheye reprojected through a clip's view", insta360_view),
+        ("insta360_baked_master", "Insta360 Flat view over a baked equirect master", insta360_baked_master),
     ]
 }
 
@@ -707,7 +908,9 @@ goldens!(
     vfx_glows,
     vfx_spacer_stroke_shadow,
     vfx_vr_rotate,
-    vfx_stylize
+    vfx_stylize,
+    insta360_view,
+    insta360_baked_master
 );
 
 /// Effects panel ▸ Color Grading Presets thumbnail grid: every built-in preset graded by our Color Grading on
