@@ -251,7 +251,7 @@ pub enum UncompressedPixelFormat {
     /// 8-bit 4:2:2 (`2vuy`) stores each pixel pair in four bytes, ordered `U Y0 V Y1`.
     #[default]
     Uyvy8,
-    /// 10-bit 4:2:2 (`v210`) from an 8-bit SDR render. Each group uses 16 bytes for 6 pixels.
+    /// 10-bit 4:2:2 (`v210`). Each group uses 16 bytes for 6 pixels.
     /// Rows are padded to a multiple of 48 pixels (128 bytes).
     V210,
     /// 8-bit R, G, B with no chroma subsampling (`raw `), for graphics, keys and mattes.
@@ -635,12 +635,13 @@ impl ExportSettings {
     }
 
     /// Whether the video encoder codes more than 8 bits per sample: ProRes, APV and DNxHR HQX, on
-    /// their own or in MXF. An SDR export hands these encoded floats instead of RGBA8, which
+    /// their own or in MXF, and uncompressed `v210`. An SDR export hands these encoded floats instead of RGBA8, which
     /// would leave 8-bit content in a 10-bit file.
     pub fn encodes_above_8_bit(&self) -> bool {
         match self.video_format() {
             Format::ProRes | Format::Apv => true,
             Format::DnxHr => crate::dnx_profile(&self.dnx_profile) == craft_video::dnx::Profile::Hqx,
+            Format::Uncompressed => self.uncompressed_pixel_format == UncompressedPixelFormat::V210,
             _ => false,
         }
     }

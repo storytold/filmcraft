@@ -209,7 +209,7 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
         p(
             "Uncompressed 10-bit 4:2:2 (v210)",
             bc,
-            "QuickTime, uncompressed 10-bit 4:2:2 (v210) from an 8-bit SDR render, 24-bit 48 kHz PCM",
+            "QuickTime, uncompressed 10-bit 4:2:2 (v210), 24-bit 48 kHz PCM",
             uncompressed(UncompressedPixelFormat::V210),
         ),
         p("Uncompressed 8-bit RGB", bc, "QuickTime, uncompressed 24-bit RGB (raw), 24-bit 48 kHz PCM", uncompressed(UncompressedPixelFormat::Rgb24)),

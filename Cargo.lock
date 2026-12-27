@@ -4240,6 +4240,7 @@ dependencies = [
  "craft-tga",
  "craft-tiff",
  "craft-video",
+ "exr",
  "filmcraft-audio-dsp",
  "filmcraft-codecs",
  "filmcraft-color",

@@ -39,8 +39,8 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: 
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
 }
 
-/// Uncompressed QuickTime encoder: straight RGBA8 to the chosen pixel layout, one sample per
-/// picture. Nothing is compressed, so every sample is a keyframe and the file is as large as the
+/// Uncompressed QuickTime encoder: straight RGBA8 (`v210`: encoded floats) to the chosen pixel
+/// layout, one sample per picture. Nothing is compressed, so every sample is a keyframe and the file is as large as the
 /// picture and its rate say ([`UncompressedPixelFormat::frame_bytes`]). An HDR sequence arrives
 /// tone-mapped here, like Motion-JPEG's: this format does not signal HDR.
 struct UncompressedEncoder {
@@ -121,6 +121,8 @@ impl VideoEncoder for UncompressedEncoder {
                 let [y, cb, cr] = &mut frame.planes;
                 if *layout == rawvideo::Layout::Uyvy {
                     rgba_to_yuv422_8(f.rgba, w, h, y, cb, cr);
+                } else if let Some(rgb) = f.hdr {
+                    rgbf_to_yuv422_10(rgb, w, h, Matrix::new(0.2126, 0.0722), y, cb, cr);
                 } else {
                     rgba_to_yuv422_10(f.rgba, w, h, y, cb, cr);
                 }

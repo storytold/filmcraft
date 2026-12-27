@@ -1,4 +1,5 @@
-//! Uncompressed still formats written directly from RGBA8 frames: Targa, DPX and OpenEXR.
+//! Still formats written directly from frames: Targa from RGBA8, DPX and OpenEXR from RGBA8 or from
+//! the linear float picture (image sequences, which keep more than 8 bits).
 //!
 //! Targa follows the Truevision TGA File Format Specification 2.0 (image type 2, uncompressed
 //! true-colour, bottom-left origin, the layout every reader accepts). DPX follows SMPTE ST 268
@@ -10,6 +11,8 @@
 //! compressed modes first split each chunk's bytes into even and odd halves and delta-code them
 //! (the format's predictor); a chunk that would not shrink is stored raw, as the format allows.
 use crate::{ExportError, ExrCompression, Result};
+use filmcraft_render::Image;
+use rayon::prelude::*;
 
 /// `w * h * 4` when `rgba` holds exactly that many bytes.
 fn checked_len(rgba: &[u8], w: u32, h: u32) -> Result<usize> {
@@ -44,6 +47,50 @@ pub(crate) fn dpx(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     })
 }
 
+/// The size of `img` as `u32`s, when its buffer matches it.
+fn checked_size(img: &Image) -> Result<(u32, u32)> {
+    let bad = || ExportError::Encode("frame size".into());
+    let (Ok(w), Ok(h)) = (u32::try_from(img.w), u32::try_from(img.h)) else { return Err(bad()) };
+    let n = img.w.checked_mul(img.h).and_then(|n| n.checked_mul(4)).ok_or_else(bad)?;
+    if n == 0 || img.px.len() != n { Err(bad()) } else { Ok((w, h)) }
+}
+
+/// An empty buffer with room for `n` values, or an error where the allocation would abort.
+fn reserved<T>(n: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| ExportError::Encode("out of memory".into()))?;
+    Ok(v)
+}
+
+/// [`dpx`] of a linear picture over black: each component goes to its 10-bit code directly.
+pub(crate) fn dpx_linear(img: &Image) -> Result<Vec<u8>> {
+    let (width, height) = checked_size(img)?;
+    let code = |v: f32| (filmcraft_color::linear_to_srgb(v.clamp(0.0, 1.0)) * 1023.0).round() as u16;
+    let len = img.px.len() / 4 * 3;
+    let mut codes = reserved(len)?;
+    codes.resize(len, 0u16);
+    codes.par_chunks_mut(img.w * 3).zip(img.px.par_chunks(img.w * 4)).for_each(|(o, s)| {
+        for (o, p) in o.as_chunks_mut::<3>().0.iter_mut().zip(s.as_chunks::<4>().0) {
+            *o = [code(p[0]), code(p[1]), code(p[2])];
+        }
+    });
+    let pic = craft_dpx::Picture { width, height, layout: craft_dpx::Layout::Rgb, bits: 10, codes: &codes };
+    // 6: ITU-R BT.709, for the transfer and the colorimetry
+    let meta = craft_dpx::Metadata { creator: Some("FilmCraft"), transfer: Some(6), colorimetric: Some(6), ..Default::default() };
+    let mut out = craft_dpx::encode(&pic, &meta).map_err(|e| ExportError::Encode(e.to_string()))?;
+    // fields craft-dpx leaves undefined and `dpx` fills in: no image offset, the original size,
+    // square pixels, progressive
+    for (at, v) in [(1408, 0), (1412, 0), (1424, width), (1428, height), (1628, 1), (1632, 1)] {
+        if let Some(field) = out.get_mut(at..at + 4) {
+            field.copy_from_slice(&v.to_be_bytes());
+        }
+    }
+    if let Some(interlace) = out.get_mut(1928) {
+        *interlace = 0;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 use craft_exr::rgba8::{half, rle};
 
@@ -61,9 +108,56 @@ pub(crate) fn exr(rgba: &[u8], w: u32, h: u32, alpha: bool, compression: ExrComp
     })
 }
 
+/// [`exr`] of a premultiplied linear picture: half floats straight from the compositor's. Written
+/// with the `exr` crate, which can compress on the calling thread: craft-exr's float writers start
+/// threads of their own, beyond the export's thread cap.
+pub(crate) fn exr_linear(img: &Image, alpha: bool, compression: ExrCompression) -> Result<Vec<u8>> {
+    use exr::meta::attribute::Chromaticities;
+    use exr::prelude::{Compression, Encoding, ImageAttributes, Layer, LayerAttributes, SpecificChannels, Vec2, WritableImage, f16};
+    checked_size(img)?;
+    let compression = match compression {
+        ExrCompression::None => Compression::Uncompressed,
+        ExrCompression::Rle => Compression::RLE,
+        ExrCompression::Zips => Compression::ZIP1,
+        ExrCompression::Zip => Compression::ZIP16,
+    };
+    let encoding = Encoding { compression, ..Encoding::UNCOMPRESSED };
+    let size = (img.w, img.h);
+    let mut attributes = ImageAttributes::with_size(size);
+    attributes.chromaticities = Some(Chromaticities { red: Vec2(0.64, 0.33), green: Vec2(0.30, 0.60), blue: Vec2(0.15, 0.06), white: Vec2(0.3127, 0.3290) });
+    let pixels = img.px.as_chunks::<4>().0;
+    let at = |Vec2(x, y): Vec2<usize>| pixels.get(y * img.w + x).copied().unwrap_or_default().map(f16::from_f32);
+    let mut out = std::io::Cursor::new(Vec::new());
+    let written = if alpha {
+        let channels = SpecificChannels::rgba(|p| <(f16, f16, f16, f16)>::from(at(p)));
+        let layer = Layer::new(size, LayerAttributes::default(), encoding, channels);
+        exr::prelude::Image::new(attributes, layer).write().non_parallel().to_buffered(&mut out)
+    } else {
+        let channels = SpecificChannels::rgb(|p| {
+            let [r, g, b, _] = at(p);
+            (r, g, b)
+        });
+        let layer = Layer::new(size, LayerAttributes::default(), encoding, channels);
+        exr::prelude::Image::new(attributes, layer).write().non_parallel().to_buffered(&mut out)
+    };
+    written.map_err(|e| ExportError::Encode(format!("OpenEXR: {e}")))?;
+    Ok(out.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Black and white have the same codes in both writers, so the pixels agree, and so do the
+    /// orientation and television headers (square pixels, progressive).
+    #[test]
+    fn dpx_of_floats_matches_dpx_of_rgba8() {
+        let mut img = Image::new(2, 1);
+        img.px.copy_from_slice(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        let (floats, bytes) = (dpx_linear(&img).unwrap(), dpx(&[0, 0, 0, 255, 255, 255, 255, 255], 2, 1).unwrap());
+        assert_eq!(floats[1408..], bytes[1408..]);
+        assert_eq!(floats[800..804], bytes[800..804], "layout, transfer, colorimetry, depth");
+    }
 
     fn be32(b: &[u8], at: usize) -> u32 {
         u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
