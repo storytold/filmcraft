@@ -82,7 +82,8 @@ without an X11 display, for Audio Units, and for plug-ins with no editor of a ki
 embed. One window is open per effect; asking again brings it forward. It closes with its effect
 (removed, or undone), with the project, and when another sequence becomes the active one.
 
-The editor runs on its own instance of the plug-in, apart from the ones that process audio, and
+The editor runs on its own instance of the plug-in, apart from the ones that process audio (an
+LV2 editor that asks for `instance-access` is given one), and
 everything goes through the project's parameter values: what you do in the editor sets them, and
 they reach audio as any parameter change does; values changed in the project (undo, Effect
 Controls, the mixer) are sent back to the editor. One press-and-release of a control is one undo

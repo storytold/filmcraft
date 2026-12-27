@@ -10,7 +10,18 @@ use std::sync::{Mutex, OnceLock};
 type Display = c_void;
 type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int;
 
+const KEY_PRESS: c_int = 2;
+const KEY_RELEASE: c_int = 3;
+const FOCUS_IN: c_int = 9;
+const FOCUS_OUT: c_int = 10;
+const CREATE_NOTIFY: c_int = 16;
+const REPARENT_NOTIFY: c_int = 21;
+const PROPERTY_NOTIFY: c_int = 28;
 const CLIENT_MESSAGE: c_int = 33;
+const KEY_MASK: c_long = 1 | (1 << 1);
+const SUBSTRUCTURE_NOTIFY_MASK: c_long = 1 << 19;
+const FOCUS_CHANGE_MASK: c_long = 1 << 21;
+const PROPERTY_CHANGE_MASK: c_long = 1 << 22;
 const DESTROY_NOTIFY: c_int = 17;
 const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
 const PROP_MODE_REPLACE: c_int = 0;
@@ -21,7 +32,85 @@ union Event {
     kind: c_int,
     client: ClientMessage,
     destroy: DestroyEvent,
+    key: KeyEvent,
+    create: CreateEvent,
+    reparent: ReparentEvent,
+    property: PropertyEvent,
     pad: [c_long; 24],
+}
+
+/// `XKeyEvent`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct KeyEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: c_ulong,
+    root: c_ulong,
+    subwindow: c_ulong,
+    time: c_ulong,
+    position: [c_int; 4],
+    state: c_uint,
+    keycode: c_uint,
+    same_screen: c_int,
+}
+
+/// The start of `XCreateWindowEvent`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct CreateEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    parent: c_ulong,
+    window: c_ulong,
+}
+
+/// The start of `XReparentEvent`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct ReparentEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    event: c_ulong,
+    window: c_ulong,
+    parent: c_ulong,
+}
+
+/// The start of `XPropertyEvent`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct PropertyEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: c_ulong,
+    atom: c_ulong,
+}
+
+/// The XEmbed messages the embedder sends, and the one flag of `_XEMBED_INFO`.
+const XEMBED_EMBEDDED_NOTIFY: c_long = 0;
+const XEMBED_WINDOW_ACTIVATE: c_long = 1;
+const XEMBED_WINDOW_DEACTIVATE: c_long = 2;
+const XEMBED_REQUEST_FOCUS: c_long = 3;
+const XEMBED_FOCUS_IN: c_long = 4;
+const XEMBED_FOCUS_OUT: c_long = 5;
+const XEMBED_MAPPED: c_ulong = 1;
+
+/// A key pressed or released in the window.
+pub(crate) struct Key {
+    pub(crate) down: bool,
+    pub(crate) keysym: c_ulong,
+    /// The character typed, 0 for none.
+    pub(crate) character: u16,
+    /// The X modifier state.
+    pub(crate) state: c_uint,
 }
 
 /// `XSizeHints`, for the flags of a minimum and a maximum size.
@@ -83,6 +172,24 @@ struct Xlib {
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     sync: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     set_normal_hints: unsafe extern "C" fn(*mut Display, c_ulong, *mut SizeHints),
+    unmap_window: unsafe extern "C" fn(*mut Display, c_ulong) -> c_int,
+    get_window_property: unsafe extern "C" fn(
+        *mut Display,
+        c_ulong,
+        c_ulong,
+        c_long,
+        c_long,
+        c_int,
+        c_ulong,
+        *mut c_ulong,
+        *mut c_int,
+        *mut c_ulong,
+        *mut c_ulong,
+        *mut *mut u8,
+    ) -> c_int,
+    free: unsafe extern "C" fn(*mut c_void) -> c_int,
+    send_event: unsafe extern "C" fn(*mut Display, c_ulong, c_int, c_long, *mut Event) -> c_int,
+    lookup_string: unsafe extern "C" fn(*mut KeyEvent, *mut u8, c_int, *mut c_ulong, *mut c_void) -> c_int,
     set_error_handler: unsafe extern "C" fn(Option<ErrorHandler>) -> Option<ErrorHandler>,
     _lib: libloading::Library,
 }
@@ -120,6 +227,11 @@ fn load() -> Option<Xlib> {
         flush: symbol!(b"XFlush\0"),
         sync: symbol!(b"XSync\0"),
         set_normal_hints: symbol!(b"XSetWMNormalHints\0"),
+        unmap_window: symbol!(b"XUnmapWindow\0"),
+        get_window_property: symbol!(b"XGetWindowProperty\0"),
+        free: symbol!(b"XFree\0"),
+        send_event: symbol!(b"XSendEvent\0"),
+        lookup_string: symbol!(b"XLookupString\0"),
         set_error_handler: symbol!(b"XSetErrorHandler\0"),
         _lib: lib,
     })
@@ -180,6 +292,11 @@ pub(crate) struct Window {
     gone: bool,
     /// The user cannot resize it (its plug-in asked so).
     fixed: bool,
+    /// `_XEMBED` and `_XEMBED_INFO`.
+    xembed: c_ulong,
+    xembed_info: c_ulong,
+    /// Child windows, and whether each was told it is embedded (it has `_XEMBED_INFO`).
+    children: Vec<(c_ulong, bool)>,
 }
 
 impl Window {
@@ -207,18 +324,19 @@ impl Window {
         let bytes = title.as_bytes();
         // SAFETY: as above.
         unsafe { (x.change_property)(display, window, net_name, utf8, 8, PROP_MODE_REPLACE, bytes.as_ptr(), bytes.len() as c_int) };
+        let (xembed, xembed_info) = (atom(c"_XEMBED"), atom(c"_XEMBED_INFO"));
         let mut wanted = [delete];
         // SAFETY: as above; one atom.
         unsafe { (x.set_wm_protocols)(display, window, wanted.as_mut_ptr(), 1) };
         // SAFETY: as above.
-        unsafe { (x.select_input)(display, window, STRUCTURE_NOTIFY_MASK) };
+        unsafe { (x.select_input)(display, window, STRUCTURE_NOTIFY_MASK | SUBSTRUCTURE_NOTIFY_MASK | FOCUS_CHANGE_MASK | KEY_MASK) };
         if SHOWN.load(Ordering::Relaxed) {
             // SAFETY: as above.
             unsafe { (x.map_raised)(display, window) };
         }
         // SAFETY: as above. Synced, so that a plug-in's own connection finds the window.
         unsafe { (x.sync)(display, 0) };
-        Ok(Window { x, display, window, protocols, delete, gone: false, fixed: false })
+        Ok(Window { x, display, window, protocols, delete, gone: false, fixed: false, xembed, xembed_info, children: Vec::new() })
     }
 
     /// The window's id: the parent a plug-in embeds its editor in.
@@ -266,8 +384,101 @@ impl Window {
         }
     }
 
+    /// The flags of `child`'s `_XEMBED_INFO`, when it is an XEmbed client.
+    fn embed_flags(&self, child: c_ulong) -> Option<c_ulong> {
+        let (mut kind, mut format, mut items, mut after, mut data) = (0, 0, 0, 0, std::ptr::null_mut::<u8>());
+        // SAFETY: our open display; every out-pointer is writable. A window that is gone is an X
+        // error, which our handler logs, and a non-zero status.
+        let status = unsafe {
+            (self.x.get_window_property)(self.display, child, self.xembed_info, 0, 2, 0, 0, &mut kind, &mut format, &mut items, &mut after, &mut data)
+        };
+        if status != 0 || data.is_null() {
+            return None;
+        }
+        // SAFETY: a format-32 property is returned as `items` longs.
+        let flags = (format == 32 && items >= 2).then(|| unsafe { *data.cast::<c_ulong>().add(1) });
+        // SAFETY: Xlib's allocation, freed once.
+        unsafe { (self.x.free)(data.cast()) };
+        flags
+    }
+
+    fn send(&self, to: c_ulong, mut event: Event) {
+        // SAFETY: our open display; `event` is a whole `XEvent`.
+        unsafe { (self.x.send_event)(self.display, to, 0, 0, &mut event) };
+    }
+
+    fn tell_child(&self, child: c_ulong, message: c_long, data1: c_long) {
+        let mut event = Event { pad: [0; 24] };
+        event.client = ClientMessage {
+            kind: CLIENT_MESSAGE,
+            serial: 0,
+            send_event: 1,
+            display: self.display,
+            window: child,
+            message_type: self.xembed,
+            format: 32,
+            data: [0, message, 0, data1, 0],
+        };
+        self.send(child, event);
+    }
+
+    /// Follows the XEmbed protocol for `child`: tells it once that it is embedded, and maps it as
+    /// its `_XEMBED_INFO` says. A child without one maps itself.
+    fn embed(&mut self, child: c_ulong) {
+        let Some(flags) = self.embed_flags(child) else { return };
+        let Some(entry) = self.children.iter_mut().find(|c| c.0 == child) else { return };
+        if !std::mem::replace(&mut entry.1, true) {
+            self.tell_child(child, XEMBED_EMBEDDED_NOTIFY, self.window as c_long);
+            self.tell_child(child, XEMBED_WINDOW_ACTIVATE, 0);
+        }
+        // SAFETY: our open display; a child that is gone is a logged X error.
+        unsafe {
+            if flags & XEMBED_MAPPED != 0 {
+                (self.x.map_raised)(self.display, child);
+            } else {
+                (self.x.unmap_window)(self.display, child);
+            }
+        }
+    }
+
+    fn adopt(&mut self, child: c_ulong) {
+        if self.children.iter().any(|c| c.0 == child) || self.children.len() >= 64 {
+            return;
+        }
+        self.children.push((child, false));
+        // SAFETY: our open display; asks for the child's property changes.
+        unsafe { (self.x.select_input)(self.display, child, PROPERTY_CHANGE_MASK) };
+        self.embed(child);
+    }
+
+    fn tell_embedded(&self, message: c_long) {
+        for &(child, embedded) in &self.children {
+            if embedded {
+                self.tell_child(child, message, 0);
+            }
+        }
+    }
+
+    /// Passes a key on to the XEmbed children, as the embedder holds the X focus.
+    fn forward(&self, mut key: KeyEvent) {
+        for &(child, embedded) in &self.children {
+            if embedded {
+                key.window = child;
+                let mut event = Event { pad: [0; 24] };
+                event.key = key;
+                self.send(child, event);
+            }
+        }
+    }
+
     /// Reads the window's events; false once the user asked to close it (or it was destroyed).
     pub(crate) fn pump(&mut self) -> bool {
+        self.pump_keys(&mut |_| false)
+    }
+
+    /// [`Self::pump`], offering each key to `taken` first: one it does not take goes on to an
+    /// XEmbed child.
+    pub(crate) fn pump_keys(&mut self, taken: &mut dyn FnMut(&Key) -> bool) -> bool {
         // SAFETY: our open display.
         while !self.gone && unsafe { (self.x.pending)(self.display) } > 0 {
             let mut event = Event { pad: [0; 24] };
@@ -279,15 +490,64 @@ impl Window {
                     // SAFETY: the type says which member it is.
                     let m = unsafe { event.client };
                     self.gone |= m.message_type == self.protocols && m.data[0] as c_ulong == self.delete;
+                    if m.message_type == self.xembed && m.data[1] == XEMBED_REQUEST_FOCUS {
+                        self.tell_embedded(XEMBED_FOCUS_IN);
+                    }
                 }
                 DESTROY_NOTIFY => {
                     // SAFETY: as above.
                     let destroyed = unsafe { event.destroy };
                     self.gone |= destroyed.window == self.window;
+                    self.children.retain(|c| c.0 != destroyed.window);
+                }
+                CREATE_NOTIFY => {
+                    // SAFETY: as above.
+                    let created = unsafe { event.create };
+                    if created.parent == self.window {
+                        self.adopt(created.window);
+                    }
+                }
+                REPARENT_NOTIFY => {
+                    // SAFETY: as above.
+                    let moved = unsafe { event.reparent };
+                    if moved.parent == self.window {
+                        self.adopt(moved.window);
+                    } else {
+                        self.children.retain(|c| c.0 != moved.window);
+                    }
+                }
+                PROPERTY_NOTIFY => {
+                    // SAFETY: as above.
+                    let changed = unsafe { event.property };
+                    if changed.atom == self.xembed_info {
+                        self.embed(changed.window);
+                    }
+                }
+                FOCUS_IN => {
+                    self.tell_embedded(XEMBED_WINDOW_ACTIVATE);
+                    self.tell_embedded(XEMBED_FOCUS_IN);
+                }
+                FOCUS_OUT => {
+                    self.tell_embedded(XEMBED_FOCUS_OUT);
+                    self.tell_embedded(XEMBED_WINDOW_DEACTIVATE);
+                }
+                kind @ (KEY_PRESS | KEY_RELEASE) => {
+                    // SAFETY: as above.
+                    let mut raw = unsafe { event.key };
+                    let (mut text, mut keysym) = ([0u8; 8], 0);
+                    // SAFETY: a key event of this display; the buffer has the length passed.
+                    let n = unsafe { (self.x.lookup_string)(&mut raw, text.as_mut_ptr(), text.len() as c_int, &mut keysym, std::ptr::null_mut()) };
+                    // one Latin-1 byte is its own code point; control characters are no text
+                    let character = if n == 1 && !text[0].is_ascii_control() { u16::from(text[0]) } else { 0 };
+                    if !taken(&Key { down: kind == KEY_PRESS, keysym, character, state: raw.state }) {
+                        self.forward(raw);
+                    }
                 }
                 _ => {}
             }
         }
+        // SAFETY: our open display.
+        unsafe { (self.x.flush)(self.display) };
         !self.gone
     }
 }
@@ -344,6 +604,76 @@ pub(crate) fn ready(fds: &[(c_int, bool, bool)]) -> Vec<Ready> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_xembed_child_is_told_it_is_embedded_mapped_and_given_the_keys() {
+        if !available() {
+            eprintln!("skipped: no X11 display");
+            return;
+        }
+        set_shown(false);
+        let mut host = Window::create("host", 100, 100).unwrap();
+        // a plug-in's own connection, making a child that waits for the embedder to map it
+        let client = Window::create("client", 10, 10).unwrap();
+        let x = client.x;
+        // SAFETY: the client's open display; the property is two longs.
+        let child = unsafe {
+            let child = (x.create_simple_window)(client.display, host.id(), 0, 0, 10, 10, 0, 0, 0);
+            (x.select_input)(client.display, child, STRUCTURE_NOTIFY_MASK | KEY_MASK);
+            let info: [c_ulong; 2] = [0, XEMBED_MAPPED];
+            (x.change_property)(client.display, child, client.xembed_info, client.xembed_info, 32, PROP_MODE_REPLACE, info.as_ptr().cast(), 2);
+            (x.sync)(client.display, 0);
+            child
+        };
+        let mut press = Event { pad: [0; 24] };
+        press.key = KeyEvent {
+            kind: KEY_PRESS,
+            serial: 0,
+            send_event: 1,
+            display: client.display,
+            window: host.id(),
+            root: 0,
+            subwindow: 0,
+            time: 0,
+            position: [0; 4],
+            state: 0,
+            keycode: 38,
+            same_screen: 1,
+        };
+        let (mut told, mut mapped, mut keyed, mut heard) = (false, false, false, 0);
+        for round in 0..200 {
+            if round == 10 {
+                // SAFETY: the client's open display and a whole event.
+                unsafe {
+                    (x.send_event)(client.display, host.id(), 0, KEY_MASK, &mut press);
+                    (x.sync)(client.display, 0);
+                }
+            }
+            host.pump_keys(&mut |_| {
+                heard += 1;
+                false
+            });
+            // SAFETY: the client's open display; `event` is as large as `XEvent`.
+            unsafe {
+                while (x.pending)(client.display) > 0 {
+                    let mut event = Event { pad: [0; 24] };
+                    (x.next_event)(client.display, &mut event);
+                    match event.kind {
+                        CLIENT_MESSAGE => told |= event.client.window == child && event.client.data[1] == XEMBED_EMBEDDED_NOTIFY,
+                        19 => mapped = true,
+                        KEY_PRESS => keyed |= event.key.window == child,
+                        _ => {}
+                    }
+                }
+            }
+            if told && mapped && keyed {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(told && mapped, "told {told}, mapped {mapped}");
+        assert!(heard > 0 && keyed, "the host hears the key ({heard}) and passes it on ({keyed})");
+    }
 
     #[test]
     fn a_window_reports_the_users_close_and_only_that() {
