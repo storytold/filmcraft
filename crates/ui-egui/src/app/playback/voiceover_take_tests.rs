@@ -128,6 +128,10 @@ fn a_key_during_a_voice_over_take_keeps_what_was_said() {
         ("playback.inToOut", json!({})),
         ("playback.toOut", json!({})),
         ("playback.inToOutPreroll", json!({})),
+        // playback goes by the focused monitor, not by a `target`: these still play the sequence
+        ("playback.forward", json!({"target": "source"})),
+        ("playback.inToOut", json!({"target": "source"})),
+        ("playback.toOut", json!({"target": "source"})),
         ("playhead.set", json!({"seconds": 1.0})),
         ("playhead.start", json!({})),
         ("playhead.end", json!({})),
@@ -165,6 +169,22 @@ fn a_key_during_a_voice_over_take_keeps_what_was_said() {
         take.assert_all_placed(6, command);
     }
     assert!(not_refused.is_empty(), "{not_refused:?}");
+}
+
+/// With the Source monitor focused, a marker command aimed at the sequence still moves the sequence's playhead.
+#[test]
+fn a_marker_key_aimed_at_the_sequence_is_refused_with_source_focused() {
+    let mut take = Spoken::start();
+    take.speak(4);
+    take.app.ui.focused = crate::PanelKind::Source;
+    let before = take.app.session.playhead();
+    for command in ["markers.goNext", "markers.goPrev", "markers.goToIn", "markers.goToOut"] {
+        let refused = crate::menus::invoke(&mut take.app, &egui::Context::default(), command, json!({"target": "program"}));
+        assert_eq!(refused.err().as_deref(), Some(FilmcraftApp::take_running_refusal()), "{command}");
+    }
+    assert_eq!(take.app.session.playhead(), before);
+    take.speak(2);
+    take.assert_all_placed(6, "a Program marker key");
 }
 
 /// A panel that asks for playback itself, and the automation's `ui.playback`, leave a running take alone too.

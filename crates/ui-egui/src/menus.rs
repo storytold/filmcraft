@@ -315,9 +315,15 @@ pub fn invoke_with_paste(
 /// speed, a marked range, a seek, or the host's own restart of the capture. Play/Stop, Stop, Play Around and the frame
 /// and edit steps end the take first, and are left alone, as are the Source monitor's transport and marks.
 fn breaks_a_take(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
-    // only these have a Source monitor form; every other seek moves the sequence's playhead whatever has focus
-    let has_source_form = id.starts_with("playback.") || filmcraft_engine::source_monitor::source_command(id);
-    if has_source_form && (targets_source(app, params) || params.get("target").and_then(Value::as_str) == Some("source")) {
+    // Only these have a Source monitor form; every other seek moves the sequence's playhead whatever has focus. They
+    // are exempt as they are routed: a marker command goes by its `target` before the focused monitor, `playback.*`
+    // by the monitor alone.
+    let source = if filmcraft_engine::source_monitor::source_command(id) {
+        params.get("target").and_then(Value::as_str).map_or_else(|| targets_source(app, params), |target| target == "source")
+    } else {
+        id.starts_with("playback.") && targets_source(app, params)
+    };
+    if source {
         return false;
     }
     matches!(
