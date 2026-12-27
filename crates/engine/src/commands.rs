@@ -1594,7 +1594,8 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
 /// Where a sound placed alone at `at` (on a frame) ends, given `end`, its end rounded to the nearest frame. One asked
 /// for (`dur`) to the end of its media, which has `room` left after the source In, ends on the first frame at or after
 /// it: the nearest one can be the frame before, which cuts the last milliseconds off. A shorter one keeps `end`.
-fn sound_end(rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
+/// The Timeline's drop preview asks this too, so it shows what is placed.
+pub fn sound_end(rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
     if dur < room {
         return end;
     }

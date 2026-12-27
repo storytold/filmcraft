@@ -423,10 +423,15 @@ fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[Strin
         let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path, reuse_known) else {
             continue;
         };
-        // `timeline.place` snaps each clip's start and end to the frame grid, and the next file
-        // starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
+        // `timeline.place` puts each clip's start and end on the nearest frame, except that a sound
+        // placed alone (no picture, or no video track to take it) ends on the first frame at or after
+        // its media's end. The next file starts where the previous clip ended. Files always
+        // overwrite, so no band is tagged Insert.
         let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(start + dur);
+        let mut end = rate.snap_nearest(start + dur);
+        if lanes.0 == 0 || seq.video_tracks.is_empty() {
+            end = filmcraft_engine::commands::sound_end(rate, (start, end), dur, dur);
+        }
         cursor = end;
         all_bands.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), false, file));
     }
