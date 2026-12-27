@@ -253,6 +253,44 @@ fn a_project_brought_back_takes_what_a_read_found_from_another_item_on_the_file(
     }
 }
 
+/// The frame rate of an image sequence, and of a still, is chosen for each item as it is imported. What a read for another
+/// item on the file found doesn't change it: a sequence, whose length follows its rate, takes nothing from an item at
+/// another rate, and a still takes the rest and keeps its own.
+#[test]
+fn a_project_brought_back_keeps_the_rate_each_item_was_imported_at() {
+    for (sequence, other) in [(true, 24), (true, 30), (false, 30)] {
+        let case = format!("sequence {sequence}, other item at {other}");
+        let root = tmp_dir(&format!("watch-history-own-rate-{sequence}-{other}"));
+        let frames = [root.join("shot_0001.png"), root.join("shot_0002.png")];
+        let write = |path: &std::path::Path, w, h| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            image::RgbaImage::new(w, h).save(path).unwrap();
+        };
+        frames.iter().for_each(|f| write(f, 32, 18));
+        let mut s = Session::default();
+        let import = |s: &mut Session, rate: u32| {
+            s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": rate.to_string()})).unwrap();
+            let mut p = json!({"paths": [frames[0].to_string_lossy()]});
+            if sequence {
+                p["imageSequence"] = json!(true);
+                p["fps"] = json!(rate);
+            }
+            ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+        };
+        let item = import(&mut s, 24);
+        refresh(&mut s);
+        let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+        let before = info(&s);
+        write(&frames[0], 64, 36);
+        import(&mut s, other);
+        s.undo();
+        let after = info(&s);
+        assert_eq!((after.frame_rate(), after.duration), (before.frame_rate(), before.duration), "{case}");
+        let takes = !sequence || other == 24;
+        assert_eq!(s.project.source_size(item), Some(if takes { (64, 36) } else { (32, 18) }), "{case}");
+    }
+}
+
 #[test]
 fn a_file_still_being_written_is_tried_again() {
     let root = tmp_dir("watch-partial");

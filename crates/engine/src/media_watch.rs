@@ -53,6 +53,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use filmcraft_media::{MediaInfo, MediaKind};
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project, ProjectItem};
 use filmcraft_time::{FrameRate, format_timecode_frames, parse_timecode};
 use serde_json::{Value, json};
@@ -667,9 +668,10 @@ impl Session {
     /// The record alone would leave the item with the details of the file before the read, and the
     /// watcher would not read it again. So where an item of `previous`, the project before the
     /// history change, records that read of the same path and has its identity, the item brought
-    /// back takes its media info and identity ([`Self::carry_details`]). Where none does (the
-    /// items that did were taken off the path by the steps taken back at once, or no item was ever
-    /// given what the read found: a read anew, a file that won't open), only the record comes.
+    /// back takes its media info and identity ([`Self::carry_details`]); another image sequence
+    /// only gives them at the same rate. Where none does (the items that did were taken off the
+    /// path by the steps taken back at once, or no item was ever given what the read found: a read
+    /// anew, a file that won't open), only the record comes.
     ///
     /// Here, and where a read anew lands, an item's record changes without the read that changes it
     /// opening a source for it, so an item whose record changes lets go of the sources opened under
@@ -683,8 +685,9 @@ impl Session {
     }
 
     /// Give item `id` what `read`, the read it is about to record, found, from the item of
-    /// `previous` that holds it: itself, else another on the path. Each clip's Motion anchor keeps
-    /// its spot in a picture of another size, as at a relink. Where Modify Timecode was used on
+    /// `previous` that holds it: itself, else another on the path. The item's info name stays, and
+    /// so does the rate chosen for a sequence or a still. Each clip's Motion anchor keeps its spot
+    /// in a picture of another size, as at a relink. Where Modify Timecode was used on
     /// either item, the start timecode stays the edit's, recounted where the file counts its
     /// timecode another way now.
     fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) {
@@ -692,8 +695,16 @@ impl Session {
         if read.identity.is_none() {
             return;
         }
+        // The rate of a sequence is chosen for each item as it is imported, and its length follows
+        // from it: details an item holds at another rate are not this item's.
         let holds = |it: &&ProjectItem| {
-            it.as_media().is_some_and(|k| k.media == m.media && k.info.kind == m.info.kind && k.identity == read.identity && k.last_read.as_ref() == Some(read))
+            it.as_media().is_some_and(|k| {
+                k.media == m.media
+                    && k.info.kind == m.info.kind
+                    && k.identity == read.identity
+                    && k.last_read.as_ref() == Some(read)
+                    && (m.info.kind != MediaKind::ImageSequence || k.info.frame_rate() == m.info.frame_rate())
+            })
         };
         let Some(before) = previous.item(id).filter(holds).or_else(|| previous.items.values().find(holds)) else { return };
         let Some(known) = before.as_media() else { return };
@@ -703,7 +714,14 @@ impl Session {
         if let Some(it) = p.item_mut(id) {
             let Some(m) = it.as_media_mut() else { return };
             let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
-            m.info = known.info.clone();
+            // a sequence's info name is its item's name
+            let name = std::mem::take(&mut m.info.name);
+            // a still's rate too is chosen as it is imported, and only its rate
+            let still_rate = m.info.video.as_ref().filter(|_| m.info.kind == MediaKind::Still).map(|v| v.frame_rate);
+            m.info = MediaInfo { name, ..known.info.clone() };
+            if let (Some(rate), Some(v)) = (still_rate, m.info.video.as_mut()) {
+                v.frame_rate = rate;
+            }
             m.identity = read.identity;
             if by_hand {
                 let now = (m.frame_rate(), m.info.drop_frame_timecode);
