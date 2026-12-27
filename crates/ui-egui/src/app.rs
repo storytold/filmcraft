@@ -471,6 +471,7 @@ impl FilmcraftApp {
             self.advance_source_playback(ctx);
         }
         self.poll_jobs(ctx);
+        panels::plugin_editor::poll(self, ctx, now);
     }
 
     /// Draw one real UI pass. Establish the UI clock offset once, run first-pass input handling

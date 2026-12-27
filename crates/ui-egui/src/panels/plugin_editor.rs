@@ -32,6 +32,7 @@ enum Told {
     Value(usize, f64),
     End(usize),
     Closed,
+    Sync(usize, f64),
 }
 
 /// The [`EditorEvents`] of one window: queues what it is told and wakes the app.
@@ -60,6 +61,9 @@ impl EditorEvents for Queue {
     fn closed(&self) {
         self.push(Told::Closed);
     }
+    fn sync(&self, index: usize, value: f64) {
+        self.push(Told::Sync(index, value));
+    }
 }
 
 /// One open editor window and the effect it edits.
@@ -70,10 +74,9 @@ struct Editor {
     sequence: ItemId,
     target: FxTarget,
     effect: String,
-    /// The effect ids of the chain and the edited instance, as last seen: how the instance is
-    /// found again when effects are added or removed around it.
-    chain: Vec<String>,
-    last: EffectInstance,
+    /// The chain as last seen: how the edited instance is found again when effects are added,
+    /// removed or moved around it.
+    chain: Vec<EffectInstance>,
     /// Per parameter index of the scanned plug-in: how project and plug-in values convert (the
     /// project's saved copy of the parameter when it has one, as the renderer reads it).
     params: Vec<PluginParam>,
@@ -171,8 +174,7 @@ fn try_open(app: &mut FilmcraftApp, ctx: &egui::Context, target: &FxTarget) -> R
         sequence,
         target: target.clone(),
         effect: inst.effect.clone(),
-        chain: effects.into_iter().map(|e| e.effect).collect(),
-        last: inst,
+        chain: effects,
         params,
         known: values.into_iter().map(Some).collect(),
         held: BTreeSet::new(),
@@ -190,24 +192,36 @@ impl Editor {
     /// Finds the edited instance again in `effects`; false when it is gone.
     fn follow(&mut self, effects: &[EffectInstance]) -> bool {
         let slot = slot_of(&self.target);
-        let ids: Vec<String> = effects.iter().map(|e| e.effect.clone()).collect();
-        if ids != self.chain {
-            let same: Vec<usize> = (0..ids.len()).filter(|&i| ids[i] == self.effect).collect();
-            let ordinal = self.chain.iter().take(slot).filter(|id| **id == self.effect).count();
-            let count = self.chain.iter().filter(|id| **id == self.effect).count();
-            let exact = same.iter().copied().find(|&i| effects.get(i) == Some(&self.last));
-            let found = exact.or_else(|| (same.len() == count).then(|| same.get(ordinal).copied()).flatten());
-            let Some(found) = found else { return false };
+        if effects != self.chain.as_slice() {
+            let Some(found) = moved_to(&self.chain, effects, slot) else { return false };
             set_slot(&mut self.target, found);
-            self.chain = ids;
+            self.chain = effects.to_vec();
         }
-        match effects.get(slot_of(&self.target)).filter(|e| e.effect == self.effect) {
-            Some(e) => {
-                self.last = e.clone();
-                true
-            }
-            None => false,
+        effects.get(slot_of(&self.target)).is_some_and(|e| e.effect == self.effect)
+    }
+
+    /// Takes the live holds of this gesture's lanes, to be put back under `slot`'s names.
+    fn move_lanes(&mut self, app: &mut FilmcraftApp, from: usize) -> Vec<(TrackId, String, f64)> {
+        let FxTarget::Insert { strip, slot } = self.target else { return Vec::new() };
+        if from == slot {
+            return Vec::new();
         }
+        let strip = TrackId(strip);
+        let mut held = Vec::new();
+        let old = format!("fx.{from}.");
+        self.touched = std::mem::take(&mut self.touched)
+            .into_iter()
+            .map(|lane| {
+                let Some(id) = lane.strip_prefix(&old) else { return lane };
+                let new = format!("fx.{slot}.{id}");
+                if let Some(value) = app.session.previews.live.get(strip, &lane).map(|o| o.value) {
+                    app.session.previews.live.clear(strip, &lane);
+                    held.push((strip, new.clone(), value));
+                }
+                new
+            })
+            .collect();
+        held
     }
 
     fn idle(&self) -> bool {
@@ -244,7 +258,7 @@ impl Editor {
     }
 
     /// Sends one value of the editor to the project.
-    fn edit(&mut self, app: &mut FilmcraftApp, index: usize, plain: f64) {
+    fn edit(&mut self, app: &mut FilmcraftApp, index: usize, plain: f64, record: bool) {
         if !plain.is_finite() {
             return;
         }
@@ -276,7 +290,7 @@ impl Editor {
                 ("effects.setParam", json!({"clip": clip, "effect": at, "param": id, "value": json_value, "merge": merge, "begin": begin}))
             }
             // an insert's numbers go through its mixer lane, as the Track Fx Editor's do
-            FxTarget::Insert { strip, slot } if number => {
+            FxTarget::Insert { strip, slot } if number && record => {
                 let lane = format!("fx.{slot}.{id}");
                 self.touched.insert(lane.clone());
                 ("mixer.touch", json!({"strip": strip, "lane": lane, "value": held}))
@@ -318,8 +332,24 @@ impl Editor {
                     if !self.held.contains(&i) && self.shows(i, v) {
                         continue;
                     }
-                    self.edit(app, i, v);
+                    self.edit(app, i, v, true);
                     if !self.held.contains(&i) {
+                        self.loose.insert(i, now);
+                    }
+                }
+                Told::Sync(i, v) => {
+                    // a keyframed clip value stays with its keyframes (writing one would record)
+                    let keyframed = matches!(self.target, FxTarget::Clip { .. })
+                        && self
+                            .params
+                            .get(i)
+                            .is_some_and(|p| self.chain.get(slot_of(&self.target)).and_then(|e| e.params.get(&p.id)).is_some_and(|p| p.is_animated()));
+                    if keyframed {
+                        if let Some(k) = self.known.get_mut(i) {
+                            *k = None;
+                        }
+                    } else if !self.shows(i, v) {
+                        self.edit(app, i, v, false);
                         self.loose.insert(i, now);
                     }
                 }
@@ -367,22 +397,69 @@ impl Editor {
     }
 }
 
-/// Every frame: takes what the open editors told, sends them what changed elsewhere and closes
-/// those whose effect left.
-pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+/// Where the instance at `slot` of `old` is in `new`; `None` when it is gone (or cannot be told
+/// from another like it that was removed).
+fn moved_to(old: &[EffectInstance], new: &[EffectInstance], slot: usize) -> Option<usize> {
+    let was = old.get(slot)?;
+    let same_id = |e: &EffectInstance| e.effect == was.effect;
+    if old.len() == new.len() {
+        if new.get(slot) == Some(was) {
+            return Some(slot);
+        }
+        // moved, as it was
+        let mut moved = (0..new.len()).filter(|&i| new.get(i) == Some(was) && old.get(i) != Some(was));
+        if let (Some(at), None) = (moved.next(), moved.next()) {
+            return Some(at);
+        }
+        // edited where it is
+        return new.get(slot).filter(|e| same_id(e)).map(|_| slot);
+    }
+    // effects added or removed: those before and after the change keep their order
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count().min(old.len().min(new.len()).saturating_sub(prefix));
+    if slot < prefix {
+        return Some(slot);
+    }
+    if slot >= old.len() - suffix {
+        return (slot + new.len()).checked_sub(old.len());
+    }
+    let mut equal = (0..new.len()).filter(|&i| new.get(i) == Some(was));
+    if let (Some(at), None) = (equal.next(), equal.next()) {
+        return Some(at);
+    }
+    let ordinal = old.iter().take(slot).filter(|e| same_id(e)).count();
+    let count = old.iter().filter(|e| same_id(e)).count();
+    let same: Vec<usize> = new.iter().enumerate().filter(|(_, e)| same_id(e)).map(|(i, _)| i).collect();
+    (same.len() == count).then(|| same.get(ordinal).copied()).flatten()
+}
+
+/// Every logic pass, hidden ones too (an editor stays up while the main window is minimized):
+/// takes what the open editors told, sends them what changed elsewhere and closes those whose
+/// effect left. `now` is the logic clock.
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
     if app.plugin_editors.open.is_empty() {
         return;
     }
-    let now = ctx.input(|i| i.time);
     let mut editors = std::mem::take(&mut app.plugin_editors.open);
+    // first every window follows its effect, lifting the holds of lanes that changed name, so one
+    // window's move does not overwrite another's
+    let mut held = Vec::new();
     editors.retain_mut(|e| {
         if e.document != app.session.document_epoch || !app.project_open() {
             return false;
         }
+        let from = slot_of(&e.target);
         if app.session.state.active_sequence != Some(e.sequence) || !chain(app, &e.target).is_some_and(|effects| e.follow(&effects)) {
             e.abandon(app);
             return false;
         }
+        held.extend(e.move_lanes(app, from));
+        true
+    });
+    for (strip, lane, value) in held {
+        app.session.previews.live.hold(strip, &lane, value);
+    }
+    editors.retain_mut(|e| {
         let open = e.take(app, now);
         if open && e.window.is_open() {
             e.expire(app, now);

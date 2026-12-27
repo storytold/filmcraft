@@ -602,6 +602,12 @@ impl GainController {
                     h.endEdit(0);
                 }
             }
+        } else if value == 0.625 {
+            // as a preset loaded in the editor: no edit, only a restart
+            self.gain.set(0.875);
+            if let Some(h) = self.handler.borrow().as_ref() {
+                unsafe { h.restartComponent(vst3::Steinberg::Vst::RestartFlags_::kParamValuesChanged as i32) };
+            }
         } else if value == 0.375 {
             ARM.with(|a| a.set(true));
         }

@@ -15,7 +15,7 @@ use filmcraft_render::plugins::{EditorEvents, EditorWindow};
 use vst3::Steinberg::Linux::{FileDescriptor, IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait, TimerInterval};
 use vst3::Steinberg::Vst::{
     IComponent, IComponentHandler, IComponentHandlerTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, ParamID, ParamValue,
-    ViewType,
+    RestartFlags_, ViewType,
 };
 use vst3::Steinberg::{
     IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, TUID, ViewRect, int32, kInvalidArgument, kPlatformTypeX11EmbedWindowID,
@@ -40,6 +40,8 @@ enum Edit {
 #[derive(Default)]
 struct Asked {
     edits: Vec<Edit>,
+    /// The controller said its values changed with no edit (`kParamValuesChanged`).
+    values_changed: bool,
     resize: Option<ViewRect>,
     handlers: Vec<(ComPtr<IEventHandler>, FileDescriptor)>,
     timers: Vec<(ComPtr<ITimerHandler>, Duration, Instant)>,
@@ -76,7 +78,10 @@ impl IComponentHandlerTrait for Frame {
     unsafe fn endEdit(&self, id: ParamID) -> tresult {
         self.edit(Edit::End(id))
     }
-    unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
+        if flags & RestartFlags_::kParamValuesChanged as int32 != 0 {
+            self.asked.borrow_mut().values_changed = true;
+        }
         kResultOk
     }
 }
@@ -217,6 +222,8 @@ struct Editor {
     halves: Halves,
     window: x11::Window,
     ids: Vec<ParamID>,
+    /// Per parameter, the value last given or heard: a restart reports what differs.
+    known: Vec<f64>,
     events: Arc<dyn EditorEvents>,
 }
 
@@ -257,13 +264,34 @@ impl Editor {
     }
 
     fn tell(&mut self) {
-        let edits = std::mem::take(&mut self.frame.asked.borrow_mut().edits);
-        let index = |id: ParamID| self.ids.iter().position(|x| *x == id);
+        let (edits, changed) = {
+            let mut asked = self.frame.asked.borrow_mut();
+            (std::mem::take(&mut asked.edits), std::mem::take(&mut asked.values_changed))
+        };
+        let index = |ids: &[ParamID], id: ParamID| ids.iter().position(|x| *x == id);
         for edit in edits {
             match edit {
-                Edit::Begin(id) => index(id).into_iter().for_each(|i| self.events.begin(i)),
-                Edit::Value(id, v) => index(id).into_iter().for_each(|i| self.events.value(i, v)),
-                Edit::End(id) => index(id).into_iter().for_each(|i| self.events.end(i)),
+                Edit::Begin(id) => index(&self.ids, id).into_iter().for_each(|i| self.events.begin(i)),
+                Edit::Value(id, v) => {
+                    if let Some(i) = index(&self.ids, id) {
+                        if let Some(k) = self.known.get_mut(i) {
+                            *k = v;
+                        }
+                        self.events.value(i, v);
+                    }
+                }
+                Edit::End(id) => index(&self.ids, id).into_iter().for_each(|i| self.events.end(i)),
+            }
+        }
+        if !changed {
+            return;
+        }
+        for (i, (&id, known)) in self.ids.iter().zip(&mut self.known).enumerate() {
+            // SAFETY: a valid controller.
+            let value = unsafe { self.halves.controller.getParamNormalized(id) };
+            if *known as f32 != value as f32 {
+                *known = value;
+                self.events.sync(i, value);
             }
         }
     }
@@ -283,6 +311,9 @@ impl Hosted for Editor {
         if let Some(&id) = self.ids.get(index) {
             // SAFETY: a valid controller; a normalized value.
             unsafe { self.halves.controller.setParamNormalized(id, value.clamp(0.0, 1.0)) };
+            if let Some(k) = self.known.get_mut(index) {
+                *k = value.clamp(0.0, 1.0);
+            }
         }
     }
 
@@ -337,7 +368,16 @@ fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn 
         // SAFETY: a valid controller; normalized values.
         unsafe { halves.controller.setParamNormalized(*id, value.clamp(0.0, 1.0)) };
     }
-    let mut editor = Editor { view: None, attached: false, frame, window: x11::Window::create(title, 640, 480)?, halves, ids, events: Arc::clone(&events) };
+    let mut editor = Editor {
+        view: None,
+        attached: false,
+        frame,
+        window: x11::Window::create(title, 640, 480)?,
+        halves,
+        known: values.iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+        ids,
+        events: Arc::clone(&events),
+    };
     let view = editor.halves.view().ok_or("this plug-in has no X11 editor")?;
     let plug_frame = editor.frame.to_com_ptr::<IPlugFrame>().ok_or("no plug frame")?;
     // SAFETY: a valid view and our frame, which outlives it.

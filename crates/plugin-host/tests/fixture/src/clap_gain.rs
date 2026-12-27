@@ -12,7 +12,7 @@ use clap_sys::ext::gui::{CLAP_EXT_GUI, CLAP_WINDOW_API_X11, clap_host_gui, clap_
 use clap_sys::ext::timer_support::{CLAP_EXT_TIMER_SUPPORT, clap_host_timer_support, clap_plugin_timer_support};
 use clap_sys::ext::audio_ports::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
-use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, clap_param_info, clap_plugin_params};
+use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
@@ -342,6 +342,12 @@ unsafe extern "C" fn flush(p: *const clap_plugin, input: *const clap_input_event
             if let Some(t) = unsafe { host_extension::<clap_host_timer_support>(g.host, CLAP_EXT_TIMER_SUPPORT) } {
                 let mut id = 0;
                 unsafe { (t.register_timer.unwrap())(g.host, 20, &mut id) };
+            }
+        } else if e.value == -22.5 {
+            // as a preset loaded in the editor: the value changes with no event, only a rescan
+            g.gain_db.store((-7.0f32).to_bits(), Ordering::Relaxed);
+            if let Some(params) = unsafe { host_extension::<clap_host_params>(g.host, CLAP_EXT_PARAMS) } {
+                unsafe { (params.rescan.unwrap())(g.host, CLAP_PARAM_RESCAN_VALUES) };
             }
         } else if e.value == -23.5 {
             if let Some(gui) = unsafe { host_extension::<clap_host_gui>(g.host, CLAP_EXT_GUI) } {

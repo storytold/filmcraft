@@ -969,6 +969,9 @@ impl filmcraft_render::plugins::EditorEvents for Heard {
     fn closed(&self) {
         self.0.lock().unwrap().push("closed".into());
     }
+    fn sync(&self, index: usize, value: f64) {
+        self.0.lock().unwrap().push(format!("sync {index} {value}"));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1014,6 +1017,9 @@ fn a_clap_editor_reports_gestures_takes_project_values_and_says_when_it_closes()
     // a plug-in that works from a timer, sending no gesture
     window.set_param(0, 10.5);
     assert_eq!(heard.take(1), ["value 0 -9"]);
+    // values changed with no event, only a rescan
+    window.set_param(0, -22.5);
+    assert_eq!(heard.take(1), ["sync 0 -7"]);
     // the plug-in closes its own window
     window.set_param(0, -23.5);
     assert_eq!(heard.take(1), ["closed"]);
@@ -1064,6 +1070,9 @@ fn a_vst3_editor_reports_gestures_serves_the_run_loop_and_takes_project_values()
     // a value sent from a run loop timer
     window.set_param(0, 0.375);
     assert_eq!(heard.take(1), ["value 0 0.75"]);
+    // values changed with no edit, only a restart
+    window.set_param(0, 0.625);
+    assert_eq!(heard.take(1), ["sync 0 0.875"]);
     assert!(window.is_open());
     drop(window);
     let _again = host.open_editor(vst3, "Gain - A1", &[1.0], heard).expect("a second editor");

@@ -102,6 +102,9 @@ pub trait EditorEvents: Send + Sync {
     fn value(&self, index: usize, value: f64);
     /// The gesture ended.
     fn end(&self, index: usize);
+    /// The plug-in says its values changed on their own (a preset loaded in its editor): take
+    /// `value`, without recording it as automation.
+    fn sync(&self, index: usize, value: f64);
     /// The window was closed by the user or the plug-in (not by dropping it).
     fn closed(&self);
 }

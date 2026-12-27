@@ -484,3 +484,51 @@ fn a_mixer_insert_opens_its_editor_and_a_gesture_on_it_is_one_step() {
     d.frames(2);
     assert!(w.dropped.load(Ordering::SeqCst), "closed with the insert");
 }
+
+#[test]
+fn an_editor_is_served_while_the_window_is_hidden() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let (mut d, clip) = Driver::with_clip_plugin(id);
+    d.click(&format!("effectControls.effect.{id}.openEditor"));
+    let w = opened(0);
+    w.events.value(1, 0.25);
+    // a hidden window gets logic passes only
+    let ctx = d.harness.ctx.clone();
+    d.harness.state_mut().logic_inner(&ctx);
+    assert!((d.value(clip, id, "1") - -45.0).abs() < 1e-9, "{}", d.value(clip, id, "1"));
+}
+
+/// Two like instances on A1, the window on the second, after a different effect.
+#[test]
+fn a_window_on_one_of_two_like_inserts_keeps_it_and_its_touched_lane() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let mut d = <Driver as crate::support::Launch>::demo_snap_off();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "hard_limiter"}));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+    d.frames(3);
+    let slot = d.element("mixer.A1.fx.2").expect("the third slot");
+    d.ok("ui.click", json!({"x": slot[0] + slot[2] / 2.0, "y": slot[1] + slot[3] / 2.0, "count": 2}));
+    d.frames(3);
+    let w = opened(0);
+    w.events.begin(1);
+    w.events.value(1, 0.75);
+    d.frames(2);
+    // the effect before both goes, in the middle of the gesture
+    d.exec("mixer.removeInsert", json!({"strip": "A1", "slot": 0}));
+    d.frames(2);
+    w.events.end(1);
+    d.frames(2);
+    let level = |d: &mut Driver, slot: usize| d.inserts("A1")[slot]["params"]["1"].as_f64();
+    assert_eq!(level(&mut d, 1), Some(-15.0), "the edited instance: {:?}", d.inserts("A1"));
+    assert_ne!(level(&mut d, 0), Some(-15.0), "not its twin");
+    // a value the plug-in changed by itself is set, not held on the lane
+    w.events.sync(1, 0.25);
+    d.frames(2);
+    assert_eq!(level(&mut d, 1), Some(-45.0), "{:?}", d.inserts("A1"));
+}

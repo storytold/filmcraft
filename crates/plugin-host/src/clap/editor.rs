@@ -14,7 +14,7 @@ use clap_sys::events::{
     clap_event_param_gesture, clap_event_param_value, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::gui::{CLAP_EXT_GUI, CLAP_WINDOW_API_X11, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle};
-use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params, clap_plugin_params};
+use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_plugin_params};
 use clap_sys::ext::posix_fd_support::{
     CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_ERROR, CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, clap_host_posix_fd_support, clap_plugin_posix_fd_support,
 };
@@ -40,6 +40,8 @@ struct Timer {
 #[derive(Default)]
 pub(super) struct Shared {
     closed: AtomicBool,
+    /// The plug-in asked for its values to be read again.
+    rescan: AtomicBool,
     resize: Mutex<Option<(u32, u32)>>,
     timers: Mutex<Vec<Timer>>,
     fds: Mutex<Vec<(c_int, u32)>>,
@@ -113,7 +115,14 @@ unsafe extern "C" fn closed(host: *const clap_host, _was_destroyed: bool) {
         s.closed.store(true, Ordering::Release);
     }
 }
-unsafe extern "C" fn rescan(_host: *const clap_host, _flags: u32) {}
+unsafe extern "C" fn rescan(host: *const clap_host, flags: u32) {
+    // SAFETY: the host handed to the plug-in.
+    if let Some(s) = unsafe { shared(host) }
+        && flags & CLAP_PARAM_RESCAN_VALUES != 0
+    {
+        s.rescan.store(true, Ordering::Release);
+    }
+}
 unsafe extern "C" fn clear(_host: *const clap_host, _id: u32, _flags: u32) {}
 /// The editor flushes every tick, so there is nothing to note.
 unsafe extern "C" fn request_flush(_host: *const clap_host) {}
@@ -227,6 +236,8 @@ struct Editor {
     ids: Vec<u32>,
     /// Values for the next flush.
     values: Box<Events>,
+    /// Per parameter, the value last given or heard: a rescan reports what differs.
+    known: Vec<Option<f64>>,
     events: Arc<dyn EditorEvents>,
 }
 
@@ -253,8 +264,32 @@ impl Editor {
         for e in out {
             match e {
                 Out::Begin(id) => index(id).into_iter().for_each(|i| self.events.begin(i)),
-                Out::Value(id, v) => index(id).into_iter().for_each(|i| self.events.value(i, v)),
+                Out::Value(id, v) => {
+                    if let Some(i) = index(id) {
+                        if let Some(k) = self.known.get_mut(i) {
+                            *k = Some(v);
+                        }
+                        self.events.value(i, v);
+                    }
+                }
                 Out::End(id) => index(id).into_iter().for_each(|i| self.events.end(i)),
+            }
+        }
+    }
+
+    /// Reads every value again after a rescan and tells those that changed.
+    fn read_back(&mut self) {
+        if !self.plugin.host.gui.as_deref().is_some_and(|s| s.rescan.swap(false, Ordering::AcqRel)) {
+            return;
+        }
+        let raw: *const clap_plugin = self.plugin.plugin;
+        let Some(get) = self.plugin.extension::<clap_plugin_params>(CLAP_EXT_PARAMS).and_then(|p| p.get_value) else { return };
+        for (index, (&id, known)) in self.ids.iter().zip(&mut self.known).enumerate() {
+            let mut value = 0.0;
+            // SAFETY: a valid plug-in and its own extension, on the main thread; `value` is writable.
+            if unsafe { get(raw, id, &mut value) } && known.is_none_or(|k| k as f32 != value as f32) {
+                *known = Some(value);
+                self.events.sync(index, value);
             }
         }
     }
@@ -298,12 +333,16 @@ impl Hosted for Editor {
         }
         self.serve();
         self.flush();
+        self.read_back();
         !self.plugin.host.gui.as_deref().is_some_and(|s| s.closed.load(Ordering::Acquire))
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
         if let Some(&id) = self.ids.get(index) {
             push_param(&mut self.values.list, id, value);
+            if let Some(k) = self.known.get_mut(index) {
+                *k = Some(value);
+            }
         }
     }
 
@@ -359,6 +398,7 @@ fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn 
         window: x11::Window::create(title, 640, 480)?,
         created: None,
         values: Box::new(Events { list: Vec::with_capacity(ids.len()) }),
+        known: vec![None; ids.len()],
         ids,
         events: Arc::clone(&events),
         plugin,
