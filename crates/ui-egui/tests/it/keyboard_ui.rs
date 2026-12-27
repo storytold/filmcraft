@@ -835,3 +835,62 @@ fn select_find_box_focuses_the_effects_search() {
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "effects.search")), "the search field has the keyboard: {focus}");
 }
+
+/// The zoom keys act on the focused panel's time view: the monitor's ruler when a monitor has focus, and
+/// the Timeline when it has focus (#7197).
+#[test]
+fn zoom_keys_follow_the_focused_monitor_rather_than_the_timeline() {
+    use filmcraft_ui_egui::dock::PanelKind;
+    let click_picture = |d: &mut Driver, id: &str| {
+        let elements = d.ok("ui.elements", json!({"prefix": id}));
+        let rect = elements
+            .as_array()
+            .and_then(|es| es.iter().find(|e| e["id"] == id))
+            .and_then(|e| e["rect"].as_array())
+            .expect("the monitor picture")
+            .iter()
+            .map(|v| v.as_f64().expect("a rect coordinate"))
+            .collect::<Vec<_>>();
+        d.ok("ui.click", json!({"x": rect[0] + rect[2] / 2.0, "y": rect[1] + rect[3] / 2.0}));
+        d.frames(2);
+    };
+    let click_timeline = |d: &mut Driver| {
+        let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        let at = d.clip_point(clip);
+        d.ok("ui.click", json!({"x": at["x"], "y": at["y"]}));
+        d.frames(2);
+        assert_eq!(d.app().ui.focused, PanelKind::Timeline, "the Timeline takes focus");
+    };
+    let mut d = Driver::new();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video in the demo");
+    d.exec("source.open", json!({"item": item}));
+    let timeline = d.app().ui.timeline.time.points_per_second;
+
+    click_timeline(&mut d);
+    click_picture(&mut d, "program.picture");
+    assert_eq!(d.app().ui.focused, PanelKind::Program, "the Program panel takes focus");
+    d.key("=");
+    assert!(timeline == d.app().ui.timeline.time.points_per_second, "Program keeps the Timeline's zoom: {}", d.app().ui.timeline.time.points_per_second);
+    let program = d.app().ui.program.time_zoom.expect("the Program Monitor's ruler zooms in");
+    assert!(program[1] - program[0] < 1.0, "Program's view is narrower: {program:?}");
+    assert!(d.app().ui.source.time_zoom.is_none(), "Source keeps its own view");
+    d.key("\\");
+    assert!(d.app().ui.program.time_zoom.is_none(), "Fit restores the Program Monitor's full span");
+    assert!(timeline == d.app().ui.timeline.time.points_per_second, "Fit leaves the Timeline alone");
+
+    click_timeline(&mut d);
+    click_picture(&mut d, "source.picture");
+    assert_eq!(d.app().ui.focused, PanelKind::Source, "the Source panel takes focus");
+    d.key("=");
+    assert!(timeline == d.app().ui.timeline.time.points_per_second, "Source keeps the Timeline's zoom");
+    let source = d.app().ui.source.time_zoom.expect("the Source Monitor's ruler zooms in");
+    assert!(source[1] - source[0] < 1.0, "Source's view is narrower: {source:?}");
+    assert!(d.app().ui.program.time_zoom.is_none(), "Program keeps its own view");
+    d.key("-");
+    assert!(d.app().ui.source.time_zoom.is_none(), "Zoom Out returns the Source Monitor to its full span");
+
+    click_timeline(&mut d);
+    d.key("=");
+    assert!(d.app().ui.timeline.time.points_per_second > timeline, "the Timeline still zooms when focused");
+    assert!(d.app().ui.program.time_zoom.is_none() && d.app().ui.source.time_zoom.is_none(), "the monitors keep their views");
+}

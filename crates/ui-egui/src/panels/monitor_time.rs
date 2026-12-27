@@ -2,6 +2,7 @@
 
 use craft::timeline::{
     FollowMode, TimeView,
+    ui::view::TimeCommand,
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
 };
 use craft::ui::contract::overlay::Anchor;
@@ -20,6 +21,57 @@ use crate::panels::{
     monitor::{self, Which},
     monitor_view, source_drag,
 };
+
+/// The factor one zoom-key step applies, as [`TimelineView`]'s own zoom keys use.
+const KEY_ZOOM: f64 = 1.6;
+
+/// Zoom `which`'s time ruler by a View zoom command about the monitor's playhead, as the Timeline's own
+/// time view does. Returns whether the monitor has a time view to zoom.
+pub(crate) fn zoom_time(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, command: TimeCommand) -> bool {
+    let (origin, end, playhead) = match which {
+        Which::Program => {
+            let Some(seq) = app.session.active_sequence() else { return false };
+            (Tick::ZERO, seq.duration(), app.session.playhead())
+        }
+        Which::Source => {
+            let Some(item) = app.session.state.source_item else { return false };
+            let Some(view) = filmcraft_engine::clip_ops::source_view(&app.session, item) else { return false };
+            (view.start, view.end, app.session.state.source_playhead)
+        }
+    };
+    let view = monitor_view::view_mut(app, which);
+    if command == TimeCommand::Fit {
+        view.time_zoom = None;
+        ctx.request_repaint();
+        return true;
+    }
+    let span = (end - origin).seconds();
+    if !(span > 0.0 && span.is_finite()) {
+        return false;
+    }
+    let current = view
+        .time_zoom
+        .filter(|[a, b]| a.is_finite() && b.is_finite() && a < b)
+        .map(|[a, b]| [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)])
+        .filter(|[a, b]| a < b)
+        .unwrap_or([0.0, 1.0]);
+    let current_span = current[1] - current[0];
+    let playhead = ((playhead - origin).seconds() / span).clamp(0.0, 1.0);
+    let factor = if command == TimeCommand::ZoomIn { KEY_ZOOM } else { 1.0 / KEY_ZOOM };
+    // The strip is at most as wide as the window; keep the same maximum zoom the Timeline view honors.
+    let width = f64::from(ctx.content_rect().width().max(1.0));
+    let min_span = (width / (span * TimeView::MAX_ZOOM)).clamp(1.0e-9, 1.0);
+    let new_span = (current_span / factor).clamp(min_span, 1.0);
+    if new_span >= 1.0 {
+        view.time_zoom = None;
+    } else {
+        let anchor = if playhead >= current[0] && playhead <= current[1] { (playhead - current[0]) / current_span } else { 0.5 };
+        let start = (playhead - anchor * new_span).clamp(0.0, 1.0 - new_span);
+        view.time_zoom = Some([start, start + new_span]);
+    }
+    ctx.request_repaint();
+    true
+}
 
 /// Ticks in one sample at 48 kHz.
 pub(crate) const TICKS_PER_SAMPLE_48K: f64 = filmcraft_time::TICKS_PER_SECOND as f64 / 48_000.0;
