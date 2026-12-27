@@ -1,5 +1,5 @@
 use super::*;
-use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Project, SequenceSettings, TrackKind};
+use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Insta360Interpret, Keyframe, Label, Param, ParamValue, Project, SequenceSettings, TrackKind};
 use filmcraft_time::FrameRate;
 use proptest::prelude::*;
 
@@ -1764,6 +1764,148 @@ fn moving_an_edge_keeps_the_media_under_the_timeline() {
             assert_eq!((trimmed.start, trimmed.duration, trimmed.source_in), (moved.start, moved.duration, moved.source_in), "{label}");
         }
     }
+}
+
+/// A 360 view with the yaw keyed at (clip-time frames, value) pairs: the keyframes the split,
+/// trim, roll and slide call sites move.
+fn keyed360(keys: &[(i64, f64)]) -> Insta360Interpret {
+    let mut yaw = Param::new(ParamValue::Float(0.0));
+    yaw.keyframes = keys.iter().map(|(t, v)| Keyframe::new(f(*t), ParamValue::Float(*v))).collect();
+    Insta360Interpret { yaw, ..Default::default() }
+}
+
+fn key_times(v: &Insta360Interpret) -> Vec<Tick> {
+    v.yaw.keyframes.iter().map(|k| k.time).collect()
+}
+
+/// A 360 view's keyframes split with the clip: each key stays on the footage it was keyed on,
+/// forward and reversed alike, and the reorient base rides both pieces.
+#[test]
+fn split_keeps_360_keyframes_on_their_footage() {
+    for reverse in [false, true] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 0, 100, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            it.reverse = reverse;
+            it.insta360 = Some(Insta360Interpret { reorient_yaw: 30.0, ..keyed360(&[(10, 10.0), (40, 40.0), (80, 80.0)]) });
+        }
+        let old = fx.seq.find_item(c).unwrap().1.clone();
+        let old_v = old.insta360.as_ref().unwrap().clone();
+        // skip the id the clip itself took: EditCtx::alloc hands out the one Fx::item just used
+        let mut n = fx.next + 1;
+        let right_id = split_track_at(fx.seq.track_mut(v1).unwrap(), f(50), &mut Fx::ctx(&mut n), &mut HashMap::new()).unwrap();
+        fx.next = n;
+        let left = fx.seq.find_item(c).unwrap().1.clone();
+        let right = fx.seq.find_item(right_id).unwrap().1.clone();
+        let lv = left.insta360.as_ref().unwrap();
+        let rv = right.insta360.as_ref().unwrap();
+        let label = format!("reverse {reverse}");
+        // the left piece keeps the keys before the cut at their times, their segment intact
+        assert_eq!(key_times(lv), vec![f(10), f(40)], "{label}");
+        assert_eq!(lv.yaw.f64_at(f(25)), 25.0, "{label}: the segment before the cut");
+        // the right piece takes the keys at or after the cut re-based to its own start: the
+        // key at clip time 80 sits at 30, on the very footage and timeline time it was keyed on
+        assert_eq!(key_times(rv), vec![f(30)], "{label}");
+        assert_eq!(rv.yaw.f64_at(f(30)), old_v.yaw.f64_at(f(80)), "{label}: the key holds its value");
+        assert_eq!(right.start + f(30), old.start + f(80), "{label}: the key's timeline time");
+        assert!((right.source_time_at(f(80)) - old.source_time_at(f(80))).0.abs() <= 1, "{label}: the footage under the key");
+        // the reorient base rides both pieces
+        assert_eq!(lv.reorient_yaw, 30.0, "{label}");
+        assert_eq!(rv.reorient_yaw, 30.0, "{label}");
+    }
+}
+
+/// An In-edge edit moves a 360 view's keyframes with the footage it trims past, and a Regular
+/// trim (the clip's start moving) leaves a key at the same timeline time on the same footage.
+#[test]
+fn trim_in_keeps_360_keyframes_on_their_footage() {
+    for (reverse, d) in [(false, f(20)), (true, f(20)), (false, f(-6))] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 30, 100, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            it.reverse = reverse;
+            it.insta360 = Some(keyed360(&[(5, 5.0), (40, 40.0)]));
+        }
+        let old = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, d, &mut Fx::ctx(&mut n)).unwrap(), d, "reverse {reverse} d {d:?}");
+        fx.next = n;
+        let it = fx.seq.find_item(c).unwrap().1.clone();
+        let v = it.insta360.as_ref().unwrap();
+        let label = format!("reverse {reverse} d {d:?}");
+        if d > Tick::ZERO {
+            // the key at clip time 5 was trimmed away with its footage; the one at 40 moved 20
+            // earlier and a Regular trim left it at the same timeline time on the same footage
+            assert_eq!(key_times(v), vec![f(20)], "{label}");
+            assert_eq!(v.yaw.f64_at(f(20)), 40.0, "{label}: the key holds its value");
+            assert_eq!(it.start + f(20), old.start + f(40), "{label}: the key's timeline time");
+            assert!((it.source_time_at(f(40)) - old.source_time_at(f(40))).0.abs() <= 1, "{label}: the footage under the key");
+        } else {
+            // extending: every key moves later with the footage it sits on, none drops
+            assert_eq!(key_times(v), vec![f(11), f(46)], "{label}");
+            assert_eq!(it.start + f(11), old.start + f(5), "{label}");
+            assert_eq!(it.start + f(46), old.start + f(40), "{label}");
+        }
+    }
+}
+
+/// Roll's right piece and slide's next clip have their In edge moved: their 360 keys move
+/// with the footage as a trim of that edge does, staying at the same timeline time.
+#[test]
+fn roll_and_slide_move_360_keyframes_with_the_in_edge() {
+    for d in [f(5), f(-4)] {
+        let want = if d > Tick::ZERO { vec![f(5), f(15)] } else { vec![f(14), f(24)] };
+        let check = |fx: &Fx, c: ClipId, old: &TrackItem, label: String| {
+            let it = fx.seq.find_item(c).unwrap().1;
+            let v = it.insta360.as_ref().unwrap();
+            assert_eq!(key_times(v), want, "{label} d {d:?}");
+            assert_eq!(it.start + want[0], old.start + f(10), "{label} d {d:?}: the first key's timeline time");
+            assert_eq!(it.start + want[1], old.start + f(20), "{label} d {d:?}: the second key's timeline time");
+        };
+        // roll: p ends where h begins; h's In edge moves by d
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let p = fx.put(v1, 0, 30, 0);
+        let h = fx.put(v1, 30, 40, 100);
+        fx.seq.find_item_mut(h).unwrap().1.insta360 = Some(keyed360(&[(10, 10.0), (20, 20.0)]));
+        let old_h = fx.seq.find_item(h).unwrap().1.clone();
+        let mut n = fx.next;
+        assert_eq!(roll(&mut fx.seq, p, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "roll d {d:?}");
+        fx.next = n;
+        check(&fx, h, &old_h, "roll".into());
+        // slide: the middle clip moves by d, moving the next clip's In edge
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        fx.put(v1, 0, 30, 0);
+        let m = fx.put(v1, 30, 30, 100);
+        let b = fx.put(v1, 60, 40, 200);
+        fx.seq.find_item_mut(b).unwrap().1.insta360 = Some(keyed360(&[(10, 10.0), (20, 20.0)]));
+        let old_b = fx.seq.find_item(b).unwrap().1.clone();
+        let mut n = fx.next;
+        assert_eq!(slide(&mut fx.seq, m, d, &mut Fx::ctx(&mut n)).unwrap(), d, "slide d {d:?}");
+        fx.next = n;
+        check(&fx, b, &old_b, "slide".into());
+    }
+}
+
+/// Slip does not move a 360 view's keyframes: the footage window slides under a view that
+/// stays where it was keyed.
+#[test]
+fn slip_leaves_360_keyframes_alone() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let c = fx.put(v1, 0, 40, 100);
+    fx.seq.find_item_mut(c).unwrap().1.insta360 = Some(keyed360(&[(10, 10.0), (20, 20.0)]));
+    let mut n = fx.next;
+    assert_eq!(slip(&mut fx.seq, c, f(6), &mut Fx::ctx(&mut n)).unwrap(), f(6));
+    fx.next = n;
+    let v = fx.seq.find_item(c).unwrap().1.insta360.as_ref().unwrap();
+    assert_eq!(key_times(v), vec![f(10), f(20)]);
+    assert_eq!(v.yaw.f64_at(f(10)), 10.0);
 }
 
 #[test]

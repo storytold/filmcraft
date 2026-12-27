@@ -11,7 +11,7 @@ use filmcraft_media::insta360::{ViewMode, ViewPose};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::keyframe::{Param, ParamValue};
+use crate::keyframe::{Keyframe, Param, ParamValue};
 
 /// Horizon Lock: the horizon held level while the view turns (the effect lands with the
 /// stabilization phase; until then the setting is stored and shown).
@@ -139,15 +139,68 @@ impl Insta360Interpret {
     pub fn set_angle(&mut self, angle: &mut Param, t: Tick, value: f32) {
         angle.set_at(t, ParamValue::Float(value as f64));
     }
+
+    /// The four view angles as parameters, in the order every keyframe command works on
+    /// them together.
+    fn angles_mut(&mut self) -> [&mut Param; 4] {
+        [&mut self.yaw, &mut self.pitch, &mut self.roll, &mut self.fov]
+    }
+
+    /// The two pieces a split at clip time `cut` leaves, each carrying the keyframes that
+    /// belong to it: the left piece the keys before the cut, the right piece the keys at
+    /// or after it re-based to the cut — a key exactly at the cut becomes the right piece's
+    /// first frame. A keyframe stays on the footage it was keyed on, and a parameter left
+    /// with no keyframe holds the view it had at the cut, so neither piece's view jumps at
+    /// the seam. The reorient base, the mode and the rest ride both pieces as they are.
+    pub fn split_at(&self, cut: Tick) -> (Self, Self) {
+        let piece = |keep: &dyn Fn(Tick) -> Option<Tick>| Self {
+            yaw: retimed(&self.yaw, cut, keep),
+            pitch: retimed(&self.pitch, cut, keep),
+            roll: retimed(&self.roll, cut, keep),
+            fov: retimed(&self.fov, cut, keep),
+            ..self.clone()
+        };
+        (piece(&|t| (t < cut).then_some(t)), piece(&|t| (t >= cut).then_some(t - cut)))
+    }
+
+    /// An In-edge edit by `d` — a trim, a roll, a slide moving the clip's new start: the
+    /// keys at or after it move `d` earlier, staying on the footage they were keyed on,
+    /// and the keys before it are gone with the trimmed-away material. A parameter left
+    /// with no keyframe holds the view it had at `d`. An Out-edge edit leaves the keys
+    /// alone: the frames they sit on do not move.
+    pub fn trim_in(&mut self, d: Tick) {
+        if d == Tick::ZERO {
+            return;
+        }
+        let shift = |t: Tick| (t >= d).then_some(t - d);
+        for p in self.angles_mut() {
+            *p = retimed(p, d, shift);
+        }
+    }
+}
+
+/// One parameter's keyframes retimed by `f`: the keys `f` maps away are gone, the rest move
+/// to their new times, and the parameter's static value becomes the view it had at `seam`
+/// (`value_at` on the old keys) — a parameter left with no keyframe holds that view, so a
+/// split or a trim never makes the view jump at the new edge.
+fn retimed(p: &Param, seam: Tick, f: impl Fn(Tick) -> Option<Tick>) -> Param {
+    let keyframes: Vec<Keyframe> = p.keyframes.iter().filter_map(|k| f(k.time).map(|t| Keyframe { time: t, ..k.clone() })).collect();
+    Param { value: p.value_at(seam), keyframes }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keyframe::Keyframe;
+    use crate::keyframe::{Interpolation, Keyframe};
 
     fn float(v: f32) -> ParamValue {
         ParamValue::Float(v as f64)
+    }
+
+    /// A clip without the `insta360` field, as a project saved before the field loads.
+    fn bare_clip() -> crate::TrackItem {
+        serde_json::from_str(r#"{"id":1,"item":1,"name":"c","label":"Forest","start":0,"duration":10,"source_in":0,"speed":1.0,"enabled":true,"effects":[]}"#)
+            .unwrap()
     }
 
     #[test]
@@ -204,14 +257,114 @@ mod tests {
 
     #[test]
     fn a_clip_without_the_field_loads_and_serializes_without_it() {
-        let bare = r#"{"id":1,"item":1,"name":"c","label":"Forest","start":0,"duration":10,"source_in":0,"speed":1.0,"enabled":true,"effects":[]}"#;
-        let item: crate::TrackItem = serde_json::from_str(bare).unwrap();
+        let mut item = bare_clip();
         assert!(item.insta360.is_none());
-        let mut item = item;
         item.insta360 = Some(Insta360Interpret::default());
         let json = serde_json::to_string(&item).unwrap();
         assert!(json.contains("\"insta360\""), "{json}");
         let back: crate::TrackItem = serde_json::from_str(&json).unwrap();
         assert_eq!(back.insta360, Some(Insta360Interpret::default()));
+    }
+
+    #[test]
+    fn a_split_leaves_each_key_on_its_piece() {
+        let mut v = Insta360Interpret { reorient_yaw: 30.0, ..Default::default() };
+        v.yaw.keyframes = vec![Keyframe::new(Tick::ZERO, float(0.0)), Keyframe::new(Tick(5), float(50.0)), Keyframe::new(Tick(10), float(90.0))];
+        v.pitch.keyframes = vec![Keyframe::new(Tick(4), float(20.0))];
+        let times = |p: &Param| p.keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+
+        let (left, right) = v.split_at(Tick(6));
+        // the left piece keeps the keys before the cut with their values
+        assert_eq!(times(&left.yaw), vec![Tick(0), Tick(5)]);
+        assert_eq!(left.yaw.f64_at(Tick(5)), 50.0);
+        assert_eq!(times(&left.pitch), vec![Tick(4)]);
+        // the right piece takes the keys at or after the cut, re-based: the key at 10 sits at 4
+        assert_eq!(times(&right.yaw), vec![Tick(4)]);
+        assert_eq!(right.yaw.f64_at(Tick(4)), 90.0);
+        // the reorient base rides both pieces
+        assert_eq!(left.reorient_yaw, 30.0);
+        assert_eq!(right.reorient_yaw, 30.0);
+
+        // a key exactly at the cut becomes the right piece's first frame
+        let (left, right) = v.split_at(Tick(5));
+        assert_eq!(times(&left.yaw), vec![Tick(0)]);
+        assert_eq!(times(&right.yaw), vec![Tick::ZERO, Tick(5)]);
+        assert_eq!(right.yaw.f64_at(Tick::ZERO), 50.0);
+        assert_eq!(right.yaw.f64_at(Tick(5)), 90.0);
+        // a parameter whose keys all fell before the cut holds the view it had at the cut
+        assert!(right.pitch.keyframes.is_empty());
+        assert_eq!(right.pitch.value, float(20.0));
+    }
+
+    #[test]
+    fn a_trim_in_moves_the_keys_with_the_footage() {
+        let mut v = Insta360Interpret::default();
+        v.yaw.keyframes = vec![Keyframe::new(Tick::ZERO, float(0.0)), Keyframe::new(Tick(5), float(50.0)), Keyframe::new(Tick(10), float(90.0))];
+        let times = |p: &Param| p.keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+
+        // an In edge moving by 4: the keys at or after it move 4 earlier, staying on the footage
+        v.trim_in(Tick(4));
+        assert_eq!(times(&v.yaw), vec![Tick(1), Tick(6)]);
+        assert_eq!(v.yaw.f64_at(Tick(1)), 50.0);
+        assert_eq!(v.yaw.f64_at(Tick(6)), 90.0);
+        // an In edge extending (d < 0) shifts every key later, dropping none
+        v.trim_in(Tick(-2));
+        assert_eq!(times(&v.yaw), vec![Tick(3), Tick(8)]);
+
+        // a key trimmed away with the material leaves the parameter holding the view it had
+        // at the trim point, so the view does not jump at the new edge
+        let mut w = Insta360Interpret::default();
+        w.roll.keyframes = vec![Keyframe::new(Tick(2), float(30.0))];
+        w.trim_in(Tick(5));
+        assert!(w.roll.keyframes.is_empty());
+        assert_eq!(w.roll.value, float(30.0));
+
+        // a parameter without keyframes keeps its static view; a zero edit changes nothing
+        let mut s = Insta360Interpret::default();
+        s.fov.value = float(75.0);
+        s.trim_in(Tick(3));
+        assert_eq!(s.fov.value, float(75.0));
+        s.trim_in(Tick::ZERO);
+        assert_eq!(s.fov.value, float(75.0));
+        assert!(s.yaw.keyframes.is_empty());
+    }
+
+    #[test]
+    fn keyed_angles_survive_a_save_and_reopen() {
+        let mut v = Insta360Interpret { reorient_yaw: 7.0, ..Default::default() };
+        let mut k = Keyframe::new(Tick(3), float(60.0));
+        k.interp = Interpolation::Bezier;
+        k.out_influence = 0.5;
+        v.yaw.put_key(k);
+        let json = serde_json::to_string(&v).unwrap();
+        let back: Insta360Interpret = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.reorient_yaw, 7.0);
+        let k = &back.yaw.keyframes[0];
+        assert_eq!(k.time, Tick(3));
+        assert_eq!(k.value, float(60.0));
+        assert_eq!(k.interp, Interpolation::Bezier);
+        assert_eq!(k.out_influence, 0.5);
+        assert!((back.pose_at(Tick(3)).yaw - 67.0).abs() < 1e-6, "yaw = {}", back.pose_at(Tick(3)).yaw);
+    }
+
+    #[test]
+    fn the_view_moves_smoothly_across_an_eased_keyframe() {
+        let mut v = Insta360Interpret::default();
+        let mut a = Keyframe::new(Tick::ZERO, float(0.0));
+        a.interp = Interpolation::Bezier;
+        let mut b = Keyframe::new(Tick(100), float(90.0));
+        b.interp = Interpolation::Bezier;
+        v.yaw.put_key(a);
+        v.yaw.put_key(b);
+        let mut last = v.pose_at(Tick::ZERO).yaw;
+        for i in 1..=200 {
+            let yaw = v.pose_at(Tick(i)).yaw;
+            assert!(yaw >= last - 1e-6, "tick {i}: {last} went backwards to {yaw}");
+            assert!((yaw - last).abs() < 5.0, "tick {i}: the view jumps by {}", yaw - last);
+            last = yaw;
+        }
+        assert!((v.pose_at(Tick(100)).yaw - 90.0).abs() < 1e-3);
+        // the eased start is slower than linear at the quarter point
+        assert!(v.pose_at(Tick(25)).yaw < 45.0, "quarter = {}", v.pose_at(Tick(25)).yaw);
     }
 }

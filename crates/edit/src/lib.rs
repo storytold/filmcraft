@@ -118,6 +118,13 @@ fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut H
     right.id = new_id;
     right.start = t;
     right.duration -= cut;
+    // a 360 view's keyframes split with the clip: the left piece keeps the keys before the
+    // cut, the right piece the keys at or after it re-based to its own start — a keyframe
+    // stays on the footage it was keyed on.
+    if let Some((l, r)) = left.insta360.as_ref().map(|v| v.split_at(cut)) {
+        left.insta360 = Some(l);
+        right.insta360 = Some(r);
+    }
     // a frame hold advances too: its picture is the held frame, but its effects animate from
     // `source_in` (Hold Filters off), so the right piece continues the animation. With Hold Filters
     // on it is a still, and a graphic reads its layers relative to `source_in`: that stays.
@@ -830,6 +837,10 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
             if move_start {
                 it.start += d;
             }
+            // a 360 view's keyframes move with the footage the In edge trims past
+            if let Some(v) = &mut it.insta360 {
+                v.trim_in(d);
+            }
         }
         Edge::Out => {
             if it.reverse {
@@ -1123,6 +1134,10 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
         if !r.reverse {
             r.source_in += src_of(d, rs);
         }
+        // the right piece's In edge moved: its 360 view's keys move with the footage
+        if let Some(v) = &mut r.insta360 {
+            v.trim_in(d);
+        }
     }
     transitions_follow_cuts(&before, seq);
     Ok(d)
@@ -1201,6 +1216,10 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         ni.duration -= d;
         if !n.reverse {
             ni.source_in += src_of(d, n.speed);
+        }
+        // the next clip's In edge moved: its 360 view's keys move with the footage
+        if let Some(v) = &mut ni.insta360 {
+            v.trim_in(d);
         }
     }
     let me = t.item_mut(clip).ok_or(EditError::NoItem(clip))?;

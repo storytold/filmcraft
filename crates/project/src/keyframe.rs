@@ -246,6 +246,15 @@ impl Param {
         self.set_at_force(t, value);
     }
 
+    /// Add or replace the keyframe at `k.time`, carrying its own interpolation and influences
+    /// (a paste puts a copied keyframe down); the parameter becomes animated.
+    pub fn put_key(&mut self, k: Keyframe) {
+        match self.keyframes.binary_search_by_key(&k.time, |x| x.time) {
+            Ok(i) => self.keyframes[i] = k,
+            Err(i) => self.keyframes.insert(i, k),
+        }
+    }
+
     fn set_at_force(&mut self, t: Tick, value: ParamValue) {
         match self.keyframes.binary_search_by_key(&t, |k| k.time) {
             Ok(i) => self.keyframes[i].value = value,
