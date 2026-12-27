@@ -636,6 +636,10 @@ pub struct EditorState {
     /// places whichever was copied last.
     #[serde(skip)]
     pub caption_clipboard: Vec<(usize, filmcraft_project::Caption)>,
+    /// 360 view keyframes copied from a clip's keyframed view: the four view angles' keys at
+    /// the copied clip time, each `None` when that angle had no key there.
+    #[serde(default)]
+    pub keyframe_clipboard: insta360::KeyframeClipboard,
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,

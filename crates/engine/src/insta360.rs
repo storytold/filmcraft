@@ -11,7 +11,8 @@
 //! And the commands that drive a 360 clip's own view ([`Insta360Interpret`]): `clip.360View`
 //! and the [`PRESET_TABLE`] presets aim the camera (keyframable, at clip time), Reorient turns
 //! the recording's axes under them, and the rest set the output size, the lens calibration, the
-//! Horizon Lock and the stabilization flags.
+//! Horizon Lock and the stabilization flags. The keyframe-lane commands (add/remove/clear,
+//! copy/paste, prev/next navigation, apply-to-whole-clip) manage those keys' times.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,8 +20,9 @@ use std::sync::Arc;
 use filmcraft_frame::{AudioBuffer, PixelData, VideoFrame};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaInfo, MediaSource, SharedSource, insta360};
 use filmcraft_project::insta360::{FOV_MAX, FOV_MIN, PITCH_LIMIT};
-use filmcraft_project::{ClipId, HorizonLock, Insta360Interpret, ItemId, MediaRef, Param, ParamValue, StabMode, TrackItem};
+use filmcraft_project::{ClipId, HorizonLock, Insta360Interpret, ItemId, Keyframe, MediaRef, Param, ParamValue, StabMode, TrackItem};
 use filmcraft_time::Tick;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Services;
@@ -318,6 +320,24 @@ fn set_keyed(p: &mut Param, t: Tick, keyframe: bool, value: f64) {
     }
 }
 
+/// A 360 view's keyframes copied from one clip time: the four view angles' keys there, each
+/// `None` when that angle had no key at the copied time. The session holds it (it survives
+/// undo, as the selection does) so Paste can put the keys down at the playhead.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyframeClipboard {
+    pub yaw: Option<Keyframe>,
+    pub pitch: Option<Keyframe>,
+    pub roll: Option<Keyframe>,
+    pub fov: Option<Keyframe>,
+}
+
+impl KeyframeClipboard {
+    /// Whether any angle's key was copied — what gates the Paste button.
+    pub fn is_empty(&self) -> bool {
+        self.yaw.is_none() && self.pitch.is_none() && self.roll.is_none() && self.fov.is_none()
+    }
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec(
@@ -395,6 +415,46 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         spec("clip.360KeyframePrev", "360 Previous Keyframe", &["Clip", "360 Video"], r#"{"clip":id?}"#, has_360, clip_360_keyframe_prev),
         spec("clip.360KeyframeNext", "360 Next Keyframe", &["Clip", "360 Video"], r#"{"clip":id?}"#, has_360, clip_360_keyframe_next),
+        spec(
+            "clip.360KeyframeClear",
+            "360 Clear Keyframes",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?} (clears every view angle's keyframes; the static view stays what it was)"#,
+            has_360,
+            clip_360_keyframe_clear,
+        ),
+        spec(
+            "clip.360ApplyWhole",
+            "360 Apply View to Whole Clip",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode? (clip time, default the playhead pinned to the clip)} (the view at that time becomes the clip's static one, keys cleared)"#,
+            has_360,
+            clip_360_apply_whole,
+        ),
+        spec(
+            "clip.360KeyframeCopy",
+            "360 Copy Keyframe",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode? (a time with no key of the view is refused)}"#,
+            has_360,
+            clip_360_keyframe_copy,
+        ),
+        spec(
+            "clip.360KeyframePaste",
+            "360 Paste Keyframe",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode? (puts the copied keys at that clip time)}"#,
+            has_360,
+            clip_360_keyframe_paste,
+        ),
+        spec(
+            "clip.360KeyframeMove",
+            "360 Move Keyframe",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode? (the keyed clip time, default the playhead pinned to the clip),"delta":ticks (how far the keys at that time move; one landing before the clip's first frame sits on it)}"#,
+            has_360,
+            clip_360_keyframe_move,
+        ),
         query(
             "clip.360Info",
             "360 Info",
@@ -720,6 +780,113 @@ fn clip_360_keyframe_next(s: &mut Session, p: &Value) -> Result<Value> {
     keyframe_navigate(s, p, false)
 }
 
+/// Clear every view angle's keyframes (Studio's "Clear all keyframes"): the clip goes back to
+/// its static view — the value it held before the keys, `Param::value` never having moved.
+fn clip_360_keyframe_clear(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360KeyframeClear";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, _| {
+        for prm in view_params_mut(v) {
+            prm.keyframes.clear();
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+/// C5, the opposite of Clear: the view at `time` (the playhead by default) becomes the clip's
+/// static view and every key goes — one still view for the whole clip.
+fn clip_360_apply_whole(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360ApplyWhole";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, t| {
+        for prm in view_params_mut(v) {
+            prm.value = prm.value_at(t);
+            prm.keyframes.clear();
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+/// C2, first half: the four view angles' keyframes at one clip time into the session's
+/// clipboard (which survives undo, as the selection does). A time without a key of the view
+/// is refused — there is nothing to paste.
+fn clip_360_keyframe_copy(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360KeyframeCopy";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let copied = {
+        let q = s.active_sequence().ok_or_else(|| bad(CMD, "no sequence is open"))?;
+        let (_, it) = q.find_item(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let t = clip_time(time_p(s, p, ""), s.playhead(), it);
+        let grab = |prm: &Param| prm.keyframes.iter().find(|k| k.time == t).cloned();
+        let v = it.insta360.as_ref();
+        KeyframeClipboard {
+            yaw: v.and_then(|v| grab(&v.yaw)),
+            pitch: v.and_then(|v| grab(&v.pitch)),
+            roll: v.and_then(|v| grab(&v.roll)),
+            fov: v.and_then(|v| grab(&v.fov)),
+        }
+    };
+    if copied.is_empty() {
+        return Err(bad(CMD, "no view keyframe at this time"));
+    }
+    s.state.keyframe_clipboard = copied;
+    Ok(read360(s, c, p))
+}
+
+/// C2, second half: the copied keys go down at `time` (the playhead by default) as one edit
+/// step; each copied key carries its interpolation and influences, its time replaced. An angle
+/// the copy left empty stays untouched.
+fn clip_360_keyframe_paste(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360KeyframePaste";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let cb = s.state.keyframe_clipboard.clone();
+    if cb.is_empty() {
+        return Err(bad(CMD, "copy a view keyframe first"));
+    }
+    let KeyframeClipboard { yaw, pitch, roll, fov } = cb;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, t| {
+        for (prm, k) in view_params_mut(v).into_iter().zip([yaw, pitch, roll, fov]) {
+            if let Some(mut k) = k {
+                k.time = t;
+                prm.put_key(k);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+/// C3's drag on the strip's diamonds: every view angle's key at clip time `time` (the playhead
+/// by default) moves by `delta` ticks, one edit step. A key landing before the clip's first
+/// frame sits on it; one landing on another key replaces it, as a paste does.
+fn clip_360_keyframe_move(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360KeyframeMove";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let delta = f64_p(p, "delta").ok_or_else(|| bad(CMD, "need `delta`"))?;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, t| {
+        let to = Tick((t.0 + delta.round() as i64).max(0));
+        for prm in view_params_mut(v) {
+            if let Ok(i) = prm.keyframes.binary_search_by_key(&t, |k| k.time) {
+                let mut k = prm.keyframes.remove(i);
+                k.time = to;
+                prm.put_key(k);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
 fn clip_360_info(s: &mut Session, p: &Value) -> Result<Value> {
     let c = clip_target(s, p).ok_or_else(|| bad("clip.360Info", "need a 360 clip"))?;
     Ok(read360(s, c, p))
@@ -794,6 +961,7 @@ fn read360(s: &Session, c: ClipId, p: &Value) -> Value {
         "stabMode": stab_mode_name(v.stab_mode),
         "directionLock": v.direction_lock,
         "animated": v.is_animated(),
+        "keyframeCopied": !s.state.keyframe_clipboard.is_empty(),
         "keyframeTimes": {
             "yaw": v.yaw.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
             "pitch": v.pitch.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
@@ -1144,5 +1312,105 @@ mod cmd_tests {
         s.state.selection = vec![];
         let e = s.execute("clip.360Preset", json!({ "preset": "Front" })).unwrap_err();
         assert!(matches!(e, EngineError::Disabled(_, _)), "{e:?}");
+    }
+
+    /// Clear and Apply Whole end an animation differently: Clear leaves the static view what
+    /// it was, Apply Whole folds the view at a time into the static value and clears the keys.
+    #[test]
+    fn clear_and_apply_whole_end_an_animation_differently() {
+        let (mut s, seq, c) = session360("insta360-cmd-clear-apply");
+        let rate = s.sequence_rate();
+        let t4 = rate.tick_of(4);
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 30.0 })).unwrap();
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 60.0, "keyframe": true, "frame": 2 })).unwrap();
+        s.set_playhead(t4);
+        s.execute("clip.360KeyframeAdd", json!({ "clip": c.0 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert!(v.is_animated(), "the clip is animated after keying");
+        assert_eq!(v.yaw.value, ParamValue::Float(30.0), "keying never moves the static value");
+        // Clear: every angle's keys go, the static view stays what it was
+        s.execute("clip.360KeyframeClear", json!({ "clip": c.0 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert!(!v.is_animated());
+        assert_eq!(v.yaw.value, ParamValue::Float(30.0));
+        assert!(v.yaw.keyframes.is_empty() && v.fov.keyframes.is_empty());
+        // Apply Whole: re-key, then the view at frame 2 (yaw 60) becomes the static one
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 60.0, "keyframe": true, "frame": 2 })).unwrap();
+        s.set_playhead(t4);
+        s.execute("clip.360KeyframeAdd", json!({ "clip": c.0 })).unwrap();
+        assert!(view_of_clip(&s, seq).is_animated());
+        s.execute("clip.360ApplyWhole", json!({ "clip": c.0, "frame": 2 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert!(!v.is_animated());
+        assert_eq!(v.yaw.value, ParamValue::Float(60.0), "the view at frame 2 becomes the static one");
+        assert_eq!(v.pitch.value, ParamValue::Float(0.0), "the angles without keys fold in too");
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["animated"], json!(false));
+    }
+
+    /// C2: Copy refuses a time without a key and holds the keys it copies in the session
+    /// (surviving undo, like the selection); Paste puts them at the playhead as one edit step.
+    #[test]
+    fn copy_and_paste_move_a_keyframe_to_the_playhead() {
+        let (mut s, seq, c) = session360("insta360-cmd-paste");
+        let rate = s.sequence_rate();
+        let (t2, t5) = (rate.tick_of(2), rate.tick_of(5));
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 45.0, "keyframe": true, "frame": 2 })).unwrap();
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["keyframeCopied"], json!(false), "nothing copied yet");
+        // a time without a key is refused
+        let e = s.execute("clip.360KeyframeCopy", json!({ "clip": c.0, "frame": 5 })).unwrap_err();
+        assert!(matches!(e, EngineError::BadParams { .. }), "{e:?}");
+        // copy at the key's own time (the playhead, pinned to the clip)
+        s.set_playhead(t2);
+        s.execute("clip.360KeyframeCopy", json!({ "clip": c.0 })).unwrap();
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["keyframeCopied"], json!(true));
+        // paste at frame 5: the copied key lands there carrying its value
+        s.set_playhead(t5);
+        let undo0 = s.history.undo.len();
+        s.execute("clip.360KeyframePaste", json!({ "clip": c.0 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes.len(), 2);
+        assert_eq!(v.yaw.keyframes[1].time, t5);
+        assert_eq!(v.yaw.keyframes[1].value, ParamValue::Float(45.0));
+        assert!(!v.pitch.is_animated(), "an angle the copy left empty stays un-keyed");
+        assert_eq!(s.history.undo.len(), undo0 + 1, "the paste is one edit step");
+        // undo takes the paste back but not the copy: the clipboard is state, not an edit
+        s.undo();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes.len(), 1);
+        assert_eq!(v.yaw.keyframes[0].time, t2);
+    }
+
+    /// C3's drag: the move takes every angle's key at the grabbed time to its new one — one
+    /// edit step, undone as one — and a key dropped before the clip's first frame sits on it.
+    #[test]
+    fn moving_a_keyframe_drags_the_keys_at_its_time() {
+        let (mut s, seq, c) = session360("insta360-cmd-move");
+        let rate = s.sequence_rate();
+        let (t2, t4) = (rate.tick_of(2), rate.tick_of(4));
+        // two angles keyed at the same time, one at another: the move takes the pair only
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 30.0, "keyframe": true, "frame": 2 })).unwrap();
+        s.execute("clip.360View", json!({ "clip": c.0, "pitch": 10.0, "keyframe": true, "frame": 2 })).unwrap();
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 90.0, "keyframe": true, "frame": 6 })).unwrap();
+        let undo0 = s.history.undo.len();
+        s.execute("clip.360KeyframeMove", json!({ "clip": c.0, "frame": 2, "delta": (t4 - t2).0 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes.len(), 2);
+        assert_eq!(v.yaw.keyframes[0].time, t4, "the pair moved to frame 4");
+        assert_eq!(v.yaw.keyframes[0].value, ParamValue::Float(30.0), "the moved key keeps its value");
+        assert_eq!(v.yaw.keyframes[1].time, rate.tick_of(6), "the other time stands still");
+        assert_eq!(v.pitch.keyframes[0].time, t4, "the pitch key at the grabbed time moved with it");
+        assert!(!v.roll.is_animated() && !v.fov.is_animated(), "the angles without keys stay un-keyed");
+        assert_eq!(s.history.undo.len(), undo0 + 1, "the move is one edit step");
+        s.undo();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes[0].time, t2, "undo takes the move back");
+        // a key dragged before the clip's first frame sits on it
+        s.execute("clip.360KeyframeMove", json!({ "clip": c.0, "time": t2.0, "delta": -(t2.0 + 1) })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes[0].time, Tick::ZERO, "the clamped key sits at frame 0");
+        assert_eq!(v.yaw.keyframes[0].value, ParamValue::Float(30.0));
     }
 }
