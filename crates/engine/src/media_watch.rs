@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use filmcraft_media::{MediaInfo, MediaKind};
-use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project, ProjectItem};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project, ProjectItem};
 use filmcraft_time::{FrameRate, format_timecode_frames, parse_timecode};
 use serde_json::{Value, json};
 
@@ -673,14 +673,18 @@ impl Session {
     /// rate. Where no item holds them (the items that did were taken off the path by the steps
     /// taken back at once, or no item was ever given what the read found: a read anew, a file that
     /// won't open), and for an item whose own details never came from a file (no identity: media
-    /// an EDL names, say), only the record comes.
+    /// an EDL names, say), only the record comes. A later history change brings the rest once an
+    /// item holds it: a record that matches the read beside another identity marks an item still
+    /// behind.
     ///
     /// Here, and where a read anew lands, an item's record changes without the read that changes it
     /// opening a source for it, so an item whose record changes lets go of the sources opened under
     /// the old one ([`Self::take_records`]).
     pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
         let newer = self.newer_reads(|_| true);
-        for (id, read) in &newer {
+        // and the items an earlier history change gave only the record
+        let behind = self.reads_where(|_| true, |m, read| m.last_read.as_ref() == Some(read) && m.identity != read.identity);
+        for (id, read) in newer.iter().chain(&behind) {
             self.carry_details(*id, read, previous);
         }
         self.take_records(newer);
@@ -753,6 +757,12 @@ impl Session {
     /// The items whose paths `at` takes and whose record is not the latest read there, each with
     /// that read.
     fn newer_reads(&self, at: impl Fn(&str) -> bool) -> Vec<(ItemId, FileRecord)> {
+        self.reads_where(at, |m, read| m.last_read.as_ref() != Some(read))
+    }
+
+    /// The items whose paths `at` takes and which `takes` beside the latest read there, each with
+    /// that read.
+    fn reads_where(&self, at: impl Fn(&str) -> bool, takes: impl Fn(&MediaClip, &FileRecord) -> bool) -> Vec<(ItemId, FileRecord)> {
         self.project
             .items
             .values()
@@ -763,7 +773,7 @@ impl Session {
                     return None;
                 }
                 let read = self.media_stamps.get(path)?.read.as_ref()?;
-                (m.last_read.as_ref() != Some(read)).then(|| (it.id, read.clone()))
+                takes(m, read).then(|| (it.id, read.clone()))
             })
             .collect()
     }

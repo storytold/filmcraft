@@ -364,6 +364,37 @@ fn a_project_brought_back_keeps_the_rate_each_item_was_imported_at() {
     }
 }
 
+/// A history change that finds no item with what a read found brings only the record. The item still takes it at a later
+/// one, once an item on the file holds it, although its record matches the read by then.
+#[test]
+fn an_item_given_only_the_record_takes_what_was_read_at_a_later_history_change() {
+    let root = tmp_dir("watch-history-record-first");
+    let frames = [root.join("shot_0001.png"), root.join("shot_0002.png")];
+    let write = |path: &std::path::Path, w, h| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        image::RgbaImage::new(w, h).save(path).unwrap();
+    };
+    frames.iter().for_each(|f| write(f, 32, 18));
+    let mut s = Session::default();
+    let import = |s: &mut Session, rate: u32| {
+        let p = json!({"paths": [frames[0].to_string_lossy()], "imageSequence": true, "fps": rate});
+        ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let item = import(&mut s, 24);
+    write(&frames[0], 64, 36);
+    // an item at another rate: its details are not this one's, so only the record comes
+    import(&mut s, 30);
+    s.undo();
+    assert_eq!(s.project.source_size(item), Some((32, 18)), "premise");
+    // an item at this rate holds what the file is now
+    let other = import(&mut s, 24);
+    let identity = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().identity;
+    let read = identity(&s, other);
+    s.undo();
+    assert_eq!(s.project.source_size(item), Some((64, 36)));
+    assert_eq!(identity(&s, item), read);
+}
+
 #[test]
 fn a_file_still_being_written_is_tried_again() {
     let root = tmp_dir("watch-partial");
