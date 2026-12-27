@@ -65,7 +65,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .collect();
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
-    let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
+    let (given, mut fitted) = time_view(app, ui, which, ctx, width);
     let mut playhead = ctx.time;
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
         "noScroll" => FollowMode::None,
@@ -88,7 +88,13 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     });
     let mut marker_output = None;
     let mut ruler_output = None;
-    TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
+    // A fitted strip gets the view it kept, so it writes back only when its fit changes. The view is bound in the
+    // monitor's own state: a binding is known by its address in a pass, and a local of this function has the same one
+    // for both monitors, so an edit by one would rerun the pass for the other.
+    let slot = &mut monitor::runtime_mut(app, which).strip_view;
+    let kept = slot.filter(|_| fitted).unwrap_or(given);
+    let bound = slot.insert(kept);
+    TimelineView::new(tl!("Time"), Bind::bound(&mut *bound), ctx.format, ctx.end)
         .strip()
         .bar()
         .fitted(Bind::bound(&mut fitted))
@@ -115,7 +121,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                 Stack::new().fill_width().show(ui, |_, _| {});
             });
         });
-    save_view(app, which, ctx, width, time_view, fitted);
+    let view = *bound;
+    save_view(app, which, ctx, width, view, fitted);
     if let Some(output) = ruler_output {
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
