@@ -129,7 +129,8 @@ both take a gesture's `merge` key and `begin`, so a drag is one undo step);
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,
-`clipMixer.A1.<fader|pan|mute|solo|keyframe|value>`, `timeline.track.A1.keyframes[.<lane>|.clip]`,
+`clipMixer.A1.<fader|pan|mute|solo|keyframe|value>` (a drag moves a fader by its cap,
+`mixer.A1.fader.thumb` or `clipMixer.A1.fader.thumb`), `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
 
 `captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts

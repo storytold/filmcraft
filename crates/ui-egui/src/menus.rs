@@ -938,7 +938,11 @@ fn route_command(
                 crate::panels::settings::set_theme(app, ctx, saved);
                 Ok(Value::Null)
             }
-            _ => Err("following the system appearance is chosen in Preferences ▸ Appearance".into()),
+            ThemeChoice::Mode(mode) => {
+                crate::panels::settings::set_mode(app, ctx, mode);
+                Ok(Value::Null)
+            }
+            _ => Err("themes are imported and set up in Settings ▸ Appearance".into()),
         };
     }
     if id == "file.exportFrame" {
@@ -1676,5 +1680,25 @@ mod tests {
         let image = egui::ColorImage { size: [side, side], source_size: egui::vec2(100_000.0, 100_000.0), pixels: Vec::new() };
         let Err(error) = paste_image_media(&image) else { panic!("an oversized clipboard image was accepted") };
         assert!(error.contains("too large"), "{error}");
+    }
+
+    /// View ▸ Appearance ▸ Sync with System follows the system and keeps the light and dark theme choices.
+    #[test]
+    fn the_appearance_menus_system_row_follows_the_system() {
+        use craft::theme::ModeChoice;
+        use craft::theme_store::Scope;
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        crate::panels::settings::set_theme(&mut app, &ctx, "light");
+        let picked = app.theme.shown(&Scope::Suite);
+        assert_eq!(picked.mode, Some(ModeChoice::Light));
+        let command = ThemeChoice::Mode(ModeChoice::System).command();
+        assert!(crate::menu_model::build(&app).find(&command).is_some(), "the menu has the row");
+        // The command needs no project, so it runs as an engine call.
+        app.engine_call = true;
+        route(&mut app, &ctx, &command.id, command.params.clone(), None).unwrap();
+        let shown = app.theme.shown(&Scope::Suite);
+        assert_eq!(shown.mode, Some(ModeChoice::System));
+        assert_eq!((shown.theme_light, shown.theme_dark), (picked.theme_light, picked.theme_dark));
     }
 }

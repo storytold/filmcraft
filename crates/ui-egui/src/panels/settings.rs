@@ -14,7 +14,8 @@ use craft::behavior::ColumnWidth;
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::host::{PickRequest, Picked};
-use craft::theme::{ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Srgba, ThemeId, Variants};
+use craft::theme::{AppId, Mode, ModeChoice, Rgba, Srgba, ThemeId};
+use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{Scope, SelectionChange};
 use craft::ui::buttons::Button;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,11 +23,9 @@ use craft::ui::choice::Checkbox;
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
-use craft::ui::form::Field as UiField;
-use craft::ui::layout_components::{Grid, Row as UiRow};
+use craft::ui::layout_components::Grid;
 use craft::ui::menu::MenuItem;
 use craft::ui::patterns::form_dialogs::PathRow;
-use craft::ui::patterns::preferences::appearance::AppearanceWords;
 use craft::ui::patterns::preferences::{
     GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind,
     RowSpec, UnitChoice,
@@ -35,8 +34,7 @@ use craft::ui::patterns::presets::{
     NameCheck, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetError, PresetExport, PresetFileRequest, PresetFiles, PresetPicker,
     PresetRow, PresetSource,
 };
-use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Env, Label as UiLabel};
+use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::text::TextField;
@@ -143,23 +141,6 @@ pub fn route(app: &mut FilmcraftApp, id: &str) -> Option<Result<Value, String>> 
     }
 }
 
-fn appearance_pick<T: craft::behavior::Value + 'static>(ui: &mut Ui, label: &str, key: &'static str, current: T, entries: &[Entry<T>]) -> Option<T> {
-    let mut picked = None;
-    UiField::new(label.to_owned()).id_salt(key).show(ui, |ui, _| {
-        picked = Select::new(label.to_owned(), Bind::given(current.clone()), entries)
-            .id_salt(key)
-            .automation_key(format!("settings.appearance.{key}"))
-            .show(ui)
-            .value()
-            .cloned();
-    });
-    picked
-}
-
-fn appearance_favorite_key(id: &ThemeId, mode: Mode) -> Option<&'static str> {
-    appearance::COLOR_THEMES.iter().map(|(_, saved, _)| *saved).find(|saved| appearance::theme_for(saved) == (id.clone(), mode))
-}
-
 fn mode_choice(mode: Mode) -> ModeChoice {
     if mode == Mode::Light { ModeChoice::Light } else { ModeChoice::Dark }
 }
@@ -181,7 +162,12 @@ pub fn cycle_appearance(app: &mut FilmcraftApp, ctx: &egui::Context) {
         Some(ModeChoice::Dark) => ModeChoice::System,
         _ => ModeChoice::Light,
     };
-    app.theme.change(Scope::Suite, SelectionChange::mode(next));
+    set_mode(app, ctx, next);
+}
+
+/// Shows the light or dark mode, or follows the system; the light and dark theme choices are kept.
+pub fn set_mode(app: &mut FilmcraftApp, ctx: &egui::Context, mode: ModeChoice) {
+    app.theme.change(Scope::Suite, SelectionChange::mode(mode));
     ctx.request_repaint();
 }
 
@@ -614,78 +600,31 @@ impl<'a> SettingsModel<'a> {
 
     /// The Appearance page over the suite's selection; the favourites are the saved `favoriteThemes`.
     fn appearance(&mut self, ui: &mut Ui) -> bool {
-        let before = self.draft.selection.clone();
-        let shown = before.applied_to(&self.app.theme.shown(&Scope::Suite));
-        let shown = shown.with_defaults(&appearance::defaults());
-        let modes =
-            [Entry::new(ModeChoice::System, tl!("Sync with system")), Entry::new(ModeChoice::Dark, tl!("Dark")), Entry::new(ModeChoice::Light, tl!("Light"))];
-        if let Some(mode) = appearance_pick(ui, tl!("Appearance Mode"), "appearanceMode", shown.mode, &modes) {
-            self.draft.selection.mode = Some(mode);
-        }
-
-        let builtins = craft::theme::builtins();
-        let snapshot = self.app.theme.snapshot();
-        let themes = builtins.iter().chain(snapshot.index.iter().map(|entry| &entry.theme));
-        let mut saved: Vec<String> = serde_json::from_value(get(&self.draft.values, "appearance.favoriteThemes").clone()).unwrap_or_default();
-        let mut favorites_changed = false;
-        for (mode, label, key, selected) in
-            [(Mode::Light, tl!("Light Theme"), "lightTheme", shown.theme.light), (Mode::Dark, tl!("Dark Theme"), "darkTheme", shown.theme.dark)]
-        {
-            let entries: Vec<_> = themes
-                .clone()
-                .filter(|theme| matches!((theme.variants, mode), (Variants::Both, _) | (Variants::LightOnly, Mode::Light) | (Variants::DarkOnly, Mode::Dark)))
-                .map(|theme| Entry::new(theme.id.clone(), theme.name.as_str().to_owned()))
-                .collect();
-            let mut picked = None;
-            UiField::new(label).id_salt(key).show(ui, |ui, _| {
-                UiRow::new().wrap(true).show(ui, |ui, _| {
-                    picked = Select::new(label, Bind::given(selected.clone()), &entries)
-                        .id_salt(key)
-                        .automation_key(format!("settings.appearance.{key}"))
-                        .show(ui)
-                        .value()
-                        .cloned();
-                    let theme = picked.as_ref().unwrap_or(&selected);
-                    let Some(favorite_key) = appearance_favorite_key(theme, mode) else { return };
-                    let on = saved.iter().any(|name| name == favorite_key);
-                    let action = if on { tl!("Remove from Favorites") } else { tl!("Add to Favorites") };
-                    if Button::new(action).automation_key(format!("settings.appearance.{key}.favorite")).show(ui).clicked() {
-                        if on {
-                            saved.retain(|name| name != favorite_key);
-                        } else {
-                            saved.push(favorite_key.to_string());
-                        }
-                        favorites_changed = true;
-                    }
-                });
-            });
-            if let Some(id) = picked {
-                let slot = if mode == Mode::Dark { &mut self.draft.selection.theme_dark } else { &mut self.draft.selection.theme_light };
-                *slot = Some(id);
+        let Ok(app) = AppId::parse(appearance::APP_ID) else { return false };
+        // FilmCraft shows and changes the suite's choice, so the page shows that one too.
+        let mut view = self.app.theme.app_view(&app);
+        view.shown = view.suite.clone();
+        let saved: Vec<String> = serde_json::from_value(get(&self.draft.values, "appearance.favoriteThemes").clone()).unwrap_or_default();
+        let favorites: Vec<ThemeId> = saved.iter().map(|name| appearance::theme_for(name).0).collect();
+        let output = AppearancePage::new(&view, Bind::bound(&mut self.draft.selection)).favorites(&favorites).size(false).text_size(false).show(ui);
+        let mut changed = output.changed;
+        if let Some(id) = output.favorite_toggled {
+            let mut saved = saved;
+            if let Some(at) = favorites.iter().position(|f| *f == id) {
+                saved.remove(at);
+            } else {
+                let name = settings::LIGHT_THEMES
+                    .iter()
+                    .chain(settings::DARK_THEMES)
+                    .map(|(name, _)| *name)
+                    .find(|name| appearance::theme_for(name).0 == id)
+                    .unwrap_or(id.as_str());
+                saved.push(name.to_string());
             }
-        }
-
-        let contrasts = [
-            Entry::new(ContrastChoice::System, tl!("Sync with system")),
-            Entry::new(ContrastChoice::Standard, tl!("Standard")),
-            Entry::new(ContrastChoice::High, tl!("High")),
-        ];
-        if let Some(contrast) = appearance_pick(ui, tl!("Contrast"), "contrast", shown.contrast, &contrasts) {
-            self.draft.selection.contrast = Some(contrast);
-        }
-        let words = Env::of(ui).words::<AppearanceWords>();
-        let motions = [
-            Entry::new(MotionChoice::System, words.motion_system.clone()),
-            Entry::new(MotionChoice::Full, words.motion_full.clone()),
-            Entry::new(MotionChoice::Reduced, words.motion_reduced.clone()),
-        ];
-        if let Some(motion) = appearance_pick(ui, tl!("Motion"), "motion", shown.motion, &motions) {
-            self.draft.selection.motion = Some(motion);
-        }
-        if favorites_changed {
             put(&mut self.draft.values, "appearance.favoriteThemes", json!(saved));
+            changed = true;
         }
-        favorites_changed || self.draft.selection != before
+        changed
     }
 
     fn path_row(&mut self, ui: &mut Ui, f: &Field) -> bool {

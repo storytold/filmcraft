@@ -77,7 +77,7 @@ fn track_mixer_controls_by_id_and_by_drag() {
     let track = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].id;
     let undo = d.undo_len();
     let mut heard_live = false;
-    d.drag_frames("mixer.A1.fader", 60.0, 6, |d, i| {
+    d.drag_frames("mixer.A1.fader.thumb", 60.0, 6, |d, i| {
         if i > 0 {
             heard_live |= d.harness.state().session.previews.live.get(track, LANE_VOLUME).is_some_and(|value| value.value < before);
         }
@@ -98,7 +98,7 @@ fn recording_a_touch_pass_from_the_fader() {
     d.exec("playhead.set", json!({"seconds": 1.0}));
     d.exec("mixer.recordStart", json!({}));
     // the playhead advances while the fader is held (as during playback)
-    d.drag_frames("mixer.A1.fader", 80.0, 8, |d, i| {
+    d.drag_frames("mixer.A1.fader.thumb", 80.0, 8, |d, i| {
         d.exec("playhead.set", json!({"seconds": 1.0 + 0.1 * i as f64}));
     });
     let held_lanes = d.strip("A1")["lanes"].clone();
@@ -136,7 +136,7 @@ fn clip_mixer_strips_follow_the_playhead() {
     let ids = d.ids("clipMixer.");
     assert!(ids.iter().any(|i| i == "clipMixer.A1.fader"), "{ids:?}");
     d.exec("playhead.set", json!({"seconds": 1.0}));
-    d.drag_frames("clipMixer.A1.fader", 40.0, 5, |_, _| {});
+    d.drag_frames("clipMixer.A1.fader.thumb", 40.0, 5, |_, _| {});
     let seq = d.exec("sequence.inspect", json!({}));
     let fx = &seq["audio"][0]["items"][0]["effects"];
     let vol = fx.as_array().unwrap().iter().find(|e| e["effect"] == "volume").unwrap();
@@ -210,7 +210,7 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         assert!(d.harness.state().session.previews.live.take_meters().is_empty(), "{workspace}: paused meters must drain pending peaks");
         let meters = &d.harness.state().meters;
         assert!(
-            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak.is_none_or(|peak| peak <= -90.0)),
+            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak.is_some_and(|peak| peak <= -90.0)),
             "{workspace}: still falling 0.4 s after Stop"
         );
         // Harness::run follows immediate repaint requests, adding no mouse or keyboard input.
@@ -220,7 +220,7 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         let meters = &d.harness.state().meters;
         assert!(!meters.is_empty());
         assert!(
-            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak.is_none_or(|peak| peak <= -90.0)),
+            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak.is_some_and(|peak| peak <= -90.0)),
             "{workspace}: meters stopped after {steps} requested frames"
         );
         assert_ne!(
@@ -368,7 +368,7 @@ fn escape_during_a_fader_drag_in_a_touch_pass_records_nothing() {
     d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"}));
     d.exec("playhead.set", json!({"seconds": 1.0}));
     d.exec("mixer.recordStart", json!({}));
-    let r = d.element("mixer.A1.fader").expect("the A1 fader");
+    let r = d.element("mixer.A1.fader.thumb").expect("the A1 fader's cap");
     let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     let to = from - egui::vec2(0.0, 60.0);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };

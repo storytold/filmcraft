@@ -47,9 +47,9 @@ fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
     // Register before the runtime splits wheel input among scroll panes.
     ctx.plugin_or_default::<crate::panels::timeline::HeaderWheel>();
     if Host::try_of_ctx(ctx).is_none() {
-        // The app icon also appears beside its name in update dialogs.
+        // The 128 px app icon: the update dialogs show it beside the name, as production did.
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") })
-            .app_icon(AppIconSource::new(include_bytes!("../../../assets/app-icon/filmcraft.svg")))
+            .app_icon(AppIconSource::new(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")))
             .files(files)
             .install(ctx);
     }
