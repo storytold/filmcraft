@@ -433,6 +433,30 @@ fn a_proxy_of_an_item_that_takes_the_details_later_stands_in_at_the_new_size() {
     assert_eq!(w, h);
 }
 
+/// Media made offline keeps the identity of the file it was linked to, whatever a history change finds another item read at
+/// its path: Make Offline deletes by that identity, and a replacement the item was never linked to is not its to delete.
+#[test]
+fn media_still_offline_after_a_history_change_never_takes_a_replacement_file_as_its_own() {
+    let a = tmp_dir("watch-history-offline-delete").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    // the first import brings the record with its undo, the second finds the item with that record already
+    for round in 0..2 {
+        s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        assert!(s.undo().is_some(), "the import is taken back");
+        let m = s.project.item(item).unwrap().as_media().unwrap();
+        assert!(m.offline, "premise, round {round}");
+    }
+    let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+    assert_eq!(r["deleted"], json!([]), "{r}");
+    assert!(a.exists(), "the file the item was never linked to is still there");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().identity, own);
+}
+
 #[test]
 fn a_file_still_being_written_is_tried_again() {
     let root = tmp_dir("watch-partial");

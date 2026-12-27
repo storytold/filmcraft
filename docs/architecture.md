@@ -253,8 +253,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
   the read found, only the record comes; a later history change brings the rest once an item
   holds it. A brought-back item whose details never came from a file (media an EDL names) takes
-  only the record. An item whose record or details change so lets go of the sources opened under
-  the old ones, its proxy's included.
+  only the record. So does one made offline in the project brought back: it keeps its details and
+  the identity Make Offline may delete by, until a later history change brings it back online. An
+  item whose record or details change so lets go of the sources opened under the old ones, its
+  proxy's included.
   Export
   always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
   they never take turns with the monitors on one decoder. Exports and Render Previews open one of

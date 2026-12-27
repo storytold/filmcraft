@@ -675,7 +675,10 @@ impl Session {
     /// won't open), only the record comes. A later history change brings the rest once an item
     /// holds it: where both have an identity, a record that matches the read beside another one
     /// marks an item still behind. An item whose own details never came from a file (no identity:
-    /// media an EDL names, say) takes only the record at every history change.
+    /// media an EDL names, say) takes only the record at every history change. So does an item that
+    /// is made offline in the project brought back: nothing read a file for it, and Make Offline
+    /// deletes by its identity, which must stay that of the file it was linked to. Once a history
+    /// change brings it back online, it takes the rest like any other.
     ///
     /// Here, and where a read anew lands, an item's record or details change without the read that
     /// changes them opening a source for it, so such an item lets go of the sources opened under
@@ -690,7 +693,7 @@ impl Session {
         }
         for (id, read) in behind {
             // its record stays, but what the pool opened for it may answer with the old details: its
-            // proxy's source does, and so does the slate of media made offline
+            // proxy's source does
             if self.carry_details(id, &read, previous) {
                 self.media.drop_sources(id, OfflineChange::Keep);
             }
@@ -711,8 +714,9 @@ impl Session {
     /// Whether the item took any.
     fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) -> bool {
         let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return false };
-        // without an identity of its own, the item's details are what a document says, not a file
-        if read.identity.is_none() || m.identity.is_none() {
+        // without an identity of its own, the item's details are what a document says, not a file;
+        // made offline, it keeps them and the identity Make Offline may delete by
+        if read.identity.is_none() || m.identity.is_none() || m.offline {
             return false;
         }
         // The rate of a sequence is chosen for each item as it is imported, and its length follows
