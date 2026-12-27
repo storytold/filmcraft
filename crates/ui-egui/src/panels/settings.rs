@@ -265,6 +265,36 @@ fn text_line(ui: &mut Ui, text: &str) {
     Text::new(UiLabel::from(text.to_string())).show(ui);
 }
 
+/// Settings > Plugins: the installed plugins list (`Row::Custom("installedPlugins")`),
+/// read from the engine's plugin manager ([`filmcraft_engine::plugins::PluginManager`]).
+/// Free function: `custom_row` lives in the `PreferencesModel` trait impl, which
+/// cannot carry inherent methods.
+fn installed_plugins_row(app: &FilmcraftApp, ui: &mut Ui) -> bool {
+    let plugins = app.session.plugins.list_installed();
+    if plugins.is_empty() {
+        text_line(ui, tl!("No plugins are installed."));
+    } else {
+        egui::Grid::new("settings-installed-plugins")
+            .num_columns(4)
+            .spacing(egui::vec2(24.0, 8.0))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(tl!("Name")).strong());
+                ui.label(egui::RichText::new(tl!("Version")).strong());
+                ui.label(egui::RichText::new(tl!("Author")).strong());
+                ui.label(egui::RichText::new(tl!("Status")).strong());
+                ui.end_row();
+                for p in &plugins {
+                    ui.label(p.name.as_str());
+                    ui.label(p.version.as_str());
+                    ui.label(p.author.as_str());
+                    ui.label(if p.enabled { tl!("Active") } else { tl!("Disabled") });
+                    ui.end_row();
+                }
+            });
+    }
+    false
+}
+
 /// The command of the `Row::Button` with this id.
 fn button_row(id: &str) -> Option<(&'static str, &'static str)> {
     fn find(rows: &'static [Row], id: &str) -> Option<(&'static str, &'static str)> {
@@ -833,6 +863,7 @@ impl PreferencesModel for SettingsModel<'_> {
             "appearanceModes" => self.appearance(ui),
             "agents" => self.agents_page(ui),
             "speechModelInfo" => self.speech_model_info(ui),
+            "installedPlugins" => installed_plugins_row(self.app, ui),
             "memoryInfo" | "mediaCacheInfo" | "outputMapping" | "autoSaveStatus" => {
                 self.info(ui, key);
                 false

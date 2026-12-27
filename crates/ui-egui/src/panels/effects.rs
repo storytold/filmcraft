@@ -112,7 +112,9 @@ pub(super) fn is_open(app: &FilmcraftApp, key: &str, filter: &str) -> bool {
 fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
     use filmcraft_render::lumetri_presets as lp;
     let mut rows = Vec::new();
-    let defs = filmcraft_project::effect_defs();
+    let static_defs = filmcraft_project::effect_defs();
+    let dyn_defs = filmcraft_project::dynamic_effect_defs();
+    let defs: Vec<&filmcraft_project::EffectDef> = static_defs.iter().chain(dyn_defs.iter().copied()).collect();
     for &top in filmcraft_project::vtransition::EFFECT_TOP_FOLDERS {
         if top == "Presets" {
             let matching = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));
@@ -155,7 +157,7 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
             }
             continue;
         }
-        let mut items: Vec<_> = defs.iter().filter(|d| d.category.first() == Some(&top) && matches_effect(d, filter)).collect();
+        let mut items: Vec<_> = defs.iter().copied().filter(|d| d.category.first() == Some(&top) && matches_effect(d, filter)).collect();
         if top == "Video Effects" || top == "Legacy" {
             items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
         }

@@ -1129,13 +1129,38 @@ fn build_effects() -> Vec<EffectDef> {
     v
 }
 
+static DYNAMIC_EFFECTS: std::sync::RwLock<Vec<&'static EffectDef>> = std::sync::RwLock::new(Vec::new());
+
+/// Registers a dynamically loaded plugin effect definition at runtime.
+pub fn register_dynamic_effect(def: EffectDef) {
+    let leaked: &'static EffectDef = Box::leak(Box::new(def));
+    if let Ok(mut lock) = DYNAMIC_EFFECTS.write() {
+        if !lock.iter().any(|e| e.id == leaked.id) {
+            lock.push(leaked);
+        }
+    }
+}
+
+/// Returns all dynamically registered plugin effect definitions.
+pub fn dynamic_effect_defs() -> Vec<&'static EffectDef> {
+    DYNAMIC_EFFECTS.read().map(|l| l.clone()).unwrap_or_default()
+}
+
 pub fn effect_defs() -> &'static [EffectDef] {
     static DEFS: OnceLock<Vec<EffectDef>> = OnceLock::new();
     DEFS.get_or_init(build_effects)
 }
 
 pub fn find_effect(id: &str) -> Option<&'static EffectDef> {
-    effect_defs().iter().find(|e| e.id == id)
+    if let Some(e) = effect_defs().iter().find(|e| e.id == id) {
+        return Some(e);
+    }
+    if let Ok(lock) = DYNAMIC_EFFECTS.read() {
+        if let Some(e) = lock.iter().find(|e| e.id == id) {
+            return Some(*e);
+        }
+    }
+    None
 }
 
 /// Case-insensitive lookup by id or display name.
@@ -1146,7 +1171,19 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
         "lumetri" | "lumetri color" | "color grade" => Some("lumetri"),
         _ => None,
     };
-    legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+    if let Some(e) = legacy_id.and_then(find_effect) {
+        return Some(e);
+    }
+    if let Some(e) = effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n) {
+        return Some(e);
+    }
+    // Plugin effects register dynamically: they answer to their id and display name too.
+    if let Ok(lock) = DYNAMIC_EFFECTS.read() {
+        if let Some(e) = lock.iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n) {
+            return Some(*e);
+        }
+    }
+    None
 }
 
 /// Names a user may type into the Effects panel search for an effect whose display label

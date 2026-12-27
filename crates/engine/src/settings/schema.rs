@@ -582,7 +582,8 @@ pub(super) static CATEGORIES: &[Category] = &[
         columns: Columns::Stacked,
         rows: &[
             Row::Group("Plugins", &[b("plugins.developerMode", "Enable developer mode", false)]),
-            Row::Note("No plugins are installed. Changes will take effect the next time you start FilmCraft."),
+            Row::Custom("installedPlugins"),
+            Row::Note("Installed plugins take effect automatically during playback and export."),
         ],
     },
     Category {
