@@ -160,3 +160,22 @@ fn overlaps_are_refused_and_noise_cannot_be_remixed() {
     let err = s.execute("clip.remix.enable", json!({})).unwrap_err().to_string();
     assert!(err.contains("beat") || err.contains("short"), "{err}");
 }
+
+/// A fade-out stays on the end of the music whatever length it is remixed to, and on its old end
+/// after Revert Remix.
+#[test]
+fn a_fade_out_stays_on_the_end_of_the_remix() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    s.execute("sequence.applyAudioTransition", json!({"clip": c.0, "edge": "out"})).unwrap();
+    let fade = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].transitions.first().cloned().expect("the clip has its fade-out");
+    let original = fade(&s);
+    assert_eq!(original.end(), item(&s, c).end());
+    for secs in [12.0, 45.0] {
+        s.execute("clip.remix", json!({"seconds": secs})).unwrap();
+        assert_eq!(fade(&s).end(), item(&s, c).end(), "remixed to {secs} s");
+        assert_eq!(fade(&s).duration, original.duration);
+    }
+    s.execute("clip.remix.revert", json!({})).unwrap();
+    assert_eq!(fade(&s), original);
+}

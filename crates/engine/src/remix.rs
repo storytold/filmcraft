@@ -10,10 +10,10 @@
 //! | `clip.remix` | — | agents: enable (if needed) and remix `clip` (default: the selected audio clip) to a target |
 //!
 //! The remix keeps the clip's start and source In, plays the intro from the beginning and ends on
-//! the source's end; only the duration changes. The clip's linked partners are not changed. When
-//! the remixed clip would run into the next clip on its track the command is refused (nothing is
-//! trimmed or moved); remixing shorter always fits. Speed changes and reverse do not apply to a
-//! remixed clip (enabling resets them to 100 %).
+//! the source's end; only the duration changes, and a fade-out on the clip's end goes with it. The
+//! clip's linked partners are not changed. When the remixed clip would run into the next clip on
+//! its track the command is refused (nothing is trimmed or moved); remixing shorter always fits.
+//! Speed changes and reverse do not apply to a remixed clip (enabling resets them to 100 %).
 //!
 //! The analysis of a clip (beats, beat self-similarity) is cached per media range and rate, so
 //! changing the target or the sliders re-plans instantly. Everything is deterministic.
@@ -161,7 +161,10 @@ fn apply(s: &mut Session, label: &str, c: ClipId, dur: Tick, rm: Option<Remix>) 
                 filmcraft_render::remix::take(it);
             }
         }
+        let frame = q.settings.frame_rate.frame_duration();
         if let Some(t) = q.track_mut(tid) {
+            // the clip ends elsewhere now: its fade-out goes there with it
+            filmcraft_edit::transitions_follow_length(t, c, frame);
             t.sort();
         }
         Ok(())

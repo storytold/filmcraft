@@ -323,6 +323,14 @@ fn transitions_stay_within_clips(track: &mut Track, clip: ClipId, frame: Tick) {
     }
 }
 
+/// Keep the transitions on `clip` in place after its duration was set directly, other than by the
+/// edits in this module: a fade on its edge moves with the edge, and a transition to a neighbour
+/// stays within the two clips. `frame` is one sequence frame.
+pub fn transitions_follow_length(track: &mut Track, clip: ClipId, frame: Tick) {
+    fades_follow_edges(track, clip);
+    transitions_stay_within_clips(track, clip, frame);
+}
+
 fn place(track: &mut Track, item: TrackItem) {
     let idx = track.items.partition_point(|i| i.start <= item.start);
     track.items.insert(idx, item);
