@@ -262,12 +262,40 @@ Both run on the CPU and the GPU compositor alike (`gpu_matches_cpu_on_golden_sce
 change to `fused_uv`, the shader, or the reproject plumbing that moves a pixel shows up here
 before it can reach an export.
 
-## Hooks the later phases build on
+## The final comparison with Studio
 
-- **Phase 7 (polish):** Tiny Planet and Crystal Ball, the per-model lens calibration, the Flat
-  view over a baked master, the i18n completeness and the golden tests (above) are in; the
-  CameraSDK's USB camera branch is deferred (below). What stays of the phase is the final
-  comparison of the layout against Studio's window.
+The port is complete; this is what the side-by-side of FilmCraft's own window shots
+(`FILMCRAFT_UI_SHOTS`, the `insta360_ui` tests — `insta360-reframe-panel`, `insta360-turned`,
+`insta360-360-view`, `insta360-stabilization`, `insta360-empty-state`, `insta360-strip-keyframe`)
+against Insta360 Studio 6.0.8's window shows, and where the clean-room implementation parts
+ways from it on purpose.
+
+**Reproduced (layout and behaviour):** the window shape — media library left with the 360
+badge on the recording's thumbnails, monitor centre, inspector right, timeline below; the
+360 row under the monitor (Flat/360 toggle, view preset chips, the keyframe controls
+beside the picture — Studio carries its «Ключевой кадр» button under the monitor the same
+way); the Video panel's view section — the angle fields (pan/tilt/roll), the FOV and
+Distortion fields, the keyframe navigation, the reset; the keyframe diamonds on the clip
+strip with seek-on-click and move-on-drag; the stabilization controls (FlowState, the mode
+list, Direction Lock); the empty state that names what to select; the dark chip-styled theme.
+
+**Parted ways (recorded, not regressions):**
+
+- Studio's icon rail (Видео / Стабилизация / Сшивание / …) becomes FilmCraft's docked
+  panels and workspaces — the same content in a general NLE's container; the Reframe panel
+  is a panel, not a rail tab.
+- Studio's dewarp-type chips (DEWARP / MEGA / ULTRA / LINEAR, a set that depends on the
+  camera model — measured 100° / 83.9° / 79° / 58.6° in 6.0.8) become the catalogue's
+  named presets (Front…FPV, Wide…MaxView, Natural View); the measured values stay as the
+  table's provenance (the plan's research notes).
+- Keyframe Transition is the base `Param` system's per-key interpolation (Bezier and
+  ease presets), not Studio's dedicated easing glyphs; Advanced smoothing is the
+  stabilization's Advanced mode, not a separate button.
+- Studio is a player with an editing strip; FilmCraft is a full NLE — the same 360 tools
+  serve sequences, tracks, and the export chain.
+
+The deferred branch (the camera, below) is the only scope left out; everything the plan's
+letters carry (A1, B1–B5, C1–C5, D1–D3, H1–H2, I1, plus the phase-7 polish) is in.
 
 ## The camera branch (deferred)
 
