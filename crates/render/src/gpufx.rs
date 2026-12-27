@@ -220,10 +220,10 @@ pub enum FxOp {
         aspect: f32,
         gpu_capable: bool,
     },
-    /// Insta360 reprojection: the fused dual-fisheye working image re-sampled through the
-    /// pose into the same frame — the view's own [`insta360::ViewMode`]: a flat perspective
-    /// view, the sphere unwrapped equirectangularly, or the planet views. Built from the
-    /// item's interpretation, never from `eval`; the reference math is
+    /// Insta360 reprojection: the source picture re-sampled through the pose into the same
+    /// frame — the view's own [`insta360::ViewMode`]: a flat perspective view, the sphere
+    /// unwrapped equirectangularly, or the planet views. Built from the item's
+    /// interpretation, never from `eval`; the reference math is
     /// [`filmcraft_media::insta360::fused_uv`], which the shader mirrors.
     Reproject {
         mode: insta360::ViewMode,
@@ -241,6 +241,9 @@ pub enum FxOp {
         /// track minus the live one, applied as the outermost turn of the view. `None` when
         /// no flag asks for one.
         stab: Option<[f32; 4]>,
+        /// The source is an equirect panorama (a baked master) rather than the fused
+        /// dual-fisheye working image: the warp samples it by longitude and latitude.
+        src_equirect: bool,
     },
 }
 
@@ -1149,7 +1152,7 @@ impl FxOp {
                     dec(v)
                 });
             }
-            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab } => {
+            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab, src_equirect } => {
                 let pose = insta360::ViewPose {
                     mode: *mode,
                     yaw: *yaw,
@@ -1160,6 +1163,7 @@ impl FxOp {
                     out_w: *out_w,
                     out_h: *out_h,
                     stab: *stab,
+                    src_equirect: *src_equirect,
                 };
                 let (ow, oh) = (*out_w as usize, *out_h as usize);
                 if !matches!(mode, insta360::ViewMode::Equirect) && ow > 0 && oh > 0 && (img.w, img.h) != (ow, oh) {
@@ -1172,9 +1176,10 @@ impl FxOp {
     }
 }
 
-/// The fused dual-fisheye picture re-sampled through `pose`: every output pixel samples
-/// [`insta360::fused_uv`]'s point of the source, bilinear, clamped to the frame (the CPU
-/// reference of [`FxOp::Reproject`]; the shader mirrors this).
+/// The source picture re-sampled through `pose`: every output pixel samples
+/// [`insta360::fused_uv`]'s point of the source — the fused dual-fisheye working image, or the
+/// equirect panorama of a baked master — bilinear, clamped to the frame (the CPU reference of
+/// [`FxOp::Reproject`]; the shader mirrors this).
 pub(crate) fn reproject(img: &mut Image, pose: &insta360::ViewPose) {
     let (w, h) = (img.w, img.h);
     let (wf, hf) = (w as f32, h as f32);
@@ -1187,10 +1192,10 @@ pub(crate) fn reproject(img: &mut Image, pose: &insta360::ViewPose) {
     });
 }
 
-/// The same re-sample into a canvas of another size: `src` (the fused picture, or the working
-/// image at the fused frame's proportions) becomes an `out`-sized picture of the view. The
-/// view's fractions come from the canvas, the circles from `src`, so any canvas works — the
-/// output size of a Flat view.
+/// The same re-sample into a canvas of another size: `src` (the source picture, or the working
+/// image at its proportions) becomes an `out`-sized picture of the view. The view's fractions
+/// come from the canvas, the sampling from `src`, so any canvas works — the output size of a
+/// Flat view.
 pub(crate) fn reproject_to(src: &Image, pose: &insta360::ViewPose, out: (usize, usize)) -> Image {
     let (tw, th) = out;
     let (sw, sh) = (src.w.max(1) as f32, src.h.max(1) as f32);

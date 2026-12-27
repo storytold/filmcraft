@@ -588,6 +588,10 @@ pub(crate) fn view_of(project: &Project, item: &TrackItem, t: Tick) -> Option<in
     if let Some(v) = &item.insta360 {
         let rel = t - item.start;
         let mut pose = v.pose_at(if rel < Tick::ZERO { Tick::ZERO } else { rel });
+        let media_view = project.resolve_media(item.item).and_then(|(_, media, _)| media.interpret.insta360.as_ref());
+        // the source's layout is the media's: a baked master is an equirect picture whatever
+        // the clip's view asks of it
+        pose.src_equirect = media_view.is_some_and(|v| v.pose.src_equirect);
         if v.wants_stabilization() {
             // the gyro is the media's stream; it is read at the frame's media time, the
             // clip's own timeline only placing the keyed angles

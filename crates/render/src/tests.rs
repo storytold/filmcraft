@@ -934,6 +934,121 @@ fn seeking_a_360_recording_shows_the_frame_asked_for() {
     }
 }
 
+// ── The baked master: a Flat view over an equirect picture ──────────────────────────────────────
+
+/// An equirect master as a source: the baked 64×32 panorama whose longitude quarters are
+/// coloured — the front column (u ¼) red, the right (u ½) green, the back (u ¾) blue, the
+/// seam's left yellow — the picture the warp samples a baked master through.
+struct BandedSource {
+    info: filmcraft_media::MediaInfo,
+}
+
+impl BandedSource {
+    fn new() -> Self {
+        // the fused tests' info: the same 64×32, 24 fps, two seconds
+        Self { info: FusedSource::new([0; 4], [0; 4], false).info }
+    }
+}
+
+impl MediaSource for BandedSource {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        let v = self.info.video.as_ref().unwrap();
+        let (w, h) = (v.width as usize, v.height as usize);
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                // the longitude quarters: front red, right green, back blue, the seam's left yellow
+                let c = if (w / 8..3 * w / 8).contains(&x) {
+                    [255, 0, 0, 255]
+                } else if (3 * w / 8..5 * w / 8).contains(&x) {
+                    [0, 255, 0, 255]
+                } else if (5 * w / 8..7 * w / 8).contains(&x) {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 255, 0, 255]
+                };
+                px[(y * w + x) * 4..][..4].copy_from_slice(&c);
+            }
+        }
+        Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(v.width, v.height, px)))
+    }
+    fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+    }
+}
+
+/// The master's session: one banded equirect source as the only item, a sequence the size of
+/// its picture, and the media view `import_baked` seeds — an equirect view over an equirect
+/// picture.
+fn banded_setup() -> (Project, ItemId, ItemId, SourceMap) {
+    let mut p = Project::new("b360");
+    let src = Arc::new(BandedSource::new());
+    let info = src.info().clone();
+    let id = p.add_item(
+        "bakedMaster",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: "master_equirect.mp4".into() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 32, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
+    let mut map = SourceMap::default();
+    map.0.insert(id, src);
+    (p, id, seq, map)
+}
+
+/// The master's own view is the picture: an equirect view over an equirect source shows the
+/// panorama as it is — the front column (red) at u ¼ of the frame.
+#[test]
+fn an_equirect_master_shows_its_picture() {
+    let (mut p, id, seq, map) = banded_setup();
+    place(&mut p, seq, 0, id, 0, 48);
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View {
+        pose: filmcraft_media::insta360::ViewPose { mode: filmcraft_media::insta360::ViewMode::Equirect, src_equirect: true, ..Default::default() },
+    });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    let c = img.get(16, 16);
+    assert!(c[0] > 0.9 && c[1] < 0.1 && c[2] < 0.1, "the front column shows at u ¼: {c:?}");
+}
+
+/// A clip's Flat view over the master re-frames the baked picture: straight ahead it shows
+/// the panorama's front (red), yawed 180° its back (blue) — the clip's view sampling the
+/// equirect picture by longitude and latitude, the media's layout inherited onto it.
+#[test]
+fn a_flat_view_over_a_baked_master_reframes_the_picture() {
+    let (mut p, id, seq, map) = banded_setup();
+    let cid = place(&mut p, seq, 0, id, 0, 48);
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View {
+        pose: filmcraft_media::insta360::ViewPose { mode: filmcraft_media::insta360::ViewMode::Equirect, src_equirect: true, ..Default::default() },
+    });
+    let clip = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(cid).unwrap();
+    clip.insta360 = Some(filmcraft_project::Insta360Interpret::default());
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    let c = img.get(32, 16);
+    assert!(c[0] > 0.9 && c[1] < 0.1 && c[2] < 0.1, "straight ahead the Flat view shows the front: {c:?}");
+
+    let clip = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(cid).unwrap();
+    clip.insta360 =
+        Some(filmcraft_project::Insta360Interpret { yaw: filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(180.0)), ..Default::default() });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    let c = img.get(32, 16);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "yawed 180° it shows the back of the panorama: {c:?}");
+}
+
 // ── The clip's own view (phase 3): overrides the media's, keyed at clip time, resized output ────
 
 /// The clip's `insta360` replaces the media interpretation's: the same fused source, the clip

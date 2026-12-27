@@ -146,6 +146,9 @@ impl Insta360Interpret {
             // the stabilization correction is a separate query — `stab_correction` rides the
             // pose in from the caller, which owns the media's gyro track
             stab: None,
+            // the source's layout is the media's (a baked master is an equirect picture
+            // whatever the clip's view asks of it); the renderer inherits it onto the pose
+            src_equirect: false,
         }
     }
 

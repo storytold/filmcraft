@@ -136,6 +136,13 @@ pub struct ViewPose {
     /// Euler pose ([`posed`]). `None` when no flag asks for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stab: Option<[f32; 4]>,
+    /// The working image is an equirect panorama — a baked master — rather than the
+    /// camera's fused dual-fisheye layout: the warp then samples it by the ray's own
+    /// longitude and latitude (the inverse of [`equirect_ray`], the seam wrapping) instead
+    /// of the equidistant circles. A Flat view over a baked master re-frames the picture
+    /// through it.
+    #[serde(default)]
+    pub src_equirect: bool,
 }
 
 fn default_max_angle() -> f32 {
@@ -207,7 +214,18 @@ pub fn model_max_angle(camera: &str) -> f32 {
 
 impl Default for ViewPose {
     fn default() -> Self {
-        Self { mode: ViewMode::default(), yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0, max_angle_deg: MAX_ANGLE_DEG, out_w: 0, out_h: 0, stab: None }
+        Self {
+            mode: ViewMode::default(),
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_deg: 90.0,
+            max_angle_deg: MAX_ANGLE_DEG,
+            out_w: 0,
+            out_h: 0,
+            stab: None,
+            src_equirect: false,
+        }
     }
 }
 
@@ -295,14 +313,17 @@ pub fn posed(dir: [f32; 3], pose: &ViewPose) -> [f32; 3] {
     }
 }
 
-/// Where a reprojected frame's pixel samples the fused dual-fisheye image.
+/// Where a reprojected frame's pixel samples its source picture.
 ///
-/// The pixel at `(u, v)` (fractions across the fused 2:1 frame, v down) traces its ray through
-/// `pose` onto the sphere and into the lens that sees it: the front lens fills the frame's
-/// left circle and the rear the right one, both of radius `h / 2` centred `(h/2, h/2)` and
-/// `(3h/2, h/2)` — the camera's own fused layout. The result is pixel coordinates for a
-/// bilinear sample of that image (`w × h`, `w = 2h`); the 190° lenses overlap at the seam, so
-/// every ray lands inside a circle. Pure: the caller does the sampling.
+/// The pixel at `(u, v)` (fractions across the source frame, v down) traces its ray through
+/// `pose` onto the sphere. On a fused dual-fisheye working image — the camera's own layout —
+/// it then lands in the lens that sees it: the front lens fills the frame's left circle and
+/// the rear the right one, both of radius `h / 2` centred `(h/2, h/2)` and `(3h/2, h/2)`; the
+/// 190° lenses overlap at the seam, so every ray lands inside a circle. On an equirect
+/// panorama — a baked master, `pose.src_equirect` — the ray's own longitude and latitude name
+/// the pixel instead (the inverse of [`equirect_ray`], the seam wrapping), so a Flat view
+/// re-frames the picture. The result is pixel coordinates for a bilinear sample of the source
+/// (`w × h`). Pure: the caller does the sampling.
 pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
     let dir = match pose.mode {
         ViewMode::Flat => flat_ray(u, v, w, h, pose),
@@ -310,6 +331,16 @@ pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
         ViewMode::TinyPlanet | ViewMode::CrystalBall => polar_ray(u, v, w, h, pose),
     };
     let dir = posed(dir, pose);
+    if pose.src_equirect {
+        // an equirect source: the direction's own longitude and latitude name the pixel —
+        // `equirect_ray`'s inverse (x = sin(lon)·cos(lat), z = cos(lon)·cos(lat), y = sin(lat)),
+        // the longitude wrapping at the seam as the ray's does.
+        let lon = dir[0].atan2(dir[2]);
+        let lat = dir[1].clamp(-1.0, 1.0).asin();
+        let u = (lon / std::f32::consts::TAU + 0.25).rem_euclid(1.0);
+        let v = 0.5 - lat / std::f32::consts::PI;
+        return (u * w, v * h);
+    }
     // z >= 0 (within rounding at the seam): the front lens. The 190° lenses overlap by 5° at
     // the seam, so the epsilon costs nothing — without it, `cos(90°)` in f32 lands a hair
     // below zero and the exact side view would jump to the rear lens.
@@ -500,6 +531,39 @@ mod tests {
         let (x, y) = fused_uv(0.25, 0.0, 64.0, 32.0, &pose);
         assert!((x - 16.0).abs() < 1e-3, "x = {x}");
         assert!(y < 16.0, "y = {y}");
+    }
+
+    // ---- the baked master: an equirect source picture
+
+    /// On an equirect source (a baked master) the view samples the picture by the ray's own
+    /// longitude and latitude: the straight-ahead Flat view looks at u ¼ — the front lens's
+    /// column of the picture — and the pose turns the panorama like any view.
+    #[test]
+    fn an_equirect_source_samples_by_longitude_and_latitude() {
+        let pose = ViewPose { src_equirect: true, ..Default::default() };
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3 && (y - 16.0).abs() < 1e-3, "({x}, {y})");
+        let yawed = ViewPose { yaw: 90.0, src_equirect: true, ..Default::default() };
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &yawed);
+        assert!((x - 32.0).abs() < 1e-2 && (y - 16.0).abs() < 1e-2, "({x}, {y})");
+        // pitched 60° the centre looks 60° up: the picture's latitude 60° — v 1/6 of the frame
+        let pitched = ViewPose { pitch: 60.0, src_equirect: true, ..Default::default() };
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pitched);
+        assert!((x - 16.0).abs() < 1e-2 && (y - 32.0 / 6.0).abs() < 1e-2, "({x}, {y})");
+    }
+
+    /// An equirect view over an equirect source is the picture itself: every pixel samples
+    /// its own place.
+    #[test]
+    fn an_equirect_view_over_an_equirect_source_is_the_picture() {
+        let pose = ViewPose { mode: ViewMode::Equirect, src_equirect: true, ..Default::default() };
+        for i in 0..8 {
+            for j in 0..4 {
+                let (u, v) = ((i as f32 + 0.5) / 8.0, (j as f32 + 0.5) / 4.0);
+                let (x, y) = fused_uv(u, v, 64.0, 32.0, &pose);
+                assert!((x - u * 64.0).abs() < 1e-3 && (y - v * 32.0).abs() < 1e-3, "({x}, {y}) at ({u}, {v})");
+            }
+        }
     }
 
     // ---- the planet views: the polar mapping onto the sphere

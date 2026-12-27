@@ -336,8 +336,9 @@ fn default_output_size(video: Option<&filmcraft_media::VideoStreamInfo>) -> Opti
 }
 
 /// Import the baked master and give it the interpretation that makes the renderer read it:
-/// an equirect 360 view over the whole sphere. A Flat view over a baked master (sampling the
-/// equirect picture back into a perspective) is the phase-7 calibration's work.
+/// an equirect 360 view over the whole sphere, over a picture the warp knows is an equirect
+/// panorama — so a Flat view on a clip of it re-frames the baked picture (sampling it by
+/// longitude and latitude), not a fused dual-fisheye working image.
 fn import_baked(s: &mut Session, path: &str) -> Result<()> {
     let r = s.execute("file.import", json!({ "paths": [path] }))?;
     let Some(item) = r["items"][0].as_u64() else {
@@ -346,7 +347,7 @@ fn import_baked(s: &mut Session, path: &str) -> Result<()> {
     let item = ItemId(item);
     s.edit("360 Bake", |p, _| {
         if let Some(m) = p.item_mut(item).and_then(|i| i.as_media_mut()) {
-            m.interpret.insta360 = Some(Insta360View { pose: ViewPose { mode: ViewMode::Equirect, ..Default::default() } });
+            m.interpret.insta360 = Some(Insta360View { pose: ViewPose { mode: ViewMode::Equirect, src_equirect: true, ..Default::default() } });
         }
         Ok(())
     })
@@ -536,7 +537,9 @@ mod tests {
             .find(|(_, i)| i.as_media().is_some_and(|m| matches!(&m.media, MediaRef::File { path } if path == out)))
             .expect("the baked file is in the project");
         let m = item.as_media().unwrap();
-        assert_eq!(m.interpret.insta360.as_ref().map(|v| v.pose.mode), Some(ViewMode::Equirect), "the master reads as equirect");
+        let v = m.interpret.insta360.as_ref().expect("the master carries a view");
+        assert_eq!(v.pose.mode, ViewMode::Equirect, "the master reads as equirect");
+        assert!(v.pose.src_equirect, "the master's picture is an equirect panorama, not a fused working image");
         let src = s.media.source_for(&s.project, *item_id, &*s.services).expect("the master opens");
         let frame = src.video_frame(filmcraft_media::FrameRequest::full(Tick::ZERO)).expect("a frame decodes");
         assert!(frame.width > 0 && frame.height > 0, "the master has a picture");

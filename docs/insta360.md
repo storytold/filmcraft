@@ -7,9 +7,9 @@ gyro stream stabilizing the live view (FlowState and its types, Direction Lock, 
 and the bake: the MediaSDK stitching a recording into an equirectangular master in the
 background — and the export, which renders the timeline through the same plan, the reframed
 view and its keyframes included. Phase 7's first steps are in: **Tiny Planet and Crystal Ball** as
-the viewfinder's planet views, and the **per-model lens calibration** (both below); the CameraSDK's
-USB camera branch is deferred (below). A Flat view over a baked equirect master is a later phase
-(below).
+the viewfinder's planet views, the **per-model lens calibration**, and the **Flat view over a
+baked master** — the equirect picture re-framed by its own longitude and latitude (all below);
+the CameraSDK's USB camera branch is deferred (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -21,7 +21,7 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | --- | --- |
 | Recognition, `.lrv` proxies, pair stitching, the SDK bindings, the per-model calibration (`MODEL_CALIB`, `model_max_angle`) | `crates/media` (`insta360`), `crates/mediasdk`, `crates/metadatasdk` |
 | The clip's view model (`Insta360Interpret`, `Param` angles, `ViewPose`, `pose_at`) | `crates/project/src/insta360.rs`, stored per clip as `TrackItem::insta360` |
-| The live reprojection (GPU `FxOp::Reproject`, the fused layout, the output size) | `crates/render`, `crates/gpu` (`fx.wgsl`) |
+| The live reprojection (GPU `FxOp::Reproject`, the fused layout, the equirect source, the output size) | `crates/render`, `crates/gpu` (`fx.wgsl`) |
 | The commands and the preset table | `crates/engine/src/insta360.rs` |
 | The bake job (the stitch, its progress, the import of the master) | `crates/engine/src/bake.rs` |
 | The bake helper process (the SDK in its own address space) | `crates/mediasdk/src/bin/mediasdk_bake.rs` |
@@ -32,7 +32,7 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
 | The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
 | A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/media/src/insta360.rs` (the planet views' polar mapping, the per-model calibration), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/engine/src/bake.rs` (the bake's output conventions and a real recording's bake), `crates/engine/src/export_tests.rs` (the keyframed clip's export), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/media/src/insta360.rs` (the planet views' polar mapping, the per-model calibration, the equirect source's longitude-latitude sampling), `crates/render/src/tests.rs` (the stabilized frame, the baked master's re-frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
 from before the feature loads unchanged. The media-level `Interpretation::insta360` is the
@@ -207,9 +207,23 @@ stopped or failed bake removes the file it reserved; a replaced document discard
 - The output goes to the `destination` folder when given, else the project's Captured and
   Generated scratch folder's `Bakes`, else a `Bakes` folder next to the recording, under the
   recording's own name with a `_360` suffix, numbered on a collision — the proxies' convention.
-- The imported master reads as `ViewMode::Equirect` (the whole sphere filling the frame): a Flat
-  view over a baked master is the phase-7 calibration's work. The master rides as ordinary media;
-  it carries no gyro, so a bake bakes in the stabilization the recording's own flags asked for.
+- The imported master reads as `ViewMode::Equirect` over a picture the warp knows is an equirect
+  panorama (`ViewPose::src_equirect`): a clip of it takes any view — a Flat view re-frames the
+  baked picture ([below](#the-flat-view-over-a-baked-master-phase-7)) — and its own Equirect view
+  shows the picture as it is. The master rides as ordinary media; it carries no gyro, so a bake
+  bakes in the stabilization the recording's own flags asked for.
+
+## The Flat view over a baked master (phase 7)
+
+The warp samples a source picture two ways ([`insta360::fused_uv`](../../crates/media/src/insta360.rs),
+mirrored by `fx.wgsl`'s `reproject_uv` through the uniform's `p1.y`): on the camera's **fused
+dual-fisheye** working image every ray lands in the lens circle that sees it (the equidistant
+mapping); on an **equirect panorama** — a baked master, `ViewPose::src_equirect` — the ray's own
+longitude and latitude name the picture's pixel (the inverse of `equirect_ray`, the seam wrapping),
+so a Flat view re-frames the picture and an Equirect view is the picture. The layout is the
+media's, never the clip's: `view_of` inherits it from the media's view onto a clip's own pose, so
+a clip of a baked master re-frames the picture whatever view it grows. The lens calibration
+(`max_angle_deg`, the Distortion control) stays circles' business — an equirect source ignores it.
 
 ## The export
 
@@ -225,10 +239,10 @@ keyframe times differ, and the Equirect export plays.
 
 ## Hooks the later phases build on
 
-- **Phase 7 (polish):** Tiny Planet and Crystal Ball and the per-model lens calibration are in
-  (above); the CameraSDK's USB camera branch is deferred (below). What stays of the phase is a
-  Flat view over a baked equirect master — sampling the equirect picture back into a perspective,
-  the calibration's work.
+- **Phase 7 (polish):** Tiny Planet and Crystal Ball, the per-model lens calibration and the Flat
+  view over a baked master are in (above); the CameraSDK's USB camera branch is deferred (below).
+  What stays of the phase is the i18n completeness, the golden tests and the final comparison of
+  the layout against Studio's window.
 
 ## The camera branch (deferred)
 

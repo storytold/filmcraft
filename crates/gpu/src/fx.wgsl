@@ -646,19 +646,21 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     return dec(v);
 }
 
-// ---- Insta360 reprojection: the fused dual-fisheye layout of `filmcraft_media::insta360`
-// (flat / equirect / planet rays, the pose rotation and the equidistant mapping into the
-// two circles), mirroring `insta360::fused_uv` operation by operation.
+// ---- Insta360 reprojection: the source layout of `filmcraft_media::insta360` (flat /
+// equirect / planet rays, the pose rotation, the equidistant mapping into the two circles —
+// or, on an equirect source, the picture's own longitude and latitude), mirroring
+// `insta360::fused_uv` operation by operation.
 
 const DEG: f32 = 0.017453292519943295;
 
-// The fused-image pixel a reprojected pixel samples: i1.x = the view mode's id (0 flat,
+// The source-image pixel a reprojected pixel samples: i1.x = the view mode's id (0 flat,
 // 1 equirect, 2 tiny planet, 3 crystal ball — `ViewMode::shader_id`);
 // p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
-// degrees (the distortion control), clamped as the CPU's; p2 = the stabilization
-// correction quaternion (w, x, y, z), all-zero for none. The circles live in the
-// working image's own pixels and the source draw maps the fused frame onto the
-// working image, so the canvas may be any size.
+// degrees (the distortion control), clamped as the CPU's; p1.y = 1 when the source is an
+// equirect panorama (a baked master) rather than the fused dual-fisheye working image;
+// p2 = the stabilization correction quaternion (w, x, y, z), all-zero for none. The
+// circles live in the working image's own pixels and the source draw maps the source
+// frame onto the working image, so the canvas may be any size.
 fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
     let s = size();
     let w = f32(s.x);
@@ -712,6 +714,16 @@ fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
         let wy = qz * xx - qx * zz;
         let wz = qx * yy - qy * xx;
         dir = vec3(dir.x + 2.0 * (qw * xx + wx), dir.y + 2.0 * (qw * yy + wy), dir.z + 2.0 * (qw * zz + wz));
+    }
+    if u.p1.y > 0.5 {
+        // an equirect source (a baked master): the direction's own longitude and latitude
+        // name the pixel — the inverse of the equirect ray above, the longitude wrapping at
+        // the seam as the ray's does
+        let lon = atan2(dir.x, dir.z);
+        let lat = asin(clamp(dir.y, -1.0, 1.0));
+        let su = fract(lon / 6.283185307179586 + 0.25);
+        let sv = 0.5 - lat / 3.141592653589793;
+        return vec2(su * w, sv * h);
     }
     // the lens that sees it (the seam epsilon as the CPU's), equidistant into its circle
     let front = dir.z >= -1e-6;
