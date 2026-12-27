@@ -332,6 +332,42 @@ fn freeze_reverse_and_fade_out() {
     assert_eq!(structure(&imp.project, si, TrackKind::Video), structure(&p, s, TrackKind::Video), "{text}");
 }
 
+/// A reversed clip shows the same frames after a round trip when a transition moves an end of its
+/// event: a dissolve out, a dissolve in and a fade out.
+#[test]
+fn reversed_clips_keep_their_frames_next_to_transitions() {
+    let r = FrameRate::FPS_24;
+    // a dissolve centred on the cut at 48 (the event of the second clip starts at its first frame), then a fade out
+    let (dissolve, end) = (42..54, 96);
+    for speed in [1.0, 2.0] {
+        let mut p = Project::new("P");
+        let a = media(&mut p, "/m/a.mov", true, false, r);
+        let s = sequence(&mut p, "S", r, false);
+        let c1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..48, 100);
+        let c2 = clip(&mut p, s, TrackKind::Video, 0, a, 48..end, 400);
+        for c in [c1, c2] {
+            let it = p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1;
+            it.reverse = true;
+            it.speed = speed;
+        }
+        transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(c1), Some(c2)), dissolve.clone(), TransitionAlign::CenterAtCut);
+        transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(c2), None), end - 12..end, TransitionAlign::EndAtCut);
+        let (imp, text, _) = roundtrip(&p, s, Format::Edl, &ExportOptions::default());
+        // the media frame each clip shows at a timeline frame
+        let shown = |p: &Project, seq, i: usize, at: i64| {
+            let it = &p.sequence(seq).unwrap().video_tracks[0].items[i];
+            assert!(it.reverse && it.range().contains(f(r, at)), "{text}");
+            it.source_in + Tick(((it.end() - f(r, at)).0 as f64 * it.speed).round() as i64)
+        };
+        // (an EDL cuts at the start of a dissolve, so the clips share only the frames around it)
+        for (i, frames) in [(0, [0, dissolve.start - 1]), (1, [48, end - 1])] {
+            for at in frames {
+                assert_eq!(shown(&imp.project, only_seq(&imp), i, at), shown(&p, s, i, at), "speed {speed}, clip {i}, frame {at}\n{text}");
+            }
+        }
+    }
+}
+
 #[test]
 fn media_paths_relative_export() {
     let (p, s) = demo_project(FrameRate::FPS_24, false);
