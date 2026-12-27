@@ -50,6 +50,8 @@ pub struct CpalOut {
     link: Arc<Link>,
     /// What the running stream waits for when it is on a Bluetooth output.
     gate: Option<Arc<Gate>>,
+    /// The playing stream was started to wait for sleeping headphones, so a restart may too.
+    waits: bool,
 }
 
 /// A hardware note for the status bar, translated when it is shown.
@@ -361,6 +363,7 @@ impl CpalOut {
                 Link::new(move |output| open_silence(&link, output), |silent: &Silent| !silent.health.lost.load(Ordering::SeqCst))
             }),
             gate: None,
+            waits: false,
         }
     }
 
@@ -414,6 +417,7 @@ impl CpalOut {
     /// Play `fill` from the start of a new clock (see [`Self::open`] for `waits`).
     fn start_stream(&mut self, fill: Fill, waits: bool) -> Result<u32, String> {
         self.stop();
+        self.waits = waits;
         self.played.store(0, Ordering::SeqCst);
         self.health = Arc::new(Health::default());
         self.watchdog.reset(self.epoch.elapsed());
@@ -430,10 +434,16 @@ impl CpalOut {
         // The old stream (and its audio thread) goes first: only one stream ever runs the mixer.
         self.stream = None;
         self.health.clear_errors();
-        // only the start of a play waits: once something was heard, a new stream runs on
-        let waits = self.played.load(Ordering::SeqCst) == 0;
+        let waits = restart_waits(self.waits, self.played.load(Ordering::SeqCst));
         self.open(fill, Some(expect), waits)
     }
+}
+
+/// Whether the stream that replaces a dropped one waits for its headphones. Only a play that was
+/// to wait and has not been heard yet: once something was heard, or in the middle of a voice-over
+/// take (`started_waiting` false), the new stream runs on.
+fn restart_waits(started_waiting: bool, played: u64) -> bool {
+    started_waiting && played == 0
 }
 
 /// What the audio thread reports to the UI thread.
@@ -974,6 +984,16 @@ mod tests {
         assert_eq!(render(Some(WAKE)), ([1.0, 2.0, 3.0, 4.0], 2), "the sound starts at its first sample");
         assert_eq!(render(Some(WAKE + GAP + ms(1))), ([5.0, 6.0, 7.0, 8.0], 4), "a longer gap later on ends nothing");
         assert_eq!(render(None), ([9.0, 10.0, 11.0, 12.0], 6), "a wired output never waits");
+    }
+
+    /// A stream lost before its first sample waits again, unless it was opened not to: in a
+    /// voice-over take the microphone runs on.
+    #[test]
+    fn a_restarted_stream_waits_only_if_its_play_has_not_been_heard_and_could_wait() {
+        assert!(restart_waits(true, 0), "lost while the headphones woke");
+        assert!(!restart_waits(false, 0), "opened in the middle of a voice-over take");
+        assert!(!restart_waits(true, 1), "something was heard");
+        assert!(!restart_waits(false, 1));
     }
 
     /// A stand-in for a device stream that reports when it is dropped. The scrub tests never touch
