@@ -123,8 +123,8 @@ OPTIONS
                                 needs FILMCRAFT_CONTROL_TOKEN, 64 hex characters, the same value
                                 as the app's (see
                                 https://github.com/storytold/filmcraft/blob/main/docs/control-protocol.md)
-  --data-dir <dir>              FilmCraft data directory for user export presets (headless;
-                                default: the app's data directory)
+  --data-dir <dir>              FilmCraft data directory for user export presets and action files
+                                (headless; default: the app's data directory)
   --keep-going                  `run`: report failing lines and continue; without it a run stops
                                 at the first failure and skips --save / --save-as
   --compact                     one-line JSON output
@@ -205,6 +205,7 @@ impl Backend {
         // user export presets (and other per-user libraries) from the data directory
         if let Some(dir) = a.opt("--data-dir").map(std::path::PathBuf::from).or_else(filmcraft_engine::autosave::default_data_dir) {
             s.export_presets.set_dir(&dir);
+            s.custom_actions.set_dir(&dir);
         }
         if let Some(p) = a.opt("--project") {
             if let Err(e) = s.execute("file.open", json!({"path": p})) {
@@ -718,6 +719,7 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
         Box::new(move || {
             let mut s = Session::default();
             s.export_presets.set_dir(&presets);
+            s.custom_actions.set_dir(&presets);
             Ok(s)
         }),
     );
