@@ -1512,7 +1512,8 @@ impl PlaybackMeter {
 pub(crate) struct PlaybackResults {
     /// The `document_epoch` the results belong to.
     document: u64,
-    /// The sequence whose play the meter counts; `None` for a play no sequence's status tells about.
+    /// The sequence whose play the meter counts; `None` for a play no sequence's status tells about, such as Export's
+    /// preview until the Program monitor shows it.
     metered: Option<ItemId>,
     last: HashMap<ItemId, PlaybackHealth>,
 }
@@ -1535,9 +1536,10 @@ impl PlaybackResults {
         }
     }
 
-    /// Whether the meter counts a play of another sequence than `sequence`: the sequence was switched under a play.
+    /// Whether the meter does not count a play of `sequence`: the sequence was switched under a play, or a play begun
+    /// in Export's preview, counted for none, is now on the Program monitor.
     pub(crate) fn counts_another(&self, document: u64, sequence: ItemId) -> bool {
-        self.metered.is_some_and(|metered| (self.document, metered) != (document, sequence))
+        (self.document, self.metered) != (document, Some(sequence))
     }
 
     /// How the last play of `sequence` went, `None` when it has had none that counted a frame.

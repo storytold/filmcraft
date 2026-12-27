@@ -248,6 +248,26 @@ fn program_playback_status_stays_after_stop_for_each_sequence() {
     count(&mut d, 0..100, true);
     stop(&mut d);
     assert_eq!(status(&mut d), ["Last play: in time"]);
+
+    // Export's preview plays the sequence without the Program monitor: the status keeps the last Program play
+    d.ok("ui.set", json!({"mode": "export"}));
+    play(&mut d);
+    d.frames(3);
+    count(&mut d, 0..100, false);
+    stop(&mut d);
+    d.ok("ui.set", json!({"mode": "edit"}));
+    assert_eq!(status(&mut d), ["Last play: in time"], "a play that stayed in Export");
+
+    // carried into Edit while it runs, the Program monitor shows it, and it is the sequence's last play
+    d.ok("ui.set", json!({"mode": "export"}));
+    play(&mut d);
+    d.ok("ui.set", json!({"mode": "edit"}));
+    d.frames(3);
+    assert!(d.app().playback.playing, "the play goes on");
+    count(&mut d, 0..100, false);
+    stop(&mut d);
+    assert_eq!(status(&mut d), ["Last play: dropped most frames"], "a play begun in Export and seen in Edit");
+
     // another project says nothing of the one before it, whose ids it may share
     d.exec("file.openDemoProject", json!({"force": true}));
     assert!(status(&mut d).is_empty(), "a newly opened project has not played");

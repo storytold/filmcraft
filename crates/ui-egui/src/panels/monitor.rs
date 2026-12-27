@@ -168,7 +168,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.monitor_inexact = true;
     }
     if playing {
-        // a sequence switched under a running Program play: what follows is counted as a play of the new one
+        // a sequence switched under a running Program play, or a play carried here from Export's preview: what follows
+        // is counted as a play of the sequence now shown
         if which == Which::Program
             && let Some(sequence) = app.session.state.active_sequence
             && app.playback.results.counts_another(app.session.document_epoch, sequence)

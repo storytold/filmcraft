@@ -47,7 +47,7 @@ impl FilmcraftApp {
         // A loop restart keeps counting into the same meter.
         if !self.playback.playing || self.playback.speed != speed {
             // Export's preview shows its pictures elsewhere: nothing is counted for the sequence, whose status keeps
-            // telling its last Program play.
+            // telling its last Program play, unless the play goes on into Edit and the Program monitor shows it.
             let sequence = self.session.state.active_sequence.filter(|_| self.ui.mode != state::Mode::Export);
             self.playback.results.begin(self.session.document_epoch, sequence, &self.playback.meter);
             self.playback.meter.start(speed);
