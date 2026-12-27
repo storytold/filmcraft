@@ -1105,12 +1105,19 @@ fn replaced_files(s: &Session, project: &Project, seq: ItemId, settings: &Export
             let number = digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse::<u64>().ok())??;
             (number < stills.count).then(|| (lead.to_owned(), number))
         };
+        let (mut listed, mut others) = (HashSet::new(), HashSet::new());
+        for name in folder_names(s, dir) {
+            let Some((lead, number)) = numbered(&name.to_lowercase()) else { continue };
+            if lead == prefix {
+                listed.insert(number);
+                found.push(name);
+            } else if !lead.is_ascii() && !prefix.is_ascii() {
+                others.insert(number);
+            }
+        }
         // a file system may list an accent in another spelling than the path has it, and still take both for one name
-        let is_same = |number| s.services.file_size(&filmcraft_export::image_sequence_path(&settings.path, number, stills.count)).is_ok();
-        let written = |name: &String| {
-            numbered(&name.to_lowercase()).is_some_and(|(lead, number)| lead == prefix || (!lead.is_ascii() && !prefix.is_ascii() && is_same(number)))
-        };
-        found.extend(folder_names(s, dir).into_iter().filter(written));
+        let own = others.difference(&listed).map(|number| filmcraft_export::image_sequence_path(&settings.path, *number, stills.count));
+        found.extend(own.filter(|still| s.services.file_size(still).is_ok()).map(|still| file_name(&still)));
         found.sort();
         found.dedup();
     }

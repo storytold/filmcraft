@@ -195,10 +195,15 @@ fn resolve_names_the_files_an_export_would_replace() {
     assert_eq!(replaces(json!({"path": sound, "format": "mxf-opatom"})), json!([channel_name]));
 
     // where the file system takes an accent written as one letter or as two for the same name, both find the still
-    std::fs::write(dir.path("cafe\u{301}004.png"), b"earlier").unwrap();
+    for file in ["cafe\u{301}004.png", "na\u{ef}ve004.png", "caf\u{e9}_2004.png"] {
+        std::fs::write(dir.path(file), b"earlier").unwrap();
+    }
     let same = Path::new(&dir.path("caf\u{e9}004.png")).exists();
     let found = replaces(json!({"path": dir.path("caf\u{e9}.png"), "format": "png", "range": range}));
-    assert_eq!(found.as_array().unwrap().len(), usize::from(same), "{found}");
+    assert_eq!(found, if same { json!(["caf\u{e9}004.png"]) } else { json!([]) }, "and not another name with an accent");
+    std::fs::write(dir.path("na\u{ef}ve005.png"), b"earlier").unwrap();
+    let found = replaces(json!({"path": dir.path("na\u{ef}ve.png"), "format": "png", "range": range}));
+    assert_eq!(found, json!(["na\u{ef}ve004.png", "na\u{ef}ve005.png"]));
 }
 
 /// A retry need not ask about the file the item's own run left, only about another one, or that one written again.
