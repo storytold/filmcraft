@@ -28,6 +28,7 @@ pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, 
 pub(crate) use multiband::{DynamicsRack, MultibandCompressor, TubeCompressor};
 pub use pitch::PitchShifter;
 pub(crate) use restoration::{DeHum, DeNoise};
+pub use reverbs::convolution_room_preroll;
 pub(crate) use reverbs::{ConvolutionReverb, SurroundReverb};
 pub use special::LoudnessMeterFx;
 pub(crate) use special::{AmbisonicsPanner, Binauralizer, ChannelMixer, Distortion, GuitarSuite, Mastering, Mute, StereoExpander, VocalEnhancer};
