@@ -425,7 +425,12 @@ filmcraft-cli --project p.fcproj export out.mkv --format vp9 --external-encoder 
 
 The CLI streams opaque SDR pictures (8-bit 4:2:0) at the output rate to the encoder.
 Use `.ivf` for AV1, VP9 or experimental AV2 and `.266` for H.266/VVC. The mix goes to
-`<output>.wav` unless you pass `--no-audio`. Use a new output path for each run.
+`<output>.wav` unless you pass `--no-audio` or set `includeAudio` to `false`. Use new
+paths in a trusted directory. On Unix, group- or world-writable output directories need
+the sticky bit to protect staging files. For a two-file export the CLI publishes the WAV
+first and the video last. An interruption or a late conflict can leave just the WAV.
+Move that mix aside or choose a new output name before retrying. The CLI never replaces
+either destination. A pipe write blocked for five minutes stops the encoder.
 The encoder takes a one-pass target bitrate in kbit/s (100 to 100000). AV2 needs at least
 64 × 64 pixels. Range, scale, GPU rendering and offline reporting work as above.
 The accepted settings are `bitrateKbps`, `frameSize`, `frameRate`, `scale`, `scaling`,

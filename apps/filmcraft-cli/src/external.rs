@@ -5,8 +5,11 @@ use filmcraft_engine::export_tools::{range_param, sequence_param, settings_from_
 use filmcraft_export::{Format, Progress, Resolved, export_range, frame_span, sound_span, stream_i420};
 use serde_json::{Value, json};
 use std::error::Error;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 use tempfile::TempPath;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -58,7 +61,7 @@ impl Codec {
                     .arg(video);
             }
             Self::Vp9 => {
-                cmd.args(["--codec=vp9", "--ivf", "--i420", "--passes=1", "--good", "--cpu-used=4", "--end-usage=vbr", "--quiet"])
+                cmd.args(["--codec=vp9", "--ivf", "--i420", "--color-space=bt709", "--passes=1", "--good", "--cpu-used=4", "--end-usage=vbr", "--quiet"])
                     .args([format!("--width={w}"), format!("--height={h}"), format!("--fps={num}/{den}"), format!("--target-bitrate={kbps}")])
                     .arg("-o")
                     .arg(video)
@@ -85,14 +88,78 @@ fn program<'a>(a: &'a Args, option: &str, name: &str) -> Result<&'a Path> {
     Ok(path)
 }
 
+// The encoder and muxer reopen their outputs by name. Keep those names private until
+// publication, on the destination filesystem so no-clobber moves stay on one volume.
+fn staging(parent: &Path) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".filmcraft-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = parent.metadata()?.permissions().mode();
+        if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private output directory or a sticky shared directory"));
+        }
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(parent)
+}
+
+fn publish_pair(video: TempPath, path: &Path, audio: TempPath, wav: &Path) -> Result<()> {
+    // The video marks completion. Never unlink a published name on error: another
+    // process may already have replaced it. A lone WAV can safely be moved aside.
+    audio.persist_noclobber(wav)?;
+    video
+        .persist_noclobber(path)
+        .map_err(|e| format!("video not published: {e}. WAV saved to {}. Move it aside or retry with a new output name", wav.display()))?;
+    Ok(())
+}
+
 fn staged(dir: &Path, ext: &str) -> Result<TempPath> {
     Ok(tempfile::Builder::new().suffix(&format!(".{ext}")).tempfile_in(dir)?.into_temp_path())
 }
 
+// Time only a blocked pipe write. Rendering a complex frame can take arbitrarily long.
+struct Input {
+    pipe: std::process::ChildStdin,
+    edge: mpsc::SyncSender<()>,
+}
+
+impl Write for Input {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let _ = self.edge.send(());
+        let result = self.pipe.write(bytes);
+        let _ = self.edge.send(());
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.pipe.flush()
+    }
+}
+
 // Keep stdout for the CLI's JSON, and close stdin and reap the child even on a failed write.
-fn encode(mut cmd: Command, write: impl FnOnce(std::process::ChildStdin) -> Result<()>) -> Result<()> {
+fn encode(mut cmd: Command, timeout: Duration, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
-    let sent = child.stdin.take().ok_or_else(|| Box::<dyn Error>::from("encoder input unavailable")).and_then(write);
+    let sent = std::thread::scope(|scope| -> Result<()> {
+        let pipe = child.stdin.take().ok_or("encoder input unavailable")?;
+        let (edge, events) = mpsc::sync_channel(2);
+        let process = &mut child;
+        let guard = std::thread::Builder::new().spawn_scoped(scope, move || {
+            while events.recv().is_ok() {
+                if matches!(events.recv_timeout(timeout), Err(RecvTimeoutError::Timeout)) {
+                    let _ = process.kill();
+                    return true;
+                }
+            }
+            false
+        })?;
+        let result = write(&mut Input { pipe, edge });
+        if guard.join().map_err(|_| "encoder monitor failed")? {
+            return Err("video encoder stopped reading frames".into());
+        }
+        result
+    });
     if sent.is_err() {
         let _ = child.kill();
     }
@@ -163,8 +230,10 @@ pub(super) fn export(s: &Session, a: &Args, mut p: Value, out: &str) -> Result<V
         return Err("output already exists, choose a new path".into());
     }
     let sources = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    let workspace = staging(dir)?;
+    let dir = workspace.path();
     let video = staged(dir, codec.extension())?;
-    encode(codec.command(encoder, &r, frames, &video), |input| {
+    encode(codec.command(encoder, &r, frames, &video), Duration::from_secs(300), |input| {
         stream_i420(project, seq, &settings, &sources, input)?;
         Ok(())
     })?;
@@ -187,12 +256,11 @@ pub(super) fn export(s: &Session, a: &Args, mut p: Value, out: &str) -> Result<V
         let movie = staged(dir, "mkv")?;
         mux(muxer, &r, &video, audio.as_deref(), &movie)?;
         movie.persist_noclobber(path)?;
+    } else if let Some(file) = audio {
+        publish_pair(video, path, file, Path::new(&wav))?;
+        result["audioPath"] = json!(wav);
     } else {
         video.persist_noclobber(path)?;
-        if let Some(file) = audio {
-            file.persist_noclobber(&wav).map_err(|e| format!("video saved to {out} but could not save {wav}: {e}"))?;
-            result["audioPath"] = json!(wav);
-        }
     }
     Ok(result)
 }
@@ -205,4 +273,36 @@ fn mux(program: &Path, r: &Resolved, video: &Path, audio: Option<&Path>, movie: 
         return Err(format!("Matroska mux failed ({status})").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_wav_collision_does_not_publish_a_silent_video() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = staging(root.path()).unwrap();
+        let video = root.path().join("out.ivf");
+        let wav = root.path().join("out.ivf.wav");
+        let picture = staged(dir.path(), "ivf").unwrap();
+        let sound = staged(dir.path(), "wav").unwrap();
+        std::fs::write(&wav, b"earlier mix").unwrap();
+        assert!(publish_pair(picture, &video, sound, &wav).is_err());
+        assert!(!video.exists());
+        assert_eq!(std::fs::read(wav).unwrap(), b"earlier mix");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_encoder_that_never_reads_the_pipe_is_stopped() {
+        let mut idle = Command::new("sleep");
+        idle.arg("15");
+        let err = encode(idle, Duration::from_millis(150), |input| {
+            input.write_all(&vec![0; 4 * 1024 * 1024])?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("stopped reading"));
+    }
 }
