@@ -190,7 +190,7 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         save_snapshot(&mut d, 0, &format!("meters-{workspace}-paused-start.png"));
         for _ in 0..3 {
             d.harness.step();
-            if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0 || meter.peak > -90.0) {
+            if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0 || meter.peak.is_some_and(|peak| peak > -90.0)) {
                 assert_eq!(d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay, std::time::Duration::ZERO);
             }
         }
@@ -209,7 +209,10 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         assert!((elapsed - 0.4).abs() < 1e-6, "{workspace}: expected 0.4 s of virtual time, got {elapsed}");
         assert!(d.harness.state().session.previews.live.take_meters().is_empty(), "{workspace}: paused meters must drain pending peaks");
         let meters = &d.harness.state().meters;
-        assert!(meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0), "{workspace}: still falling 0.4 s after Stop");
+        assert!(
+            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak.is_none_or(|peak| peak <= -90.0)),
+            "{workspace}: still falling 0.4 s after Stop"
+        );
         // Harness::run follows immediate repaint requests, adding no mouse or keyboard input.
         let steps = d.harness.run();
         // Inspect both values that drive the bars: a silent level alone must not strand its
@@ -217,7 +220,7 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         let meters = &d.harness.state().meters;
         assert!(!meters.is_empty());
         assert!(
-            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0),
+            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak.is_none_or(|peak| peak <= -90.0)),
             "{workspace}: meters stopped after {steps} requested frames"
         );
         assert_ne!(
