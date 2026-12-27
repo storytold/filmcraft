@@ -12,6 +12,7 @@ use filmcraft_time::Tick;
 use rayon::prelude::*;
 
 use crate::image::Image;
+use crate::lumetri_hsl::{HslKey, hsl_unit};
 
 /// Context for evaluating an effect at a time.
 pub struct FxCtx<'a> {
@@ -695,12 +696,19 @@ pub(crate) fn grade_space(e: &EffectInstance, cx: &FxCtx, white_id: &str) -> Gra
 /// highlights instead of clipping them. SDR signals are clamped as before.
 #[inline]
 fn within_unit(v: [f32; 3], hdr: bool, f: impl Fn([f32; 3]) -> [f32; 3]) -> [f32; 3] {
+    let (u, m) = to_unit(v, hdr);
+    f(u).map(|q| q * m)
+}
+
+/// An encoded colour in 0…1 per channel, and the scale that undoes it: SDR is clamped (scale 1),
+/// HDR is divided by its largest channel when that is above 1, so highlights keep their hue
+/// instead of clipping.
+pub(crate) fn to_unit(v: [f32; 3], hdr: bool) -> ([f32; 3], f32) {
     if !hdr {
-        return f(v.map(|q| q.clamp(0.0, 1.0)));
+        return (v.map(|q| q.clamp(0.0, 1.0)), 1.0);
     }
     let m = v[0].max(v[1]).max(v[2]).max(1.0);
-    let o = f(v.map(|q| (q / m).max(0.0)));
-    o.map(|q| q * m)
+    (v.map(|q| (q / m).max(0.0)), m)
 }
 
 /// The luma (encoded, 0..1) down to which the Color Grading highlight / shadow lift scales a pixel by
@@ -1569,24 +1577,8 @@ fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
-/// The HSL Secondary key of one pixel's grading signal (0…1 per channel).
-///
-/// Soften ramps the key up inside each limit. A limit at the end of its range (Saturation Min or
-/// Luma Min at 0, Luma Max at 1) has nothing to soften towards, so it has no ramp: greys, black
-/// and white are fully keyed (#5204).
-#[inline]
-fn hsl_key(v: [f32; 3], hc: f32, hr: f32, smin: f32, lmin: f32, lmax: f32, soft: f32) -> f32 {
-    let h = rgb_to_hsl(v[0], v[1], v[2]);
-    let dh = (h[0] - hc).abs().min(1.0 - (h[0] - hc).abs());
-    let mh = 1.0 - ((dh - hr / 2.0) / soft).clamp(0.0, 1.0);
-    let ms = if smin <= 0.0 { 1.0 } else { ((h[1] - smin) / soft).clamp(0.0, 1.0) };
-    let above_min = if lmin <= 0.0 { 1.0 } else { ((h[2] - lmin) / soft).clamp(0.0, 1.0) };
-    let below_max = if lmax >= 1.0 { 1.0 } else { ((lmax - h[2]) / soft).clamp(0.0, 1.0) };
-    mh * ms * above_min.min(below_max)
-}
-
 /// Color Grading ▸ HSL Secondary: key on hue / saturation / lightness, Refine (Denoise, Blur) the key,
-/// then correct inside it (or show the mask).
+/// optionally invert it (Invert Mask), then correct inside it (or show the mask).
 ///
 /// - **Denoise** removes speckle from the key: a median filter (radius 1–3 px at full
 ///   resolution, scaled with the playback resolution) mixed in by the amount.
@@ -1597,29 +1589,25 @@ fn hsl_secondary(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         return;
     }
     let gs = grade_space(e, cx, "curves_hdr_range");
+    let key = HslKey::read(|id| f(e, id, cx));
     let hdr = gs.is_hdr();
-    let (hc, hr) = (f(e, "hsl_hue", cx) / 360.0, (f(e, "hsl_hue_range", cx) / 360.0).max(1e-3));
-    let (smin, lmin, lmax) = (f(e, "hsl_sat_min", cx) / 100.0, f(e, "hsl_luma_min", cx) / 100.0, f(e, "hsl_luma_max", cx) / 100.0);
-    let soft = (f(e, "hsl_soft", cx) / 100.0 * 0.3).max(0.01);
     let show_mask = choice(e, "hsl_show_mask");
     let (htemp, htint, hsat, hshift) =
         (f(e, "hsl_temp", cx) / 100.0, f(e, "hsl_tint", cx) / 100.0, f(e, "hsl_sat", cx) / 100.0, f(e, "hsl_hue_shift", cx) / 360.0);
     let (denoise, blur) = (f(e, "hsl_denoise", cx).clamp(0.0, 100.0) / 100.0, f(e, "hsl_blur", cx).clamp(0.0, 100.0) / 100.0);
+    let invert = b(e, "hsl_invert");
     let (w, h) = (img.w, img.h);
-    let unit = |c: [f32; 3]| {
-        let v = gs.encode(c);
-        if hdr {
-            let m = v[0].max(v[1]).max(v[2]).max(1.0);
-            v.map(|q| (q / m).max(0.0))
-        } else {
-            v.map(|q| q.clamp(0.0, 1.0))
-        }
-    };
     // the key
     let mut mask: Vec<f32> = img
         .px
         .par_chunks(4)
-        .map(|p| if p[3] <= 1e-6 { 0.0 } else { hsl_key(unit(Image::unpremul([p[0], p[1], p[2], p[3]])), hc, hr, smin, lmin, lmax, soft) })
+        .map(|p| {
+            if p[3] <= 1e-6 {
+                return 0.0;
+            }
+            let u = hsl_unit(&gs, Image::unpremul([p[0], p[1], p[2], p[3]]));
+            key.of_hsl(rgb_to_hsl(u[0], u[1], u[2]))
+        })
         .collect();
     if denoise > 0.0 {
         let r = ((1.0 + 2.0 * denoise) * cx.px_scale).round().max(1.0) as usize;
@@ -1632,12 +1620,13 @@ fn hsl_secondary(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             blur_plane(&mut mask, w, h, sigma);
         }
     }
+    if invert {
+        mask.par_iter_mut().for_each(|m| *m = 1.0 - *m);
+    }
     let mask = &mask;
     img.map_rgb(|c, x, y| {
         let m = mask[y * w + x];
-        let v = gs.encode(c);
-        let u = unit(c);
-        let scale = if hdr { v[0].max(v[1]).max(v[2]).max(1.0) } else { 1.0 };
+        let (u, scale) = to_unit(gs.encode(c), hdr);
         let out = match show_mask {
             1 => {
                 let g = rgb_to_hsl(u[0], u[1], u[2])[2];

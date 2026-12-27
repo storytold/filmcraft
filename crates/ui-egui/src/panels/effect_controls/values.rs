@@ -178,7 +178,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                     .events;
                 apply(app, target, pd.id, events.map(|v| json!([v.color.r, v.color.g, v.color.b, c[3]])), json!(c));
                 if let ParamTarget::Effect { clip, idx, mask } = target {
-                    let drop_target = crate::state::Eyedropper { clip: clip.0, effect: *idx, param: pd.id.to_owned(), mask: *mask };
+                    let drop_target = crate::state::Eyedropper {
+                        clip: clip.0,
+                        effect: *idx,
+                        fills: crate::state::EyedropperFills::Param { param: pd.id.to_owned(), mask: *mask },
+                    };
                     let armed = app.ui.eyedropper.as_ref() == Some(&drop_target);
                     let toggle = ToggleButton::new(tl!("Eyedropper (pick a color from the Program monitor)"), Bind::given(armed))
                         .icon(IconSpec::svg(IconId::new("eyedropper")))

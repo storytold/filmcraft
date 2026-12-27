@@ -694,3 +694,42 @@ fn the_top_right_curve_point_is_not_under_the_scroll_bar() {
     assert_eq!(after.len(), before.len(), "the white point moved, no point was added: {after:?}");
     assert!(after.iter().all(|p| p[1] < 0.9), "the white point came down: {after:?}");
 }
+
+/// HSL Secondary ▸ Key: the Set color eyedropper keys the colour clicked in the Program monitor (one undo step) and
+/// disarms; Invert Mask is a checkbox under Show Mask.
+#[test]
+fn hsl_key_pickers_and_invert_mask() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(3);
+    // fold Basic Correction and open HSL Secondary so its Key rows are on screen
+    d.click("lumetri.section.Basic Correction");
+    d.click("lumetri.section.HSL Secondary");
+    for id in ["lumetri.hslKey.set", "lumetri.hslKey.add", "lumetri.hslKey.remove", "lumetri.param.hsl_invert"] {
+        assert!(!d.ids(id).is_empty(), "{id} missing: {:?}", d.ids("lumetri."));
+    }
+    d.snapshot("color-lumetri-hsl-key", None);
+    let key = |d: &mut Driver| {
+        let e = lumetri(d, clip);
+        ["hsl_on", "hsl_hue", "hsl_sat_min", "hsl_luma_min", "hsl_luma_max"].map(|k| e["params"][k]["value"].clone())
+    };
+    let before = key(&mut d);
+    // Set color: arm the eyedropper, click the Program picture
+    d.click("lumetri.hslKey.set");
+    let pic = d.expect_rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] / 2.0, "y": pic[1] + pic[3] / 2.0}));
+    d.wait_until("the Set color eyedropper to change the key", |d| key(d) != before);
+    let after = key(&mut d);
+    assert_eq!(after[0], json!("Bool(true)"), "the pick switched HSL Secondary on: {after:?}");
+    assert!(d.app().ui.eyedropper.is_none(), "the pick disarmed the eyedropper");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(key(&mut d), before, "one undo step");
+    // Invert Mask
+    let invert = |d: &mut Driver| lumetri(d, clip)["params"]["hsl_invert"]["value"].clone();
+    let off = invert(&mut d);
+    d.click("lumetri.param.hsl_invert");
+    assert_ne!(invert(&mut d), off, "Invert Mask switched on");
+}
