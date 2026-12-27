@@ -482,6 +482,26 @@ fn relinking_to_another_aspect_ratio_scales_the_anchor_per_axis_through_subclips
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An export queued while the media was offline asks for it only after a relink was undone.
+#[test]
+fn a_late_offline_snapshot_does_not_mark_the_file_after_a_relink_is_undone() {
+    use filmcraft_render::SourceProvider;
+    let root = tmp_dir("relink-undo-late-snapshot");
+    let (path, items) = saved_project(&root);
+    let other = root.join("Other").join("a.mov");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::copy(root.join("Media/a.mov"), &other).unwrap();
+    let mut s = open(&path);
+    s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+    let late = s.media.provider(s.project.clone(), s.services.clone());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("media.relink", json!({"item": items[0].0, "path": other.to_string_lossy()})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(late.source(items[0]).is_some(), "the late request still gets its slate");
+    assert!(!badged(&s, items[0]), "online: {:?}", s.media.offline_status(items[0]));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Linking a made-offline clip back to its own file changes the flag and not the path.
 #[test]
 fn redo_of_a_relink_to_the_same_path_leaves_the_file_unmarked() {

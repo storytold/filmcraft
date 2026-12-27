@@ -1645,9 +1645,11 @@ impl Session {
             self.media.let_go(*id, MediaPool::made_offline_status(&self.project, *id).map_or(OfflineChange::Online, OfflineChange::Set));
         }
         // The swap may also change the file an item reads (an undone or redone Link Media or
-        // Replace Footage). The record of the file read before says nothing about this one: forget
-        // it, unless the flag's move above has just written one. Generated media reads no file: a
-        // Color Matte's colour is part of its reference, and its pictures keep their keys.
+        // Replace Footage). The record of the file read before says nothing about this one: replace
+        // it, unless the flag's move above has just written one. An online item is recorded as
+        // online, not left without a record, which a request that kept an older offline snapshot
+        // could claim. Generated media reads no file: a Color Matte's colour is part of its
+        // reference, and its pictures keep their keys.
         let repointed: Vec<ItemId> = self
             .project
             .items
@@ -1661,7 +1663,7 @@ impl Session {
             })
             .collect();
         for id in repointed.iter().filter(|id| !moved.contains(id)) {
-            self.media.let_go(*id, MediaPool::made_offline_status(&self.project, *id).map_or(OfflineChange::Clear, OfflineChange::Set));
+            self.media.let_go(*id, MediaPool::made_offline_status(&self.project, *id).map_or(OfflineChange::Online, OfflineChange::Set));
         }
         // Look again for missing files after either: a moved flag (Make Offline, or a
         // clip linked back to its own file) changes the list as much as a changed path.

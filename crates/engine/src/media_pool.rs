@@ -613,8 +613,9 @@ impl MediaPool {
     /// written here is the flag's own word, and the one thing a request that kept the older
     /// snapshot cannot overrule ([`Self::commit`], [`Self::commit_slate`]) until a later change
     /// writes a new one. The proxy stays: it follows the media file, not the offline flag. Make
-    /// Offline, Offline All and every move of the flag by the undo history come here; deleting
-    /// media that is in use, which leaves it offline, lets go of it through [`Self::remove`].
+    /// Offline, Offline All, every move of the flag by the undo history and every change there of
+    /// the file an item reads come here; deleting media that is in use, which leaves it offline,
+    /// lets go of it through [`Self::remove`].
     pub(crate) fn let_go(&self, item: ItemId, offline: OfflineChange) {
         self.replace(item, None, offline, None);
     }
