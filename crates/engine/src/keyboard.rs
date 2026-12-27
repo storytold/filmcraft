@@ -178,7 +178,8 @@ fn select_step(s: &mut Session, next: bool) -> Result<Value> {
 
 /// Extend Previous / Next Edit To Playhead: on each targeted, unlocked track, move the nearest edit
 /// point before (after) the playhead to the playhead. A cut between two clips rolls; an edge
-/// next to a gap is trimmed (no ripple).
+/// next to a gap is trimmed (no ripple); linked clips trimmed by the same amount take one delta, so
+/// picture and sound end on the same tick.
 fn extend_edit(s: &mut Session, next: bool) -> Result<Value> {
     let ph = s.playhead();
     let tg = s.targeting().targeted;
@@ -197,16 +198,41 @@ fn extend_edit(s: &mut Session, next: bool) -> Result<Value> {
     }
     let label = if next { "Extend Next Edit To Playhead" } else { "Extend Previous Edit To Playhead" };
     s.edit_sequence(label, |q, ctx, _| {
+        // the plain trims, in order: (clip, edge, requested delta)
+        let trims: Vec<(ClipId, edit::Edge, Tick)> = ops
+            .iter()
+            .filter_map(|(l, r, d)| match (l, r) {
+                (Some(l), None) => Some((*l, edit::Edge::Out, *d)),
+                (None, Some(r)) => Some((*r, edit::Edge::In, *d)),
+                _ => None,
+            })
+            .collect();
+        let mut done: Vec<ClipId> = Vec::new();
         for (l, r, d) in &ops {
             match (l, r) {
                 (Some(l), Some(r)) => {
                     edit::roll(q, *l, *r, *d, ctx)?;
                 }
-                (Some(l), None) => {
-                    edit::trim(q, *l, edit::Edge::Out, edit::TrimMode::Regular, *d, ctx)?;
-                }
-                (None, Some(r)) => {
-                    edit::trim(q, *r, edit::Edge::In, edit::TrimMode::Regular, *d, ctx)?;
+                (Some(c), None) | (None, Some(c)) => {
+                    if done.contains(c) {
+                        continue;
+                    }
+                    let edge = if l.is_some() { edit::Edge::Out } else { edit::Edge::In };
+                    // linked picture and sound trimmed by the same amount end on the same tick, so the
+                    // group takes one delta (clamped by each member's media and the video frame grid)
+                    let link = q.find_item(*c).and_then(|(_, i)| i.link);
+                    let group: Vec<ClipId> = trims
+                        .iter()
+                        .filter(|(o, e, od)| {
+                            !done.contains(o) && *e == edge && *od == *d && (o == c || (link.is_some() && q.find_item(*o).is_some_and(|(_, i)| i.link == link)))
+                        })
+                        .map(|(o, _, _)| *o)
+                        .collect();
+                    let dd = edit::clamp_trim_group(q, &group, edge, edit::TrimMode::Regular, *d, ctx)?;
+                    for g in &group {
+                        edit::trim(q, *g, edge, edit::TrimMode::Regular, dd, ctx)?;
+                        done.push(*g);
+                    }
                 }
                 (None, None) => {}
             }
