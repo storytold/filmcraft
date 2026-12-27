@@ -279,6 +279,77 @@ fn an_emptied_title_leaves_no_step_after_undo_and_redo_of_its_typing() {
     assert_eq!(clips_and_steps(&mut d), before, "no clip and no step left");
 }
 
+/// Taking back an empty title takes its redo steps too: Redo after it does not bring the typed title back.
+#[test]
+fn redo_does_not_bring_back_a_title_that_went_empty() {
+    let mut d = Driver::demo();
+    let (_, before) = click_an_empty_title(&mut d);
+    d.ok("ui.type", json!({"text": "ZZ"}));
+    d.frames(3);
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    end_by_tool_change(&mut d);
+    assert_eq!(clips_and_steps(&mut d), before, "no clip and no step left");
+    assert!(!d.app().session.history.can_redo(), "nothing of the title is left to redo");
+}
+
+/// Puts layer 0 of graphic `clip` in front of the others without a frame in between, as requests that arrive together
+/// do, then starts a text edit on the layer then at `layer`.
+fn reorder_then_edit(d: &mut Driver, clip: u64, layer: usize) {
+    d.app().session.execute("graphics.arrangeLayer", json!({"clip": clip, "layer": 0, "to": "front"})).unwrap();
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": layer, "caret": 0, "anchor": 0}}));
+    d.frames(2);
+}
+
+/// The text of each layer of graphic clip `clip`, back to front.
+fn layer_texts(d: &mut Driver, clip: u64) -> Vec<String> {
+    let list = d.exec("graphics.list", json!({"clip": clip}));
+    list["layers"].as_array().unwrap().iter().map(|layer| layer["text"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// The edit belongs to its layer, not to the layer's place: after a reorder, an edit of the layer now at that place
+/// ends the empty title's edit, and an edit of the empty title itself goes on.
+#[test]
+fn a_reordered_layer_keeps_its_own_edit() {
+    for (target, expected) in [(0, vec![""]), (1, vec!["", ""])] {
+        let mut d = Driver::demo();
+        let (clip, _) = click_an_empty_title(&mut d);
+        d.app().session.execute("graphics.newText", json!({"clip": clip, "text": ""})).unwrap();
+        d.frames(2);
+        let uids = |d: &mut Driver| -> Vec<u64> {
+            let seq = d.app().session.active_sequence().unwrap();
+            let (_, item) = seq.find_item(filmcraft_project::ClipId(clip)).unwrap();
+            item.effects.iter().filter_map(|effect| effect.layer.as_ref().map(|layer| layer.uid)).collect()
+        };
+        let made = uids(&mut d);
+        assert_eq!(made.len(), 2, "the premise: two text layers");
+        reorder_then_edit(&mut d, clip, target);
+        let left = uids(&mut d);
+        assert_eq!(layer_texts(&mut d, clip), expected);
+        assert_eq!(left.first(), made.get(1), "the added layer stays at the back");
+        assert!(d.app().ui.gfx_edit.is_some(), "the asked layer is being edited");
+    }
+}
+
+/// The same clip and layer ids in a project opened again are not the Type tool's layer: ending an edit there removes
+/// nothing.
+#[test]
+fn an_edit_in_a_reopened_project_takes_over_nothing() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("title.fcproj");
+    d.app().session.execute("file.saveAs", json!({"path": path})).unwrap();
+    // no frame in between: the old edit is still running when the request names the same ids
+    d.app().session.execute("file.open", json!({"path": path, "force": true})).unwrap();
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 0, "anchor": 0}}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: the saved title is being edited");
+    d.ok("ui.set", json!({"gfxEdit": null}));
+    d.frames(2);
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the saved graphic stays");
+}
+
 /// An empty title goes when the playhead leaves its clip, set there or played there, and leaves no step behind.
 #[test]
 fn an_empty_title_goes_when_the_playhead_leaves_its_clip() {

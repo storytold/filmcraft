@@ -37,10 +37,13 @@ pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSe
     });
 }
 
-/// Before an edit starts on `layer` of `clip`: an edit of that same layer hands on what the Type tool made, any other is
-/// ended, so its empty title goes. Returns the layer's place after that, and what was handed on.
+/// Before an edit starts on `layer` of `clip`: an edit of that same layer, wherever a reorder put it, hands on what the
+/// Type tool made; any other (of another layer, or of a project replaced since) is ended, so its empty title goes.
+/// Returns the layer's place after that, and what was handed on.
 fn take_over(app: &mut FilmcraftApp, clip: u64, layer: usize) -> (usize, Option<MadeLayer>) {
-    if let Some(running) = app.ui.gfx_edit.as_ref().filter(|running| (running.clip, running.layer) == (clip, layer)) {
+    let epoch = Some(app.session.document_epoch);
+    let same = |running: &&GfxEdit| running.clip == clip && running.epoch == epoch && resolve_layer(&app.session, running).is_some_and(|(at, ..)| at == layer);
+    if let Some(running) = app.ui.gfx_edit.as_ref().filter(same) {
         return (layer, running.created.clone());
     }
     let uid = current_layer_identity(&app.session, clip, layer).map_or(0, |(uid, _)| uid);
@@ -62,7 +65,10 @@ pub(crate) fn end(app: &mut FilmcraftApp) {
     }
     let Some((layer, alone)) = empty_text_layer(&app.session, &edit) else { return };
     if made.on_top(&app.session) {
-        app.session.revert_to(made.before);
+        // every redo step left was undone from on top of the title, so it would bring the title back
+        if app.session.revert_to(made.before) > 0 {
+            app.session.history.delete_redoable();
+        }
         return;
     }
     delete_keeping_selection(app, edit.clip, layer, alone);

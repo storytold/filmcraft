@@ -52,7 +52,7 @@ Type-tool selection stay on the clip being edited.
 
 Typing on the picture lasts while the playhead is on the graphic's clip: moving or playing
 past either end ends the text edit. A text layer the Type tool made that still has no text when
-its edit ends is removed, with the Graphic clip made for it, and leaves no undo step. If another
+its edit ends is removed, with the Graphic clip made for it, and leaves no undo or redo step. If another
 edit came after it, the empty layer is deleted as an undo step of its own, and that edit and the
 selection stay; its clip stays too when another clip is linked to it. A layer on a locked track is
 left as it is. Begin Text Editing and `ui.set {"gfxEdit": …}` answer an error when the playhead is
