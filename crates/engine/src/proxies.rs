@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use filmcraft_export::{AudioSettings, ExportSettings, Format, Progress, Report};
+use filmcraft_export::{AudioSettings, ExportSettings, Format, HardwareEncoding, Progress, Report};
 use filmcraft_media::{MediaKind, SharedSource};
 use filmcraft_project::{AudioChannels, FileRecord, IngestAction, ItemId, ItemKind, MediaClip, MediaRef, Project, ProjectItem, SequenceSettings, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
@@ -129,13 +129,15 @@ pub fn transcode(
     preset: &Preset,
     progress: &Progress,
 ) -> std::result::Result<Report, String> {
-    transcode_with_file(source, src, range, Dest { path: out, file: None }, preset, progress)
+    transcode_with_file(source, src, range, Dest { path: out, file: None, hardware_encoding: HardwareEncoding::Off }, preset, progress)
 }
 
-/// Output path, plus the already-open file to write into when the caller holds one.
+/// Output path, plus the already-open file to write into when the caller holds one, and whether
+/// the encode may use a hardware encoder.
 struct Dest<'a> {
     path: &'a str,
     file: Option<Arc<std::fs::File>>,
+    hardware_encoding: HardwareEncoding,
 }
 
 fn transcode_with_file(
@@ -146,7 +148,7 @@ fn transcode_with_file(
     preset: &Preset,
     progress: &Progress,
 ) -> std::result::Result<Report, String> {
-    let Dest { path: out, file: output_file } = dest;
+    let Dest { path: out, file: output_file, hardware_encoding } = dest;
     let (clip, name) = (source.as_media().ok_or_else(|| format!("{}: not a media item", source.name))?, source.name.as_str());
     let info = &clip.info;
     let rate = clip.frame_rate();
@@ -248,6 +250,8 @@ fn transcode_with_file(
         timecode_track: start_tc.is_some() && tc_dropped.is_none(),
         reel_name: source.metadata.get("Tape Name").cloned().unwrap_or_default(),
         output_file,
+        // the setting is ProRes's: an H.264 or other proxy keeps the built-in encoder
+        hardware_encoding: if format == Format::ProRes { hardware_encoding } else { HardwareEncoding::Off },
         ..Default::default()
     };
     let project = Arc::new(p);
@@ -568,6 +572,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         crate::media_queue::MEDIA_JOBS.ticket()
     };
     let (pool, project, services) = (s.media.clone(), s.project.clone(), s.services.clone());
+    // ProRes proxies and transcodes use the media engine when Settings > Media > "Enable ProRes
+    // hardware accelerated encoding" is on, as render previews do
+    let hardware_encoding = if s.prefs.media.prores_hardware_encoding { HardwareEncoding::Auto } else { HardwareEncoding::Off };
     let reads_asked = s.pending_reads.asked.clone();
     let as_of = pool.last_change();
     let waiting = job.progress.clone();
@@ -607,7 +614,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             }
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
-            match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
+            match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file(), hardware_encoding }, pr, &prog) {
                 Ok(r) => {
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
