@@ -16,6 +16,7 @@ pub mod captions;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+pub mod custom_actions;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
@@ -747,6 +748,8 @@ pub struct Session {
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// The action files of the data directory (`customActions.*`).
+    pub custom_actions: custom_actions::CustomActions,
     /// Cached graphics template library, invalidated when its directory changes.
     pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
     /// Revision of the cached graphics template library.
@@ -921,6 +924,7 @@ impl Session {
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
+            custom_actions: Default::default(),
             template_library: None,
             template_library_revision: 0,
             export_queue: Default::default(),
@@ -978,6 +982,7 @@ impl Session {
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
+        self.custom_actions.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
@@ -1907,6 +1912,8 @@ mod clip_mismatch_tests;
 mod clip_ops_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod custom_actions_tests;
 #[cfg(test)]
 mod dolby_vision_tests;
 #[cfg(test)]

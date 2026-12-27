@@ -51,6 +51,17 @@ The Timeline deletion keys follow the [Resolve 21.1 Reference Manual, chapter 43
 as agreed in [#6107](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision).
 The [keyboard guide](keyboard.md) explains compatibility and differences.
 
+## Custom Actions
+
+The working name for [action files](custom-actions.md), checked on 2026-12-27 as far as this: the
+words describe the feature, and unrelated products use them for actions their users write
+([GitHub Actions](https://docs.github.com/en/actions/concepts/workflows-and-actions/custom-actions),
+[Netlify](https://docs.netlify.com/manage/visual-editor/custom-actions/),
+[Stripe](https://docs.stripe.com/workflows/custom-actions)); Adobe's Frame.io
+[uses them too](https://developer.adobe.com/frameio/guides/Custom%20Actions), and Adobe's trademark
+page does not name them (its full list was not read). The USPTO, EUIPO and WIPO registers were not
+searched. Whether the name stays is asked in [#84](https://github.com/storytold/filmcraft/issues/84).
+
 ## Remaining validation gates
 
 1. Run `cargo xtask ci` on the integrated head, including project lookup/serialization, panel aliases, shortcut import, folder-state and i18n regressions. Focused harnesses do not replace the aggregate gate.
