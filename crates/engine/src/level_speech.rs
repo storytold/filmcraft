@@ -636,8 +636,14 @@ fn plan_curve(ear: &Ear, item: &TrackItem, ask: &Ask, env: Vec<f32>) -> (Curve, 
     if had && !ask.replace {
         return (Curve::Kept, None);
     }
-    // the line under the curve: the static level, or 0 dB where his keyframes are replaced
-    let base = if had { 0.0 } else { level.value.as_f64().unwrap_or(0.0) };
+    // the line under the curve: the static level, or, where the user's keyframes are replaced, what Clip Volume adds
+    // to the level (0 dB without it): switching Clip Volume off takes that away from every keyframe
+    let base = if had {
+        let (lo, hi) = volume_range();
+        item.essential.as_ref().map_or(0.0, |e| e.volume_offset_db()).clamp(lo, hi)
+    } else {
+        level.value.as_f64().unwrap_or(0.0)
+    };
     let replaced: Vec<Value> = level.keyframes.iter().map(|k| json!({"mediaTime": k.time.0, "levelDb": k.value.as_f64()})).collect();
     let flat = |it: &mut TrackItem| {
         if let Some(p) = it.effect_mut("volume").and_then(|e| e.param_mut("level")) {
