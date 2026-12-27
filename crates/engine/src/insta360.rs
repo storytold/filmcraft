@@ -107,6 +107,33 @@ pub(crate) fn ensure_gyro(s: &mut Session, c: ClipId) -> Result<()> {
     Ok(())
 }
 
+/// The bake request a clip's interpretation asks for: the inputs and the output are the job's
+/// own, and the interpretation carries the stabilization — FlowState and Direction Lock as they
+/// stand, the SDK's DirectionLock implying FlowState on its own. The remaining picture settings
+/// follow the probe's conventions (CUDA on, everything else at the SDK's defaults) until the
+/// bake command itself grows its own settings to set.
+pub fn bake_request(
+    inputs: Vec<std::path::PathBuf>,
+    output: std::path::PathBuf,
+    stitch_type: filmcraft_mediasdk::StitchType,
+    v: &Insta360Interpret,
+) -> filmcraft_mediasdk::StitchRequest {
+    filmcraft_mediasdk::StitchRequest {
+        inputs,
+        output,
+        stitch_type,
+        output_size: None,
+        bitrate: None,
+        flowstate: v.flowstate,
+        directionlock: v.direction_lock,
+        denoise: false,
+        cuda: true,
+        h265: false,
+        ten_bit: false,
+        stitch_fusion: false,
+    }
+}
+
 /// A dual-fisheye recording's fused picture is twice as wide as either lens: the item's video
 /// reports the fused layout — what its source ([`wrap_pair`]) hands out — so sizes, placement and
 /// the proxies' aspect all follow it. Without the sibling file on disk, or for a recording that
@@ -1455,6 +1482,21 @@ mod cmd_tests {
         let v = view_of_clip(&s, seq);
         assert_eq!(v.yaw.keyframes[0].time, Tick::ZERO, "the clamped key sits at frame 0");
         assert_eq!(v.yaw.keyframes[0].value, ParamValue::Float(30.0));
+    }
+
+    /// The interpretation carries the bake's stabilization flags over as they stand; the rest
+    /// of the request follows the bake's own defaults.
+    #[test]
+    fn the_interpretation_maps_onto_the_bake_request() {
+        let (input, output) = (std::path::PathBuf::from("in.insv"), std::path::PathBuf::from("out.mp4"));
+        let req = bake_request(vec![input.clone()], output.clone(), filmcraft_mediasdk::StitchType::OptFlow, &Insta360Interpret::default());
+        assert_eq!(req.inputs, vec![input], "the job's inputs pass through");
+        assert_eq!(req.output, output);
+        assert_eq!(req.stitch_type, filmcraft_mediasdk::StitchType::OptFlow);
+        assert!(!req.flowstate && !req.directionlock, "a default clip bakes unstabilized");
+        let v = Insta360Interpret { flowstate: true, direction_lock: true, ..Default::default() };
+        let req = bake_request(vec![], output, filmcraft_mediasdk::StitchType::AiStitch, &v);
+        assert!(req.flowstate && req.directionlock, "both flags carry over: {req:?}");
     }
 
     /// The gyro track the item `media_id` carries, if any.

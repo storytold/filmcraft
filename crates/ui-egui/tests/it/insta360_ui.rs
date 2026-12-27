@@ -2,8 +2,8 @@
 //! panel's preset chips and the monitor's 360 row drive the same clip; a drag on the Program
 //! picture turns the camera and is one undo step (undo reverts it, redo re-applies it); the wheel
 //! over the picture zooms the field of view; the 360 (equirect) view replaces the keyframe
-//! navigators with Studio's hint and takes the picture's drag away; and with nothing selected the
-//! panel and the row wait for a 360 clip.
+//! navigators with Studio's hint and takes the picture's drag away; the stabilization switches
+//! drive the clip's flags; and with nothing selected the panel and the row wait for a 360 clip.
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
@@ -255,6 +255,33 @@ fn the_copy_and_paste_buttons_carry_a_keyframe() {
     let info = d.exec("clip.360Info", json!({"clip": clip}));
     let times: Vec<i64> = info["keyframeTimes"]["yaw"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
     assert!(times.contains(&t16.0), "the paste put a key at the playhead: {times:?}");
+}
+
+/// D1/D3 through the panel: the FlowState switch drives the clip's stabilization flags, and
+/// the Direction Lock switch — disabled until FlowState is on — turns both on, exactly as the
+/// engine's command implies; switching FlowState back off releases both.
+#[test]
+fn the_stabilization_switches_drive_the_360_clip() {
+    let (mut d, clip) = driver360();
+    let flags = |d: &mut Driver| -> (bool, bool) {
+        let info = d.exec("clip.360Info", json!({"clip": clip}));
+        (info["flowstate"].as_bool().unwrap(), info["directionLock"].as_bool().unwrap())
+    };
+    assert!(d.has("reframe.flowstate") && d.has("reframe.directionLock"), "the panel's switches: {:?}", d.ids("reframe."));
+    assert!(!flags(&mut d).0, "a fresh clip is unstabilized");
+    d.click("reframe.flowstate");
+    d.frames(2);
+    let (fs, dl) = flags(&mut d);
+    assert!(fs && !dl, "the switch turns FlowState on: {fs} {dl}");
+    d.click("reframe.directionLock");
+    d.frames(2);
+    let (fs, dl) = flags(&mut d);
+    assert!(fs && dl, "Direction Lock rides FlowState: {fs} {dl}");
+    d.shot("insta360-stabilization");
+    d.click("reframe.flowstate");
+    d.frames(2);
+    let (fs, dl) = flags(&mut d);
+    assert!(!fs && !dl, "switching FlowState off releases both: {fs} {dl}");
 }
 
 /// With nothing selected the panel and the row wait for a 360 clip.

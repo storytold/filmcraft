@@ -1,11 +1,10 @@
 # 360° video (Insta360)
 
-Status: implemented through phase 4 of the port plan (2026-12-27): recognition and proxies, live
-reprojection, the Reframe panel, the monitor's 360 row, view presets, Reorient, the
-stabilization settings, the Flat output size — and the view's keyframes as a working set: the
-navigator, copy / paste, Clear, Apply to Whole Clip, Split View Data and the strip's keyframe
-lane (diamonds that seek and drag). Tiny Planet / Crystal Ball, per-model lens calibration and
-the stabilization's own effect are later phases (below).
+Status: implemented through phase 5 of the port plan (2026-12-27): recognition and proxies, live
+reprojection, the Reframe panel, the monitor's 360 row, view presets, Reorient, the Flat output
+size, the view's keyframes as a working set, and the stabilization's own effect — the recording's
+gyro stream stabilizing the live view (FlowState and its types, Direction Lock, Horizon Lock).
+Tiny Planet / Crystal Ball, per-model lens calibration and the bake are later phases (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -19,12 +18,14 @@ view) reprojects every frame live, and a clip's view can be keyed over time.
 | The clip's view model (`Insta360Interpret`, `Param` angles, `ViewPose`, `pose_at`) | `crates/project/src/insta360.rs`, stored per clip as `TrackItem::insta360` |
 | The live reprojection (GPU `FxOp::Reproject`, the fused layout, the output size) | `crates/render`, `crates/gpu` (`fx.wgsl`) |
 | The commands and the preset table | `crates/engine/src/insta360.rs` |
+| The gyro track (quat math, IMU integration, smoothing) | `crates/media/src/gyro.rs`; filled from the `metadatasdk` IMU stream at import and lazily by the stabilization commands (`crates/engine/src/insta360.rs`) |
+| The stabilization correction | `crates/project/src/insta360.rs` (`stab_correction`), applied by the warp as `ViewPose.stab` |
 | The Reframe panel | `crates/ui-egui/src/panels/reframe.rs` (`PanelKind::Reframe`) |
 | The 360 row under a monitor's picture | `crates/ui-egui/src/panels/insta360.rs` |
 | The drag and the wheel on the picture | `crates/ui-egui/src/panels/view360_tool.rs` |
 | The strip's keyframe lane (the diamonds under the Program ruler) | `crates/ui-egui/src/panels/monitor_time.rs` (`keys_360`) |
 | A key surviving a split or a trim | `crates/project/src/insta360.rs` (`split_at` / `trim_in` rebase), `crates/project/src/keyframe.rs` (`Param::put_key`) |
-| The tests | `crates/engine/src/insta360.rs` (commands, presets), `crates/project` / `crates/edit` (the rebase), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane) |
+| The tests | `crates/engine/src/insta360.rs` (commands, presets, the gyro fill, the bake mapping), `crates/media/src/gyro.rs` (the integration and the references), `crates/project` / `crates/edit` (the rebase, the mode table), `crates/render/src/tests.rs` (the stabilized frame), `crates/ui-egui/tests/it/insta360_ui.rs` (the panel, the row, the drags, the lane, the switches) |
 
 The view is stored **per clip**: `TrackItem::insta360` is a `serde` default field, so a project
 from before the feature loads unchanged. The media-level `Interpretation::insta360` stays as the
@@ -101,13 +102,41 @@ renderer reads the view at `t − clip.start` — the same mapping the lane and 
 - **Easing (C4)** needs no new code: a key carries its `Interpolation` and eases through
   `Param`'s own evaluation, and the diamond's glyph follows the first angle keyed at its time.
 
+## The stabilization (phase 5)
+
+The recording's IMU stream becomes a **gyro track**: `metadatasdk` parses it and
+`crates/media/src/gyro.rs` integrates it into per-frame orientations — decimated to 100 Hz,
+right-multiplied quaternion substeps, the world frame taken from the first sample, the up vector
+from the accelerometer. The track rides the **media** (`Interpretation.gyro`), filled at import
+and filled lazily by the stabilization commands for a project saved before it existed.
+
+The flags build a **reference orientation** per frame — Studio's mode table:
+
+| Flag | Reference |
+| --- | --- |
+| FlowState · Standard | the motion smoothed over a ±0.4 s window (chordal mean) |
+| FlowState · Advanced | that smoothing, then levelled (the horizon flat) |
+| FlowState · FPV | the same over a looser ±1.5 s window — the drone's glide |
+| FlowState · Tilt Recovery | smoothed heading and roll; the pitch eases back to the first frame's over 2 s once it leaves a 2° band |
+| FlowState · Jitter | half-way between the live motion and the smoothing — the shake stays, damped |
+| Direction Lock | the reference heading is the first frame's, held |
+| Horizon Lock 360° / 45° | levelled; 45° also holds the heading within ±45° of the anchor |
+
+The correction `C = S·q⁻¹` rides the pose as `ViewPose.stab` and is the warp's **outermost** turn
+— after the Euler angles, in both the GPU shader (`fx.wgsl`'s uniform `p2`) and the CPU path. A
+slow pan passes through Standard's window unchanged; the shake cancels where the chordal mean
+pairs its samples. The clip's own flags drive this (`view_of` reads the gyro at the frame's media
+time); the media-level fallback view stays unstabilized — it carries no flags.
+
+`directionLock: true` implies `flowstate` in the command, and switching FlowState off releases
+Direction Lock with it. `bake_request` in `crates/engine/src/insta360.rs` maps the two flags onto
+the MediaSDK's `StitchRequest` for the phase-6 bake.
+
 ## Hooks the later phases build on
 
-- **Phase 5 (stabilization):** `horizon_lock`, `flowstate`, `stab_mode` and `direction_lock` are
-  stored and shown (and `directionLock: true` implies `flowstate` in the command) but change no
-  picture yet; the effect lands with the gyro stream from `metadatasdk` and the bake flags.
-- **Phase 6 (bake and export):** `clip.360Output` already resizes the live reprojection; the bake
-  job will read the same interpretation.
+- **Phase 6 (bake and export):** `bake_request` already maps a clip's interpretation onto the
+  SDK's `StitchRequest` (the stabilization flags, the picture settings at defaults); the bake job
+  and the export read the same interpretation `clip.360Output` resizes the live reprojection with.
 - **Phase 7 (polish):** `ViewMode` is `Flat | Equirect` today; Tiny Planet and Crystal Ball extend
   it, and the generic equidistant calibration (`calib_max_angle_deg`, the X3's 95°) yields to
   per-model XML profiles.
@@ -120,5 +149,5 @@ build360.bat run            # or run with --control and drive clip.360* over the
 ```
 
 `FILMCRAFT_UI_SHOTS=<dir>` makes the it-tests render the UI and write PNGs (`insta360-reframe-panel`,
-`insta360-turned`, `insta360-360-view`, `insta360-empty-state`, `insta360-strip-keyframe`) to
-compare the layout against Studio's window.
+`insta360-turned`, `insta360-360-view`, `insta360-stabilization`, `insta360-empty-state`,
+`insta360-strip-keyframe`) to compare the layout against Studio's window.
