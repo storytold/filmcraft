@@ -190,6 +190,34 @@ fn recording_past_the_end_of_the_timeline_starts_there_not_at_the_beginning() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A marker row moves the playhead itself, not through a command of the menus. In a punch-in take a marker past the Out
+/// point would end the take there.
+#[test]
+fn a_seek_from_a_panel_does_not_punch_a_running_take_out() {
+    let mut d = Driver::demo();
+    let dir = std::env::temp_dir().join(format!("filmcraft-vo-ui-seek-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": dir.to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0.0, "postrollSeconds": 1.0}));
+    d.exec("markers.clearAll", json!({}));
+    let late = d.exec("markers.add", json!({"seconds": 900.0, "name": "Late"}))["marker"].as_u64().unwrap();
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    // an Out point the take does not reach by itself while the test clicks
+    d.exec("markers.markOut", json!({"seconds": 60.0}));
+    d.ok("ui.panel.show", json!({"panel": "Markers"}));
+    d.frames(3);
+    d.click("timeline.track.A1.voiceover");
+    let out = d.harness.state().session.voiceover.rec.as_ref().unwrap().punch_out.unwrap();
+    d.click(&format!("markers.row.{late}"));
+    d.frames(3);
+    let app = d.harness.state();
+    assert!(app.session.voiceover.recording() && app.playback.playing, "the take runs on: {}", app.ui.status);
+    assert!(app.session.playhead() < out, "the playhead stays with the take");
+    assert!(app.ui.status.contains("stop the take first"), "{}", app.ui.status);
+    d.click("timeline.track.A1.voiceover");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn playback_stops_after_the_post_roll_past_the_out_point() {
     let mut d = Driver::demo();

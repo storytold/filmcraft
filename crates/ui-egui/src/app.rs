@@ -510,7 +510,12 @@ impl FilmcraftApp {
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
+        let take_playhead = self.take_playhead();
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
+        // Panels move the playhead themselves (a marker row, say): not under a running take.
+        // Before the next logic pass, whose punch-out check reads the playhead.
+        self.hold_take_playhead(take_playhead);
+        if let Err(payload) = drawn {
             // the hook's record of a panic, else the payload of an unwind that did not panic (`injected_fault`)
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));

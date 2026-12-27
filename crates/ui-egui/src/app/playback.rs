@@ -29,6 +29,25 @@ impl FilmcraftApp {
         tl!("A voice-over is recording: stop the take first.")
     }
 
+    /// The playhead of the sequence a running take records, while that sequence is the one shown.
+    pub(crate) fn take_playhead(&self) -> Option<(filmcraft_project::ItemId, Tick)> {
+        let rec = self.session.voiceover.rec.as_ref()?;
+        let shown = self.session.state.active_sequence?;
+        (self.take_running() && rec.seq == shown && rec.epoch == self.session.document_epoch).then(|| (shown, self.session.playhead()))
+    }
+
+    /// Put the playhead back where it was `before` the panels were drawn, when one of them moved it under a running
+    /// take. The take would otherwise punch out at the place clicked.
+    pub(crate) fn hold_take_playhead(&mut self, before: Option<(filmcraft_project::ItemId, Tick)>) {
+        if let (Some((sequence, at)), Some((shown, now))) = (before, self.take_playhead())
+            && sequence == shown
+            && at != now
+        {
+            self.session.set_playhead(at);
+            self.ui.status = Self::take_running_refusal().into();
+        }
+    }
+
     pub fn toggle_play(&mut self, speed: f64) {
         if self.playback.playing {
             self.stop();
