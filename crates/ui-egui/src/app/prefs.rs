@@ -142,7 +142,7 @@ impl FilmcraftApp {
 
     /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`]) across restarts: reads its file before the
     /// first frame, and writes it after a change, once the pointer that drags the change is up. The source patching in
-    /// it is also given to each sequence shown that has none set.
+    /// it is also offered to the sequences shown (`offer_kept_patching`).
     pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, closing: bool) {
         let Some(path) = self.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE)) else { return };
         if self.timeline_setup.is_none() {
@@ -152,7 +152,7 @@ impl FilmcraftApp {
             return;
         }
         let kept = self.timeline_setup.as_ref().and_then(|saved| saved.source_patching.clone());
-        let applied = kept.as_ref().is_some_and(|patching| self.session.apply_targeting_setup(patching));
+        let applied = self.offer_kept_patching(kept.as_ref());
         let state = &self.session.state;
         let shown = state.active_sequence.map(|id| (self.session.project_instance.clone(), id, state.targeting.get(&id).cloned()));
         // What the kept setup has just given the sequence is not a change by the user, also when the sequence was
@@ -180,6 +180,23 @@ impl FilmcraftApp {
             self.ui.status = format!("saving the Timeline's setup: {e}");
         }
         self.timeline_setup = Some(now);
+    }
+
+    /// Gives the shown sequence the kept patching the first time it is shown with video and audio tracks, and not again:
+    /// a track added later must not move the patch, which Undo of that track would leave on a track that is gone.
+    /// Returns whether that changed anything.
+    fn offer_kept_patching(&mut self, kept: Option<&filmcraft_engine::TargetingSetup>) -> bool {
+        let (project, offered) = &mut self.patching_offered;
+        if !std::sync::Arc::ptr_eq(project, &self.session.project_instance) {
+            project.clone_from(&self.session.project_instance);
+            offered.clear();
+        }
+        let Some(id) = self.session.state.active_sequence else { return false };
+        let has_both = self.session.active_sequence().is_some_and(|q| !q.video_tracks.is_empty() && !q.audio_tracks.is_empty());
+        if !has_both || !offered.insert(id) {
+            return false;
+        }
+        kept.is_some_and(|patching| self.session.apply_targeting_setup(patching))
     }
 
     /// Every sequence has its own Timeline view (zoom, scroll, track heights), as Premiere's

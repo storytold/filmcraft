@@ -457,6 +457,34 @@ fn a_shown_sequence_that_gets_its_first_audio_track_keeps_the_source_patching() 
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// The kept setup is offered when a sequence is first shown, not again: a track added to it later does not move the
+/// patch, also not after leaving and coming back, so Undo of that track cannot leave the patch on none.
+#[test]
+fn a_track_added_to_an_open_sequence_does_not_move_the_source_patch() {
+    let data = data_dir("source-patch-added-track");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    d.exec("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true}));
+    d.frames(3);
+    let first = d.app().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"video": 1, "audio": 1}));
+    d.frames(3);
+    let added_to = d.app().session.state.active_sequence.unwrap();
+    d.exec("sequence.addTracks", json!({"video": 1, "audio": 0}));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(0), "the patch stays on V1");
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.frames(3);
+    d.exec("sequence.open", json!({"item": added_to.0}));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(0), "also after coming back");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks.len(), 1, "premise: the track is gone");
+    assert_eq!(patching(&mut d).0, Some(0), "the patch names a track that exists");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A setup that could not be written is not written again in every frame, but once more when the app closes.
 #[test]
 fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {

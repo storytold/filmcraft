@@ -243,7 +243,7 @@ pub struct TimelineSetup {
     pub show_audio_names: bool,
     pub dynamic_waveforms: bool,
     /// Where the user last sent the source (the V and A buttons) and which tracks they targeted, by the tracks' places:
-    /// the project does not keep it, and a sequence not set up opens with it. `None` until the user sets it somewhere.
+    /// the project does not keep it, and a sequence not set up takes it when first shown. `None` until the user sets it somewhere.
     pub source_patching: Option<filmcraft_engine::TargetingSetup>,
 }
 
