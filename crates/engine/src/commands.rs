@@ -1624,7 +1624,8 @@ impl Session {
     /// The source range `timeline.place` takes of `item` when the call names none: its In to Out
     /// marks where it has them, else its whole length (a still: the still duration). The
     /// Timeline's drop preview draws this range, so the preview is as long as the clip the drop
-    /// places.
+    /// places. An In point after the Out point gives a negative duration, which placement makes
+    /// one frame long.
     pub fn placed_range(&self, item: ItemId) -> Option<TimeRange> {
         let pi = self.project.item(item)?;
         let (mark_in, mark_out) = place_marks(pi);

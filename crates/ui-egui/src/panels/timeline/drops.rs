@@ -144,7 +144,7 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
     let rate = seq.settings.frame_rate;
     let still = app.session.prefs.timeline.still_duration(rate);
-    let range = source.map(|s| s.range).or_else(|| app.session.placed_range(item).filter(|r| r.duration.0 > 0)).unwrap_or(TimeRange::new(Tick::ZERO, still));
+    let range = source.map(|s| s.range).or_else(|| app.session.placed_range(item)).unwrap_or(TimeRange::new(Tick::ZERO, still));
     (rate.snap_nearest(range.duration).max(rate.frame_duration()), range)
 }
 

@@ -242,3 +242,28 @@ fn a_marked_part_under_half_a_sequence_frame_previews_the_one_frame_clip_the_dro
     let expected = (placed.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * pps) as f32;
     assert!((previewed - expected).abs() < expected * 0.05, "the preview is as long as the placed clip: {previewed} px, clip {expected} px");
 }
+
+/// Marking In after the Out mark leaves both, and such an item is placed one sequence frame long,
+/// so its preview is that long too, not as long as a still.
+#[test]
+fn an_item_marked_in_after_its_out_previews_the_one_frame_clip_the_drop_places() {
+    let mut d = Driver::demo();
+    let (item, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let full = d.harness.state().session.project.item(item).unwrap().duration().0;
+    d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item.0}}));
+    for (command, time) in [("markers.markOut", full / 4), ("markers.markIn", full / 2)] {
+        d.ok("engine.execute", json!({"command": command, "params": {"target": "source", "time": time}}));
+    }
+    // zoomed in until one sequence frame is 200 px long
+    let pps = 4800.0;
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (pps, filmcraft_time::Tick::ZERO);
+    d.frames(2);
+    let previewed = d.previewed_width(from, "V1");
+    let session = &d.harness.state().session;
+    let q = session.active_sequence().unwrap();
+    let placed = q.video_tracks[0].items.iter().find(|c| c.item == item).expect("the drop placed the clip on V1").duration;
+    assert_eq!(placed, session.sequence_rate().frame_duration(), "the drop places one sequence frame");
+    let expected = (placed.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * pps) as f32;
+    assert!((previewed - expected).abs() < expected * 0.05, "the preview is as long as the placed clip: {previewed} px, clip {expected} px");
+}
