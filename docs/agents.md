@@ -379,8 +379,8 @@ Notes:
   one (an open sequence, a filled clipboard, the right kind of clip) still applies, and ids of
   nothing do not count. `command_list` / `engine.commands` keep reporting the selection's state.
 - `edit.pasteAttributes` and the transition commands (`sequence.applyVideoTransition`,
-  `sequence.applyAudioTransition`, `effects.apply` with a transition) refuse a list in `clips` with
-  an id the active sequence does not hold, and change nothing.
+  `sequence.applyAudioTransition`, `effects.apply` with a transition, `trim.applyDefaultTransition`)
+  refuse a list in `clips` with an id the active sequence does not hold, and change nothing.
 - Element ids come from the previous frame. If an element is missing right after a layout change,
   the app retries on later frames before giving up.
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture

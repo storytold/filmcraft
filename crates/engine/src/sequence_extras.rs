@@ -126,12 +126,14 @@ fn has_caption_track(s: &Session) -> std::result::Result<(), String> {
 /// Premiere applies the default video / audio transition at each edge of the selected clips
 /// (centred on cuts between two clips, starting / ending at a clip's free edge). Edges that
 /// already have a transition keep it. With edit points selected (trim mode) and no clips, the
-/// transitions go at the edit points.
+/// transitions go at the edit points. Clips named in `p`'s `clips` must all be in the sequence,
+/// and the call then never goes on to the edit points.
 fn apply_default_transitions(s: &mut Session, p: &Value) -> Result<Value> {
-    let clips: Vec<ClipId> = match p.get("clips").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
-        None => s.state.selection.clone(),
+    let named = match p.get("clips") {
+        Some(_) => crate::commands::target_clips_p(s, p, "trim.applyDefaultTransition")?,
+        None => None,
     };
+    let clips = named.unwrap_or_else(|| s.state.selection.clone());
     if clips.is_empty() {
         return crate::trim::apply_default_transitions(s);
     }

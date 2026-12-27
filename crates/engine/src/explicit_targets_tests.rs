@@ -485,7 +485,9 @@ fn transitions_take_the_named_clips() {
     // shot 3 has a free In edge
     let (other, named) = (v1(&s)[0].id, v1(&s)[2].id);
     let transitions = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.clone();
-    for (id, p) in [("effects.apply", json!({"effect": "cross_dissolve"})), ("sequence.applyVideoTransition", json!({}))] {
+    for (id, p) in
+        [("effects.apply", json!({"effect": "cross_dissolve"})), ("sequence.applyVideoTransition", json!({})), ("trim.applyDefaultTransition", json!({}))]
+    {
         // a selection that would take the transition, so a list that is not read shows
         s.execute("timeline.select", json!({"clips": [named.0]})).unwrap();
         for bad in [json!({"clips": [999_999]}), json!({"clips": [named.0, 999_999]}), json!({"clips": []}), json!({"clips": [999_999], "clip": named.0})] {
@@ -506,4 +508,13 @@ fn transitions_take_the_named_clips() {
         assert!(new.iter().all(|t| t.from == Some(named) || t.to == Some(named)), "{id}: {new:?}");
         s.execute("edit.undo", json!({})).unwrap();
     }
+    // Apply Default Transitions also works on selected edit points, which a list that names nothing must not reach
+    s.execute("trim.selectEditPoint", json!({"clip": named.0, "edge": "in"})).unwrap();
+    for bad in [json!({"clips": []}), json!({"clips": null}), json!({"clips": ["x"]})] {
+        let (before, undo) = (s.project.clone(), s.history.undo.len());
+        assert!(s.execute("trim.applyDefaultTransition", bad.clone()).is_err(), "{bad}");
+        assert_eq!(*s.project, *before, "{bad}");
+        assert_eq!(s.history.undo.len(), undo, "{bad}");
+    }
+    s.execute("trim.applyDefaultTransition", json!({})).unwrap();
 }
