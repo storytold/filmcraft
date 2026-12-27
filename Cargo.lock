@@ -4187,6 +4187,7 @@ version = "0.21.1"
 dependencies = [
  "chrono",
  "craft",
+ "craft-ai-agents",
  "craft-asr",
  "craft-docpath",
  "craft-docx",
@@ -4267,6 +4268,7 @@ name = "filmcraft-format"
 version = "0.21.1"
 dependencies = [
  "chrono",
+ "craft-ai-agents",
  "craft-docpath",
  "craft-fcproj-format",
  "filmcraft-media",
@@ -4447,6 +4449,7 @@ dependencies = [
 name = "filmcraft-project"
 version = "0.21.1"
 dependencies = [
+ "craft-ai-agents",
  "filmcraft-color",
  "filmcraft-geom",
  "filmcraft-media",
@@ -4554,6 +4557,7 @@ version = "0.21.1"
 dependencies = [
  "cpu-time",
  "craft",
+ "craft-ai-agents",
  "craft-asr",
  "craft-behavior",
  "craft-preview-policy",

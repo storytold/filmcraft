@@ -87,3 +87,6 @@ filmcraft-render = { workspace = true }
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 pollster = "1"
+
+[features]
+wingman = ["filmcraft-export/wingman"]

@@ -1,2 +1,6 @@
+include = [
+    { path = "../../craft-ai-integrations/crates/app/ai-panel/bridge/editor.toml", optional = true },
+]
+
 [alias]
 xtask = "run --quiet --package xtask --"
