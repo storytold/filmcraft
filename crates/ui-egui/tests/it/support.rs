@@ -309,29 +309,77 @@ pub fn pointer_drag_by<D: Drive>(d: &mut D, at: egui::Pos2, dx: f32, dy: f32, st
 
 /// Press at `at` and move to each x offset of `path` from there (a frame each). Then press Escape when `escape`, keep
 /// the pointer still for `rest` frames, release, and run 3 frames.
+///
+/// The hand moves a system pointer that obeys the frames' pointer-hold commands as a desktop does: a scrub holds the
+/// pointer (craft-ui `pointer_hold`), putting it back at the press point after each frame where X11 reports that as a
+/// move of its own, or locking it where the system reports raw motion only. Absolute moves from a pointer that never
+/// went back would make a way back toward the press point read as the put-back arriving, not as the hand's motion.
 pub fn pointer_drag_path<D: Drive>(d: &mut D, at: egui::Pos2, path: &[f32], rest: usize, escape: bool) {
     let push = |d: &mut D, e: egui::Event| d.parts().0.input_mut().events.push(e);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut system = SystemPointer { pos: at, locked: false };
     push(d, egui::Event::PointerMoved(at));
-    d.frames(1);
+    system.frame(d);
     push(d, button(at, true));
-    d.frames(1);
-    let mut p = at;
+    system.frame(d);
+    let mut offset = 0.0;
     for dx in path {
-        p = egui::pos2(at.x + dx, at.y);
-        push(d, egui::Event::PointerMoved(p));
-        d.frames(1);
+        system.hand(d, egui::vec2(dx - offset, 0.0));
+        offset = *dx;
+        system.frame(d);
     }
     if escape {
         // pressed and let go, as a user's tap is: a key left down makes the next Escape press a repeat
         for pressed in [true, false] {
             push(d, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
         }
-        d.frames(1);
+        system.frame(d);
     }
-    d.frames(rest);
-    push(d, button(p, false));
-    d.frames(3);
+    for _ in 0..rest {
+        system.frame(d);
+    }
+    push(d, button(system.pos, false));
+    for _ in 0..3 {
+        system.frame(d);
+    }
+}
+
+/// The system pointer of [`pointer_drag_path`]: where the system shows it, and whether a hold locked it.
+struct SystemPointer {
+    pos: egui::Pos2,
+    locked: bool,
+}
+
+impl SystemPointer {
+    /// The hand moves the mouse by `by`: a free pointer moves there, a locked one stays and reports the raw motion.
+    fn hand<D: Drive>(&mut self, d: &mut D, by: egui::Vec2) {
+        let h = d.parts().0;
+        if self.locked {
+            let zoom = h.ctx.zoom_factor();
+            h.input_mut().events.push(egui::Event::MouseMoved(by * zoom));
+        } else {
+            self.pos += by;
+            h.input_mut().events.push(egui::Event::PointerMoved(self.pos));
+        }
+    }
+
+    /// Runs a frame and obeys its pointer commands: a grab locks or frees the pointer, and a `CursorPosition` moves it,
+    /// reported as a move in the next frame's input.
+    fn frame<D: Drive>(&mut self, d: &mut D) {
+        d.frames(1);
+        let h = d.parts().0;
+        let commands: Vec<egui::ViewportCommand> = h.output().viewport_output.values().flat_map(|viewport| viewport.commands.iter().cloned()).collect();
+        for command in commands {
+            match command {
+                egui::ViewportCommand::CursorGrab(grab) => self.locked = grab == egui::CursorGrab::Locked,
+                egui::ViewportCommand::CursorPosition(to) => {
+                    self.pos = to;
+                    h.input_mut().events.push(egui::Event::PointerMoved(to));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Press at `from`, move to `to` in `steps` even steps (a frame each), release, and run 2 frames.

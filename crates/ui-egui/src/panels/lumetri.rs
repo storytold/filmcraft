@@ -486,6 +486,7 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
     use craft::imaging::ui::histogram::ChannelColor;
     use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::style::DataChannel;
 
     const LEVELS: f32 = 1000.0;
     let (id, label, hue_family) = curve;
@@ -502,12 +503,12 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     } else {
         CurveDomain::Tone
     };
-    let color = match id {
-        "curve_red" => ChannelColor::Red,
-        "curve_green" => ChannelColor::Green,
-        "curve_blue" => ChannelColor::Blue,
-        _ => ChannelColor::Neutral,
-    };
+    let color = ChannelColor::Channel(match id {
+        "curve_red" => DataChannel::Red,
+        "curve_green" => DataChannel::Green,
+        "curve_blue" => DataChannel::Blue,
+        _ => DataChannel::Luma,
+    });
     let channels = [CurveChannel::new(label.to_string(), color)];
     let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve.clone()))
         .channels(&channels)

@@ -202,7 +202,6 @@ pub(crate) fn effect_menu(
     build: &RowsBuild,
 ) {
     use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
-    use craft::ui::display::Divider;
     use craft::ui::menu::{Menu, MenuItem};
 
     let Some(request) = &out.items.menu else { return };
@@ -244,7 +243,7 @@ pub(crate) fn effect_menu(
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
         copy = MenuItem::new(tl!("Copy")).show(ui).ran;
         cut = MenuItem::new(tl!("Cut")).show(ui).ran;
-        Divider::horizontal().show(ui);
+        crate::menus::menu_divider(ui);
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
@@ -261,7 +260,7 @@ pub(crate) fn effect_menu(
         });
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
         if !removable_targets.is_empty() {
-            Divider::horizontal().show(ui);
+            crate::menus::menu_divider(ui);
             clear = MenuItem::new(tl!("Clear")).automation_key(format!("effectControls.effect.{}.clear", effect.effect)).show(ui).ran;
         }
     });

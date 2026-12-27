@@ -8,6 +8,7 @@ pub(crate) mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod gpu_scopes;
 mod input;
 mod keys;
 mod playback;
@@ -62,6 +63,8 @@ impl FilmcraftApp {
             offer_recovery,
             control: None,
             resizes: Vec::new(),
+            control_drag: None,
+            control_drag_withdrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -138,6 +141,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            program_plan_requested: None,
             ui_error: None,
             graphics_notice: None,
             notice: None,

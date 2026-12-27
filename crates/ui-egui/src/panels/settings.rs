@@ -178,7 +178,7 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
     for options in [settings::LIGHT_THEMES, settings::DARK_THEMES] {
         let group: Vec<_> = options.iter().filter(|(id, _)| favorites.iter().any(|saved| saved == id)).collect();
         if !group.is_empty() {
-            ui.separator();
+            crate::menus::menu_divider(ui);
         }
         for (id, label) in group {
             let (theme, mode) = appearance::theme_for(id);

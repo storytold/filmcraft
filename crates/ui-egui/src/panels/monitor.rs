@@ -149,7 +149,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
             Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
-            None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
+            // The decoder may still be catching up, but a stand-in must belong to this document.
+            None => app.gpu.as_ref().filter(|g| g.presented_epoch == app.session.document_epoch).map_or((None, None), |g| (g.texture, g.last_key)),
         }
     } else if grid {
         let recent = playing_recent(app, key, dir);
@@ -160,7 +161,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     let exact = on_screen == Some(key);
     if which == Which::Program {
-        app.program_shown = on_screen;
+        app.program_shown = on_screen.filter(|_| shown.is_some());
+        app.program_plan_requested = matches!(target, Target::SequencePlan(..)).then_some(frame);
     }
     if !playing && !exact {
         app.monitor_inexact = true;
