@@ -79,7 +79,8 @@ pub(crate) struct KeyNav {
     pub(crate) previous: Option<Tick>,
     /// Where Next puts the playhead: the frame of the nearest key after the playhead's frame, along the lane.
     pub(crate) next: Option<Tick>,
-    /// The media time of the key on the playhead's frame, the one Add/Remove removes.
+    /// The media time of the key on the playhead's frame of the clip, the one Add/Remove removes. A key off the clip is
+    /// never it: there the button still acts on the clip's held first or last frame.
     pub(crate) here: Option<Tick>,
 }
 

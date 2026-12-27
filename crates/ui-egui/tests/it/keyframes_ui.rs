@@ -950,8 +950,8 @@ fn the_navigator_steps_along_the_lane_in_a_reversed_clip() {
 }
 
 /// Regression: a key on the clip's very last tick (the first frame's key of a clip reversed afterwards, or a key added
-/// with the playhead past the end) was sent to the frame after the clip. Next lands on the clip's last frame, and
-/// Add/Remove there removes the key instead of adding a second one.
+/// with the playhead past the end) was not seen on the clip's last frame: Add/Remove there added a second key, and in
+/// a forward clip Next stayed on it. Next lands on that frame and goes no further, and Add/Remove removes the key.
 #[test]
 fn the_navigator_keeps_a_key_at_the_clips_end_on_its_last_frame() {
     const SCALE: &str = "effectControls.motion.scale";
