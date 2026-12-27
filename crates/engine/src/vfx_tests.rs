@@ -800,3 +800,39 @@ fn ultra_key_sliders_back_at_the_default_values_do_not_bring_the_preset_back() {
     assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
     assert_eq!(picture(&s), default);
 }
+
+/// A preset saved without keyframes from an animated slider looks like the frame it was saved at: the slider stands
+/// still then, and a ready Setting would render its own value for it. With the keyframes, or with nothing animated, the
+/// Setting is kept.
+#[test]
+fn an_ultra_key_preset_saved_without_keyframes_keeps_its_picture() {
+    let (mut s, clip, key) = keyed_greens();
+    let save = |s: &mut Session, keyframes: &str| {
+        s.execute("presets.save", json!({"clip": clip, "name": "key", "keyframes": keyframes, "effects": [key]})).unwrap();
+        s.presets.user.iter().find(|p| p.name == "key").unwrap().effects[0].clone()
+    };
+    for setting in 0..3 {
+        preset_over_stale_values(&mut s, clip, key, setting);
+        assert_eq!(save(&mut s, "none").params["setting"].value, ParamValue::Choice(setting), "nothing is animated");
+        let still = picture(&s);
+
+        plant_keys(&mut s, clip, key, &["pedestal"]);
+        let media = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.source_time_at(s.playhead());
+        let shown = instance(&s, clip, key).params["pedestal"].value_at(media);
+        let (before, project) = (picture(&s), s.project.to_json());
+        assert!(before != still, "the slider shows under setting {setting}");
+        let kept = save(&mut s, "scale");
+        assert_eq!(kept.params["setting"].value, ParamValue::Choice(setting));
+        assert!(kept.params["pedestal"].is_animated());
+        save(&mut s, "none");
+        assert_eq!(s.project.to_json(), project, "saving leaves the clip alone");
+
+        s.execute("presets.applyEffect", json!({"clip": clip, "index": key, "preset": "key"})).unwrap();
+        assert!(picture(&s) == before, "the picture under setting {setting}");
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+        let pedestal = instance(&s, clip, key).params["pedestal"].clone();
+        assert_eq!((&pedestal.value, pedestal.is_animated()), (&shown, false));
+        assert_ne!(shown.as_f64(), Some(row(setting, "pedestal")));
+        assert_rows(&s, clip, key, setting, "pedestal");
+    }
+}

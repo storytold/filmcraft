@@ -688,6 +688,13 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         e.essential = false;
         // a preset file never carries a clip-specific analysis
         crate::stabilizer::clear_analysis(e);
+        if mode.is_none() {
+            // without keyframes a slider stands still, and a ready Ultra Key Setting would render its own value for it
+            let animated: Vec<String> = e.params.iter().filter(|(_, p)| p.is_animated()).map(|(id, _)| id.clone()).collect();
+            for id in &animated {
+                crate::commands::leave_ultra_key_preset(e, id);
+            }
+        }
         for p in params_mut(e) {
             match mode {
                 None => {
