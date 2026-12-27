@@ -64,6 +64,7 @@ fn the_fx_badge_has_a_plate_and_shows_when_its_effects_are_switched_off() {
     d.ok("engine.execute", json!({"command": "effects.toggleEnabled", "params": {"clip": clip, "index": blur}}));
     let off = badge(&mut d, clip);
     assert!(off.struck, "a badge that is off is struck through: {off:?}");
+    assert!(off.plate.is_some(), "it keeps a plate of its own: {off:?}");
     assert_ne!(off.plate, on.plate, "and its plate changes");
 
     d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
