@@ -27,7 +27,7 @@ fn a_setup_goes_to_another_session_by_the_places_of_the_tracks() {
     a.execute("timeline.setTargeting", json!({"track": "A2", "targeted": false})).unwrap();
     let setup = a.targeting_setup().expect("the user set it");
     assert_eq!((setup.video_dest, setup.audio_dest), (Some(1), None));
-    assert!(setup.video_targeted.contains(&1) && !setup.audio_targeted.contains(&1));
+    assert!(!setup.video_untargeted.contains(&1) && setup.audio_untargeted.contains(&1));
 
     let mut b = demo();
     assert!(b.apply_targeting_setup(&setup));
@@ -49,12 +49,13 @@ fn a_setup_naming_tracks_the_sequence_does_not_have_is_brought_into_it() {
     let seq = s.active_sequence().unwrap();
     let (first_video, video_count) = (seq.video_tracks[0].id, seq.video_tracks.len());
     let setup =
-        TargetingSetup { video_dest: Some(video_count + 5), audio_dest: None, video_targeted: vec![0, video_count + 5], audio_targeted: vec![usize::MAX] };
+        TargetingSetup { video_dest: Some(video_count + 5), audio_dest: None, video_untargeted: vec![0, video_count + 5], audio_untargeted: vec![usize::MAX] };
+    let others: Vec<_> = seq.all_tracks().map(|t| t.id).filter(|id| *id != first_video).collect();
     assert!(s.apply_targeting_setup(&setup));
     let tg = s.targeting();
     assert_eq!(tg.video_dest, Some(first_video), "a patch to a missing track goes to the first one");
     assert_eq!(tg.audio_dest, None, "an unpatched source stays unpatched");
-    assert_eq!(tg.targeted, vec![first_video], "places with no track are left out");
+    assert_eq!(tg.targeted, others, "places with no track are passed over");
 }
 
 #[test]
@@ -71,7 +72,7 @@ fn a_patch_to_a_track_that_undo_took_away_is_not_kept_as_unpatched() {
 
 #[test]
 fn a_sequence_without_video_or_audio_tracks_neither_takes_nor_gives_a_setup() {
-    let setup = TargetingSetup { video_dest: Some(0), audio_dest: Some(0), video_targeted: vec![0], audio_targeted: vec![0] };
+    let setup = TargetingSetup { video_dest: Some(0), audio_dest: None, video_untargeted: vec![0], audio_untargeted: vec![0] };
     for tracks in [json!({"video": 0, "audio": 0}), json!({"audio": 0}), json!({"video": 0})] {
         let mut s = demo();
         s.execute("file.newSequence", tracks.clone()).unwrap();
@@ -86,4 +87,41 @@ fn a_sequence_without_video_or_audio_tracks_neither_takes_nor_gives_a_setup() {
     s.execute("file.newSequence", json!({"video": 0})).unwrap();
     s.execute("timeline.setTargeting", json!({"track": "A1", "targeted": false})).unwrap();
     assert_eq!(s.targeting_setup(), None);
+}
+
+/// A setup says which tracks were switched off, so a track it never knew stays targeted, as on any sequence.
+#[test]
+fn tracks_the_setup_never_knew_are_targeted() {
+    let mut small = demo();
+    small.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
+    small.execute("timeline.setTargeting", json!({"track": "A1", "sourcePatch": false})).unwrap();
+    let mut s = demo();
+    assert!(s.apply_targeting_setup(&small.targeting_setup().unwrap()));
+    let seq = s.active_sequence().unwrap();
+    assert!(seq.video_tracks.len() > 1 && seq.audio_tracks.len() > 1, "premise: more tracks than the setup saw");
+    assert!(seq.all_tracks().all(|t| s.targeting().targeted.contains(&t.id)));
+}
+
+/// A setup that gives a sequence what it has anyway leaves it as nobody set it up: a track added later is targeted.
+#[test]
+fn a_setup_that_changes_nothing_does_not_set_the_sequence_up() {
+    let mut a = demo();
+    a.execute("timeline.setTargeting", json!({"track": "V1", "sourcePatch": true})).unwrap();
+    let mut s = demo();
+    s.apply_targeting_setup(&a.targeting_setup().unwrap());
+    s.execute("sequence.addTracks", json!({"video": 1, "audio": 1})).unwrap();
+    let seq = s.active_sequence().unwrap();
+    assert!(seq.all_tracks().all(|t| s.targeting().targeted.contains(&t.id)));
+}
+
+#[test]
+fn a_track_switched_off_in_the_setup_stays_off() {
+    let mut small = demo();
+    small.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
+    small.execute("timeline.setTargeting", json!({"track": "A1", "targeted": false})).unwrap();
+    let mut s = demo();
+    assert!(s.apply_targeting_setup(&small.targeting_setup().unwrap()));
+    let seq = s.active_sequence().unwrap();
+    let off = seq.audio_tracks[0].id;
+    assert!(seq.all_tracks().all(|t| s.targeting().targeted.contains(&t.id) != (t.id == off)));
 }

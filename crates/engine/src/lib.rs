@@ -492,8 +492,10 @@ pub struct TargetingSetup {
     pub video_dest: Option<usize>,
     /// The audio track the source's sound goes to; `None` = unpatched.
     pub audio_dest: Option<usize>,
-    pub video_targeted: Vec<usize>,
-    pub audio_targeted: Vec<usize>,
+    /// The video tracks switched off as targets. A place not listed is targeted, as on a sequence nobody set up.
+    pub video_untargeted: Vec<usize>,
+    /// The same for the audio tracks.
+    pub audio_untargeted: Vec<usize>,
 }
 
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
@@ -1798,18 +1800,19 @@ impl Session {
         let seq = self.setup_sequence()?;
         let tg = self.state.targeting.get(&self.state.active_sequence?)?;
         let place = |tracks: &[Track], id: Option<TrackId>| id.map(|id| tracks.iter().position(|t| t.id == id).unwrap_or(0));
-        let targeted = |tracks: &[Track]| -> Vec<usize> { tracks.iter().enumerate().filter(|(_, t)| tg.targeted.contains(&t.id)).map(|(i, _)| i).collect() };
+        let off = |tracks: &[Track]| -> Vec<usize> { tracks.iter().enumerate().filter(|(_, t)| !tg.targeted.contains(&t.id)).map(|(i, _)| i).collect() };
         Some(TargetingSetup {
             video_dest: place(&seq.video_tracks, tg.video_dest),
             audio_dest: place(&seq.audio_tracks, tg.audio_dest),
-            video_targeted: targeted(&seq.video_tracks),
-            audio_targeted: targeted(&seq.audio_tracks),
+            video_untargeted: off(&seq.video_tracks),
+            audio_untargeted: off(&seq.audio_tracks),
         })
     }
 
     /// Gives the active sequence `setup`, unless its patching and targeting were already set: those win. A place the
-    /// sequence has no track at is left out of the targeting, and a patch to one goes to the first track of its kind.
-    /// `setup` is not trusted (it may come from an edited file). Returns whether it was applied.
+    /// sequence has no track at is passed over, and a patch to one goes to the first track of its kind.
+    /// `setup` is not trusted (it may come from an edited file). Returns whether it changed anything: a sequence that
+    /// would only get what it has anyway stays one nobody set up, so tracks added to it later are targeted.
     /// A sequence without video or without audio tracks neither takes a setup nor gives one.
     pub fn apply_targeting_setup(&mut self, setup: &TargetingSetup) -> bool {
         let Some(id) = self.state.active_sequence else { return false };
@@ -1819,12 +1822,15 @@ impl Session {
         let Some(seq) = self.setup_sequence() else { return false };
         let dest = |tracks: &[Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
         let targeted =
-            |tracks: &[Track], places: &[usize]| -> Vec<TrackId> { tracks.iter().enumerate().filter(|(i, _)| places.contains(i)).map(|(_, t)| t.id).collect() };
+            |tracks: &[Track], off: &[usize]| -> Vec<TrackId> { tracks.iter().enumerate().filter(|(i, _)| !off.contains(i)).map(|(_, t)| t.id).collect() };
         let tg = Targeting {
-            targeted: [targeted(&seq.video_tracks, &setup.video_targeted), targeted(&seq.audio_tracks, &setup.audio_targeted)].concat(),
+            targeted: [targeted(&seq.video_tracks, &setup.video_untargeted), targeted(&seq.audio_tracks, &setup.audio_untargeted)].concat(),
             video_dest: dest(&seq.video_tracks, setup.video_dest),
             audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
         };
+        if tg == self.targeting() {
+            return false;
+        }
         self.state.targeting.insert(id, tg);
         true
     }
