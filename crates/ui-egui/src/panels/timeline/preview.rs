@@ -268,7 +268,8 @@ impl ClipGesture {
                 let delta = &filmcraft_engine::commands::trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).unwrap_or(*delta);
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
-                        g.edge_moved(it, engine_edge(*edge), *delta);
+                        // as the release: a ripple keeps the start
+                        g.edge_moved(it, engine_edge(*edge), *delta, mode == filmcraft_edit::TrimMode::Regular);
                     }
                 }
                 g.deltas.push((*clip, *delta));
@@ -280,10 +281,10 @@ impl ClipGesture {
                 let pairs = filmcraft_engine::commands::linked_roll_pairs(seq, *left, *right, app.session.state.linked_selection);
                 for (pl, pr) in pairs {
                     if let Some((_, l)) = seq.find_item(pl) {
-                        g.edge_moved(l, filmcraft_edit::Edge::Out, *delta);
+                        g.edge_moved(l, filmcraft_edit::Edge::Out, *delta, true);
                     }
                     if let Some((_, r)) = seq.find_item(pr) {
-                        g.edge_moved(r, filmcraft_edit::Edge::In, *delta);
+                        g.edge_moved(r, filmcraft_edit::Edge::In, *delta, true);
                     }
                 }
                 g.deltas.push((*left, *delta));
@@ -326,10 +327,10 @@ impl ClipGesture {
         if linked { filmcraft_engine::commands::with_links(&app.session, &[clip]) } else { vec![clip] }
     }
 
-    /// The item as the edge move leaves it, and its place in the preview.
-    fn edge_moved(&mut self, it: &TrackItem, edge: filmcraft_edit::Edge, delta: Tick) {
+    /// The item as the edge move leaves it, and its place in the preview. `move_start`: an In edge takes the start along.
+    fn edge_moved(&mut self, it: &TrackItem, edge: filmcraft_edit::Edge, delta: Tick, move_start: bool) {
         let mut e = it.clone();
-        filmcraft_edit::move_edge(&mut e, edge, delta, true);
+        filmcraft_edit::move_edge(&mut e, edge, delta, move_start);
         self.spans.insert(e.id, (e.start, e.duration, None));
         self.items.insert(e.id, e);
     }
@@ -404,19 +405,30 @@ mod tests {
         let five_and_a_third = Tick(rate.tick_of(5).0 + rate.frame_duration().0 / 3);
         let clips = &seq.video_tracks[0].items;
         let (first, last) = (clips[0].id, clips[clips.len() - 1].id);
-        // between two frames, and into the next clip
-        for (clip, kind, delta) in
-            [(last, TrimKind::Trim, -five_and_a_third), (last, TrimKind::Ripple, -five_and_a_third), (first, TrimKind::Trim, rate.tick_of(10))]
-        {
+        // between two frames, into the next clip, and a ripple of the In edge, which keeps the start
+        for (clip, edge, kind, delta) in [
+            (last, ClipEdge::Out, TrimKind::Trim, -five_and_a_third),
+            (last, ClipEdge::Out, TrimKind::Ripple, -five_and_a_third),
+            (first, ClipEdge::Out, TrimKind::Trim, rate.tick_of(10)),
+            (last, ClipEdge::In, TrimKind::Trim, five_and_a_third),
+            (last, ClipEdge::In, TrimKind::Ripple, five_and_a_third),
+        ] {
             let (mut app, _) = demo();
             // without sync lock, the ripple is not refused for the music under the cut
             for t in seq.all_tracks() {
                 app.session.execute("timeline.setTrack", serde_json::json!({"track": t.id.0, "syncLock": false})).unwrap();
             }
-            let shown = update(&app, ClipEdit::Trim { clip: fw_clip(clip), edge: ClipEdge::Out, kind, delta, linked: true }).delta(clip);
+            let preview = update(&app, ClipEdit::Trim { clip: fw_clip(clip), edge, kind, delta, linked: true });
+            let partners = filmcraft_engine::commands::with_links(&app.session, &[clip]);
             let mode = if matches!(kind, TrimKind::Ripple) { "ripple" } else { "regular" };
-            let r = app.session.execute("timeline.trim", serde_json::json!({"clip": clip.0, "edge": "out", "mode": mode, "delta": delta.0})).unwrap();
-            assert_eq!(r["delta"].as_i64(), shown.map(|d| d.0), "{mode} by {delta:?}");
+            let side = if edge == ClipEdge::In { "in" } else { "out" };
+            let r = app.session.execute("timeline.trim", serde_json::json!({"clip": clip.0, "edge": side, "mode": mode, "delta": delta.0})).unwrap();
+            assert_eq!(r["delta"].as_i64(), preview.delta(clip).map(|d| d.0), "{mode} {side} by {delta:?}");
+            let after = app.session.active_sequence().unwrap();
+            for c in partners {
+                let (_, item) = after.find_item(c).unwrap();
+                assert_eq!(preview.span(c), Some((item.start, item.duration, None)), "{mode} {side} by {delta:?}");
+            }
         }
     }
 
