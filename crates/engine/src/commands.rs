@@ -2446,10 +2446,15 @@ fn build() -> Vec<CommandSpec> {
             s.state.gap_selection = None;
             Ok(json!({"selected": s.state.selection.len()}))
         }),
-        cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
+        // `keepEditPoints` leaves the cuts picked for trimming alone. The Timeline passes it for every clear it reports (a
+        // press with Shift or Cmd/Ctrl and an empty selection box keep them) and releases them itself after a plain click
+        cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), r#"{"keepEditPoints":bool?}"#, always, |s, p| {
             s.state.selection.clear();
             s.state.caption_selection.clear();
             s.state.gap_selection = None;
+            if !bool_p(p, "keepEditPoints").unwrap_or(false) {
+                release_edit_points(s);
+            }
             Ok(Value::Null)
         }),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Shift+/"), "{}", has_project_selection, |s, _| {
@@ -3656,9 +3661,7 @@ fn build() -> Vec<CommandSpec> {
             }
         }),
         cmd!("trim.clear", "Clear Edit Point Selection", [], None, "{}", has_edit_points, |s, _| {
-            s.state.edit_points.clear();
-            s.state.trim_shift = Default::default();
-            s.trim_play.around = None;
+            release_edit_points(s);
             Ok(Value::Null)
         }),
         cmd!("trim.toggleType", "Toggle Trim Type", [], Some("Ctrl+T"), "{}", has_edit_points, |s, _| crate::trim::toggle_type(s)),
@@ -5440,6 +5443,13 @@ fn select_transitions(s: &mut Session, ids: &Value, add: bool, toggle: bool) -> 
     s.state.edit_points.clear();
     s.state.trim_shift = Default::default();
     Ok(json!({"selection": [], "transitionSelection": s.state.transition_selection.iter().map(|t| t.0).collect::<Vec<_>>()}))
+}
+
+/// Drops the cuts picked for trimming, with the trim in progress on them.
+fn release_edit_points(s: &mut Session) {
+    s.state.edit_points.clear();
+    s.state.trim_shift = Default::default();
+    s.trim_play.around = None;
 }
 
 /// Remove transitions in one undo step and drop them from the selection.

@@ -192,6 +192,9 @@ Linked Selection off allows individual edges to be selected and edited.
 Dynamic trimming takes an explicit clock (seconds) so it is deterministic: `trim.shuttle
 {direction, slow?, clock}` (J/L), `trim.tick {clock}`, `trim.shuttleStop {clock?}` (K, one undo step),
 `trim.cancelDynamic` (Esc), `trim.playAround {clock, loop?}` (Space / Shift+K).
+`trim.clear`, a plain click on an empty part of an unlocked track and `edit.deselectAll` release the edit
+points, which closes the Trim Monitor; `edit.deselectAll {keepEditPoints: true}` drops the clip, caption
+and gap selection and keeps them.
 
 **Slip Monitor** (`crates/engine/src/slip.rs`, `crates/ui-egui/src/panels/slip_monitor.rs`): while the
 Slip tool (Y) drags a clip, the Program monitor shows the slipped clip's new first and last frames

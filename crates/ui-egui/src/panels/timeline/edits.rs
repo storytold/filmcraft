@@ -27,8 +27,17 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
         ctx.request_discard("the timeline preview follows the gesture");
     }
+    // A plain click on empty space with the Selection tool, or a monitor-only tool that presses as it (see
+    // `timeline_tool`), is the only pass that carries both the gap picked there and a Clear: with Shift or Cmd/Ctrl the
+    // gap comes alone, and a box, Esc and the other Timeline tools never send a gap.
+    let empty_click = edits.iter().any(|edit| matches!(edit, TimelineEdit::Gap { .. }))
+        && edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. }));
     for edit in &edits {
         apply_one(app, ctx, edit);
+    }
+    // That click releases the edit points too. Where it picked a gap, `timeline.selectGap` already has.
+    if empty_click && !app.session.state.edit_points.is_empty() {
+        exec(app, "trim.clear", json!({}));
     }
 }
 
@@ -128,7 +137,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         // Empty time with no gap in it (past the last clip) picks nothing, and drops the gap picked before.
         TimelineEdit::Gap { track, at, .. } => {
             if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
-                exec(app, "edit.deselectAll", json!({}));
+                exec(app, "edit.deselectAll", json!({"keepEditPoints": true}));
             }
         }
         TimelineEdit::Line { owner, edit, .. } if volumes(app, *owner, edit, ctx.input(|i| i.modifiers.shift)) => {}
@@ -300,7 +309,7 @@ fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::Clip
                 exec(app, "timeline.select", json!({"clips": [id.0], "toggle": true, "linked": !unlinked}));
             }
         }
-        SelectionChange::Clear => exec(app, "edit.deselectAll", json!({})),
+        SelectionChange::Clear => exec(app, "edit.deselectAll", json!({"keepEditPoints": true})),
         _ => {}
     }
 }
