@@ -885,3 +885,25 @@ fn an_ultra_key_preset_saved_without_keyframes_drops_a_setting_keyframe() {
     assert_rows(&s, clip, key, 0, "pedestal");
     assert!(picture(&s) == before, "the picture it was saved from");
 }
+
+/// The stored Setting is what renders, a key on Setting does not. After a slider change under a keyed Setting the two
+/// differ, and a preset saved without keyframes keeps the stored one, with and without an animated slider.
+#[test]
+fn an_ultra_key_preset_saved_without_keyframes_keeps_the_stored_setting_over_its_keyframe() {
+    for animate in [true, false] {
+        let (mut s, clip, key) = keyed_greens();
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": key, "param": "setting"})).unwrap();
+        set_ultra(&mut s, clip, key, "tolerance", json!(80));
+        if animate {
+            plant_keys(&mut s, clip, key, &["pedestal"]);
+        }
+        let setting = instance(&s, clip, key).params["setting"].clone();
+        assert_eq!((&setting.value, &setting.keyframes[0].value), (&ParamValue::Choice(3), &ParamValue::Choice(0)));
+        let before = picture(&s);
+        s.execute("presets.save", json!({"clip": clip, "name": "key", "keyframes": "none", "effects": [key]})).unwrap();
+        s.execute("presets.applyEffect", json!({"clip": clip, "index": key, "preset": "key"})).unwrap();
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3), "animated: {animate}");
+        assert_eq!(instance(&s, clip, key).params["tolerance"].value.as_f64(), Some(80.0), "animated: {animate}");
+        assert!(picture(&s) == before, "the picture it was saved from, animated: {animate}");
+    }
+}
