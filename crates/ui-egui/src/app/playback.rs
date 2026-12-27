@@ -396,9 +396,11 @@ impl FilmcraftApp {
             self.ui.status = tl!("Audio output failed: playing without sound (check Settings > Audio Hardware)").into();
         }
         if let Some((f, sr)) = reading {
-            if f != self.playback.audio_seen.0 {
-                self.playback.audio_seen = (f, now);
-            } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
+            let (seen, at) = self.playback.audio_seen;
+            // How much of the time since the count last changed it took no samples in. A restart
+            // blocks this thread, so the next frame can find the count already moving again.
+            let silent = now - at - f.saturating_sub(seen) as f64 / f64::from(sr.max(1));
+            if f == seen && now - at >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
                 // the wall clock, without sound
                 self.playback.anchor_tick = if take {
@@ -414,13 +416,15 @@ impl FilmcraftApp {
                 }
                 log::warn!("audio output stalled (no samples consumed for {AUDIO_STALL_S} s); playing without sound");
                 self.ui.status = tl!("Audio output is not responding: playing without sound (check Settings > Audio Hardware)").into();
-            } else if take && f > 0 && now - self.playback.audio_seen.1 >= TAKE_PAUSE_S {
-                // a pause too short for a stall: the sound that follows would come late
-                self.playback.anchor_tick = self.take_position(f, sr, now);
+            } else if take && seen > 0 && silent >= TAKE_PAUSE_S {
+                // a pause the stall watchdog did not end: the sound that follows would come late
+                self.playback.anchor_tick = self.take_position(seen, sr, now);
                 self.playback.anchor_time = now;
                 self.playback.audio_seen = (0, now);
                 self.start_audio(now);
                 reading = None;
+            } else if f != seen {
+                self.playback.audio_seen = (f, now);
             }
         }
         let elapsed = match reading {

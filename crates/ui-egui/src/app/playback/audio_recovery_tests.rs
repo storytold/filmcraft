@@ -920,6 +920,27 @@ fn an_output_that_pauses_in_the_middle_of_a_take_does_not_shift_it() {
     take.end();
 }
 
+/// A restart of a lost output blocks the frames meanwhile, so the next one can find the count moving
+/// again. A frame that is only late, with the sound played on, is no pause.
+#[test]
+fn an_output_that_is_back_by_the_next_frame_does_not_shift_a_take() {
+    let mut take = Take::on(ramp_session());
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    let opens = take.headset.opens.load(Ordering::Relaxed);
+    // 0.6 s later the output has taken only 10 ms of sound
+    take.headset.played.store(48_480, Ordering::Relaxed);
+    take.assert_in_step(11.6);
+    take.assert_heard_from_the_playhead();
+    assert_eq!(take.headset.opens.load(Ordering::Relaxed), opens + 1, "one new mix, from where the microphone is");
+    take.headset.played.store(4_800, Ordering::Relaxed);
+    take.assert_in_step(11.7);
+    take.headset.played.store(39_360, Ordering::Relaxed);
+    take.assert_in_step(12.42);
+    assert_eq!(take.headset.opens.load(Ordering::Relaxed), opens + 1, "a late frame reopens nothing");
+    take.end();
+}
+
 /// An output that pauses and stays silent is given up without the timeline falling behind.
 #[test]
 fn an_output_that_stays_silent_in_the_middle_of_a_take_does_not_shift_it() {

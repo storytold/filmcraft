@@ -942,10 +942,11 @@ mod tests {
     #[test]
     fn a_scrub_stream_at_another_rate_plays_only_what_was_mixed_for_it() {
         let (opened, slots) = channel();
+        let (log, events) = channel();
         let open = move |_: &AudioHardwarePrefs, _: Option<u32>, fill: Fill| {
             let slot = Arc::new(Mutex::new(fill));
             let _ = opened.send(slot.clone());
-            Ok(((), slot, 16_000))
+            Ok((FakeStream(log.clone()), slot, 16_000))
         };
         let mut out = CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open);
         let tone = || -> Fill { Box::new(|buf: &mut [f32], _| buf.fill(0.5)) };
@@ -954,14 +955,18 @@ mod tests {
             (*slot.lock().unwrap())(&mut buf, 2);
             buf
         };
+        // `release` waits only so long, so wait for the stream to close: the thread closes it after
+        // it has handled the grain before
         out.play(48_000, tone());
         let slot = slots.recv_timeout(ms(5_000)).unwrap();
-        out.release(); // returns once the grain before it was handled
+        out.release();
+        assert_eq!(events.recv_timeout(ms(5_000)), Ok("closed"));
         assert_eq!(heard(&slot), [0.0; 4]);
         assert_eq!(out.sample_rate(), 16_000);
         out.play(16_000, tone());
         let slot = slots.recv_timeout(ms(5_000)).unwrap();
         out.release();
+        assert_eq!(events.recv_timeout(ms(5_000)), Ok("closed"));
         assert_eq!(heard(&slot), [0.5; 4]);
     }
 
