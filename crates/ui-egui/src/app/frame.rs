@@ -112,6 +112,9 @@ impl FilmcraftApp {
                                 tl!("Downloading").to_string()
                             } else if let Some(clip) = job.label.strip_prefix("Stabilizing ") {
                                 format!("{} {clip}", tl!("Stabilizing"))
+                            } else if let Some(stem) = job.label.strip_prefix("Baking ") {
+                                // a 360 bake (I1): it is not an export either
+                                format!("{} {stem}", tl!("Baking"))
                             } else if job.label.starts_with("Transcribe ") {
                                 tl!("Transcribing").to_string()
                             } else {

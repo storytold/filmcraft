@@ -3798,6 +3798,8 @@
 	360 Paste Keyframe	Вставить ключевой кадр 360
 	360 Move Keyframe	Переместить ключевой кадр 360
 	Bake 360…	Запечь 360…
+# The bake job's status-bar verb ("Baking <file>", the Stabilizing precedent)
+	Baking	Идёт запекание
 # The Reframe panel's and the monitor's 360 row: the view presets
 	Front	Вид спереди
 	Back	Вид сзади

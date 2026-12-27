@@ -152,6 +152,42 @@ fn missing_translations_report() {
     }
 }
 
+/// The Insta360 360° block — the port's own strings at the Russian catalog's end: every preset
+/// name and the Reframe panel's section names keep a Russian row (under the "360 preset" or
+/// "360" context, or the plain fallback they draw through), and every row of the block still
+/// names a string the interface shows, so a renamed label cannot silently orphan its
+/// translation. The report lists the same two sides per language; this one fails on them.
+#[test]
+fn insta360_strings_keep_their_russian_rows() {
+    let strings = {
+        let _english = English::hold();
+        interface_strings()
+    };
+    let ru = code_lang("ru").unwrap_or_else(|| panic!("ru is offered"));
+    for name in filmcraft_engine::insta360::PRESET_TABLE.iter().map(|preset| preset.name) {
+        assert!(
+            I18N.get(ru, "360 preset", name).is_some() || I18N.get(ru, "", name).is_some(),
+            "ru has no row for the {name:?} preset, under the \"360 preset\" context or plain"
+        );
+    }
+    for section in ["View", "Keyframes", "Reorient", "Stabilization", "Output"] {
+        assert!(
+            I18N.get(ru, "360", section).is_some() || I18N.get(ru, "", section).is_some(),
+            "ru has no row for the {section:?} section, under the \"360\" context or plain"
+        );
+    }
+    let text = catalog_text("ru");
+    let Some(at) = text.find("# Insta360 360° video") else {
+        panic!("the 360 block's marker comment is gone from ru.tsv");
+    };
+    let mut rows = 0;
+    for (context, source, _) in raw_rows(&text[at..]) {
+        assert!(strings.iter().any(|s| s == source), "ru's 360 block holds a {context:?}-context row for {source:?}, a string the interface no longer shows");
+        rows += 1;
+    }
+    assert!(rows >= 69, "the 360 block shrank to {rows} rows");
+}
+
 /// A font provider that has no face for any character: a machine without CJK fonts.
 fn no_system_faces() -> Arc<dyn egui::FontProvider> {
     Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None })

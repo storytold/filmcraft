@@ -17,4 +17,10 @@ notes:        Original clean-room English-to-Russian translation of the full 3,5
               monitor's 360 row — 43 plain rows and 6 context rows) added 2026-12-26; preset
               names colliding with the alignment labels take "360 preset" context rows, and the
               camera's Roll, the View section and the stabilization's Advanced take "360"
-              context rows.
+              context rows. The block grew with the port's later phases to its completed set —
+              63 plain rows and the same 6 context rows: the phase-4 keyframe buttons and their
+              tooltips and the strip's keyframe lane label, the phase-5 stabilization labels
+              (FlowState, Direction Lock, Tilt Recovery, Jitter), the planet views' names (Tiny
+              Planet, Crystal Ball), Natural View and the bake job's status verb (Baking), all
+              added 2026-12-27. The test insta360_strings_keep_their_russian_rows pins the
+              block: every preset and section keeps its row, and no row outlives its source.

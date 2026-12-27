@@ -8,8 +8,9 @@ and the bake: the MediaSDK stitching a recording into an equirectangular master 
 background — and the export, which renders the timeline through the same plan, the reframed
 view and its keyframes included. Phase 7's first steps are in: **Tiny Planet and Crystal Ball** as
 the viewfinder's planet views, the **per-model lens calibration**, and the **Flat view over a
-baked master** — the equirect picture re-framed by its own longitude and latitude (all below);
-the CameraSDK's USB camera branch is deferred (below).
+baked master** — the equirect picture re-framed by its own longitude and latitude — and the
+**i18n completeness** of the 360 strings (all below); the CameraSDK's USB camera branch is
+deferred (below).
 
 A 360° recording — an `.insv` file an Insta360 camera writes — is a dual-fisheye or equirectangular
 picture the editor aims like a camera inside the sphere: the view (yaw, pitch, roll, field of
@@ -53,7 +54,12 @@ badge's tooltip and the docs. The internal names keep it: the `insta360` modules
 The strings translate through the catalog like every other label. Preset names that collide with
 the alignment labels ("Left", "Right", "Top") take the `360 preset` context, and the camera's
 "Roll", the "View" section and the stabilization's "Advanced" take the `360` context, so a preset
-never picks up an alignment translation (`crates/ui-egui/src/i18n/ru.tsv`).
+never picks up an alignment translation (`crates/ui-egui/src/i18n/ru.tsv`). The Russian catalog's
+360 block is the port's completed set — the menu, the panel and the row, the keyframe buttons and
+their tooltips, the stabilization's labels, the planet views, Natural View and the bake job's
+status verb — and `insta360_strings_keep_their_russian_rows`
+([`crates/ui-egui/src/i18n/tests.rs`](../../crates/ui-egui/src/i18n/tests.rs)) pins it: every
+preset and section keeps its row, and no row outlives its source.
 
 ## The preset table
 
@@ -239,10 +245,10 @@ keyframe times differ, and the Equirect export plays.
 
 ## Hooks the later phases build on
 
-- **Phase 7 (polish):** Tiny Planet and Crystal Ball, the per-model lens calibration and the Flat
-  view over a baked master are in (above); the CameraSDK's USB camera branch is deferred (below).
-  What stays of the phase is the i18n completeness, the golden tests and the final comparison of
-  the layout against Studio's window.
+- **Phase 7 (polish):** Tiny Planet and Crystal Ball, the per-model lens calibration, the Flat
+  view over a baked master and the i18n completeness (above) are in; the CameraSDK's USB camera
+  branch is deferred (below). What stays of the phase is the golden tests and the final
+  comparison of the layout against Studio's window.
 
 ## The camera branch (deferred)
 
