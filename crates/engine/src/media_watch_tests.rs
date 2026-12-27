@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use filmcraft_media::{DemoScene, SharedSource};
+use filmcraft_media::{DemoScene, MediaKind, SharedSource};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
-use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
+use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir, write_wav};
 use crate::{Services, Session};
 
 const W: u32 = 160;
@@ -109,10 +109,83 @@ fn a_project_brought_back_knows_a_changed_file_as_it_was_last_read() {
     }
 }
 
-/// A start timecode set with Modify Timecode is an edit: a project the history brings back after the file was read
-/// again keeps it, while the rest is as the file is now. Without one, the file's own timecode comes along.
+/// A file read again without its picture is of another kind now, and that comes back with its record too.
 #[test]
-fn a_project_brought_back_after_a_read_keeps_the_timecode_modify_timecode_set() {
+fn a_project_brought_back_knows_a_file_read_again_as_another_kind() {
+    let root = tmp_dir("watch-history-kind");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    refresh(&mut s);
+    s.execute("markers.add", json!({"time": 0})).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    // the file is opened by what it holds, not by its name
+    write_wav(&a, 0.5);
+    assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
+    s.undo();
+    let info = &s.project.item(items[0]).unwrap().as_media().unwrap().info;
+    assert_eq!((info.kind, info.video.is_some()), (MediaKind::AudioOnly, false));
+}
+
+/// Where the clips of the sequences start in their media.
+fn source_ins(s: &Session) -> Vec<Tick> {
+    let clips = s.project.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| q.video_tracks.iter().flat_map(|t| t.items.iter()));
+    clips.map(|c| c.source_in).collect()
+}
+
+fn link_aligned(s: &mut Session, item: ItemId, path: &std::path::Path) {
+    s.execute("media.relink", json!({"item": item.0, "path": path.to_string_lossy(), "alignTimecode": true, "force": true})).unwrap();
+}
+
+/// An aligned link moves the clips against the file's start timecode. Undone, the item has the start the clips came
+/// back with, so the same link moves them to the same place again.
+#[test]
+fn an_aligned_link_that_was_undone_places_the_clips_the_same_way_again() {
+    let root = tmp_dir("watch-history-aligned");
+    let a = root.join("a.mxf");
+    let write = |start| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, FrameRate::FPS_24, 48, start);
+    };
+    write(100);
+    let (mut s, items, _) = session_with(&[&a]);
+    let placed = source_ins(&s);
+    write(90);
+    link_aligned(&mut s, items[0], &a);
+    let moved = source_ins(&s);
+    assert_ne!(moved, placed, "premise");
+    s.undo();
+    link_aligned(&mut s, items[0], &a);
+    assert_eq!(source_ins(&s), moved);
+}
+
+/// What an EDL says of its media comes from no file. A history change gives such an item the record of a read and
+/// nothing else, so it stays at the list's timecodes and Align Timecode finds its place again.
+#[test]
+fn media_an_edl_names_keeps_its_own_details_when_a_link_is_undone() {
+    let root = tmp_dir("watch-history-edl");
+    let (a, doc) = (root.join("A001.mxf"), root.join("cut.edl"));
+    let edl = "TITLE: Cut\nFCM: NON-DROP FRAME\n\n001  AX       V     C        01:00:00:00 01:00:01:00 01:00:00:00 01:00:01:00\n* SOURCE FILE: A001.mxf\n";
+    std::fs::write(&doc, edl).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [doc.to_string_lossy()]})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).unwrap().id;
+    let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    let (own, placed) = (info(&s), source_ins(&s));
+    make_movie_at(&a, DemoScene::Aurora, W, H, FrameRate::FPS_24, 48, 24 * 3600);
+    link_aligned(&mut s, item, &a);
+    let moved = source_ins(&s);
+    assert_ne!(moved, placed, "premise");
+    s.undo();
+    assert_eq!(info(&s), own);
+    link_aligned(&mut s, item, &a);
+    assert_eq!(source_ins(&s), moved);
+}
+
+/// The start timecode is the one the history brings back, set with Modify Timecode or the file's own of then, while
+/// the length is as the file is now.
+#[test]
+fn a_project_brought_back_after_a_read_keeps_its_start_timecode() {
     let root = tmp_dir("watch-history-timecode");
     let a = root.join("a.mxf");
     let write = |frames, start| {
@@ -151,7 +224,7 @@ fn a_project_brought_back_after_a_read_keeps_the_timecode_modify_timecode_set() 
         let (start, new_length) = now(&s);
         assert!(new_length > length, "case {case}: the new length");
         if case == 0 {
-            assert_ne!(start, first, "case {case}: the file's own timecode of now");
+            assert_eq!(start, first, "case {case}: the start the clips were placed against");
         } else {
             assert_ne!(by_hand, first, "premise");
             assert_eq!(start, by_hand, "case {case}");

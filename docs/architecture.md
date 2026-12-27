@@ -246,11 +246,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   (`Session::take_latest_reads`): what was read of a file is a fact
   about the file, not an edit. At a history change the media info and identity that read found
   come along too, from an item of the project open before it that records the read of the same
-  path and has its identity (another image sequence only at the same rate; a sequence's and a
-  still's own rate stays), and Motion anchors keep their spot in a picture of another size, as
-  at a relink. A start timecode Modify Timecode was used on keeps its label, recounted if the
-  file's rate or drop-frame counting changed. Where no item holds what the read found, only the
-  record comes. An item whose record changes so lets go of the source opened under the old one.
+  path and has its identity (an image sequence only from a sequence at the same rate; a
+  sequence's and a still's own rate stays), and Motion anchors keep their spot in a picture of
+  another size, as at a relink. The start timecode does not come along: the clips brought back
+  were placed against their own, which Align Timecode compares with a linked file's. It keeps its
+  label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
+  the read found, or the brought-back item's details never came from a file (media an EDL names),
+  only the record comes. An item whose record changes so lets go of the source opened under the old one.
   Export
   always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
   they never take turns with the monitors on one decoder. Exports and Render Previews open one of

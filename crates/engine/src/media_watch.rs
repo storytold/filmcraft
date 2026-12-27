@@ -668,10 +668,12 @@ impl Session {
     /// The record alone would leave the item with the details of the file before the read, and the
     /// watcher would not read it again. So where an item of `previous`, the project before the
     /// history change, records that read of the same path and has its identity, the item brought
-    /// back takes its media info and identity ([`Self::carry_details`]); another image sequence
-    /// only gives them at the same rate. Where none does (the items that did were taken off the
-    /// path by the steps taken back at once, or no item was ever given what the read found: a read
-    /// anew, a file that won't open), only the record comes.
+    /// back takes its media info and identity, but keeps its own start timecode
+    /// ([`Self::carry_details`]). An image sequence only takes them from a sequence at the same
+    /// rate. Where no item holds them (the items that did were taken off the path by the steps
+    /// taken back at once, or no item was ever given what the read found: a read anew, a file that
+    /// won't open), and for an item whose own details never came from a file (no identity: media
+    /// an EDL names, say), only the record comes.
     ///
     /// Here, and where a read anew lands, an item's record changes without the read that changes it
     /// opening a source for it, so an item whose record changes lets go of the sources opened under
@@ -687,12 +689,16 @@ impl Session {
     /// Give item `id` what `read`, the read it is about to record, found, from the item of
     /// `previous` that holds it: itself, else another on the path. The item's info name stays, and
     /// so does the rate chosen for a sequence or a still. Each clip's Motion anchor keeps its spot
-    /// in a picture of another size, as at a relink. Where Modify Timecode was used on
-    /// either item, the start timecode stays the edit's, recounted where the file counts its
-    /// timecode another way now.
+    /// in a picture of another size, as at a relink.
+    ///
+    /// The start timecode stays too, as do the clips that were placed against it: Align Timecode
+    /// moves them by the difference between it and a linked file's, so after an undone link the
+    /// file's own start here would make the same link move nothing. It keeps its label, recounted
+    /// where the file counts its timecode another way now.
     fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) {
         let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return };
-        if read.identity.is_none() {
+        // without an identity of its own, the item's details are what a document says, not a file
+        if read.identity.is_none() || m.identity.is_none() {
             return;
         }
         // The rate of a sequence is chosen for each item as it is imported, and its length follows
@@ -700,7 +706,8 @@ impl Session {
         let holds = |it: &&ProjectItem| {
             it.as_media().is_some_and(|k| {
                 k.media == m.media
-                    && k.info.kind == m.info.kind
+                    // a file can lose its picture or gain one; a sequence and its first frame alone differ
+                    && (k.info.kind == MediaKind::ImageSequence) == (m.info.kind == MediaKind::ImageSequence)
                     && k.identity == read.identity
                     && k.last_read.as_ref() == Some(read)
                     && (m.info.kind != MediaKind::ImageSequence || k.info.frame_rate() == m.info.frame_rate())
@@ -708,7 +715,6 @@ impl Session {
         };
         let Some(before) = previous.item(id).filter(holds).or_else(|| previous.items.values().find(holds)) else { return };
         let Some(known) = before.as_media() else { return };
-        let by_hand = before.metadata.contains_key(FILE_TC) || self.project.item(id).is_some_and(|it| it.metadata.contains_key(FILE_TC));
         let p = Arc::make_mut(&mut self.project);
         let size = p.source_size(id);
         if let Some(it) = p.item_mut(id) {
@@ -717,20 +723,20 @@ impl Session {
             // a sequence's info name is its item's name
             let name = std::mem::take(&mut m.info.name);
             // a still's rate too is chosen as it is imported, and only its rate
-            let still_rate = m.info.video.as_ref().filter(|_| m.info.kind == MediaKind::Still).map(|v| v.frame_rate);
+            let stills = m.info.kind == MediaKind::Still && known.info.kind == MediaKind::Still;
+            let still_rate = m.info.video.as_ref().filter(|_| stills).map(|v| v.frame_rate);
             m.info = MediaInfo { name, ..known.info.clone() };
             if let (Some(rate), Some(v)) = (still_rate, m.info.video.as_mut()) {
                 v.frame_rate = rate;
             }
             m.identity = read.identity;
-            if by_hand {
-                let now = (m.frame_rate(), m.info.drop_frame_timecode);
-                m.info.start_timecode = start.map(|f| recount(f, count, now));
-                if let Some(own) = it.metadata.get_mut(FILE_TC)
-                    && let Ok(f) = own.parse::<i64>()
-                {
-                    *own = recount(f, count, now).to_string();
-                }
+            let now = (m.frame_rate(), m.info.drop_frame_timecode);
+            m.info.start_timecode = start.map(|f| recount(f, count, now));
+            // the file's own start, which Modify Timecode's reset goes back to
+            if let Some(own) = it.metadata.get_mut(FILE_TC)
+                && let Ok(f) = own.parse::<i64>()
+            {
+                *own = recount(f, count, now).to_string();
             }
         }
         if let (Some(from), Some(to)) = (size, p.source_size(id)) {
