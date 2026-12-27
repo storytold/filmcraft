@@ -837,3 +837,131 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// The Export page with a short sound export of `clip.wav` to the test's folder.
+fn short_wave(d: &mut Driver) -> String {
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    d.frames(2);
+    d.path("clip.wav")
+}
+
+fn exports_done(d: &mut Driver) -> bool {
+    d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn says(d: &Driver, text: &str) -> bool {
+    d.harness.query_all_by_label_contains(text).next().is_some()
+}
+
+/// Export asks before it replaces a file, naming it and its folder. Cancel, which Enter answers too, changes nothing;
+/// Replace exports. A command does not ask.
+#[test]
+fn export_asks_before_it_replaces_a_file() {
+    let mut d = Driver::new("replace-page");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.button");
+    assert!(d.app().session.jobs.is_empty(), "nothing is exported before the answer");
+    assert!(says(&d, "“clip.wav” already exists"), "the question names the file");
+    assert!(says(&d, &format!("Folder: {}", d.dir.to_string_lossy())), "and the folder");
+    d.snapshot("export-replace");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok") && d.app().session.jobs.is_empty(), "Enter is Cancel");
+    assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+
+    d.click("export.button");
+    d.click("export.replace.ok");
+    assert_eq!(d.app().session.jobs.len(), 1);
+    d.wait_until("the export", exports_done);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+
+    d.exec("file.exportMedia", json!({"path": file, "preset": "Waveform Audio 48 kHz 16-bit", "wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok"), "a command does not ask");
+}
+
+/// Send to Queue asks too, and Start does not ask again about what was agreed. A name another queued export writes gets
+/// a number instead. Start and Retry ask about a file made or changed while the export waited.
+#[test]
+fn the_queue_asks_about_files_made_or_changed_while_it_waited() {
+    let mut d = Driver::new("replace-queue");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    assert!(d.queue().is_empty(), "not queued before the answer");
+    d.click("export.replace.cancel");
+    assert!(d.queue().is_empty());
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.replace.ok"), "it gets a number, so it replaces nothing");
+    assert_eq!(d.queue().len(), 2);
+
+    // the second one's file appears while it waits
+    let second = d.path("clip_2.wav");
+    std::fs::write(&second, b"made meanwhile").unwrap();
+    d.click("export.queue.start");
+    assert!(says(&d, "“clip_2.wav” already exists"), "only the file not agreed to");
+    d.click("export.replace.cancel");
+    d.frames(5);
+    assert!(d.queue().iter().all(|item| item["status"] == "ready") && !d.app().session.export_queue.running);
+    assert_eq!(std::fs::read(&second).unwrap(), b"made meanwhile");
+    d.click("export.queue.start");
+    d.click("export.replace.ok");
+    d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
+    assert!(std::fs::read(&second).unwrap().starts_with(b"RIFF"));
+
+    let id = d.queue()[0]["id"].clone();
+    let retry = format!("export.queue.item.{id}.retry");
+    d.frames(2);
+    d.click(&retry);
+    assert!(!d.has("export.replace.ok"), "the file is its own");
+    d.wait_until("the retry", |d| !d.app().session.export_queue.is_active());
+    std::fs::write(&file, b"someone else's").unwrap();
+    d.frames(2);
+    d.click(&retry);
+    assert!(d.has("export.replace.ok"), "another file under its name");
+    d.click("export.replace.cancel");
+    assert_eq!(std::fs::read(&file).unwrap(), b"someone else's");
+}
+
+/// Quick Export asks too, and Cancel brings it back so another name can be typed. A file chosen in the save dialog,
+/// which has asked already, is not asked about twice, unless it changed since.
+#[test]
+fn quick_export_asks_once_and_comes_back_after_cancel() {
+    let mut d = Driver::new("replace-quick");
+    short_wave(&mut d);
+    let file = d.path("quick.wav");
+    std::fs::write(&file, b"earlier").unwrap();
+    d.app().ui.export.quick_preset = "Waveform Audio 48 kHz 16-bit".into();
+    d.app().ui.export.quick_path = file.clone();
+    d.click("header.quickExport");
+    d.click("quickExport.go");
+    assert!(d.has("export.replace.ok"));
+    d.click("export.replace.cancel");
+    d.frames(3);
+    assert!(d.has("quickExport.go"), "Quick Export is open again");
+    assert!(d.app().session.jobs.is_empty());
+
+    for changed in [true, false] {
+        d.click("quickExport.location");
+        d.answer_pick(Picked::Saved { path: PathBuf::from(&file), file_type: None });
+        if changed {
+            std::fs::write(&file, b"written after the save dialog").unwrap();
+        }
+        d.click("quickExport.go");
+        assert_eq!(d.has("export.replace.ok"), changed);
+        if changed {
+            d.click("export.replace.cancel");
+            d.frames(3);
+        }
+    }
+    d.wait_until("the export", exports_done);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+}

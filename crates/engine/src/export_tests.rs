@@ -167,6 +167,49 @@ fn each_job_reports_the_kind_that_started_it() {
     }
 }
 
+/// Asked to look at the files, `export.resolve` names those the export would replace: its own, the caption file, the
+/// channel files of an OP-Atom MXF, and of an image sequence the numbered stills it writes, not a still past its end or
+/// another file of the folder.
+#[test]
+fn resolve_names_the_files_an_export_would_replace() {
+    let dir = Scratch::new("replaces");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "Hello"})).unwrap();
+    let sound = dir.path("atom.mxf");
+    let channel = filmcraft_export::opatom_audio_paths(&sound, 2).remove(1);
+    let channel_name = Path::new(&channel).file_name().unwrap().to_string_lossy().into_owned();
+    for file in ["clip.wav", "clip.srt", "shot003.png", "shot009.png", "shot010.png", "shot3.png", "shot003.jpg", "other.wav", &channel_name] {
+        std::fs::write(dir.path(file), b"earlier").unwrap();
+    }
+    let mut replaces = |params: Value| {
+        let mut asked = params.clone();
+        asked["checkFiles"] = json!(true);
+        assert!(s.execute("export.resolve", params).unwrap().get("replaces").is_none(), "only when asked");
+        s.execute("export.resolve", asked).unwrap()["replaces"].clone()
+    };
+    let range = json!({"startFrame": 0, "endFrame": 10});
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav"})), json!(["clip.wav"]));
+    assert_eq!(replaces(json!({"path": dir.path("new.wav"), "format": "wav"})), json!([]));
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav", "captionSidecar": "srt"})), json!(["clip.wav", "clip.srt"]));
+    assert_eq!(replaces(json!({"path": dir.path("shot.png"), "format": "png", "range": range})), json!(["shot003.png", "shot009.png"]));
+    assert_eq!(replaces(json!({"path": sound, "format": "mxf-opatom"})), json!([channel_name]));
+}
+
+/// A retry need not ask about the file the item's own run left, only about another one, or that one written again.
+#[test]
+fn a_retried_export_replaces_its_own_file_but_not_a_changed_one() {
+    let dir = Scratch::new("own-file");
+    let mut s = demo();
+    let path = dir.path("clip.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let added = s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range})).unwrap();
+    let id = added["added"][0].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty());
+    std::fs::write(&path, b"another").unwrap();
+    assert_eq!(crate::export_tools::queue_replaces(&s, Some(id)).len(), 1);
+}
+
 #[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();

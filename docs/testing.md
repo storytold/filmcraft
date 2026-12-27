@@ -301,7 +301,8 @@ all nine Dialogue effects on one clip (22× on one core).
 `crates/ui-egui/tests/it/export_ui.rs` drives Export mode: the settings column and Summary, editing a
 setting turning the preset into Custom, the Preset Manager (search, favourite star, save, apply,
 delete), the queue panel (Send to Queue, Up/Down, Cancel, Start, Retry, Clear) with real encodes,
-the Export button and the header's Quick Export popup (`export-*.png` snapshots).
+the Export button and the header's Quick Export popup (`export-*.png` snapshots), and the question before a file is
+replaced.
 
 `crates/ui-egui/tests/it/color_ui.rs` drives colour features the same way (`color-*.png` snapshots):
 Color Grading Input/Look LUT menus and section switches, the Interpret Footage ▸ Color Management and

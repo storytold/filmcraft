@@ -1,4 +1,4 @@
-use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, builtin_presets, is_export_busy, json, preset_key};
+use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, ask, builtin_presets, is_export_busy, json, preset_key};
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::host::PickRequest;
@@ -15,6 +15,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::Wrap;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
+use filmcraft_engine::export_tools::ReplacedFile;
 use std::borrow::Cow;
 
 /// The preset rows Quick Export shows before its list scrolls: production's 220-point list held nine of its
@@ -208,14 +209,17 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
             if let Some(path) = picked.first_path() {
                 app.ui.export.quick_path = path.to_string_lossy().to_string();
                 app.ui.export.quick_folder_uses_default = false;
+                // a desktop save dialog has asked already whether to replace a file that is there
+                let file = filmcraft_engine::export_tools::expand_home(&app.ui.export.quick_path);
+                let there = !cfg!(target_arch = "wasm32") && app.session.services.file_size(&file).is_ok();
+                app.ui.export.quick_agreed = there.then(|| ReplacedFile::now(&app.session, file));
             }
         });
     }
     if go && !busy {
-        match app.session.execute("export.quick", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path})) {
-            Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
-            Err(e) => app.ui.status = e.to_string(),
-        }
+        let params = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
+        let agreed = app.ui.export.quick_agreed.take();
+        ask::start(app, ui.ctx(), ask::Start::Quick, params, agreed.as_ref());
         close = true;
     }
     if close {

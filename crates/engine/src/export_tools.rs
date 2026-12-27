@@ -867,6 +867,9 @@ pub struct QueueItem {
     pub error: Option<String>,
     /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
     pub reached: Option<f64>,
+    /// The files its last run left ([`queue_replaces`]).
+    #[serde(skip)]
+    pub left: Vec<ReplacedFile>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -979,6 +982,10 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     discard_sidecar(s, true, Some(&sidecar));
                 }
             }
+            // what is there when its run ends is the item's own: the app need not ask before a retry writes it again
+            let it = &s.export_queue.items[i];
+            let left = ReplacedFile::beside(s, &it.settings.path, replaced_files(s, &it.project, it.sequence, &it.settings));
+            s.export_queue.items[i].left = left;
             finished_any = true;
         }
         // an encode started earlier without waiting is still running: waiting means seeing it
@@ -1051,18 +1058,89 @@ fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) ->
     let stem = p.file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_else(|| "png".into());
     let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut names: Vec<String> =
-        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
-    if let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
-        names.extend(entries.into_iter().filter(|e| !e.is_dir).map(|e| e.name));
-    }
-    names.iter().any(|name| {
+    folder_names(s, dir).iter().any(|name| {
         let name = name.to_lowercase();
         name.strip_prefix(stem.as_str())
             .and_then(|rest| rest.strip_suffix(ext.as_str()))
             .and_then(|rest| rest.strip_suffix('.'))
             .is_some_and(|digits| digits.len() >= 3 && digits.bytes().all(|b| b.is_ascii_digit()))
     })
+}
+
+/// The names of the files in `dir`, from the disk and from the host, whose files (web) are not on it.
+fn folder_names(s: &Session, dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+    if let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
+        names.extend(entries.into_iter().filter(|e| !e.is_dir).map(|e| e.name));
+    }
+    names
+}
+
+/// The names of the files there now that an export of `seq` with `settings` replaces: its own file, or the numbered
+/// stills of an image sequence, then the caption file and the channel files of an OP-Atom MXF written beside it.
+fn replaced_files(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut files = bin::opatom_audio_paths(&settings.path, settings);
+    if !settings.is_image_sequence() {
+        files.insert(0, settings.path.clone());
+    } else if let Some(stills) = Stills::of(project, seq, settings) {
+        let dir = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let prefix = file_name(&stills.prefix);
+        let written = |name: &String| {
+            let name = name.to_lowercase();
+            let digits = name.strip_prefix(prefix.as_str()).and_then(|rest| rest.strip_suffix(stills.ext.as_str())?.strip_suffix('.'));
+            let digits = digits.filter(|d| d.len() == stills.digits as usize && d.bytes().all(|b| b.is_ascii_digit()));
+            digits.and_then(|d| d.parse::<u64>().ok()).is_some_and(|number| number < stills.count)
+        };
+        found.extend(folder_names(s, dir).into_iter().filter(written));
+        found.sort();
+        found.dedup();
+    }
+    if let Some(kind) = settings.caption_sidecar.as_deref()
+        && (settings.caption_sidecar_every_frame || project.sequence(seq).is_some_and(|q| !q.caption_tracks.is_empty()))
+        && let Some(format) = filmcraft_captions::Format::from_name(kind)
+    {
+        files.push(sidecar_path(&settings.path, kind, format));
+    }
+    found.extend(files.iter().filter(|file| s.services.file_size(file).is_ok()).map(|file| file_name(file)));
+    found
+}
+
+/// A file an export would replace, as it was when this was made: another file under its name later, or the same one
+/// written again, is not equal to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacedFile {
+    pub path: String,
+    /// Its size and modification time, `None` where the host does not tell them.
+    pub stamp: Option<filmcraft_project::FileStamp>,
+}
+
+impl ReplacedFile {
+    /// The file at `path` as it is now.
+    pub fn now(s: &Session, path: String) -> Self {
+        Self { stamp: s.services.file_stamp(&path).ok().flatten(), path }
+    }
+
+    /// The files `names` of the folder an export to `output` writes to, as they are now.
+    pub fn beside(s: &Session, output: &str, names: impl IntoIterator<Item = String>) -> Vec<Self> {
+        let dir = Path::new(output).parent().unwrap_or(Path::new(""));
+        names.into_iter().map(|name| Self::now(s, dir.join(name).to_string_lossy().into_owned())).collect()
+    }
+}
+
+/// The files there now that running the queue would replace, for each export that would: the ones that wait, and the
+/// ended one `retry` as [`queue_retry`] would run it. Not the files an item's own last run left, unchanged since.
+pub fn queue_replaces(s: &Session, retry: Option<u64>) -> Vec<(u64, Vec<ReplacedFile>)> {
+    let renamed = |i: &QueueItem| i.status != QueueStatus::Ready && QueueClaims::of(s, Some(i.id)).free_path(s, &i.project, i.sequence, &i.settings).is_some();
+    let runs = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Ready || retry == Some(i.id));
+    // a bin export replaces no file
+    let replaces = runs.filter(|i| !i.settings.exclusive_output && !renamed(i)).map(|i| {
+        let mut files = ReplacedFile::beside(s, &i.settings.path, replaced_files(s, &i.project, i.sequence, &i.settings));
+        files.retain(|file| !i.left.contains(file));
+        (i.id, files)
+    });
+    replaces.filter(|(_, files)| !files.is_empty()).collect()
 }
 
 /// `path` with the first `_N` (from 2) that is `free`.
@@ -1247,6 +1325,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             job: None,
             error: None,
             reached: None,
+            left: Vec::new(),
             project: project.clone(),
         });
         ids.push(id);
@@ -1438,7 +1517,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let r = settings.resolve(w, h, rate, sr);
     let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
     let summary = settings.summary(w, h, rate, sr, range.duration);
-    Ok(json!({
+    let mut out = json!({
         "preset": preset.map(|x| x.name),
         "settings": settings,
         "range": {"start": range.start.0, "duration": range.duration.0, "seconds": range.duration.seconds()},
@@ -1448,7 +1527,11 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
                    "targetKbps": r.target_kbps, "maxKbps": r.max_kbps, "keyframeDistance": r.keyint},
         "summary": summary,
         "source": format!("Sequence, {}x{}, {} fps, {} Hz", w, h, rate.label(), sr),
-    }))
+    });
+    if bool_p(p, "checkFiles").unwrap_or(false) {
+        out["replaces"] = json!(replaced_files(s, &project, seq, &settings));
+    }
+    Ok(out)
 }
 
 fn preset_json(s: &Session, pr: &ExportPreset, full: bool) -> Value {
@@ -1658,7 +1741,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("export.presets.import", "Import Export Presets", r#"{"path":str}"#, always, presets_import, true),
         spec("export.presets.export", "Export Export Presets", r#"{"path":str,"names":[str]?}"#, always, presets_export, false),
         spec("export.formats", "List Export Formats", "{}", always, formats, false),
-        spec("export.resolve", "Resolve Export Settings", "{…settings params, \"path\":str?}", has_seq, resolve, false),
+        spec("export.resolve", "Resolve Export Settings", "{…settings params, \"path\":str?, \"checkFiles\":bool?}", has_seq, resolve, false),
         spec(
             "export.queue.add",
             "Send to Export Queue",
