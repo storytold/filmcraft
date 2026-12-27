@@ -419,3 +419,102 @@ fn the_guide_matches_the_code() {
         assert!(guide.contains(&format!("`{command}`")), "the guide does not list {command}");
     }
 }
+
+#[test]
+fn a_run_that_is_taken_back_does_not_stop_a_stabilizer_analysis() {
+    let soften = r#"{"command":"effects.setParam","target":"selectedClips","params":{"effect":"warp_stabilizer","param":"smoothness","value":10}}"#;
+    let fail = r#"{"command":"effects.apply","target":"selectedClips","params":{"effect":"no such effect"}}"#;
+    let dir = data_dir(&[("fails", &one_action("fails", &format!("{soften},{fail}"))), ("works", &one_action("works", soften))]);
+    let mut s = demo(&dir);
+    let clip = clips(&s, TrackKind::Video, 0)[0];
+    let applied = s.execute("effects.apply", json!({"clips": [clip.0], "effect": "warp_stabilizer"})).unwrap();
+    let effect = applied["applied"][0]["index"].as_u64().unwrap() as usize;
+    // as the Stabilize button leaves it while the analysis runs
+    s.edit("Stabilize", |p, st| {
+        let (_, it) = p.sequence_mut(st.active_sequence.unwrap()).unwrap().find_item_mut(clip).unwrap();
+        it.effects[effect].param_mut("stabilize").unwrap().value = filmcraft_project::ParamValue::Bool(true);
+        Ok(())
+    })
+    .unwrap();
+    let job = crate::stabilizer::pending_for_test(&mut s, clip, effect, false, None, None);
+    let stopped = |s: &Session| s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(std::sync::atomic::Ordering::Relaxed);
+    s.state.selection = vec![clip];
+    assert!(run(&mut s, "fails").is_err());
+    // the next command polls the analyses
+    listed(&mut s);
+    assert!(!stopped(&s), "nothing was changed, so the analysis goes on");
+    run(&mut s, "works").unwrap();
+    assert!(stopped(&s), "a run that is kept stops the analysis its change made useless");
+}
+
+#[test]
+fn after_a_frame_hold_the_next_step_gets_the_held_part() {
+    let steps = format!(r#"{{"command":"clip.frameHold","target":"selectedVideoClips"}},{LABEL}"#);
+    let mut s = demo(&data_dir(&[("hold", &one_action("hold", &steps))]));
+    let clip = clips(&s, TrackKind::Video, 0)[0];
+    let middle = {
+        let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+        it.start.0 + it.duration.0 / 2
+    };
+    s.execute("playhead.set", json!({"time": middle})).unwrap();
+    let label = |s: &Session, id: ClipId| s.active_sequence().unwrap().find_item(id).unwrap().1.label;
+    let unheld = label(&s, clip);
+    s.state.selection = vec![clip];
+    run(&mut s, "hold").unwrap();
+    let held = clips(&s, TrackKind::Video, 0)[1];
+    assert!(s.active_sequence().unwrap().find_item(held).unwrap().1.frame_hold.is_some());
+    assert_ne!(label(&s, held), unheld, "the held part is labelled");
+    assert_eq!(label(&s, clip), unheld, "the part before it is not");
+    assert_eq!(s.state.selection, vec![clip], "the run ends with the selection it began with");
+}
+
+#[test]
+fn a_step_names_all_its_clips_at_once_where_the_command_takes_a_list() {
+    let rename = one_action("rename", r#"{"command":"clip.rename","target":"selectedClips","params":{"name":"Take"}}"#);
+    let mut s = demo(&data_dir(&[("rename", &rename)]));
+    s.state.selection = clips(&s, TrackKind::Video, 0);
+    let ran = run(&mut s, "rename").unwrap();
+    assert_eq!(ran["commands"], 1, "{ran}");
+    assert!(s.active_sequence().unwrap().tracks(TrackKind::Video)[0].items.iter().all(|i| i.name == "Take"));
+}
+
+/// A folder that cannot be looked at is not the same as no folder. (Unix: a path through a file is
+/// an error other than "not found".)
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_reported() {
+    let file = data_dir(&[]).join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let list = demo(&file).execute("customActions.list", json!({})).unwrap();
+    assert!(list["folderError"].as_str().is_some_and(|why| why.contains("cannot be read")), "{list}");
+
+    // and a folder whose action.json may not be looked at does not read as empty
+    use std::os::unix::fs::PermissionsExt;
+    let dir = data_dir(&[("shut", &one_action("shut", LABEL))]);
+    let shut = dir.join(FOLDER).join("shut");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // nothing is shut to the administrator, who may run the tests
+    if std::fs::symlink_metadata(shut.join(FILE_NAME)).is_err() {
+        let list = listed(&mut demo(&dir));
+        let why = in_folder(&list, "shut")["error"].as_str().unwrap().to_string();
+        assert!(why.contains("cannot be read"), "{why}");
+    }
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Auto-save writes what it was last told of, at its own times: the steps of a run that may still
+/// be taken back are not told.
+#[test]
+fn auto_save_is_not_told_of_a_project_a_run_may_still_take_back() {
+    let mut s = demo(&data_dir(&[]));
+    s.start_autosave(crate::autosave::AutosaveConfig::new(tmp_dir("custom-actions-autosave"))).unwrap();
+    let sent = |s: &Session| s.persistence.as_ref().and_then(|p| p.last_sent.clone()).unwrap();
+    let before = sent(&s);
+    s.uncommitted = Some(Vec::new());
+    s.execute("edit.label", json!({"clips": [clips(&s, TrackKind::Video, 0)[0].0], "label": "Violet"})).unwrap();
+    assert!(sent(&s) == before);
+    s.uncommitted = None;
+    s.sync_persistence();
+    assert!(sent(&s) != before);
+    s.shutdown();
+}

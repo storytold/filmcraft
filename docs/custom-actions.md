@@ -71,8 +71,9 @@ when any of them is linked, else links them. `clip.scaleToFrameSize` and `marker
 
 A step with a `target` gets the selected clips of that kind. `only` keeps those with a free start or
 end (no clip on the track ends or begins exactly there) or a touching one. The clips are worked out
-again for each step, after the steps before it. A command may also act on linked clips, as it does
-when you name clips to it. A step that finds no clip is skipped.
+again for each step, after the steps before it. Where `clip.frameHold` cuts a clip, the later steps
+get the held part in its place; the run ends with the selection it began with. A command may also
+act on linked clips, as it does when you name clips to it. A step that finds no clip is skipped.
 
 A step without a `target` runs the command once with its `params` alone, so the command chooses what
 it works on as it does for any caller: the selection, or the playhead.

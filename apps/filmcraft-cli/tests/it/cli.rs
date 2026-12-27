@@ -1041,15 +1041,14 @@ fn export_with_missing_media_fails_unless_allowed() {
 /// A headless session reads the action files of its data folder, and runs them.
 #[test]
 fn a_headless_session_lists_and_runs_custom_actions() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cli-tests").join(format!("actions-{}", std::process::id()));
-    let folder = dir.join("Custom Actions").join("mark");
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Custom Actions").join("mark");
     std::fs::create_dir_all(&folder).unwrap();
     let file = json!({"schema": 1, "id": "mark", "name": "Mark", "actions": [{"id": "go", "steps": [{"command": "markers.add", "params": {"name": "here"}}]}]});
     std::fs::write(folder.join("action.json"), file.to_string()).unwrap();
-    let data = dir.to_str().unwrap();
+    let data = dir.path().to_str().unwrap();
     let list = json_out(&cli(&["--data-dir", data, "exec", "customActions.list"]));
     assert_eq!(list["files"][0]["id"], "mark", "{list}");
     let ran = json_out(&cli(&["--data-dir", data, "--demo", "exec", "customActions.run", "file=mark"]));
     assert_eq!(ran["action"], "go", "{ran}");
-    let _ = std::fs::remove_dir_all(&dir);
 }

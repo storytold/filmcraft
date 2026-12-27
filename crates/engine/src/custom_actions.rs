@@ -12,7 +12,7 @@ mod store;
 
 use std::path::{Path, PathBuf};
 
-use filmcraft_project::{ClipId, Sequence, TrackKind};
+use filmcraft_project::{ClipId, Project, Sequence, TrackKind};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{self, CommandSpec, NamedKeys, always, bad, str_p};
@@ -31,7 +31,7 @@ pub struct CustomActions {
     dir: Option<PathBuf>,
     entries: Vec<Entry>,
     truncated: bool,
-    /// Why the `Custom Actions` folder itself was not read.
+    /// Why the `Custom Actions` folder was not read, or not in full.
     folder_error: Option<String>,
 }
 
@@ -120,7 +120,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let journal = std::mem::take(&mut s.journal);
     // a step may ask to join the undo step before it (`merge`): the run never joins the user's last edit
     s.history.merge_key = None;
+    s.uncommitted = Some(Vec::new());
     let done = s.one_undo_step_or_none(label, |s| run_steps(s, name, action, &selection));
+    let held = s.uncommitted.take().unwrap_or_default();
     // nor does the user's next edit join the run
     s.history.merge_key = None;
     s.journal = journal;
@@ -128,6 +130,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         s.state.selection = selection;
     }
     let done = done?;
+    for job in held {
+        crate::stabilizer::cancel_job(s, job);
+    }
     Ok(json!({"file": found.id, "action": action.id, "commands": done.commands, "clips": done.clips.len()}))
 }
 
@@ -139,9 +144,12 @@ struct Done {
 
 fn run_steps(s: &mut Session, name: &str, action: &Action, selection: &[ClipId]) -> Result<Done> {
     let mut done = Done::default();
+    // the selection the run began with, with the new piece in place of a clip a step cut
+    let mut working = selection.to_vec();
     for (n, step) in action.steps.iter().enumerate() {
         // worked out now, so a step sees what the steps before it did
-        for call in calls(s, step, selection, &mut done.clips) {
+        for call in calls(s, step, &working, &mut done.clips) {
+            let before = s.project.clone();
             s.execute(step.command, call).map_err(|e| {
                 let label = commands::find(step.command).map_or(step.command, |c| c.label);
                 let why = e.to_string();
@@ -149,11 +157,14 @@ fn run_steps(s: &mut Session, name: &str, action: &Action, selection: &[ClipId])
                 EngineError::Other(format!("{name}: step {} ({label}) failed: {why}. Nothing was changed.", n + 1))
             })?;
             done.commands += 1;
-            // a command may select what it made: the next step and the next run see the same clips
-            s.state.selection = selection.to_vec();
+            follow_cuts(s, &before, &mut working);
+            // a command may select what it made: the next step sees the same clips
+            s.state.selection = working.clone();
         }
     }
     if done.commands > 0 {
+        // the next run starts from the same clips as this one
+        s.state.selection = selection.to_vec();
         return Ok(done);
     }
     Err(EngineError::Other(if action.steps.is_empty() {
@@ -163,6 +174,22 @@ fn run_steps(s: &mut Session, name: &str, action: &Action, selection: &[ClipId])
     } else {
         format!("{name}: nothing to do on the selected clips.")
     }))
+}
+
+/// A command that cuts a clip and selects the new piece (a frame hold) hands that piece, not the
+/// part before it, to the steps after it.
+fn follow_cuts(s: &Session, before: &Project, working: &mut [ClipId]) {
+    let (Some(q), Some(old)) = (s.active_sequence(), s.state.active_sequence.and_then(|id| before.sequence(id))) else {
+        return;
+    };
+    for &new in s.state.selection.iter().filter(|c| old.find_item(**c).is_none()) {
+        let Some((track, start)) = q.all_tracks().find_map(|t| t.item(new).map(|i| (t, i.start))) else {
+            continue;
+        };
+        if let Some(cut) = working.iter_mut().find(|c| track.item(**c).is_some_and(|i| i.end() == start)) {
+            *cut = new;
+        }
+    }
 }
 
 /// The parameter sets one step is run with: the step's own without a target, else one for all its
@@ -185,12 +212,12 @@ fn calls(s: &Session, step: &Step, selection: &[ClipId], touched: &mut Vec<ClipI
         call.insert(key.to_string(), value);
         Value::Object(call)
     };
-    // one call per clip where the command takes one clip: naming the clip keeps it away from the
-    // playhead and the selection; else one call with the list
-    if commands::find(step.command).is_some_and(|c| c.named.contains(NamedKeys::CLIP)) {
-        clips.iter().map(|c| with("clip", json!(c.0))).collect()
-    } else {
+    // one call with the list where the command takes one; else one call per clip: naming the clips
+    // keeps the command away from the playhead and the selection
+    if commands::find(step.command).is_some_and(|c| c.named.contains(NamedKeys::CLIPS)) {
         vec![with("clips", json!(clips.iter().map(|c| c.0).collect::<Vec<_>>()))]
+    } else {
+        clips.iter().map(|c| with("clip", json!(c.0))).collect()
     }
 }
 

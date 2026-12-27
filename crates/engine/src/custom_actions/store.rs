@@ -1,7 +1,8 @@
 //! The `Custom Actions` folder in the data folder. Links are not followed: an action file cannot
 //! point out of the folder.
 
-use std::io::Read;
+use std::ffi::OsString;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use super::file::{ActionFile, MAX_FILE_BYTES};
@@ -24,33 +25,47 @@ pub struct Scan {
     pub found: Vec<Found>,
     /// Some were left out (over [`MAX_FOLDERS`]).
     pub truncated: bool,
-    /// Why the root itself was not read, when it is there and was not.
+    /// Why the root was not read, or not in full, when that is more than it not being there.
     pub error: Option<String>,
 }
 
 /// The action folders of `root`. A root that is not there is an empty list, with no reason.
 pub fn scan(root: &Path) -> Scan {
     let unread = |why: String| Scan { error: Some(why), ..Scan::default() };
+    let cannot = |e: std::io::Error| format!("the {FOLDER} folder cannot be read ({})", e.kind());
     match std::fs::symlink_metadata(root) {
-        Err(_) => return Scan::default(),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Scan::default(),
+        Err(e) => return unread(cannot(e)),
         Ok(m) if m.file_type().is_symlink() => return unread(format!("the {FOLDER} folder is a link, and links are not followed: make it a real folder")),
         Ok(m) if !m.is_dir() => return unread(format!("{FOLDER} is not a folder")),
         Ok(_) => {}
     }
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(e) => return unread(format!("the {FOLDER} folder cannot be read ({})", e.kind())),
+        Err(e) => return unread(cannot(e)),
     };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink()))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.'))
-        .collect();
-    names.sort_by_key(|n| n.to_lowercase());
+    let mut error = None;
+    let mut dirs = Vec::new();
+    for entry in entries {
+        match entry.and_then(|e| Ok((e.file_type()?, e.file_name()))) {
+            Ok((t, name)) if t.is_dir() || t.is_symlink() => dirs.push(name),
+            Ok(_) => {}
+            Err(e) => error = Some(cannot(e)),
+        }
+    }
+    let mut names = in_name_order(dirs);
     let truncated = names.len() > MAX_FOLDERS;
     names.truncate(MAX_FOLDERS);
-    Scan { found: names.into_iter().map(|folder| Found { file: read_file(&root.join(&folder)), folder }).collect(), truncated, error: None }
+    Scan { found: names.into_iter().map(|(folder, name)| Found { file: read_file(&root.join(name)), folder }).collect(), truncated, error }
+}
+
+/// The folders to read, hidden ones left out, in name order: the name to show, which loses bytes
+/// that are no text, beside the name to open.
+fn in_name_order(names: Vec<OsString>) -> Vec<(String, OsString)> {
+    let mut out: Vec<(String, OsString)> =
+        names.into_iter().map(|n| (n.to_string_lossy().into_owned(), n)).filter(|(shown, _)| !shown.starts_with('.')).collect();
+    out.sort_by_key(|(shown, _)| shown.to_lowercase());
+    out
 }
 
 fn read_file(dir: &Path) -> Result<ActionFile, String> {
@@ -58,9 +73,9 @@ fn read_file(dir: &Path) -> Result<ActionFile, String> {
         return Err("this folder is a link, and links are not followed".into());
     }
     let path = dir.join(FILE_NAME);
-    let Ok(meta) = std::fs::symlink_metadata(&path) else {
-        return Err(format!("there is no {FILE_NAME} in this folder"));
-    };
+    let unreadable = |e: std::io::Error| format!("{FILE_NAME} cannot be read ({})", e.kind());
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|e| if e.kind() == ErrorKind::NotFound { format!("there is no {FILE_NAME} in this folder") } else { unreadable(e) })?;
     if meta.file_type().is_symlink() || has_other_names(&meta) {
         return Err(format!("{FILE_NAME} is a link, and links are not followed"));
     }
@@ -69,9 +84,7 @@ fn read_file(dir: &Path) -> Result<ActionFile, String> {
     }
     // read one byte past the limit: a file that grew since it was measured is still refused
     let mut bytes = Vec::new();
-    std::fs::File::open(&path)
-        .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("{FILE_NAME} cannot be read ({})", e.kind()))?;
+    std::fs::File::open(&path).and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(unreadable)?;
     ActionFile::parse(&bytes)
 }
 
@@ -87,5 +100,20 @@ fn has_other_names(meta: &std::fs::Metadata) -> bool {
     {
         let _ = meta;
         false
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::*;
+
+    /// Not every file system takes such a name (macOS refuses it), so the names are given directly.
+    #[test]
+    fn a_folder_is_opened_by_its_own_name_not_by_the_shown_one() {
+        let own = OsString::from_vec(vec![b'a', 0xFF]);
+        let found = in_name_order(vec![own.clone()]);
+        assert_eq!(found, [("a\u{FFFD}".to_string(), own)]);
     }
 }
