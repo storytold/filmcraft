@@ -731,7 +731,7 @@ pub fn spawn_export(
         }
     }
     let sidecar_path = sidecar.as_ref().and_then(|v| v["path"].as_str()).map(str::to_owned);
-    let started = match start_export(s, project, seq, settings, label, kind, wait) {
+    let started = match start_export(s, project, seq, settings, label, kind, ExportRun { wait, guarded: export_token.is_some() }) {
         Ok(id) if deferred_sidecar => {
             let failed = s.jobs.iter().rev().find(|j| j.id == id).is_some_and(|j| j.to_json()["result"]["error"].is_string());
             if failed {
@@ -768,8 +768,32 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
     }
 }
 
+/// How [`start_export`] may run a job.
+struct ExportRun {
+    /// The caller blocks until the export is over.
+    wait: bool,
+    /// The host issued a write token, so a delayed publication cannot replace a newer file.
+    guarded: bool,
+}
+
+/// Whether an export is advanced between UI frames by a host without threads. Stills and GIFs
+/// only do so when publishing late is safe (a write token, or exclusive output); otherwise they
+/// publish before anything else can write the destination.
+pub(crate) fn steps_between_frames(format: Format, guarded: bool, exclusive: bool) -> bool {
+    filmcraft_export::stepped(format) || (filmcraft_export::image_stepped(format) && (guarded || exclusive))
+}
+
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+fn start_export(
+    s: &mut Session,
+    project: Arc<Project>,
+    seq: ItemId,
+    settings: ExportSettings,
+    label: String,
+    kind: crate::JobKind,
+    how: ExportRun,
+) -> Result<u64> {
+    let ExportRun { wait, guarded } = how;
     let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
@@ -778,7 +802,7 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
-    if cfg!(target_arch = "wasm32") && !wait && (filmcraft_export::stepped(format) || filmcraft_export::image_stepped(format)) {
+    if cfg!(target_arch = "wasm32") && !wait && steps_between_frames(format, guarded, settings.exclusive_output) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
         let exporter = if filmcraft_export::image_stepped(format) {
             let mut exporter = filmcraft_export::ImageExporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;

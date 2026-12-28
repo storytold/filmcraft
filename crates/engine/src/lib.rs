@@ -204,15 +204,16 @@ pub trait Services: Send + Sync {
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
     /// A token issued when a queued export starts. A delayed export must not replace a file
-    /// written by a later export or by another writer after this token. Hosts that publish
-    /// inline can return `None`.
+    /// written by a later export or by another writer after this token. Hosts that return `None`
+    /// run non-exclusive still and GIF exports inline, so those are never published late.
     fn export_write_token(&self) -> Option<u64> {
         None
     }
     /// Publish one output file of an export that started with `token`. Hosts with durable deferred
     /// writes reject with `AlreadyExists` when a newer write replaced the destination.
-    fn write_export_file(&self, path: &str, data: &[u8], _token: u64) -> std::io::Result<()> {
-        self.write_file(path, data)
+    /// A host that issues tokens must implement this; the default publishes nothing.
+    fn write_export_file(&self, _path: &str, _data: &[u8], _token: u64) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "guarded export publication is unavailable on this host"))
     }
     /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
     /// too large to build in memory first. The default collects them and calls `write_file`

@@ -2027,6 +2027,30 @@ fn an_export_publishes_through_the_host_write_token() {
 }
 
 #[test]
+fn a_host_without_a_write_token_never_publishes_a_still_export_late() {
+    use crate::Services;
+    use crate::export_tools::steps_between_frames;
+    use filmcraft_export::Format;
+    struct Defaults;
+    impl Services for Defaults {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            panic!("the guarded writer's default must not fall back to an unguarded write");
+        }
+    }
+    let guarded = Defaults.export_write_token().is_some();
+    for format in [Format::PngSequence, Format::Gif] {
+        assert!(!steps_between_frames(format, guarded, false));
+        assert!(steps_between_frames(format, guarded, true), "exclusive publication cannot overwrite");
+        assert!(steps_between_frames(format, true, false));
+    }
+    assert_eq!(steps_between_frames(Format::Wav, guarded, false), filmcraft_export::stepped(Format::Wav));
+    assert_eq!(Defaults.write_export_file("/a.png", b"late", 1).unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
 fn a_sink_hosts_virtual_paths_keep_their_forward_slashes() {
     assert_eq!(crate::export_tools::expand_home_as("/exports/a.wav", false), "/exports/a.wav");
     assert_eq!(crate::export_tools::expand_home_as("/exports/a.wav", true), "\\exports\\a.wav");

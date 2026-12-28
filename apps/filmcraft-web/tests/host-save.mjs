@@ -1,5 +1,6 @@
 // The page hosting the app opens another project between a project's first save and the hand-over of the saved file:
-// the page still gets the saved project, as its document (`saveAs: true`).
+// the page still gets the saved project, as its document (`saveAs: true`), unless it opened a project of the same
+// file name: then the saved one is superseded and dropped.
 // Runs in page host mode (`data-host="page"` on the canvas, packaging/web/README.md).
 export async function checkHostSave({ send, evaluate, navigate, url }) {
   const report = { gates: {}, cases: [] };
@@ -23,6 +24,7 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       await evaluate(`filmcraft.execute("file.newProject", {name: ${JSON.stringify(project)}})`);
       await evaluate('filmcraft.execute("file.newBin", {name: "Saved bin"})');
       await evaluate('filmcraft.request("ui.menu.invoke", {id: "file.closeProject"})');
+      const superseded = incoming === project;
       const seen = await evaluate(`(async () => {
         window.__saves.length = 0;
         const answered = filmcraft.request("ui.dialog.confirm", {dialog: "top", choice: "save"});
@@ -34,18 +36,24 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
         const savesBefore = window.__saves.length;
         document.getElementById("filmcraft_canvas").dispatchEvent(new CustomEvent("filmcraft:open", {detail: {name: ${JSON.stringify(`${incoming}.fcproj`)}, bytes: window.__incoming}}));
         await answered;
-        while (!JSON.stringify(await filmcraft.execute("project.inspect")).includes("Incoming bin") || !window.__saves.length) {
+        while (!JSON.stringify(await filmcraft.execute("project.inspect")).includes("Incoming bin")${superseded ? "" : " || !window.__saves.length"}) {
           if (performance.now() > deadline) throw new Error("the page's project never opened, or nothing was saved");
           await new Promise(requestAnimationFrame);
         }
+        // a dropped save must stay dropped: give a late hand-over time to show up
+        for (const settled = performance.now() + 1000; performance.now() < settled;) await new Promise(requestAnimationFrame);
         return {savesBefore, saves: window.__saves.map((s) => ({name: s.name, saveAs: s.saveAs, saved: s.text.includes("Saved bin"), incoming: s.text.includes("Incoming bin")}))};
       })()`);
       report.cases.push({ key, ...seen });
       // opened in time to be mistaken for the save: otherwise this shows nothing
       report.gates[`${key}Between`] = seen.savesBefore === 0;
+      if (superseded) {
+        report.gates[`${key}Dropped`] = seen.saves.length === 0;
+        continue;
+      }
       const [save] = seen.saves;
       report.gates[`${key}Bytes`] = seen.saves.length === 1 && save.name === `${project}.fcproj` && save.saved && !save.incoming;
-      report.gates[`${key}SaveAs`] = save.saveAs === true;
+      report.gates[`${key}SaveAs`] = save?.saveAs === true;
     }
   } finally {
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
