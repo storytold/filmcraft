@@ -1390,6 +1390,38 @@ pub struct PlaybackMeter {
     /// Frames advanced per displayed frame (speed), and direction.
     step: i64,
     adaptive_reduced: bool,
+    /// The last [`RECENT_FRAMES`] frames counted, the newest in the lowest bit: set when the frame was dropped.
+    recent: u64,
+    /// How many frames `recent` holds.
+    recent_len: u32,
+}
+
+/// The frames a play is judged by for [`PlaybackHealth::DroppingMost`]: the last ones counted.
+const RECENT_FRAMES: u32 = 48;
+/// Fewer counted frames than this say nothing yet about most of them.
+const RECENT_MIN: u32 = 8;
+
+/// How a play goes, for the Program monitor's playback status and `perf.stats`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaybackHealth {
+    /// Every frame was shown.
+    #[default]
+    InTime,
+    /// Frames were dropped in this play.
+    Dropping,
+    /// Three quarters or more of the last frames were dropped.
+    DroppingMost,
+}
+
+impl PlaybackHealth {
+    /// The name `perf.stats` gives it.
+    pub fn id(self) -> &'static str {
+        match self {
+            PlaybackHealth::InTime => "inTime",
+            PlaybackHealth::Dropping => "dropping",
+            PlaybackHealth::DroppingMost => "droppingMost",
+        }
+    }
 }
 
 impl PlaybackMeter {
@@ -1417,6 +1449,9 @@ impl PlaybackMeter {
                 // (loop restart) or a huge jump is a discontinuity, not a drop.
                 if moved > 1 && moved < 1000 {
                     self.dropped += (moved - 1) as u64;
+                    for _ in 0..(moved - 1).min(i64::from(RECENT_FRAMES)) {
+                        self.note(true);
+                    }
                 }
                 self.current = Some((frame, exact));
             }
@@ -1430,6 +1465,40 @@ impl PlaybackMeter {
         } else {
             self.dropped += 1;
         }
+        self.note(!seen);
+    }
+
+    /// Add one counted frame to the last ones.
+    fn note(&mut self, dropped: bool) {
+        self.recent = ((self.recent << 1) | u64::from(dropped)) & ((1 << RECENT_FRAMES) - 1);
+        self.recent_len = (self.recent_len + 1).min(RECENT_FRAMES);
+    }
+
+    /// How this play goes. A play that dropped most of its last frames and then keeps up again reads as dropping: its
+    /// drops stay told until the next play. It judges the frames `counts()` counts.
+    pub fn health(&self) -> PlaybackHealth {
+        let mut judged = self.clone();
+        // the frame now due counts once its picture is up
+        if let Some((_, true)) = judged.current {
+            judged.note(false);
+        }
+        if judged.recent_len >= RECENT_MIN && judged.recent.count_ones() * 4 >= judged.recent_len * 3 {
+            PlaybackHealth::DroppingMost
+        } else if self.dropped > 0 {
+            PlaybackHealth::Dropping
+        } else {
+            PlaybackHealth::InTime
+        }
+    }
+
+    /// Whether this play has a frame to tell about.
+    pub(crate) fn counted(&self) -> bool {
+        self.counts() != (0, 0)
+    }
+
+    /// Leave the frame now due out of the count: its play ended before its clock started.
+    pub(crate) fn discard_current(&mut self) {
+        self.current = None;
     }
 
     /// Continue from `frame` without counting what happened since the last refresh (the window
@@ -1450,6 +1519,58 @@ impl PlaybackMeter {
         match self.current {
             Some((_, true)) => (self.shown + 1, self.dropped),
             _ => (self.shown, self.dropped),
+        }
+    }
+}
+
+/// Which play the Program [`PlaybackMeter`] counts, and how each other sequence's last play went, so the playback status
+/// can still tell it after Stop. It covers the open project only and is not saved.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlaybackResults {
+    /// The `document_epoch` the results belong to.
+    document: u64,
+    /// The sequence whose play the meter counts; `None` for a play no sequence's status tells about, such as Export's
+    /// preview until the Program monitor shows it.
+    metered: Option<ItemId>,
+    last: HashMap<ItemId, PlaybackHealth>,
+}
+
+impl PlaybackResults {
+    /// The meter is about to start over, on a play of `sequence` in `document`: end its count as Stop does (`waiting`:
+    /// the clock has not started), keep what it holds for the sequence it counted, and forget `sequence`'s earlier play.
+    pub(crate) fn begin(&mut self, document: u64, sequence: Option<ItemId>, meter: &mut PlaybackMeter, waiting: bool) {
+        if waiting {
+            meter.discard_current();
+        }
+        meter.finish();
+        if self.document != document {
+            self.last.clear();
+        } else if let Some(metered) = self.metered
+            && meter.counted()
+        {
+            self.last.insert(metered, meter.health());
+        }
+        self.document = document;
+        self.metered = sequence;
+        if let Some(sequence) = sequence {
+            self.last.remove(&sequence);
+        }
+    }
+
+    /// Whether the meter does not count a play of `sequence`: the sequence was switched under a play, or a play begun
+    /// in Export's preview, counted for none, is now on the Program monitor.
+    pub(crate) fn counts_another(&self, document: u64, sequence: ItemId) -> bool {
+        (self.document, self.metered) != (document, Some(sequence))
+    }
+
+    /// How the last play of `sequence` went, `None` when it has had none that counted a frame.
+    pub(crate) fn last(&self, document: u64, sequence: ItemId, meter: &PlaybackMeter) -> Option<PlaybackHealth> {
+        if self.document != document {
+            None
+        } else if self.metered == Some(sequence) {
+            meter.counted().then(|| meter.health())
+        } else {
+            self.last.get(&sequence).copied()
         }
     }
 }
@@ -2408,6 +2529,47 @@ mod tests {
         }
         m.finish();
         assert_eq!((m.shown, m.dropped), (4, 0));
+    }
+
+    #[test]
+    fn meter_tells_when_most_of_the_last_frames_drop() {
+        use super::PlaybackHealth;
+        let mut m = PlaybackMeter::default();
+        m.start(1.0);
+        let mut frame = 0;
+        let mut play = |m: &mut PlaybackMeter, frames: i64, exact: bool| {
+            for _ in 0..frames {
+                m.refresh(frame, exact);
+                frame += 1;
+            }
+            m.health()
+        };
+        assert_eq!(play(&mut m, 200, true), PlaybackHealth::InTime);
+        play(&mut m, 1, false);
+        assert_eq!(play(&mut m, 5, true), PlaybackHealth::Dropping, "one dropped frame among many shown");
+        assert_eq!(play(&mut m, 200, false), PlaybackHealth::DroppingMost, "a long run of dropped frames");
+        assert_eq!(play(&mut m, 200, true), PlaybackHealth::Dropping, "the picture keeps up again");
+        // the UI stalled: the frames it passed over count as dropped too
+        m.refresh(1000, true);
+        assert_eq!(m.health(), PlaybackHealth::DroppingMost, "a long stall");
+        m.start(1.0);
+        assert_eq!(m.health(), PlaybackHealth::InTime, "the next play starts clean");
+    }
+
+    /// The frame now due is in `counts()` once its picture is up, so `health()` judges it too.
+    #[test]
+    fn meter_health_counts_the_frame_on_screen() {
+        use super::PlaybackHealth;
+        let mut m = PlaybackMeter::default();
+        m.start(1.0);
+        (0..6).for_each(|frame| m.refresh(frame, false));
+        m.refresh(6, true);
+        m.refresh(7, true);
+        m.refresh(7, true);
+        assert_eq!(m.counts(), (2, 6));
+        assert_eq!(m.health(), PlaybackHealth::DroppingMost, "six of the eight counted frames dropped");
+        m.finish();
+        assert_eq!(m.health(), PlaybackHealth::DroppingMost, "Stop counts no further frame");
     }
 
     /// The workers of a dropped server return and release its state (the frame cache, the media

@@ -11,12 +11,15 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     let mut v = filmcraft_engine::perf::stats(&app.session);
     let (shown, dropped) = app.playback.meter.counts();
     let (images, image_bytes, plans, plan_bytes) = app.frames.cache_entries();
+    // as the playback dot: a play nothing measured is not said to be in time
+    let measured = app.playback.meter.counted() && !(app.program_playing() && crate::panels::monitor::grid_alone(app));
     v["playback"] = json!({
         "playing": app.playback.playing,
         "speed": app.playback.speed,
         "shown": shown,
         "dropped": dropped,
         "dropRate": if shown + dropped == 0 { 0.0 } else { dropped as f64 / (shown + dropped) as f64 },
+        "health": measured.then(|| app.playback.meter.health().id()),
         "resolution": app.ui.program.res.label(),
         "cpuPreview": app.ui.program.cpu_preview.label(),
         "shownScale": app.program_picture().map(|k| k.size as f64 / 1000.0),

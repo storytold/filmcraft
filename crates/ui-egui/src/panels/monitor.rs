@@ -168,6 +168,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.monitor_inexact = true;
     }
     if playing {
+        if which == Which::Program {
+            count_the_shown_sequence(app);
+        }
         let clock = if which == Which::Program { &mut app.playback } else { &mut app.source_playback.clock };
         if std::mem::take(&mut clock.hidden) {
             clock.meter.resync(frame, exact);
@@ -193,6 +196,23 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         None
     };
     PreparedPicture { shown, reference }
+}
+
+/// A sequence switched under a running Program play, or a play carried here from Export's preview: what follows is
+/// counted as a play of the sequence now shown.
+fn count_the_shown_sequence(app: &mut FilmcraftApp) {
+    if let Some(sequence) = app.session.state.active_sequence
+        && app.playback.results.counts_another(app.session.document_epoch, sequence)
+    {
+        let waiting = app.playback.preroll.is_some();
+        app.playback.results.begin(app.session.document_epoch, Some(sequence), &mut app.playback.meter, waiting);
+        app.playback.meter.start(app.playback.speed);
+    }
+}
+
+/// Whether the multi-camera grid has the Program monitor to itself: its picture is not up, so nothing measures a play.
+pub(crate) fn grid_alone(app: &FilmcraftApp) -> bool {
+    app.ui.program.multicam && !app.ui.fullscreen_program && !app.session.state.multicam_view.show_preview
 }
 
 /// Show a prepared frame and the controls that act on its canvas.
@@ -679,6 +699,11 @@ fn picture_content(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, data: 
         return;
     }
     let preview = app.session.state.multicam_view.show_preview;
+    if !preview && app.playback.playing {
+        count_the_shown_sequence(app);
+        // as for a hidden window: what passes with no picture to show is not dropped
+        app.playback.hidden = true;
+    }
     // The grid and the preview are two equal cells the area's height, a tight gap apart, as production's.
     let app = std::cell::RefCell::new(app);
     Row::new().fill().gap(Gap::Tight).show_at(ui, area, |ui, _| {

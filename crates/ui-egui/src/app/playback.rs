@@ -46,6 +46,11 @@ impl FilmcraftApp {
         }
         // A loop restart keeps counting into the same meter.
         if !self.playback.playing || self.playback.speed != speed {
+            // Export's preview shows its pictures elsewhere: nothing is counted for the sequence, whose status keeps
+            // telling its last Program play, unless the play goes on into Edit and the Program monitor shows it.
+            let sequence = self.session.state.active_sequence.filter(|_| self.ui.mode != state::Mode::Export);
+            let waiting = self.playback.preroll.is_some();
+            self.playback.results.begin(self.session.document_epoch, sequence, &mut self.playback.meter, waiting);
             self.playback.meter.start(speed);
         }
         self.playback.playing = true;
@@ -134,7 +139,10 @@ impl FilmcraftApp {
         self.playback.tts_preview = false;
         self.playback.stop_at = None;
         self.playback.rest_at = None;
-        self.playback.preroll = None;
+        // Before the clock starts, a picture that is not up yet is not a dropped frame.
+        if self.playback.preroll.take().is_some() {
+            self.playback.meter.discard_current();
+        }
         self.playback.meter.finish();
         self.frames.stop_prefetch();
         if let Some(a) = self.audio.as_mut() {

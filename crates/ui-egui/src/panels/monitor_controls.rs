@@ -14,6 +14,7 @@ use filmcraft_project::marked_end;
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::frames::PlaybackHealth;
 use crate::panels::monitor::Which;
 use crate::panels::monitor_time::StripCtx;
 use crate::panels::monitor_view::{self, ZOOMS};
@@ -279,48 +280,55 @@ fn duration_text(strip: &StripCtx) -> Text {
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted)
 }
 
-/// The playback status badge: its words, or in the compact form a mark that says the same without colour. Either way
-/// the translated status is the tooltip.
-fn playback_status(compact: bool, dropped: bool) -> craft::ui::display::Badge {
-    use craft::theme::variant::Emphasis;
-    use craft::ui::display::Badge;
-    use craft::ui::style::Variant;
-
-    let (label, mark, tone) = status_label(dropped);
-    Badge::new(if compact { mark } else { label }).tooltip(label).variant(Variant::look(Emphasis::Soft, tone))
+/// The playback status mark, a dot in the status's colour. Its shape says the status without the colour: full while every
+/// frame shows, a ring around a point once frames were dropped, and an empty ring while most of them are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft::ui::contract::MemoProps)]
+enum PlaybackDot {
+    Full,
+    Pointed,
+    Empty,
 }
 
-/// The translated status, its compact mark and its tone.
-fn status_label(dropped: bool) -> (&'static str, &'static str, craft::theme::variant::Tone) {
+/// The dot's radius as a share of the icon's square.
+const DOT_RADIUS: f32 = 0.3;
+/// The radius of the point inside the ring as a share of the icon's square.
+const DOT_POINT: f32 = 0.12;
+
+impl craft::ui::primitives::Glyph for PlaybackDot {
+    fn paint(&self, painter: &egui::Painter, tokens: &craft::ui::style::UiTokens, rect: egui::Rect, color: egui::Color32, _: bool) {
+        let side = rect.width().min(rect.height());
+        if *self == PlaybackDot::Full {
+            painter.circle_filled(rect.center(), side * DOT_RADIUS, color);
+            return;
+        }
+        painter.circle_stroke(rect.center(), side * DOT_RADIUS, egui::Stroke::new(tokens.stroke.medium, color));
+        if *self == PlaybackDot::Pointed {
+            painter.circle_filled(rect.center(), side * DOT_POINT, color);
+        }
+    }
+}
+
+/// The playback status: a dot whose accessible name and tooltip are the translated status, of the running play while
+/// `playing`, else of the last one.
+fn playback_status(health: PlaybackHealth, playing: bool) -> craft::ui::display::Icon<'static> {
     use craft::theme::variant::Tone;
-    if dropped { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) }
-}
+    use craft::ui::primitives::IconSpec;
 
-/// The width the status slot needs: that of the wider of the two statuses in the form shown, so the slot keeps its
-/// size through Play, drops and Stop and a long translation is not cut.
-fn status_width(ui: &egui::Ui, compact: bool) -> f32 {
-    [false, true].into_iter().map(|dropped| playback_status(compact, dropped).measure_in(ui, craft::behavior::Proposal::Ideal).x).fold(0.0, f32::max)
-}
-
-/// Whether the words of the status fit the first line of the bar, beside the time field `field` wide and the
-/// duration, in a bar `room` wide.
-fn status_fits(ui: &egui::Ui, room: f32, field: f32, strip: &StripCtx) -> bool {
-    let env = craft::ui::runtime::env::Env::of(ui);
-    let tokens = env.tokens.tokens();
-    let duration = duration_text(strip).measure_in(ui, craft::behavior::Proposal::Ideal).x;
-    let needed = field + tokens.space.gap.item + status_width(ui, false) + tokens.space.gap.item + duration + 2.0 * tokens.space.pad.regular;
-    room >= needed
+    let (now, last, dot, tone) = match health {
+        PlaybackHealth::InTime => (tl!("Playing in time"), tl!("Last play: in time"), &PlaybackDot::Full, Tone::Good),
+        PlaybackHealth::Dropping => (tl!("Dropping frames"), tl!("Last play: dropped frames"), &PlaybackDot::Pointed, Tone::Warn),
+        PlaybackHealth::DroppingMost => (tl!("Dropping most frames"), tl!("Last play: dropped most frames"), &PlaybackDot::Empty, Tone::Bad),
+    };
+    let label = if playing { now } else { last };
+    craft::ui::display::Icon::new(IconSpec::glyph(dot)).label(label).tone(tone)
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
 /// and the view choices between them, on a centred line of their own when the three do not fit one line. The Program
-/// bar also holds the playback status in a slot after the current time, in words where they fit beside the time and the
-/// duration and as a mark otherwise. It stands close under the picture and over the strip, as production's controls
-/// row did, so the picture keeps its height.
+/// bar also holds the playback status, a dot, in a slot after the current time: that of the running play, and after Stop
+/// that of the sequence's last play. It stands close under the picture and
+/// over the strip, as production's controls row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
-    // Use the whole bar width, including during the bar's group measurement pass.
-    let room = ui.available_width();
-    let mut compact = false;
     let mut slot = None;
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
         BarGroup::Start => {
@@ -328,21 +336,24 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             if which == Which::Program {
                 // Keep the row the same size through Play, drops and Stop. Reflowing the
                 // bar on Stop costs a layout pass while the audio meters are settling.
-                compact = !status_fits(ui, room, field.x, strip);
-                slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(status_width(ui, compact), field.y)));
+                let dot = playback_status(PlaybackHealth::default(), true).measure_in(ui, craft::behavior::Proposal::Ideal).x;
+                slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(dot, field.y)));
             }
         }
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),
     });
-    if let Some(rect) = slot
-        && app.program_playing()
-    {
-        let dropped = app.playback.meter.counts().1 > 0;
-        let badge = playback_status(compact, dropped).show_at(ui, rect);
-        if compact {
-            // the mark is all it draws; the accessible name is the status
-            ui.ctx().accesskit_node_builder(badge.id, |node| node.set_label(status_label(dropped).0.to_owned()));
+    if let Some(rect) = slot {
+        let playing = app.program_playing();
+        let health = if playing {
+            // a play nothing measures is not said to be in time
+            (!crate::panels::monitor::grid_alone(app)).then(|| app.playback.meter.health())
+        } else {
+            let sequence = app.session.state.active_sequence;
+            sequence.and_then(|sequence| app.playback.results.last(app.session.document_epoch, sequence, &app.playback.meter))
+        };
+        if let Some(health) = health {
+            playback_status(health, playing).show_at(ui, rect);
         }
     }
 }
