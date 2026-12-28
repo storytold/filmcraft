@@ -855,3 +855,33 @@ fn move_insert_takes_its_automation_along_and_undoes_in_one_step() {
         assert!(s.execute("mixer.moveInsert", json!({"strip": strip, "from": 1, "to": 1})).is_err());
     }
 }
+
+/// Every sequence's Mix is one strip id: reordering another sequence's inserts must not move the
+/// samples of the pass recording in this one.
+#[test]
+fn a_recording_pass_ignores_insert_edits_in_another_sequence() {
+    let mut s = demo();
+    let recorded = s.state.active_sequence.unwrap();
+    for _ in 0..2 {
+        s.execute("mixer.addInsert", json!({"strip": "Mix", "effect": "hard_limiter"})).unwrap();
+    }
+    set_mode(&mut s, "Mix", "Latch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "Mix", "lane": "fx.0.boost", "value": 6.0, "time": sec(1.0)})).unwrap();
+    s.execute("mixer.release", json!({"strip": "Mix", "lane": "fx.0.boost", "time": sec(2.0)})).unwrap();
+
+    s.execute("file.newSequence", json!({})).unwrap();
+    assert_ne!(s.state.active_sequence, Some(recorded));
+    for _ in 0..2 {
+        s.execute("mixer.addInsert", json!({"strip": "Mix", "effect": "hard_limiter"})).unwrap();
+    }
+    s.execute("mixer.addInsert", json!({"strip": "Mix", "effect": "distortion", "slot": 0})).unwrap();
+    s.execute("mixer.moveInsert", json!({"strip": "Mix", "from": 0, "to": 1})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("mixer.removeInsert", json!({"strip": "Mix", "slot": 0})).unwrap();
+
+    s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
+    let mix = s.project.sequence(recorded).unwrap().strip(MASTER_STRIP).unwrap();
+    assert!(!mix.lane_keyframes("fx.0.boost").is_empty(), "the pass is written where it was recorded");
+    assert!(mix.lane_keyframes("fx.1.boost").is_empty(), "not to the insert after it");
+}

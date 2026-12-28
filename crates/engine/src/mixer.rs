@@ -861,8 +861,12 @@ fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
 
 /// The inserts of `strip` changed places: held controls and a recording pass's samples, named by
 /// slot, go with their insert to `new_slot`; those of an insert that left are dropped, not written
-/// to whatever takes its slot.
+/// to whatever takes its slot. A recording pass belongs to one sequence: while it runs, edits of
+/// another one leave it alone (every sequence's Mix is the same strip id).
 fn follow_inserts(s: &mut Session, strip: TrackId, new_slot: impl Fn(usize) -> Option<usize>) {
+    if s.mixrec.seq.is_some_and(|seq| s.state.active_sequence != Some(seq)) {
+        return;
+    }
     let renamed = |lane: &str| match lane.strip_prefix("fx.").and_then(|rest| rest.split_once('.')) {
         Some((slot, param)) => match slot.parse() {
             Ok(slot) => new_slot(slot).map(|slot| pm::fx_lane(slot, param)),
