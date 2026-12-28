@@ -1015,16 +1015,18 @@ fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
     a.max(1)
 }
 
-/// Start the file at its first picture (#714, #1276). The first presented picture can sit after
+/// Start the file at its first picture (#714, #1276, #7279). The first presented picture can sit after
 /// media time zero in two ways: without an edit list, a B-frame stream's first picture sits at its
 /// composition delay (two frames on an x264 MP4 written without `elst`, and on fragmented MP4s) —
 /// media time zero repeated it and the clip, which lasts the media duration, lost its last
 /// pictures; with a leading empty edit (a start offset, e.g. `-output_ts_offset`), the whole
 /// presentation begins after zero and every picture rendered one frame early against ffprobe's
 /// own timeline. The first presentation is `min pts + edit_offset` either way (an edit list that
-/// skips into the media yields a non-positive start and needs no shift). Every track moves back by
-/// the earliest start among them, video and audio alike, so the streams stay in sync and a delay
-/// between them keeps its meaning.
+/// skips into the media yields a non-positive start and needs no shift). A fragmented recording
+/// whose `tfdt` starts far from zero is the same case: the samples keep those decode times, and
+/// without this shift every request inside the clip lands before the first picture and holds it.
+/// Every track moves back by the earliest start among them, video and audio alike, so the streams
+/// stay in sync and a delay between them keeps its meaning.
 fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut [Mp4Audio]) -> Option<Tick> {
     let vi = vtrack?;
     let t = file.tracks.get(vi).filter(|t| t.timescale > 0)?;
@@ -1035,14 +1037,20 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
     let vts = i64::from(t.timescale);
     let video_start = Tick::from_rational(first, 1, vts);
     let audio_ts = |a: &Mp4Audio| file.tracks.get(a.track).map_or(1, |t| i64::from(t.timescale.max(1)));
-    // an audio track starts at its offset (a negative one only hides priming before zero)
-    let shift = audios.iter().fold(video_start, |m, a| m.min(Tick::from_rational(a.offset.max(0), 1, audio_ts(a))));
+    // Packet positions are a running total from the first packet, so an audio track starts at its
+    // first sample's time plus the edit offset. A negative start only hides priming before zero.
+    // Using the edit offset alone missed a fragmented track whose `tfdt` is the start (#7279).
+    let audio_start = |a: &Mp4Audio| {
+        let first_pts = file.tracks.get(a.track).and_then(|t| t.samples.iter().map(|s| s.pts).min()).unwrap_or(0);
+        first_pts.saturating_add(a.offset)
+    };
+    let shift = audios.iter().fold(video_start, |m, a| m.min(Tick::from_rational(audio_start(a).max(0), 1, audio_ts(a))));
     if shift <= Tick::ZERO {
         return None;
     }
     for a in audios.iter_mut() {
         let d = shift.to_rational_round(1, audio_ts(a));
-        a.offset = a.offset.saturating_sub(d);
+        a.offset = audio_start(a).saturating_sub(d);
     }
     let v = if shift == video_start { first } else { shift.to_rational_round(1, vts) };
     if let Some(t) = file.tracks.get_mut(vi) {

@@ -622,3 +622,121 @@ fn apple_intermediate_codec_is_named_though_nothing_decodes_it() {
         }
     }
 }
+
+/// Walk ISO BMFF boxes in `b[lo..hi]`.
+fn boxes(b: &[u8], lo: usize, hi: usize) -> Vec<([u8; 4], usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = lo;
+    while at + 8 <= hi {
+        let n = u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let kind = b[at + 4..at + 8].try_into().unwrap();
+        assert!(n >= 8 && at + n <= hi, "box");
+        out.push((kind, at + 8, at + n));
+        at += n;
+    }
+    out
+}
+
+/// Add `video_shift` / `audio_shift` track-timescale units to every fragment `tfdt`.
+fn shift_fragment_tfdt(bytes: &mut [u8], video_shift: u64, audio_shift: u64) {
+    let len = bytes.len();
+    for (kind, p, e) in boxes(bytes, 0, len) {
+        if &kind != b"moof" {
+            continue;
+        }
+        for (kind, p, e) in boxes(bytes, p, e) {
+            if &kind != b"traf" {
+                continue;
+            }
+            let mut track = None;
+            for (kind, p, _e) in boxes(bytes, p, e) {
+                if &kind == b"tfhd" {
+                    track = Some(u32::from_be_bytes(bytes[p + 4..p + 8].try_into().unwrap()));
+                }
+                if &kind == b"tfdt" {
+                    let shift = match track {
+                        Some(1) => video_shift,
+                        Some(2) => audio_shift,
+                        other => panic!("track {other:?}"),
+                    };
+                    assert_eq!(bytes[p], 1, "tfdt version");
+                    let value = u64::from_be_bytes(bytes[p + 4..p + 12].try_into().unwrap());
+                    bytes[p + 4..p + 12].copy_from_slice(&(value + shift).to_be_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// A short fragmented MP4: eight ProRes pictures of rising luma at 25 fps, AAC tone, one fragment
+/// every two pictures. Built here; no encoder outside the tree.
+fn fragmented_prores_aac() -> Vec<u8> {
+    use filmcraft_isobmff::{FragmentedWriter, SampleEntry};
+    let mut w = FragmentedWriter::new(Vec::new(), WriterOptions::new(Brand::Mp4));
+    let v = w.add_track(TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 25)).expect("video");
+    let rate = 48_000u32;
+    let tone: Vec<f32> = (0..rate as usize / 2).map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin()).collect();
+    let mut enc = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(rate, 1, 64_000)).expect("aac");
+    let mut aus = enc.encode(&[&tone]);
+    aus.extend(enc.flush());
+    let a = w.add_track(TrackConfig::new(SampleEntry::aac(enc.audio_specific_config(), 1, rate), rate)).expect("audio");
+    let mut au = 0usize;
+    for k in 0..8u16 {
+        let mut fr = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("frame");
+        fr.y.fill(80 + 80 * k);
+        let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&fr).expect("encode");
+        w.write_sample(v, WriteSample { data: &data, duration: 1, composition_offset: 0, is_sync: true }).expect("video sample");
+        // two AAC packets per picture keeps the sound covering the pictures
+        for _ in 0..2 {
+            if let Some(packet) = aus.get(au) {
+                w.write_sample(a, WriteSample { data: packet, duration: 1024, composition_offset: 0, is_sync: true }).expect("audio sample");
+                au += 1;
+            }
+        }
+        if k % 2 == 1 {
+            w.flush_fragment().expect("fragment");
+        }
+    }
+    w.finish().expect("finish")
+}
+
+fn mean_luma(src: &Mp4Source, t: Tick) -> u32 {
+    let f = src.video_frame(FrameRequest::full(t)).expect("frame");
+    let l = f.luma8();
+    l.iter().map(|&v| u32::from(v)).sum::<u32>() / l.len().max(1) as u32
+}
+
+/// #7279: a fragmented MP4 whose fragment decode times start far from zero (a live-stream
+/// recording) kept showing the first picture while the sound played. Media time is the recording
+/// rebased to its first sample, with the picture and the sound keeping their offset.
+#[test]
+fn fragmented_mp4_starting_far_from_zero_advances_pictures_and_keeps_av_offset() {
+    let plain = fragmented_prores_aac();
+    let mut shifted = plain.clone();
+    // 3342 s, as in the report: video timescale 25, audio 48 kHz
+    shift_fragment_tfdt(&mut shifted, 3342 * 25, 3342 * 48_000);
+    let delay_v = 4u64; // 4 frames at 25 fps ≈ 0.16 s, covering the report's 0.133 s gap
+    let mut delayed_zero = plain.clone();
+    shift_fragment_tfdt(&mut delayed_zero, delay_v, 0);
+    let mut delayed_far = plain.clone();
+    shift_fragment_tfdt(&mut delayed_far, 3342 * 25 + delay_v, 3342 * 48_000);
+
+    let open = |name: &str, b: Vec<u8>| Mp4Source::open(name, b.into()).expect(name);
+    let zero = open("zero.mp4", plain);
+    let far = open("far.mp4", shifted);
+    let late_zero = open("late-zero.mp4", delayed_zero);
+    let late_far = open("late-far.mp4", delayed_far);
+
+    let pictures = |src: &Mp4Source| (0..8).map(|k| mean_luma(src, Tick::from_rational(k, 1, 25))).collect::<Vec<_>>();
+    let zero_pics = pictures(&zero);
+    assert!(zero_pics.windows(2).all(|w| w[0] < w[1]), "zero-start pictures advance: {zero_pics:?}");
+    assert_eq!(pictures(&far), zero_pics, "a far start shows the same pictures as a zero start");
+
+    let audio = |src: &Mp4Source| src.audio(0, 4_800, 48_000).expect("audio").channels;
+    assert_eq!(audio(&far), audio(&zero), "sound of a far start matches a zero start");
+
+    let late_pics = pictures(&late_zero);
+    assert_ne!(late_pics, zero_pics, "a picture delay changes which picture is shown: {late_pics:?}");
+    assert_eq!(pictures(&late_far), late_pics, "the picture/sound offset survives a far start");
+    assert_eq!(audio(&late_far), audio(&late_zero), "the delay does not move the sound");
+}
