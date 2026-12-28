@@ -1,4 +1,4 @@
-// The declarations in this file are transcribed from libva's `va/va.h`, `va/va_dec_hevc.h` and `va/va_drm.h`
+// The declarations in this file are transcribed from libva's `va/va.h`, `va/va_dec_hevc.h`, `va/va_dec_vp8.h` and `va/va_drm.h`
 // (VA-API 1.23, libva 2.23), which carry this notice:
 //
 // Copyright (c) 2007-2009 Intel Corporation. All Rights Reserved.
@@ -23,13 +23,15 @@
 // TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-//! VA-API (`va.h`, `va_dec_hevc.h`, `va_drm.h`; MIT-licensed headers by Intel) as `libva.so.2` /
-//! `libva-drm.so.2` expect it: the H.264 and HEVC decode buffers this backend fills in, the image structures it reads back
-//! through, and the entry points it calls. Written from the public header; sizes and field offsets
-//! are checked against a C compiler's by `abi_tests.rs`.
+//! VA-API (`va.h`, `va_dec_hevc.h`, `va_dec_vp8.h`, `va_drm.h`; MIT-licensed headers by Intel) as
+//! `libva.so.2` / `libva-drm.so.2` expect it: the H.264, HEVC and VP8 decode buffers this backend
+//! fills in, the image structures it reads back through, and the entry points it calls. Written
+//! from the public header; sizes and field offsets are checked against a C compiler's by
+//! `abi_tests.rs`.
 //!
 //! The structures are plain data and compile on every target, so the code that fills them in
-//! (`vaapi::h264`) is tested everywhere; only `vaapi::va` loads the library (Linux).
+//! (`vaapi::h264`, `vaapi::hevc`, `vaapi::vp8`) is tested everywhere; only `vaapi::va` loads the
+//! library (Linux).
 //!
 //! FFI module (docs/adr/0001-platform-ffi.md): plain `repr(C)` data, no logic.
 
@@ -68,9 +70,32 @@ pub const VA_INVALID_SURFACE: VASurfaceID = VA_INVALID_ID;
 pub const VAProfileH264Main: VAProfile = 6;
 pub const VAProfileH264High: VAProfile = 7;
 pub const VAProfileH264ConstrainedBaseline: VAProfile = 13;
+pub const VAProfileVP8Version0_3: VAProfile = 14;
 pub const VAProfileHEVCMain: VAProfile = 17;
 pub const VAProfileHEVCMain10: VAProfile = 18;
+pub const VAProfileVP9Profile0: VAProfile = 19;
+pub const VAProfileVP9Profile1: VAProfile = 20;
+pub const VAProfileVP9Profile2: VAProfile = 21;
+pub const VAProfileVP9Profile3: VAProfile = 22;
+pub const VAProfileAV1Profile0: VAProfile = 32;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
+
+/// Pack boolean / small fields low bit first: `(value, width)` pairs.
+pub fn pack_bits(fields: &[(u32, u32)]) -> u32 {
+    let mut v = 0u32;
+    let mut at = 0u32;
+    for &(x, w) in fields {
+        if w == 0 {
+            continue;
+        }
+        if w > 32 - at {
+            break;
+        }
+        v |= (x & ((1u64 << w) - 1) as u32) << at;
+        at += w;
+    }
+    v
+}
 
 pub const VAConfigAttribRTFormat: VAConfigAttribType = 0;
 pub const VA_RT_FORMAT_YUV420: c_uint = 0x0000_0001;
@@ -83,6 +108,7 @@ pub const VAPictureParameterBufferType: VABufferType = 0;
 pub const VAIQMatrixBufferType: VABufferType = 1;
 pub const VASliceParameterBufferType: VABufferType = 4;
 pub const VASliceDataBufferType: VABufferType = 5;
+pub const VAProbabilityBufferType: VABufferType = 13;
 
 /// `VASliceParameterBuffer*::slice_data_flag`: the whole slice is in the buffer.
 pub const VA_SLICE_DATA_FLAG_ALL: u32 = 0x00;
@@ -408,6 +434,230 @@ pub struct VAIQMatrixBufferHEVC {
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
 
+/// libva 2.23.0 `va_dec_vp9.h`: `VADecPictureParameterBufferVP9`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAPictureParameterBufferVP9 {
+    pub frame_width: u16,
+    pub frame_height: u16,
+    pub reference_frames: [VASurfaceID; 8],
+    pub pic_fields: u32,
+    pub filter_level: u8,
+    pub sharpness_level: u8,
+    pub log2_tile_rows: u8,
+    pub log2_tile_columns: u8,
+    pub frame_header_length_in_bytes: u8,
+    pub first_partition_size: u16,
+    pub mb_segment_tree_probs: [u8; 7],
+    pub segment_pred_probs: [u8; 3],
+    pub profile: u8,
+    pub bit_depth: u8,
+    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+}
+
+/// libva 2.23.0 `va_dec_vp9.h`: `VASegmentParameterVP9`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASegmentParameterVP9 {
+    pub segment_flags: u16,
+    pub filter_level: [[u8; 2]; 4],
+    pub luma_ac_quant_scale: i16,
+    pub luma_dc_quant_scale: i16,
+    pub chroma_ac_quant_scale: i16,
+    pub chroma_dc_quant_scale: i16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_vp9.h`: `VASliceParameterBufferVP9`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASliceParameterBufferVP9 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub seg_param: [VASegmentParameterVP9; 8],
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_av1.h`: `VASegmentationStructAV1`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASegmentationStructAV1 {
+    pub segment_info_fields: u32,
+    pub feature_data: [[i16; 8]; 8],
+    pub feature_mask: [u8; 8],
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_av1.h`: `VAFilmGrainStructAV1`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAFilmGrainStructAV1 {
+    pub film_grain_info_fields: u32,
+    pub grain_seed: u16,
+    pub num_y_points: u8,
+    pub point_y_value: [u8; 14],
+    pub point_y_scaling: [u8; 14],
+    pub num_cb_points: u8,
+    pub point_cb_value: [u8; 10],
+    pub point_cb_scaling: [u8; 10],
+    pub num_cr_points: u8,
+    pub point_cr_value: [u8; 10],
+    pub point_cr_scaling: [u8; 10],
+    pub ar_coeffs_y: [i8; 24],
+    pub ar_coeffs_cb: [i8; 25],
+    pub ar_coeffs_cr: [i8; 25],
+    pub cb_mult: u8,
+    pub cb_luma_mult: u8,
+    pub cb_offset: u16,
+    pub cr_mult: u8,
+    pub cr_luma_mult: u8,
+    pub cr_offset: u16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_av1.h`: `VAWarpedMotionParamsAV1`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAWarpedMotionParamsAV1 {
+    pub wmtype: u32,
+    pub wmmat: [i32; 8],
+    pub invalid: u8,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_av1.h`: `VADecPictureParameterBufferAV1`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VADecPictureParameterBufferAV1 {
+    pub profile: u8,
+    pub order_hint_bits_minus_1: u8,
+    pub bit_depth_idx: u8,
+    pub matrix_coefficients: u8,
+    pub seq_info_fields: u32,
+    pub current_frame: VASurfaceID,
+    pub current_display_picture: VASurfaceID,
+    pub anchor_frames_num: u8,
+    pub anchor_frames_list: *mut VASurfaceID,
+    pub frame_width_minus1: u16,
+    pub frame_height_minus1: u16,
+    pub output_frame_width_in_tiles_minus_1: u16,
+    pub output_frame_height_in_tiles_minus_1: u16,
+    pub ref_frame_map: [VASurfaceID; 8],
+    pub ref_frame_idx: [u8; 7],
+    pub primary_ref_frame: u8,
+    pub order_hint: u8,
+    pub seg_info: VASegmentationStructAV1,
+    pub film_grain_info: VAFilmGrainStructAV1,
+    pub tile_cols: u8,
+    pub tile_rows: u8,
+    pub width_in_sbs_minus_1: [u16; 63],
+    pub height_in_sbs_minus_1: [u16; 63],
+    pub tile_count_minus_1: u16,
+    pub context_update_tile_id: u16,
+    pub pic_info_fields: u32,
+    pub superres_scale_denominator: u8,
+    pub interp_filter: u8,
+    pub filter_level: [u8; 2],
+    pub filter_level_u: u8,
+    pub filter_level_v: u8,
+    pub loop_filter_info_fields: u8,
+    pub ref_deltas: [i8; 8],
+    pub mode_deltas: [i8; 2],
+    pub base_qindex: u8,
+    pub y_dc_delta_q: i8,
+    pub u_dc_delta_q: i8,
+    pub u_ac_delta_q: i8,
+    pub v_dc_delta_q: i8,
+    pub v_ac_delta_q: i8,
+    pub qmatrix_fields: u16,
+    pub mode_control_fields: u32,
+    pub cdef_damping_minus_3: u8,
+    pub cdef_bits: u8,
+    pub cdef_y_strengths: [u8; 8],
+    pub cdef_uv_strengths: [u8; 8],
+    pub loop_restoration_fields: u16,
+    pub wm: [VAWarpedMotionParamsAV1; 7],
+    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+}
+
+impl Default for VADecPictureParameterBufferAV1 {
+    fn default() -> Self {
+        Self {
+            profile: 0,
+            order_hint_bits_minus_1: 0,
+            bit_depth_idx: 0,
+            matrix_coefficients: 0,
+            seq_info_fields: 0,
+            current_frame: VA_INVALID_SURFACE,
+            current_display_picture: VA_INVALID_SURFACE,
+            anchor_frames_num: 0,
+            anchor_frames_list: std::ptr::null_mut(),
+            frame_width_minus1: 0,
+            frame_height_minus1: 0,
+            output_frame_width_in_tiles_minus_1: 0,
+            output_frame_height_in_tiles_minus_1: 0,
+            ref_frame_map: [VA_INVALID_SURFACE; 8],
+            ref_frame_idx: [0; 7],
+            primary_ref_frame: 7,
+            order_hint: 0,
+            seg_info: VASegmentationStructAV1::default(),
+            film_grain_info: VAFilmGrainStructAV1::default(),
+            tile_cols: 0,
+            tile_rows: 0,
+            width_in_sbs_minus_1: [0; 63],
+            height_in_sbs_minus_1: [0; 63],
+            tile_count_minus_1: 0,
+            context_update_tile_id: 0,
+            pic_info_fields: 0,
+            superres_scale_denominator: 8,
+            interp_filter: 0,
+            filter_level: [0; 2],
+            filter_level_u: 0,
+            filter_level_v: 0,
+            loop_filter_info_fields: 0,
+            ref_deltas: [0; 8],
+            mode_deltas: [0; 2],
+            base_qindex: 0,
+            y_dc_delta_q: 0,
+            u_dc_delta_q: 0,
+            u_ac_delta_q: 0,
+            v_dc_delta_q: 0,
+            v_ac_delta_q: 0,
+            qmatrix_fields: 0,
+            mode_control_fields: 0,
+            cdef_damping_minus_3: 0,
+            cdef_bits: 0,
+            cdef_y_strengths: [0; 8],
+            cdef_uv_strengths: [0; 8],
+            loop_restoration_fields: 0,
+            wm: [VAWarpedMotionParamsAV1::default(); 7],
+            va_reserved: [0; VA_PADDING_MEDIUM],
+        }
+    }
+}
+
+pub type VAPictureParameterBufferAV1 = VADecPictureParameterBufferAV1;
+
+/// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
+/// Based on va/va_dec_av1.h: VASliceParameterBufferAV1.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASliceParameterBufferAV1 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub tile_row: u16,
+    pub tile_column: u16,
+    pub tg_start: u16,
+    pub tg_end: u16,
+    pub anchor_frame_idx: u8,
+    pub tile_idx_in_tile_list: u16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// `VAImageFormat`:
+/// Based on va/va.h.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VAImageFormat {
@@ -498,6 +748,7 @@ pub type vaEndPicture = unsafe extern "C" fn(dpy: VADisplay, context: VAContextI
 pub type vaSyncSurface = unsafe extern "C" fn(dpy: VADisplay, render_target: VASurfaceID) -> VAStatus;
 pub type vaCreateImage = unsafe extern "C" fn(dpy: VADisplay, format: *mut VAImageFormat, width: c_int, height: c_int, image: *mut VAImage) -> VAStatus;
 pub type vaDestroyImage = unsafe extern "C" fn(dpy: VADisplay, image: VAImageID) -> VAStatus;
+pub type vaDeriveImage = unsafe extern "C" fn(dpy: VADisplay, surface: VASurfaceID, image: *mut VAImage) -> VAStatus;
 pub type vaGetImage =
     unsafe extern "C" fn(dpy: VADisplay, surface: VASurfaceID, x: c_int, y: c_int, width: c_uint, height: c_uint, image: VAImageID) -> VAStatus;
 pub type vaPutImage = unsafe extern "C" fn(
@@ -517,3 +768,132 @@ pub type vaMapBuffer = unsafe extern "C" fn(dpy: VADisplay, buf_id: VABufferID, 
 pub type vaUnmapBuffer = unsafe extern "C" fn(dpy: VADisplay, buf_id: VABufferID) -> VAStatus;
 /// `libva-drm.so.2`: the display of a DRM device (render node) file descriptor.
 pub type vaGetDisplayDRM = unsafe extern "C" fn(fd: c_int) -> VADisplay;
+
+// ---- DRM PRIME 2 surface export (va_drmcommon.h, va.h): the decoded picture as DMABUF objects,
+/// which a GPU importer (`VK_EXT_external_memory_dma_buf`) can take without a readback.
+///
+/// `VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2`: export a surface's underlying DMABUF objects.
+pub const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: c_uint = 0x4000_0000;
+/// `VA_EXPORT_SURFACE_READ_ONLY`: the exported objects are read (`READ_WRITE` when we may write).
+pub const VA_EXPORT_SURFACE_READ_ONLY: c_uint = 0x0001;
+/// `VA_EXPORT_SURFACE_READ_WRITE`: the decoder wrote them, the importer only reads.
+pub const VA_EXPORT_SURFACE_READ_WRITE: c_uint = 0x0003;
+/// `VA_EXPORT_SURFACE_SEPARATE_LAYERS`: one layer per plane (NV12: two, P010: two).
+pub const VA_EXPORT_SURFACE_SEPARATE_LAYERS: c_uint = 0x0004;
+
+/// One DMABUF object of an exported surface: a file descriptor the caller owns (libva does not
+/// close it), its size and the DRM format modifier the driver decoded with.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VADRMPRIMEObject {
+    pub fd: c_int,
+    pub size: u32,
+    pub drm_format_modifier: u64,
+}
+
+/// One layer of an exported surface: its DRM format and, per plane, which object holds it, the
+/// offset inside that object and the pitch in bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VADRMPRIMESurfaceLayer {
+    pub drm_format: u32,
+    pub num_planes: u32,
+    pub object_index: [u32; 4],
+    pub offset: [u32; 4],
+    pub pitch: [u32; 4],
+}
+
+/// `VADRMPRIMESurfaceDescriptor` (va_drmcommon.h): what `vaExportSurfaceHandle` fills for a
+/// surface, up to four objects and four layers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VADRMPRIMESurfaceDescriptor {
+    /// Pixel format fourcc of the whole surface (`VA_FOURCC_*`).
+    pub fourcc: u32,
+    pub width: u32,
+    pub height: u32,
+    pub num_objects: u32,
+    pub objects: [VADRMPRIMEObject; 4],
+    pub num_layers: u32,
+    pub layers: [VADRMPRIMESurfaceLayer; 4],
+}
+pub type vaExportSurfaceHandle =
+    unsafe extern "C" fn(dpy: VADisplay, surface: VASurfaceID, mem_type: c_uint, flags: c_uint, descriptor: *mut VADRMPRIMESurfaceDescriptor) -> VAStatus;
+
+// VP8 decode structures (va/va_dec_vp8.h, MIT-licensed libva).
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VABoolCoderContextVPX {
+    pub range: u8,
+    pub value: u8,
+    pub count: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VAPictureParameterBufferVP8 {
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub last_ref_frame: VASurfaceID,
+    pub golden_ref_frame: VASurfaceID,
+    pub alt_ref_frame: VASurfaceID,
+    pub out_of_loop_frame: VASurfaceID,
+    pub pic_fields: u32,
+    pub mb_segment_tree_probs: [u8; 3],
+    pub loop_filter_level: [u8; 4],
+    pub loop_filter_deltas_ref_frame: [i8; 4],
+    pub loop_filter_deltas_mode: [i8; 4],
+    pub prob_skip_false: u8,
+    pub prob_intra: u8,
+    pub prob_last: u8,
+    pub prob_gf: u8,
+    pub y_mode_probs: [u8; 4],
+    pub uv_mode_probs: [u8; 3],
+    pub mv_probs: [[u8; 19]; 2],
+    pub bool_coder_ctx: VABoolCoderContextVPX,
+    pub va_reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VAIQMatrixBufferVP8 {
+    pub quantization_index: [[u16; 6]; 4],
+    pub va_reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VAProbabilityDataBufferVP8 {
+    pub dct_coeff_probs: [[[[u8; 11]; 3]; 8]; 4],
+    pub va_reserved: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VASliceParameterBufferVP8 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub macroblock_offset: u32,
+    pub num_of_partitions: u8,
+    pub partition_size: [u32; 9],
+    pub va_reserved: [u32; 4],
+}
+
+/// Bit positions of `VAPictureParameterBufferVP8::pic_fields` (va_dec_vp8.h).
+pub mod vp8_pic_bits {
+    pub const KEY_FRAME: u32 = 0;
+    pub const VERSION: u32 = 1;
+    pub const SEGMENTATION_ENABLED: u32 = 4;
+    pub const UPDATE_MB_SEGMENTATION_MAP: u32 = 5;
+    pub const UPDATE_SEGMENT_FEATURE_DATA: u32 = 6;
+    pub const FILTER_TYPE: u32 = 7;
+    pub const SHARPNESS_LEVEL: u32 = 8;
+    pub const LOOP_FILTER_ADJ_ENABLE: u32 = 11;
+    pub const MODE_REF_LF_DELTA_UPDATE: u32 = 12;
+    pub const SIGN_BIAS_GOLDEN: u32 = 13;
+    pub const SIGN_BIAS_ALTERNATE: u32 = 14;
+    pub const MB_NO_COEFF_SKIP: u32 = 15;
+    pub const LOOP_FILTER_DISABLE: u32 = 16;
+}
