@@ -179,6 +179,11 @@ fn run_steps(s: &mut Session, name: &str, action: &Action, selection: &[ClipId])
 /// A command that cuts a clip and selects the new piece (a frame hold) hands that piece, not the
 /// part before it, to the steps after it.
 fn follow_cuts(s: &Session, before: &Project, working: &mut [ClipId]) {
+    // the selection was `working` when the command began: an equal one holds no new piece, and looking each clip up
+    // after every command takes long with thousands of them
+    if s.state.selection[..] == working[..] {
+        return;
+    }
     let (Some(q), Some(old)) = (s.active_sequence(), s.state.active_sequence.and_then(|id| before.sequence(id))) else {
         return;
     };
