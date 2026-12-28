@@ -44,11 +44,13 @@ impl Node {
 pub(crate) struct Graph {
     by_subject: HashMap<Node, Vec<(Arc<str>, Node)>>,
     next_blank: u32,
-    /// Text the triples and the prefix namespaces hold, at most [`MAX_GRAPH_BYTES`].
+    /// Text the parser handled: every triple's (a subject again for each), the prefix namespaces
+    /// and the base of each resolved reference. At most [`MAX_GRAPH_BYTES`].
     bytes: usize,
 }
 
-/// A prefix makes a few input bytes a long IRI, so the input size alone bounds nothing.
+/// A prefix or a base makes a few input bytes a long IRI to copy, hash or keep, so the input size
+/// alone bounds neither memory nor time.
 const MAX_GRAPH_BYTES: usize = 64 * 1024 * 1024;
 
 impl Graph {
@@ -71,10 +73,8 @@ impl Graph {
     }
     fn add(&mut self, s: Node, p: Arc<str>, o: Node) -> Result<(), String> {
         let text = |n: &Node| n.text().map_or(0, str::len);
-        self.charge(text(&o))?;
-        if !self.by_subject.contains_key(&s) {
-            self.charge(text(&s))?;
-        }
+        // the subject is charged though stored once: finding its entry hashes all of it
+        self.charge(text(&s).saturating_add(text(&o)))?;
         self.by_subject.entry(s).or_default().push((p, o));
         Ok(())
     }
@@ -226,7 +226,7 @@ impl Parser<'_> {
                     self.prefix_decl(g)?;
                 } else if self.starts_with_word("base") {
                     self.i += 4;
-                    self.base_decl()?;
+                    self.base_decl(g)?;
                 } else {
                     return self.err("unknown directive");
                 }
@@ -238,7 +238,7 @@ impl Parser<'_> {
                 self.prefix_decl(g)?;
             } else if self.starts_with_word("BASE") {
                 self.i += 4;
-                self.base_decl()?;
+                self.base_decl(g)?;
             } else {
                 self.triples(g)?;
                 if !self.eat(b'.') {
@@ -259,20 +259,20 @@ impl Parser<'_> {
             return self.err("expected `:` in a prefix");
         }
         self.skip_ws();
-        let iri = self.iri_ref()?;
+        let iri = self.iri_ref(g)?;
         // a long `@base` makes each short declaration retain a long namespace
         g.charge(name.len().saturating_add(iri.len()))?;
         self.prefixes.insert(name, iri);
         Ok(())
     }
 
-    fn base_decl(&mut self) -> Result<(), String> {
+    fn base_decl(&mut self, g: &mut Graph) -> Result<(), String> {
         self.skip_ws();
-        self.base = self.iri_ref()?;
+        self.base = self.iri_ref(g)?;
         Ok(())
     }
 
-    fn iri_ref(&mut self) -> Result<String, String> {
+    fn iri_ref(&mut self, g: &mut Graph) -> Result<String, String> {
         if self.peek() != Some(b'<') {
             return self.err("expected an IRI");
         }
@@ -282,6 +282,8 @@ impl Parser<'_> {
             if c == b'>' {
                 let raw = String::from_utf8_lossy(&raw).into_owned();
                 self.i += 1;
+                // resolving reads and may copy the whole base, which relative bases keep growing
+                g.charge(self.base.len())?;
                 return Ok(resolve(&self.base, &raw));
             }
             if c == b'\n' {
@@ -412,8 +414,8 @@ impl Parser<'_> {
         self.skip_ws();
         match self.peek() {
             None => self.err("unexpected end"),
-            Some(b'<') => Ok(Node::Iri(self.iri_ref()?)),
-            Some(b'"' | b'\'') => self.literal(),
+            Some(b'<') => Ok(Node::Iri(self.iri_ref(g)?)),
+            Some(b'"' | b'\'') => self.literal(g),
             Some(c) if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') && self.digit_follows(self.i + 1, c != b'.') => Ok(self.number()),
             Some(b'_') if self.s.get(self.i + 1) == Some(&b':') => {
                 self.i += 2;
@@ -495,7 +497,7 @@ impl Parser<'_> {
         Node::Literal(String::from_utf8_lossy(&self.s[start..self.i]).into_owned())
     }
 
-    fn literal(&mut self) -> Result<Node, String> {
+    fn literal(&mut self, g: &mut Graph) -> Result<Node, String> {
         let quote = self.s[self.i];
         let long = self.s.get(self.i..self.i + 3) == Some(&[quote, quote, quote]);
         self.i += if long { 3 } else { 1 };
@@ -546,7 +548,7 @@ impl Parser<'_> {
             self.i += 2;
             self.skip_ws();
             if self.peek() == Some(b'<') {
-                self.iri_ref()?;
+                self.iri_ref(g)?;
             } else {
                 self.name();
                 if self.peek() == Some(b':') {
@@ -711,8 +713,21 @@ mod tests {
             format!("<urn:s> <urn:p> x:a{} .", " , x:a".repeat(1100)),
             format!("<urn:s> {} .", "x:p 1 ; ".repeat(1100)),
             "x:s <urn:p> 1 .\n".to_owned() + &(0..1100).map(|i| format!("x:s{i} <urn:p> 1 .\n")).collect::<String>(),
+            // a long subject is work again for every object and every statement, stored once
+            format!("x:s <urn:p> 1{} .", " , 1".repeat(1100)),
+            "x:s <urn:p> 1 .\n".repeat(1100),
         ] {
             assert!(parse_into(&mut Graph::default(), &format!("{prefix}{body}"), "file:///").is_err());
+        }
+    }
+
+    /// Every reference resolved against a long base copies it, though the graph may keep nothing.
+    #[test]
+    fn references_against_a_long_base_cannot_cost_without_bound() {
+        let base = format!("@base <urn:/{}/> .\n", "n".repeat(1 << 16));
+        for more in ["@base <x/> .\n", "BASE <x>\n", "<urn:s> <urn:p> \"a\"^^<x> .\n"] {
+            assert!(parse_into(&mut Graph::default(), &format!("{base}{}", more.repeat(1100)), "file:///").is_err(), "{more}");
+            assert!(parse_into(&mut Graph::default(), &format!("{base}{}", more.repeat(10)), "file:///").is_ok(), "{more}");
         }
     }
 
