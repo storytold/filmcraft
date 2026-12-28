@@ -728,12 +728,23 @@ fn route(
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
+    one_theme_choice(id, &params)?;
     let result = route_command(app, ctx, id, params, pasted);
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
         app.show_home_without_project();
     }
     result
+}
+
+/// Refuses a theme command whose `params` make more than one choice.
+fn one_theme_choice(id: &str, params: &Value) -> Result<(), String> {
+    let given = |keys: &[&str]| keys.iter().any(|key| params.get(*key).is_some());
+    let choices = [given(&["mode"]), given(&["action"]), given(&["theme", "dark"])];
+    if id == craft::menu::THEME_COMMAND && choices.into_iter().filter(|given| *given).count() > 1 {
+        return Err(format!("`{id}` takes `mode` or `theme` with `dark`: give one of them"));
+    }
+    Ok(())
 }
 
 fn route_command(
@@ -926,12 +937,6 @@ fn route_command(
     }
     if let Some((_, code)) = LANGUAGE_IDS.iter().find(|(known, _)| *known == id) {
         return set_language(app, ctx, code, code);
-    }
-    if id == craft::menu::THEME_COMMAND {
-        let given = |keys: &[&str]| keys.iter().any(|key| params.get(*key).is_some());
-        if [given(&["mode"]), given(&["action"]), given(&["theme", "dark"])].into_iter().filter(|form| *form).count() > 1 {
-            return Err(format!("`{id}` takes `mode` or `theme` with `dark`: give one of them"));
-        }
     }
     if let Some(choice) = ThemeChoice::from_command(&as_command) {
         return match choice {

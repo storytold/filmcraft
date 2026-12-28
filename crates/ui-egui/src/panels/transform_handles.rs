@@ -523,30 +523,19 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     })
 }
 
-/// Traces the point through Corner Pin effects in reverse order, following both inputs where a mask blends them.
-fn pin_picture_at(mut effects: &[EffectInstance], mt: Tick, size: (u32, u32), mut at: Vec2) -> bool {
+/// Whether the picture shows at `at` (clip pixels) after the enabled Corner Pin `effects`, traced back from the last
+/// one. Where a mask blends the pinned picture with the one before it, the one that shows more counts.
+fn pin_picture_at(effects: &[EffectInstance], mt: Tick, size: (u32, u32), mut at: Vec2) -> bool {
     use filmcraft_render::mask::{coverage_at, prepare};
 
-    let mut pending = Vec::new();
-    while let Some((effect, earlier)) = effects.split_last() {
-        effects = earlier;
-        if !effect.enabled || effect.effect != "corner_pin" {
+    for effect in effects.iter().rev().filter(|effect| effect.enabled && effect.effect == "corner_pin") {
+        let coverage = coverage_at(&prepare(&effect.masks, mt, 1.0), at.x as f32, at.y as f32).unwrap_or(1.0);
+        if coverage < 0.5 {
             continue;
         }
-        let coverage = coverage_at(&prepare(&effect.masks, mt, 1.0), at.x as f32, at.y as f32).unwrap_or(1.0);
-        if coverage > 0.0
-            && let Some(source) = filmcraft_render::vfx::corner_pin_source(pin_points(effect, mt, size), size, at)
-        {
-            if coverage < 1.0 {
-                pending.push((earlier, at));
-            }
-            // A sample just beyond an edge still draws from the edge pixel.
-            at = Vec2::new(source.x.clamp(0.5, f64::from(size.0) - 0.5), source.y.clamp(0.5, f64::from(size.1) - 0.5));
-        } else if coverage >= 1.0 {
-            let Some((remaining, original)) = pending.pop() else { return false };
-            effects = remaining;
-            at = original;
-        }
+        let Some(source) = filmcraft_render::vfx::corner_pin_source(pin_points(effect, mt, size), size, at) else { return false };
+        // A sample just beyond an edge still draws from the edge pixel.
+        at = Vec2::new(source.x.clamp(0.5, f64::from(size.0) - 0.5), source.y.clamp(0.5, f64::from(size.1) - 0.5));
     }
     true
 }
