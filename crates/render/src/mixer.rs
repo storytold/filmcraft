@@ -124,6 +124,21 @@ impl LiveMix {
         self.active.store(!g.is_empty(), Ordering::Release);
         self.changed();
     }
+    /// Renames the held lanes of `strip` as `new_name` says, dropping those it gives no name
+    /// (inserts changed places or left).
+    pub fn remap_lanes(&self, strip: TrackId, new_name: impl Fn(&str) -> Option<String>) {
+        let mut g = lock(&self.overrides);
+        *g = std::mem::take(&mut *g)
+            .into_iter()
+            .filter_map(|((s, lane), o)| {
+                let lane = if s == strip { new_name(&lane)? } else { lane };
+                Some(((s, lane), o))
+            })
+            .collect();
+        self.active.store(!g.is_empty(), Ordering::Release);
+        drop(g);
+        self.changed();
+    }
     pub fn clear_all(&self) {
         lock(&self.overrides).clear();
         self.active.store(false, Ordering::Release);

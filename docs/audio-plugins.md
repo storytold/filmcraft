@@ -71,6 +71,15 @@ Values are shown in the plug-in's own units:
   on a computer without the plug-in. Keyframes are in these numbers, so a ramp in dB is linear in
   dB.
 
+## Changing the order of effects
+
+Effects and inserts are processed from first to last. In Effect Controls, drag an effect by the
+handle on its header, or right-click the header and choose **Move Up** or **Move Down**; the
+intrinsic effects (Motion, Opacity, Volume…) keep their places. In the Audio Track Mixer (tracks,
+submixes and the Mix), drag a filled slot to another one, or right-click it for the same two
+commands. Keyframes, automation and open editors stay with their effect, and each move is one undo
+step. Scripts use `effects.move` and `mixer.moveInsert`.
+
 ## The plug-in's own editor
 
 On Linux with an X11 display (XWayland included), a CLAP, VST3 or LV2 plug-in that has an X11

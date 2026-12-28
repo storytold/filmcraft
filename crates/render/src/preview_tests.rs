@@ -426,3 +426,17 @@ fn a_plug_in_on_the_mix_is_part_of_the_audio_preview_key() {
     filmcraft_project::plugin::set_scanned(Vec::new());
     assert_ne!(installed, missing, "installing the plug-in is other audio");
 }
+
+#[test]
+fn the_order_of_a_clips_effects_is_part_of_the_preview_key() {
+    let (mut p, _, ocean, seq) = setup();
+    let clip = place(&mut p, seq, 0, ocean, 0, 48);
+    add_fx(&mut p, seq, clip, "gaussian_blur");
+    add_fx(&mut p, seq, clip, "tint");
+    let key = |p: &Project| by_frame(&video_segments(p, seq), 0);
+    let before = key(&p);
+    let effects = &mut p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects;
+    let n = effects.len();
+    effects.swap(n - 2, n - 1);
+    assert_ne!(key(&p), before);
+}

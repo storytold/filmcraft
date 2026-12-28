@@ -1626,6 +1626,7 @@ impl Session {
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
         self.bump_edit(restored.is_some());
+        mixer::follow_history(self, &cur);
         (label, cur, origin, restored)
     }
 

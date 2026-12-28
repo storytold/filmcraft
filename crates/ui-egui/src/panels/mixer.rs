@@ -336,6 +336,9 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
     use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
     use craft::ui::menu::{Menu, MenuItem};
 
+    // where each filled slot is, and the drag that ended on this pass
+    let mut slots: Vec<(usize, f32)> = Vec::new();
+    let mut dropped: Option<(usize, egui::Pos2)> = None;
     for slot in 0..filmcraft_project::mixer::MAX_INSERTS {
         let effect = tr.effects.get(slot);
         let slot_key = format!("{key}.fx.{slot}");
@@ -349,10 +352,35 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
             slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
         }
         let opener = slot_face.show(ui);
+        // A slot that can be dragged takes the pointer itself: its menu then opens on the click's release, so the
+        // press that starts a drag opens nothing over the slots it is dragged to.
+        let movable = effect.is_some() && tr.effects.len() > 1;
+        let pointer = movable.then(|| ui.interact(opener.response.rect, opener.response.id.with("reorder"), egui::Sense::click_and_drag()));
+        if effect.is_some() {
+            slots.push((slot, opener.response.rect.top()));
+        }
+        if let Some(pointer) = &pointer {
+            if let Some(at) = super::effect_order::dropped_at(ui, pointer) {
+                dropped = Some((slot, at));
+            }
+            let up = slot.checked_sub(1);
+            let down = Some(slot + 1).filter(|down| *down < tr.effects.len());
+            Menu::context(tl!("Effect slot"), &opener.response).opened_by(pointer, Trigger::Context).show(ui, |ui, _| {
+                if let Some(to) = up
+                    && MenuItem::new(tl!("Move Up")).automation_key(format!("{slot_key}.moveUp")).show(ui).ran
+                {
+                    cx.cmd("mixer.moveInsert", json!({"strip": id.0, "from": slot, "to": to}));
+                }
+                if let Some(to) = down
+                    && MenuItem::new(tl!("Move Down")).automation_key(format!("{slot_key}.moveDown")).show(ui).ran
+                {
+                    cx.cmd("mixer.moveInsert", json!({"strip": id.0, "from": slot, "to": to}));
+                }
+            });
+        }
+        let double = opener.clicks >= 2 || pointer.as_ref().is_some_and(|p| p.double_clicked());
         // the plug-in's own editor when it has one, else the generic one
-        if opener.clicks >= 2
-            && let Some(effect) = effect
-        {
+        if double && let Some(effect) = effect {
             let target = super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot };
             if filmcraft_project::plugin::is_plugin_id(&effect.effect) && super::plugin_editor::unavailable(&effect.effect).is_none() {
                 super::plugin_editor::open(app, ui.ctx(), &target);
@@ -360,7 +388,18 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                 super::audio_fx_editor::open(app, ui.ctx(), target);
             }
         }
-        Menu::new(tl!("Effect slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        let menu_id = opener.response.id.with("menu");
+        let mut open = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+        let mut menu = Menu::new(tl!("Effect slot"));
+        menu = match &pointer {
+            Some(pointer) => {
+                // the second click of a double click opens the editor, not the menu
+                open = !double && (open || pointer.clicked() || opener.response.clicked());
+                menu.opened_by(&opener.response, Trigger::Manual).open(craft::ui::contract::Bind::bound(&mut open))
+            }
+            None => menu.opened_by(&opener.response, Trigger::Click),
+        };
+        menu.show(ui, |ui, _| {
             if let Some(effect) = effect {
                 if super::audio_fx_editor::can_edit_insert(&effect.effect)
                     && MenuItem::new(tl!("Edit…")).automation_key(format!("{slot_key}.edit")).show(ui).ran
@@ -410,6 +449,15 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                 MenuItem::new(tl!("Fill the slots above first")).enabled(false).show(ui);
             }
         });
+        ui.data_mut(|d| d.insert_temp(menu_id, open));
+    }
+    // the strip's column only: a drop beside it moves nothing
+    if let Some((from, at)) = dropped
+        && ui.min_rect().x_range().contains(at.x)
+        && let Some(to) = super::effect_order::drop_target(slots.iter().copied(), at.y)
+        && to != from
+    {
+        cx.cmd("mixer.moveInsert", json!({"strip": id.0, "from": from, "to": to}));
     }
 }
 

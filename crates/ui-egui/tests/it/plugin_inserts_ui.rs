@@ -537,18 +537,81 @@ fn a_window_on_one_of_two_like_inserts_keeps_it_and_its_touched_lane() {
 fn removing_one_of_two_identical_inserts_closes_the_window_on_it() {
     let listed = Listed::new();
     let id = listed.id.as_str();
+    // the edited twin leaves, or the other one does and it cannot be told which
+    for removed in [1, 0] {
+        let mut d = <Driver as crate::support::Launch>::demo_snap_off();
+        d.ok("ui.set", json!({"workspace": "Audio"}));
+        d.frames(3);
+        d.click("mixer.showEffects");
+        d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+        d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+        d.frames(3);
+        let slot = d.element("mixer.A1.fx.1").expect("the second slot");
+        let before = windows();
+        d.ok("ui.click", json!({"x": slot[0] + slot[2] / 2.0, "y": slot[1] + slot[3] / 2.0, "count": 2}));
+        d.frames(3);
+        let w = opened(before);
+        w.events.begin(1);
+        w.events.value(1, 0.25);
+        d.frames(2);
+        d.exec("mixer.removeInsert", json!({"strip": "A1", "slot": removed}));
+        d.frames(2);
+        assert!(w.dropped.load(Ordering::SeqCst), "not moved to its twin");
+        let session = &d.harness.state().session;
+        let strip = session.active_sequence().unwrap().audio_tracks[0].id;
+        for slot in 0..2 {
+            assert!(session.previews.live.get(strip, &format!("fx.{slot}.1")).is_none(), "removed {removed}: slot {slot} still held");
+        }
+    }
+}
+
+#[test]
+fn a_moved_effect_keeps_its_open_parameters_and_editor_window() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let (mut d, clip) = Driver::with_clip_plugin(id);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "hard_limiter"}));
+    d.frames(3);
+    d.click("effectControls.effect.hard_limiter.twirl");
+    let section = format!("effectControls.effect.{id}.parameters");
+    d.click(&format!("{section}.twirl"));
+    let row = format!("effectControls.{id}.0");
+    assert!(d.has(&row));
+    d.click(&format!("effectControls.effect.{id}.openEditor"));
+    let w = opened(0);
+    let (from, to) = (d.clip_index(clip, id), d.clip_index(clip, "hard_limiter"));
+    d.exec("effects.move", json!({"clip": clip, "from": from, "to": to}));
+    d.frames(3);
+    assert_eq!(d.clip_index(clip, id), to);
+    assert!(d.has(&row), "still open: {:?}", d.ids("effectControls."));
+    assert!(!w.dropped.load(Ordering::SeqCst), "the window follows its effect");
+    w.events.value(1, 0.25);
+    d.frames(40);
+    assert!((d.value(clip, id, "1") - -45.0).abs() < 1e-9, "{}", d.value(clip, id, "1"));
+}
+
+#[test]
+fn a_moved_insert_keeps_its_editor_window() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
     let mut d = <Driver as crate::support::Launch>::demo_snap_off();
     d.ok("ui.set", json!({"workspace": "Audio"}));
     d.frames(3);
     d.click("mixer.showEffects");
-    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
-    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
+    d.pick_plugin("A1", id);
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "hard_limiter"}));
     d.frames(3);
-    let slot = d.element("mixer.A1.fx.1").expect("the second slot");
+    let slot = d.element("mixer.A1.fx.0").expect("the filled slot");
     d.ok("ui.click", json!({"x": slot[0] + slot[2] / 2.0, "y": slot[1] + slot[3] / 2.0, "count": 2}));
     d.frames(3);
     let w = opened(0);
-    d.exec("mixer.removeInsert", json!({"strip": "A1", "slot": 1}));
-    d.frames(2);
-    assert!(w.dropped.load(Ordering::SeqCst), "not moved to its twin");
+    assert!(d.element("mixer.A1.fx.0.bypass").is_none(), "the double click left no menu over the editor");
+    d.exec("mixer.moveInsert", json!({"strip": "A1", "from": 0, "to": 1}));
+    d.frames(3);
+    assert!(!w.dropped.load(Ordering::SeqCst));
+    w.events.begin(1);
+    w.events.value(1, 0.25);
+    w.events.end(1);
+    d.frames(3);
+    assert_eq!(d.inserts("A1")[1]["params"]["1"].as_f64(), Some(-45.0), "{:?}", d.inserts("A1"));
 }

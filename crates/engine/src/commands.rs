@@ -3946,6 +3946,35 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"applied": applied}))
         }),
+        cmd!("effects.move", "Move Effect", [], None, r#"{"clip":id,"from":n,"to":n}"#, has_seq, |s, p| {
+            const CMD: &str = "effects.move";
+            let c = clip_p(p, "clip").ok_or_else(|| bad(CMD, "need `clip`"))?;
+            let from = u64_p(p, "from").ok_or_else(|| bad(CMD, "need `from` (effect index)"))? as usize;
+            let to = u64_p(p, "to").ok_or_else(|| bad(CMD, "need `to` (effect index)"))? as usize;
+            let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+            // intrinsic effects (Motion, Opacity, Volume…) keep their places
+            let movable: Vec<usize> = (0..effects.len()).filter(|&i| !effects.get(i).and_then(|e| e.def()).is_some_and(|d| d.intrinsic)).collect();
+            let order =
+                moved_order(effects.len(), &movable, from, to).ok_or_else(|| bad(CMD, "`from` and `to` must be different standard effects of the clip"))?;
+            let reordered: Vec<_> = order.iter().filter_map(|&i| effects.get(i).cloned()).collect();
+            let now_at = |old: usize| order.iter().position(|&i| i == old);
+            let selected = s.state.selected_effect.as_ref().filter(|e| e.clip == c).and_then(|e| e.index(&effects)).and_then(now_at);
+            let mask = s.state.selected_mask.filter(|m| m.clip == c).and_then(|m| Some((m, now_at(m.effect)?)));
+            let new = reordered.clone();
+            s.edit_sequence("Move Effect", move |q, _, _| {
+                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                it.effects = new;
+                Ok(())
+            })?;
+            if let Some(i) = selected {
+                s.state.selected_effect = crate::EffectSel::of(c, &reordered, i);
+            }
+            if let Some((mut m, i)) = mask {
+                m.effect = i;
+                s.state.selected_mask = Some(m);
+            }
+            Ok(Value::Null)
+        }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
@@ -5400,6 +5429,25 @@ fn transition_ids_p(v: &Value) -> Option<Vec<TransitionId>> {
         Value::Array(a) => a.iter().map(|x| x.as_u64().map(TransitionId)).collect(),
         x => x.as_u64().map(|i| vec![TransitionId(i)]),
     }
+}
+
+/// The order of a chain of `len` effects after the one at `from` moves to where `to` is, among the
+/// `movable` indices: entry `i` is the old index of the effect now at `i`. `None` when either end is
+/// not movable or they are the same.
+pub(crate) fn moved_order(len: usize, movable: &[usize], from: usize, to: usize) -> Option<Vec<usize>> {
+    let a = movable.iter().position(|&i| i == from)?;
+    let b = movable.iter().position(|&i| i == to)?;
+    if a == b {
+        return None;
+    }
+    let mut moved = movable.to_vec();
+    let item = moved.remove(a);
+    moved.insert(b, item);
+    let mut order: Vec<usize> = (0..len).collect();
+    for (&place, old) in movable.iter().zip(moved) {
+        *order.get_mut(place)? = old;
+    }
+    Some(order)
 }
 
 /// `effects.select`: the effect selected in Effect Controls (`effect`: index, or the id of the

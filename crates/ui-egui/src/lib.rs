@@ -223,6 +223,8 @@ pub struct FilmcraftApp {
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// The open plug-in editor windows.
     pub(crate) plugin_editors: panels::plugin_editor::Editors,
+    /// The project as last seen by [`panels::effect_order::follow`].
+    pub(crate) effect_order: Option<panels::effect_order::Seen>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
     pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the

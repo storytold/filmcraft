@@ -13,6 +13,7 @@ pub mod color_dialogs;
 pub(crate) mod command_forms;
 pub mod dialogs;
 pub mod effect_controls;
+pub(crate) mod effect_order;
 pub mod effects;
 pub mod essential_sound;
 pub mod events;

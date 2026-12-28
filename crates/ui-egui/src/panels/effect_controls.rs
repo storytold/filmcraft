@@ -383,6 +383,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             // zoom would leave the keyframe behind the pointer.
             let still = ui.input(|i| i.pointer.any_down());
             let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
+            // where each effect's section starts, and the drag that ended on this pass
+            let mut sections: Vec<(ClipId, usize, f32)> = Vec::new();
+            let mut dropped: Option<(ClipId, usize, egui::Pos2)> = None;
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
                 .playhead(lane_playhead)
                 .list_width(list)
@@ -397,6 +400,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         let Some(index) = build.infos.iter().position(|row| row.key == key) else { continue };
                         let Some(content) = build.content.get(index) else { continue };
                         match content {
+                            rows::RowContent::Group { effect } if matches!(cell, Cell::Trailing) => {
+                                if item.effects.get(*effect).and_then(|e| e.def()).is_some_and(|d| !d.intrinsic) {
+                                    sections.push((*clip, *effect, ui.max_rect().top()));
+                                }
+                                if let Some(at) = crate::panels::effect_order::handle(ui, item, *effect) {
+                                    dropped = Some((*clip, *effect, at));
+                                }
+                            }
                             rows::RowContent::CustomSetup { effect } if matches!(cell, Cell::Content) => {
                                 if let Some(e) = item.effects.get(*effect) {
                                     rows::custom_setup_row(app, ui, *clip, *effect, &e.effect);
@@ -448,6 +459,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     }
                 });
             keyframes.set(Some(Keyframes { area, shown, view, lanes: lanes_rect, playhead: lane_playhead }));
+            if let Some((clip, from, at)) = dropped
+                && rect.contains(at)
+                && let Some((_, item, _)) = clips.iter().find(|(c, _, _)| *c == clip)
+                && let Some(to) = crate::panels::effect_order::section_at(item, sections.iter().filter(|s| s.0 == clip).map(|s| (s.1, s.2)), at.y)
+                && to != from
+                && let Err(err) = app.session.execute("effects.move", json!({"clip": clip.0, "from": from, "to": to}))
+            {
+                app.ui.status = err.to_string();
+            }
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }

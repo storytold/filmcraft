@@ -304,7 +304,19 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
+    let (up, down) = if def.intrinsic { (None, None) } else { crate::panels::effect_order::neighbours(it, *idx) };
+    let mut move_to = None;
     Menu::context(effect_text(&effect.effect, def.name), &out.items.response).show(ui, |ui, _| {
+        if let Some(up) = up
+            && MenuItem::new(tl!("Move Up")).automation_key(format!("effectControls.effect.{}.moveUp", effect.effect)).show(ui).ran
+        {
+            move_to = Some(up);
+        }
+        if let Some(down) = down
+            && MenuItem::new(tl!("Move Down")).automation_key(format!("effectControls.effect.{}.moveDown", effect.effect)).show(ui).ran
+        {
+            move_to = Some(down);
+        }
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
@@ -330,6 +342,11 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     }
     if let Some(name) = apply_preset
         && let Err(err) = app.session.execute("presets.applyEffect", json!({"clip": clip.0, "index": idx, "preset": name}))
+    {
+        app.ui.status = err.to_string();
+    }
+    if let Some(to) = move_to
+        && let Err(err) = app.session.execute("effects.move", json!({"clip": clip.0, "from": idx, "to": to}))
     {
         app.ui.status = err.to_string();
     }

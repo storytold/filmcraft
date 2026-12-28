@@ -32,6 +32,7 @@ fn set_mode(s: &mut Session, strip: &str, mode: &str) {
 fn every_mixer_command_is_registered_with_a_label() {
     for id in [
         "mixer.inspect",
+        "mixer.moveInsert",
         "mixer.setStrip",
         "mixer.setValue",
         "mixer.touch",
@@ -786,5 +787,71 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
     let params = find_command("sequence.applyAudioTransition").unwrap().params;
     for key in ["\"edge\"", "\"params\"", "\"reverse\"", "constant_power"] {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
+    }
+}
+
+/// A recording pass's samples follow their insert when slots shift, by command or undo.
+#[test]
+fn recorded_samples_follow_their_insert_to_its_new_slot() {
+    for how in ["remove", "move", "add", "undo"] {
+        let mut s = demo();
+        for effect in ["parametric_eq", "hard_limiter"] {
+            s.execute("mixer.addInsert", json!({"strip": "A1", "effect": effect})).unwrap();
+        }
+        set_mode(&mut s, "A1", "Latch");
+        if how == "undo" {
+            s.execute("mixer.removeInsert", json!({"strip": "A1", "slot": 0})).unwrap();
+        }
+        let from = if how == "undo" { 0 } else { 1 };
+        s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+        s.execute("mixer.touch", json!({"strip": "A1", "lane": format!("fx.{from}.boost"), "value": 6.0, "time": sec(1.0)})).unwrap();
+        match how {
+            "remove" => s.execute("mixer.removeInsert", json!({"strip": "A1", "slot": 0})),
+            "move" => s.execute("mixer.moveInsert", json!({"strip": "A1", "from": 1, "to": 0})),
+            "add" => s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "distortion", "slot": 0})),
+            _ => s.execute("edit.undo", json!({})),
+        }
+        .unwrap();
+        s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+        let keyed: Vec<_> = a1(&s).effects.iter().filter(|e| e.params.get("boost").is_some_and(|p| p.is_animated())).map(|e| e.effect.clone()).collect();
+        assert_eq!(keyed, ["hard_limiter"], "{how}");
+    }
+}
+
+#[test]
+fn move_insert_takes_its_automation_along_and_undoes_in_one_step() {
+    let mut s = demo();
+    for strip in ["A1", "Mix"] {
+        for effect in ["hard_limiter", "parametric_eq", "distortion"] {
+            s.execute("mixer.addInsert", json!({"strip": strip, "effect": effect})).unwrap();
+        }
+        let chain = |s: &mut Session| {
+            let m = s.execute("mixer.inspect", json!({})).unwrap();
+            let t = m["strips"].as_array().unwrap().iter().find(|t| t["ref"] == strip).unwrap().clone();
+            t["inserts"].as_array().unwrap().iter().map(|e| (e["effect"].as_str().unwrap().to_owned(), e["postFader"] == true)).collect::<Vec<_>>()
+        };
+        s.execute("mixer.setInsert", json!({"strip": strip, "slot": 0, "postFader": true})).unwrap();
+        s.execute("mixer.setKeyframe", json!({"strip": strip, "lane": "fx.0.boost", "value": 3.0, "time": sec(1.0)})).unwrap();
+        let held = sec(1.0);
+        let lane_keys = |s: &Session, slot: usize| {
+            let q = s.active_sequence().unwrap();
+            let id = if strip == "Mix" { MASTER_STRIP } else { q.audio_tracks[0].id };
+            q.strip(id).unwrap().effects[slot].params.get("boost").map_or(0, |p| p.keyframes.iter().filter(|k| k.time.0 == held).count())
+        };
+        assert_eq!(lane_keys(&s, 0), 1);
+        let id = if strip == "Mix" { MASTER_STRIP } else { a1(&s).id };
+        s.previews.live.hold(id, "fx.0.boost", 5.0);
+        let before = chain(&mut s);
+        s.execute("mixer.moveInsert", json!({"strip": strip, "from": 0, "to": 2})).unwrap();
+        assert_eq!(chain(&mut s), [before[1].clone(), before[2].clone(), before[0].clone()], "{strip}");
+        assert_eq!(lane_keys(&s, 2), 1, "{strip}: the automation moved with its effect");
+        assert_eq!(s.previews.live.get(id, "fx.2.boost").map(|o| o.value), Some(5.0), "{strip}");
+        assert!(s.previews.live.get(id, "fx.0.boost").is_none(), "{strip}");
+        s.previews.live.clear_all();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(chain(&mut s), before, "{strip}");
+        assert_eq!(lane_keys(&s, 0), 1, "{strip}");
+        assert!(s.execute("mixer.moveInsert", json!({"strip": strip, "from": 0, "to": 3})).is_err());
+        assert!(s.execute("mixer.moveInsert", json!({"strip": strip, "from": 1, "to": 1})).is_err());
     }
 }

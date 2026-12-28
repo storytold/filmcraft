@@ -859,6 +859,61 @@ fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     Value::Object(m)
 }
 
+/// The inserts of `strip` changed places: held controls and a recording pass's samples, named by
+/// slot, go with their insert to `new_slot`; those of an insert that left are dropped, not written
+/// to whatever takes its slot.
+fn follow_inserts(s: &mut Session, strip: TrackId, new_slot: impl Fn(usize) -> Option<usize>) {
+    let renamed = |lane: &str| match lane.strip_prefix("fx.").and_then(|rest| rest.split_once('.')) {
+        Some((slot, param)) => match slot.parse() {
+            Ok(slot) => new_slot(slot).map(|slot| pm::fx_lane(slot, param)),
+            Err(_) => Some(lane.to_owned()),
+        },
+        None => Some(lane.to_owned()),
+    };
+    s.previews.live.remap_lanes(strip, renamed);
+    s.mixrec.gestures.retain_mut(|g| {
+        if g.strip != strip {
+            return true;
+        }
+        let Some(lane) = renamed(&g.lane) else { return false };
+        g.lane = lane;
+        true
+    });
+}
+
+/// [`follow_inserts`] after undo or redo restored another project than `before`: inserts are told
+/// by their settings; in a chain of the same length, one that changed stays in its slot.
+pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Project) {
+    let Some(id) = s.state.active_sequence else { return };
+    let (Some(old), Some(new)) = (before.sequence(id), s.project.sequence(id)) else { return };
+    let strips = old.all_tracks().chain(&old.submix_tracks).map(|t| t.id).chain([MASTER_STRIP]);
+    let changed: Vec<_> = strips
+        .filter_map(|strip| {
+            let (was, now) = (old.strip(strip)?.effects.clone(), new.strip(strip)?.effects.clone());
+            (was != now).then_some((strip, was, now))
+        })
+        .collect();
+    for (strip, was, now) in changed {
+        let mut taken = vec![false; now.len()];
+        let mut places: Vec<Option<usize>> = was
+            .iter()
+            .map(|e| {
+                let at = now.iter().enumerate().position(|(i, n)| n == e && taken.get(i) == Some(&false))?;
+                *taken.get_mut(at)? = true;
+                Some(at)
+            })
+            .collect();
+        if was.len() == now.len() {
+            for (slot, place) in places.iter_mut().enumerate() {
+                if place.is_none() && taken.get(slot) == Some(&false) {
+                    *place = Some(slot);
+                }
+            }
+        }
+        follow_inserts(s, strip, |slot| places.get(slot).copied().flatten());
+    }
+}
+
 fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.addInsert")?;
     let eid = str_p(p, "effect").ok_or_else(|| bad("mixer.addInsert", "need `effect` (an audio effect id)"))?;
@@ -876,6 +931,7 @@ fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit_sequence(&format!("Add Track Effect {}", def.name), move |q, _, _| {
         q.with_strip_mut(id, |t| t.effects.insert(at, inst)).ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
+    follow_inserts(s, id, |slot| Some(if slot >= at { slot + 1 } else { slot }));
     Ok(json!({"slot": at}))
 }
 
@@ -886,6 +942,27 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
     if !ok {
         return Err(bad("mixer.removeInsert", "no effect in that slot"));
     }
+    follow_inserts(s, id, |at| (at != slot).then(|| if at > slot { at - 1 } else { at }));
+    Ok(Value::Null)
+}
+
+fn move_insert(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "mixer.moveInsert";
+    let id = strip_p(s, p, CMD)?;
+    let from = u64_p(p, "from").ok_or_else(|| bad(CMD, "need `from` (0-based slot)"))? as usize;
+    let to = u64_p(p, "to").ok_or_else(|| bad(CMD, "need `to` (0-based slot)"))? as usize;
+    let n = active_seq(s)?.strip(id).map(|t| t.effects.len()).unwrap_or(0);
+    let order =
+        crate::commands::moved_order(n, &(0..n).collect::<Vec<_>>(), from, to).ok_or_else(|| bad(CMD, "`from` and `to` must be different filled slots"))?;
+    let moved_from = order.clone();
+    s.edit_sequence("Move Track Effect", move |q, _, _| {
+        q.with_strip_mut(id, |t| {
+            let old = t.effects.clone();
+            t.effects = order.iter().filter_map(|&i| old.get(i).cloned()).collect();
+        })
+        .ok_or_else(|| EngineError::Other("no such strip".into()))
+    })?;
+    follow_inserts(s, id, |slot| moved_from.iter().position(|&old| old == slot));
     Ok(Value::Null)
 }
 
@@ -1551,6 +1628,16 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"strip":"A1"|"S1"|"Mix"|id,"slot":n}"#,
             enabled: has_seq,
             run: remove_insert,
+            journal: true,
+        }),
+        spec(CommandDefinition {
+            id: "mixer.moveInsert",
+            label: "Move Track Effect",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"from":n,"to":n}"#,
+            enabled: has_seq,
+            run: move_insert,
             journal: true,
         }),
         spec(CommandDefinition {

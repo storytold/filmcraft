@@ -625,6 +625,19 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     });
 }
 
+/// Points every open editor at where its effect went after a reorder.
+pub(crate) fn retarget(ctx: &egui::Context, moved: impl Fn(&FxTarget) -> Option<FxTarget>) {
+    super::dialogs::host(ctx).with(|host| {
+        for open in host.open_dialogs() {
+            if let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>())
+                && let Some(target) = moved(&dialog.target)
+            {
+                dialog.target = target;
+            }
+        }
+    });
+}
+
 /// Every frame: take the editors' reported edits.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let edits = super::dialogs::host(ctx).with(|host| {

@@ -52,6 +52,7 @@ impl FilmcraftApp {
             cut_chords: [false; 2],
             edit_marks: Default::default(),
             plugin_editors: Default::default(),
+            effect_order: None,
             key_moves: Default::default(),
             line_grabs: Default::default(),
             volumes_drag: None,
@@ -471,6 +472,7 @@ impl FilmcraftApp {
             self.advance_source_playback(ctx);
         }
         self.poll_jobs(ctx);
+        panels::effect_order::follow(self, ctx);
         panels::plugin_editor::poll(self, ctx, now);
     }
 

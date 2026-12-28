@@ -200,28 +200,40 @@ impl Editor {
         effects.get(slot_of(&self.target)).is_some_and(|e| e.effect == self.effect)
     }
 
-    /// Takes the live holds of this gesture's lanes, to be put back under `slot`'s names.
-    fn move_lanes(&mut self, app: &mut FilmcraftApp, from: usize) -> Vec<(TrackId, String, f64)> {
-        let FxTarget::Insert { strip, slot } = self.target else { return Vec::new() };
+    /// Renames this gesture's lanes to the slot the insert moved to from `from`. The engine moved
+    /// their holds and recorded samples with the insert.
+    fn move_lanes(&mut self, from: usize) {
+        let FxTarget::Insert { slot, .. } = self.target else { return };
         if from == slot {
-            return Vec::new();
+            return;
         }
-        let strip = TrackId(strip);
-        let mut held = Vec::new();
         let old = format!("fx.{from}.");
         self.touched = std::mem::take(&mut self.touched)
             .into_iter()
-            .map(|lane| {
-                let Some(id) = lane.strip_prefix(&old) else { return lane };
-                let new = format!("fx.{slot}.{id}");
-                if let Some(value) = app.session.previews.live.get(strip, &lane).map(|o| o.value) {
-                    app.session.previews.live.clear(strip, &lane);
-                    held.push((strip, new.clone(), value));
-                }
-                new
+            .map(|lane| match lane.strip_prefix(&old) {
+                Some(id) => format!("fx.{slot}.{id}"),
+                None => lane,
             })
             .collect();
-        held
+    }
+
+    /// Lets go, without writing, what this gesture still holds: the engine dropped the holds of
+    /// an insert that left and renamed those of one that moved, which may be a twin of it.
+    fn cancel_holds(&mut self, app: &mut FilmcraftApp) {
+        let touched = std::mem::take(&mut self.touched);
+        let FxTarget::Insert { strip, .. } = self.target else { return };
+        let Some(effects) = chain(app, &self.target) else { return };
+        for lane in &touched {
+            let Some((_, param)) = lane.strip_prefix("fx.").and_then(|rest| rest.split_once('.')) else { continue };
+            for (slot, _) in effects.iter().enumerate().filter(|(_, e)| e.effect == self.effect) {
+                let lane = format!("fx.{slot}.{param}");
+                if app.session.previews.live.get(TrackId(strip), &lane).is_some()
+                    && let Err(e) = app.session.execute("mixer.release", json!({"strip": strip, "lane": lane, "cancel": true}))
+                {
+                    app.ui.status = e.to_string();
+                }
+            }
+        }
     }
 
     fn idle(&self) -> bool {
@@ -446,24 +458,24 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
         return;
     }
     let mut editors = std::mem::take(&mut app.plugin_editors.open);
-    // first every window follows its effect, lifting the holds of lanes that changed name, so one
-    // window's move does not overwrite another's
-    let mut held = Vec::new();
+    // first every window follows its effect, under the lane names of its new slot
     editors.retain_mut(|e| {
         if e.document != app.session.document_epoch || !app.project_open() {
             return false;
         }
         let from = slot_of(&e.target);
-        if app.session.state.active_sequence != Some(e.sequence) || !chain(app, &e.target).is_some_and(|effects| e.follow(&effects)) {
+        if app.session.state.active_sequence != Some(e.sequence) {
             e.abandon(app);
             return false;
         }
-        held.extend(e.move_lanes(app, from));
+        if !chain(app, &e.target).is_some_and(|effects| e.follow(&effects)) {
+            // its insert left, or cannot be told from a twin that did
+            e.cancel_holds(app);
+            return false;
+        }
+        e.move_lanes(from);
         true
     });
-    for (strip, lane, value) in held {
-        app.session.previews.live.hold(strip, &lane, value);
-    }
     editors.retain_mut(|e| {
         let open = e.take(app, now);
         if open && e.window.is_open() {
