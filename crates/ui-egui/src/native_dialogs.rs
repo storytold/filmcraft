@@ -1,42 +1,211 @@
-//! Native file dialogs that don't stop the frame loop (#260).
+//! File picks through the host `Files` service.
 //!
-//! A dialog is asked for with [`FilmcraftApp::pick`]: what to show ([`FileDialog`]) and what to do
-//! with the chosen paths. A host that can show dialogs without blocking ([`HostHooks::run_dialog`]:
-//! the desktop app on Linux, where the XDG portal call would otherwise hold the UI thread until the
-//! user chooses, and GNOME offers to force-quit the window after about five seconds) gets the
-//! dialog and answers on a channel; the frame loop keeps running, and the continuation runs on the
-//! frame the answer arrives (`FilmcraftApp::poll_native_dialog`). Without it the host's
-//! synchronous pickers (`pick_files`, `pick_save_as`, …) are called and the continuation runs at
-//! once, as before: headless tests, the control channel's stand-ins and other hosts are unchanged.
+//! A pick is asked for with [`FilmcraftApp::pick`] (menu and control commands) or
+//! [`FilmcraftApp::pick_ui`] (a panel's Browse… / Import… / Export… button): what to show is a
+//! `craft::host::PickRequest`, what to do with the answer is a continuation that takes the
+//! [`Picked`]. Both only record the request in the app's one pending slot; the frame's first
+//! step (`FilmcraftApp::poll_native_dialog`) submits it to the host's `Files`, which has the
+//! context, and takes the answer on a later poll. The continuation therefore always runs at the
+//! start of a frame, before the panels draw: a panel works on a copy of its state that it writes
+//! back at the end of the frame, which would overwrite a value written in the middle of it.
 //!
-//! Two entry points:
-//! - [`FilmcraftApp::pick`] for menu and control-channel commands: with the synchronous pickers
-//!   the continuation runs at once and its result is the command's (agents and tests see what
-//!   they saw before); with the runner the command answers `{"dialog": "open"}`.
-//! - [`FilmcraftApp::pick_ui`] for a panel's Browse… / Import… / Export… button: the continuation
-//!   always runs at the start of a later frame, before the panels draw, since a panel works on a
-//!   copy of its state that it writes back at the end of the frame. It writes into the dialog's
-//!   stored state (`app.ui.…`, an egui temporary); when the user has closed that dialog meanwhile
-//!   there is nothing to write into and the path is dropped.
+//! The continuation runs for every answer, `Cancelled` included, so a feature that keeps state for
+//! its pick (a pending relink) can end it. A by-reference pick on the web that chose files answers
+//! with their handles instead (`Files::take_handles`): they go to the handles continuation of
+//! [`FilmcraftApp::pick_by_reference`], and a plain [`FilmcraftApp::pick`] leaves them unused. An `Unavailable` or `Failed` answer
+//! also reaches the status line. Save extensions and the Replace question belong to the host's
+//! file service (`ExtensionPolicy`, `ReplaceGuard`).
 //!
-//! One dialog is open at a time; asking for another one meanwhile is refused.
-//!
-//! A save dialog's answer always ends in one of the dialog's extensions: the first is added when
-//! the chosen name has none of them ([`with_save_extension`]). GTK's file chooser, which the XDG
-//! portal shows on GNOME and other GTK desktops, saves the name as typed, so `edit` would be
-//! written without `.fcproj` and File ▸ Open's filter would hide it (#1644). When the name with
-//! the extension added is a file that exists, the dialog's own replace prompt was about another
-//! name, so the app asks before the continuation runs (automation ids `overwrite.replace`,
-//! `overwrite.cancel`).
+//! One pick is pending at a time; asking for another one meanwhile is refused.
+//! While a pick is open the app is modal ([`FilmcraftApp::dialog_holds_input`], #2018): the window system's input is
+//! dropped, so nothing outside the dialog starts or changes work; Quit still quits.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
+use craft::host::{FileHandle, PickId, PickRequest, Picked};
 use serde_json::{Value, json};
 
-use crate::{FilmcraftApp, HostHooks, RelinkHint};
+use crate::FilmcraftApp;
+
+/// What to do with a pick's answer.
+pub(crate) type Continuation = Box<dyn FnOnce(&mut FilmcraftApp, Picked) + Send>;
+
+/// What to do with the browser-held files a by-reference pick chose.
+pub(crate) type HandlesContinuation = Box<dyn FnOnce(&mut FilmcraftApp, Vec<FileHandle>) + Send>;
+
+/// What the host's `Files` is asked: a pick, or a save of bytes the app already built (the
+/// desktop asks for the path and writes them, the browser downloads them).
+enum Submission {
+    Pick(PickRequest),
+    Save(PickRequest, Vec<u8>),
+}
+
+/// The pick the app waits for: its request until the host's `Files` has it, then its ticket.
+pub(crate) struct PendingDialog {
+    request: Option<Submission>,
+    id: Option<PickId>,
+    then: Continuation,
+    handles: Option<HandlesContinuation>,
+}
+
+impl FilmcraftApp {
+    /// Asks for `request` and calls `then` with the answer on a later frame. Answers
+    /// `{"dialog": "open"}` while the pick is pending; a second pick is refused.
+    pub fn pick(&mut self, request: PickRequest, then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static) -> Result<Value, String> {
+        self.queue(Submission::Pick(request), Box::new(then))
+    }
+
+    /// [`Self::pick`] for a by-reference request: files the browser holds and has not read reach
+    /// `handles`; every other answer reaches `then`.
+    pub fn pick_by_reference(
+        &mut self,
+        request: PickRequest,
+        then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static,
+        handles: impl FnOnce(&mut FilmcraftApp, Vec<FileHandle>) + Send + 'static,
+    ) -> Result<Value, String> {
+        self.queue(Submission::Pick(request.by_reference()), Box::new(then))?;
+        if let Some(pending) = self.native_dialog.as_mut() {
+            pending.handles = Some(Box::new(handles));
+        }
+        Ok(json!({"dialog": "open"}))
+    }
+
+    /// [`Self::pick`] for a save: `bytes` go to the file the user chooses (or the browser's
+    /// download), so a menu export builds its content before it asks where to put it.
+    pub fn save_bytes(&mut self, request: PickRequest, bytes: Vec<u8>, then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static) -> Result<Value, String> {
+        self.queue(Submission::Save(request, bytes), Box::new(then))
+    }
+
+    /// Records `submission` in the one pending slot; a second one is refused.
+    fn queue(&mut self, submission: Submission, then: Continuation) -> Result<Value, String> {
+        if self.pending_pick() {
+            return Err(tl!("A file dialog is already open").into());
+        }
+        self.native_dialog = Some(PendingDialog { request: Some(submission), id: None, then, handles: None });
+        Ok(json!({"dialog": "open"}))
+    }
+
+    /// [`Self::pick`] for a panel's button: a refusal (another pick is pending) goes to the status line.
+    pub fn pick_ui(&mut self, request: PickRequest, then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static) {
+        if let Err(e) = self.pick(request, then) {
+            self.ui.status = e;
+        }
+    }
+
+    /// Whether a pick is waiting for its answer.
+    pub fn pending_pick(&self) -> bool {
+        self.native_dialog.is_some()
+    }
+
+    /// Whether a file dialog is open; the same fact as [`Self::pending_pick`].
+    pub fn native_dialog_open(&self) -> bool {
+        self.pending_pick()
+    }
+
+    /// Whether an open file dialog holds the app modal (#2018): the runtime drops the window system's input
+    /// (`WindowInput::Dropped`, as under `--control-input-only`), so clicks, keys, drops onto any window and native-menu
+    /// commands other than Quit do nothing while it is up. A close request still runs the close path, so Quit works,
+    /// and the save prompt it opens takes input again, or Quit could not be answered. Agents keep working: injected
+    /// input and the control channel are untouched. Not on the web: a browser's file chooser may never report a
+    /// cancel, and a page whose input waits for that answer could not be used again.
+    pub(crate) fn dialog_holds_input(&self) -> bool {
+        cfg!(not(target_arch = "wasm32")) && self.native_dialog_open() && self.save_prompt.is_none()
+    }
+
+    /// Shows the native panels the host's `Files` was asked for and settles their answers, once per pass after the UI
+    /// (craft-dialogs' `FilePanels::pump_with`), over the main window, which is the panels' parent. The Replace question
+    /// and the in-app chooser a pick falls back to open on the main window's dialog host. Without this nothing reads
+    /// the requests the service queued, and a pick waits for its answer for ever.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pump_file_panels(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(panels) = self.file_panels.as_mut() else { return };
+        crate::panels::dialogs::host(ctx).with(|dialogs| panels.pump_with(dialogs, Some(frame)));
+    }
+
+    /// Submits a queued request to the host's `Files` and runs the continuation once the answer is
+    /// there (called first thing every frame). While the pick is open the frame loop polls at a low rate.
+    pub(crate) fn poll_native_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.native_dialog.as_mut() else { return };
+        let Some(host) = craft::host::Host::try_of_ctx(ctx) else {
+            return self.finish_pick(ctx, Picked::Unavailable(tl!("No file service is available").into()));
+        };
+        let files = host.files();
+        if let Some(submission) = pending.request.take() {
+            pending.id = Some(match submission {
+                Submission::Pick(request) => files.pick(request),
+                Submission::Save(request, bytes) => files.save(request, bytes),
+            });
+        }
+        let Some(id) = pending.id else { return };
+        if let Some(handles) = files.take_handles(id) {
+            if let Some(then) = self.native_dialog.take().and_then(|pending| pending.handles) {
+                then(self, handles);
+            }
+            ctx.request_repaint();
+            return;
+        }
+        let Some(picked) = files.take_answer(id) else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        };
+        self.finish_pick(ctx, picked);
+    }
+
+    /// Ends the pending pick with `picked`: a failure reaches the status line, the continuation runs.
+    fn finish_pick(&mut self, ctx: &egui::Context, picked: Picked) {
+        let Some(pending) = self.native_dialog.take() else { return };
+        if let Picked::Unavailable(why) | Picked::Failed(why) = &picked {
+            self.ui.status = why.clone();
+        }
+        (pending.then)(self, picked);
+        ctx.request_repaint();
+    }
+}
+
+/// Where an export named `file_name` goes on a host that saves only through the browser (it picks no paths, and its
+/// save panel takes bytes, not a path to write): a file under `/exports`, which the web host offers as a download or
+/// hands to the page that embeds the app. `None` where a save panel answers a path.
+pub(crate) fn browser_export_path(ctx: &egui::Context, file_name: &str) -> Option<String> {
+    let host = craft::host::Host::try_of_ctx(ctx)?;
+    let files = host.files();
+    (!files.can_pick() && files.browser_saves()).then(|| format!("/exports/{file_name}"))
+}
+
+/// A save dialog's suggested `name` may be a full path (Quick Export's): the basename is the suggested file name and,
+/// when the parent is an absolute folder that exists, the dialog starts there (#2018). A folder (`/tmp/`), a root or
+/// an empty name has no file name to suggest and is kept as typed; a relative parent would resolve against the app's
+/// working folder, not the user's, so it is left out.
+pub(crate) fn save_name_parts(name: &str) -> (Option<std::path::PathBuf>, String) {
+    let path = std::path::Path::new(name);
+    let Some(file) = path.file_name().filter(|_| !name.ends_with(std::path::MAIN_SEPARATOR)) else { return (None, name.to_string()) };
+    let dir = path.parent().filter(|dir| dir.is_absolute() && dir.is_dir()).map(std::path::Path::to_path_buf);
+    (dir, file.to_string_lossy().into_owned())
+}
+
+/// `request` suggesting `name`, split by [`save_name_parts`].
+fn suggest_save_name(request: PickRequest, name: &str) -> PickRequest {
+    let (dir, file) = save_name_parts(name);
+    let request = request.file_name(file);
+    match dir {
+        Some(dir) => request.directory(dir),
+        None => request,
+    }
+}
+
+/// Export entries that run from the menus through the save panel: command, filter label,
+/// extension.
+pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
+    ("markers.exportCsv", "Marker report (CSV)", "csv"),
+    ("file.exportEdl", "EDL", "edl"),
+    ("file.exportFcp7Xml", "Final Cut Pro XML", "xml"),
+    ("file.exportFcpxml", "FCPXML", "fcpxml"),
+    ("file.exportOtio", "OpenTimelineIO", "otio"),
+    ("file.exportAle", "Avid Log Exchange", "ale"),
+    ("file.exportSelectionProject", "FilmCraft Project", "fcproj"),
+];
 
 /// A native file dialog. Filters are a name and extensions without dots.
+// Kept for readers not yet migrated: native_dialogs::FileDialog; remove when they migrate
 #[derive(Clone, Debug)]
 pub enum FileDialog {
     /// Choose one or more files (File ▸ Import; one file where only the first is used).
@@ -53,43 +222,15 @@ pub enum FileDialog {
     Folder { at: Option<String> },
     /// Choose one file to relink to (Link Media ▸ Locate…, Attach Proxies, Reconnect Full
     /// Resolution): the host's relink picker, which may take over the command (the web).
-    Relink { exts: Vec<String>, hint: RelinkHint },
+    Relink { exts: Vec<String>, hint: crate::RelinkHint },
 }
 
-/// What to do with the chosen paths (none: cancelled). Its result is the request's (control
-/// channel, menu) when the dialog answers at once; otherwise an error goes to the status line.
-pub(crate) type Continuation = Box<dyn FnOnce(&mut FilmcraftApp, Vec<String>) -> Result<Value, String>>;
-
-/// The dialog a host is showing, and what to do with its answer.
-pub(crate) struct PendingDialog {
-    answer: Receiver<Vec<String>>,
-    then: Continuation,
-}
-
-/// A save dialog's answer that names an existing file once its extension was added: the
-/// continuation waits for Replace (it then gets `path`) or Cancel (it gets nothing).
-pub(crate) struct PendingOverwrite {
-    pub(crate) path: String,
-    then: Continuation,
-}
-
-/// `path` ending in one of `exts`, compared without case: as chosen when it already does, else
-/// with the first added (`cut` → `cut.edl`, `a.filmcraft` → `a.filmcraft.fcproj`, `EDIT.FCPROJ`
-/// stays). A trailing dot is dropped first (`cut.` → `cut.edl`).
-pub fn with_save_extension(path: &str, exts: &[String]) -> String {
-    let wanted: Vec<&str> = exts.iter().map(String::as_str).filter(|e| !e.is_empty() && *e != "*").collect();
-    let Some(first) = wanted.first() else { return path.to_string() };
-    let current = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
-    if wanted.iter().any(|e| e.eq_ignore_ascii_case(current)) {
-        return path.to_string();
-    }
-    format!("{}.{first}", path.strip_suffix('.').unwrap_or(path))
-}
-
+// Kept for readers not yet migrated: native_dialogs::FileDialog; remove when they migrate
 fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_string()).collect()
 }
 
+// Kept for readers not yet migrated: native_dialogs::FileDialog; remove when they migrate
 impl FileDialog {
     pub fn open_files(exts: &[&str]) -> Self {
         Self::OpenFiles { exts: strings(exts) }
@@ -107,18 +248,8 @@ impl FileDialog {
         Self::SaveAs { filter: filter.to_string(), exts: strings(exts), name: name.to_string(), adds_ext: false }
     }
 
-    /// The extensions a file saved through this dialog ends in (see [`with_save_extension`]);
-    /// `None` for dialogs that don't save, or that accept any name.
-    fn save_extensions(&self) -> Option<Vec<String>> {
-        match self {
-            Self::SaveProject { .. } => Some(vec!["fcproj".to_string()]),
-            Self::SaveAs { exts, adds_ext: true, .. } if exts.iter().any(|e| !e.is_empty() && e != "*") => Some(exts.clone()),
-            _ => None,
-        }
-    }
-
     /// Whether `hooks` can show this dialog at all (a host without the picker leaves it out).
-    pub fn available(&self, hooks: &HostHooks) -> bool {
+    pub fn available(&self, hooks: &crate::HostHooks) -> bool {
         hooks.run_dialog.is_some()
             || match self {
                 Self::OpenFiles { .. } => hooks.pick_files.is_some(),
@@ -130,177 +261,92 @@ impl FileDialog {
                 Self::Relink { .. } => hooks.pick_file_for_relink.is_some() || hooks.pick_files.is_some(),
             }
     }
+}
 
-    /// Show the dialog with the host's synchronous pickers, as before #260.
-    fn run_now(self, hooks: &mut HostHooks) -> Vec<String> {
-        let one = |p: Option<String>| p.into_iter().collect::<Vec<_>>();
+// Kept for the FileDialog readers until they move to PickRequest.
+impl FileDialog {
+    /// The host request that shows this dialog.
+    fn request(self) -> PickRequest {
+        fn with_filter(request: PickRequest, name: &str, exts: &[String]) -> PickRequest {
+            let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+            request.filter(name, &exts)
+        }
         match self {
-            Self::OpenFiles { exts } => hooks.pick_files.as_mut().map(|f| f(&refs(&exts))).unwrap_or_default(),
-            Self::OpenFile { filter, exts } => one(hooks.pick_open_file.as_mut().and_then(|f| f(&filter, &refs(&exts)))),
-            Self::OpenProject => one(hooks.pick_open_project.as_mut().and_then(|f| f())),
-            Self::SaveProject { name } => one(hooks.pick_save.as_mut().and_then(|f| f(&name))),
-            Self::SaveAs { filter, exts, name, .. } => one(hooks.pick_save_as.as_mut().and_then(|f| f(&filter, &refs(&exts), &name))),
-            Self::Folder { at } => one(match (at, hooks.pick_folder_at.as_mut()) {
-                (Some(dir), Some(f)) => f(&dir),
-                _ => hooks.pick_folder.as_mut().and_then(|f| f()),
-            }),
-            Self::Relink { exts, hint } => match hooks.pick_file_for_relink.as_mut() {
-                Some(f) => one(f(&refs(&exts), Some(hint))),
-                None => hooks.pick_files.as_mut().map(|f| f(&refs(&exts))).unwrap_or_default().into_iter().take(1).collect(),
+            Self::OpenFiles { exts } => {
+                let request = with_filter(PickRequest::open_many("import"), tl!("Media"), &exts);
+                // a system without the FilmCraft type can still show projects for import
+                if exts.iter().any(|ext| ext == "fcproj") { request.filter(tl!("All files"), &["*"]) } else { request }
+            }
+            Self::OpenFile { filter, exts } => with_filter(PickRequest::open("import"), &filter, &exts),
+            Self::OpenProject => PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]),
+            Self::SaveProject { name } => {
+                suggest_save_name(PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]), &name).suggested_extension("fcproj").save_as(true)
+            }
+            Self::SaveAs { filter, exts, name, adds_ext } => {
+                let first = exts.iter().find(|e| !e.is_empty() && e.as_str() != "*").cloned();
+                let request = suggest_save_name(with_filter(PickRequest::save("export"), &filter, &exts), &name);
+                match first {
+                    Some(ext) if adds_ext => request.suggested_extension(ext),
+                    _ => request,
+                }
+            }
+            Self::Folder { at } => match at.filter(|dir| !dir.is_empty()) {
+                Some(dir) => PickRequest::folder("folder").directory(dir),
+                None => PickRequest::folder("folder"),
             },
+            Self::Relink { exts, .. } => with_filter(PickRequest::open("relink"), tl!("Media"), &exts),
         }
     }
 }
 
-fn refs(v: &[String]) -> Vec<&str> {
-    v.iter().map(String::as_str).collect()
+// Kept for the FileDialog readers until they move to PickRequest.
+/// The chosen paths of `picked` as text, the form the FileDialog continuations take.
+fn path_strings(picked: &Picked) -> Vec<String> {
+    picked.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
+// Kept for the FileDialog readers until they move to PickRequest.
 impl FilmcraftApp {
-    /// Show `dialog`, then call `then` with the chosen paths (empty when cancelled). With a host
-    /// that shows dialogs without blocking, this returns `{"dialog": "open"}` and `then` runs on a
-    /// later frame; otherwise `then` runs now and its result is returned. While a dialog is open
-    /// another one is refused.
-    pub fn pick(&mut self, dialog: FileDialog, then: impl FnOnce(&mut FilmcraftApp, Vec<String>) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        if self.dialog_busy() {
-            return Err(tl!("A file dialog is already open").into());
-        }
-        let then = with_extension_check(&dialog, Box::new(then));
-        if let Some(run) = self.hooks.run_dialog.as_mut() {
-            self.native_dialog = Some(PendingDialog { answer: run(dialog), then });
-            return Ok(json!({"dialog": "open"}));
-        }
-        let paths = dialog.run_now(&mut self.hooks);
-        then(self, paths)
-    }
-
-    /// [`Self::pick`] for a panel's button: `then` returns nothing, and a refusal (another dialog is
-    /// open) goes to the status line. `then` always runs at the start of a later frame, also with
-    /// the host's synchronous pickers: a panel works on a copy of its state and writes it back at
-    /// the end of the frame, which would overwrite a path written in the middle of it.
-    pub fn pick_ui(&mut self, dialog: FileDialog, then: impl FnOnce(&mut FilmcraftApp, Vec<String>) + 'static) {
-        if self.dialog_busy() {
-            self.ui.status = tl!("A file dialog is already open").into();
-            return;
-        }
-        let then: Continuation = Box::new(move |app, paths| {
-            then(app, paths);
-            Ok(Value::Null)
-        });
-        let then = with_extension_check(&dialog, then);
-        let answer = match self.hooks.run_dialog.as_mut() {
-            Some(run) => run(dialog),
-            None => {
-                let (tx, rx) = std::sync::mpsc::channel();
-                // the receiver is alive (held here): sending can't fail
-                let _ = tx.send(dialog.run_now(&mut self.hooks));
-                rx
+    /// [`Self::pick`] for a [`FileDialog`]: `then` gets the chosen paths (none when cancelled), and
+    /// an error it returns goes to the status line.
+    pub fn pick_file_dialog(
+        &mut self,
+        dialog: FileDialog,
+        then: impl FnOnce(&mut FilmcraftApp, Vec<String>) -> Result<Value, String> + Send + 'static,
+    ) -> Result<Value, String> {
+        self.pick(dialog.request(), move |app, picked| {
+            if let Err(e) = then(app, path_strings(&picked)) {
+                app.ui.status = e;
             }
-        };
-        self.native_dialog = Some(PendingDialog { answer, then });
+        })
     }
 
-    /// Whether a file dialog is open (one the host shows without blocking).
-    pub fn native_dialog_open(&self) -> bool {
-        self.native_dialog.is_some()
+    /// [`Self::pick_ui`] for a [`FileDialog`]: `then` gets the chosen paths (none when cancelled).
+    pub fn pick_ui_file_dialog(&mut self, dialog: FileDialog, then: impl FnOnce(&mut FilmcraftApp, Vec<String>) + Send + 'static) {
+        self.pick_ui(dialog.request(), move |app, picked| then(app, path_strings(&picked)));
     }
-
-    /// A file dialog, or the replace prompt for its answer, is waiting for the user.
-    fn dialog_busy(&self) -> bool {
-        self.native_dialog.is_some() || self.overwrite_prompt.is_some()
-    }
-
-    /// The file the replace prompt asks about, if it is up.
-    pub fn overwrite_prompt_path(&self) -> Option<&str> {
-        self.overwrite_prompt.as_ref().map(|p| p.path.as_str())
-    }
-
-    /// Answer the replace prompt: Replace runs the continuation with the file, Cancel with
-    /// nothing (as a cancelled dialog). An error goes to the status line.
-    pub(crate) fn answer_overwrite(&mut self, replace: bool) {
-        let Some(p) = self.overwrite_prompt.take() else { return };
-        let paths = if replace { vec![p.path] } else { Vec::new() };
-        if let Err(e) = (p.then)(self, paths) {
-            self.ui.status = e;
-        }
-    }
-
-    /// Run the open dialog's continuation once it has answered (called first thing every frame).
-    /// While it is open the frame loop keeps polling at a low rate.
-    pub(crate) fn poll_native_dialog(&mut self, ctx: &egui::Context) {
-        let Some(pending) = &self.native_dialog else { return };
-        let paths = match pending.answer.try_recv() {
-            Ok(paths) => paths,
-            Err(TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(100));
-                return;
-            }
-            // the host's dialog ended without an answer (its thread failed): as if cancelled
-            Err(TryRecvError::Disconnected) => Vec::new(),
-        };
-        let Some(pending) = self.native_dialog.take() else { return };
-        if let Err(e) = (pending.then)(self, paths) {
-            self.ui.status = e;
-        }
-        ctx.request_repaint();
-    }
-}
-
-/// Export entries that run from the menus through the save panel: command, filter label,
-/// extension.
-pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
-    ("markers.exportCsv", "Marker report (CSV)", "csv"),
-    ("file.exportEdl", "EDL", "edl"),
-    ("file.exportFcp7Xml", "Final Cut Pro XML", "xml"),
-    ("file.exportFcpxml", "FCPXML", "fcpxml"),
-    ("file.exportOtio", "OpenTimelineIO", "otio"),
-    ("file.exportAle", "Avid Log Exchange", "ale"),
-    ("file.exportSelectionProject", "FilmCraft Project", "fcproj"),
-];
-
-/// `then` for `dialog`: a save dialog's answer gets its extension ([`with_save_extension`]), and
-/// when that names an existing file other than the one chosen, the replace prompt holds `then`.
-fn with_extension_check(dialog: &FileDialog, then: Continuation) -> Continuation {
-    let Some(exts) = dialog.save_extensions() else { return then };
-    Box::new(move |app, paths| {
-        let Some(chosen) = paths.into_iter().next() else { return then(app, Vec::new()) };
-        let path = with_save_extension(&chosen, &exts);
-        if path != chosen && std::path::Path::new(&path).exists() {
-            app.overwrite_prompt = Some(PendingOverwrite { path, then });
-            return Ok(json!({"dialog": "replace"}));
-        }
-        then(app, vec![path])
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::with_save_extension;
+    use super::save_name_parts;
 
-    fn exts(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| (*s).to_string()).collect()
-    }
-
+    /// The save dialogs' suggestion is split into the existing parent folder and the basename (#2018).
     #[test]
-    fn a_saved_name_gets_the_first_extension_unless_it_has_one_of_them() {
-        let project = exts(&["fcproj"]);
-        assert_eq!(with_save_extension("/edits/cut", &project), "/edits/cut.fcproj");
-        assert_eq!(with_save_extension("/edits/cut.", &project), "/edits/cut.fcproj");
-        assert_eq!(with_save_extension("/edits/a.filmcraft", &project), "/edits/a.filmcraft.fcproj");
-        assert_eq!(with_save_extension("/edits/v1.2 final", &project), "/edits/v1.2 final.fcproj");
-        for kept in ["/edits/cut.fcproj", "/edits/CUT.FCPROJ", "/edits/Cut.FcProj", r"C:\Edits\cut.fcproj"] {
-            assert_eq!(with_save_extension(kept, &project), kept);
+    fn save_name_splits_a_full_path_into_directory_and_basename() {
+        let in_tmp = std::env::temp_dir().join("clip.mp4");
+        let (dir, file) = save_name_parts(&in_tmp.to_string_lossy());
+        assert_eq!(file, "clip.mp4");
+        assert_eq!(dir.as_deref(), in_tmp.parent());
+        // a parent that doesn't exist must not be suggested
+        assert_eq!(save_name_parts("/no/such/dir/clip.mp4"), (None, "clip.mp4".to_string()));
+        // a bare name stays as-is
+        assert_eq!(save_name_parts("clip.mp4"), (None, "clip.mp4".to_string()));
+        // a folder, a root, an empty name and a relative parent suggest no folder; the first three keep the text
+        let tmp_dir = format!("{}{}", std::env::temp_dir().to_string_lossy().trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR);
+        for name in [tmp_dir.as_str(), "/", ""] {
+            assert_eq!(save_name_parts(name), (None, name.to_string()), "{name:?}");
         }
-        // any of several extensions is kept; none gets the first
-        let captions = exts(&["srt", "vtt", "scc"]);
-        assert_eq!(with_save_extension("/c/subs.vtt", &captions), "/c/subs.vtt");
-        assert_eq!(with_save_extension("/c/subs.txt", &captions), "/c/subs.txt.srt");
-        // nothing to add: no extensions, or only a wildcard
-        assert_eq!(with_save_extension("/c/any", &[]), "/c/any");
-        assert_eq!(with_save_extension("/c/any", &exts(&["*", ""])), "/c/any");
-        // never panics on odd input
-        for odd in ["", ".", "/", "é.", "🦀", ".fcproj"] {
-            let _ = with_save_extension(odd, &project);
-        }
+        assert_eq!(save_name_parts("src/clip.mp4"), (None, "clip.mp4".to_string()));
     }
 }

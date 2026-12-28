@@ -83,8 +83,8 @@ fn a_position_drag_in_properties_moves_every_selected_clip() {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     let (tx, rx) = channel();
-    let app = FilmcraftApp::new(session).with_control(rx);
-    let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
+    let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+    let harness = crate::support::build(crate::support::builder(), app);
     let mut d = Driver { harness, tx };
     d.frames(4);
     let seq = d.ok("engine.execute", json!({"command": "sequence.inspect", "params": {}}));
@@ -103,11 +103,9 @@ fn a_position_drag_in_properties_moves_every_selected_clip() {
     d.frames(4);
     let before = d.positions(&clips);
     let undo = d.harness.state().session.history.undo.len();
-    // Position X: the first value in the Position row, which starts 150 points into the row; the
-    // row's keyframe button gives its height
-    let nav = d.rect("properties.motion.position.addKeyframe");
-    let panel = d.rect("panel.Properties");
-    let from = egui::pos2(panel[0] + 14.0 + 150.0 + 12.0, nav[1] + nav[3] / 2.0);
+    // Position X: the first value in the Position row
+    let x = d.rect("properties.motion.position.value.x");
+    let from = egui::pos2(x[0] + x[2] / 2.0, x[1] + x[3] / 2.0);
     d.drag(from, from + egui::vec2(40.0, 0.0));
     let after = d.positions(&clips);
     let dx = after[0].0 - before[0].0;

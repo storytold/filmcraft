@@ -130,29 +130,45 @@ impl MxfMux {
             cfg.sound = vec![SoundDesc { sample_rate: sr, channels: ch as u32, bits }];
         }
         let mut audio = Vec::new();
-        if atom && let Some((sr, ch)) = s.audio {
-            for (k, path) in opatom_audio_paths(&settings.path, ch).into_iter().enumerate() {
-                // Avid style: the files share the material package; each has its own file package.
-                let mut a = WriterConfig::new(
-                    Pattern::OpAtom,
-                    rate,
-                    PackageIds {
-                        material: ids.material,
-                        file: craft_media::mxf::Umid::from_seed(format!("file:{seed}:A{}", k + 1).as_bytes()),
-                        material_name: ids.material_name.clone(),
-                        file_name: format!("{} A{}", s.name, k + 1),
-                    },
-                );
-                named(&mut a);
-                a.first_track_id = 3 + k as u32;
-                a.sound = vec![SoundDesc { sample_rate: sr, channels: 1, bits }];
-                a.timecode = cfg.timecode;
-                a.modified = cfg.modified;
-                let out = Out::create_path(settings, &path)?;
-                audio.push((path, MxfWriter::new(out, a).map_err(io)?));
+        let video = (|| {
+            if atom && let Some((sr, ch)) = s.audio {
+                for (k, path) in opatom_audio_paths(&settings.path, ch).into_iter().enumerate() {
+                    // Avid style: the files share the material package; each has its own file package.
+                    let mut a = WriterConfig::new(
+                        Pattern::OpAtom,
+                        rate,
+                        PackageIds {
+                            material: ids.material,
+                            file: craft_media::mxf::Umid::from_seed(format!("file:{seed}:A{}", k + 1).as_bytes()),
+                            material_name: ids.material_name.clone(),
+                            file_name: format!("{} A{}", s.name, k + 1),
+                        },
+                    );
+                    named(&mut a);
+                    a.first_track_id = 3 + k as u32;
+                    a.sound = vec![SoundDesc { sample_rate: sr, channels: 1, bits }];
+                    a.timecode = cfg.timecode;
+                    a.modified = cfg.modified;
+                    let out = Out::create_path(settings, &path)?;
+                    audio.push((path, MxfWriter::new(out, a).map_err(io)?));
+                }
             }
-        }
-        let video = MxfWriter::new(Out::create_path(settings, &settings.path)?, cfg).map_err(io)?;
+            MxfWriter::new(Out::create_path(settings, &settings.path)?, cfg).map_err(io)
+        })();
+        let video = match video {
+            Ok(video) => video,
+            Err(error) => {
+                // An exclusive export created these audio files itself: do not leave them behind
+                // when the picture file cannot be opened. Close them first.
+                let created: Vec<String> = audio.drain(..).map(|(path, _)| path).collect();
+                if settings.exclusive_output && settings.sink.is_none() {
+                    for path in created {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+                return Err(error);
+            }
+        };
         Ok(MxfMux {
             video,
             audio,
