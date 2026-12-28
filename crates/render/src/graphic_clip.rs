@@ -589,7 +589,8 @@ fn raster_cache() -> &'static Cache {
 /// [`raster_layer`] through a small cache (static titles re-composite without re-rasterising).
 pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
     let mut hs = std::collections::hash_map::DefaultHasher::new();
-    filmcraft_text::fonts::generation().hash(&mut hs);
+    let generation = filmcraft_text::fonts::generation();
+    generation.hash(&mut hs);
     format!("{spec:?}").hash(&mut hs);
     m.iter().for_each(|v| v.to_bits().hash(&mut hs));
     (cw, ch).hash(&mut hs);
@@ -602,6 +603,11 @@ pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) ->
     }
     let r = raster_layer(spec, m, cw, ch).map(Arc::new);
     let mut c = raster_cache().lock().unwrap_or_else(|e| e.into_inner());
+    // Font registration may have changed the key while rasterization ran.
+    // Return this render without publishing it under an older generation.
+    if filmcraft_text::fonts::generation() != generation {
+        return r;
+    }
     // Another thread may have rendered this key while the lock was released.
     // Reuse it before making room, otherwise we could evict an unrelated layer.
     if let Some(e) = c.get_mut(&key) {
