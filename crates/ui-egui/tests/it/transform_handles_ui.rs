@@ -12,6 +12,7 @@ use crate::support::{Drive, demo_session, driver, save_settled_shot, start};
 use filmcraft_project::{ClipId, ParamValue};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::state::Tool;
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -349,6 +350,128 @@ fn transform_effect_handles_and_double_click_selection() {
     assert_eq!(d.selected_effect(), Value::Null);
 }
 
+/// When the second press shares the first release's frame, only a completed click selects the picture's Motion.
+#[test]
+fn a_second_press_in_the_frame_of_the_first_release_selects_when_it_is_let_go() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let overlay = seq["video"][1]["items"][0]["clip"].as_u64().unwrap();
+    let start = seq["video"][1]["items"][0]["start"].as_i64().unwrap();
+    d.exec("playhead.set", json!({"time": start + filmcraft_time::TICKS_PER_SECOND}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    let at = |fx: f64| egui::pos2((pic[0] + pic[2] * fx) as f32, (pic[1] + pic[3] * 0.2) as f32);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let send = |d: &mut Driver, events: Vec<egui::Event>| {
+        d.harness.input_mut().events.extend(events);
+        d.frames(1);
+    };
+    // the first click up to its release, over the picture under the overlay and outside the overlay's box
+    let press = |d: &mut Driver| {
+        d.exec("timeline.select", json!({"clips": [overlay]}));
+        d.exec("effects.select", json!({"clip": overlay, "effect": "motion"}));
+        // past the double click time of the case before
+        d.frames(60);
+        d.rect("program.transform.anchor");
+        send(d, vec![egui::Event::PointerMoved(at(0.2))]);
+        send(d, vec![button(at(0.2), true)]);
+    };
+    let picked = |d: &mut Driver| {
+        d.frames(3);
+        let effect = d.selected_effect();
+        effect["effect"] == "motion" && effect["clip"] != json!(overlay)
+    };
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "nothing is selected while the second press is down");
+    send(&mut d, vec![button(at(0.2), false)]);
+    assert!(picked(&mut d), "the second release selects the picture's Motion: {}", d.selected_effect());
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true), button(at(0.2), false)]);
+    assert!(picked(&mut d), "one frame holds the rest of the double click: {}", d.selected_effect());
+
+    press(&mut d);
+    // At 60 frames per second, this hold exceeds Craft's 300 ms interval and fits within egui's 800 ms click duration.
+    d.frames(25);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    send(&mut d, vec![button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "the second press falls outside the double click interval");
+
+    press(&mut d);
+    send(
+        &mut d,
+        vec![button(at(0.2), false), button(at(0.2), true), egui::Event::PointerMoved(at(0.5)), egui::Event::PointerMoved(at(0.2)), button(at(0.2), false)],
+    );
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a batched drag back to its start selects nothing");
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    send(&mut d, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+    send(&mut d, vec![button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "Escape cancels the second press");
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    d.app().ui.fullscreen_program = true;
+    d.frames(1);
+    d.app().ui.fullscreen_program = false;
+    send(&mut d, vec![button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a release after a frame in Cinema mode selects nothing");
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    send(&mut d, vec![egui::Event::WindowFocused(false)]);
+    send(&mut d, vec![egui::Event::WindowFocused(true), button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a release after losing window focus selects nothing");
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    send(&mut d, vec![egui::Event::PointerGone, egui::Event::PointerMoved(at(0.2)), button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a release after the pointer returns selects nothing");
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    d.app().ui.tool = Tool::Razor;
+    d.frames(1);
+    d.app().ui.tool = Tool::Selection;
+    send(&mut d, vec![button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a release after switching tools selects nothing");
+
+    // a second press held for a second, longer than a click lasts
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    d.frames(60);
+    send(&mut d, vec![button(at(0.2), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a long hold is no click");
+
+    // a second press that drags away, with and without a move before its release
+    for moves in [vec![egui::Event::PointerMoved(at(0.5))], vec![]] {
+        press(&mut d);
+        send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+        send(&mut d, moves);
+        send(&mut d, vec![button(at(0.5), false)]);
+        d.frames(3);
+        assert_eq!(d.selected_effect(), Value::Null, "a drag is no click");
+    }
+
+    press(&mut d);
+    send(&mut d, vec![button(at(0.2), false), button(at(0.2), true)]);
+    send(&mut d, vec![egui::Event::PointerMoved(at(0.5)), button(at(0.2), false), button(at(0.5), true), button(at(0.5), false)]);
+    d.frames(3);
+    assert_eq!(d.selected_effect(), Value::Null, "a later click cannot finish the dragged press");
+}
+
 /// Backspace with an effect selected in Effect Controls removes that effect, not the clip (#1354);
 /// Motion cannot be removed and the clip stays too.
 #[test]
@@ -601,6 +724,60 @@ fn clear_in_effect_controls_removes_a_shown_transition() {
     );
     let clips = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter()).count();
     assert!(clips > 1, "the clips stay");
+}
+
+/// A double click inside Corner Pin's box selects the picture's Motion and moves no corner, as one inside the Motion
+/// box does.
+#[test]
+fn a_double_click_inside_the_corner_pin_box_selects_motion() {
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "corner_pin"}));
+    d.exec("effects.select", json!({"clip": clip, "effect": "corner_pin"}));
+    d.frames(2);
+    let b = d.rect("program.cornerPin.box");
+    let undo = d.undo_len();
+    d.ok("ui.click", json!({"x": b[0] + b[2] * 0.4, "y": b[1] + b[3] * 0.4, "count": 2}));
+    d.frames(3);
+    assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
+    assert_eq!(d.undo_len(), undo, "the click edits nothing");
+    d.rect("program.transform.anchor");
+    assert!(d.find("program.cornerPin").is_none(), "Corner Pin's box gives way to Motion's");
+}
+
+/// A double click selects the clip whose picture shows under it where Corner Pin has moved the picture: the lower clip
+/// where the upper one's corners were, and the upper one inside its pinned corners.
+#[test]
+fn double_click_picks_the_top_picture_after_corner_pin() {
+    let mut d = Driver::demo();
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let overlay = &seq.video_tracks[1].items[0];
+    let time = overlay.start + Tick(filmcraft_time::TICKS_PER_SECOND);
+    let (upper, lower) = (overlay.id.0, seq.video_tracks[0].item_at(time).unwrap().id.0);
+    d.exec("playhead.set", json!({"time": time.0}));
+    d.exec("effects.apply", json!({"clips": [upper], "effect": "corner_pin"}));
+    // Shrink the upper picture into the top left quarter of its original bounds.
+    for (param, value) in [("upper_right", [960.0, 0.0]), ("lower_right", [960.0, 540.0]), ("lower_left", [0.0, 540.0])] {
+        d.exec("effects.setParam", json!({"clip": upper, "effect": "corner_pin", "param": param, "value": value}));
+    }
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    for (x, y, clip) in [(0.88, 0.84, lower), (0.72, 0.68, upper)] {
+        d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
+        d.frames(30);
+        assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
+    }
+
+    d.exec("masks.add", json!({"clip": upper, "effect": "corner_pin", "shape": "rectangle", "center": [1450, 840], "size": [500, 360]}));
+    d.exec("masks.select", json!({"none": true}));
+    d.frames(3);
+    // Both points are outside the pinned picture. The second is also outside the mask and shows the original picture.
+    for (x, y, clip) in [(0.88, 0.84, lower), (0.87, 0.69, upper)] {
+        d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
+        d.frames(30);
+        assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
+    }
 }
 
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the

@@ -226,9 +226,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if tip.is_empty() { row } else { row.tooltip(tip) }
         });
     let response = out.response.clone();
-    for event in out.events {
+    for event in super::without_key_moves(&ctx, &out.shown, out.events) {
         match event {
-            CollectionEvent::Selection { change, by, .. } if super::clicked(&ctx, by) => {
+            CollectionEvent::Selection { change, .. } => {
                 let key = match &change {
                     SelectionChange::Set(keys) => keys.last().copied(),
                     SelectionChange::Toggle(key) => Some(*key),

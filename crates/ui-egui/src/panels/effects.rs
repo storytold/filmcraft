@@ -403,7 +403,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
     }
     // A folder toggles on one event: `Open` from its disclosure, and a click on its row, which either
     // selects the row alone (`Selection`) or finds it already selected alone (`Picked`).
-    for event in out.events {
+    for event in super::without_key_moves(ui.ctx(), &out.shown, out.events) {
         match event {
             CollectionEvent::Open(change) if filter.is_empty() => {
                 if let RowKind::Folder(key, _) = change.key {
@@ -411,7 +411,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 }
             }
             CollectionEvent::Activate(key) => activate(app, ui.ctx(), &key),
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), by, .. } if keys.len() == 1 && super::clicked(ui.ctx(), by) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.len() == 1 => {
                 pick_row(app, ui.ctx(), &keys[0], filter);
             }
             CollectionEvent::Picked { key, .. } => pick_row(app, ui.ctx(), &key, filter),

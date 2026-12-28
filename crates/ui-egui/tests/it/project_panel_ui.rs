@@ -1844,8 +1844,7 @@ fn new_items_land_in_the_bin_the_panel_shows() {
     assert_eq!(in_root(&mut d), root_children, "nothing new in the root");
 }
 
-/// A bin opened in a new window by a command while a control has key focus takes the focus onto the window's first
-/// control, and gives it back to the control when the window closes.
+/// A bin opened in a new window takes key focus on its Find button and gives it back to the opener when it closes.
 #[test]
 fn a_bin_opened_in_a_window_takes_key_focus_and_gives_it_back() {
     let mut d = project_driver();
@@ -1859,8 +1858,12 @@ fn a_bin_opened_in_a_window_takes_key_focus_and_gives_it_back() {
     d.frames(3);
     let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
     assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
-    let after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
-    assert!(!after.is_null() && after != before, "the window's first control has key focus: {after}");
+    let [x, y, w, h] = d.rect(&format!("panel.{}", panel.id())).map(f64::from);
+    let focused = d.harness.query_by(|node| node.is_focused()).expect("the window has a focused control").accesskit_node();
+    assert_eq!(focused.label().as_deref(), Some("Find…"));
+    assert_eq!(focused.role(), egui::accesskit::Role::Button);
+    let bounds = focused.bounding_box().expect("the Find button has bounds");
+    assert!(bounds.x0 >= x && bounds.y0 >= y && bounds.x1 <= x + w && bounds.y1 <= y + h, "the Find button is inside the floating bin");
     d.ok("ui.panel.close", json!({"panel": panel.id()}));
     d.frames(3);
     assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"], before, "the search field has key focus again");
