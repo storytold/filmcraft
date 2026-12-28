@@ -8,6 +8,7 @@
 //! Written from the W3C Turtle grammar.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A node of the graph.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,30 +42,48 @@ impl Node {
 /// Triples, indexed by subject.
 #[derive(Default, Debug)]
 pub(crate) struct Graph {
-    by_subject: HashMap<Node, Vec<(String, Node)>>,
+    by_subject: HashMap<Node, Vec<(Arc<str>, Node)>>,
     next_blank: u32,
+    /// Text the triples hold, at most [`MAX_GRAPH_BYTES`].
+    bytes: usize,
 }
+
+/// A prefix makes a few input bytes a long IRI, so the input size alone bounds nothing.
+const MAX_GRAPH_BYTES: usize = 64 * 1024 * 1024;
 
 impl Graph {
     /// The objects of `subject predicate ?`, in file order.
     pub(crate) fn objects<'a>(&'a self, subject: &Node, predicate: &'a str) -> impl Iterator<Item = &'a Node> + use<'a> {
-        self.by_subject.get(subject).into_iter().flatten().filter(move |(p, _)| p == predicate).map(|(_, o)| o)
+        self.by_subject.get(subject).into_iter().flatten().filter(move |(p, _)| **p == *predicate).map(|(_, o)| o)
     }
     pub(crate) fn object<'a>(&'a self, subject: &Node, predicate: &str) -> Option<&'a Node> {
-        self.by_subject.get(subject)?.iter().find(|(p, _)| p == predicate).map(|(_, o)| o)
+        self.by_subject.get(subject)?.iter().find(|(p, _)| **p == *predicate).map(|(_, o)| o)
     }
     pub(crate) fn has(&self, subject: &Node, predicate: &str, object: &str) -> bool {
-        self.by_subject.get(subject).is_some_and(|po| po.iter().any(|(p, o)| p == predicate && o.iri() == Some(object)))
+        self.by_subject.get(subject).is_some_and(|po| po.iter().any(|(p, o)| **p == *predicate && o.iri() == Some(object)))
     }
     /// The subjects with `rdf:type` `class`.
     pub(crate) fn subjects_of_type(&self, class: &str) -> Vec<Node> {
         let mut out: Vec<Node> =
-            self.by_subject.iter().filter(|(_, po)| po.iter().any(|(p, o)| p == RDF_TYPE && o.iri() == Some(class))).map(|(s, _)| s.clone()).collect();
+            self.by_subject.iter().filter(|(_, po)| po.iter().any(|(p, o)| **p == *RDF_TYPE && o.iri() == Some(class))).map(|(s, _)| s.clone()).collect();
         out.sort_by(|a, b| a.text().cmp(&b.text()));
         out
     }
-    fn add(&mut self, s: Node, p: String, o: Node) {
+    fn add(&mut self, s: Node, p: Arc<str>, o: Node) -> Result<(), String> {
+        let text = |n: &Node| n.text().map_or(0, str::len);
+        self.charge(text(&o))?;
+        if !self.by_subject.contains_key(&s) {
+            self.charge(text(&s))?;
+        }
         self.by_subject.entry(s).or_default().push((p, o));
+        Ok(())
+    }
+    fn charge(&mut self, len: usize) -> Result<(), String> {
+        self.bytes = self.bytes.saturating_add(len);
+        if self.bytes > MAX_GRAPH_BYTES {
+            return Err("the description is too large".into());
+        }
+        Ok(())
     }
     fn blank(&mut self) -> Node {
         self.next_blank += 1;
@@ -308,18 +327,20 @@ impl Parser<'_> {
         loop {
             self.skip_ws();
             // `a` alone is rdf:type; `a:port` is a prefixed name
-            let predicate = if self.peek() == Some(b'a') && self.s.get(self.i + 1).is_none_or(|c| !is_name_char(*c) && *c != b':' && *c != b'.') {
+            // shared by every object of the list
+            let predicate: Arc<str> = if self.peek() == Some(b'a') && self.s.get(self.i + 1).is_none_or(|c| !is_name_char(*c) && *c != b':' && *c != b'.') {
                 self.i += 1;
-                RDF_TYPE.to_string()
+                RDF_TYPE.into()
             } else {
                 match self.term(g, depth)? {
-                    Node::Iri(p) => p,
+                    Node::Iri(p) => p.into(),
                     _ => return self.err("a predicate must be an IRI"),
                 }
             };
+            g.charge(predicate.len())?;
             loop {
                 let object = self.object(g, depth)?;
-                g.add(subject.clone(), predicate.clone(), object);
+                g.add(subject.clone(), predicate.clone(), object)?;
                 if !self.eat(b',') {
                     break;
                 }
@@ -377,8 +398,8 @@ impl Parser<'_> {
         let mut list = Node::Iri(RDF_NIL.to_string());
         for item in items.into_iter().rev() {
             let cell = g.blank();
-            g.add(cell.clone(), RDF_FIRST.to_string(), item);
-            g.add(cell.clone(), RDF_REST.to_string(), list);
+            g.add(cell.clone(), RDF_FIRST.into(), item)?;
+            g.add(cell.clone(), RDF_REST.into(), list)?;
             list = cell;
         }
         Ok(list)
@@ -512,7 +533,8 @@ impl Parser<'_> {
             out.push(c);
             self.i += 1;
         }
-        // language tag or datatype (dropped)
+        // language tag or datatype (dropped), which white space may set apart
+        self.skip_ws();
         if self.peek() == Some(b'@') {
             self.i += 1;
             while self.peek().is_some_and(|c| c.is_ascii_alphanumeric() || c == b'-') {
@@ -520,6 +542,7 @@ impl Parser<'_> {
             }
         } else if self.s.get(self.i..self.i + 2) == Some(b"^^") {
             self.i += 2;
+            self.skip_ws();
             if self.peek() == Some(b'<') {
                 self.iri_ref()?;
             } else {
@@ -649,6 +672,36 @@ mod tests {
         let s = Node::Iri("urn:p:gain".into());
         let objects: Vec<_> = g.objects(&s, "urn:p").collect();
         assert_eq!(objects, vec![&Node::Iri("urn:t:x".into()), &Node::Literal("true".into())]);
+    }
+
+    #[test]
+    fn a_literal_suffix_may_be_set_apart_by_white_space() {
+        let mut g = Graph::default();
+        let text = "@prefix x: <urn:x:> .\n<urn:s> <urn:p> \"a\" ^^ x:string , \"b\"^^ x:string , \"c\" ^^\n<urn:t> , \"d\" @en , \"e\" .";
+        parse_into(&mut g, text, "file:///").unwrap();
+        let got: Vec<_> = g.objects(&Node::Iri("urn:s".into()), "urn:p").filter_map(Node::text).collect();
+        assert_eq!(got, ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn the_objects_of_a_list_share_their_predicate() {
+        let mut g = Graph::default();
+        parse_into(&mut g, "<urn:s> <urn:p> 1 , 2 , 3 .", "file:///").unwrap();
+        let triples = &g.by_subject[&Node::Iri("urn:s".into())];
+        assert_eq!(triples.len(), 3);
+        assert!(triples.iter().all(|(p, _)| Arc::ptr_eq(p, &triples[0].0)));
+    }
+
+    #[test]
+    fn prefixed_names_cannot_grow_the_graph_without_bound() {
+        let prefix = format!("@prefix x: <urn:{}> .\n", "n".repeat(1 << 16));
+        for body in [
+            format!("<urn:s> <urn:p> x:a{} .", " , x:a".repeat(1100)),
+            format!("<urn:s> {} .", "x:p 1 ; ".repeat(1100)),
+            "x:s <urn:p> 1 .\n".to_owned() + &(0..1100).map(|i| format!("x:s{i} <urn:p> 1 .\n")).collect::<String>(),
+        ] {
+            assert!(parse_into(&mut Graph::default(), &format!("{prefix}{body}"), "file:///").is_err());
+        }
     }
 
     #[test]
