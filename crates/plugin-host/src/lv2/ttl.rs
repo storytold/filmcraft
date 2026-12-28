@@ -44,7 +44,7 @@ impl Node {
 pub(crate) struct Graph {
     by_subject: HashMap<Node, Vec<(Arc<str>, Node)>>,
     next_blank: u32,
-    /// Text the triples hold, at most [`MAX_GRAPH_BYTES`].
+    /// Text the triples and the prefix namespaces hold, at most [`MAX_GRAPH_BYTES`].
     bytes: usize,
 }
 
@@ -223,7 +223,7 @@ impl Parser<'_> {
                 self.i += 1;
                 if self.starts_with_word("prefix") {
                     self.i += 6;
-                    self.prefix_decl()?;
+                    self.prefix_decl(g)?;
                 } else if self.starts_with_word("base") {
                     self.i += 4;
                     self.base_decl()?;
@@ -235,7 +235,7 @@ impl Parser<'_> {
                 }
             } else if self.starts_with_word("PREFIX") {
                 self.i += 6;
-                self.prefix_decl()?;
+                self.prefix_decl(g)?;
             } else if self.starts_with_word("BASE") {
                 self.i += 4;
                 self.base_decl()?;
@@ -248,7 +248,7 @@ impl Parser<'_> {
         }
     }
 
-    fn prefix_decl(&mut self) -> Result<(), String> {
+    fn prefix_decl(&mut self, g: &mut Graph) -> Result<(), String> {
         self.skip_ws();
         let start = self.i;
         while self.peek().is_some_and(|c| c != b':' && !c.is_ascii_whitespace()) {
@@ -260,6 +260,8 @@ impl Parser<'_> {
         }
         self.skip_ws();
         let iri = self.iri_ref()?;
+        // a long `@base` makes each short declaration retain a long namespace
+        g.charge(name.len().saturating_add(iri.len()))?;
         self.prefixes.insert(name, iri);
         Ok(())
     }
@@ -690,6 +692,16 @@ mod tests {
         let triples = &g.by_subject[&Node::Iri("urn:s".into())];
         assert_eq!(triples.len(), 3);
         assert!(triples.iter().all(|(p, _)| Arc::ptr_eq(p, &triples[0].0)));
+    }
+
+    #[test]
+    fn prefixes_of_a_long_base_cannot_grow_without_bound() {
+        let doc = |base: usize| {
+            let prefixes: String = (0..1024).map(|i| format!("@prefix p{i}: <x> .\n")).collect();
+            format!("@base <urn:/{}/> .\n{prefixes}", "n".repeat(base))
+        };
+        assert!(parse_into(&mut Graph::default(), &doc(1 << 17), "file:///").is_err());
+        assert!(parse_into(&mut Graph::default(), &doc(16), "file:///").is_ok());
     }
 
     #[test]
