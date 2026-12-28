@@ -1,4 +1,4 @@
-use super::output::OutputSink;
+use super::output::{OutputSink, WrittenFiles};
 use super::run::validate_range;
 use super::{
     Arc, AudioCodec, AudioSettings, BitrateMode, Deserialize, ExportEffects, ExportError, ExportMetadata, ExrCompression, FieldOrder, FrameRate, GpuRendering,
@@ -421,6 +421,9 @@ pub struct ExportSettings {
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
     #[serde(skip)]
     pub exclusive_output: bool,
+    /// Where to note each file the export writes, for a caller that must tell them from files others make.
+    #[serde(skip)]
+    pub written: Option<WrittenFiles>,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -528,6 +531,7 @@ impl Default for ExportSettings {
             sink: None,
             output_file: None,
             exclusive_output: false,
+            written: None,
         }
     }
 }

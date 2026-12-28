@@ -644,6 +644,11 @@ pub fn spawn_export(
         let _ = std::fs::create_dir_all(dir);
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    if let Some(written) = &settings.written
+        && let Some(path) = sidecar.as_ref().and_then(|v| v["path"].as_str())
+    {
+        written.add(path);
+    }
     let exclusive = settings.exclusive_output;
     let started = start_export(s, project, seq, settings, label, kind, wait);
     if started.is_err() {
@@ -868,9 +873,9 @@ pub struct QueueItem {
     pub error: Option<String>,
     /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
     pub reached: Option<f64>,
-    /// The files at its names as its last run began.
+    /// What its last run has written.
     #[serde(skip)]
-    pub(crate) before: HashSet<ReplacedFile>,
+    pub(crate) written: filmcraft_export::WrittenFiles,
     /// The files its runs wrote, as the last one left them ([`queue_replaces`]).
     #[serde(skip)]
     pub(crate) left: HashSet<ReplacedFile>,
@@ -1008,10 +1013,12 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             return;
         };
-        s.export_queue.items[i].before = ReplacedFile::of(s, &s.export_queue.items[i]).into_iter().collect();
+        s.export_queue.items[i].written = Default::default();
         let it = s.export_queue.items[i].clone();
+        let mut settings = it.settings.clone();
+        settings.written = Some(it.written.clone());
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
-        match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
+        match spawn_export(s, it.project.clone(), it.sequence, settings, label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
@@ -1032,11 +1039,14 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
 }
 
 /// Notes what the ended run of item `i` wrote as the item's own, so that the app need not ask before a retry writes it
-/// again. A run that ended before it wrote leaves the file that was there, which is not.
+/// again. A file the run did not write, there before it or made by somebody else during it, is not.
 fn keep_written(s: &mut Session, i: usize) {
+    // a listing may spell a name in another letter case than the run wrote it with
+    let key = |path: &str| queue_path_key(&Path::new(path).components().collect::<PathBuf>().to_string_lossy());
+    let written: HashSet<String> = s.export_queue.items[i].written.paths().iter().map(|path| key(path)).collect();
     let now = ReplacedFile::of(s, &s.export_queue.items[i]);
     let it = &mut s.export_queue.items[i];
-    it.left = now.into_iter().filter(|file| !it.before.contains(file) || it.left.contains(file)).collect();
+    it.left = now.into_iter().filter(|file| written.contains(&key(&file.path)) || it.left.contains(file)).collect();
 }
 
 fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
@@ -1372,7 +1382,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             job: None,
             error: None,
             reached: None,
-            before: HashSet::new(),
+            written: Default::default(),
             left: HashSet::new(),
             project: project.clone(),
         });

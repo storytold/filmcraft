@@ -11,6 +11,26 @@ impl std::fmt::Debug for OutputSink {
     }
 }
 
+/// The files an export has opened for writing on disk, or handed to its sink, noted as it goes. A clone shares the list.
+#[derive(Clone, Debug, Default)]
+pub struct WrittenFiles(Arc<Mutex<Vec<String>>>);
+
+impl WrittenFiles {
+    pub fn add(&self, path: &str) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_owned());
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+fn note_written(settings: &ExportSettings, path: &str) {
+    if let Some(written) = &settings.written {
+        written.add(path);
+    }
+}
+
 /// How an audio-only export codes its samples.
 pub(crate) enum AudioWriter {
     Pcm(pcm::PcmContainer),
@@ -77,7 +97,9 @@ fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<st
     } else {
         options.create(true).truncate(true);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    note_written(settings, path);
+    Ok(file)
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can
@@ -104,7 +126,7 @@ pub fn path_is_file(path: &str, file: &std::fs::File) -> bool {
 pub(crate) fn write_output(settings: &ExportSettings, path: &str, data: Vec<u8>) -> Result<u64> {
     let n = data.len() as u64;
     match (&settings.sink, &settings.output_file) {
-        (Some(sink), _) => (sink.0)(path, data),
+        (Some(sink), _) => (sink.0)(path, data).inspect(|()| note_written(settings, path)),
         // the primary file was reserved and opened by the caller: write through that handle, as
         // reopening the path would follow whatever replaced the entry in the meantime
         (None, Some(file)) if path == settings.path => (|| {
@@ -123,7 +145,10 @@ pub(crate) fn write_output(settings: &ExportSettings, path: &str, data: Vec<u8>)
             f.write_all(&data)?;
             if path_is_file(path, &f) { Ok(()) } else { Err(std::io::Error::other("file was replaced while the export was written")) }
         }),
-        (None, _) => std::fs::write(path, &data),
+        (None, _) => std::fs::File::create(path).and_then(|mut f| {
+            note_written(settings, path);
+            f.write_all(&data)
+        }),
     }
     .map_err(|e| ExportError::Io(if settings.exclusive_output { format!("{path}: {e}") } else { e.to_string() }))?;
     Ok(n)

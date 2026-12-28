@@ -262,6 +262,37 @@ fn stills_in_a_folder_that_cannot_be_listed_are_found() {
     assert_eq!(resolved.unwrap()["replaces"], json!(["shot003.png"]));
 }
 
+/// A file somebody else makes while a run that fails before it writes is under way is not the item's own.
+#[test]
+fn a_file_made_during_a_run_that_wrote_nothing_is_not_its_own() {
+    let dir = Scratch::new("made-during");
+    let mut s = demo();
+    let path = dir.path("clip.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let added = s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range})).unwrap();
+    let id = added["added"][0].as_u64().unwrap();
+    s.export_queue.items[0].settings.audio.float = true;
+    s.execute("export.queue.start", json!({})).unwrap();
+    // the queue notes how the run ended only when it is next looked at, after this
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    crate::export_tools::pump_queue(&mut s, true);
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Failed);
+    assert_eq!(crate::export_tools::queue_replaces(&s, Some(id)).len(), 1);
+}
+
+/// A retry need not ask about the stills and the caption file its own run wrote.
+#[test]
+fn a_retried_export_does_not_ask_about_its_stills_and_caption_file() {
+    let dir = Scratch::new("own-stills");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "Hello"})).unwrap();
+    let params =
+        json!({"path": dir.path("shot.png"), "format": "png", "captionSidecar": "srt", "range": {"startFrame": 0, "endFrame": 3}, "start": true, "wait": true});
+    let id = s.execute("export.queue.add", params).unwrap()["added"][0].as_u64().unwrap();
+    assert!(Path::new(&dir.path("shot000.png")).exists() && Path::new(&dir.path("shot.srt")).exists());
+    assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty());
+}
+
 /// An export the queue gives a number replaces what is beside the numbered name, such as a caption file. Names that
 /// differ only in letter case are one to the queue.
 #[test]
