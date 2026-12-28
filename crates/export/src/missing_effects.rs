@@ -4,11 +4,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use filmcraft_project::{EffectInstance, ItemId, Project, Track, TrackId, TrackItem};
-use filmcraft_render::remix;
+use filmcraft_project::{EffectInstance, ItemId, Project, Track, TrackItem};
+use filmcraft_render::{mixer, remix};
 use filmcraft_time::TimeRange;
 
 use super::format::ExportSettings;
+use super::sound_span;
 
 /// Whether `e` is on but can't run here. The remix state has no definition either, but plays.
 fn missing(e: &EffectInstance) -> bool {
@@ -16,45 +17,75 @@ fn missing(e: &EffectInstance) -> bool {
     e.enabled && e.def().is_none() && e.effect != remix::EFFECT && !bypassed()
 }
 
-/// One warning per missing effect in what `settings` exports of `seq` within `range`. It follows the
-/// clips and tracks that are on into nested sequences, which count whole and once: which part of one
-/// shows depends on its clip's speed and trims. While a track is soloed, every submix still counts.
+/// What an export uses of a sequence.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// The tracks that are on, or for a multi-camera clip the one track (by index) it shows.
+    Picture(Option<usize>),
+    /// The tracks that are heard, for the camera a multi-camera clip selects.
+    Sound(Option<usize>),
+}
+
+/// One warning per missing effect in what `settings` exports of `seq` within `range`. It follows
+/// the clips and tracks the render uses into nested sequences, which count whole and once: which
+/// part of one shows depends on its clip's speed and trims.
 pub(crate) fn warnings(project: &Project, seq: ItemId, settings: &ExportSettings, range: TimeRange) -> Vec<String> {
-    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
-    // a sequence's picture or its sound; for a multi-camera clip's picture, the one track it shows
-    let mut todo: Vec<(ItemId, bool, Option<TrackId>, Option<TimeRange>)> = Vec::new();
-    if !settings.format.is_audio_only() {
-        todo.push((seq, true, None, Some(range)));
-    }
-    if settings.format.is_audio_only() || settings.has_audio() {
-        todo.push((seq, false, None, Some(range)));
-    }
-    let mut seen: HashSet<_> = todo.iter().map(|(id, video, only, _)| (*id, *video, *only)).collect();
-    while let Some((id, video, only, within)) = todo.pop() {
-        let Some(q) = project.sequence(id) else { continue };
-        let solo = q.audio_tracks.iter().chain(&q.submix_tracks).any(|t| t.solo);
-        let on = |t: &&Track| match (video, only) {
-            (true, Some(only)) => t.id == only,
-            (true, None) => t.enabled,
-            (false, _) => !t.muted && (!solo || t.solo || t.mixer.solo_safe),
-        };
-        let mut lists: Vec<&[EffectInstance]> = Vec::new();
-        if !video {
-            lists.push(&q.master_effects);
-            lists.extend(q.submix_tracks.iter().filter(|t| !t.muted).map(|t| t.effects.as_slice()));
+    let Some(outer) = project.sequence(seq) else { return Vec::new() };
+    let mut todo = Vec::new();
+    if settings.format.is_audio_only() {
+        todo.push((seq, Part::Sound(None), Some(range)));
+    } else {
+        // the first frame starts where the frame around the range's start does
+        let o = &outer.settings;
+        let range = sound_span(settings.resolve(o.width, o.height, o.frame_rate, o.sample_rate).rate, range);
+        todo.push((seq, Part::Picture(None), Some(range)));
+        if settings.has_audio() {
+            todo.push((seq, Part::Sound(None), Some(range)));
         }
-        for t in if video { &q.video_tracks } else { &q.audio_tracks }.iter().filter(on) {
+    }
+    let mut seen: HashSet<_> = todo.iter().map(|(id, part, _)| (*id, *part)).collect();
+    let mut lists: Vec<&[EffectInstance]> = Vec::new();
+    while let Some((id, part, within)) = todo.pop() {
+        let Some(q) = project.sequence(id) else { continue };
+        let tracks: Vec<&Track> = match part {
+            Part::Picture(Some(only)) => q.video_tracks.get(only).into_iter().collect(),
+            Part::Picture(None) => q.video_tracks.iter().filter(|t| t.enabled).collect(),
+            Part::Sound(camera) => {
+                let heard = if q.multicam.is_some() { mixer::heard_tracks(&q.with_angle_audio(camera)) } else { mixer::heard_tracks(q) };
+                lists.push(&q.master_effects);
+                q.audio_tracks.iter().chain(&q.submix_tracks).filter(|t| heard.contains(&t.id)).collect()
+            }
+        };
+        let sound = matches!(part, Part::Sound(_));
+        for t in tracks {
             lists.push(&t.effects);
             for it in t.items.iter().filter(|i| i.enabled && within.is_none_or(|r| shows(t, i, r))) {
+                if sound && it.essential.as_ref().is_some_and(|e| e.mute) {
+                    continue;
+                }
                 lists.push(&it.effects);
                 let Some(nested) = project.sequence(it.item) else { continue };
-                let camera = it.multicam_angle(nested).filter(|_| video).and_then(|a| nested.cameras().cameras.get(a)?.video_track);
-                if seen.insert((it.item, video, camera)) {
-                    todo.push((it.item, video, camera, None));
+                let camera = it.multicam_angle(nested);
+                let part = match (sound, camera) {
+                    (true, _) => Part::Sound(camera),
+                    (false, None) => Part::Picture(None),
+                    (false, Some(camera)) => match nested.angle_video_track_index(camera) {
+                        Some(track) => Part::Picture(Some(track)),
+                        // a camera with sound only shows nothing
+                        None => continue,
+                    },
+                };
+                if seen.insert((it.item, part)) {
+                    todo.push((it.item, part, None));
                 }
             }
         }
-        for e in lists.into_iter().flatten().filter(|e| missing(e)) {
+    }
+    // once per place in the project: two cameras can share a track
+    let mut counted: HashSet<*const EffectInstance> = HashSet::new();
+    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in lists.into_iter().flatten().filter(|e| missing(e)) {
+        if counted.insert(std::ptr::from_ref(e)) {
             *uses.entry(e.effect.as_str()).or_default() += 1;
         }
     }

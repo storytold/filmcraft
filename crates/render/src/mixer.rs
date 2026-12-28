@@ -625,6 +625,11 @@ fn refused_graphs() -> &'static Mutex<std::collections::HashSet<u64>> {
     R.get_or_init(Default::default)
 }
 
+/// The audio and submix tracks of `seq` that are heard, as solo, mute and pre-fader sends leave them.
+pub fn heard_tracks(seq: &Sequence) -> HashSet<TrackId> {
+    Plan::build(seq, &HashMap::new()).strips.iter().filter(|s| s.kind != Kind::Master && !s.silent).map(|s| s.track.id).collect()
+}
+
 /// Total latency (samples) of the sequence's mixer graph: how far ahead of the timeline the graph
 /// is read so its output lines up.
 pub fn graph_latency(seq: &Sequence) -> usize {
