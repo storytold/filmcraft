@@ -1,32 +1,87 @@
 //! Oracle-backed tests (skipped when ffmpeg is unavailable).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_media::FrameRequest;
+use filmcraft_media::reader::{ByteReader, MemReader};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 pub(crate) fn ffmpeg() -> Option<&'static str> {
     ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
+/// The crate's fixture folder, which its integration tests share. `None` without ffmpeg: every
+/// test that uses it needs ffmpeg to finish, so one that can't run skips before the folder is
+/// created.
+fn dir() -> Option<PathBuf> {
+    ffmpeg()?;
+    Some(filmcraft_testkit::fixtures_dir("codecs"))
+}
+
 fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
-    let ff = ffmpeg().or_else(|| {
-        eprintln!("ffmpeg not found; skipping");
-        None
-    })?;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
-    std::fs::create_dir_all(&dir).ok()?;
-    let out = dir.join(name);
-    if !out.exists() {
-        let st = Command::new(ff).args(["-y", "-v", "error"]).args(args).arg(&out).status().ok()?;
-        if !st.success() {
-            eprintln!("fixture {name} failed; skipping");
-            return None;
-        }
-    }
-    Some(std::fs::read(out).ok()?.into())
+    Some(std::fs::read(fixture_path(name, args)?).ok()?.into())
+}
+
+/// Arguments ffmpeg opens its output for and then fails on: H.263 has no 100x100 picture size.
+const FAILING_FIXTURE: [&str; 6] = ["-f", "lavfi", "-i", "testsrc=s=100x100:d=1", "-c:v", "h263"];
+
+/// A test that reads a fixture while another test's ffmpeg is still making it finds no file or the
+/// whole file, never part of one.
+#[test]
+fn a_fixture_is_never_seen_half_made() {
+    let Some(dir) = dir() else { return };
+    let name = format!("half_made_probe_{}.wav", std::process::id());
+    let out = dir.join(&name);
+    let _ = std::fs::remove_file(&out);
+    let making = AtomicBool::new(true);
+    let (made, seen) = std::thread::scope(|s| {
+        let watcher = s.spawn(|| {
+            let mut seen = Vec::new();
+            while making.load(Ordering::Acquire) {
+                if let Ok(m) = std::fs::metadata(&out) {
+                    seen.push(m.len());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            seen
+        });
+        // `-re` paces the encode at real time, so the file stays half-made long enough to be seen.
+        let made = fixture(&name, &["-re", "-f", "lavfi", "-i", "sine=sample_rate=48000:d=1", "-c:a", "pcm_s16le"]);
+        making.store(false, Ordering::Release);
+        (made, watcher.join().expect("watcher"))
+    });
+    let _ = std::fs::remove_file(&out);
+    let Some(made) = made else { return };
+    let mut partial: Vec<u64> = seen.into_iter().filter(|&len| len != made.len() as u64).collect();
+    partial.dedup();
+    assert!(partial.is_empty(), "the fixture was seen at {partial:?} bytes before it was whole ({} bytes)", made.len());
+}
+
+/// When ffmpeg fails the test skips, and nothing is left for a later run to take for the fixture.
+#[test]
+fn a_failed_fixture_leaves_no_file() {
+    let Some(dir) = dir() else { return };
+    let stem = format!("failed_probe_{}", std::process::id());
+    assert!(fixture(&format!("{stem}.avi"), &FAILING_FIXTURE).is_none());
+    let left: Vec<_> =
+        std::fs::read_dir(dir).expect("fixture folder").filter_map(|e| Some(e.ok()?.file_name())).filter(|n| n.to_string_lossy().starts_with(&stem)).collect();
+    assert!(left.is_empty(), "left {left:?}");
+}
+
+/// A whole fixture already in the folder is read as it is, without running ffmpeg again.
+#[test]
+fn a_whole_fixture_is_read_as_it_is() {
+    let Some(dir) = dir() else { return };
+    let name = format!("kept_probe_{}.avi", std::process::id());
+    let out = dir.join(&name);
+    std::fs::write(&out, b"made by an earlier run").expect("write");
+    // ffmpeg would fail on these, so only the file in the folder can answer.
+    let got = fixture(&name, &FAILING_FIXTURE);
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(got.as_deref(), Some(&b"made by an earlier run"[..]));
 }
 
 #[test]
@@ -315,8 +370,55 @@ fn matroska_reordered_video_without_default_duration_keeps_its_rate() {
 /// Path of a fixture under `target/fixtures/codecs/`, generated with ffmpeg when missing
 /// (`None` when ffmpeg or the encoder is unavailable).
 pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
-    fixture(name, args)?;
-    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs").join(name))
+    let Some(ff) = ffmpeg() else {
+        eprintln!("ffmpeg not found; skipping");
+        return None;
+    };
+    // Tests in other processes may want the same fixture at once, so ffmpeg writes a file of its
+    // own that is published whole.
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir()?.join(name), args)
+}
+
+/// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
+/// serves it afterwards: the web build's Blob reads while a chunk is being fetched. Or, made with
+/// [`FetchingOnce::failing`], with another error.
+pub(crate) struct FetchingOnce {
+    bytes: Arc<[u8]>,
+    at: u64,
+    fetched: AtomicBool,
+    error: fn() -> std::io::Error,
+}
+
+impl FetchingOnce {
+    pub(crate) fn new(bytes: Arc<[u8]>, at: u64) -> Self {
+        Self::failing(bytes, at, filmcraft_media::pending::would_block)
+    }
+
+    /// Fails the first read at `at` with what `error` makes.
+    pub(crate) fn failing(bytes: Arc<[u8]>, at: u64, error: fn() -> std::io::Error) -> Self {
+        Self { bytes, at, fetched: AtomicBool::new(false), error }
+    }
+}
+
+impl ByteReader for FetchingOnce {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at && !self.fetched.swap(true, Ordering::Relaxed) {
+            return Err((self.error)());
+        }
+        MemReader(self.bytes.clone()).read_at(offset, buf)
+    }
+}
+
+/// An MP4 of one `entry` track holding the one sample `data`.
+pub(crate) fn one_sample_mp4(entry: filmcraft_isobmff::SampleEntry, data: &[u8]) -> Arc<[u8]> {
+    use filmcraft_isobmff::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).expect("writer");
+    let t = mux.add_track(TrackConfig::new(entry, 30)).expect("track");
+    mux.write_sample(t, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    mux.finish().expect("finish").into_inner().into()
 }
 
 /// ffmpeg's decode of `src` as raw planar video (the oracle).
@@ -339,7 +441,7 @@ pub(crate) fn yuv_bytes(f: &filmcraft_frame::VideoFrame) -> Vec<u8> {
 /// Random access into a VP9 file: frames requested out of order (seeks back and forth across key
 /// frames, then sequential playback) are sample-exact against ffmpeg's decode.
 fn check_vp9_seeks(name: &str, container: &str, pix_fmt: &str, extra: &[&str], frames: usize) {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
+    let Some(dir) = dir() else { return };
     let log = dir.join(format!("{name}.passlog")).to_string_lossy().into_owned();
     let mut args = vec!["-f", "lavfi", "-i", "testsrc2=s=352x288:r=25,noise=alls=8:allf=t", "-frames:v"];
     let n = frames.to_string();
@@ -539,7 +641,7 @@ fn vp9_webm_alpha_layer_matches_libvpx() {
 #[test]
 fn vp8_webm_random_access_matches_libvpx() {
     let frames = 150usize;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
+    let Some(dir) = dir() else { return };
     let path = dir.join("vp8_hidden_altref.webm");
     if !path.exists() {
         let Some(y4m) =
@@ -718,7 +820,7 @@ fn mkv_vp9_rgb() {
 /// interleaved f32 at 48 kHz: the reference for our Opus path.
 fn opus_reference(name: &str) -> Option<Vec<f32>> {
     let ff = ffmpeg()?;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
+    let dir = dir()?;
     let out = dir.join(format!("{name}.ref.f32"));
     let st = Command::new(ff)
         .args(["-y", "-v", "error", "-c:a", "libopus", "-i"])
@@ -901,4 +1003,84 @@ fn mp4_colour_comes_from_the_sps_without_colr() {
     if let Some(s) = src("h264_sd601_no_colr.mp4", &sd) {
         assert_eq!(color(&s).primaries, Primaries::Bt601_525);
     }
+}
+
+/// The reel is the name of the timecode track the start timecode comes from, without padding.
+/// A file without one, or with an empty name, has none, a name on a later timecode track isn't
+/// used, and a damaged name is cut short.
+#[test]
+fn mov_timecode_track_names_the_reel() {
+    use filmcraft_isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TimecodeConfig, TrackConfig, WriteSample, WriterOptions};
+    use filmcraft_media::MediaSource;
+    // one timecode track per (name, start frame), in file order
+    let mov = |tracks: &[(Option<&str>, u32)]| -> Arc<[u8]> {
+        let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+        let entry = SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4), 64, 64);
+        let v = w.add_track(TrackConfig::new(entry, 25)).unwrap();
+        for (name, start) in tracks {
+            let tc = TimecodeConfig { timescale: 25, frame_duration: 1, frames_per_second: 25, name: name.map(str::to_string), ..Default::default() };
+            w.add_timecode_track(v, tc, *start).unwrap();
+        }
+        for i in 0..5u8 {
+            w.write_sample(v, WriteSample { data: &[0, 0, 0, 1, 0x65, i], duration: 1, composition_offset: 0, is_sync: i == 0 }).unwrap();
+        }
+        w.finish().unwrap().into_inner().into()
+    };
+    let long = "R".repeat(1000);
+    let cut = "R".repeat(255);
+    let accents = "é".repeat(300);
+    let accents_cut = "é".repeat(255);
+    let cases: [(&[(Option<&str>, u32)], Option<&str>); 9] = [
+        (&[(Some("A001"), 1_306_050)], Some("A001")),
+        (&[(Some("  B002\0\0"), 1_306_050)], Some("B002")),
+        (&[(Some("A\tB\r\nC"), 1_306_050)], Some("A B C")),
+        (&[(Some("  \0\0"), 1_306_050)], None),
+        (&[(Some(&accents), 1_306_050)], Some(&accents_cut)),
+        (&[(Some(""), 1_306_050)], None),
+        (&[(None, 1_306_050)], None),
+        (&[(None, 1_306_050), (Some("B002"), 90_000)], None),
+        (&[(Some(&long), 1_306_050)], Some(&cut)),
+    ];
+    for (tracks, want) in cases {
+        let src = crate::Mp4Source::open("clip.mov", mov(tracks)).unwrap();
+        let first = tracks.first().map(|t| t.0.map(|n| n.chars().take(12).collect::<String>()));
+        assert_eq!(src.info().start_timecode, Some(1_306_050), "{first:?}");
+        assert_eq!(src.reel().as_deref(), want, "{first:?}");
+    }
+}
+
+#[test]
+fn a_decoder_registered_with_a_tolerance_plays_and_is_skipped_for_exact_pictures() {
+    use filmcraft_isobmff::SampleEntry;
+    struct StandIn(Box<dyn crate::VideoDecoder>);
+    impl crate::VideoDecoder for StandIn {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<crate::DecodedFrame>> {
+            self.0.decode(sample, pts)
+        }
+        fn flush(&mut self) -> Vec<crate::DecodedFrame> {
+            self.0.flush()
+        }
+        fn reset(&mut self) {
+            self.0.reset();
+        }
+        fn name(&self) -> &str {
+            "stand-in"
+        }
+    }
+    // The registry is the process's: the stand-in takes only this picture size, which no other
+    // test of the crate decodes.
+    fn stand_in(e: &SampleEntry) -> Option<crate::Result<Box<dyn crate::VideoDecoder>>> {
+        let ours = e.video.as_ref().is_some_and(|v| (v.width, v.height) == (46, 22));
+        ours.then(|| crate::software_video_decoder(e).map(|d| Box::new(StandIn(d)) as Box<dyn crate::VideoDecoder>))
+    }
+    let entry = SampleEntry::jpeg(46, 22);
+    let ours = crate::software_video_decoder(&entry).unwrap();
+    crate::register_video_decoder_with_tolerance(stand_in);
+    assert!(crate::video_decoder_registered(stand_in));
+    let played = crate::make_video_decoder(&entry).unwrap();
+    assert!(played.tolerance() && played.name() == "stand-in");
+    let exact = crate::exact_video_decoder(&entry).unwrap();
+    assert!(!exact.tolerance() && exact.name() == ours.name());
+    // a decoder registered the ordinary way is exact, and so is every other picture size here
+    assert!(!crate::make_video_decoder(&SampleEntry::jpeg(48, 22)).unwrap().tolerance());
 }
