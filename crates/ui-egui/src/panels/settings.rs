@@ -1293,6 +1293,34 @@ mod tests {
         assert_eq!(app.theme.shown(&Scope::Suite).theme_dark, Some(dark));
     }
 
+    /// Settings ▸ Appearance shows the suite's mode, which FilmCraft shows, where the suite also holds a different mode
+    /// for FilmCraft alone.
+    #[test]
+    fn the_appearance_page_shows_the_suites_choice_over_filmcrafts_own() {
+        use egui_kittest::kittest::Queryable as _;
+        let _english = crate::i18n::English::hold();
+        let mut app = app();
+        let own = Scope::App(AppId::parse(appearance::APP_ID).unwrap());
+        // in this order: a change of the suite's mode clears the mode each app has of its own
+        app.theme.change(Scope::Suite, SelectionChange::mode(ModeChoice::Light));
+        app.theme.change(own.clone(), SelectionChange::mode(ModeChoice::Dark));
+        assert_eq!(app.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Light));
+        assert_eq!(app.theme.shown(&own).mode, Some(ModeChoice::Dark));
+        open(&mut app, "appearance").unwrap();
+        let draft = app.ui.settings.take().unwrap();
+        let mut harness = crate::panels::effect_controls::ui_harness(egui::vec2(900.0, 900.0), app, move |ui, app| {
+            let ctx = ui.ctx().clone();
+            SettingsModel::new(app, ctx, draft.clone()).appearance(ui);
+        });
+        for _ in 0..3 {
+            let ctx = harness.ctx.clone();
+            crate::framework::before_input(&ctx, harness.state_mut());
+            ctx.request_repaint();
+            harness.step();
+        }
+        assert_eq!(harness.get_by_label("Appearance Mode").value().as_deref(), Some("Light"));
+    }
+
     /// An app whose preferences are not persisted keeps its theme pick to itself: another such app opened
     /// after it still shows its own selection, so parallel tests (and the user's suite apps) never see it.
     #[test]

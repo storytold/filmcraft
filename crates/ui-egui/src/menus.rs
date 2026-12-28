@@ -728,12 +728,23 @@ fn route(
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
+    one_theme_choice(id, &params)?;
     let result = route_command(app, ctx, id, params, pasted);
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
         app.show_home_without_project();
     }
     result
+}
+
+/// Refuses a theme command whose `params` make more than one choice.
+fn one_theme_choice(id: &str, params: &Value) -> Result<(), String> {
+    let given = |keys: &[&str]| keys.iter().any(|key| params.get(*key).is_some());
+    let choices = [given(&["mode"]), given(&["action"]), given(&["theme", "dark"])];
+    if id == craft::menu::THEME_COMMAND && choices.into_iter().filter(|given| *given).count() > 1 {
+        return Err(format!("`{id}` takes `mode` or `theme` with `dark`: give one of them"));
+    }
+    Ok(())
 }
 
 fn route_command(
@@ -1707,6 +1718,31 @@ mod tests {
         assert_eq!(shown.mode, Some(ModeChoice::System));
         assert_eq!((shown.theme_light, shown.theme_dark), (picked.theme_light, picked.theme_dark));
         assert_eq!(radios(&app), [Some(ItemKind::Radio(false)), Some(ItemKind::Radio(true))]);
+    }
+
+    /// `app.theme` with more than one of its forms is an error and changes nothing.
+    #[test]
+    fn a_theme_command_with_two_choices_is_refused() {
+        use craft::theme::ModeChoice;
+        use craft::theme_store::Scope;
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        crate::panels::settings::set_theme(&mut app, &ctx, "light");
+        let picked = app.theme.shown(&Scope::Suite);
+        app.engine_call = true;
+        let theme = ThemeChoice::theme(crate::appearance::theme_for("dark").0, true).command();
+        for (key, value) in [("mode", "system"), ("action", "settings")] {
+            let mut params = theme.params.clone();
+            params[key] = json!(value);
+            let refused = route(&mut app, &ctx, &theme.id, params, None);
+            assert_eq!(refused.unwrap_err(), "`app.theme` takes `mode` or `theme` with `dark`: give one of them", "{key} with a theme");
+        }
+        assert!(route(&mut app, &ctx, &theme.id, json!({"mode": "system", "dark": true}), None).is_err(), "a mode with `dark`");
+        let refused = route(&mut app, &ctx, &theme.id, json!({"action": "settings"}), None);
+        assert_eq!(refused.unwrap_err(), "not a theme command FilmCraft runs: choose a theme in Settings ▸ Appearance");
+        assert_eq!(app.theme.shown(&Scope::Suite), picked, "nothing changed");
+        route(&mut app, &ctx, &theme.id, theme.params.clone(), None).unwrap();
+        assert_eq!(app.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Dark), "a theme alone is chosen");
     }
 
     /// A fixed mode with no theme chosen for it, or with the app default, checks the theme FilmCraft shows there, not the

@@ -293,13 +293,14 @@ fn browse(ui: &mut egui::Ui, actions: &Actions, presets: &[es::Preset], enabled:
                     0 => ListRow::new(heading.clone()).icon(icon(kind).into()).section_heading(),
                     at => ListRow::new(names[at - 1].clone()).depth(0).automation_key(format!("essentialSound.browse.{}.{}", kind.label(), mine[at - 1].name)),
                 });
-            for event in out.events {
+            for event in super::without_key_moves(ui.ctx(), &out.shown, out.events) {
                 // A click applies the preset it picks (again, on the preset already picked), as Enter does; a key that
                 // only moves the lead applies nothing.
                 let key = match event {
-                    CollectionEvent::Selection { change: SelectionChange::Set(keys), by, .. } if super::clicked(ui.ctx(), by) => keys.last().copied(),
-                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), by, .. } if super::clicked(ui.ctx(), by) => Some(key),
-                    CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(key),
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. }
+                    | CollectionEvent::Picked { key, .. }
+                    | CollectionEvent::Activate(key) => Some(key),
                     _ => None,
                 };
                 if let Some(preset) = key.and_then(|k| usize::try_from(k).ok()).and_then(|at| at.checked_sub(1)).and_then(|at| mine.get(at))

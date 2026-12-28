@@ -287,11 +287,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             });
         });
         let Some(out) = shown else { return };
-        for event in out.events {
+        for event in crate::panels::without_key_moves(ui.ctx(), &out.shown, out.events) {
             // A click, a double click or Enter opens a result; arrow keys only move through the list,
             // so reading the results by keyboard leaves the Source monitor alone.
             let index = match event {
-                CollectionEvent::Selection { change: SelectionChange::Set(keys), by, .. } if crate::panels::clicked(ui.ctx(), by) => keys.last().copied(),
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
                 CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(key),
                 _ => None,
             };
