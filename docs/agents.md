@@ -266,6 +266,8 @@ progress and stop it:
   one, e.g. `hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran`. The
   app logs the same line as a warning and shows it in Events after the job's "Finished" line, and
   `filmcraft-cli export` (with or without `--queue`) prints it on stderr.
+  `result.warnings` also names each effect the export went without because this FilmCraft doesn't
+  have it, e.g. `exported without the effect ofx:com.example.Glow, which this FilmCraft doesn't have (used 2×)`.
 - Bridge mode works the same way: the export runs as an app job (the app stays responsive and shows
   "Exporting… NN%" in its status bar) and the call returns when it is written, however long it
   takes. `filmcraft-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.

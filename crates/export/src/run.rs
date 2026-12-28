@@ -3,7 +3,7 @@ use super::output::{AudioWriter, Out, SharedBuf, write_output};
 use super::still_encode::encode_still_with;
 use super::{
     Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
-    SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
+    SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, missing_effects, mp3_out, pcm, pipeline, stepped,
 };
 use filmcraft_project::marked_end;
 
@@ -292,6 +292,10 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
         }
     };
     let secs = t0.elapsed().as_secs_f64();
+    let warnings = if settings.part_of_batch { Vec::new() } else { missing_effects::warnings(project, seq, settings, range) };
+    for w in &warnings {
+        log::warn!("{w}");
+    }
     if !settings.part_of_batch {
         progress.finished.store(true, Ordering::Relaxed);
         progress.set_status(format!("Done in {secs:.1}s"));
@@ -299,5 +303,5 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
     // still, the name `file.import` and `probe --image-sequence` take for the sequence (#4009)
     let path = if settings.format.is_image_sequence() && nframes > 0 { pcm::image_sequence_path(&settings.path, 0, nframes) } else { settings.path.clone() };
-    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), ..Default::default() })
+    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), warnings, ..Default::default() })
 }

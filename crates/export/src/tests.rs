@@ -143,6 +143,127 @@ fn the_report_names_the_encoder_that_wrote_the_file() {
     assert!(status.contains("software QuickTime (Motion JPEG)"), "{status}");
 }
 
+/// An effect this build doesn't have draws nothing, so an export with one warns, naming it, in every
+/// kind of export; one that is off, outside the range or not in what is exported doesn't count.
+#[test]
+fn an_export_names_the_effects_it_went_without() {
+    let (p, seq, m) = project();
+    let with = |effect: &str, enabled: bool| {
+        let mut p = Project::clone(&p);
+        let mut e = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+        e.effect = effect.into();
+        e.enabled = enabled;
+        let q = p.sequence_mut(seq).unwrap();
+        q.video_tracks[0].items[0].effects.push(e);
+        Arc::new(p)
+    };
+    let run = |p: &Arc<Project>, format: Format, name: &str| {
+        let range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(3)));
+        export(p, seq, &ExportSettings { format, path: tmp(name), range, ..Default::default() }, &m, &Progress::default()).unwrap().warnings
+    };
+    let missing = with("ofx:com.example.Glow", true);
+    for (format, name) in [(Format::Mjpeg, "missing.mov"), (Format::Gif, "missing.gif"), (Format::PngSequence, "missing.png")] {
+        let warnings = run(&missing, format, name);
+        assert!(warnings.len() == 1 && warnings[0].contains("ofx:com.example.Glow"), "{format:?}: {warnings:?}");
+    }
+    assert!(run(&missing, Format::Wav, "missing.wav").is_empty(), "a picture effect is no loss to a sound export");
+    assert!(run(&with("ofx:com.example.Glow", false), Format::Mjpeg, "off.mov").is_empty(), "the effect is off");
+    assert!(run(&with("mosaic", true), Format::Mjpeg, "known.mov").is_empty(), "the effect is here");
+}
+
+/// The warning counts what the export draws and plays, as the renderer decides it.
+#[test]
+fn missing_effects_are_counted_where_the_render_uses_them() {
+    use filmcraft_project::{MulticamSel, ParamValue, Transition, TransitionAlign};
+    let (p, seq, _) = project();
+    let second = |n: i64| Tick(n * TICKS_PER_SECOND);
+    let glow = || {
+        let mut e = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+        e.effect = "ofx:com.example.Glow".into();
+        e
+    };
+    let count = |p: &Project, id: ItemId, format: Format, range: TimeRange| {
+        crate::missing_effects::warnings(p, id, &ExportSettings { format, ..Default::default() }, range).len()
+    };
+    let first = TimeRange::new(Tick::ZERO, second(1));
+    let edit = |f: &dyn Fn(&mut filmcraft_project::Sequence)| {
+        let mut p = Project::clone(&p);
+        f(p.sequence_mut(seq).unwrap());
+        p
+    };
+
+    // the state of Clip > Remix has no definition, but plays
+    let remixed = edit(&|q| {
+        let mut e = glow();
+        e.effect = filmcraft_render::remix::EFFECT.into();
+        q.video_tracks[0].items[0].effects.push(e);
+    });
+    assert_eq!(count(&remixed, seq, Format::Mjpeg, first), 0, "a remix is not missing");
+
+    // a clip counts in its range, and past its end while a transition still draws it
+    let end = p.sequence(seq).unwrap().video_tracks[0].items[0].end();
+    let after = TimeRange::new(end, second(1));
+    let plain = edit(&|q| q.video_tracks[0].items[0].effects.push(glow()));
+    assert_eq!(count(&plain, seq, Format::Mjpeg, after), 0, "the clip is over");
+    let fading = edit(&|q| {
+        let from = Some(q.video_tracks[0].items[0].id);
+        q.video_tracks[0].items[0].effects.push(glow());
+        let effect = filmcraft_project::find_effect("cross_dissolve").unwrap().instance();
+        q.video_tracks[0].transitions.push(Transition {
+            id: filmcraft_project::TransitionId(9_001),
+            effect,
+            start: end - Tick(TICKS_PER_SECOND / 4),
+            duration: second(1),
+            from,
+            to: None,
+            align: TransitionAlign::CenterAtCut,
+            reverse: false,
+        });
+    });
+    assert_eq!(count(&fading, seq, Format::Mjpeg, after), 1, "a transition still draws the clip");
+
+    // tracks are switched as the renderer switches them: pictures by `enabled`, sound by `muted`
+    assert_eq!(count(&edit(&|q| (q.video_tracks[0].items[0].effects, q.video_tracks[0].enabled) = (vec![glow()], false)), seq, Format::Mjpeg, first), 0);
+    let insert = |f: &dyn Fn(&mut filmcraft_project::Track)| {
+        edit(&|q| {
+            q.audio_tracks[0].effects.push(glow());
+            f(&mut q.audio_tracks[0]);
+        })
+    };
+    assert_eq!(count(&insert(&|_| {}), seq, Format::Wav, first), 1);
+    assert_eq!(count(&insert(&|t| t.enabled = false), seq, Format::Wav, first), 1, "the mixer plays it");
+    assert_eq!(count(&insert(&|t| t.muted = true), seq, Format::Wav, first), 0);
+    assert_eq!(
+        count(
+            &insert(&|t| t.effects[0].params = [("bypass".to_string(), filmcraft_project::Param::new(ParamValue::Bool(true)))].into()),
+            seq,
+            Format::Wav,
+            first
+        ),
+        0
+    );
+
+    // a nested sequence counts; as a multi-camera source, only the camera shown does, switched on or not
+    let nest = |angle: Option<u32>| {
+        let mut p = plain.clone();
+        let outer = p.new_sequence("outer", p.sequence(seq).unwrap().settings.clone(), 1, 1, None);
+        let mut clip = p.sequence(seq).unwrap().video_tracks[0].items[0].clone();
+        (clip.item, clip.effects) = (seq, Vec::new());
+        clip.multicam = angle.map(|angle| MulticamSel { enabled: true, angle });
+        p.sequence_mut(outer).unwrap().video_tracks[0].items.push(clip);
+        let q = p.sequence_mut(seq).unwrap();
+        let mut other = q.video_tracks[0].clone();
+        other.id = filmcraft_project::TrackId(9_002);
+        other.items[0].effects.clear();
+        q.video_tracks.push(other);
+        q.video_tracks[0].enabled = false;
+        count(&p, outer, Format::Mjpeg, first)
+    };
+    assert_eq!(nest(None), 0, "its track is off");
+    assert_eq!(nest(Some(0)), 1, "the camera shown, though its track is off");
+    assert_eq!(nest(Some(1)), 0, "another camera is shown");
+}
+
 /// A GIF is a stream written by the image crate's encoder, even though it shares the still-writing
 /// path; an image sequence writes stills, so no encoder wrote it (#4339).
 #[test]
