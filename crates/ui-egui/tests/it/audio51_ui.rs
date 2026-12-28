@@ -90,7 +90,7 @@ fn clip_mixer_mode_records_clip_keyframes() {
     // an automation pass: the fader drag is a live gesture, written as clip keyframes at the end
     d.exec("playhead.set", json!({"seconds": 1.0}));
     d.exec("mixer.recordStart", json!({}));
-    d.drag("clipMixer.A1.fader", 0.0, 40.0, 5);
+    d.drag("clipMixer.A1.fader.thumb", 0.0, 40.0, 5);
     d.exec("playhead.set", json!({"seconds": 2.5}));
     let r = d.exec("mixer.recordStop", json!({}));
     assert_eq!(r["lanes"], 1, "{r}");

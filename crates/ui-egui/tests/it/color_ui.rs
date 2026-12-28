@@ -95,6 +95,185 @@ fn effect_controls_lut_rows_pick_a_lut() {
 }
 
 #[test]
+fn effect_controls_wheel_rows_edit_x_and_y() {
+    // #4623: Shadows / Midtones / Highlights showed `Vec2(Vec2 { x: 0.0, y: 0.0 })` as read-only text
+    let mut d = Driver::demo();
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.frames(4);
+    let idx = lumetri_index(&mut d, clip);
+    let name = "effectControls.lumetri.wheel_shadows.name";
+    // scroll the Shadows row into view, with the pointer over the Input LUT row
+    let lut = d.element("effectControls.lumetri.input_lut").expect("the Input LUT row");
+    let (x, y) = (lut[0] + lut[2] / 2.0, lut[1] + lut[3] / 2.0);
+    for _ in 0..40 {
+        if d.element(name).is_some() {
+            break;
+        }
+        // a row scrolled out of view offers no axis to click
+        let hidden = d.ids("effectControls.lumetri.wheel_shadows.");
+        assert!(!hidden.iter().any(|i| i.ends_with(".x") || i.ends_with(".y")), "{hidden:?}");
+        d.ok("ui.scroll", json!({"x": x, "y": y, "dy": -120.0}));
+        d.frames(2);
+    }
+    assert!(d.element(name).is_some(), "the Shadows row is in view");
+    let ids = d.ids("effectControls.lumetri.wheel_");
+    for id in ["effectControls.lumetri.wheel_shadows.x", "effectControls.lumetri.wheel_shadows.y"] {
+        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
+    }
+    let shadows = |d: &mut Driver| {
+        let s = &d.harness.state().session;
+        let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+        let e = it.effects.iter().find(|e| e.effect == "lumetri").unwrap();
+        match e.param("wheel_shadows").unwrap().value_at(filmcraft_time::Tick::ZERO) {
+            filmcraft_project::ParamValue::Vec2(v) => (v.x, v.y),
+            v => panic!("wheel_shadows is {v:?}"),
+        }
+    };
+    assert_eq!(shadows(&mut d), (0.0, 0.0));
+    let type_into = |d: &mut Driver, axis: &str, text: &str| {
+        d.click(&format!("effectControls.lumetri.wheel_shadows.{axis}"));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(2);
+    };
+    let near = |(x, y): (f64, f64), (ex, ey): (f64, f64)| (x - ex).abs() < 1e-9 && (y - ey).abs() < 1e-9;
+    // a typed value is set, and kept inside the wheel's −1..1
+    type_into(&mut d, "x", "0.4");
+    assert_eq!(shadows(&mut d), (0.4, 0.0));
+    type_into(&mut d, "y", "-3");
+    // (0.4, −1) is past the wheel's unit disc: scaled back onto its edge
+    let len = 0.4f64.hypot(1.0);
+    let v = shadows(&mut d);
+    assert!(near(v, (0.4 / len, -1.0 / len)), "{v:?}");
+    // a diagonal edit: X to 1, then Y to 1, ends on the edge of the disc, not at length √2
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    type_into(&mut d, "x", "1");
+    assert_eq!(shadows(&mut d), (1.0, 0.0));
+    type_into(&mut d, "y", "1");
+    let diag = shadows(&mut d);
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    assert!(near(diag, (h, h)), "{diag:?}");
+    let set_shadows = |d: &mut Driver, (x, y): (f64, f64)| {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": idx, "param": "wheel_shadows", "value": [x, y]}));
+        d.frames(2);
+    };
+    let step_x_up = |d: &mut Driver| {
+        d.ok("ui.key", json!({"key": "Up"}));
+        d.frames(2);
+    };
+    // Up to X's limit scales the pair onto the disc: the open field follows, so the next Up is a
+    // step from what is stored, not the limit asked for again
+    set_shadows(&mut d, (0.99, 0.5));
+    d.click("effectControls.lumetri.wheel_shadows.x");
+    step_x_up(&mut d);
+    let first = shadows(&mut d);
+    step_x_up(&mut d);
+    let second = shadows(&mut d);
+    assert!(second.0 > first.0 && second.0 - first.0 < 0.01 && second.1 < first.1, "{first:?} {second:?}");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    assert_eq!(shadows(&mut d), second, "leaving the field applies nothing again");
+    // an X that already reads 1.00 has no step up left, though the stored value only rounds to it
+    set_shadows(&mut d, (0.996, 0.089));
+    d.click("effectControls.lumetri.wheel_shadows.x");
+    step_x_up(&mut d);
+    assert_eq!(shadows(&mut d), (0.996, 0.089));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    set_shadows(&mut d, diag);
+    // the Color Grading panel's wheel shows that offset and leaves it as it is
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let sections = d.ids("lumetri.section.");
+    assert!(sections.iter().any(|i| i == "lumetri.section.Color Wheels & Match"), "{sections:?}");
+    d.click("lumetri.section.Color Wheels & Match");
+    d.frames(3);
+    assert_eq!(shadows(&mut d), diag);
+}
+
+#[test]
+fn effect_controls_number_steps_and_commits_apply_once() {
+    // #4623, ported from the hot-number tests to the shared number field: leaving a field after a
+    // step applies nothing again, a step at the limit leaves the value at the limit, and text typed
+    // by hand is a new edit, also when it reads as shown
+    let mut d = Driver::demo();
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.frames(4);
+    let idx = lumetri_index(&mut d, clip);
+    let field = "effectControls.lumetri.exposure";
+    assert!(d.element(field).is_some(), "{:?}", d.ids("effectControls.lumetri.e"));
+    let exposure = |d: &mut Driver| {
+        let s = &d.harness.state().session;
+        let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+        let e = it.effects.iter().find(|e| e.effect == "lumetri").unwrap();
+        match e.param("exposure").unwrap().value_at(filmcraft_time::Tick::ZERO) {
+            filmcraft_project::ParamValue::Float(v) => v,
+            v => panic!("exposure is {v:?}"),
+        }
+    };
+    let steps = |d: &mut Driver| d.harness.state().session.history.undo.len();
+    let set = |d: &mut Driver, v: f64| {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": idx, "param": "exposure", "value": v}));
+        d.frames(2);
+    };
+    let key = |d: &mut Driver, k: &str| {
+        d.ok("ui.key", json!({"key": k}));
+        d.frames(2);
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    // a step, then Enter: the step was applied once; leaving the field is not a new edit
+    set(&mut d, 2.5);
+    let before = steps(&mut d);
+    d.click(field);
+    key(&mut d, "Up");
+    key(&mut d, "Enter");
+    assert!(near(exposure(&mut d), 2.6), "{}", exposure(&mut d));
+    assert_eq!(steps(&mut d), before + 1);
+
+    // Right puts the caret at the end, where Delete removes nothing: still one edit
+    let before = steps(&mut d);
+    d.click(field);
+    key(&mut d, "Up");
+    key(&mut d, "Right");
+    key(&mut d, "Delete");
+    key(&mut d, "Enter");
+    assert!(near(exposure(&mut d), 2.7), "{}", exposure(&mut d));
+    assert_eq!(steps(&mut d), before + 1, "Delete at the end of the text is not a new edit");
+
+    // 2.54 shows as 2.5: leaving that text alone keeps the value, typing 2.5 over it sets 2.5
+    set(&mut d, 2.54);
+    d.click(field);
+    key(&mut d, "Enter");
+    assert!(near(exposure(&mut d), 2.54), "{}", exposure(&mut d));
+    d.click(field);
+    d.ok("ui.type", json!({"text": "2.5"}));
+    key(&mut d, "Enter");
+    assert!(near(exposure(&mut d), 2.5), "{}", exposure(&mut d));
+
+    // at the limit: only the first step changes the value
+    set(&mut d, 4.9);
+    d.click(field);
+    key(&mut d, "Up");
+    key(&mut d, "Up");
+    key(&mut d, "Enter");
+    assert!(near(exposure(&mut d), 5.0), "{}", exposure(&mut d));
+    // typed past the limit, then stepped: the text goes back to the limit, which is the value
+    d.click(field);
+    d.ok("ui.type", json!({"text": "99"}));
+    key(&mut d, "Up");
+    key(&mut d, "Enter");
+    assert!(near(exposure(&mut d), 5.0), "{}", exposure(&mut d));
+}
+
+#[test]
 fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     // Browse… imports the picked file into the LUT library and sets the row; one undo takes both back
     let dir = std::env::temp_dir().join(format!("fc-lut-browse-{}", std::process::id()));
@@ -586,6 +765,124 @@ fn lumetri_index(d: &mut Driver, clip: u64) -> usize {
     let items = seq["video"][0]["items"].as_array().unwrap().clone();
     let it = items.into_iter().find(|i| i["clip"] == clip).unwrap();
     it["effects"].as_array().unwrap().iter().position(|e| e["effect"] == "lumetri").unwrap()
+}
+
+/// The mean RGB of the Program frame the Video Scopes panel last measured.
+fn scope_mean(d: &mut Driver) -> Option<[f32; 3]> {
+    scope_measure(d).map(|(_, m)| m)
+}
+
+/// The revision of the Program frame the Video Scopes panel last measured, and its mean RGB.
+fn scope_measure(d: &mut Driver) -> Option<(u64, [f32; 3])> {
+    let (k, s) = filmcraft_ui_egui::panels::scopes::worker_signal(d.app(), "program")?;
+    let n = s.rgb.len().max(1) as f32;
+    let sum = s.rgb.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+    Some((k.revision, [sum[0] / n, sum[1] / n, sum[2] / n]))
+}
+
+/// How long to wait for the frame workers (their own threads; slow when the suite runs in parallel).
+const FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Step the UI until `done` or [`FRAME_WAIT`].
+fn settle(d: &mut Driver, mut done: impl FnMut(&mut Driver) -> bool) -> bool {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < FRAME_WAIT {
+        d.frames(1);
+        if done(d) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+fn moved(a: [f32; 3], b: [f32; 3]) -> bool {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs() > 0.01
+}
+
+/// #4567: dragging a colour wheel makes a revision per UI pass, so the scopes' frame for the
+/// current revision is never ready while the mouse moves. The scopes now measure the newest frame
+/// rendered for a recent revision (as the Program monitor shows it) instead of freezing on the
+/// picture from before the drag until the mouse is released.
+#[test]
+fn scopes_follow_a_dragged_color_wheel() {
+    use egui::{Event, Modifiers, PointerButton, vec2};
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.ok("ui.panel.show", json!({"panel": "LumetriScopes"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(2);
+    d.click("lumetri.section.Color Wheels & Match");
+    d.frames(3);
+    // the scopes measure the ungraded frame at this revision
+    let rev = d.app().session.render_revision();
+    assert!(
+        settle(&mut d, |d| d.app().session.render_revision() == rev && scope_measure(d).is_some_and(|(r, _)| r == rev)),
+        "no scope signal at revision {rev}"
+    );
+    let before = scope_mean(&mut d).unwrap();
+    let r = d.element("lumetri.wheel.wheel_midtones").expect("midtones wheel");
+    let c = egui::pos2(r[0] + r[2] / 2.0 + 6.0, r[1] + r[3] / 2.0);
+    let reach = r[2] / 2.0 - 16.0;
+    d.harness.event(Event::PointerMoved(c));
+    d.frames(1);
+    d.harness.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    d.frames(1);
+    // keep adjusting (a new value, so a new revision, on every pass) without letting go
+    let mut followed = false;
+    let t0 = std::time::Instant::now();
+    for i in 0usize.. {
+        if t0.elapsed() > FRAME_WAIT {
+            break;
+        }
+        let p = c + if i % 2 == 0 { vec2(0.0, reach) } else { vec2(-reach, reach * 0.5) };
+        d.harness.event(Event::PointerMoved(p));
+        d.frames(1);
+        // a scope update for the first edit must not end the drag before the wheel has had the
+        // edits the assertion below counts, so the revision threshold is part of the exit too
+        let edited = d.app().session.render_revision() > rev + 2;
+        if edited && scope_mean(&mut d).is_some_and(|m| moved(m, before)) {
+            followed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(d.app().session.render_revision() > rev + 2, "the drag did not edit the wheel");
+    assert!(followed, "the scopes kept the pre-drag frame for the whole drag");
+    d.harness.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    d.frames(2);
+    let e = lumetri(&mut d, clip);
+    assert!(e["params"]["wheel_midtones"]["value"].as_str().unwrap() != "Vec2(Vec2 { x: 0.0, y: 0.0 })", "{e}");
+}
+
+/// Mute All Effects: the scopes measure the picture the Program monitor shows, not the graded one (#6184).
+#[test]
+fn scopes_follow_mute_all_effects() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.ok("ui.panel.show", json!({"panel": "LumetriScopes"}));
+    let sequence = d.app().session.active_sequence().unwrap();
+    let graded_shot = sequence.video_tracks[0].items.iter().find(|clip| clip.effect("lumetri").is_some()).unwrap();
+    let time = graded_shot.start.0 + graded_shot.duration.0 / 2;
+    d.exec("playhead.set", json!({"time": time}));
+    let graded = measured_now(&mut d);
+    d.exec("effects.muteAll", json!({"on": true}));
+    assert!(moved(measured_now(&mut d), graded), "the scopes kept the graded picture");
+    d.exec("effects.muteAll", json!({"on": false}));
+    assert!(!moved(measured_now(&mut d), graded), "the scopes kept the picture without effects");
+}
+
+/// The mean RGB of the scopes once they have measured the picture the monitors show at the playhead now.
+fn measured_now(d: &mut Driver) -> [f32; 3] {
+    let is_current = |d: &mut Driver| {
+        let session = &d.app().session;
+        let current = (session.sequence_rate().frame_at(session.playhead()), session.monitor_revision());
+        filmcraft_ui_egui::panels::scopes::worker_signal(d.app(), "program").is_some_and(|(shown, _)| (shown.frame, shown.revision) == current)
+    };
+    assert!(settle(d, is_current), "the scopes never measured the current picture");
+    scope_mean(d).unwrap()
 }
 
 #[test]
