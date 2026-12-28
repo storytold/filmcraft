@@ -141,6 +141,37 @@ fn media_cut_off_by_the_depth_limit_is_complete_when_reached_higher_up() {
 }
 
 #[test]
+fn media_cut_off_by_xml_layout_is_complete_when_revisited_at_the_same_media_depth() {
+    // Both references have media-chain depth zero, but the first is reached through connected
+    // clips. Its resource must not remain cached as complete after the XML-layout guard fires.
+    for depth in [125, 126] {
+        let nested = format!(
+            "{}<ref-clip lane=\"1\" ref=\"m0\" offset=\"0s\" duration=\"1s\"/>{}",
+            "<gap lane=\"1\" offset=\"0s\" duration=\"1s\">".repeat(depth),
+            "</gap>".repeat(depth)
+        );
+        let xml = format!(
+            r#"<fcpxml version="1.10"><resources>
+          <format id="r1" frameDuration="1/24s" width="1920" height="1080"/>
+          <media id="m0" name="M0"><sequence format="r1"><spine>
+            <ref-clip ref="m1" offset="0s" duration="1s"/>
+          </spine></sequence></media>
+          <media id="m1" name="M1"><sequence format="r1"><spine/></sequence></media>
+        </resources><library><event>
+          <project name="A"><sequence format="r1"><spine>{nested}</spine></sequence></project>
+          <project name="B"><sequence format="r1"><spine>
+            <ref-clip ref="m0" offset="0s" duration="1s"/>
+          </spine></sequence></project>
+        </event></library></fcpxml>"#
+        );
+        let (imp, rep) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+        assert!(rep.mentions("XML") && rep.mentions("nested"), "{rep:?}");
+        let m0 = imp.project.sequences().find(|i| i.name == "M0").and_then(|i| imp.project.sequence(i.id)).unwrap();
+        assert_eq!(m0.video_tracks[0].items.len(), 1, "M0 keeps its nested M1 after the shallower revisit");
+    }
+}
+
+#[test]
 fn golden_connected_clips() {
     let d = doc();
     assert_eq!(detect(d.as_bytes(), Some("fcpxml")), Some(Format::Fcpxml));
@@ -225,6 +256,16 @@ fn hostile_lane_numbers_do_not_create_sparse_tracks() {
     assert!(s.video_tracks.len() <= 256);
     assert!(s.audio_tracks.len() <= 256);
     assert!(rep.has_warnings());
+}
+
+/// A `lane` that is not an integer that fits (`1.5`, `99999999999`) used to drop the clip without a word.
+#[test]
+fn a_lane_that_is_not_an_i32_is_reported_not_silently_dropped() {
+    for bad in ["1.5", "99999999999", "x"] {
+        let d = doc().replace("lane=\"1\"", &format!("lane=\"{bad}\""));
+        let (_, rep) = import(d.as_bytes(), Format::Fcpxml, Some("/proj")).unwrap();
+        assert!(rep.warnings().any(|w| w.message.contains(&format!("lane \"{bad}\""))), "{bad}: {rep}");
+    }
 }
 
 /// Final Cut writes slideshow stills directly as video elements, including zero-duration assets.
@@ -406,6 +447,57 @@ fn roundtrip_all_versions() {
     }
 }
 
+/// Review of #6463: an effect's on/off switches survive the round trip, and a file without them
+/// (as older builds wrote) reads like a saved instance without the field, not like a new one.
+#[test]
+fn effect_switches_round_trip() {
+    let rate = FrameRate::FPS_25;
+    let mut p = Project::new("P");
+    let wav = media(&mut p, "/y/vo.wav", false, true, rate);
+    let s = sequence(&mut p, "S", rate, false);
+    let id = clip(&mut p, s, TrackKind::Audio, 0, wav, 0..100, 0);
+    for on in [true, false] {
+        let mut fx = filmcraft_project::find_effect("dynamics_rack").unwrap().instance();
+        fx.param_mut("comp_on").unwrap().value = ParamValue::Bool(on);
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+        it.effects.retain(|e| e.effect != "dynamics_rack");
+        it.effects.push(fx);
+        let (imp, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+        let read = |imp: &filmcraft_interchange::Imported| {
+            let q = imp.project.sequence(only_seq(imp)).unwrap();
+            q.audio_tracks[0].items[0].effect("dynamics_rack").unwrap().param("comp_on").unwrap().value.clone()
+        };
+        assert_eq!(read(&imp), ParamValue::Bool(on), "{text}");
+        let older: String = text.lines().filter(|l| !l.contains("key=\"comp_on\"")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(older.lines().count(), text.lines().count(), "{text}");
+        let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
+        assert_eq!(read(&old), ParamValue::Bool(true), "{older}");
+    }
+}
+
+/// A file without the Notch Filter's switches (as main writes it) imports with the definition's
+/// defaults, notches on, not the off a saved instance without the field has.
+#[test]
+fn notch_without_switches_imports_with_the_definition_defaults() {
+    let rate = FrameRate::FPS_25;
+    let mut p = Project::new("P");
+    let wav = media(&mut p, "/y/vo.wav", false, true, rate);
+    let s = sequence(&mut p, "S", rate, false);
+    let id = clip(&mut p, s, TrackKind::Audio, 0, wav, 0..100, 0);
+    let fx = filmcraft_project::find_effect("notch").unwrap().instance();
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+    it.effects.push(fx);
+    let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+    let older: String = text.lines().filter(|l| !l.contains("_on\"")).map(|l| format!("{l}\n")).collect();
+    assert_ne!(older.lines().count(), text.lines().count(), "{text}");
+    let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
+    let q = old.project.sequence(only_seq(&old)).unwrap();
+    let n = q.audio_tracks[0].items[0].effect("notch").unwrap();
+    for k in 1..=6 {
+        assert_eq!(n.param(&format!("n{k}_on")).unwrap().value, ParamValue::Bool(true), "n{k}_on in {older}");
+    }
+}
+
 #[derive(Clone, Debug)]
 struct G {
     track: usize,
@@ -506,4 +598,21 @@ fn relative_media_urls_are_percent_decoded() {
     let p = &imp.project;
     let boats = &p.sequence(only_seq(&imp)).unwrap().video_tracks[0].items[1];
     assert_eq!(media_key(p, boats.item), "/proj/media/boats b.mov");
+}
+
+/// #2786: a clip placed past the supported time range (about 105 days) was imported as is, and the
+/// project saved after the import failed its load-time bounds check: it no longer opened. The clip
+/// (with the clip connected to it and the dissolve into it) is left out, with a warning.
+#[test]
+fn clips_past_the_supported_time_range_are_left_out() {
+    let t72 = ft(86_400 + 72);
+    let d = doc().replacen(&format!("offset=\"{t72}\""), "offset=\"10000000s\"", 1);
+    assert_ne!(d, doc(), "the clip offset was replaced");
+    let (imp, rep) = import(d.as_bytes(), Format::Fcpxml, Some("/proj")).unwrap();
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(s.check_bounds(), Ok(()));
+    let names: Vec<&str> = s.all_tracks().flat_map(|t| t.items.iter().map(|c| c.name.as_str())).collect();
+    assert!(!names.contains(&"Boats") && !names.contains(&"Pier Insert") && names.contains(&"Pier"), "{names:?}");
+    assert!(s.video_tracks[0].transitions.is_empty());
+    assert!(rep.mentions("beyond the supported time range"), "{rep}");
 }
