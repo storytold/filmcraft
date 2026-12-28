@@ -1,7 +1,8 @@
+@id	language.name	Svenska
 # Swedish (sv) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
+#                           a menu label, or a name the UI translates with `I18N.t`)
 #   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
 #            translators may reorder them. A trailing "…" (dialog commands) is kept.
 #   lines starting with # and blank lines are ignored.
@@ -571,6 +572,7 @@
 	Create a caption track or import a caption file.	Skapa ett undertextspår eller importera en undertextfil.
 	Create new caption track	Skapa nytt undertextspår
 	Import captions file…	Importera undertextfil…
+	Import Captions…	Importera undertextfil…
 	New {format} track	Nytt {format}-spår
 	Add caption at playhead	Lägg till undertext vid spelmarkören
 	Split caption at playhead	Dela undertext vid spelmarkören
@@ -715,6 +717,7 @@
 	Camera Angle Metadata	Metadata för kameravinkel
 	Move source clips to Processed Clips bin	Flytta källklipp till binen Bearbetade klipp
 	Synchronized {n} clip group(s)	Synkroniserade {n} klippgrupp(er)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Synkroniserade {n} klippgrupp(er). {skipped} klipp ligger kvar eftersom deras ljud inte matchade.
 	Merged clip created	Sammanslaget klipp skapat
 	Multi-camera source sequence with {n} camera(s)	Flerkamerakällsekvens med {n} kamera/kameror
 	No multi-camera clip at the playhead	Inget flerkameraklipp vid spelmarkören
@@ -3751,3 +3754,15 @@
 	Toggle Color Grading Section	Växla färggraderingsavsnitt
 	Color Grading Section	Färggraderingsavsnitt
 	Read Video Scopes	Läs av videoskop
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, mål 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 pass, mål 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (konstant kvantiserare)
+	Quantizer (QP)	Kvantiserare (QP)
+	Multipass	Flerpass
+	Spatial AQ	Spatiell AQ
+	Lookahead	Framåtblick
+	Enable hardware two-pass / multipass rate control	Aktivera hårdvarubaserad tvåpass- / flerpasshastighetsstyrning
+	Enable spatial adaptive quantization	Aktivera spatiell adaptiv kvantisering
+	Enable lookahead frame analysis	Aktivera framåtblickande bildanalys

@@ -1,3 +1,4 @@
+@id	language.name	Polski
 # Polish (pl) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English label using ordinary
@@ -568,6 +569,7 @@
 	Create a caption track or import a caption file.	Utwórz ścieżkę napisów lub zaimportuj plik napisów.
 	Create new caption track	Utwórz nową ścieżkę napisów
 	Import captions file…	Importuj plik napisów…
+	Import Captions…	Importuj plik napisów…
 	New {format} track	Nowa ścieżka {format}
 	Add caption at playhead	Dodaj napis w miejscu głowicy
 	Split caption at playhead	Podziel napis w miejscu głowicy
@@ -712,6 +714,7 @@
 	Camera Angle Metadata	Metadane kąta kamery
 	Move source clips to Processed Clips bin	Przenieś klipy źródłowe do kosza „Przetworzone klipy”
 	Synchronized {n} clip group(s)	Zsynchronizowano grupy klipów: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Zsynchronizowano grupy klipów: {n}. Klipy pozostawione na miejscu, bo ich audio nie pasowało: {skipped}.
 	Merged clip created	Utworzono scalony klip
 	Multi-camera source sequence with {n} camera(s)	Sekwencja źródłowa z wielu kamer, kamery: {n}
 	No multi-camera clip at the playhead	Brak klipu wielokamerowego w miejscu głowicy
@@ -3638,3 +3641,15 @@
 	Toggle Color Grading Section	Przełącz sekcję korekcji kolorów
 	Color Grading Section	Sekcja korekcji kolorów
 	Read Video Scopes	Odczytaj wskaźniki wideo
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 przebieg, cel 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 przebieg, cel 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (stały kwantyzator)
+	Quantizer (QP)	Kwantyzator (QP)
+	Multipass	Wieloprzebiegowy
+	Spatial AQ	Przestrzenne AQ
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Włącz sprzętową kontrolę przepływności dwu-/wieloprzebiegową
+	Enable spatial adaptive quantization	Włącz przestrzenną kwantyzację adaptacyjną
+	Enable lookahead frame analysis	Włącz analizę klatek z wyprzedzeniem

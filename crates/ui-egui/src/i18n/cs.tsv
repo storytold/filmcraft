@@ -1,3 +1,4 @@
+@id	language.name	Čeština
 # Czech (cs) catalog. Columns separated by TAB: context <TAB> source <TAB> translation.
 #
 # Clean-room, AI-assisted translation from the meaning of English source keys using Czech desktop UI
@@ -570,6 +571,7 @@
 	Create a caption track or import a caption file.	Vytvořte stopu titulků nebo importujte soubor titulků.
 	Create new caption track	Vytvořit novou stopu titulků
 	Import captions file…	Importovat soubor titulků…
+	Import Captions…	Importovat soubor titulků…
 	New {format} track	Nová stopa {format}
 	Add caption at playhead	Přidat titulek na pozici přehrávací hlavy
 	Split caption at playhead	Rozdělit titulek na pozici přehrávací hlavy
@@ -714,6 +716,7 @@
 	Camera Angle Metadata	Metadata úhlu kamery
 	Move source clips to Processed Clips bin	Přesunout zdrojové klipy do přihrádky zpracovaných klipů
 	Synchronized {n} clip group(s)	Počet synchronizovaných skupin klipů: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Počet synchronizovaných skupin klipů: {n}. Počet klipů ponechaných na místě, protože se jejich zvuk neshodoval: {skipped}.
 	Merged clip created	Sloučený klip byl vytvořen
 	Multi-camera source sequence with {n} camera(s)	Zdrojová sekvence více kamer, počet kamer: {n}
 	No multi-camera clip at the playhead	Na pozici přehrávací hlavy není klip z více kamer
@@ -3650,3 +3653,15 @@
 	Toggle Color Grading Section	Přepnout sekci barevných úprav
 	Color Grading Section	Sekce barevných úprav
 	Read Video Scopes	Načíst videoskopy
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 průchod, cíl 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 průchod, cíl 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (konstantní kvantizátor)
+	Quantizer (QP)	Kvantizátor (QP)
+	Multipass	Víceprůchodový
+	Spatial AQ	Prostorová AQ
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Povolit hardwarové dvouprůchodové / víceprůchodové řízení datového toku
+	Enable spatial adaptive quantization	Povolit prostorovou adaptivní kvantizaci
+	Enable lookahead frame analysis	Povolit dopřednou analýzu snímků
