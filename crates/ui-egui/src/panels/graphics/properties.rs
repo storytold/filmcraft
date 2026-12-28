@@ -521,7 +521,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     };
     let ph = app.session.playhead();
-    let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt = crate::panels::effect_controls::effect_time_now(&it, ph, app.session.sequence_rate());
     let idx = layer_indices(&it.effects);
     let sel = app.session.state.graphic_layers.first().copied().filter(|l| *l < idx.len());
     let group = sel.map_or_else(Vec::new, |l| property_targets(app, clip, &it, l));

@@ -68,6 +68,7 @@ fn update(
     }
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let ph = s.playhead();
+    let rate = s.sequence_rate();
     let body = |p: &mut Project, _: &mut crate::EditorState| -> Result<usize> {
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut n = 0;
@@ -77,7 +78,8 @@ fn update(
             f(it, &mut next).map_err(|e| bad(cmd, e))?;
             if next != old {
                 it.essential = next;
-                let mt = mt_of(it, ph);
+                // derived keyframes go on the clip's last frame at latest
+                let mt = it.source_time_at(it.held_time(ph, rate));
                 es::apply(it, old.as_ref(), mt);
                 n += 1;
             }
@@ -110,8 +112,8 @@ fn type_p(p: &Value, cmd: &str) -> Result<Option<AudioType>> {
 }
 
 fn clip_json(s: &Session, it: &TrackItem, track: &str) -> Value {
-    let t = s.playhead();
-    let level = it.effect("volume").map(|e| e.f64_at("level", mt_of(it, t))).unwrap_or(0.0);
+    let mt = it.source_time_at(it.held_time(s.playhead(), s.sequence_rate()));
+    let level = it.effect("volume").map(|e| e.f64_at("level", mt)).unwrap_or(0.0);
     json!({
         "clip": it.id.0,
         "name": it.name,

@@ -221,7 +221,8 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
         return;
     };
     let ph = app.session.playhead();
-    let mt = effect_time_now(&it, ph);
+    let rate = app.session.sequence_rate();
+    let mt = effect_time_now(&it, ph, rate);
     let rgb = app.session.prefs.labels.rgb(it.label);
     // The clip's label colour as a filled swatch before its name, as production paints it.
     let icon = IconSpec::swatch(craft::theme::Srgba::rgb(f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0));
@@ -275,7 +276,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                 });
                             }
                             if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
-                                let amt = effect_time_now(audio, ph);
+                                let amt = effect_time_now(audio, ph, rate);
                                 section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
                                     let level = Prop {
                                         effect: "volume",

@@ -188,7 +188,7 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     if !has_lumetri(&clip) {
         return Err(bad(CMD, "the clip has no enabled Color Grading to export"));
     }
-    let t = it.effect_time_at(s.playhead().clamp(it.start, (it.end() - filmcraft_time::Tick(1)).max(it.start)));
+    let t = it.effect_time_at(it.held_time(s.playhead(), q.settings.frame_rate));
     let lumetri: Vec<&filmcraft_project::EffectInstance> = it.effects.iter().filter(|e| e.effect == "lumetri").collect();
     let title: String = it.name.chars().filter(|c| !c.is_control()).collect();
     let sample = filmcraft_render::lumetri_cube::sample_lumetri(&lumetri, Some(&s.project), t, q.settings.frame_rate.as_f64(), &q.settings.color, size, &title)
