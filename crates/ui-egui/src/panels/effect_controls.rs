@@ -483,6 +483,7 @@ pub(super) fn param_text(project: &filmcraft_project::Project, id: &str, value: 
         ParamValue::Text(s) => s.clone(),
         ParamValue::Curve(pts) if pts.is_empty() || *pts == [[0.0, 0.0], [1.0, 1.0]] => tl!("Default").into(),
         ParamValue::Curve(pts) => tlf!("Custom ({n} points)", n = pts.len()),
+        ParamValue::Vec2(v) => format!("{:.2}, {:.2}", v.x, v.y),
         other => format!("{other:?}"),
     }
 }
@@ -491,7 +492,7 @@ pub(super) fn param_text(project: &filmcraft_project::Project, id: &str, value: 
 /// runs. The harness runs a frame as it is built, before its context can be installed on, so that frame shows nothing:
 /// a panel shown there would publish its command states to a board that has no command sets.
 #[cfg(test)]
-fn ui_harness(
+pub(super) fn ui_harness(
     size: egui::Vec2,
     app: FilmcraftApp,
     mut show: impl FnMut(&mut egui::Ui, &mut FilmcraftApp) + 'static,

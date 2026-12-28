@@ -83,6 +83,7 @@ impl FilmcraftApp {
             export_ask: Default::default(),
             forms: Default::default(),
             mask_pen: None,
+            second_press: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
             theme,
