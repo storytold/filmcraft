@@ -784,7 +784,20 @@ fn path_helpers() {
     assert_eq!(media_browser::parent("/a"), Some("/".into()));
     assert_eq!(media_browser::parent("/"), None);
     assert_eq!(media_browser::parent("C:\\Media"), Some("C:\\".into()));
+    assert_eq!(media_browser::parent("C:\\"), None);
     assert_eq!(media_browser::base_name("/home/me/Movies/"), "Movies");
+}
+
+#[test]
+fn up_stops_at_the_unc_share() {
+    for share in [r"\\server\share", r"\\?\UNC\server\share"] {
+        let root = format!("{share}\\");
+        assert_eq!(media_browser::parent(share), None);
+        assert_eq!(media_browser::parent(&root), None);
+        let folder = media_browser::join(&root, "Media");
+        assert_eq!(media_browser::parent(&folder), Some(share.into()));
+        assert_eq!(media_browser::parent(&media_browser::join(&folder, "Clips")), Some(folder));
+    }
 }
 
 /// #157: browsing a folder read every file no streaming reader takes (an AVI, a WAV) whole into

@@ -326,6 +326,13 @@ pub fn join(dir: &str, name: &str) -> String {
 pub fn parent(dir: &str) -> Option<String> {
     let sep = if windows_style(dir) { '\\' } else { '/' };
     let t = dir.trim_end_matches(sep);
+    // A UNC share is a volume root. The server alone cannot be listed as a directory.
+    if sep == '\\'
+        && let Some(unc) = t.strip_prefix(r"\\?\UNC\").or_else(|| t.strip_prefix(r"\\"))
+        && unc.split('\\').nth(2).is_none()
+    {
+        return None;
+    }
     if t.is_empty() {
         return None;
     }
