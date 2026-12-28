@@ -121,6 +121,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // a step may ask to join the undo step before it (`merge`): the run never joins the user's last edit
     s.history.merge_key = None;
     s.uncommitted = Some(Vec::new());
+    // held over the run, so that whatever changes this project later has to copy it
+    let saved = (!s.is_dirty()).then(|| s.project.clone());
     let done = s.one_undo_step_or_none(label, |s| {
         // a panic here must not leave the run half done, nor auto-save and playback waiting for its end
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_steps(s, name, action, &selection)))
@@ -132,6 +134,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     s.journal = journal;
     if done.is_err() {
         s.state.selection = selection;
+        // taking the steps back counts as a revision, but auto-save was told of none of them: the very project
+        // that was saved is still saved
+        if saved.is_some_and(|project| std::sync::Arc::ptr_eq(&project, &s.project)) {
+            s.saved_revision = s.revision;
+        }
     }
     let done = done?;
     for job in held {

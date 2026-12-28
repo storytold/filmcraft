@@ -281,6 +281,29 @@ fn a_failing_step_puts_everything_back_and_says_what_failed() {
     }
 }
 
+/// Taking a run back is no change of the project: a saved one stays saved, a modified one modified.
+#[test]
+fn a_run_that_is_taken_back_leaves_the_project_as_saved_as_it_was() {
+    let two = one_action("two", &format!(r#"{LABEL},{{"command":"effects.apply","target":"selectedClips","params":{{"effect":"no such effect"}}}}"#));
+    let dir = data_dir(&[("two", &two), ("one", &one_action("one", LABEL))]);
+    let mut s = demo(&dir);
+    s.state.selection = vec![clips(&s, TrackKind::Video, 0)[0]];
+    let path = dir.join("saved.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert!(!s.is_dirty(), "the premise: saved");
+    let (project, revision) = (Arc::clone(&s.project), s.revision);
+    run(&mut s, "two").unwrap_err();
+    assert!(s.revision > revision, "the premise: the first step edited");
+    assert!(Arc::ptr_eq(&project, &s.project));
+    assert!(!s.is_dirty(), "a saved project is still saved");
+    s.execute("edit.label", json!({"label": "Mango"})).unwrap();
+    run(&mut s, "two").unwrap_err();
+    assert!(s.is_dirty(), "a modified project is still modified");
+    s.execute("file.save", json!({})).unwrap();
+    run(&mut s, "one").unwrap();
+    assert!(s.is_dirty(), "a run that is kept is a change");
+}
+
 #[test]
 fn a_clip_on_a_locked_track_fails_the_whole_run() {
     let mut s = fade_demo();
