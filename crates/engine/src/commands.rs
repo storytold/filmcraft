@@ -5886,9 +5886,16 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let written = (|| -> Result<()> {
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
             let b = schema_backup_path(path, s.loaded_schema);
-            if s.services.read_file(&b).is_err()
-                && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
-            {
+            // A crash between reservation and atomic publication can leave a zero-byte file.
+            // Retry that backup before allowing an upgrade to replace the original.
+            if !s.services.read_file_bounded(&b, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|bytes| !bytes.is_empty()) {
+                let old = s
+                    .services
+                    .read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
+                    .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+                if old.is_empty() {
+                    return Err(EngineError::Other(format!("{path}: empty project, cannot make a schema backup")));
+                }
                 // The backup is a copy of a file others may be barred from reading: it is made with the same
                 // permissions (an empty file first, which the atomic write then keeps the mode of).
                 let reserved = reserve_with_mode_of(&b, path);

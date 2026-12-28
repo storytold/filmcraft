@@ -1076,7 +1076,12 @@ pub fn trusted_scratch(dir: Option<&str>, project_path: Option<&str>, chosen: &[
     let resolved = std::path::PathBuf::from(crate::doc_path::resolve(dir, project_path.map(std::path::Path::new)).ok()?);
     // A folder the user chose is remembered as the place it resolved to, and matches only that place: the same
     // relative spelling in another project is another folder, and not one the user chose.
-    if chosen.iter().any(|c| std::path::Path::new(c) == resolved) {
+    // Older preferences can contain an absolute file URL. Resolve it without
+    // a project so an old relative entry cannot grant access in a new project.
+    if chosen.iter().any(|c| {
+        std::path::Path::new(c) == resolved
+            || crate::doc_path::resolve(c, None).is_ok_and(|path| std::path::Path::new(&path).is_absolute() && std::path::Path::new(&path) == resolved)
+    }) {
         return Some(resolved);
     }
     let project = std::path::absolute(project_path?).ok()?;
@@ -1115,10 +1120,11 @@ pub(crate) fn remember_scratch_folders(s: &mut Session, dirs: &[String]) {
     }
     let excess = list.len().saturating_sub(KEEP);
     list.drain(..excess);
-    if prefs != s.prefs
-        && let Err(e) = s.set_prefs(prefs)
-    {
-        log::warn!("saving preferences: {e}");
+    if prefs != s.prefs {
+        if let Err(e) = s.set_prefs(prefs) {
+            log::warn!("saving preferences: {e}");
+        }
+        s.previews_follow_path();
     }
 }
 
