@@ -518,3 +518,25 @@ fn transitions_take_the_named_clips() {
     }
     s.execute("trim.applyDefaultTransition", json!({})).unwrap();
 }
+
+/// Two named clips that touch share a cut, and `edge` still gives each of them that side, whichever is named first.
+#[test]
+fn an_edge_of_two_touching_clips_takes_both() {
+    for edge in ["in", "out"] {
+        for reversed in [false, true] {
+            let mut s = demo();
+            let sequence = s.state.active_sequence.unwrap();
+            // the demo's own transitions would keep some of the cuts
+            std::sync::Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().video_tracks[0].transitions.clear();
+            let (a, b) = (v1(&s)[1].clone(), v1(&s)[2].clone());
+            assert_eq!(a.end(), b.start, "the premise: the clips touch");
+            let mut clips = [a.id.0, b.id.0];
+            if reversed {
+                clips.reverse();
+            }
+            s.execute("sequence.applyVideoTransition", json!({"clips": clips, "edge": edge})).unwrap();
+            let added = s.active_sequence().unwrap().video_tracks[0].transitions.len();
+            assert_eq!(added, 2, "edge {edge}, reversed {reversed}");
+        }
+    }
+}
