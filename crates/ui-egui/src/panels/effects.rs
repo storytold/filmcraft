@@ -3,7 +3,7 @@
 use crate::FilmcraftApp;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CollectionEvent, LeadSource, LeastWidth, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::{Row as LayoutRow, Stack};
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
@@ -411,7 +411,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 }
             }
             CollectionEvent::Activate(key) => activate(app, ui.ctx(), &key),
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } if keys.len() == 1 => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), by, .. } if keys.len() == 1 && super::clicked(ui.ctx(), by) => {
                 pick_row(app, ui.ctx(), &keys[0], filter);
             }
             CollectionEvent::Picked { key, .. } => pick_row(app, ui.ctx(), &key, filter),

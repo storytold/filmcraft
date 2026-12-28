@@ -6,8 +6,7 @@ use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Select
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, FieldLayout, Gap, LabelKind, LeadSource, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
-    Sizing,
+    Bind, CollectionEvent, Entry, FieldLayout, Gap, LabelKind, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
@@ -298,10 +297,9 @@ fn browse(ui: &mut egui::Ui, actions: &Actions, presets: &[es::Preset], enabled:
                 // A click applies the preset it picks (again, on the preset already picked), as Enter does; a key that
                 // only moves the lead applies nothing.
                 let key = match event {
-                    CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } => keys.last().copied(),
-                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), by: LeadSource::Pointer, .. }
-                    | CollectionEvent::Picked { key, .. }
-                    | CollectionEvent::Activate(key) => Some(key),
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), by, .. } if super::clicked(ui.ctx(), by) => keys.last().copied(),
+                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), by, .. } if super::clicked(ui.ctx(), by) => Some(key),
+                    CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(key),
                     _ => None,
                 };
                 if let Some(preset) = key.and_then(|k| usize::try_from(k).ok()).and_then(|at| at.checked_sub(1)).and_then(|at| mine.get(at))

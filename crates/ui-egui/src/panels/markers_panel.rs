@@ -7,7 +7,7 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, Swatch};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, LeadSource, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow, StripeLook};
 use craft::ui::menu::{Menu, MenuItem};
@@ -228,7 +228,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let response = out.response.clone();
     for event in out.events {
         match event {
-            CollectionEvent::Selection { change, by: LeadSource::Pointer, .. } => {
+            CollectionEvent::Selection { change, by, .. } if super::clicked(&ctx, by) => {
                 let key = match &change {
                     SelectionChange::Set(keys) => keys.last().copied(),
                     SelectionChange::Toggle(key) => Some(*key),

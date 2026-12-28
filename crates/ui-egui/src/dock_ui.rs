@@ -282,8 +282,8 @@ impl FilmcraftApp {
         self.ui.closed_floating = closed_floating;
         // As in production, an applied Activate brings its panel forward: for a panel in a
         // floating window the next dock pass raises that window once. A docked panel's tab is
-        // already in front. Either way key focus stays where it was: production's raised window
-        // put no focus on a control.
+        // already in front. A window already open keeps key focus where it was; a new one takes it
+        // from a control that has it, and gives it back when it closes.
         if let Some(panel) = actions.iter().rev().find_map(|action| match action {
             Action::Activate { panel, .. } => Some(*panel),
             _ => None,

@@ -1844,10 +1844,10 @@ fn new_items_land_in_the_bin_the_panel_shows() {
     assert_eq!(in_root(&mut d), root_children, "nothing new in the root");
 }
 
-/// A bin opened in a new window comes to the front and leaves key focus where it was: as production's, no control of
-/// the window takes it, so the window shows no focus ring and no keyboard tooltip.
+/// A bin opened in a new window by a command while a control has key focus takes the focus onto the window's first
+/// control, and gives it back to the control when the window closes.
 #[test]
-fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
+fn a_bin_opened_in_a_window_takes_key_focus_and_gives_it_back() {
     let mut d = project_driver();
     let (footage, _) = d.footage();
     d.frames(2);
@@ -1860,7 +1860,10 @@ fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
     let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
     assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
     let after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
-    assert_eq!(after, before, "opening the window moves no key focus");
+    assert!(!after.is_null() && after != before, "the window's first control has key focus: {after}");
+    d.ok("ui.panel.close", json!({"panel": panel.id()}));
+    d.frames(3);
+    assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"], before, "the search field has key focus again");
 }
 
 #[test]
