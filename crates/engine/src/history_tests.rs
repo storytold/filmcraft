@@ -182,3 +182,61 @@ fn history_commands_ignore_unexpected_parameters() {
         assert_eq!(s.execute("history.list", json!({})).unwrap(), json!({"undo": [], "redo": []}), "{p}");
     }
 }
+
+/// The labels of the undo and redo steps, oldest first.
+fn labels(s: &Session) -> (Vec<String>, Vec<String>) {
+    (s.history.undo.iter().map(|h| h.0.clone()).collect(), s.history.redo.iter().map(|h| h.0.clone()).collect())
+}
+
+/// Reset Effect and Toggle Effect refuse an `index` that is past the clip's effects or is not a
+/// whole number of 0 or more (`-1`, `0.5`, `"bad"`, beyond 64 bits) with a parameter error, instead of
+/// editing the first effect: the project and both undo and redo stay as they were, and Redo still
+/// replays the steps it held. The first and the last effect are still edited.
+#[test]
+fn an_effect_index_the_clip_does_not_have_is_refused_and_keeps_redo() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 73})).unwrap();
+    for name in ["A", "B"] {
+        s.execute("file.newBin", json!({"name": name})).unwrap();
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let n = s.active_sequence().unwrap().video_tracks[0].items[0].effects.len();
+    assert!(n > 0, "the demo clip has effects");
+    let (before, project) = (labels(&s), s.project.clone());
+    assert_eq!(before.1.len(), 2, "two steps wait for Redo");
+
+    for cmd in ["effects.reset", "effects.toggleEnabled"] {
+        for index in [json!(n), json!(n + 90), json!(-1), json!(0.5), json!("bad"), json!(true), json!(1e20)] {
+            match s.execute(cmd, json!({"clip": clip, "index": index})) {
+                Err(crate::EngineError::BadParams { msg, .. }) => {
+                    if let Some(i) = index.as_u64() {
+                        assert!(msg.contains(&format!("no effect {i}")), "{cmd} {index}: {msg}");
+                    }
+                }
+                other => panic!("{cmd} {index}: expected BadParams, got {other:?}"),
+            }
+            assert_eq!(labels(&s), before, "{cmd} {index}");
+            assert_eq!(*s.project, *project, "{cmd} {index}");
+        }
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.history.redo.len(), 0, "Redo replayed both pending steps");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *project);
+
+    for cmd in ["effects.reset", "effects.toggleEnabled"] {
+        for index in [0, n - 1] {
+            let (undo, project) = (s.history.undo.len(), s.project.clone());
+            s.execute(cmd, json!({"clip": clip, "index": index})).unwrap_or_else(|e| panic!("{cmd} {index}: {e}"));
+            assert_eq!(s.history.undo.len(), undo + 1, "{cmd} {index} adds a step");
+            if cmd == "effects.toggleEnabled" {
+                assert_ne!(*s.project, *project, "{cmd} {index} edits the effect");
+            }
+        }
+    }
+}
