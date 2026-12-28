@@ -1625,6 +1625,69 @@ mod cmd_tests {
         assert_eq!(gyro_of(&s, media_id).unwrap().orientations.len(), n0);
     }
 
+    /// The decisive end-to-end check the unit tests could not make: with the FlowState flag on,
+    /// a frame *actually rendered* from a real recording changes — the view's pose carries the
+    /// gyro-derived correction and the warp honours it. The flag alone passing was the bug.
+    #[test]
+    fn flowstate_changes_the_rendered_frame_of_a_real_recording() {
+        let Ok(path) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
+        let (mut s, _items, seq) = session_with(&[Path::new(&path)]);
+        let c = clip_of(&s, seq);
+        s.set_playhead(filmcraft_time::FrameRate::FPS_24.tick_of(48));
+        let render = |s: &Session| {
+            let provider = s.media.provider(s.project.clone(), s.services.clone());
+            filmcraft_render::render_sequence(&s.project, seq, s.playhead(), filmcraft_render::RenderOptions::default(), &provider).to_rgba8()
+        };
+        let before = render(&s);
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "flowstate": true })).unwrap();
+        let gyro = gyro_of(&s, _items[0]).expect("the recording carries a gyro track");
+        let v = view_of_clip(&s, seq);
+        assert!(v.stab_correction(&gyro, Tick(filmcraft_time::TICKS_PER_SECOND * 2)).is_some(), "the pose the render reads does stabilise at this time");
+        let after = render(&s);
+        assert_ne!(before, after, "the flowstate flag changes the pixels the monitor shows");
+    }
+
+    /// Throwaway reproduction of the user's own project: open `test.fcproj`, flip the flag on
+    /// its 360 clip and measure how much the rendered frame changes.
+    #[test]
+    fn user_project_flowstate_reproduces() {
+        let Ok(path) = std::env::var("FILMCRAFT_360_TEST_PROJ") else { return };
+        let mut s = Session::default();
+        s.execute("file.open", json!({ "path": path })).unwrap();
+        let seq = s.state.active_sequence.expect("the project has an active sequence");
+        let proj = s.project.clone();
+        let seq_item = proj.sequence(seq).unwrap();
+        let clip = seq_item
+            .video_tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .find(|i| {
+                proj.item(i.item)
+                    .and_then(|m| m.as_media())
+                    .map(|m| match &m.media {
+                        filmcraft_project::MediaRef::File { path } => path.contains("VID_") && path.to_lowercase().ends_with(".insv"),
+                        _ => false,
+                    })
+                    .unwrap_or(false)
+            })
+            .expect("the project has the 360 clip")
+            .clone();
+        let c = clip.id;
+        let t = Tick(clip.start.0 + filmcraft_time::TICKS_PER_SECOND * 3);
+        s.set_playhead(t);
+        let render = |s: &Session| {
+            let provider = s.media.provider(s.project.clone(), s.services.clone());
+            filmcraft_render::render_sequence(&s.project, seq, s.playhead(), filmcraft_render::RenderOptions::default(), &provider).to_rgba8()
+        };
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "flowstate": false })).unwrap();
+        let off = render(&s);
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "flowstate": true })).unwrap();
+        let on = render(&s);
+        let diff = off.iter().zip(&on).filter(|(x, y)| x != y).count();
+        println!("changed bytes: {diff} / {}", off.len());
+        assert_ne!(off.len(), 0, "");
+    }
+
     /// The import seeds a 360 recording's media with its camera model's lens calibration —
     /// Studio's out-of-box behaviour — and a clip that grows a view inherits it; the clip's own
     /// calibration, once set, wins. A file the MetaDataSDK cannot parse seeds no view, and the

@@ -894,6 +894,76 @@ fn gpu_reproject_matches_cpu_on_both_sources() {
     }
 }
 
+/// The stabilization quaternion reaches the shader: with a real correction in `stab`, the GPU
+/// warp agrees with the CPU's and the picture actually moves. The old test ran `stab: None`
+/// only — the all-zero "no correction" branch — so the correction branch had no coverage.
+#[test]
+fn gpu_reproject_applies_the_stabilization_quaternion() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (64usize, 32usize);
+    let mut px = Vec::with_capacity(w * h * 4);
+    for _y in 0..h {
+        for x in 0..w {
+            let rgba = if (w / 8..3 * w / 8).contains(&x) {
+                [1.0, 0.0, 0.0, 1.0]
+            } else if (3 * w / 8..5 * w / 8).contains(&x) {
+                [0.0, 1.0, 0.0, 1.0]
+            } else if (5 * w / 8..7 * w / 8).contains(&x) {
+                [0.0, 0.0, 1.0, 1.0]
+            } else {
+                [1.0, 1.0, 0.0, 1.0]
+            };
+            px.extend_from_slice(&rgba.map(half));
+        }
+    }
+    let frame = Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px));
+    let centre = (h / 2) * w * 4 + (w / 2) * 4;
+    let plan_with = |stab: Option<[f32; 4]>| {
+        let op = FxOp::Reproject {
+            mode: filmcraft_media::insta360::ViewMode::Flat,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_deg: 90.0,
+            max_angle_deg: 95.0,
+            out_w: 0,
+            out_h: 0,
+            stab,
+            src_equirect: false,
+        };
+        FramePlan::Layers {
+            width: w,
+            height: h,
+            layers: vec![PlanLayer {
+                frame: frame.clone(),
+                matrix: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: Blend::Normal,
+                fx: Some(Arc::new(LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] })),
+                input: None,
+            }],
+        }
+    };
+    // a 90° yaw rotation about the world up: the correction the stabilizer writes
+    let half = std::f32::consts::FRAC_PI_4;
+    let stab = [half.cos(), 0.0, half.sin(), 0.0];
+    let still = execute_cpu(&plan_with(None)).over_black_rgba8();
+    let moved = execute_cpu(&plan_with(Some(stab))).over_black_rgba8();
+    assert_ne!(&still[centre..centre + 3], &moved[centre..centre + 3], "the CPU's own centre moves under a correction");
+    c.composite(&plan_with(Some(stab)));
+    let (_, _, gpu) = c.read_output().expect("readback");
+    for i in (0..gpu.len().min(moved.len())).step_by(4) {
+        for k in 0..3 {
+            let (got, want) = (gpu[i + k] as i32, moved[i + k] as i32);
+            assert!((got - want).unsigned_abs() <= 8, "byte {}: gpu {got}, cpu {want}", i + k);
+        }
+    }
+}
+
 /// Plans without effects never create working textures.
 #[test]
 fn plain_layers_skip_the_effect_stage() {
