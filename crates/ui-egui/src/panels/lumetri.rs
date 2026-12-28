@@ -5,7 +5,8 @@
 //! HDR Specular and Curves shows HDR Range (cd/m²): the sliders and curves then span 0 … that
 //! many nits (see `filmcraft_color::grade`). Automation ids for those and HSL Secondary ▸ Refine:
 //! `lumetri.param.<id>` (`hdr_white`, `hdr_specular`, `curves_hdr_range`, `hsl_denoise`,
-//! `hsl_blur`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
+//! `hsl_blur`); Color Wheels: `lumetri.wheel.<param>` (`wheel_shadows`, `wheel_midtones`,
+//! `wheel_highlights`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
 //! Comparison View, whose reference frame Apply Match then uses).
 
 use egui::{Color32, Rect};
@@ -542,10 +543,10 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     }
 }
 
-/// Balance offset and lightness for one tonal range.
+/// Balance offset and lightness for one tonal range (automation id `lumetri.wheel.<param>`).
 fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInstance, Tick), ids: (&str, &str, &str), target: (ClipId, usize)) {
     use craft::color_ui::ui::BalanceWheel;
-    use craft::ui::contract::{Bind, Show as _};
+    use craft::ui::contract::{Bind, Props as _, Show as _};
 
     let (e, mt) = effect;
     let (id, lid, label) = ids;
@@ -553,8 +554,10 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
     let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let offset = [offset.x, offset.y];
     let lightness = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0);
-    let output =
-        BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
+    let output = BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0]))
+        .lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0)
+        .automation_key(format!("lumetri.wheel.{id}"))
+        .show(ui);
     for event in &output.offset.events {
         let value = event.value().copied().unwrap_or(offset);
         let key = format!("param:{}:{idx}:{id}", clip.0);

@@ -17,6 +17,7 @@ pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
 pub(crate) use color::cdl;
 mod distort;
+pub use distort::corner_pin_source;
 mod immersive;
 mod lights;
 mod stylize;

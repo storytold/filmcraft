@@ -508,7 +508,7 @@ pub(super) fn param_text(project: &filmcraft_project::Project, id: &str, value: 
 /// runs. The harness runs a frame as it is built, before its context can be installed on, so that frame shows nothing:
 /// a panel shown there would publish its command states to a board that has no command sets.
 #[cfg(test)]
-fn ui_harness(
+pub(super) fn ui_harness(
     size: egui::Vec2,
     app: FilmcraftApp,
     mut show: impl FnMut(&mut egui::Ui, &mut FilmcraftApp) + 'static,
