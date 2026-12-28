@@ -86,6 +86,12 @@ pub mod workspaces;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 
+/// Whether a click changed a list's selection: the pointer's, or one a screen reader or an agent asked for. The list
+/// reports the latter as `Keys`, as it does an arrow key, but in a pass with no key input.
+pub(crate) fn clicked(ctx: &egui::Context, by: craft::ui::contract::LeadSource) -> bool {
+    by == craft::ui::contract::LeadSource::Pointer || !craft::ui::runtime::keys::keyed(ctx)
+}
+
 /// A panel's empty state (no sequence, nothing selected): the framework's empty-state notice saying
 /// `message`, filling the room it is shown in, so it stands in the middle of the panel's body as
 /// production's did. The caller adds its actions and shows it.

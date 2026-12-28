@@ -106,3 +106,32 @@ fn ripple_delete_head_ripples_sequence_markers() {
     let markers: Vec<(String, Tick)> = q.markers.iter().map(|m| (m.name.clone(), m.start)).collect();
     assert_eq!(markers, vec![("before".to_string(), f(&s, 30)), ("after".to_string(), f(&s, 108))], "the 12-frame head closes");
 }
+
+/// #4812: when a shorter linked partner limits the group trim to less than the head, later markers
+/// move back by the trim that was applied, so they stay on the material they marked.
+#[test]
+fn ripple_delete_head_moves_markers_by_the_applied_trim() {
+    let mut s = Session::default();
+    let [(_, _), (pic2, _), (pic3, _), (_, _)] = four_clips(&mut s);
+    s.edit_sequence("shorten the sound", |q, _, _| {
+        q.audio_tracks[0].items[1].duration = s_frames(q, 20);
+        Ok(())
+    })
+    .unwrap();
+    s.state.ripple_sequence_markers = true;
+    s.execute("markers.add", json!({"time": f(&s, 120).0, "name": "after"})).unwrap();
+    let marker = |s: &Session| s.active_sequence().unwrap().markers.iter().find(|m| m.name == "after").map(|m| m.start).unwrap();
+    let offset_before = marker(&s) - range(&s, pic3).0;
+    s.set_playhead(f(&s, 78)); // a 30-frame head, longer than the 20-frame sound
+    s.state.selection = vec![pic2];
+
+    s.execute("edit.rippleDeleteHead", json!({})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let moved = f(&s, 96) - range(&s, pic3).0;
+    assert!(moved > Tick::ZERO && moved < f(&s, 30), "the sound limited the trim to less than the head");
+    assert_eq!(marker(&s) - range(&s, pic3).0, offset_before, "the marker kept its place on the next clip");
+}
+
+fn s_frames(q: &filmcraft_project::Sequence, n: i64) -> Tick {
+    q.settings.frame_rate.tick_of(n)
+}

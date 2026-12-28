@@ -17,9 +17,9 @@
 //!
 //! Automation keys: the boxes' parts under `program.transform` and `program.cornerPin`.
 
-use craft::behavior::EditEvent;
-use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, Homography, ScaleOrigin, TransformMode};
+use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleOrigin, TransformMode};
 use craft::behavior::kurbo::{Point, Rect as DocRect};
+use craft::behavior::{Anchor9, EditEvent};
 use craft::draw::ui::transform::{ApplyBy, HandlePlacement, RotateZone, TransformBox};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use filmcraft_geom::{Affine, Vec2};
@@ -225,8 +225,24 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
         run_changes(app, event.map(|_| ()), &target, changes, MERGE);
     }
     match out.apply {
-        Some(ApplyBy::ClickOutside { .. }) => {
+        Some(ApplyBy::ClickOutside { at, .. }) => {
             execute(app, "effects.select", json!({"none": true}));
+            // A frame can hold the click's release and the second press of a double click. The box has that press too,
+            // so the picture under it is selected here. A press at another place is no double click.
+            let near = ui.ctx().options(|options| options.input_options.max_click_dist);
+            let pressed_again = ui.input(|input| {
+                let mut buttons = input.events.iter().filter_map(|event| match event {
+                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, pos, .. } => Some((*pressed, *pos)),
+                    _ => None,
+                });
+                matches!((buttons.next_back(), buttons.next_back()), (Some((true, second)), Some((false, first))) if second.distance(first) <= near)
+            });
+            if pressed_again
+                && app.ui.gfx_edit.is_none()
+                && let Some(to_pixels) = canvas_square(app).inverse()
+            {
+                select_clip_at(app, to_pixels.apply(Vec2::new(at.x, at.y)));
+            }
             // The box drew this pass before it let go: the pass runs again without it, so a press in the next frame (the
             // second click of a double click) reaches the picture under it, not the box's last shapes.
             ui.ctx().request_discard("the transform box let go");
@@ -358,10 +374,9 @@ fn selected_pins(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, Pins)
 /// canvas's tool keeps the pointer.
 fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Target, pins: Pins) {
     let quad = pins.at.map(doc_point);
-    // The reference point is where the clip's centre lands, as the box carries it while a corner distorts the box.
-    // The corners' mean drifts from it, and a given state other than the one the box emitted cancels its drag.
-    let mean = Point::new(quad.iter().map(|p| p.x).sum::<f64>() / 4.0, quad.iter().map(|p| p.y).sum::<f64>() / 4.0);
-    let centre = Homography::unit_to_quad(quad).map(|h| h.apply(Point::new(0.5, 0.5))).filter(|p| p.is_finite()).unwrap_or(mean);
+    // The reference point is the box's own centre, as the box carries it while a corner distorts the box: a given state
+    // other than the one the box emitted cancels its drag.
+    let centre = BoxState::new(quad, quad[0]).point_at(Anchor9::Centre);
     let state = BoxState::new(quad, centre);
     let rules = BoxRules::in_mode(TransformMode::Distort).with_handles(BoxHandles::Corners);
     let out = TransformBox::new(tl!("Corner Pin"), Bind::given(state), clip_rect(pins.size), 0.0)
