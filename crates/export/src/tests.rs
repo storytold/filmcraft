@@ -286,7 +286,10 @@ fn missing_effects_follow_solo_sends_and_cameras() {
     let late = TimeRange::new(FrameRate::FPS_24.tick_of(1), FrameRate::FPS_24.tick_of(1));
     let half = ExportSettings { frame_rate: Some(FrameRate::new(12, 1)), ..as_format(Format::Mjpeg) };
     assert_eq!(warned(&p, seq, as_format(Format::Mjpeg), late).len(), 0, "the clip is over at the sequence's rate");
-    assert_eq!(warned(&p, seq, half, late).len(), 1, "a longer frame still shows it");
+    assert_eq!(warned(&p, seq, half.clone(), late).len(), 1, "a longer frame still shows it");
+    p.sequence_mut(seq).unwrap().video_tracks[0].items[0].start = FrameRate::FPS_24.tick_of(1);
+    assert_eq!(warned(&p, seq, as_format(Format::Mjpeg), first).len(), 1);
+    assert_eq!(warned(&p, seq, half, first).len(), 0, "no exported frame falls on the clip");
 
     let sound = |f: &dyn Fn(&mut Sequence, TrackId)| {
         let mut p = Project::clone(&base);
@@ -311,6 +314,19 @@ fn missing_effects_follow_solo_sends_and_cameras() {
     };
     assert_eq!(sound(&|q, _| q.audio_tracks[0].muted = true), 0);
     assert_eq!(sound(&sends_early), 1, "a send before the fader plays a muted track");
+    let sends_nothing = |q: &mut Sequence, submix| {
+        sends_early(q, submix);
+        q.audio_tracks[0].mixer.sends[0].muted = true;
+    };
+    assert_eq!(sound(&sends_nothing), 0, "its only send is muted too");
+    let too_many = |q: &mut Sequence, _| {
+        q.audio_tracks[0].items[0].effects.clear();
+        let mut known = glow();
+        known.effect = "gaussian_blur".into();
+        q.audio_tracks[0].effects = vec![known; filmcraft_project::mixer::MAX_INSERTS];
+        q.audio_tracks[0].effects.push(glow());
+    };
+    assert_eq!(sound(&too_many), 0, "the mixer stops before that insert");
     let mute_clip = |q: &mut Sequence, _| {
         let mut essential = filmcraft_project::EssentialSound::new(filmcraft_project::AudioType::Dialogue);
         essential.mute = true;
@@ -338,6 +354,8 @@ fn missing_effects_follow_solo_sends_and_cameras() {
     };
     let cameras = vec![camera(Some(q.video_tracks[0].id), 0, q), camera(Some(q.video_tracks[1].id), 1, q), camera(None, 1, q)];
     q.multicam = Some(MulticamSource { cameras, audio: MulticamAudio::SwitchAudio, ..Default::default() });
+    q.audio_tracks[1].effects.push(filmcraft_project::EffectInstance { effect: "ofx:com.example.Other".into(), ..glow() });
+    assert_eq!(warned(&p, seq, as_format(Format::Wav), first).len(), 2, "exported itself, the source plays every camera");
     let nest = |format, angles: &[Option<u32>]| {
         let mut p = p.clone();
         let outer = p.new_sequence("outer", p.sequence(seq).unwrap().settings.clone(), 1, 1, None);
@@ -352,8 +370,9 @@ fn missing_effects_follow_solo_sends_and_cameras() {
         warned(&p, outer, settings, first).concat()
     };
     for format in [Format::Mjpeg, Format::Wav] {
-        assert!(nest(format, &[Some(0)]).contains("(used 1×)"));
-        assert_eq!(nest(format, &[Some(1)]), "", "the other camera is used");
+        let shown = nest(format, &[Some(0)]);
+        assert!(shown.contains("Glow") && shown.contains("(used 1×)"));
+        assert!(!nest(format, &[Some(1)]).contains("Glow"), "the other camera is used");
     }
     assert_eq!(nest(Format::Mjpeg, &[Some(2)]), "", "a source with sound only shows nothing");
     assert!(nest(Format::Mjpeg, &[Some(0), None]).contains("(used 1×)"), "one effect, reached twice");
