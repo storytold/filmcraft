@@ -7,7 +7,7 @@ use egui::Rect;
 #[cfg(test)]
 use egui::vec2;
 use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -68,9 +68,10 @@ mod timeline_time_tests {
     }
 }
 
-/// The clip's media time the panel shows its values at: the playhead's, held inside the clip.
-pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
-    it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
+/// The clip's media time the panel shows its values at: the playhead's, held on the clip's frames
+/// at the sequence rate `rate`, the same time the edit commands key on.
+pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick, rate: FrameRate) -> Tick {
+    it.effect_time_at(it.playhead_edit_time(ph, rate))
 }
 
 /// Select All in Effect Controls selects editable keys. If every key is inactive, the panel
@@ -82,8 +83,9 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     let mut keys = Vec::new();
     let mut has_inactive_keys = false;
     let ph = app.session.playhead();
+    let rate = app.session.sequence_rate();
     for (clip, it, _) in selected_clips(app) {
-        let mt = effect_time_now(&it, ph);
+        let mt = effect_time_now(&it, ph, rate);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             for (param, p) in &e.params {
@@ -323,9 +325,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         ..Default::default()
     }];
     let mut builds = Vec::new();
+    let rate = app.session.sequence_rate();
     for (clip, item, _) in clips {
         let mut build = rows::RowsBuild::default();
-        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead));
+        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead, rate));
         builds.push(build);
     }
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {
@@ -481,7 +484,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        let value = p.value_at(effect_time_now(item, playhead, rate));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {

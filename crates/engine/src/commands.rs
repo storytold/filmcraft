@@ -506,55 +506,9 @@ fn effect_param_value_in(
     at: Option<Tick>,
     ph: Tick,
 ) -> Option<ParamValue> {
-    let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, rate)));
+    let mt = it.effect_time_at(at.unwrap_or_else(|| it.playhead_edit_time(ph, rate)));
     let e = nth_effect(it, effect_id, nth)?;
     e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
-}
-
-/// The timeline time an edit at playhead `ph` keys on `it` when no explicit `time` is given: the
-/// playhead held on one of the clip's sequence frames at `rate`, the mapping #5012 uses. With the
-/// playhead past a shorter clip's out point, the key lands on the start of its last frame, where the
-/// keyframe navigator can stop, not on the tick before the out point between two frames (#4840).
-/// A clip with no sequence-frame start keeps the playhead pinned to `[start, end)`.
-fn implicit_edit_time(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
-    playhead_frame_in(it, ph, rate).unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
-}
-
-/// The playhead `ph` held on the first or last sequence frame that starts inside `it`'s
-/// `[start, end)`, or snapped to a frame between them; `None` when no frame starts inside it.
-fn playhead_frame_in(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
-    if it.duration <= Tick::ZERO {
-        return None;
-    }
-    let end_minus_one = it.start.0.checked_add(it.duration.0)?.checked_sub(1)?;
-    let start = it.start.max(Tick::ZERO);
-    if end_minus_one < 0 || start.0 > end_minus_one {
-        return None;
-    }
-    let last = rate.snap(Tick(end_minus_one));
-    if last < start || last.0 > end_minus_one {
-        return None;
-    }
-    let snapped_start = rate.snap(start);
-    let first = if snapped_start >= start {
-        snapped_start
-    } else {
-        let next_tick = rate.tick_of(rate.frame_at(start).checked_add(1)?);
-        if next_tick < start || rate.snap(next_tick) != next_tick {
-            return None;
-        }
-        next_tick
-    };
-    if first > last {
-        return None;
-    }
-    Some(if ph <= first {
-        first
-    } else if ph >= last {
-        last
-    } else {
-        rate.snap(ph).clamp(first, last)
-    })
 }
 
 /// Ultra Key's Setting writes the preset's dependent parameters onto the effect, so the matte the
@@ -576,6 +530,22 @@ fn apply_ultra_key_setting(e: &mut filmcraft_project::EffectInstance, pid: &str,
     }
 }
 
+/// With no explicit time, an edit on the clip's last frame (the playhead at or past the out point)
+/// stands for the whole last frame: the media time of the clip's last tick, the other end of the
+/// span a key saved there (before the frame mapping, `end - 1`) can sit in. `None` anywhere else.
+fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    (at.is_none() && it.duration > Tick::ZERO && t_edit == it.playhead_edit_time(it.end(), rate)).then(|| it.effect_time_at(it.end() - Tick(1)))
+}
+
+/// The time a value edit at `mt` writes at: a key of `prm` between `mt` and `tail` (the last
+/// frame's start and the clip's last tick, see [`tail_end_time`]) is that frame's key, so the edit
+/// replaces it instead of adding a second one less than a frame away; else `mt`.
+fn key_time_in_tail(prm: &filmcraft_project::Param, mt: Tick, tail: Option<Tick>) -> Tick {
+    let Some(tail) = tail else { return mt };
+    let (lo, hi) = if mt <= tail { (mt, tail) } else { (tail, mt) };
+    prm.keyframes.iter().map(|k| k.time).filter(|t| (lo..=hi).contains(t)).min_by_key(|t| t.0.abs_diff(mt.0)).unwrap_or(mt)
+}
+
 /// What `effects.setParam` does to each clip in `with` (#4603).
 struct CompanionEdit<'a> {
     effect_id: &'a str,
@@ -592,7 +562,13 @@ impl CompanionEdit<'_> {
     /// Move `it`'s parameter by the edit's change at `omt`, the value `baseline` it had before the
     /// drag when known. Nothing is touched unless the whole edit can be made, so a clip that
     /// can't take it keeps its effect switched off too; `Err` says why it was left alone.
-    fn apply(&self, it: &mut filmcraft_project::TrackItem, omt: Tick, baseline: Option<ParamValue>) -> std::result::Result<(), &'static str> {
+    fn apply(
+        &self,
+        it: &mut filmcraft_project::TrackItem,
+        omt: Tick,
+        tail: Option<Tick>,
+        baseline: Option<ParamValue>,
+    ) -> std::result::Result<(), &'static str> {
         let oe = nth_effect_mut(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
         let odef = oe.def().and_then(|d| d.param(self.pid)).cloned();
         if self.keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
@@ -617,10 +593,11 @@ impl CompanionEdit<'_> {
             oe.params.insert(self.pid.to_string(), filmcraft_project::Param::new(d.default.clone()));
         }
         let prm = oe.params.get_mut(self.pid).ok_or("it has no such parameter")?;
+        let wt = key_time_in_tail(prm, omt, tail);
         if self.keyframe {
-            prm.put_keyframe(omt, ov);
+            prm.put_keyframe(wt, ov);
         } else {
-            prm.set_at(omt, ov);
+            prm.set_at(wt, ov);
         }
         apply_ultra_key_setting(oe, self.pid, self.new);
         Ok(())
@@ -4238,7 +4215,9 @@ fn build() -> Vec<CommandSpec> {
                             return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
                         }
                     }
-                    let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, rate)));
+                    let t_edit = at.unwrap_or_else(|| it.playhead_edit_time(ph, rate));
+                    let mt = it.effect_time_at(t_edit);
+                    let tail = tail_end_time(it, at, t_edit, rate);
                     let idx = match &eff {
                         Value::Number(n) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|&i| i < it.effects.len()),
                         Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
@@ -4306,15 +4285,16 @@ fn build() -> Vec<CommandSpec> {
                         }
                         let old = prm.value_at(mt);
                         let before = prm.keyframes.len();
+                        let wt = key_time_in_tail(prm, mt, tail);
                         if keyframe {
                             // the stopwatch and the value in one step
-                            prm.put_keyframe(mt, v.clone());
+                            prm.put_keyframe(wt, v.clone());
                         } else {
-                            prm.set_at(mt, v.clone());
+                            prm.set_at(wt, v.clone());
                         }
                         if let Some(interp) = interp
                             && prm.keyframes.len() > before
-                            && let Ok(i) = prm.keyframes.binary_search_by_key(&mt, |k| k.time)
+                            && let Ok(i) = prm.keyframes.binary_search_by_key(&wt, |k| k.time)
                         {
                             prm.keyframes[i].interp = interp;
                         }
@@ -4347,8 +4327,10 @@ fn build() -> Vec<CommandSpec> {
                                     skipped.push((oc, "its track is locked"));
                                     continue;
                                 }
-                                let omt = oit.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(oit, ph, rate)));
-                                if let Err(why) = edit.apply(oit, omt, baselines.get(&oc).cloned()) {
+                                let o_edit = at.unwrap_or_else(|| oit.playhead_edit_time(ph, rate));
+                                let omt = oit.effect_time_at(o_edit);
+                                let otail = tail_end_time(oit, at, o_edit, rate);
+                                if let Err(why) = edit.apply(oit, omt, otail, baselines.get(&oc).cloned()) {
                                     skipped.push((oc, why));
                                 }
                             }
@@ -4387,8 +4369,9 @@ fn build() -> Vec<CommandSpec> {
                 let interp = str_p(p, "interp").map(parse_interpolation);
                 let ph = s.playhead();
                 s.edit_sequence("Toggle Animation", |q, _, _| {
+                    let rate = q.settings.frame_rate;
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                    let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                    let mt = it.effect_time_at(it.playhead_edit_time(ph, rate));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4445,8 +4428,9 @@ fn build() -> Vec<CommandSpec> {
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
             s.edit_sequence("Reset Effect", |q, _, _| {
+                let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                let mt = it.effect_time_at(it.playhead_edit_time(ph, rate));
                 if let Some(e) = it.effects.get_mut(idx) {
                     reset_params(e, None, frame, source, mt);
                 }
@@ -4468,8 +4452,9 @@ fn build() -> Vec<CommandSpec> {
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
             s.edit_sequence("Reset Parameter", |q, _, _| {
+                let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                let mt = it.effect_time_at(it.playhead_edit_time(ph, rate));
                 let e = match &eff {
                     Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                     Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4905,7 +4890,7 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
-/// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
+/// the playhead fallback is held on the clip's last frame (`TrackItem::playhead_edit_time`). `add` replies `{added, mediaTime}`:
 /// whether it added the keyframe or (it is a toggle) removed the one there, and the media time of
 /// that keyframe. `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
 fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
@@ -4930,8 +4915,9 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-        let mt_now = it.effect_time_at(at.unwrap_or_else(|| playhead.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+        let mt_now = it.effect_time_at(at.unwrap_or_else(|| it.playhead_edit_time(playhead, rate)));
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),

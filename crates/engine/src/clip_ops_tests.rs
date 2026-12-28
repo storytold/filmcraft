@@ -383,6 +383,45 @@ fn a_companion_past_the_playhead_is_keyed_on_its_last_frame() {
     assert_eq!(keys(&s).len(), 1, "one undo removes the new key");
 }
 
+/// #4817: with the playhead on a clip's out point, the stopwatch, a value edit and the read the
+/// panels make all use the start of the clip's last frame, so a value edited after the stopwatch
+/// replaces its key (one key, and the panel's read shows the new value). A key an older version
+/// saved on the last tick, inside that frame, is replaced too, not joined by a second key.
+#[test]
+fn a_value_edited_after_the_stopwatch_on_the_out_point_replaces_its_key() {
+    let mut s = demo();
+    let a = v1(&s)[0].clone();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let last_tick = a.end() - Tick(1);
+    let last = rate.snap(last_tick);
+    assert!(last < last_tick, "the last tick is inside the last frame, after its start");
+    let keys = |s: &Session| clip(s, a.id.0).effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+    let shown = |s: &Session| {
+        let it = clip(s, a.id.0);
+        it.effect("motion").unwrap().param("scale").unwrap().value_at(it.effect_time_at(it.playhead_edit_time(s.playhead(), rate))).as_f64()
+    };
+    let scale = |value: f64| json!({"clip": a.id.0, "effect": "motion", "param": "scale", "value": value});
+    for ph in [a.end(), a.end() + rate.tick_of(7)] {
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+        assert_eq!(keys(&s).iter().map(|k| k.time).collect::<Vec<_>>(), vec![a.effect_time_at(last)], "the stopwatch keys the last frame");
+        s.execute("effects.setParam", scale(130.0)).unwrap();
+        let k = keys(&s);
+        assert_eq!(k.len(), 1, "the edit replaces the stopwatch's key: {k:?}");
+        assert_eq!(shown(&s), Some(130.0), "the field shows the new value");
+
+        // a key saved on the last tick, between the last frame's start and the out point
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+        s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale", "time": last_tick.0})).unwrap();
+        assert_eq!(keys(&s).iter().map(|k| k.time).collect::<Vec<_>>(), vec![a.effect_time_at(last_tick)]);
+        s.execute("effects.setParam", scale(140.0)).unwrap();
+        let k = keys(&s);
+        assert_eq!(k.len(), 1, "the edit replaces the key on the last tick: {k:?}");
+        assert_eq!(shown(&s), Some(140.0), "the field shows the new value");
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+    }
+}
+
 /// #4817: an indexed `effects.setParam` with `with` matches the primary effect's identity and
 /// instance occurrence on each companion and reads drag baselines using that same mapping.
 #[test]

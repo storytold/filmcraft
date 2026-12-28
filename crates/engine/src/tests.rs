@@ -581,10 +581,12 @@ fn add_keyframe_at_the_out_point_stays_there_and_the_replies_say_what_happened()
     let past_media = media_at(&s, past);
     delete(&mut s, past_media);
 
-    // only the playhead fallback is pinned to the clip: a playhead past the end lands on its last tick
+    // only the playhead fallback is held on the clip: a playhead past the end lands on the start of
+    // its last frame, as every other effect edit does
     s.execute("playhead.set", json!({"seconds": past.seconds()})).unwrap();
     let r = s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale"})).unwrap();
-    assert_eq!(reply(&r), (json!(true), json!(media_at(&s, end - Tick(1)).0)), "{r}");
+    let last = s.sequence_rate().snap(end - Tick(1));
+    assert_eq!(reply(&r), (json!(true), json!(media_at(&s, last).0)), "{r}");
 
     // hostile times neither panic nor leave a half-made keyframe; a delete that names no time is an error
     for t in [i64::MIN, i64::MAX] {
