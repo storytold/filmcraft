@@ -195,6 +195,7 @@ fn graded_stats(img: &Image, base: &EffectInstance, t: Tick, x: &[f32; 10], skin
         env: None,
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
+        seq_size: None,
     };
     apply(&mut g, &set_params(base, x), &cx);
     stats(&g, skin_protect)
@@ -368,6 +369,7 @@ mod tests {
             env: None,
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            seq_size: None,
         };
         apply(&mut g, &set_params(base, &x), &cx);
         g

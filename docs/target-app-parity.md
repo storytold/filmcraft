@@ -55,7 +55,53 @@ issues now document. That is new evidence, not drift: see [Calibration](#calibra
 - **Effects (measured by tests).** `premiere_26_video_effects_catalogue`,
   `premiere_audio_set_is_complete_and_foldered` and `premiere_26_transition_tree` check the
   catalogue against Premiere's Effects panel: video effects 93/93 (+Legacy, Obsolete), audio
-  effects 53/53, video transitions 84/84 (+21 Legacy), audio transitions 3/3. `cargo xtask
+  effects 53/53, video transitions 84/84 (+21 Legacy), audio transitions 3/3. Beyond Premiere we
+  ship a 360 re-cut (Immersive Video ▸ Sphere Reframe), recreated from the vendor
+  plugin's parameter surface, ranges and presets included: FOV Control runs 1° to 178° and
+  Distortion Control 0 to 1.8, the derived Frame Range covers part of that travel and carries no
+  stopwatch, Pan/Tilt/Roll hold any number of turns, and Fov Preset writes the four rows the plugin
+  names - TinyPlanet (98, 155°, 1.0, aimed at the nadir), MegaView (76, 88°, 0.95), UltraWide (73,
+  79°, 0.95) and Dewarp (52, 100°, 0.4). The lens itself is measured too, not only its
+  parameter list, at thirteen of the plugin's own end-points: FOV 79 / 88 / 100 / 155 at Distortion 0,
+  0.4, 0.95, 1.0 and 1.8, in either Projection mode, one of them aimed 45 degrees off centre and two of
+  them Tiny Planet. Each was registered against the source sphere by tracing the room's straight wall
+  seam, its near corner, the doorway into its alcove and the line the ceiling makes down the picture, and
+  each was rendered by FilmCraft through its control channel and scored against the same 622x350 crop.
+  What the plugin's engine library ships is the construction, not a pace: the pass that cuts the frame is
+  carried in it as a plain string of GPU source.
+  Distortion Control is a *distance* measured in sphere radii, and the pass back-projects every frame
+  point twice: once through a rectilinear window seen from an eye pushed that many radii back along the
+  view axis, and once through a generalised Panini - a cylinder of unit radius standing the same
+  distance behind the sphere's centre, with the frame's window widened to the arc that eye then covers
+  and one focal shared by both axes of it. The Projection row picks which of the two a pixel reads, and
+  that is the whole difference between the two modes: "No Distortion" is the cylinder, whose meridians
+  and whose verticals both draw straight the way a panorama head's do, and "Distortion" is the
+  displaced eye, which leans a receding vertical as perspective leans it and, once the frame reaches
+  far enough round the sphere, brings the sphere's far side into view at all: the whole of the Tiny
+  Planet look. Because both readings start from the same window and the same stand-off they agree along
+  the frame's axes and wherever the sphere's equator crosses it, and at Distortion 0 they are one lens,
+  cutting exactly the angle FOV Control names. The two fitted constants this used to rest on, a reach
+  growth of `1 + 1.4 x the control` and a tangent share of the longitude run, were standing in for that
+  geometry on either side of it and are gone; what they bought is now a consequence of where the
+  cylinder and the eye stand.
+  All thirteen end-points agree to 0.42-1.31 grey levels of mean absolute difference over the whole
+  picture, with the wall seam, near corner, doorway jamb and ceiling line each landing on the plugin's
+  own pixel and the rise of its wall-floor junction repeated to within 0.4 degrees - so the Tiny Planet
+  disc's size is no longer an open question either. The last of the thirteen to fall in line taught a
+  rule rather than a number. Where its stand-off puts the eye outside the sphere, a ray further off the
+  axis than `asin(1 / distance)` misses the sphere clean, and the plugin paints black there rather than
+  clamping the pixel to the rim, so the frame closes into a circle of picture in a field of black: its
+  own end-point at FOV 88, Distortion 1.8 is 39.6% black, ours 39.3%, at the same radius. Past that
+  radius the cylinder's widened window has no solution across most of the frame, so the eye alone reads
+  it whichever row the project holds - which is why the plugin greys its Projection row out above 1.2,
+  having let it be edited up to there. We keep the row editable to the control's 1.8 and honour it while
+  both readings still have a picture to show; that is the one visible difference left in this lens.
+  Two differences stay open. #4931 names three looks beyond the four presets here (a crystal ball among
+  them) that only the vendor's standalone app offers and nobody has pinned down yet, and the plugin's
+  host makes one further derivation of the field once the eye stands outside, reaching it through the
+  menu's own aspect and a second width limit - which lands, as far as we have measured, on the same
+  circle of picture this law draws.
+`cargo xtask
   parity --area effects|transitions` measures the shipped catalogue against a reference list too
   (presence and folder placement, [G7](gaps.md#g7-no-measured-parity-tool-in-ci)).
 - **The installed app (file names and listings only, per [clean-room.md](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md); nothing
