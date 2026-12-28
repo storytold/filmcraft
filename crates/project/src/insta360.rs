@@ -322,7 +322,7 @@ mod tests {
     /// `k·dt` with orientation `f(k·dt)`; the world's up is +Y, `t0` is 0.
     fn track(n: usize, f: impl Fn(f64) -> Quat) -> GyroTrack {
         let dt = 0.01_f32;
-        GyroTrack { up: [0.0, 1.0, 0.0], dt, t0: 0.0, orientations: (0..n).map(|k| f(k as f64 * f64::from(dt)).map(|x| x as f32)).collect() }
+        GyroTrack::from_orientations([0.0, 1.0, 0.0], dt, 0.0, (0..n).map(|k| f(k as f64 * f64::from(dt)).map(|x| x as f32)).collect())
     }
 
     /// The rocking track: a slow yaw pan (0.15 rad/s) under a 2 Hz ±25° roll shake, 9 s —
@@ -548,7 +548,7 @@ mod tests {
             assert!(v.stab_correction(&g, tick(2.5)).is_some());
         }
         // a flag with an empty track still has nothing to correct with
-        let empty = GyroTrack { up: [0.0, 1.0, 0.0], dt: 0.01, t0: 0.0, orientations: vec![] };
+        let empty = GyroTrack::from_orientations([0.0, 1.0, 0.0], 0.01, 0.0, vec![]);
         let v = Insta360Interpret { flowstate: true, ..Default::default() };
         assert!(v.stab_correction(&empty, tick(2.5)).is_none());
     }

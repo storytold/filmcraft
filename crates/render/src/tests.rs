@@ -1130,17 +1130,17 @@ fn an_output_size_resizes_the_flat_view() {
 /// long (the world's up is +Y, `t0` is 0 — the conventions [`fused_setup`]'s harness reads).
 fn yaw_ramp_track(n: usize, deg_per_s: f64) -> filmcraft_media::gyro::GyroTrack {
     let dt = 0.01_f32;
-    filmcraft_media::gyro::GyroTrack {
-        up: [0.0, 1.0, 0.0],
+    filmcraft_media::gyro::GyroTrack::from_orientations(
+        [0.0, 1.0, 0.0],
         dt,
-        t0: 0.0,
-        orientations: (0..n)
+        0.0,
+        (0..n)
             .map(|k| {
                 let q = filmcraft_media::gyro::quat_axis_angle([0.0, 1.0, 0.0], deg_per_s.to_radians() * f64::from(dt) * k as f64);
                 [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]
             })
             .collect(),
-    }
+    )
 }
 
 /// The clip's stabilization flags read the media's gyro track: Direction Lock holds the

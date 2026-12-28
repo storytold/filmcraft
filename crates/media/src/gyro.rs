@@ -16,6 +16,8 @@
 //! right-handed about the body axes; the accelerometer reads the gravity vector (≈ 1 g
 //! towards the ground, in body units) — a camera held level reads ≈ −1 on its Y axis.
 
+use std::sync::{Arc, Mutex};
+
 use serde::{Deserialize, Serialize};
 
 /// One raw IMU sample: `(timestamp, accelerometer, angular velocity)`. The timestamp is the
@@ -122,7 +124,13 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// The camera-body orientations of one recording, integrated from its IMU stream and
 /// decimated to [`TRACK_HZ`]; the project file carries it on the media clip.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// The stabilization cascade's precomputed tables ([`StabTables`]) ride along behind a
+/// cache, the way Studio precomputes its per-frame stabilization quaternions once
+/// (`StabQuatCache`, «Cache gyroscope data to improve loading speed») and the render only
+/// reads them: serde skips the cache (a project loaded from disk rebuilds it lazily on its
+/// first stabilized frame) and [`Clone`] shares it (a cloned project pays nothing).
+#[derive(Serialize, Deserialize)]
 pub struct GyroTrack {
     /// The world's up — the gravity direction, unit length, in world coordinates (the world
     /// being the body frame at the first sample, so this is also the frame-0 reading).
@@ -135,9 +143,90 @@ pub struct GyroTrack {
     /// The body-to-world orientations `(w, x, y, z)`, `orientations[0]` the identity, one
     /// entry per `dt` seconds of track time.
     pub orientations: Vec<[f32; 4]>,
+    /// The cascade tables of [`smoothed_cascade`], built on first request. Interior
+    /// mutability so the render path's `&GyroTrack` can fill it — a `Mutex` and not a
+    /// `RefCell` because the render crate shares a clip's media across parallel strips
+    /// (`ThreadPool::install`, `par_iter`), which asks `MediaClip: Sync`.
+    #[serde(skip)]
+    cache: Mutex<Option<Arc<StabTables>>>,
+}
+
+impl Clone for GyroTrack {
+    fn clone(&self) -> Self {
+        GyroTrack {
+            up: self.up,
+            dt: self.dt,
+            t0: self.t0,
+            orientations: self.orientations.clone(),
+            // the tables are shared, not rebuilt: a clone of a project owes no O(n) work
+            cache: Mutex::new(self.cache_lock().clone()),
+        }
+    }
+}
+
+impl PartialEq for GyroTrack {
+    fn eq(&self, other: &Self) -> bool {
+        self.up == other.up && self.dt == other.dt && self.t0 == other.t0 && self.orientations == other.orientations
+    }
+}
+
+impl std::fmt::Debug for GyroTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GyroTrack").field("up", &self.up).field("dt", &self.dt).field("t0", &self.t0).field("orientations", &self.orientations).finish()
+    }
+}
+
+impl Default for GyroTrack {
+    fn default() -> Self {
+        GyroTrack { up: [0.0, 1.0, 0.0], dt: 0.0, t0: 0.0, orientations: Vec::new(), cache: Mutex::new(None) }
+    }
+}
+
+/// The precomputed stabilization tables of one track, for one pair of cascade windows:
+/// the composed reference [`GyroTrack::smoothed_cascade`] reads at every stored
+/// orientation, and the running sums of the correction magnitude
+/// [`GyroTrack::smoothed_correction_deg`] averages. Built once per window pair (O(n))
+/// and shared from then on — O(1) per frame, the split Studio's own render makes between
+/// its precompute pass and its per-frame reads.
+pub struct StabTables {
+    /// The windows the tables were built for; a different request rebuilds.
+    wide: f64,
+    narrow: f64,
+    /// The composed cascade reference `S'` at every stored orientation.
+    refs: Vec<Quat>,
+    /// The running sums of the per-sample correction magnitude `|angle(S'[i]·q[i]⁻¹)|`
+    /// (degrees) with a leading zero, so any window's mean reads as an O(1) difference.
+    corr_prefix: Vec<f64>,
+}
+
+/// The running sums of `v` with a leading zero: `prefix[k + 1] − prefix[k]` is `v[k]`.
+fn prefix_sums(v: &[f64]) -> Vec<f64> {
+    let mut p = Vec::with_capacity(v.len() + 1);
+    let mut acc = 0.0;
+    p.push(acc);
+    for &x in v {
+        acc += x;
+        p.push(acc);
+    }
+    p
+}
+
+/// The mean of the `±half` samples around `center` (clamped to the track's ends), from
+/// the samples' prefix sums.
+fn window_mean(prefix: &[f64], center: isize, half: isize, n: usize) -> f64 {
+    let lo = (center - half).clamp(0, n as isize - 1) as usize;
+    let hi = (center + half).clamp(0, n as isize - 1) as usize;
+    (prefix[hi + 1] - prefix[lo]) / (hi - lo + 1) as f64
 }
 
 impl GyroTrack {
+    /// A track from stored orientations: the world's up, the storage interval in seconds,
+    /// the first frame's gyro-clock offset, and the orientations themselves. The cascade
+    /// cache starts empty — [`smoothed_cascade`] builds it lazily.
+    pub fn from_orientations(up: [f32; 3], dt: f32, t0: f32, orientations: Vec<[f32; 4]>) -> GyroTrack {
+        GyroTrack { up, dt, t0, orientations, cache: Mutex::new(None) }
+    }
+
     /// Integrate one recording's IMU stream. `video_start_us` is the camera-clock timestamp
     /// (microseconds) of the video's first frame — the MetaDataSDK's first timestamp; the
     /// track's `t0` is that instant minus the first sample's, clamped into the stream. The
@@ -145,7 +234,7 @@ impl GyroTrack {
     /// turns more than a quarter of a turn, the angular velocity midpoint-interpolated,
     /// each substep right-multiplying the body orientation.
     pub fn integrate(samples: &[GyroSampleIn], video_start_us: i64) -> GyroTrack {
-        let mut track = GyroTrack { up: [0.0, 1.0, 0.0], dt: 0.0, t0: 0.0, orientations: Vec::new() };
+        let mut track = GyroTrack::default();
         if samples.len() < 2 {
             return track;
         }
@@ -286,6 +375,172 @@ impl GyroTrack {
         }
         let mean = |v: &Vec<f64>| v.iter().sum::<f64>() / v.len() as f64;
         ref_from_angles(mean(&hs), mean(&ps), mean(&rs), up, right, forward)
+    }
+
+    /// The cascade-smoothed reference at video time `t`: the two-stage filter Studio's
+    /// stabilization runs (`GetMultipleStabilizerRawQuat` + the aligned composition) —
+    /// a wide boxcar over the track's angles for the trajectory, then a narrow one over
+    /// what the wide window left (its residual), the two composed in angle space. Both
+    /// windows are ± seconds. The lookup slerps between the bracketing stored references,
+    /// the way [`orientation_at`] slerps the live ones: a nearest pick would step the
+    /// correction `C = S·q⁻¹` in 10 ms jumps, and that is exactly the quantity the
+    /// residual metric measures.
+    pub fn smoothed_cascade(&self, t: f64, wide: f64, narrow: f64) -> Quat {
+        let n = self.orientations.len();
+        if n == 0 {
+            return QUAT_ID;
+        }
+        let tables = self.tables(wide, narrow);
+        if n == 1 || self.dt <= 0.0 {
+            return tables.refs[0];
+        }
+        let track_t = (t + self.t0 as f64).max(0.0);
+        let pos = track_t / self.dt as f64;
+        if pos >= (n - 1) as f64 {
+            return tables.refs[n - 1];
+        }
+        let i = pos.floor() as usize;
+        quat_slerp(tables.refs[i], tables.refs[i + 1], pos - i as f64)
+    }
+
+    /// The correction magnitude the cascade reference applies at video time `t`, degrees:
+    /// `|angle(S'·q⁻¹)|` averaged over the narrow window — the smoothed θ̃ the render FOV
+    /// zoom pays the residual shake with (Studio's `SetGyroFilterRenderFovAdjust`). The
+    /// unsmoothed angle carries the raw 100 Hz shake and would pulse the crop.
+    pub fn smoothed_correction_deg(&self, t: f64, wide: f64, narrow: f64) -> f32 {
+        let n = self.orientations.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let tables = self.tables(wide, narrow);
+        let dt = self.dt.max(1e-6) as f64;
+        let center = (((t + self.t0 as f64) / dt).round() as isize).clamp(0, (n - 1) as isize);
+        let half = ((narrow / dt).floor() as isize).max(1);
+        window_mean(&tables.corr_prefix, center, half, n) as f32
+    }
+
+    /// The track's cache lock, riding out a poison: a panic mid-build loses nothing the
+    /// tables hold, and the media crate denies `unwrap`.
+    fn cache_lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<StabTables>>> {
+        self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The track's cascade tables for one window pair, built on first request and shared
+    /// from then on. The lock is held across the build, which only reads the track — no
+    /// re-entrancy — and two threads racing the build simply rebuild (the loser's tables
+    /// are dropped, the winner's stay shared).
+    fn tables(&self, wide: f64, narrow: f64) -> Arc<StabTables> {
+        let mut guard = self.cache_lock();
+        if let Some(t) = guard.as_ref().filter(|t| t.wide == wide && t.narrow == narrow) {
+            return Arc::clone(t);
+        }
+        let built = Arc::new(self.build_tables(wide, narrow));
+        *guard = Some(Arc::clone(&built));
+        built
+    }
+
+    /// Build the cascade tables over the whole track: O(n) once, then O(1) per frame.
+    ///
+    /// Stage 1 takes every sample's heading, pitch and roll — the heading unwrapped
+    /// against the running previous one in one forward pass, reproducing exactly the
+    /// per-window unwrap [`smoothed`] runs — and averages each over the wide window with
+    /// prefix sums. Stage 2 measures what stage 1 left (`E = S⁻¹·q`), unwraps and
+    /// averages its angles over the narrow window the same way, and composes the two
+    /// means in angle space (`S' = ref_from_angles(hS + ēh, pS + ēp, rS + ēr)`) — the
+    /// one convention the whole filter agrees on, a chordal quaternion composition
+    /// bringing back the double-cover seam [`smoothed`]'s note records. The correction's
+    /// own magnitude `|angle(S'·q⁻¹)|` rides along per sample, prefix-summed for
+    /// [`smoothed_correction_deg`].
+    fn build_tables(&self, wide: f64, narrow: f64) -> StabTables {
+        let n = self.orientations.len();
+        let mut tables = StabTables { wide, narrow, refs: Vec::with_capacity(n), corr_prefix: Vec::with_capacity(n + 1) };
+        tables.corr_prefix.push(0.0);
+        if n == 0 {
+            return tables;
+        }
+        let to_f64 = |q: [f32; 4]| -> Quat { [q[0] as f64, q[1] as f64, q[2] as f64, q[3] as f64] };
+        let up = self.up.map(|x| x as f64);
+        let (right, forward) = heading_basis(up);
+        let dt = self.dt.max(1e-6) as f64;
+        let tau = std::f64::consts::TAU;
+        let pi = std::f64::consts::PI;
+        // stage 1's material: every sample's angles, the heading unwrapped once for the
+        // whole track (the same running unwrap, done globally instead of per window)
+        let mut hs = vec![0.0f64; n];
+        let mut ps = vec![0.0f64; n];
+        let mut rs = vec![0.0f64; n];
+        let mut prev = 0.0f64;
+        for i in 0..n {
+            let q = to_f64(self.orientations[i]);
+            let mut h = heading_of(q, up, right, forward);
+            if i > 0 {
+                while h - prev > pi {
+                    h -= tau;
+                }
+                while h - prev < -pi {
+                    h += tau;
+                }
+            }
+            hs[i] = h;
+            ps[i] = pitch_of(q, up);
+            rs[i] = roll_of(q, up);
+            prev = h;
+        }
+        let (ph, pp, pr) = (prefix_sums(&hs), prefix_sums(&ps), prefix_sums(&rs));
+        let half_w = ((wide / dt).floor() as isize).max(1);
+        let half_n = ((narrow / dt).floor() as isize).max(1);
+        // stage 1: the wide window's trajectory reference at every sample, its angles kept
+        // to compose stage 2's residual onto them
+        let mut s1h = vec![0.0f64; n];
+        let mut s1p = vec![0.0f64; n];
+        let mut s1r = vec![0.0f64; n];
+        let mut s1: Vec<Quat> = Vec::with_capacity(n);
+        for c in 0..n {
+            let ci = c as isize;
+            let h = window_mean(&ph, ci, half_w, n);
+            let p = window_mean(&pp, ci, half_w, n);
+            let r = window_mean(&pr, ci, half_w, n);
+            s1h[c] = h;
+            s1p[c] = p;
+            s1r[c] = r;
+            s1.push(ref_from_angles(h, p, r, up, right, forward));
+        }
+        // stage 2's material: the residual the wide window left, unwrapped the same way
+        let mut eh = vec![0.0f64; n];
+        let mut ep = vec![0.0f64; n];
+        let mut er = vec![0.0f64; n];
+        let mut prev = 0.0f64;
+        for i in 0..n {
+            let e = quat_mul(quat_inv(s1[i]), to_f64(self.orientations[i]));
+            let mut h = heading_of(e, up, right, forward);
+            if i > 0 {
+                while h - prev > pi {
+                    h -= tau;
+                }
+                while h - prev < -pi {
+                    h += tau;
+                }
+            }
+            eh[i] = h;
+            ep[i] = pitch_of(e, up);
+            er[i] = roll_of(e, up);
+            prev = h;
+        }
+        let (eph, epp, epr) = (prefix_sums(&eh), prefix_sums(&ep), prefix_sums(&er));
+        // the composition and the correction magnitude
+        let mut acc = 0.0f64;
+        for c in 0..n {
+            let ci = c as isize;
+            let dh = window_mean(&eph, ci, half_n, n);
+            let dp = window_mean(&epp, ci, half_n, n);
+            let dr = window_mean(&epr, ci, half_n, n);
+            let s = ref_from_angles(s1h[c] + dh, s1p[c] + dp, s1r[c] + dr, up, right, forward);
+            tables.refs.push(s);
+            let corr = quat_mul(s, quat_inv(to_f64(self.orientations[c])));
+            acc += (2.0 * corr[0].abs().min(1.0).acos()).to_degrees();
+            tables.corr_prefix.push(acc);
+        }
+        tables
     }
 }
 
@@ -562,5 +817,83 @@ mod tests {
         for i in 0..4 {
             near(a[i], b[i], 1e-6);
         }
+        // the cache is skipped: the loaded track arrives without one
+        assert!(back.cache_lock().is_none());
+    }
+
+    // ---- the cascade tables and their cache
+
+    /// The prefix-sum window mean equals the direct mean over the same samples, and a
+    /// window wider than the track clamps to its ends.
+    #[test]
+    fn prefix_sums_average_a_window_exactly() {
+        let v = [1.0f64, -2.0, 3.5, 0.25, 4.0];
+        let prefix = prefix_sums(&v);
+        near(window_mean(&prefix, 2, 1, v.len()), (-2.0 + 3.5 + 0.25) / 3.0, 1e-12);
+        near(window_mean(&prefix, 2, 10, v.len()), v.iter().sum::<f64>() / v.len() as f64, 1e-12);
+    }
+
+    /// The cascade passes a steady pan straight through — the wide window's boxcar of a
+    /// ramp is the ramp, and the residual stage reads the same constant lag on both sides
+    /// — and still damps the shake: at a swing extreme the reference's roll sits between
+    /// level and the live camera's.
+    #[test]
+    fn the_cascade_passes_a_ramp_and_damps_the_shake() {
+        let track = rocking_track();
+        let up = track.up.map(|x| x as f64);
+        let (right, forward) = heading_basis(up);
+        // interior moments only: a ±2 s window must sit inside the 6 s track
+        for &t in &[2.25f64, 3.0, 3.75] {
+            let q = track.orientation_at(t);
+            let s = track.smoothed_cascade(t, 2.0, 0.4);
+            near(heading_of(s, up, right, forward), heading_of(q, up, right, forward), 0.02);
+        }
+        let t = 1.125; // a swing extreme: the roll is at one of its ±25° peaks here
+        let live_roll = roll_of(track.orientation_at(t), up);
+        let smooth_roll = roll_of(track.smoothed_cascade(t, 2.0, 0.4), up);
+        assert!(live_roll.abs() > 0.2, "the extreme never came: {live_roll}");
+        assert!(smooth_roll.abs() < live_roll.abs(), "the cascade did not damp: live {live_roll} cascade {smooth_roll}");
+    }
+
+    /// The cascade tables build once and are shared: a clone of the track shares the same
+    /// allocation, a different window pair rebuilds, serde skips the cache and equality
+    /// ignores it.
+    #[test]
+    fn the_cascade_cache_builds_once_and_is_shared() {
+        let track = rocking_track();
+        let a = track.smoothed_cascade(3.0, 2.0, 0.4);
+        let built = track.cache_lock().as_ref().map(Arc::as_ptr);
+        assert!(built.is_some(), "the first cascade request never built the tables");
+        // a clone shares the allocation rather than rebuilding
+        let clone = track.clone();
+        assert_eq!(clone.cache_lock().as_ref().map(Arc::as_ptr), built);
+        assert_eq!(clone.smoothed_cascade(3.0, 2.0, 0.4), a);
+        // a different window pair rebuilds — the single-entry cache is keyed on its windows
+        track.smoothed_cascade(3.0, 3.0, 0.4);
+        assert_ne!(track.cache_lock().as_ref().map(Arc::as_ptr), built);
+        // a loaded track equals the one that built it, cache and all
+        let json = serde_json::to_string(&track).unwrap();
+        let back: GyroTrack = serde_json::from_str(&json).unwrap();
+        assert!(back.cache_lock().is_none());
+        assert_eq!(back, track);
+        // a default track is empty, not a panic
+        assert!(GyroTrack::default().is_empty());
+        assert_eq!(GyroTrack::default().smoothed_cascade(1.0, 2.0, 0.4), QUAT_ID);
+        assert_eq!(GyroTrack::default().smoothed_correction_deg(1.0, 2.0, 0.4), 0.0);
+    }
+
+    /// The correction magnitude reads the residual the cascade leaves: on the rocking
+    /// track it stays under the live shake's own size, and on a still track it is ~0.
+    #[test]
+    fn the_correction_magnitude_tracks_the_residual() {
+        let track = rocking_track();
+        let deg = track.smoothed_correction_deg(3.0, 2.0, 0.4);
+        assert!(deg.is_finite() && deg >= 0.0, "the correction read {deg}");
+        // a steady pan: the cascade tracks it, the correction is only the ramp's own
+        // discretization — small against the ±25° shake it cancels on the rocking track
+        let samples: Vec<GyroSampleIn> = (0..900).map(|i| (i * 1000, [0.0, -1.0, 0.0], [0.0, 0.15, 0.0])).collect();
+        let still = GyroTrack::integrate(&samples, 0);
+        let pan_deg = still.smoothed_correction_deg(3.0, 2.0, 0.4);
+        assert!(pan_deg < deg, "the pan's correction {pan_deg} should sit under the rocking one {deg}");
     }
 }
