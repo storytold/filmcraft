@@ -21,7 +21,9 @@ fn add_gen(p: &mut Project, g: GeneratorSource) -> ItemId {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     )
@@ -229,6 +231,7 @@ fn effect_costs() {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "00:00:00:00",
             clip_name: "x",
