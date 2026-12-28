@@ -99,16 +99,17 @@ struct Progress {
     stop: AtomicBool,
     /// The source the job reads; `None` for one that opens the file.
     identity: Option<ScanIdentity>,
-    /// The peaks from the start of the sound on that are known.
-    list: Mutex<Vec<(f32, f32)>>,
+    /// The peaks from the start of the sound on that are known. The monitors share the list: it is copied only when
+    /// peaks arrive while one of them still holds it.
+    list: Mutex<Arc<Vec<(f32, f32)>>>,
 }
 
 impl Progress {
     /// Takes `peaks`, all of the sound read so far. Returns whether the job is to read on.
     fn made(&self, peaks: &[(f32, f32)]) -> bool {
         let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(new) = peaks.get(list.len()..) {
-            list.extend_from_slice(new);
+        if let Some(new) = peaks.get(list.len()..).filter(|new| !new.is_empty()) {
+            Arc::make_mut(&mut list).extend_from_slice(new);
         }
         !self.stop.load(Ordering::Relaxed)
     }
@@ -407,7 +408,7 @@ impl PeakCache {
             return None;
         }
         let list = progress.list.lock().unwrap_or_else(|e| e.into_inner());
-        (!list.is_empty()).then(|| Arc::new(list.clone()))
+        (!list.is_empty()).then(|| list.clone())
     }
 
     /// Takes the finished jobs of the Timeline and of the monitors into the cache.

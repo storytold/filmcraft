@@ -457,6 +457,20 @@ fn a_sound_the_timeline_and_a_monitor_show_is_read_once() {
     assert_eq!((file.reads.load(Ordering::SeqCst), file.opened_on.lock().unwrap().len()), (1, 1), "read once and opened once");
 }
 
+/// Each look at a sound that is still being read shares the list made so far: a copy of it for every look grows with the
+/// length of the recording, and is made on the interface's thread.
+#[test]
+fn looks_with_no_new_peaks_between_them_share_one_list() {
+    let mut bench = Bench::new();
+    let (item, file) = bench.sound(40, Some(20));
+    bench.monitor_until(item, "what was read of the sound shows", |shown| shown > 0);
+    // the read is held at its gate: nothing new arrives
+    wait_for_the_read(&file);
+    let look = || bench.app.tl.peaks.so_far(&bench.app, (item, 0)).expect("a part shows");
+    let (first, second) = (look(), look());
+    assert!(Arc::ptr_eq(&first, &second));
+}
+
 /// A read that ends after the pump of a pass: its result waits to be taken, and no second read is sent meanwhile.
 #[test]
 fn a_read_that_has_ended_is_not_sent_again_before_it_is_taken() {
