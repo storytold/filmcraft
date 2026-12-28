@@ -1131,14 +1131,16 @@ pub fn std_file_entry(path: &str) -> std::io::Result<DirEntry> {
     })
 }
 
+/// The folders in `dir`, and the links to folders. What is a folder comes from the listing itself: asking a mount point
+/// makes Linux connect an automatic network mount, which can wait for ever.
+fn dir_names(dir: &str) -> Vec<String> {
+    let is_dir = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir()));
+    std::fs::read_dir(dir).map(|rd| rd.flatten().filter(is_dir).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default()
+}
+
 /// Drives and network locations of the desktop host.
 pub fn std_volumes() -> Vec<Volume> {
     let mut v = Vec::new();
-    let dir_names = |d: &str| -> Vec<String> {
-        std::fs::read_dir(d)
-            .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
-            .unwrap_or_default()
-    };
     if cfg!(windows) {
         for l in 'A'..='Z' {
             let p = format!("{l}:\\");
@@ -1166,9 +1168,9 @@ pub fn std_volumes() -> Vec<Volume> {
     for base in ["/media", "/mnt", "/run/media"] {
         for n in dir_names(base) {
             let p = format!("{base}/{n}");
-            // /media/<user>/<volume>
-            let inner = dir_names(&p);
-            if base != "/mnt" && !inner.is_empty() {
+            // /media/<user>/<volume>; a /mnt folder is a volume itself, and opening it could connect a network mount
+            let inner = if base == "/mnt" { Vec::new() } else { dir_names(&p) };
+            if !inner.is_empty() {
                 for m in inner {
                     v.push(Volume { path: format!("{p}/{m}"), name: m, kind: VolumeKind::Local });
                 }
@@ -1190,6 +1192,24 @@ pub fn std_home_dir() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The drive list reads folder names this way.
+    #[test]
+    fn dir_names_are_the_folders_and_the_links_to_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("disk")).unwrap();
+        std::fs::write(at("notes.txt"), "x").unwrap();
+        #[cfg(unix)]
+        for (target, link) in [("disk", "disk-link"), ("notes.txt", "notes-link"), ("gone", "broken-link")] {
+            std::os::unix::fs::symlink(at(target), at(link)).unwrap();
+        }
+        let mut names = dir_names(dir.path().to_str().unwrap());
+        names.sort();
+        let expected: &[&str] = if cfg!(unix) { &["disk", "disk-link"] } else { &["disk"] };
+        assert_eq!(names, expected);
+        assert!(dir_names(at("gone").to_str().unwrap()).is_empty());
+    }
 
     #[test]
     fn format_date_is_utc_minutes() {
