@@ -1503,6 +1503,25 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
 }
+/// Both XML writers lose colour keys. The current FCPXML writer also
+/// omits static colours, blend choices and animation on numeric fields.
+fn warn_gradient_tint(e: &film::EffectInstance, fcpxml: bool, report: &mut crate::Report) {
+    let Some(def) = e.def() else { return };
+    let changed = |id| e.param(id).is_some_and(|p| def.param(id).is_some_and(|pd| p.value != pd.default));
+    if fcpxml {
+        if ["tone", "ambient", "blend_mode", "type"].into_iter().any(changed) || e.params.values().any(|p| p.is_animated()) {
+            report.warn("FCPXML export omits custom Gradient Tint colours, type, blend mode and keyframes. Keep the FilmCraft project for these settings.");
+        }
+        if ["invert", "mirror"].into_iter().any(changed) {
+            report.warn(
+                "Gradient Tint Invert and Mirror require FCPXML switch support on both export and import. Check the result against the FilmCraft project.",
+            );
+        }
+    } else if ["tone", "ambient"].into_iter().any(|id| e.param(id).is_some_and(|p| p.is_animated())) {
+        report.warn("FCP7 XML exports the stored Gradient Tint colours without their keyframes.");
+    }
+}
+
 /// The sequences an export of `root` writes: `root` and the sequences nested in it, each once. The XML
 /// writers write a nested child at any depth, so the visited set is the only limit. A sequence nothing
 /// reachable uses is not written.
@@ -1535,6 +1554,9 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
     let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
     for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
         if e.effect != "lens_distortion" {
+            if e.effect == "gradient_tint" {
+                warn_gradient_tint(e, fcpxml, report);
+            }
             continue;
         }
         let used = |id: &str| e.param(id).is_some_and(|p| p.is_animated() || p.value.as_f64().is_some_and(|v| v != 0.0));

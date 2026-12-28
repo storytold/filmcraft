@@ -601,6 +601,33 @@ fn build_effects() -> Vec<EffectDef> {
             ],
         ),
         video(
+            "gradient_tint",
+            "Gradient Tint",
+            COLOR_CORR,
+            vec![
+                ch("type", "Type", &["Linear", "Radial", "Luma"], 0),
+                f("offset_x", "Offset X", 0.0, -200.0, 200.0, "%"),
+                f("offset_y", "Offset Y", 0.0, -200.0, 200.0, "%"),
+                ang("angle", "Angle", 0.0),
+                f("scale", "Scale", 100.0, 0.0, 200.0, "%"),
+                b("invert", "Invert", false),
+                b("mirror", "Mirror", false),
+                f("feather", "Feather", 100.0, 0.0, 200.0, "%"),
+                col("tone", "Tone Color", [1.0, 136.0 / 255.0, 32.0 / 255.0, 1.0]),
+                f("tone_amount", "Tone", 100.0, 0.0, 100.0, "%"),
+                col("ambient", "Ambient Color", [64.0 / 255.0, 32.0 / 255.0, 238.0 / 255.0, 1.0]),
+                f("ambient_amount", "Ambient", 100.0, 0.0, 100.0, "%"),
+                f("amount", "Master", 100.0, 0.0, 100.0, "%"),
+                // Preserve the four existing choice indices. Matte replaces the source RGB like Normal.
+                ch(
+                    "blend_mode",
+                    "Blend Mode",
+                    &["Overlay", "Matte", "Multiply", "Screen", "Darken", "Lighten", "Additive", "SoftLight", "HardLight", "VividLight", "Tint"],
+                    0,
+                ),
+            ],
+        ),
+        video(
             "color_balance",
             "Color Balance",
             vfx::OBSOLETE,

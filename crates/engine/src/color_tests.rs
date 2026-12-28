@@ -20,6 +20,107 @@ fn pick_clip(s: &mut Session) -> ClipId {
     id
 }
 
+#[test]
+fn gradient_tint_controls_keep_inactive_values_and_reject_discrete_keys() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let effect = "gradient_tint";
+    s.execute("effects.apply", json!({"clips":[clip.0],"effect":effect})).unwrap();
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effect(effect).unwrap().clone();
+    let initial = get(&s);
+    for param in ["type", "invert", "mirror", "blend_mode"] {
+        for cmd in ["effects.toggleAnimation", "effects.addKeyframe"] {
+            assert!(s.execute(cmd, json!({"clip":clip.0,"effect":effect,"param":param})).unwrap_err().to_string().contains("cannot be animated"));
+        }
+    }
+    let set = |s: &mut Session, param: &str, value: serde_json::Value| {
+        s.execute("effects.setParam", json!({"clip":clip.0,"effect":effect,"param":param,"value":value})).unwrap()
+    };
+    set(&mut s, "type", json!(1));
+    for (param, value) in [("scale", 200), ("offset_x", -200), ("offset_y", 200), ("tone_amount", 30), ("ambient_amount", 70), ("feather", 200)] {
+        set(&mut s, param, json!(value));
+        s.execute("effects.toggleAnimation", json!({"clip":clip.0,"effect":effect,"param":param})).unwrap();
+    }
+    set(&mut s, "mirror", json!(true));
+    set(&mut s, "invert", json!(true));
+    let radial = get(&s);
+    set(&mut s, "type", json!(2));
+    s.project = std::sync::Arc::new(serde_json::from_slice(&serde_json::to_vec(&*s.project).unwrap()).unwrap());
+    set(&mut s, "type", json!(1));
+    assert_eq!(get(&s), radial);
+    for id in ["scale", "offset_x", "offset_y", "feather"] {
+        assert_eq!(radial.params[id].keyframes.len(), 1);
+        assert_ne!(radial.params[id], initial.params[id]);
+    }
+}
+
+#[test]
+fn gradient_tint_master_reset_inserts_one_local_key() {
+    let mut s = demo();
+    let c = pick_clip(&mut s);
+    let effect = "gradient_tint";
+    let applied = s.execute("effects.apply", json!({"clips":[c.0],"effect":effect})).unwrap();
+    let index = applied["applied"][0]["index"].as_u64().unwrap();
+    let start = s.active_sequence().unwrap().find_item(c).unwrap().1.start.0;
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let seek = |s: &mut Session, frame| s.execute("playhead.set", json!({"time":start+rate.tick_of(frame).0})).unwrap();
+    let read = |s: &Session| {
+        let it = s.active_sequence().unwrap().find_item(c).unwrap().1;
+        let parameter = &it.effect(effect).unwrap().params["amount"];
+        (parameter.keyframes.len(), parameter.f64_at(it.effect_time_at(s.playhead())))
+    };
+    let row = json!({"clip":c.0,"effect":effect,"param":"amount"});
+    seek(&mut s, 6);
+    s.execute("effects.toggleAnimation", row.clone()).unwrap();
+    seek(&mut s, 26);
+    s.execute("effects.setParam", json!({"clip":c.0,"effect":effect,"param":"amount","value":0})).unwrap();
+    seek(&mut s, 16);
+    assert_eq!(read(&s), (2, 50.0));
+    for (cmd, args) in [("effects.resetParam", row), ("effects.reset", json!({"clip":c.0,"index":index}))] {
+        s.execute(cmd, args).unwrap();
+        assert_eq!(read(&s), (3, 100.0));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&s), (2, 50.0));
+    }
+}
+
+#[test]
+fn gradient_tint_keys_and_colours_survive_reopening_reset_and_undo() {
+    let mut s = demo();
+    let c = pick_clip(&mut s);
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(c).unwrap().1.effect("gradient_tint").unwrap().clone();
+    let name = "gradient_tint";
+    s.execute("effects.apply", json!({"clips":[c.0],"effect":name})).unwrap();
+    let initial = get(&s);
+    let item = s.active_sequence().unwrap().find_item(c).unwrap().1;
+    let idx = item.effects.iter().position(|e| e.effect == name).unwrap();
+    let start = item.start.0;
+    let go = |s: &mut Session, sec| s.execute("playhead.set", json!({"time":start + filmcraft_time::TICKS_PER_SECOND * sec})).unwrap();
+    go(&mut s, 0i64);
+    s.execute("effects.toggleAnimation", json!({"clip":c.0,"effect":name,"param":"angle"})).unwrap();
+    go(&mut s, 2);
+    for (id, value) in [("angle", json!(90)), ("tone", json!([0.3, 0.7, 0.1, 1.0])), ("feather", json!(15)), ("blend_mode", json!(2))] {
+        s.execute("effects.setParam", json!({"clip":c.0,"effect":name,"param":id,"value":value})).unwrap();
+    }
+    go(&mut s, 1);
+    let edited = get(&s);
+    assert_eq!(edited.params["angle"].keyframes.len(), 2);
+    assert_ne!(edited.params["tone"], initial.params["tone"]);
+    let saved = serde_json::to_vec(&*s.project).unwrap();
+    s.project = std::sync::Arc::new(serde_json::from_slice(&saved).unwrap());
+    assert_eq!(get(&s), edited);
+    s.execute("effects.reset", json!({"clip":c.0,"index":idx})).unwrap();
+    let reset = get(&s);
+    assert_eq!(reset.params["angle"].keyframes.len(), 3);
+    for id in ["tone", "feather", "blend_mode"] {
+        assert_eq!(reset.params[id], initial.params[id]);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), edited);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(get(&s), reset);
+}
+
 fn lumetri_text(s: &Session, clip: ClipId, p: &str) -> String {
     let q = s.active_sequence().unwrap();
     let (_, it) = q.find_item(clip).unwrap();

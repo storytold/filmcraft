@@ -140,6 +140,33 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     }
 }
 
+#[test]
+fn gradient_tint_start_fresh_keeps_animated_tracks_and_undo_restores_settings() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "gradient_tint";
+    d.exec("effects.apply", json!({"clips":[clip.id],"effect":effect}));
+    d.exec("effects.setParam", json!({"clip":clip.id,"effect":effect,"param":"angle","value":75}));
+    d.exec("effects.toggleAnimation", json!({"clip":clip.id,"effect":effect,"param":"angle"}));
+    d.exec("effects.setParam", json!({"clip":clip.id,"effect":effect,"param":"tone_amount","value":30}));
+    let keys = d.parameter(&clip, effect, "angle");
+    assert_eq!(keys.keyframes.len(), 1);
+    let before = d.parameter(&clip, effect, "tone_amount");
+    let header = "effectControls.effect.gradient_tint";
+    d.reveal(header);
+    d.right_click(header);
+    d.click("effectControls.effect.gradient_tint.startFresh");
+    assert_eq!(d.parameter(&clip, effect, "tone_amount").value.as_f64(), Some(100.0));
+    for id in ["tone", "ambient"] {
+        assert_eq!(d.parameter(&clip, effect, id).value.as_color(), Some([0.0, 0.0, 0.0, 1.0]));
+    }
+    assert_eq!(d.parameter(&clip, effect, "blend_mode").value, filmcraft_project::ParamValue::Choice(3));
+    assert_eq!(d.parameter(&clip, effect, "angle"), keys);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.parameter(&clip, effect, "tone_amount"), before);
+    d.exec("edit.redo", json!({}));
+    assert_eq!(d.parameter(&clip, effect, "angle"), keys);
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {

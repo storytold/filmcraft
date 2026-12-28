@@ -602,6 +602,9 @@ mod tests {
             }
             host.access_tree_view(egui::ViewportId::ROOT).map(|tree| tree.find_key(key).len()).unwrap_or(0)
         };
+        assert_eq!(count(&mut app, "Gradient Tint", "effects.item.gradient_tint"), 1);
+        assert_eq!(count(&mut app, "Gradient Tint", "effects.item.tint"), 0);
+        assert_eq!(count(&mut app, "Gradient Tint", "effects.item.gradient"), 0);
         for query in ["Color Mixer", "color mixer", "COLOR MIXER", "Channel Mix", "channel mix"] {
             assert_eq!(count(&mut app, query, "effects.item.channel_mix"), 1, "query `{query}` must find Channel Mix exactly once");
         }

@@ -967,6 +967,33 @@ effects are added. Applying is one undo step; saving, renaming, deleting and imp
 library, not the project, and are not undoable. Files with another `format`, a newer `version` or
 unknown effect ids are refused.
 
+## Gradient Tint
+
+Add Gradient Tint in Color Correction. Linear puts Tone at the top and
+Ambient at the bottom. Angle turns Tone clockwise. Radial puts Ambient
+in the middle and Tone around it. Scale changes the size of that area.
+Offset X and Offset Y move the centre by a percentage of half the width
+and height of the visible content. Transparent outer margins are excluded.
+For moving cutouts this extent can change from frame to frame. Luma uses brightness in place of position. Switching
+types retains hidden settings and their keyframes.
+
+Invert swaps the two ends. Mirror folds the ramp about the middle.
+Reduce Feather for a narrower transition, down to a hard boundary at
+zero. Tone and Ambient set the strength of each colour. Master controls
+both and restores the source at zero. The default Overlay preserves
+detail. Matte shows the ramp within the source coverage. Screen with
+two black swatches leaves ordinary SDR colours unchanged. In Effect Controls,
+right-click the effect header and choose Start Fresh to use that neutral
+setup for unanimated values. Reset Effect restores the coloured defaults
+and inserts a local key on animated rows.
+
+Keep the FilmCraft project to preserve animation. FCP7 XML exports stored
+colours without their keys. FCPXML omits custom colours, type, blend mode
+and animation. Invert and Mirror require switch support in both FCPXML
+builds. Older FilmCraft builds that lack Gradient Tint can open the
+project but skip the effect. Reopen the original in a supporting build
+and regenerate previews and exports before delivery.
+
 ## Marker web addresses (schema v17)
 
 Markers may store an optional `url` independently of their name and notes. Older files
