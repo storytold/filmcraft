@@ -319,6 +319,11 @@ fn missing_effects_follow_solo_sends_and_cameras() {
         q.audio_tracks[0].mixer.sends[0].muted = true;
     };
     assert_eq!(sound(&sends_nothing), 0, "its only send is muted too");
+    let feeds_muted = |q: &mut Sequence, submix| {
+        q.audio_tracks[0].mixer.output = Some(submix);
+        q.submix_tracks[0].muted = true;
+    };
+    assert_eq!(sound(&feeds_muted), 0, "its only way out is a muted submix");
     let too_many = |q: &mut Sequence, _| {
         q.audio_tracks[0].items[0].effects.clear();
         let mut known = glow();
@@ -374,6 +379,7 @@ fn missing_effects_follow_solo_sends_and_cameras() {
         assert!(shown.contains("Glow") && shown.contains("(used 1×)"));
         assert!(!nest(format, &[Some(1)]).contains("Glow"), "the other camera is used");
     }
+    assert!(nest(Format::Wav, &[Some(1)]).contains("Other"), "and its sound is heard");
     assert_eq!(nest(Format::Mjpeg, &[Some(2)]), "", "a source with sound only shows nothing");
     assert!(nest(Format::Mjpeg, &[Some(0), None]).contains("(used 1×)"), "one effect, reached twice");
 }
