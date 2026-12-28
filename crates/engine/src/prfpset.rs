@@ -467,7 +467,9 @@ fn parse_component<'a, 'input>(
 
     let mut dropped: Vec<String> = Vec::new();
     let mut used: HashSet<String> = HashSet::new();
+    let mut valued: HashSet<String> = HashSet::new();
     let Some(params) = component.descendants().find(|n| n.tag_name().name() == "Params") else {
+        seed_omitted_fields(def, &mut instance, &valued);
         return Ok((instance, dropped));
     };
     let is_adbe = match_name.starts_with("AE.ADBE") || match_name.starts_with("ADBE");
@@ -490,13 +492,36 @@ fn parse_component<'a, 'input>(
             dropped.push(label());
             continue;
         };
+        // An entry that carries no value at all leaves the field as one the preset omits.
+        let carries_value = raw.static_value().is_some() || raw.keyframes.as_deref().is_some_and(|k| !raw_keyframes(k).is_empty());
+        if !carries_value {
+            continue;
+        }
         if let Some(value) = parse_param(pdef, effect_id, raw.id, &raw, anchor_in) {
+            valued.insert(target.to_string());
             instance.params.insert(target.to_string(), value);
         } else {
             dropped.push(label());
         }
     }
+    seed_omitted_fields(def, &mut instance, &valued);
     Ok((instance, dropped))
+}
+
+/// A preset that leaves a field out imports it the way a saved instance from before the effect
+/// changed does: [`EffectInstance::missing_value`] decides the rendered look, so the imported
+/// instance keeps the appearance the preset was made with instead of the newer defaults that
+/// [`filmcraft_project::EffectDef::instance`] starts from.
+fn seed_omitted_fields(def: &filmcraft_project::EffectDef, instance: &mut EffectInstance, valued: &HashSet<String>) {
+    for pd in &def.params {
+        if valued.contains(pd.id) {
+            continue;
+        }
+        let value = instance.missing_value(pd).clone();
+        if let Some(param) = instance.params.get_mut(pd.id) {
+            param.value = value;
+        }
+    }
 }
 
 struct RawParam {
@@ -1304,5 +1329,60 @@ mod tests {
         assert_eq!([at(0), at(1), at(2)], [Some("curvature"), Some("v_decentering"), Some("h_decentering")]);
         assert_eq!([at(3), at(4)], [None, None]);
         assert_eq!([at(5), at(6)], [Some("fill_alpha"), Some("fill_color")]);
+    }
+
+    /// #6341: a preset that omits VR Glow's threshold and radius imports them the way a saved
+    /// instance without the fields does (the old 70/30 look), not the new reference defaults;
+    /// a field the preset does carry keeps its value.
+    #[test]
+    fn imported_preset_omitting_vr_glow_fields_keeps_the_old_look() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+	<Tree ObjectID="1">
+		<RootBin ObjectRef="2"/>
+	</Tree>
+	<BinTreeItem ObjectID="2">
+		<Items Version="1">
+			<Item Index="0" ObjectRef="3"/>
+		</Items>
+		<TreeItemBase Version="4">
+			<Name>Root</Name>
+		</TreeItemBase>
+	</BinTreeItem>
+	<TreeItem ObjectID="3">
+		<TreeItemBase Version="4">
+			<Name>Sparse VR Glow</Name>
+			<Data ObjectRef="4"/>
+		</TreeItemBase>
+	</TreeItem>
+	<FilterPresetItem ObjectID="4">
+		<FilterPresets Version="1">
+			<FilterPreset ObjectRef="5"/>
+		</FilterPresets>
+	</FilterPresetItem>
+	<FilterPreset ObjectID="5">
+		<FilterMatchName>ae.mettle skybox glow</FilterMatchName>
+		<Component ObjectRef="6"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="6">
+		<Component Version="6">
+			<Params Version="1">
+				<Param Index="0" ObjectRef="7"/>
+			</Params>
+		</Component>
+	</VideoFilterComponent>
+	<ValueObject ObjectID="7">
+		<ParameterID>4</ParameterID>
+		<Name>Glow Brightness</Name>
+		<CurrentValue>2</CurrentValue>
+	</ValueObject>
+</PremiereData>"#;
+        let parsed = parse_prfpset(xml).expect("parse the sparse VR Glow preset");
+        assert_eq!(parsed.presets.len(), 1);
+        let instance = &parsed.presets[0].effects[0];
+        assert_eq!(instance.effect, "vr_glow");
+        assert_eq!(instance.param("threshold").and_then(|p| p.value.as_f64()), Some(70.0), "an omitted threshold keeps the old look");
+        assert_eq!(instance.param("radius").and_then(|p| p.value.as_f64()), Some(30.0), "an omitted radius keeps the old look");
+        assert_eq!(instance.param("brightness").and_then(|p| p.value.as_f64()), Some(2.0), "a carried brightness keeps its value");
     }
 }
