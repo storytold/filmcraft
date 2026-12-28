@@ -694,3 +694,43 @@ fn a_gesture_queued_when_the_pass_ends_is_recorded() {
     assert!(strip.effects[0].params["1"].keyframes.iter().any(recorded), "{:?}", strip.effects[0].params["1"]);
     assert!(a1_hold(&d, "fx.0.1").is_none(), "nothing is left held");
 }
+
+/// An automation pass left running in one sequence: an editor on another sequence's like insert
+/// edits that sequence, and nothing of it enters the pass.
+#[test]
+fn an_editor_on_another_sequence_stays_out_of_the_running_pass() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let mut d = <Driver as crate::support::Launch>::demo_snap_off();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    let first = d.harness.state().session.state.active_sequence.unwrap();
+    d.exec("mixer.addInsert", json!({"strip": "Mix", "effect": id}));
+    d.exec("mixer.setStrip", json!({"strip": "Mix", "mode": "Touch"}));
+    d.exec("mixer.recordStart", json!({}));
+    d.exec("file.newSequence", json!({}));
+    assert_ne!(d.harness.state().session.state.active_sequence, Some(first));
+    d.exec("mixer.addInsert", json!({"strip": "Mix", "effect": id}));
+    d.frames(3);
+    let cell = d.element("mixer.Mix.fx.0").expect("the filled slot");
+    let before = windows();
+    d.ok("ui.click", json!({"x": cell[0] + cell[2] / 2.0, "y": cell[1] + cell[3] / 2.0, "count": 2}));
+    d.frames(3);
+    let w = opened(before);
+    w.events.begin(1);
+    w.events.value(1, 0.25);
+    d.frames(2);
+    w.events.end(1);
+    d.frames(2);
+    assert_eq!(d.inserts("Mix")[0]["params"]["1"].as_f64(), Some(-45.0), "set in the editor's sequence");
+    d.exec("mixer.setValue", json!({"strip": "Mix", "lane": "fx.0.1", "value": -10.0}));
+    assert_eq!(d.inserts("Mix")[0]["params"]["1"].as_f64(), Some(-10.0), "a command's value too");
+    d.exec("mixer.recordStop", json!({}));
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.frames(2);
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let mix = seq.strip(filmcraft_project::mixer::MASTER_STRIP).unwrap();
+    let level = &mix.effects[0].params["1"];
+    assert!(level.keyframes.is_empty() && level.value == filmcraft_project::ParamValue::Float(-30.0), "{level:?}");
+}

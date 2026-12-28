@@ -293,10 +293,17 @@ pub fn record_start(s: &mut Session, t: Tick) -> Result<Value> {
     Ok(json!({"recording": true, "writing": n}))
 }
 
+/// Whether the running pass records the sequence on screen. A control moved in another one is a
+/// plain control of that sequence: its strips may share ids with the recorded ones (the Mix always
+/// does).
+fn records_here(s: &Session) -> bool {
+    s.mixrec.active() && s.mixrec.seq == s.state.active_sequence
+}
+
 /// A control moved to `v` at `t`.
 pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<Value> {
     let v = clamp_lane(lane, v);
-    let seq_id = s.mixrec.seq.or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let strip_mode = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?.mixer.mode;
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
@@ -307,7 +314,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
             s.mixrec.clip_holds.push((strip, lane.to_string(), clip));
         }
     }
-    if !s.mixrec.active() || !mode.writes() {
+    if !records_here(s) || !mode.writes() {
         return Ok(json!({"recording": false, "value": v}));
     }
     match s.mixrec.find(strip, lane) {
@@ -337,7 +344,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
 /// Whether the lane is automated and its strip reads that automation at `t`, so a fader move
 /// that is not being recorded returns to the automation.
 fn reads_automation(s: &Session, strip: TrackId, lane: &str, t: Tick, clip: Option<ClipId>) -> bool {
-    let Some(seq) = s.mixrec.seq.or(s.state.active_sequence).and_then(|id| s.project.sequence(id)) else { return false };
+    let Some(seq) = s.active_sequence() else { return false };
     if is_clip_lane(lane) {
         let (eff, par) = clip_target(lane);
         let animated = seq
@@ -354,7 +361,7 @@ fn reads_automation(s: &Session, strip: TrackId, lane: &str, t: Tick, clip: Opti
 pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<Value> {
     let clip = s.mixrec.clip_holds.iter().position(|(h, l, _)| *h == strip && l == lane).map(|i| s.mixrec.clip_holds.remove(i).2);
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
-    if s.mixrec.active() {
+    if records_here(s) {
         if let Some(g) = s.mixrec.find(strip, lane) {
             g.touching = false;
             g.before_touch = None;
@@ -396,7 +403,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
 /// the lane returns to what it played before the touch.
 pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
     s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
-    let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane);
+    let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane).filter(|_| records_here(s));
     let before = index.and_then(|i| s.mixrec.gestures.get_mut(i)).and_then(|g| g.before_touch.take());
     match (index, before) {
         (Some(i), Some(BeforeTouch::New)) => {
@@ -1444,7 +1451,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let lane = lane_p(s, p, id, "mixer.setValue")?;
                 let v = value_p(p, &lane, "mixer.setValue")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
-                if s.mixrec.active() {
+                if records_here(s) {
                     touch(s, id, &lane, v, t)?;
                     return release(s, id, &lane, t);
                 }

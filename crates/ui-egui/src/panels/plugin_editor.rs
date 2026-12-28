@@ -378,9 +378,13 @@ impl Editor {
                 continue;
             }
             let Some(p) = inst.params.get(&param.id) else { continue };
+            // a pass left running in another sequence holds lanes under the same names (the Mix's)
+            let elsewhere = app.session.mixrec.active() && app.session.mixrec.seq != app.session.state.active_sequence;
             let held = match self.target {
-                FxTarget::Insert { strip, slot } => app.session.previews.live.get(TrackId(strip), &format!("fx.{slot}.{}", param.id)).map(|h| h.value),
-                FxTarget::Clip { .. } => None,
+                FxTarget::Insert { strip, slot } if !elsewhere => {
+                    app.session.previews.live.get(TrackId(strip), &format!("fx.{slot}.{}", param.id)).map(|h| h.value)
+                }
+                _ => None,
             };
             let plain = param.plain(held.unwrap_or_else(|| p.scalar_at(mt)));
             let Some(known) = self.known.get_mut(index) else { continue };
