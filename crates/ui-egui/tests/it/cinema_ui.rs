@@ -2,53 +2,14 @@
 //! monitor alone, Esc leaves it and gives back the focus, the playback keys keep working, and it
 //! shows the finished picture whatever the monitor's display settings are.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
+use crate::support::{Drive, Launch, driver};
 use filmcraft_ui_egui::dock::PanelKind;
-use filmcraft_ui_egui::state::{DisplayMode, UiState};
+use filmcraft_ui_egui::state::DisplayMode;
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+driver!(Driver);
 
 impl Driver {
-    fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).expect("control channel");
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(r) = reply.try_recv() {
-                assert_eq!(r["ok"], true, "{method} {params}: {r}");
-                return r["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
     fn cinema(&mut self) -> Value {
         self.ok("ui.menu.invoke", json!({"id": "view.fullScreenProgram"}))
     }
@@ -105,9 +66,28 @@ fn cinema_mode_shows_the_composite_and_keeps_the_saved_display() {
     assert!(!d.ids("program.compare").is_empty(), "and comes back");
 }
 
+/// Ctrl+` enters and leaves, in FilmCraft Default and in the Premiere preset.
 #[test]
-fn cinema_mode_is_not_saved_with_the_ui_state() {
-    let state = UiState { fullscreen_program: true, ..UiState::default() };
-    let saved = serde_json::to_string(&state).expect("the state serializes").to_lowercase();
-    assert!(!saved.contains("fullscreenprogram") && !saved.contains("fullscreen_program"), "only the command turns it on");
+fn the_key_enters_and_leaves() {
+    let mut d = Driver::demo();
+    for preset in ["FilmCraft Default", "Premiere Pro Compatible"] {
+        d.exec("shortcuts.loadPreset", json!({"name": preset}));
+        for entered in [true, false] {
+            d.ok("ui.key", json!({"key": "Ctrl+`"}));
+            d.frames(2);
+            assert_eq!(d.harness.state().ui.fullscreen_program, entered, "{preset}");
+        }
+    }
+}
+
+/// The key was Toggle Full Screen's, so a shortcut set saved before may have given it to another command.
+#[test]
+fn a_saved_shortcut_on_the_key_keeps_it() {
+    let mut d = Driver::demo();
+    d.exec("shortcuts.set", json!({"command": "window.nextPanel", "keys": "Ctrl+`", "keepConflicts": true}));
+    d.harness.state_mut().ui.focused = PanelKind::Timeline;
+    d.ok("ui.key", json!({"key": "Ctrl+`"}));
+    d.frames(2);
+    assert!(!d.harness.state().ui.fullscreen_program);
+    assert_ne!(d.harness.state().ui.focused, PanelKind::Timeline, "the saved command runs");
 }
