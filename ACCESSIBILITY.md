@@ -63,8 +63,8 @@ Maintained by the `craft-app-team` maintainers in [`storytold`](https://github.c
 **FilmCraft** (`storytold/filmcraft`) is an open-source non-linear video editor written in pure Rust.
 
 - **Published application builds:** macOS, Windows, Linux, FreeBSD, and Web (WebAssembly)
-- **Command-line and automation interface:** `filmcraft-cli` provides headless terminal and automation access for scripted workflows without the graphical interface
+- **Command-line and automation interface:** `filmcraft-cli` provides headless terminal and automation access for scripted workflows without the graphical interface. For a Flatpak installation, run `flatpak run --command=filmcraft-cli ai.storyteller.filmcraft --version` to check the installed CLI.
 - **Report an accessibility barrier:** [Open an issue in `storytold/filmcraft`](https://github.com/storytold/filmcraft/issues/new)
 - **Tracked accessibility issues:** [Open issues labelled `accessibility` in `storytold/filmcraft`](https://github.com/storytold/filmcraft/issues?q=is%3Aissue+state%3Aopen+label%3Aaccessibility)
-- **Pull requests awaiting assistive-technology verification:** [Pull requests labelled `needs screen reader test` in `storytold/filmcraft`](https://github.com/storytold/filmcraft/pulls?q=is%3Apr+label%3A%22needs+screen+reader+test%22)
+- **Pull requests awaiting assistive-technology verification:** [Pull requests labelled `needs screen reader test` in `storytold/filmcraft`](https://github.com/storytold/filmcraft/pulls?q=is%3Apr+state%3Aopen+label%3A%22needs+screen+reader+test%22)
 - **Contributor and agent rules for this repository:** [`AGENTS.md`](AGENTS.md)
