@@ -168,12 +168,6 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
     for workspace in ["Editing", "Audio"] {
         let mut d = Driver::demo_with_step_dt(Some(STEP));
         d.ok("ui.set", json!({"workspace": workspace}));
-        // The app has already aligned its host clock to egui. Move egui ahead of wall time for
-        // this replay, then let kittest advance it by STEP on every frame, including run().
-        let ahead = d.harness.ctx.input(|i| i.time) + 10_000.0;
-        d.harness.input_mut().time = Some(ahead);
-        d.frames(1);
-        d.harness.input_mut().time = None;
         d.ok("ui.playback", json!({"action": "play"}));
         d.frames(10);
         // The headless app gets meter samples from the loudness mix after preroll.

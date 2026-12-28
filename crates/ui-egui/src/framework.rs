@@ -125,7 +125,8 @@ pub fn install_web(ctx: &Context, services: HostServices) {
 }
 
 /// Installs the runtime with no window services, for every test harness that runs the app's UI: a link it opens
-/// reaches no browser ([`headless_link`]). A context that has the runtime already keeps it.
+/// reaches no browser ([`headless_link`]), and the app's time is the time the harness steps, however long a step takes
+/// (`keeps_stepped_time`). A context that has the runtime already keeps it.
 pub fn install_headless(ctx: &Context) {
     install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless());
 }
@@ -172,12 +173,14 @@ fn headless_link(url: &str) -> Result<(), String> {
 
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft::window::system::FakeSystem`.
+/// As with [`install_headless`], the app on `ctx` keeps the harness's stepped time even if `ctx` already has the runtime.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {
     install_headless_framed(ctx, system, services, None);
 }
 
 /// [`install_headless_with`] for a main window opened with the frame `frame` decided, as [`install`] tells the
 /// desktop app's: a harness checks the header under each platform's frame (the macOS traffic lights' room).
+/// As with [`install_headless`], the app on `ctx` keeps the harness's stepped time even if `ctx` already has the runtime.
 pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices, frame: Option<Decision>) {
     let HostServices { files, clipboard } = services;
     start_font_catalog(craft::font_catalog::app::AppFonts::default());
@@ -187,6 +190,18 @@ pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, ser
         spec = spec.frame(frame);
     }
     install_runtime(ctx, spec);
+    ctx.data_mut(|data| data.insert_temp(stepped_time_id(), true));
+}
+
+fn stepped_time_id() -> Id {
+    Id::unique("filmcraft-stepped-time")
+}
+
+/// Whether the app on `ctx` takes its time from egui's passes alone: a harness installed through
+/// [`install_headless_framed`] steps a simulated clock, and a step that takes longer in real time than it simulates
+/// must not move playback and deadlines by the real time.
+pub(crate) fn keeps_stepped_time(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp(stepped_time_id())).unwrap_or(false)
 }
 
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it

@@ -133,6 +133,7 @@ impl FilmcraftApp {
             synthetic_pass: false,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
+            stepped_time: crate::framework::keeps_stepped_time(ctx),
             ui_clock_offset: None,
             #[cfg(test)]
             test_now: None,
@@ -303,13 +304,16 @@ impl FilmcraftApp {
     /// Time used by logic-only ticks, playback and deadlines.
     ///
     /// The host clock is authoritative (egui's `InputState::time` is stale during
-    /// `Context::run_logic`), but an egui pass's reported time can be ahead of it: deterministic
-    /// harnesses step a simulated clock without sleeping. Taking the later value keeps those
-    /// runs deterministic while a hidden tick still moves on the monotonic host clock.
+    /// `Context::run_logic`), but an egui pass's reported time can be ahead of it, so this is the
+    /// later of the two. In a headless harness it is the harness's stepped time alone: a step
+    /// that takes longer in real time than it simulates moves the app by the simulated time.
     pub(crate) fn now(&self) -> f64 {
         #[cfg(test)]
         if let Some(now) = self.test_now {
             return now;
+        }
+        if self.stepped_time {
+            return self.ui_clock;
         }
         let host = self.clock_start.elapsed().as_secs_f64();
         let host = self.ui_clock_offset.map_or(host, |offset| host + offset);
@@ -443,6 +447,8 @@ impl FilmcraftApp {
     pub fn logic_inner(&mut self, ctx: &egui::Context) {
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
+        // The app may have been made on another context than the one that runs it.
+        self.stepped_time = crate::framework::keeps_stepped_time(ctx);
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);

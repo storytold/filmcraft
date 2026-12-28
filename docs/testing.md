@@ -266,7 +266,11 @@ frames until each reply arrives. Each frame's logic pass takes the queued reques
 through the app's method table (`control::handle`); `ui.click` / `ui.drag` / `ui.key` queue
 injected input on the window host, which hands it to the following passes one step each, and the
 reply waits until a pass has consumed the last step. Clicks by automation key therefore go through
-egui's real input path headless. Covered:
+egui's real input path headless. On a context prepared by `framework::install_headless` (or
+`install_headless_with` or `install_headless_framed`), each layout pass advances the timers driven by
+`FilmcraftApp::now()` (playback, the start wait, the audio stall limit, and status messages) by
+`with_step_dt` unless the test sets `RawInput::time`. A timing test that needs real time sets
+`RawInput::time` before each frame. Covered:
 
 | Test | Asserts |
 |---|---|

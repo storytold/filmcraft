@@ -186,8 +186,8 @@ fn long_gop_clip() -> Option<std::path::PathBuf> {
 }
 
 /// Play on the long-GOP clip from the middle of its group of pictures, after `idle_frames` UI
-/// frames of the paused picture, with `pause` of real time per UI frame (the UI clock advances
-/// 1/60 s per frame either way). Returns the UI frames and the real seconds until the clock
+/// frames of the paused picture, with `pause` of real time before each UI frame (each frame's time
+/// is the real time, as in a window). Returns the UI frames and the real seconds until the clock
 /// started, and whether the first frames were ready then (not a timeout); `None` without ffmpeg.
 fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, f64, bool)> {
     let clip = long_gop_clip()?;
@@ -203,16 +203,20 @@ fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, 
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });
-    for _ in 0..idle_frames {
+    let (opened, opened_at) = (std::time::Instant::now(), h.ctx.input(|i| i.time));
+    let frame = |h: &mut crate::support::AppHarness| {
         std::thread::sleep(pause);
+        h.input_mut().time = Some(opened_at + opened.elapsed().as_secs_f64());
         h.step();
+    };
+    for _ in 0..idle_frames {
+        frame(&mut h);
     }
     h.state_mut().play(1.0);
     let t0 = std::time::Instant::now();
     let mut frames = 0;
     while h.state_mut().playback.preroll.is_some() && frames < 120 {
-        std::thread::sleep(pause);
-        h.step();
+        frame(&mut h);
         frames += 1;
     }
     let ready = h.state_mut().playback.preroll_ready;

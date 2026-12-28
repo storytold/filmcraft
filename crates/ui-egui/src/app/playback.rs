@@ -477,8 +477,42 @@ mod clock_tests {
         assert!(app.now() >= 1_000.0, "the captured offset moves the host clock to egui time");
         app.ui_clock = 2_000.0;
         assert_eq!(app.now(), 2_000.0, "an egui clock ahead of host+offset still wins");
+        app.stepped_time = true;
+        app.ui_clock = 3.0;
+        assert_eq!(app.now(), 3.0, "stepped time uses the UI clock");
         app.set_now_for_test(7.0);
         assert_eq!(app.now(), 7.0, "the deterministic test override keeps precedence");
+    }
+
+    /// Each step of a headless harness moves playback by the time the step simulates, also when the
+    /// host clock is far ahead of the harness's (steps that took longer than they simulate).
+    #[test]
+    fn a_headless_harness_plays_on_its_stepped_time() {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("source.open", json!({"item": 5})).unwrap();
+        // made on another context than the harness's, as several UI tests do
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.audio = None;
+        app.ui_clock_offset = Some(1_000.0);
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
+            crate::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        harness.step();
+        harness.state_mut().play_source().unwrap();
+        // the first step starts the clock, the next four play
+        harness.step();
+        let position = |app: &FilmcraftApp| app.session.state.source_playhead.seconds();
+        let (time, from) = (harness.ctx.input(|i| i.time), position(harness.state()));
+        for _ in 0..4 {
+            harness.step();
+            assert_eq!(harness.state().now(), harness.ctx.input(|i| i.time));
+        }
+        let (simulated, played) = (harness.ctx.input(|i| i.time) - time, position(harness.state()) - from);
+        assert!(simulated >= 1.0);
+        // the Source playhead rests on frames, at both ends
+        assert!((played - simulated).abs() < 0.1, "{simulated} s of steps played {played:.3} s");
     }
 }
 

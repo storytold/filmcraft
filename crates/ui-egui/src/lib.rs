@@ -394,10 +394,13 @@ pub struct FilmcraftApp {
     /// Monotonic host clock for playback, deadlines and hidden work. Never `ctx.input(i.time)`.
     clock_start: web_time::Instant,
     /// The latest time egui itself reported for a layout pass. Native and web hosts supply a
-    /// monotonic wall clock; deterministic harnesses supply their own stepped clock. Taking the
-    /// later of this and the host clock keeps simulated tests on their clock while a hidden
-    /// logic tick (whose `InputState::time` is stale) still advances by host time.
+    /// monotonic wall clock; deterministic harnesses supply their own stepped clock. The app takes
+    /// the later of this and the host clock, so a hidden logic tick (whose `InputState::time` is
+    /// stale) still advances by host time, unless `stepped_time` is set.
     ui_clock: f64,
+    /// The app runs in a harness that steps a simulated clock (`framework::keeps_stepped_time`):
+    /// `now()` is `ui_clock` alone.
+    stepped_time: bool,
     /// Non-negative `ui_clock - host_elapsed`, captured on the first real UI pass. Native eframe
     /// starts its `RawInput::time` at its own integration beginning, which can precede
     /// `clock_start`; without this offset, `max` would hold `now()` at the stale UI time during
