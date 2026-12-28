@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
+use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, SuiteChoice, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, Scope, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
@@ -100,8 +100,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
         ModeChoice::Dark => Mode::Dark,
         ModeChoice::System => system.appearance.mode.unwrap_or(Mode::Light),
     };
-    let slot = chosen.theme.slot(mode);
-    let theme = if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() };
+    let theme = slot_theme(&chosen.theme, mode, &defaults);
     let mut env = RootEnv::new().mode(chosen.mode).contrast(chosen.contrast).density(chosen.size).theme(theme).set(chosen.set).accent(accent(highlight));
     env.motion = chosen.motion;
     env.text_size = chosen.text_size;
@@ -470,6 +469,25 @@ pub fn theme_for(saved: &str) -> (ThemeId, Mode) {
         "light" => (theme_id(PRO), Mode::Light),
         _ => (theme_id(STUDIO), Mode::Dark),
     }
+}
+
+/// The theme and mode FilmCraft shows for `choice`, with its own theme and mode where the choice names none; `None`
+/// while it follows the system.
+pub fn fixed_theme(choice: &SuiteChoice) -> Option<(ThemeId, Mode)> {
+    let defaults = defaults();
+    let chosen = choice.with_defaults(&defaults);
+    let mode = match chosen.mode {
+        ModeChoice::Light => Mode::Light,
+        ModeChoice::Dark => Mode::Dark,
+        ModeChoice::System => return None,
+    };
+    Some((slot_theme(&chosen.theme, mode, &defaults), mode))
+}
+
+/// The theme of `themes` for `mode`, with FilmCraft's own in place of the app-default ID.
+fn slot_theme(themes: &ThemePair, mode: Mode, defaults: &AppDefaults) -> ThemeId {
+    let slot = themes.slot(mode);
+    if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() }
 }
 
 /// The selection the app saved (`appearance.lastSuite`); `Null` or a value that is no selection

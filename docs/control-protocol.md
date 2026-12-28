@@ -316,7 +316,7 @@ four-way handle where two dividers meet, `panel.float.<index>.gutter.<path>` and
 `panel.float.<index>.corner.<outer path>.<inner path>` the same inside a floating window;
 `ui.docking` lists every docking gesture source. Named workspace saves include floating windows.
 A floating window that a command opens while a control has the key focus moves the focus to the
-window's first control, and closing the window gives it back. Raising an open window moves no focus.
+window's first control that is not a text field, and closing the window gives it back.
 
 The panels use craft-ui's shared docking with its split-tree settings. Its control commands
 (`window.panel.move`, `.float`, `.dock`, `.activate`, `.close`, `.closeGroup`, `.closeOthers`,

@@ -1685,6 +1685,7 @@ mod tests {
     /// View ▸ Appearance ▸ Sync with System follows the system and keeps the light and dark theme choices.
     #[test]
     fn the_appearance_menus_system_row_follows_the_system() {
+        use craft::menu::ItemKind;
         use craft::theme::ModeChoice;
         use craft::theme_store::Scope;
         let ctx = egui::Context::default();
@@ -1693,24 +1694,41 @@ mod tests {
         let picked = app.theme.shown(&Scope::Suite);
         assert_eq!(picked.mode, Some(ModeChoice::Light));
         let command = ThemeChoice::Mode(ModeChoice::System).command();
-        assert!(crate::menu_model::build(&app).find(&command).is_some(), "the menu has the row");
+        let light = ThemeChoice::theme(crate::appearance::theme_for("light").0, false).command();
+        let radios = |app: &FilmcraftApp| {
+            let menu = crate::menu_model::build(app);
+            [&light, &command].map(|row| menu.find(row).map(|item| item.kind))
+        };
+        assert_eq!(radios(&app), [Some(ItemKind::Radio(true)), Some(ItemKind::Radio(false))]);
         // The command needs no project, so it runs as an engine call.
         app.engine_call = true;
         route(&mut app, &ctx, &command.id, command.params.clone(), None).unwrap();
         let shown = app.theme.shown(&Scope::Suite);
         assert_eq!(shown.mode, Some(ModeChoice::System));
         assert_eq!((shown.theme_light, shown.theme_dark), (picked.theme_light, picked.theme_dark));
+        assert_eq!(radios(&app), [Some(ItemKind::Radio(false)), Some(ItemKind::Radio(true))]);
     }
 
-    /// A fixed mode with no theme chosen for it checks the theme FilmCraft shows there, not the system row.
+    /// A fixed mode with no theme chosen for it, or with the app default, checks the theme FilmCraft shows there, not the
+    /// system row.
     #[test]
     fn a_fixed_mode_with_no_theme_checks_filmcrafts_own() {
         use craft::menu::ItemKind;
-        use craft::theme::ModeChoice;
+        use craft::theme::{APP_DEFAULT, ModeChoice, ThemeId};
+        use craft::theme_store::{Scope, SelectionChange};
         let ctx = egui::Context::default();
-        for (mode, own, dark) in [(ModeChoice::Light, "light", false), (ModeChoice::Dark, "darkest", true)] {
+        let own_theme = || ThemeId::parse(APP_DEFAULT).unwrap();
+        for (mode, own, dark, slot) in [
+            (ModeChoice::Light, "light", false, None),
+            (ModeChoice::Dark, "darkest", true, None),
+            (ModeChoice::Light, "light", false, Some(SelectionChange::theme_light(own_theme()))),
+            (ModeChoice::Dark, "darkest", true, Some(SelectionChange::theme_dark(own_theme()))),
+        ] {
             let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
             crate::panels::settings::set_mode(&mut app, &ctx, mode);
+            if let Some(slot) = slot {
+                app.theme.change(Scope::Suite, slot);
+            }
             let menu = crate::menu_model::build(&app);
             let checked = |choice: ThemeChoice| menu.find(&choice.command()).map(|item| item.kind);
             assert_eq!(checked(ThemeChoice::theme(crate::appearance::theme_for(own).0, dark)), Some(ItemKind::Radio(true)), "{mode:?}");

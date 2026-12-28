@@ -179,16 +179,14 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
         app.ui.status = error;
     }
     let favorites = app.session.prefs.appearance.favorite_themes.clone();
-    let shown = app.theme.shown(&Scope::Suite);
+    let shown = appearance::fixed_theme(&app.theme.shown(&Scope::Suite));
     for options in [settings::LIGHT_THEMES, settings::DARK_THEMES] {
         let group: Vec<_> = options.iter().filter(|(id, _)| favorites.iter().any(|saved| saved == id)).collect();
         if !group.is_empty() {
             crate::menus::menu_divider(ui);
         }
         for (id, label) in group {
-            let (theme, mode) = appearance::theme_for(id);
-            let slot = if mode == Mode::Light { &shown.theme_light } else { &shown.theme_dark };
-            let selected = slot.as_ref() == Some(&theme) && shown.mode == Some(mode_choice(mode));
+            let selected = shown == Some(appearance::theme_for(id));
             if MenuItem::new(crate::i18n::I18N.t(crate::i18n::lang(), label)).check(selected).show(ui).ran {
                 set_theme(app, ui.ctx(), id);
             }

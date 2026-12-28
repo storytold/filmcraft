@@ -215,22 +215,17 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
 /// FilmCraft's flat Appearance menu uses the shared theme commands and labels.
 fn theme_menu(app: &FilmcraftApp, labels: &ThemeLabels) -> Node {
     use craft::theme::{Mode, ModeChoice};
-    let shown = app.theme.shown(&Scope::Suite);
+    let shown = crate::appearance::fixed_theme(&app.theme.shown(&Scope::Suite));
     let radio = |choice: ThemeChoice, label: &str, checked| Node::Item(Item::new(choice.command(), label).radio(checked));
-    let system = !matches!(shown.mode, Some(ModeChoice::Light | ModeChoice::Dark));
-    let mut rows = vec![radio(ThemeChoice::Mode(ModeChoice::System), labels.system.as_str(), system)];
+    let mut rows = vec![radio(ThemeChoice::Mode(ModeChoice::System), labels.system.as_str(), shown.is_none())];
     for mode in [Mode::Light, Mode::Dark] {
         rows.push(Node::Separator);
         let dark = mode == Mode::Dark;
-        // A mode with no theme chosen shows FilmCraft's own.
-        let selected = if dark { shown.theme_dark.clone() } else { shown.theme_light.clone() };
-        let selected = selected.unwrap_or_else(|| crate::appearance::theme_for(if dark { "darkest" } else { "light" }).0);
-        let active = shown.mode == Some(if dark { ModeChoice::Dark } else { ModeChoice::Light });
         for (_, saved, name) in crate::appearance::COLOR_THEMES {
-            let (id, variant) = crate::appearance::theme_for(saved);
-            if variant == mode {
-                let checked = active && selected == id;
-                rows.push(radio(ThemeChoice::theme(id, dark), &translate(name), checked));
+            let theme = crate::appearance::theme_for(saved);
+            if theme.1 == mode {
+                let checked = shown.as_ref() == Some(&theme);
+                rows.push(radio(ThemeChoice::theme(theme.0, dark), &translate(name), checked));
             }
         }
     }
