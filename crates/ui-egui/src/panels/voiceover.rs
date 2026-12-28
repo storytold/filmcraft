@@ -72,6 +72,16 @@ pub fn on_play(app: &mut FilmcraftApp) {
     }
 }
 
+/// The output woke and had played `played` seconds of the sound that starts at `from` when that was
+/// noticed: the input keeps what it took since then.
+pub fn on_wake(app: &mut FilmcraftApp, from: Tick, played: f64) {
+    if app.session.voiceover.recording()
+        && let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": from.0, "playedSeconds": played}))
+    {
+        app.ui.status = e.to_string();
+    }
+}
+
 /// Playback stopped: finish the take.
 pub fn on_stop(app: &mut FilmcraftApp) {
     if app.session.voiceover.recording()

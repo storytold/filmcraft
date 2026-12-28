@@ -271,9 +271,12 @@ impl FilmcraftApp {
         if audio.waking() {
             self.playback.audio_seen.1 = now;
             self.playback.smooth_playhead = None;
-        } else if audio.played_frames().is_some_and(|f| f > 0) {
+        } else if let Some(frames) = audio.played_frames().filter(|f| *f > 0) {
             // a wait that only ran out does not move the timeline: the stall check does
-            self.end_first_wake();
+            let played = frames as f64 / f64::from(audio.sample_rate().max(1));
+            if std::mem::take(&mut self.playback.audio_first_wake) {
+                panels::voiceover::on_wake(self, self.playback.anchor_tick, played);
+            }
         }
     }
 

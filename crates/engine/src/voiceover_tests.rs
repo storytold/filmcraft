@@ -308,3 +308,76 @@ fn the_input_meter_follows_the_input_while_recording() {
     assert!(s.previews.live.take_input_meter().is_empty(), "stopped: the meter stays idle");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the input holds when the host notices that the sound began: room noise from before it,
+/// then what was said, a rising ramp.
+struct Held(Vec<f32>);
+
+impl Held {
+    fn new(before: usize, since: usize) -> Self {
+        Self(std::iter::repeat_n(-0.5, before).chain((1..=since).map(ramp)).collect())
+    }
+}
+
+fn ramp(i: usize) -> f32 {
+    i as f32 / 4096.0
+}
+
+impl AudioInput for Held {
+    fn devices(&self) -> Vec<String> {
+        vec!["Held".into()]
+    }
+    fn channels(&self, _device: &str) -> u16 {
+        1
+    }
+    fn start(&mut self, _device: &str, sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        Ok(InputFormat { sample_rate, channels: 1 })
+    }
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        let n = frames.min(self.0.len());
+        vec![self.0.drain(..n).collect()]
+    }
+    fn discard(&mut self) {
+        self.0.clear();
+    }
+    fn keep_last(&mut self, frames: usize) -> usize {
+        let kept = frames.min(self.0.len());
+        self.0.drain(..self.0.len() - kept);
+        kept
+    }
+    fn stop(&mut self) {}
+}
+
+/// A sync that comes after the sound began keeps what the input took since then and places it
+/// there, also with no pre-roll to hide the delay in. An input that kept less than that leaves
+/// silence for what is missing, and nothing moves earlier.
+#[test]
+fn a_late_sync_keeps_what_was_said_since_the_sound_began() {
+    let played = 480;
+    for (before, since) in [(960, played), (0, played - 120)] {
+        let (mut s, track, _) = demo();
+        let dir = tmp(&format!("late-sync-{since}"));
+        s.voiceover.input = Some(Box::new(Held::new(before, since)));
+        s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 0})).unwrap();
+        s.execute("audio.voiceover.sync", json!({"time": sec(1.0), "playedSeconds": played as f64 / 48_000.0})).unwrap();
+        let v = s.execute("audio.voiceover.stop", json!({"time": sec(1.0) + sec(0.01), "dir": dir})).unwrap();
+        assert_eq!(v["samples"], played);
+        let missing = played - since;
+        for (i, &x) in mix(&s, 48_000, played)[0].iter().enumerate() {
+            let want = if i < missing { 0.0 } else { ramp(i - missing + 1) };
+            assert!((x - want).abs() < 1e-6, "{since} of {played} held, sample {i}: {x} vs {want}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_sync_refuses_a_played_time_that_is_not_one() {
+    let (mut s, track, _) = demo();
+    s.execute("audio.voiceover.start", json!({"track": track, "preroll": 0})).unwrap();
+    for bad in [json!(-0.1), json!("soon")] {
+        assert!(s.execute("audio.voiceover.sync", json!({"playedSeconds": bad})).is_err(), "{bad}");
+    }
+    s.execute("audio.voiceover.sync", json!({"playedSeconds": 1e300})).unwrap();
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+}

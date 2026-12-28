@@ -844,6 +844,56 @@ fn a_voice_over_captures_from_when_the_headphones_are_awake() {
     app.stop();
 }
 
+/// A microphone that records how many frames it was asked to keep.
+struct Keeper(Arc<std::sync::Mutex<Vec<usize>>>);
+
+impl filmcraft_engine::voiceover::AudioInput for Keeper {
+    fn devices(&self) -> Vec<String> {
+        vec!["Keeper".into()]
+    }
+    fn channels(&self, _: &str) -> u16 {
+        1
+    }
+    fn start(&mut self, _: &str, sample_rate: u32) -> Result<filmcraft_engine::voiceover::InputFormat, String> {
+        Ok(filmcraft_engine::voiceover::InputFormat { sample_rate, channels: 1 })
+    }
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        vec![vec![0.0; frames]]
+    }
+    fn discard(&mut self) {}
+    fn keep_last(&mut self, frames: usize) -> usize {
+        self.0.lock().unwrap().push(frames);
+        frames
+    }
+    fn stop(&mut self) {}
+}
+
+/// The frame that notices the wake comes after the first sound: the input keeps what it took
+/// since then, and the take starts where the sound did, also with no pre-roll.
+#[test]
+fn a_voice_over_keeps_what_was_said_before_the_wake_was_noticed() {
+    let (headset, kept) = (Headset::asleep(), Arc::new(std::sync::Mutex::new(Vec::new())));
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.set_playhead(Tick::from_seconds_f64(5.0));
+    let record_start = session.playhead();
+    session.voiceover.input = Some(Box::new(Keeper(kept.clone())));
+    session.execute("audio.voiceover.start", json!({"preroll": 0.0})).unwrap();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = Some(Box::new(headset.clone()));
+    app.set_now_for_test(10.0);
+    app.play(1.0);
+    app.end_preroll(10.0);
+    headset.wake();
+    step(&mut app, 10.8);
+    step(&mut app, 10.9);
+    // the headset has played 480 frames at 48 kHz, and the microphone runs at the sequence rate
+    assert_eq!(*kept.lock().unwrap(), [480]);
+    assert_eq!(app.session.voiceover.rec.as_ref().map(|take| take.capture_start), Some(record_start));
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    app.stop();
+}
+
 /// Headphones that never wake: the timeline stands until playback gives the device up, so the
 /// capture starts over then, not when the wait for the headphones ends.
 #[test]

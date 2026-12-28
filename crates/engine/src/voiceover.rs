@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `audio.voiceover.settings` | get / set the Voice-Over Record Settings (preferences), list input devices |
 //! | `audio.voiceover.start` | arm and start capturing; returns R, C, the punch-out and the countdown cue times |
-//! | `audio.voiceover.sync` | the host's playback actually started at `time`: restart the capture there |
+//! | `audio.voiceover.sync` | the host's playback actually started at `time`: restart the capture there; sent `playedSeconds` later, keep that much of the input |
 //! | `audio.voiceover.stop` | stop capturing; write, import and place the recording (one undo step) |
 //!
 //! Input goes through the [`AudioInput`] trait. The desktop app installs a cpal input; headless
@@ -69,6 +69,12 @@ pub trait AudioInput: Send {
     }
     /// Drop everything captured so far: the next sample read is "now".
     fn discard(&mut self);
+    /// Drop all but the newest `frames` captured frames and return how many are left to read. An
+    /// input that cannot keep any drops everything.
+    fn keep_last(&mut self, _frames: usize) -> usize {
+        self.discard();
+        0
+    }
     fn stop(&mut self);
 }
 
@@ -131,6 +137,11 @@ impl AudioInput for SyntheticInput {
     }
     fn discard(&mut self) {
         self.pos = 0;
+    }
+    /// It makes what is asked for, so it still has them all: its signal starts at the oldest one kept.
+    fn keep_last(&mut self, frames: usize) -> usize {
+        self.pos = 0;
+        frames
     }
     fn stop(&mut self) {}
 }
@@ -379,17 +390,35 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// Playback really started at `time`: drop what was captured so far and count from there.
+/// Playback really started at `time`: drop what was captured so far and count from there. A sync that comes
+/// `playedSeconds` after that keeps the input's newest audio of that length.
 fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.pending_stop.is_some() {
         return Err(bad("audio.voiceover.sync", "save or discard the stopped take before restarting capture"));
     }
-    if s.voiceover.rec.is_none() {
+    let Some(rate) = s.voiceover.rec.as_ref().map(|rec| rec.format.sample_rate) else {
         return Err(bad("audio.voiceover.sync", "no voice-over is recording"));
-    }
+    };
+    let played = match p.get("playedSeconds") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .ok_or_else(|| bad("audio.voiceover.sync", "`playedSeconds` must be a number of seconds, 0 or more"))?,
+    };
     let t = time_p(s, p, "").unwrap_or(s.playhead());
-    s.voiceover.input().discard();
+    // a minute is far more than a late notice, and the second bound holds for any device rate
+    let frames = ((played.min(60.0) * f64::from(rate)).round() as usize).min(1 << 24);
+    let input = s.voiceover.input();
+    let kept = if frames == 0 {
+        input.discard();
+        0
+    } else {
+        input.keep_last(frames).min(frames)
+    };
     s.voiceover.captured.clear();
+    // silence stands for what the input no longer had, so that what it kept does not move earlier
+    s.voiceover.captured.resize(frames - kept, 0.0);
     s.voiceover.pending_stop = None;
     let Some(rec) = s.voiceover.rec.as_mut() else { return Err(bad("audio.voiceover.sync", "no voice-over is recording")) };
     rec.capture_start = t.clamp(Tick::ZERO, rec.record_start);
@@ -579,7 +608,7 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("audio.voiceover.start", "Start Voice-over Recording", r#"{"track":"A1"|id?,"time":ticks?,"preroll":seconds?}"#, can_start, start, true),
-        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?}"#, is_recording, sync, true),
+        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?,"playedSeconds":seconds?}"#, is_recording, sync, true),
         spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?}"#, is_recording, stop, true),
     ]
 }
