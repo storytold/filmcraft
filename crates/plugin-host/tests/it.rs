@@ -945,6 +945,11 @@ fn a_plugin_on_a_track_or_the_mix_is_processed_and_its_latency_compensated() {
             s.audio_tracks[0].effects.push(fx)
         }
         let wet = mix(&q, 24_000);
+        // `zip` stops at the shorter side, and `max` drops NaN
+        for out in [&ahead, &wet] {
+            assert_eq!(out.iter().map(Vec::len).collect::<Vec<_>>(), [4_096, 4_096], "on the mix {on_mix}");
+            assert!(out.iter().flatten().all(|v| v.is_finite()), "on the mix {on_mix}");
+        }
         let worst = ahead.iter().flatten().zip(wet.iter().flatten()).map(|(d, w)| (d * k - w).abs()).fold(0.0, f32::max);
         assert!(worst < 1e-3, "on the mix {on_mix}: off by {worst}");
     }
