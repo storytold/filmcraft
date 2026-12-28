@@ -269,6 +269,7 @@ pub(crate) fn edit_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, ph:
 /// animated yet; the result lists each such property's keyframe count (#1877).
 fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, mt: Tick, tail: Option<Tick>, keyframe: bool) -> Result<Vec<(String, usize)>> {
     let mut counts = Vec::new();
+    let mut text_edit: Option<(String, String)> = None;
     for (k, v) in props {
         if k == "enabled" {
             e.enabled = v.as_bool().unwrap_or(true);
@@ -288,15 +289,18 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
         } else {
             prm.set_at(mt, pv.clone());
         }
-        if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (&old, &pv, id)
-            && let Some(x) = e.layer.as_mut()
-        {
-            x.runs = filmcraft_project::graphic_design::adjust_runs(a, b, &x.runs);
+        if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (old, pv, id) {
+            text_edit = Some((a, b));
         } else if let Some(x) = e.layer.as_mut()
             && !x.runs.is_empty()
         {
             clear_empty_run_field(&mut x.runs, id);
         }
+    }
+    if let Some((a, b)) = text_edit
+        && let Some(x) = e.layer.as_mut()
+    {
+        x.runs = filmcraft_project::graphic_design::adjust_runs(&a, &b, &x.runs);
     }
     Ok(counts)
 }
