@@ -602,6 +602,12 @@ pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) ->
     }
     let r = raster_layer(spec, m, cw, ch).map(Arc::new);
     let mut c = raster_cache().lock().unwrap_or_else(|e| e.into_inner());
+    // Another thread may have rendered this key while the lock was released.
+    // Reuse it before making room, otherwise we could evict an unrelated layer.
+    if let Some(e) = c.get_mut(&key) {
+        e.0 = e.0.max(now);
+        return e.1.clone();
+    }
     if make_room(&mut c, raster_bytes(&r), CACHE_BYTES) {
         c.insert(key, (now, r.clone()));
     }
