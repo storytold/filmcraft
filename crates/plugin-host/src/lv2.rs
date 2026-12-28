@@ -98,8 +98,8 @@ pub(crate) struct Port {
     pub sample_rate: bool,
     /// Atom ports: takes `patch` messages (says so in `atom:supports`, or names no event type).
     pub patch: bool,
-    /// `rsz:asLargeAs`: the symbol of the port whose buffer this one is at least as large as.
-    pub as_large_as: Option<String>,
+    /// `rsz:asLargeAs`: the symbols of the ports whose buffers this one is at least as large as.
+    pub as_large_as: Vec<String>,
 }
 
 /// A plug-in as its bundle describes it.
@@ -233,7 +233,11 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
             let mut types = g.objects(p, &supports).filter_map(Node::iri).peekable();
             types.peek().is_none() || types.any(|t| t.starts_with(PATCH_NS))
         },
-        as_large_as: g.object(p, RSZ_AS_LARGE_AS).and_then(|n| n.text().or_else(|| n.iri().and_then(|i| i.rsplit(['#', '/']).next()))).map(str::to_string),
+        as_large_as: g
+            .objects(p, RSZ_AS_LARGE_AS)
+            .filter_map(|n| n.text().or_else(|| n.iri().and_then(|i| i.rsplit(['#', '/']).next())))
+            .map(str::to_string)
+            .collect(),
     })
 }
 
@@ -265,7 +269,7 @@ fn resolve_as_large_as(ports: &mut [Port]) {
     for _ in 0..ports.len() {
         let sizes: Vec<(String, usize)> = ports.iter().map(|p| (p.symbol.clone(), p.min_size)).collect();
         for port in ports.iter_mut() {
-            if let Some(other) = port.as_large_as.as_ref().and_then(|s| sizes.iter().find(|x| x.0 == *s)) {
+            for other in sizes.iter().filter(|x| port.as_large_as.contains(&x.0)) {
                 port.min_size = port.min_size.max(other.1);
             }
         }
@@ -714,13 +718,14 @@ mod tests {
              @prefix patch: <http://lv2plug.in/ns/ext/patch#> .\n@prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
              <urn:test:p> a lv2:Parameter ; rdfs:range atom:Float .\n\
              <urn:test:atoms> a lv2:Plugin ; lv2:binary <a.so> ; patch:writable <urn:test:p> ;\n\
-             lv2:port [ a atom:AtomPort , lv2:OutputPort ; lv2:index 0 ; lv2:symbol \"out\" ; rsz:asLargeAs \"in\" ] ,\n\
+             lv2:port [ a atom:AtomPort , lv2:OutputPort ; lv2:index 0 ; lv2:symbol \"out\" ; rsz:asLargeAs \"small\" , \"in\" ] ,\n\
+             [ a atom:AtomPort , lv2:InputPort ; lv2:index 2 ; lv2:symbol \"small\" ; rsz:minimumSize 16384 ; atom:supports midi:MidiEvent ] ,\n\
              [ a atom:AtomPort , lv2:InputPort ; lv2:index 1 ; lv2:symbol \"in\" ; rsz:minimumSize 65536 ; atom:supports midi:MidiEvent ] .\n",
         )
         .unwrap();
         let b = read_bundle(&dir).unwrap().remove(0);
         let _ = std::fs::remove_dir_all(&root);
-        assert!(b.ports[0].min_size >= b.ports[1].min_size && b.ports[1].min_size > 0, "as large as the input it names");
+        assert_eq!((b.ports[0].min_size, b.ports[1].min_size), (65536, 65536), "as large as the largest input it names");
         assert!(b.ports[0].patch && !b.ports[1].patch);
         assert!(b.params.is_empty(), "no input takes its messages");
     }
