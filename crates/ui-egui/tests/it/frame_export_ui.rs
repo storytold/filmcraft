@@ -275,3 +275,30 @@ fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
         }
     }
 }
+
+#[test]
+fn jpeg_xl_disables_a_previously_checked_import_and_exports_the_source() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut d = Driver::new();
+    let dir = tempfile::tempdir().unwrap();
+    d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"source"}}));
+    d.frames(2);
+    d.folder(Some(dir.path().to_owned()));
+    d.click("exportFrame.import");
+    let checked = |d: &Driver| d.harness.get_by_role_and_label(Role::CheckBox, "Import into project").accesskit_node().toggled();
+    assert_eq!(checked(&d), Some(Toggled::True));
+    d.click("exportFrame.format");
+    d.click("exportFrame.format.jxl");
+    assert_eq!(checked(&d), Some(Toggled::False));
+    assert_eq!(d.find_element("exportFrame.import").unwrap()["enabled"], false);
+    d.click("exportFrame.depth");
+    d.click("exportFrame.depth.16");
+    assert_eq!(d.value_of("exportFrame.depth"), "16 Bit");
+    d.click("exportFrame.export");
+    assert!(!d.has("exportFrame.name"), "{}", d.app().ui.status);
+    let expected = dir.path().join("command.jxl");
+    d.ok("engine.execute", json!({"command":"file.exportFrame","params":{"target":"source","format":"jxl","depth":16,"path":expected}}));
+    assert_eq!(std::fs::read(dir.path().join("Source clip.jxl")).unwrap(), std::fs::read(expected).unwrap());
+}

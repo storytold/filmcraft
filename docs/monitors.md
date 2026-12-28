@@ -165,7 +165,11 @@ choose one, the dialog opens at the Default Output Folder from Preferences ▸ G
 preference stands when it opens; with that preference empty it shows the folder beside the saved project (the home
 folder for an unsaved project). A destination folder that does not exist yet (such as a preferred folder that was deleted) is created on export.
 
-PNG and TIFF support 8 or 16 bits per channel. The 16-bit path quantizes directly from the
+PNG, lossless JPEG XL (.jxl) and TIFF support 8 or 16 bits per channel.
+JPEG XL keeps the same color and alpha samples as PNG. It is export only.
+The JPEG XL encoder needs at least two pixels on each side.
+Choosing it clears and disables Import into project. The command rejects
+`import: true` for JPEG XL before writing a file. The 16-bit path quantizes directly from the
 float image, preserving precision beyond 8 bits. JPEG (quality 95) and BMP support 8-bit output;
 choosing either resets Depth to 8 Bit and disables 16 Bit. The command rejects unsupported
 format/depth combinations. In the browser the still is offered as a download. Import into project
@@ -177,7 +181,7 @@ the source picture at its media playhead; Program exports the sequence composite
 captions at its timeline playhead. Audio-only Source clips have no picture to export.
 
 The shared `file.exportFrame` command accepts `target: "source" | "program"` (Program by default),
-`format: "png" | "jpeg" | "tiff" | "bmp"`, `depth: 8 | 16` (default 8),
+`format: "png" | "jxl" | "jpeg" | "tiff" | "bmp"`, `depth: 8 | 16` (default 8),
 optional `item` for Source or `sequence` for Program, and an exact integer `time` in ticks.
 Supplying `path` executes directly; invoking it through the UI without a path opens settings,
 routed to the focused monitor unless an explicit monitor/target is provided.

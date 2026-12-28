@@ -244,6 +244,10 @@ progress and stop it:
   once: poll `jobs.list` for the job's `kind`, `progress`, `etaSeconds`, `finished` and `result`, and stop it
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
   ignore the token.
+- To save one [monitor frame](monitors.md#export-frame) as lossless JPEG XL, use
+  `command_run {"id":"file.exportFrame","params":{"format":"jxl","depth":16,"path":"still.jxl"}}`.
+  The same command works through `engine.execute`. Depth defaults to 8. Both depths keep alpha.
+  JPEG XL cannot be imported. Leave `import` off. The inline `render_frame` preview stays PNG.
 - An image sequence (PNG, TIFF, DPX, ... stills) never writes the path it is given: `a.png` becomes
   `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick` and the job's `result` then
   name the first still as `path`, the name `file.import` takes for the sequence, and the two commands
@@ -403,6 +407,8 @@ filmcraft-cli --project p.fcproj --save exec timeline.razor seconds=3.5
 filmcraft-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
 filmcraft-cli --project p.fcproj exec markers.exportCsv path=review.csv
 filmcraft-cli --project p.fcproj --save import a.mov b.wav
+filmcraft-cli --project p.fcproj exec file.exportFrame format=jxl depth=16 path=still.jxl
+filmcraft-cli --project p.fcproj render --seconds 2 --out preview.jxl  # opaque over black, 8-bit like .png
 filmcraft-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
 filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
 filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)

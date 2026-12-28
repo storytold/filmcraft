@@ -1037,3 +1037,13 @@ fn export_with_missing_media_fails_unless_allowed() {
     assert!(String::from_utf8_lossy(&render.stderr).contains("still.png"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn render_writes_jpeg_xl_for_a_mixed_case_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preview.JxL");
+    let result = cli(&["--demo", "render", "--seconds", "1", "--scale", "0.1", "--out", path.to_str().unwrap()]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\0\0\0\x0cJXL "));
+}

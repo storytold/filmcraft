@@ -660,12 +660,15 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             .map_err(|_| bad("file.exportFrame", "depth must be 8 or 16"))?,
     };
     if !matches!(depth, 8 | 16) || (depth == 16 && !format.supports_16()) {
-        return Err(bad("file.exportFrame", "16-bit output requires PNG or TIFF; JPEG and BMP require 8-bit output"));
+        return Err(bad("file.exportFrame", "16-bit output requires PNG, TIFF or JPEG XL; JPEG and BMP require 8-bit output"));
     }
     let import = match p.get("import") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("file.exportFrame", "import must be true or false"))?,
     };
+    if import && format == StillFormat::Jxl {
+        return Err(bad("file.exportFrame", "JPEG XL is export only. Turn off Import into project."));
+    }
     let ext = format.extension();
     let path = match p.get("path") {
         Some(v) => {
@@ -863,7 +866,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "file.exportFrame",
             "Export Frame",
             None,
-            r#"{"path":str?,"format":"png|jpeg|tiff|bmp"?,"depth":8|16?,"import":bool?,"target":"source|program"?,"item":id?,"sequence":id?,"time":ticks?}"#,
+            r#"{"path":str?,"format":"png|jpeg|tiff|bmp|jxl"?,"depth":8|16?,"import":bool?,"target":"source|program"?,"item":id?,"sequence":id?,"time":ticks?}"#,
             always,
             export_frame,
         ),
