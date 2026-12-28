@@ -3,7 +3,7 @@
 //! wrote a keyframe per step), the value only follows the pointer, and the playhead stays on the
 //! keyframe, so the next drag or the ◆ acts on that keyframe again.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
+use crate::support::{Drive, Launch, SystemPointer, builder, demo_session, driver, reveal_in_effect_controls};
 use filmcraft_project::{ClipId, Param};
 use serde_json::json;
 
@@ -69,24 +69,28 @@ fn on_keyframe(d: &Driver, clip: &Clip) -> bool {
 fn drag_speed_left(d: &mut Driver, clip: &Clip, from_value: f64, px: f32, steps: usize) -> Vec<f64> {
     let r = d.rect(VALUE);
     let from = egui::pos2((r[0] + r[2] / 2.0) as f32, (r[1] + r[3] / 2.0) as f32);
-    let none = egui::Modifiers::NONE;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    // the scrub holds the pointer, each system in its own way: the hand moves one that obeys
+    let mut system = SystemPointer::at(from);
     d.harness.input_mut().events.push(egui::Event::PointerMoved(from));
-    d.frames(1);
-    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: none });
-    d.frames(1);
+    system.frame(d);
+    d.harness.input_mut().events.push(button(from, true));
+    system.frame(d);
     let mut seen: Vec<f64> = Vec::new();
     for i in 1..=steps {
-        d.harness.input_mut().events.push(egui::Event::PointerMoved(from - egui::vec2(px * i as f32 / steps as f32, 0.0)));
-        d.frames(2);
+        system.hand(d, egui::vec2(-px / steps as f32, 0.0));
+        system.frame(d);
+        system.frame(d);
         let p = speed(d, clip);
         let now = p.keyframes.last().and_then(|k| k.value.as_f64()).unwrap();
         let last = seen.last().copied().unwrap_or(from_value);
         assert!(now <= last + 1e-9, "step {i}: the speed went back up from {last} to {now}");
         seen.push(now);
     }
-    let to = from - egui::vec2(px, 0.0);
-    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: none });
-    d.frames(4);
+    d.harness.input_mut().events.push(button(system.pos, false));
+    for _ in 0..4 {
+        system.frame(d);
+    }
     seen
 }
 
@@ -183,7 +187,7 @@ fn an_older_clip_shows_remap_audio_and_the_sounds_copy_stays_hidden() {
     let seq = d.harness.state().session.active_sequence().unwrap();
     let sounds = seq.audio_tracks.iter().flat_map(|t| &t.items).filter(|i| i.is_remapped()).count();
     assert_eq!(sounds, 1, "the linked sound follows");
-    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+    d.ok("ui.key", json!({"key": "A", "command": true}));
     d.frames(2);
     assert!(!d.app().ui.keyframe_selection.is_empty(), "Select All selects the picture's keyframes");
     assert!(d.app().ui.keyframe_selection.iter().all(|k| k.clip == clip.id), "Select All leaves the sound's copy alone");
@@ -239,7 +243,7 @@ fn a_relinked_sound_shows_a_curve_of_its_own() {
     d.frames(3);
     d.reveal(VALUE);
     assert!(d.element_rect(GROUP).is_some(), "the sound's own curve is shown");
-    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+    d.ok("ui.key", json!({"key": "A", "command": true}));
     d.frames(2);
     assert!(d.app().ui.keyframe_selection.iter().any(|k| k.clip == sound), "and Select All selects its keyframes");
 }
