@@ -676,6 +676,12 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             let duration = src.info().duration;
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
+                    // A pinned directory may have moved during the job. Never report or
+                    // attach a path that no longer names the reserved file.
+                    if output.file.as_deref().is_some_and(|file| !filmcraft_export::path_is_file(&out, file)) {
+                        err = Some(format!("{name}: the output path changed during transcoding"));
+                        break;
+                    }
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
                     output.preserve();
