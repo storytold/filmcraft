@@ -17,7 +17,7 @@
 //!
 //! Because files are named by content, an edit simply changes the hash of the segments it touches
 //! (their bar turns yellow/red again) while every other preview stays valid; undo brings the old
-//! hash back and the segment is green again. Files are written as `<hash>.mov.part` and renamed
+//! hash back and the segment is green again. Files are written to job-specific part files and renamed
 //! when complete, so an interrupted render never leaves a bad preview behind.
 //!
 //! Playback asks [`PreviewStore::frame`] first: when the frame lies in a segment with a preview, the
@@ -684,7 +684,8 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             }
             *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Rendering segment {} of {nseg}", k + 1);
             let name = part_name(&t.seg.hash, t.off, t.len, t.seg.frames);
-            let part = dir.join(format!("{name}.part"));
+            static VIDEO_PART: AtomicU64 = AtomicU64::new(0);
+            let part = dir.join(format!("{name}.{}-{}.part", std::process::id(), VIDEO_PART.fetch_add(1, Ordering::Relaxed)));
             // The part file is made here, new, and the export writes through this handle (never by the path again):
             // an entry planted at the name, a link above all, cannot redirect the picture into another file.
             let part_file = match create_part(&part) {
@@ -717,6 +718,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                     done_frames += r.frames;
                     let fin = dir.join(&name);
                     if let Err(e) = std::fs::rename(&part, &fin) {
+                        let _ = std::fs::remove_file(&part);
                         outcome = Err(e.to_string());
                         break;
                     }
