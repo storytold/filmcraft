@@ -176,8 +176,7 @@ fn main() {
         eprintln!("{project}: {e}");
         std::process::exit(1);
     }
-    let mut seqs: Vec<(ItemId, String)> =
-        s.project.sequences().map(|i| (i.id, i.name.clone())).filter(|(_, n)| only.is_empty() || only.contains(n)).collect();
+    let mut seqs: Vec<(ItemId, String)> = s.project.sequences().map(|i| (i.id, i.name.clone())).filter(|(_, n)| only.is_empty() || only.contains(n)).collect();
     seqs.sort_by(|a, b| a.1.cmp(&b.1));
     let modes: Vec<&str> = match mode.as_str() {
         "both" => vec!["direct", "ahead"],
