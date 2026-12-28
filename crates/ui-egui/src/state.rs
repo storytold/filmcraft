@@ -654,7 +654,22 @@ pub struct UiState {
     pub closed_floating: Vec<(PanelKind, [f32; 4])>,
     /// Focused panel (blue outline, receives shortcuts).
     pub focused: PanelKind,
+    /// Last-focused Timeline panel (`Timeline` or `Timeline2`); Program and shortcuts follow it.
+    #[serde(default = "default_last_timeline")]
+    pub last_timeline: PanelKind,
     pub timeline: TimelineView,
+    /// Second Timeline panel view (independent zoom, scroll, track heights).
+    #[serde(default)]
+    pub timeline2: TimelineView,
+    /// Sequence pinned to the primary Timeline when two timelines are visible.
+    #[serde(default)]
+    pub timeline1_sequence: Option<u64>,
+    /// Sequence displayed in the Second Timeline panel.
+    #[serde(default)]
+    pub timeline2_sequence: Option<u64>,
+    /// Per-sequence saved clip selection (`ItemId.0 -> Vec<ClipId.0>`) across two timelines.
+    #[serde(skip)]
+    pub sequence_selections: std::collections::BTreeMap<u64, Vec<u64>>,
     pub program: MonitorView,
     pub source: MonitorView,
     pub effects_search: String,
@@ -879,6 +894,10 @@ fn yes() -> bool {
     true
 }
 
+fn default_last_timeline() -> PanelKind {
+    PanelKind::Timeline
+}
+
 impl Default for UiState {
     fn default() -> Self {
         Self {
@@ -912,7 +931,12 @@ impl Default for UiState {
             closed_floating: vec![],
             dock: crate::dock::workspace("Editing"),
             focused: PanelKind::Timeline,
+            last_timeline: PanelKind::Timeline,
             timeline: TimelineView::default(),
+            timeline2: TimelineView::default(),
+            timeline1_sequence: None,
+            timeline2_sequence: None,
+            sequence_selections: Default::default(),
             program: MonitorView::default(),
             source: MonitorView::default(),
             effects_search: String::new(),

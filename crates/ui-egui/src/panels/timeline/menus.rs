@@ -59,7 +59,7 @@ pub enum MenuTarget {
 }
 
 /// Takes a `ContextMenu`, `RulerMenu` or `MarkerMenu` edit, or the `keyframes` track action, as the menu to draw.
-pub fn request(app: &mut FilmcraftApp, edit: &TimelineEdit) {
+pub fn request(app: &mut FilmcraftApp, pane: crate::dock::PanelKind, edit: &TimelineEdit) {
     let (target, anchor, pointer) = match edit {
         TimelineEdit::ContextMenu { track, target, anchor, pointer, .. } => {
             let track = track.map(|t| TrackId(t.0));
@@ -81,7 +81,8 @@ pub fn request(app: &mut FilmcraftApp, edit: &TimelineEdit) {
         Some(point) => Anchor::Point(point),
         None => Anchor::Rect(anchor),
     };
-    app.tl.menus = TimelineMenus { target: Some(target), anchor, open: true };
+    let menus = if pane == crate::dock::PanelKind::Timeline2 { &mut app.tl2.menus } else { &mut app.tl.menus };
+    *menus = TimelineMenus { target: Some(target), anchor, open: true };
 }
 
 /// The menu a secondary click on `target` opens, after the selection steps the click implies; `None` when the click
@@ -155,14 +156,23 @@ pub fn time_field(ui: &egui::Ui, panel: egui::Rect, toolbar: &TimelineToolbar) -
     ui.ctx().read_response(id)
 }
 
-/// Draws the requested menu on the Timeline's response.
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response) {
-    let Some(target) = app.tl.menus.target.clone() else { return };
-    let anchor = app.tl.menus.anchor.clone();
-    let mut open = app.tl.menus.open;
+/// Draws the requested menu on `pane`'s response.
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response, pane: crate::dock::PanelKind) {
+    let secondary = pane == crate::dock::PanelKind::Timeline2;
+    let (Some(target), anchor, mut open) = (if secondary {
+        (app.tl2.menus.target.clone(), app.tl2.menus.anchor.clone(), app.tl2.menus.open)
+    } else {
+        (app.tl.menus.target.clone(), app.tl.menus.anchor.clone(), app.tl.menus.open)
+    }) else {
+        return;
+    };
     if let MenuTarget::Transition(id) = target {
         if !crate::panels::transition_controls::popup(app, ui, id, &anchor) {
-            app.tl.menus = TimelineMenus::default();
+            if secondary {
+                app.tl2.menus = TimelineMenus::default();
+            } else {
+                app.tl.menus = TimelineMenus::default();
+            }
         }
         return;
     }
@@ -178,12 +188,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response
     // A context menu (its rows show no shortcut in FilmCraft) the Timeline's own requests open and place. It is built
     // only while a request's target is open, so the opener's own secondary clicks never open a stale target.
     Menu::context(tl!("Timeline"), response).anchor(anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| match keyframes {
-        Some(track) => crate::panels::timeline_automation::header_menu(app, ui, track, rect),
+        Some(track) => crate::panels::timeline_automation::header_menu(app, ui, pane, track, rect),
         None => craft::menu::context::rows(ui, &nodes),
     });
-    app.tl.menus.open = open;
+    let menus = if secondary { &mut app.tl2.menus } else { &mut app.tl.menus };
+    menus.open = open;
     if !open {
-        app.tl.menus.target = None;
+        menus.target = None;
     }
 }
 

@@ -16,6 +16,7 @@ pub mod captions;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+pub mod cross_sequence;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
@@ -1540,6 +1541,17 @@ impl Session {
         f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
     ) -> Result<R> {
         let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
+        self.edit_sequence_id(seq_id, label, merge, f)
+    }
+
+    /// Edit a specific sequence `seq_id` (not necessarily `active_sequence`) in one undo step.
+    pub fn edit_sequence_id<R>(
+        &mut self,
+        seq_id: ItemId,
+        label: &str,
+        merge: Option<&str>,
+        f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
+    ) -> Result<R> {
         let media = self.media.clone();
         let body = move |p: &mut Project, st: &mut EditorState| {
             let project_snapshot = std::sync::Arc::new(p.clone());
@@ -1747,7 +1759,12 @@ impl Session {
     }
 
     pub fn playhead(&self) -> Tick {
-        self.state.active_sequence.and_then(|s| self.state.playheads.get(&s).copied()).unwrap_or_default()
+        self.state.active_sequence.map(|s| self.playhead_for(s)).unwrap_or_default()
+    }
+
+    /// Stored playhead of `sid` (independent of `active_sequence`).
+    pub fn playhead_for(&self, sid: ItemId) -> Tick {
+        self.state.playheads.get(&sid).copied().unwrap_or_default()
     }
 
     pub fn set_playhead(&mut self, t: Tick) {
@@ -1765,12 +1782,17 @@ impl Session {
     }
 
     pub fn targeting(&self) -> Targeting {
-        let Some(sid) = self.state.active_sequence else { return Targeting::default() };
+        self.state.active_sequence.map(|sid| self.targeting_for(sid)).unwrap_or_default()
+    }
+
+    /// Track targeting and source patching for a specific sequence `sid` (independent of
+    /// `active_sequence`), falling back to all tracks targeted and V1/A1 patched when unsaved.
+    pub fn targeting_for(&self, sid: ItemId) -> Targeting {
         if let Some(t) = self.state.targeting.get(&sid) {
             return t.clone();
         }
         // Default: V1/A1 patched and all tracks targeted.
-        let seq = self.active_sequence();
+        let seq = self.project.sequence(sid);
         Targeting {
             targeted: seq.map(|s| s.all_tracks().map(|t| t.id).collect()).unwrap_or_default(),
             video_dest: seq.and_then(|s| s.video_tracks.first().map(|t| t.id)),

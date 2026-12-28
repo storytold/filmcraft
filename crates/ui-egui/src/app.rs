@@ -153,13 +153,20 @@ impl FilmcraftApp {
             pending_web_font: None,
             web_font_request_id: 0,
             timeline_view_of: None,
+            timeline2_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,
+            timeline2_view_last: None,
+            last_active_sequence_seen: None,
             timeline_setup: None,
             timeline_setup_unsaved: false,
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),
+            tl2: Default::default(),
+            cross_drag: None,
+            cross_move_source: None,
+            tab_split_drag: None,
             meters: Default::default(),
             media_search: Default::default(),
             transcript_cache: Default::default(),
@@ -336,6 +343,14 @@ impl FilmcraftApp {
             self.textures.clear();
             self.thumb_used.clear();
             self.tl.reset_media_caches();
+            self.tl2.reset_media_caches();
+            self.ui.timeline1_sequence = None;
+            self.ui.timeline2_sequence = None;
+            self.ui.sequence_selections.clear();
+            self.cross_drag = None;
+            self.cross_move_source = None;
+            self.tab_split_drag = None;
+            self.last_active_sequence_seen = self.session.state.active_sequence;
             // the new frame server needs the Memory settings
             self.applied_prefs = None;
         }
@@ -343,6 +358,97 @@ impl FilmcraftApp {
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
+    }
+
+    /// Sequence shown in `pane` (`Timeline` or `Timeline2`). In single-timeline mode (`Timeline2`
+    /// not open), `Timeline` always follows `session.state.active_sequence`.
+    pub fn timeline_pane_sequence(&self, pane: PanelKind) -> Option<filmcraft_project::ItemId> {
+        let valid = |raw: Option<u64>| raw.map(filmcraft_project::ItemId).filter(|id| self.session.project.sequence(*id).is_some());
+        match pane {
+            PanelKind::Timeline2 => valid(self.ui.timeline2_sequence).or_else(|| {
+                let first = valid(self.ui.timeline1_sequence).or(self.session.state.active_sequence);
+                self.session
+                    .state
+                    .open_sequences
+                    .iter()
+                    .copied()
+                    .find(|id| Some(*id) != first && self.session.project.sequence(*id).is_some())
+                    .or_else(|| self.session.project.sequences().map(|i| i.id).find(|id| Some(*id) != first))
+                    .or(first)
+            }),
+            _ => {
+                if self.ui.dock.is_visible(PanelKind::Timeline2) {
+                    valid(self.ui.timeline1_sequence).or(self.session.state.active_sequence)
+                } else {
+                    self.session.state.active_sequence
+                }
+            }
+        }
+    }
+
+    /// Route focus, Program monitor, active sequence, and per-sequence selection to `pane`
+    /// (`Timeline` or `Timeline2`), optionally switching `pane` to `switch_seq`.
+    pub fn focus_timeline_pane(&mut self, pane: PanelKind, switch_seq: Option<filmcraft_project::ItemId>) {
+        if !pane.is_timeline() {
+            self.ui.focused = pane;
+            return;
+        }
+        let prev_active = self.session.state.active_sequence;
+        // Preserve the current primary sequence pin before focusing Timeline2 for the first time.
+        if pane == PanelKind::Timeline2 && self.ui.timeline1_sequence.is_none() {
+            self.ui.timeline1_sequence = prev_active.map(|i| i.0);
+        }
+        if let Some(prev) = prev_active {
+            self.ui.sequence_selections.insert(prev.0, self.session.state.selection.iter().map(|c| c.0).collect());
+        }
+        let target = switch_seq.filter(|id| self.session.project.sequence(*id).is_some()).or_else(|| self.timeline_pane_sequence(pane));
+        match pane {
+            PanelKind::Timeline => {
+                if let Some(id) = target {
+                    self.ui.timeline1_sequence = Some(id.0);
+                }
+            }
+            PanelKind::Timeline2 => {
+                if let Some(id) = target {
+                    self.ui.timeline2_sequence = Some(id.0);
+                }
+            }
+            _ => {}
+        }
+        self.ui.focused = pane;
+        self.ui.last_timeline = pane;
+        if let Some(target) = target
+            && self.session.state.active_sequence != Some(target)
+        {
+            if self.playback.playing {
+                self.stop();
+            }
+            // Commit any in-progress dynamic trim before clearing edit points on the old sequence.
+            let _ = filmcraft_engine::trim::commit(&mut self.session);
+            if !self.session.state.open_sequences.contains(&target) {
+                self.session.state.open_sequences.push(target);
+            }
+            self.session.state.active_sequence = Some(target);
+            let restored: Vec<filmcraft_project::ClipId> = self
+                .ui
+                .sequence_selections
+                .get(&target.0)
+                .map(|ids| {
+                    ids.iter()
+                        .copied()
+                        .map(filmcraft_project::ClipId)
+                        .filter(|cid| self.session.project.sequence(target).is_some_and(|q| q.find_item(*cid).is_some()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.session.state.selection = restored;
+            self.session.state.transition_selection.clear();
+            self.session.state.caption_selection.clear();
+            self.session.state.gap_selection = None;
+            self.session.state.edit_points.clear();
+        }
+        self.last_active_sequence_seen = self.session.state.active_sequence;
+        self.raise_program_for_timeline();
     }
 }
 
@@ -405,11 +511,27 @@ impl FilmcraftApp {
     fn logic_session_events(&mut self) {
         for ev in self.session.drain_events() {
             match ev {
-                filmcraft_engine::Event::OpenSequence(_) => {
-                    // show the sequence with its own view (or fitted, the first time)
-                    self.timeline_view_of = None;
-                    self.ui.dock.restore_timeline();
-                    let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
+                filmcraft_engine::Event::OpenSequence(seq_id) => {
+                    // When both timelines are visible, route `sequence.open` into the focused (or
+                    // last-focused) timeline pane so a stale `timeline1_sequence` pin never hides it.
+                    let pane = if self.ui.dock.is_visible(PanelKind::Timeline2) {
+                        if self.ui.focused.is_timeline() { self.ui.focused } else { self.ui.last_timeline }
+                    } else {
+                        PanelKind::Timeline
+                    };
+                    if pane == PanelKind::Timeline2 {
+                        self.ui.timeline2_sequence = Some(seq_id.0);
+                        self.timeline2_view_of = None;
+                        let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline2));
+                    } else {
+                        if self.ui.dock.is_visible(PanelKind::Timeline2) {
+                            self.ui.timeline1_sequence = Some(seq_id.0);
+                        }
+                        self.timeline_view_of = None;
+                        self.ui.dock.restore_timeline();
+                        let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
+                    }
+                    self.last_active_sequence_seen = self.session.state.active_sequence;
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
                     // a project clip in Source replaces Help's example

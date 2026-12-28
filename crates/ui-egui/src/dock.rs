@@ -24,6 +24,7 @@ pub enum PanelKind {
     Metadata,
     Program,
     Timeline,
+    Timeline2,
     Tools,
     AudioMeters,
     AudioTrackMixer,
@@ -46,7 +47,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 30] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -60,6 +61,7 @@ impl PanelKind {
         PanelKind::Metadata,
         PanelKind::Program,
         PanelKind::Timeline,
+        PanelKind::Timeline2,
         PanelKind::Tools,
         PanelKind::AudioMeters,
         PanelKind::AudioTrackMixer,
@@ -96,6 +98,7 @@ impl PanelKind {
             PanelKind::Metadata => "Metadata",
             PanelKind::Program => "Program",
             PanelKind::Timeline => "Timeline",
+            PanelKind::Timeline2 => "Second Timeline",
             PanelKind::Tools => "Tools",
             PanelKind::AudioMeters => "Audio Meters",
             PanelKind::AudioTrackMixer => "Audio Track Mixer",
@@ -121,11 +124,18 @@ impl PanelKind {
             _ => format!("{self:?}"),
         }
     }
+    pub fn is_timeline(self) -> bool {
+        matches!(self, PanelKind::Timeline | PanelKind::Timeline2)
+    }
+
     pub fn from_name(s: &str) -> Option<PanelKind> {
         if let Some(n) = s.strip_prefix("bin.").and_then(|n| n.parse().ok()) {
             return Some(PanelKind::Bin(n));
         }
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
+        if n == "timeline2" || n == "secondtimeline" {
+            return Some(PanelKind::Timeline2);
+        }
         if n == "colorgrade" || n == "lumetricolor" {
             return Some(PanelKind::LumetriColor);
         }
@@ -932,6 +942,9 @@ pub trait LayoutExt {
     /// Put the Timeline panel back where the workspaces keep it (left of the audio meters) after
     /// it was closed, so opening a sequence always has somewhere to show it.
     fn restore_timeline(&mut self);
+    /// Open `PanelKind::Timeline2` split beside `PanelKind::Timeline` (on `side`) if it is not
+    /// already present in the layout.
+    fn open_second_timeline(&mut self, side: craft::behavior::DockSide);
     /// Add a panel as a tab next to `near` (else Project, Program or the first docked panel).
     fn open_near(&mut self, panel: PanelKind, near: PanelKind);
 }
@@ -967,6 +980,32 @@ impl LayoutExt for Layout {
         }
         if !self.root.as_mut().is_some_and(beside_meters) {
             self.open_near(PanelKind::Timeline, PanelKind::Project);
+        }
+    }
+
+    fn open_second_timeline(&mut self, side: craft::behavior::DockSide) {
+        if self.contains(&PanelKind::Timeline2) {
+            return;
+        }
+        fn split_timeline(n: &mut Node<PanelKind>, side: craft::behavior::DockSide) -> bool {
+            match n {
+                Node::Split { first, second, .. } => split_timeline(first, side) || split_timeline(second, side),
+                Node::Tabs { panels, .. } if panels.contains(&PanelKind::Timeline) => {
+                    let existing = std::mem::replace(n, tabs(&[PanelKind::Timeline2], 0));
+                    let second = tabs(&[PanelKind::Timeline2], 0);
+                    *n = match side {
+                        craft::behavior::DockSide::Top => vsplit(SplitSize::Ratio(0.5), second, existing),
+                        craft::behavior::DockSide::Start => hsplit(SplitSize::Ratio(0.5), second, existing),
+                        craft::behavior::DockSide::End => hsplit(SplitSize::Ratio(0.5), existing, second),
+                        _ => vsplit(SplitSize::Ratio(0.5), existing, second),
+                    };
+                    true
+                }
+                _ => false,
+            }
+        }
+        if !self.root.as_mut().is_some_and(|root| split_timeline(root, side)) {
+            self.open_near(PanelKind::Timeline2, PanelKind::Timeline);
         }
     }
 

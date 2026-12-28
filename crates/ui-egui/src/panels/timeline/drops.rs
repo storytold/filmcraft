@@ -137,6 +137,28 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
         .collect()
 }
 
+/// Preview bands drawn on the destination Timeline pane during a cross-sequence clip drag.
+pub(crate) fn cross_drag_bands(seq: &Sequence, drag: &super::CrossDragState) -> Vec<DropBand> {
+    if drag.rejected {
+        let Some(track) = seq.video_tracks.first().or_else(|| seq.audio_tracks.first()) else {
+            return Vec::new();
+        };
+        let dur = seq.settings.frame_rate.tick_of(24).max(Tick(1));
+        return vec![DropBand::new(TimeRange::new(drag.at.max(Tick::ZERO), dur), "crossDropRejected").track(lane_id(track.id)).tag(tl!("Locked").to_string())];
+    }
+    let mut bands = Vec::with_capacity(drag.items.len());
+    for (i, item) in drag.items.iter().enumerate() {
+        let range = TimeRange::new(item.start, item.duration);
+        let part = format!("crossDropPreview.{}", item.clip.0);
+        let band = match seq.tracks(item.kind).get(item.dest_track) {
+            Some(tr) => DropBand::new(range, part).track(lane_id(tr.id)),
+            None => DropBand::new(range, part).new_track(lane_kind(item.kind)),
+        };
+        bands.push(if i == 0 && drag.insert { band.tag(tl!("Insert").to_string()) } else { band });
+    }
+    bands
+}
+
 /// The duration the item takes as a drop, and the source range placement counts lanes over.
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
     let rate = seq.settings.frame_rate;

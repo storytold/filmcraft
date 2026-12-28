@@ -84,20 +84,16 @@ pub(crate) fn clip_line(app: &FilmcraftApp, clip: ClipId) -> Option<LineData> {
         Some(it) => it,
         None => app.session.active_sequence()?.find_item(clip)?.1,
     };
-    volume_line(app, clip, it)
+    item_line_with_preview(it, &app.tl.preview)
 }
 
 /// The timeline already has the source item. Searching the sequence again for
 /// every audio item makes a pass quadratic. A live trim still takes priority.
-pub(super) fn item_line(app: &FilmcraftApp, item: &filmcraft_project::TrackItem) -> Option<LineData> {
-    volume_line(app, item.id, app.tl.preview.item(item.id).unwrap_or(item))
-}
-
-fn volume_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackItem) -> Option<LineData> {
+pub(super) fn item_line_with_preview(item: &filmcraft_project::TrackItem, preview: &super::preview::Preview) -> Option<LineData> {
+    let it = preview.item(item.id).unwrap_or(item);
     let mut line = timeline_volume::clip_line(it)?;
-    let preview = &app.tl.preview;
     if !preview.copying()
-        && let Some((start, duration, _)) = preview.span(clip)
+        && let Some((start, duration, _)) = preview.span(item.id)
     {
         line.carry((it.start, it.duration), (start, duration));
     }
@@ -109,7 +105,12 @@ fn volume_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackIt
 /// shows clip keyframes.
 pub(crate) fn track_line(app: &FilmcraftApp, track: TrackId) -> Option<LineData> {
     let seq = app.session.active_sequence()?;
-    let lane = app.ui.timeline.track_lanes.get(&track.0)?;
+    track_line_in(seq, &app.ui.timeline, track)
+}
+
+/// The automation line of audio track `track` in `seq` for `view`.
+pub(super) fn track_line_in(seq: &filmcraft_project::Sequence, view: &crate::state::TimelineView, track: TrackId) -> Option<LineData> {
+    let lane = view.track_lanes.get(&track.0)?;
     let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
     let label = super::model::track_label(seq, track)?;
     timeline_automation::track_line(tr, lane, &label, seq.duration())

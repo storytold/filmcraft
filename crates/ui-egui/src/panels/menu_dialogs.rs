@@ -10,7 +10,7 @@ use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
-use crate::{FilmcraftApp, dock::PanelKind};
+use crate::FilmcraftApp;
 
 /// Dialog title, automation prefix and OK button text of a command's dialog.
 pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'static str)> {
@@ -137,7 +137,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
     let s = &mut app.session;
     Ok(match cmd {
         "edit.find" => {
-            let timeline = app.ui.focused == PanelKind::Timeline && s.active_sequence().is_some();
+            let timeline = app.ui.focused.is_timeline() && s.active_sequence().is_some();
             let mut rows = match &s.state.find {
                 Some(f) if f.scope == "project" => {
                     f.query.rows.iter().map(|r| json!({"column": r.column, "operator": r.op.name(), "text": r.text})).collect::<Vec<_>>()
