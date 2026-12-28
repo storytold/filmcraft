@@ -82,7 +82,7 @@ it works on as it does for any caller: the selection, or the playhead.
 
 - One run is one undo step, and one entry in the command journal.
 - If a step fails, what the run did is taken back and the message names the file, the step and the
-  command. A project that was saved can then still count as changed.
+  command. A project that was saved still counts as saved.
 - A run in which no step ran is an error.
 - A parameter that holds a folder, a drive or an address such as `https://` is refused. Only `name` and
   `comment` may hold a `/` or `\`.
