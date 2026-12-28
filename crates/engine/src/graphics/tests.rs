@@ -1042,3 +1042,27 @@ fn graphic_navigation_follows_graphics_in_the_active_sequence_across_undo() {
     s.execute("edit.redo", json!({})).unwrap();
     check(&s, true);
 }
+
+#[test]
+fn moving_a_layer_effect_keeps_the_layer_selection_through_undo_and_redo() {
+    let mut s = demo();
+    let clip = three_shapes(&mut s);
+    let kinds = |s: &mut Session| -> Vec<String> {
+        let l = s.execute("graphics.list", json!({"clip": clip})).unwrap();
+        l["layers"].as_array().unwrap().iter().map(|l| l["kind"].as_str().unwrap().to_string()).collect()
+    };
+    let before = kinds(&mut s);
+    let at = |s: &mut Session, layer: usize| s.execute("graphics.list", json!({"clip": clip})).unwrap()["layers"][layer]["effectIndex"].as_u64().unwrap();
+    let (from, to) = (at(&mut s, 0), at(&mut s, 1));
+    s.execute("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]})).unwrap();
+    s.execute("effects.move", json!({"clip": clip, "from": from, "to": to})).unwrap();
+    assert_eq!(kinds(&mut s)[1], before[0]);
+    assert_eq!(s.state.graphic_layers, vec![1, 2], "selection follows the layer");
+    s.undo().unwrap();
+    assert_eq!(s.state.graphic_layers, vec![0, 2]);
+    s.redo().unwrap();
+    assert_eq!(s.state.graphic_layers, vec![1, 2]);
+    // a command naming no layer acts on the one that was selected
+    s.execute("graphics.deleteLayer", json!({})).unwrap();
+    assert!(!kinds(&mut s).contains(&before[0]), "{:?}", kinds(&mut s));
+}

@@ -3960,6 +3960,8 @@ fn build() -> Vec<CommandSpec> {
             let now_at = |old: usize| order.iter().position(|&i| i == old);
             let selected = s.state.selected_effect.as_ref().filter(|e| e.clip == c).and_then(|e| e.index(&effects)).and_then(now_at);
             let mask = s.state.selected_mask.filter(|m| m.clip == c).and_then(|m| Some((m, now_at(m.effect)?)));
+            // the layer selection belongs to one graphic clip
+            let holds_layers = crate::graphics::target_clip(s, &Value::Null) == Some(c);
             let new = reordered.clone();
             s.edit_sequence("Move Effect", move |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -3971,6 +3973,9 @@ fn build() -> Vec<CommandSpec> {
                 if let Some(i) = now_at(job.target.effect) {
                     job.target.effect = i;
                 }
+            }
+            if holds_layers {
+                crate::graphics::follow_layers(&mut s.state.graphic_layers, &effects, &reordered);
             }
             if let Some(i) = selected {
                 s.state.selected_effect = crate::EffectSel::of(c, &reordered, i);

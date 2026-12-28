@@ -1630,6 +1630,7 @@ impl Session {
         self.bump_edit(restored.is_some());
         mixer::follow_history(self, &cur);
         masks::follow_history(self, &cur);
+        graphics::follow_history(self, &cur);
         (label, cur, origin, restored)
     }
 
