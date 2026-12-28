@@ -13,7 +13,7 @@ only). "Tested" names the evidence.
 
 | Format | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
-| **Premiere project `.prproj`** | native | **no** | **no** | — | **0%** ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) |
+| **Premiere project `.prproj`** | native | import only (sequences, bins, media, clips, transitions, markers, Motion, audio levels, basic Color Grading) | **no** | unit tests | not measured ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) |
 | Our project `.fcproj` | — | yes, schema migrations | yes, atomic, auto-save, recovery journal | migration tests | — |
 | FCP7 XML (`xmeml`) | read + write | yes | yes | round-trip tests; Premiere-exported XML slow (#461) | 75% |
 | FCPXML | read (via XtoCC) | yes | yes | round-trip tests | 80% |
@@ -25,7 +25,7 @@ only). "Tested" names the evidence.
 | Marker CSV / text | write | — | yes (#454) | — | 80% |
 | Selection as project | Premiere project | — | `.fcproj` only | — | 50% |
 | Templates (`.prproj` templates) | yes | — | our templates | — | 70% |
-| Motion Graphics templates `.mogrt` | read + write | **refused by design** (clean-room, AGENTS.md §1); our `.fcgt` instead | `.fcgt` | — | n/a |
+| Motion Graphics templates `.mogrt` | read + write | **refused by design** (clean-room, standards/clean-room.md); our `.fcgt` instead | `.fcgt` | — | n/a |
 | Effect presets `.prfpset` | read + write | yes (plain XML and gzip `.prfpset`, bin folders, keyframes, Bezier easing, Motion / Opacity / Transform / Crop / Blur / Color / Keying / Distort / Stylize / Time / Transition / Audio effects, `<data dir>/Effect Presets` drop folder) | our JSON presets | unit tests | 80% |
 | Keyboard shortcuts `.kys` | read + write | no | our presets incl. a Premiere layout | — | 60% |
 | Export presets `.epr` | read + write | no | our presets (import / export) | — | 50% |
@@ -36,7 +36,7 @@ only). "Tested" names the evidence.
 | Container | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
 | MP4 / M4V / 3GP | read + write | yes | yes (H.264, HEVC + AAC) | ffprobe, round trips | 90% |
-| QuickTime MOV | read + write | yes | yes (H.264, HEVC, ProRes, DNxHR, APV, MJPEG, PCM) | ffprobe | 90% |
+| QuickTime MOV | read + write | yes, including uncompressed 24-bit RGB and 32-bit ARGB with alpha | yes (H.264, HEVC, ProRes, DNxHR, APV, MJPEG, uncompressed `2vuy` / `v210` / RGB, PCM) | ffprobe | 90% |
 | MXF OP1a / OP-Atom | read + write (XDCAM, AVC-Intra, P2, AS-10 / AS-11, JPEG 2000, DNx) | yes (AVC, DNx, ProRes, MPEG-2, PCM / AES3, timecode) | OP1a (DNxHR, ProRes, H.264), OP-Atom | index-table seeking tests | 70% |
 | MPEG TS / PS (AVCHD `.mts`, `.m2ts`, `.ts`, `.mpg`, `.vob`, `.mod`) | read; write MPEG-2 / Blu-ray / DVD | yes | **no** | fixtures | 65% |
 | Matroska / WebM | read (limited) | yes (H.264, HEVC, VP8 (#1064, fixes the black WebM of #432), VP9, AV1, ProRes, MJPEG + AAC, Opus, FLAC, MP3, Vorbis, PCM); MKV multi-audio (#601) | no | fixtures; audio sample-aligned with the encoded signal (#790) | 75% |
@@ -50,11 +50,35 @@ only). "Tested" names the evidence.
 
 ## Stills and image sequences
 
+### Import an image sequence
+
+On desktop, numbered AVIF files such as `render_0001.avif` and `render_0002.avif` use the same
+import options as WebP. FilmCraft converts them to 8-bit sRGB with straight alpha. A single
+animated AVIF file is outside this workflow.
+
+1. Put the frames in a single folder with a consistent name and number, such as `shot_0001.png`,
+   `shot_0002.png` and `shot_0003.png`.
+2. Set **Edit ▸ Preferences ▸ Media ▸ Indeterminate Media Timebase** to the frame rate you want.
+3. Choose **File ▸ Import Image Sequence…** and select the first numbered frame you want. In the
+   **Media Browser**, you can instead right-click that frame and choose **Import as Image Sequence**.
+4. FilmCraft adds one clip to the Project panel. Drag it to the Timeline as you would a video clip.
+
+The selected image sets the starting frame. If the numbering has a gap later in the sequence,
+FilmCraft holds the previous frame through that gap.
+
+For CinemaDNG, a valid frame-rate tag on the first imported frame takes precedence. For example,
+frames tagged at 23.976 fps import at that rate with a 25 fps preference. Check the imported clip's
+frame rate in the Project panel.
+
+For EffectCraft, see its [image sequence import guide](https://github.com/storytold/effectcraft/blob/main/docs/user/guides/import-footage.md#import-an-image-sequence).
+
 | Format | Premiere | Read | Write (frame / sequence) | % |
 |---|---|---|---|---|
 | PNG, JPEG, TIFF, BMP, GIF | read + write | yes; EXIF Orientation 1–8 applied to JPEG, PNG (`eXIf`) and TIFF (#1583), including uncompressed / PackBits YCbCr TIFF; not yet to DNG | PNG / TIFF / BMP / JPEG sequences; GIF with optional binary transparency (alpha 0–127 transparent, 128–255 opaque, #3396) | 90% |
 | WebP | — | yes, EXIF Orientation applied (#1583) | no | ahead |
+| AVIF | — | desktop stills and numbered sequences, including alpha (#4740) | no | animated AVIF and web import unsupported |
 | **PSD** (layers as sequence) | read (layered) | the flattened composite (Merge All Layers): Grayscale / RGB, 8 / 16-bit (kept at 8), raw or PackBits, merged transparency (unblended from white); files saved without Maximize Compatibility refused; no layers, PSB, CMYK, Lab, indexed, 32-bit or ZIP | — | 30% |
+| **PhotoCraft** (`.pcraft`) | — | ZIP projects with a saved full-size composite import as one flattened sRGB still. For projects without a full-size composite, export a PNG from PhotoCraft. | — | — |
 | **OpenEXR** | read + write | stills and sequences: scan-line, none / RLE / ZIPS / ZIP / PXR24, half / float / uint, RGB(A) or Y, kept as linear float (#828); no PIZ, B44, DWA, tiled, multi-part or deep | sequences (half float, linear RGB / premultiplied RGBA; uncompressed, RLE, ZIPS or ZIP; #806, #874) | 70% |
 | **DPX** | read + write | yes: luma / RGB / RGBA, 8–16-bit, filled 10/12-bit, either byte order (#821); packed 10/12-bit, Y'CbCr 4:2:2 / 4:4:4 with or without alpha (#841); no RLE | sequences (10-bit RGB, BT.709; #779) | 90% |
 | Targa | read + write | yes: every image type, RLE, colour maps, 15–32-bit (#821) | sequences (24-bit, 32-bit with alpha; #779) | 95% |
@@ -92,6 +116,7 @@ validation in Avid and Pro Tools, DVD / Blu-ray / DCP / broadcast MXF delivery.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | Premiere projects (`.prproj`) import through craft-libs' `craft-prproj`; the row's percentage and the dimension's estimate not yet re-measured |
 | 2026-10-13 | minor | Stills: EXIF Orientation applied to JPEG, PNG, WebP and TIFF (#1583); YCbCr TIFF and DNG not yet |
 | 2026-10-12 | minor | VP8 WebM decodes (#1064, closes #432): Matroska row no longer lists the black-picture report. AVI import ships (#650, merged 2026-10-12): row changed from "no demuxer" to read via `crates/avi`; summary no longer lists AVI import as missing; the row's percentage and the dimension figure (~60%, 140-240 h) were not re-measured |
 | 2026-10-10 | major | Created: format-by-format comparison with Premiere 26.5.2 from the import / export registries, crate READMEs, the installed bundle's exporter listings and open issues |

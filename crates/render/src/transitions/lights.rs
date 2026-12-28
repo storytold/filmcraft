@@ -6,8 +6,8 @@ use std::f32::consts::PI;
 use super::dissolve::perceptual_luma;
 use super::wipe::angle_dir;
 use super::{
-    Tx, add_light, bell, blurred, disc_blur_with, disc_offsets, ease_in, ease_out, hash, line_blur, luma, mid_mix, mix, paint, smoothstep, spin_blur, taps,
-    zoom_blur,
+    Tx, add_light, bell, blurred, disc_blur_with, disc_offsets, ease_in, ease_out, hash, line_frame, luma, mid_mix, mix, mix_frames, paint, smoothstep,
+    spin_frame, taps, zoom_blur, zoom_frame,
 };
 use crate::image::Image;
 
@@ -82,23 +82,19 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let zb = if zooms { 1.0 + 3.0 * st * (1.0 - ease_out(((p - 0.5) / 0.5).clamp(0.0, 1.0))) } else { 1.0 + 0.1 * st * (1.0 - ease_out(p)) };
             let blur = st * env * 0.6;
             let n = taps(blur * w.max(h) * 0.5);
-            paint(t.w, t.h, |x, y| {
-                let s = |img: &Image, z: f32| zoom_blur(img, (x - cx) / z + cx, (y - cy) / z + cy, cx, cy, blur, n);
-                let a = if k < 1.0 { s(t.a, za) } else { [0.0; 4] };
-                let b = if k > 0.0 { s(t.b, zb) } else { [0.0; 4] };
-                mix(a, b, k)
-            })
+            let s = |img: &Image, z: f32| zoom_frame(img, cx, cy, blur, n, |x, y| ((x - cx) / z + cx, (y - cy) / z + cy));
+            let a = (k < 1.0).then(|| s(t.a, za));
+            let b = (k > 0.0).then(|| s(t.b, zb));
+            mix_frames(t.w, t.h, a, b, k)
         }
         "directional_blur_transition" => {
             let (dx, dy) = angle_dir(t.num("angle"));
             let len = t.px("blur") * env;
             let n = taps(len * 2.0);
             let shift = len * 0.5;
-            paint(t.w, t.h, |x, y| {
-                let a = if k < 1.0 { line_blur(t.a, x - dx * shift * p, y - dy * shift * p, dx * len, dy * len, n) } else { [0.0; 4] };
-                let b = if k > 0.0 { line_blur(t.b, x + dx * shift * (1.0 - p), y + dy * shift * (1.0 - p), dx * len, dy * len, n) } else { [0.0; 4] };
-                mix(a, b, k)
-            })
+            let a = (k < 1.0).then(|| line_frame(t.a, dx * len, dy * len, n, |x, y| (x - dx * shift * p, y - dy * shift * p)));
+            let b = (k > 0.0).then(|| line_frame(t.b, dx * len, dy * len, n, |x, y| (x + dx * shift * (1.0 - p), y + dy * shift * (1.0 - p))));
+            mix_frames(t.w, t.h, a, b, k)
         }
         "flare" => {
             let col = t.color("color");
@@ -186,26 +182,16 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let ang = max * env;
             let n = taps(ang * w.max(h) * 0.5);
             let (ra, rb) = (max * 0.25 * ease_in(p), -max * 0.25 * (1.0 - ease_out(p)));
-            paint(t.w, t.h, |x, y| {
-                let rot = |r: f32| {
-                    let (s, c) = (-r).sin_cos();
+            let spun = |img: &Image, r: f32| {
+                let (s, c) = (-r).sin_cos();
+                spin_frame(img, cx, cy, ang, n, |x, y| {
                     let (ux, uy) = (x - cx, y - cy);
                     (cx + ux * c - uy * s, cy + ux * s + uy * c)
-                };
-                let a = if k < 1.0 {
-                    let (sx, sy) = rot(ra);
-                    spin_blur(t.a, sx, sy, cx, cy, ang, n)
-                } else {
-                    [0.0; 4]
-                };
-                let b = if k > 0.0 {
-                    let (sx, sy) = rot(rb);
-                    spin_blur(t.b, sx, sy, cx, cy, ang, n)
-                } else {
-                    [0.0; 4]
-                };
-                mix(a, b, k)
-            })
+                })
+            };
+            let a = (k < 1.0).then(|| spun(t.a, ra));
+            let b = (k > 0.0).then(|| spun(t.b, rb));
+            mix_frames(t.w, t.h, a, b, k)
         }
         "ray" => {
             let (cx, cy) = t.center();

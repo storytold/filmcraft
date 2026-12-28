@@ -249,6 +249,37 @@ fn sequence_settings_video_display_format() {
     }
 }
 
+/// The display format is not in any picture, so changing it, and undoing and redoing that, leaves
+/// the render revision (what frame caches are keyed on) where it was. A change of the picture
+/// moves it, also when the same edit changes the format.
+#[test]
+fn a_display_format_change_keeps_the_render_revision() {
+    let mut s = demo();
+    let (render, revision) = (s.render_revision(), s.revision);
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    assert_eq!(s.render_revision(), render, "format");
+    assert!(s.undo().is_some());
+    assert_eq!(s.render_revision(), render, "undo");
+    assert!(s.redo().is_some());
+    assert_eq!(s.render_revision(), render, "redo");
+    assert!(s.revision > revision, "each is still a change of the project");
+    s.execute("sequence.settings", json!({"videoDisplay": "feet35", "width": 1280})).unwrap();
+    let resized = s.render_revision();
+    assert!(resized > render, "format and frame size in one edit");
+    assert!(s.undo().is_some());
+    assert!(s.render_revision() > resized, "undoing it changes the picture back");
+    let before_redo = s.render_revision();
+    s.redo().unwrap();
+    assert!(s.render_revision() > before_redo, "redoing the resize also changes the picture");
+
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    let id = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().settings.width = 640;
+    let changed = s.render_revision();
+    s.undo().unwrap();
+    assert!(s.render_revision() > changed, "the live snapshot changed since the format edit");
+}
+
 #[test]
 fn sequence_settings_timecode_render_quality_and_colour() {
     let mut s = demo();
@@ -331,6 +362,20 @@ fn zero_fps_is_refused() {
 }
 
 #[test]
+fn vr_point_count_accepts_a_zero_based_index_or_display_name() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"clips":[clip.0],"effect":"vr_color_gradients"})).unwrap();
+    for (value, index, count) in [(json!(3), 3, 4), (json!("3"), 2, 3), (json!(0), 0, 1), (json!("8"), 7, 8)] {
+        let reply = s.execute("effects.setParam", json!({"clip":clip.0,"effect":"vr_color_gradients","param":"point_count","value":value})).unwrap();
+        assert_eq!(reply["value"], index);
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        let effect = item.effects.iter().find(|e| e.effect == "vr_color_gradients").unwrap();
+        assert_eq!(effect.vr_gradient_point_count(), count);
+    }
+}
+
+#[test]
 fn effects_and_keyframes() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
@@ -344,6 +389,70 @@ fn effects_and_keyframes() {
     s.execute("effects.toggleAnimation", json!({"clip": c, "effect": "motion", "param": "scale"})).unwrap();
     let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1.clone();
     assert!(it.effect("motion").unwrap().params["scale"].is_animated());
+}
+
+fn motion_scale_keys(s: &Session, clip: u64) -> &[filmcraft_project::Keyframe] {
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1;
+    &it.effect("motion").unwrap().params["scale"].keyframes
+}
+
+#[test]
+fn add_keyframe_accepts_interpolation_and_still_toggles() {
+    use filmcraft_project::{Interpolation, ParamValue};
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let later = Tick::from_seconds_f64(1.0).0;
+    let first = json!({"clip":c,"param":"scale","time":0,"value":75.0,"interp":"hold"});
+    assert_eq!(s.execute("effects.addKeyframe", first.clone()).unwrap()["added"], json!(true));
+    s.execute("effects.addKeyframe", json!({"clip":c,"param":"scale","time":later})).unwrap();
+
+    let keys = motion_scale_keys(&s, c);
+    assert_eq!(keys[0].interp, Interpolation::Hold);
+    assert_eq!(keys[0].value, ParamValue::Float(75.0));
+    assert_eq!(keys[1].interp, Interpolation::Linear, "a plain add still uses linear");
+    assert_eq!(s.execute("effects.addKeyframe", first).unwrap()["added"], json!(false));
+    assert_eq!(motion_scale_keys(&s, c).len(), 1);
+}
+
+#[test]
+fn set_param_applies_explicit_interpolation_to_new_keys_only() {
+    use filmcraft_project::{Interpolation, ParamValue};
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let second = Tick::from_seconds_f64(1.0).0;
+    let third = Tick::from_seconds_f64(2.0).0;
+    let fourth = Tick::from_seconds_f64(3.0).0;
+    let static_edit = s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"interp":"bezier"})).unwrap();
+    assert_eq!(static_edit["keyframes"], json!(0));
+
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"keyframe":true,"time":0,"interp":"hold"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":25.0,"time":second,"interp":"easeOut"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":35.0,"time":third})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":45.0,"keyframe":true,"time":fourth})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":60.0,"keyframe":true,"time":0,"interp":"linear"})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":50.0,"time":second,"interp":"linear"})).unwrap();
+
+    let keys = motion_scale_keys(&s, c);
+    assert_eq!(keys.iter().map(|k| k.interp).collect::<Vec<_>>(), [Interpolation::Hold, Interpolation::EaseOut, Interpolation::EaseOut, Interpolation::Linear]);
+    assert_eq!(keys[0].value, ParamValue::Float(60.0));
+    assert_eq!(keys[1].value, ParamValue::Float(50.0));
+}
+
+#[test]
+fn toggle_animation_seeds_a_key_with_explicit_interpolation() {
+    use filmcraft_project::Interpolation;
+
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    let explicit = json!({"clip":c,"param":"scale","interp":"AutoBezier"});
+    s.execute("effects.toggleAnimation", explicit.clone()).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::AutoBezier);
+    s.execute("effects.toggleAnimation", explicit).unwrap();
+    assert!(motion_scale_keys(&s, c).is_empty());
+    s.execute("effects.toggleAnimation", json!({"clip":c,"param":"scale"})).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::Linear);
 }
 
 /// `effects.addKeyframe` is the keyframe diamond of Effect Controls and Properties: it adds a
@@ -373,6 +482,35 @@ fn add_keyframe_toggles_the_keyframe_at_the_playhead() {
     assert_eq!(scale(&s), (2, 50.0));
     s.redo();
     assert_eq!(scale(&s), (1, 100.0));
+    // A value graph double-click sends the sampled value with the timeline time (#1277).
+    let at = filmcraft_time::Tick::from_seconds_f64(1.0);
+    s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "time": at.0, "value": 40.0})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+    let p = &it.effect("motion").unwrap().params["scale"];
+    let kf = p.keyframes.iter().find(|k| k.time == it.source_time_at(at)).expect("keyframe at 1s");
+    assert_eq!(kf.value, filmcraft_project::ParamValue::Float(40.0));
+    // The diamond still removes a keyframe that is already there, and ignores a value on that click.
+    s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "time": at.0, "value": 10.0})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+    let p = &it.effect("motion").unwrap().params["scale"];
+    assert!(p.keyframes.iter().all(|k| k.time != it.source_time_at(at)));
+    // Position is a point: the graph sends [x, y]. A single number is the wrong type and adds nothing.
+    let at = filmcraft_time::Tick::from_seconds_f64(1.5);
+    s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "position", "time": at.0, "value": [120.0, 80.0]})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+    let p = &it.effect("motion").unwrap().params["position"];
+    let kf = p.keyframes.iter().find(|k| k.time == it.source_time_at(at)).expect("position keyframe");
+    assert_eq!(kf.value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(120.0, 80.0)));
+    // A value outside the parameter's hard range is refused, as `effects.setParam` refuses it.
+    let out = filmcraft_time::Tick::from_seconds_f64(0.5);
+    assert!(s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "time": out.0, "value": 10001.0})).is_err());
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+    assert!(it.effect("motion").unwrap().params["scale"].keyframes.iter().all(|k| k.time != it.source_time_at(out)));
+    let bad = filmcraft_time::Tick::from_seconds_f64(2.0);
+    assert!(s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "position", "time": bad.0, "value": 40.0})).is_err());
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+    let p = &it.effect("motion").unwrap().params["position"];
+    assert!(p.keyframes.iter().all(|k| k.time != it.source_time_at(bad)));
     // parameters that name nothing are errors and change nothing
     for bad in [
         json!({}),
@@ -821,7 +959,7 @@ fn every_video_transition_applies_via_command() {
     s.execute("playhead.set", json!({"time": cut.0})).unwrap();
     let defs: Vec<_> =
         filmcraft_project::effect_defs().iter().filter(|d| d.kind == filmcraft_project::EffectKind::VideoTransition && d.category[0] != "Obsolete").collect();
-    assert_eq!(defs.len(), 84 + 21);
+    assert_eq!(defs.len(), 85 + 21);
     for (i, d) in defs.iter().enumerate() {
         // alternate id and display-name lookups
         let name = if i % 2 == 0 { d.id } else { d.name };
@@ -841,6 +979,101 @@ fn every_video_transition_applies_via_command() {
     let q = s.active_sequence().unwrap();
     assert!(q.video_tracks[0].transitions.iter().any(|t| t.id.0 == r["transition"].as_u64().unwrap() && t.effect.effect == "mosaic_transition"));
     assert!(s.execute("sequence.applyVideoTransition", json!({"effect": "Constant Power"})).is_err());
+}
+
+#[test]
+fn flicker_holds_whole_frames_and_blends_independently() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "Flicker", "params": {"hold_frames": 2.5, "seed": 17}})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let values = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|tr| tr.id.0 == id).unwrap();
+        ["hold_frames", "blend", "seed"].map(|key| tr.effect.f64_at(key, Tick::ZERO))
+    };
+    assert_eq!(values(&s), [3.0, 60.0, 17.0]);
+    for (input, hold) in [(-1.0, 1.0), (5.9, 6.0), (12.0, 10.0)] {
+        s.execute("sequence.setTransition", json!({"transition": id, "params": {"hold_frames": input, "blend": 45.5}})).unwrap();
+        assert_eq!(values(&s), [hold, 45.5, 17.0]);
+    }
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"blend": 110}})).unwrap();
+    assert_eq!(values(&s), [10.0, 100.0, 17.0]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(values(&s), [10.0, 45.5, 17.0]);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(values(&s), [10.0, 100.0, 17.0]);
+}
+
+#[test]
+fn legacy_transition_edges_reset_and_undo_without_changing_the_cut() {
+    for (kind, direction) in [("clock_wipe_legacy", "Top Left"), ("push_legacy", "From East")] {
+        let mut s = demo();
+        let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+        s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+        let r = s.execute("sequence.applyVideoTransition", json!({"effect": kind, "frames": 30})).unwrap();
+        let id = r["transition"].as_u64().unwrap();
+        let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+        let original = read(&s);
+        let params = json!({"direction": direction, "border_width": 8, "antialias": "Medium"});
+        s.execute("sequence.setTransition", json!({"transition": id, "params": params, "reverse": true})).unwrap();
+        let edited = read(&s);
+        assert_ne!(edited.effect, original.effect);
+        assert_eq!(edited.effect.f64_at("border_width", Tick::ZERO), 8.0);
+        s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+        let reset = read(&s);
+        assert!(reset.reverse);
+        assert_eq!(reset.effect, original.effect);
+        assert_eq!((reset.start, reset.duration), (original.start, original.duration));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&s).effect, edited.effect);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(read(&s).effect, original.effect);
+    }
+}
+
+#[test]
+fn transition_seed_is_integral_on_apply_and_edit_without_rounding_amount() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "Chaos", "params": {"seed": 9.9, "amount": 17.25}})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let values = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|tr| tr.id.0 == id).unwrap();
+        (tr.effect.f64_at("seed", Tick::ZERO), tr.effect.f64_at("amount", Tick::ZERO))
+    };
+    assert_eq!(values(&s), (10.0, 17.25));
+    for (input, expected) in [(8.49, 8.0), (9.5, 10.0), (-1.0, 0.0), (12345.0, 9999.0)] {
+        s.execute("sequence.setTransition", json!({"transition": id, "params": {"seed": input}})).unwrap();
+        assert_eq!(values(&s), (expected, 17.25));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(values(&s), (0.0, 17.25));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(values(&s), (9999.0, 17.25));
+}
+
+#[test]
+fn legacy_radial_direction_survives_reopen_and_reset_undo() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "radial_wipe_legacy", "frames": 30, "reverse": true})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+    let initial = read(&s);
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"direction": "Bottom Right"}})).unwrap();
+    let edited = read(&s);
+    assert_ne!(edited.effect, initial.effect);
+    let reopened: filmcraft_project::Transition = serde_json::from_str(&serde_json::to_string(&edited).unwrap()).unwrap();
+    assert_eq!(reopened, edited);
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert_eq!(read(&s), initial);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&s), edited);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(read(&s), initial);
 }
 
 #[test]
@@ -885,7 +1118,7 @@ fn effects_list_reports_transition_folders() {
     assert!(all.iter().all(|e| e["kind"] == "VideoTransition" && e["folder"].is_string()));
     let wipes = s.execute("effects.list", json!({"folder": "Video Transitions/Wipe", "detail": true})).unwrap();
     let wipes = wipes.as_array().unwrap();
-    assert_eq!(wipes.len(), 9);
+    assert_eq!(wipes.len(), 10);
     let lw = wipes.iter().find(|e| e["id"] == "linear_wipe").unwrap();
     assert_eq!(lw["folder"], "Wipe");
     assert_eq!(lw["path"], "Video Transitions/Wipe");
@@ -991,6 +1224,218 @@ fn ripple_trim_to_playhead_q_w() {
     assert_eq!(c2.2, end2 - rate.tick_of(6), "its head (6 frames) was removed");
     assert_eq!(s.active_sequence().unwrap().duration(), d1 - rate.tick_of(6));
     assert_eq!(s.playhead(), start2, "playhead parks on the new edit");
+}
+
+/// Just the first and third V1 clips, with the time between them empty on every track. Returns
+/// (first clip's end, second clip's start).
+fn demo_with_gap() -> (Session, Tick, Tick) {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    for t in q.video_tracks.iter_mut().skip(1).chain(q.audio_tracks.iter_mut()) {
+        t.items.clear();
+        t.transitions.clear();
+    }
+    q.caption_tracks.clear();
+    q.video_tracks[0].transitions.clear();
+    q.video_tracks[0].items.remove(1);
+    let (a, b) = (q.video_tracks[0].items[0].end(), q.video_tracks[0].items[1].start);
+    assert!(a < b, "the demo's clips leave a gap once the middle one is gone");
+    (s, a, b)
+}
+
+/// Q on empty space closes the gap back to the previous clip and parks on the join.
+#[test]
+fn ripple_trim_previous_closes_the_gap_left_of_the_playhead() {
+    let (mut s, a, b) = demo_with_gap();
+    let rate = s.sequence_rate();
+    let ph = a + rate.tick_of(5);
+    let d0 = s.active_sequence().unwrap().duration();
+    let clips = v1(&s).len();
+    s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+    s.execute("trim.ripplePrevious", json!({})).unwrap();
+    assert_eq!(v1(&s)[1].1, b - (ph - a), "later material moved left by what was removed");
+    assert_eq!(v1(&s).len(), clips, "no clip was cut");
+    assert_eq!(s.active_sequence().unwrap().duration(), d0 - (ph - a));
+    assert_eq!(s.playhead(), a, "the playhead touches the end of the previous clip");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v1(&s)[1].1, b, "one undo step restores it");
+}
+
+/// W on empty space pulls the next clip to the playhead, which stays put.
+#[test]
+fn ripple_trim_next_closes_the_gap_right_of_the_playhead() {
+    let (mut s, a, b) = demo_with_gap();
+    let ph = a + s.sequence_rate().tick_of(5);
+    s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+    s.execute("trim.rippleNext", json!({})).unwrap();
+    assert_eq!(v1(&s)[1].1, ph, "the next clip starts at the playhead");
+    assert_eq!(v1(&s)[0].2, a, "the previous clip is untouched");
+    assert_eq!(s.playhead(), ph, "the playhead stays");
+    assert_ne!(ph, b);
+}
+
+/// A gap before the first clip reaches back to the start of the sequence.
+#[test]
+fn ripple_trim_previous_closes_a_gap_at_the_sequence_start() {
+    let (mut s, a, _) = demo_with_gap();
+    let rate = s.sequence_rate();
+    let seq = s.state.active_sequence.unwrap();
+    let lead = rate.tick_of(20);
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().for_each(|i| i.start += lead);
+    let ph = rate.tick_of(10);
+    s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+    s.execute("trim.ripplePrevious", json!({})).unwrap();
+    assert_eq!(v1(&s)[0].1, lead - ph);
+    assert_eq!(v1(&s)[0].2, a + lead - ph);
+    assert_eq!(s.playhead(), Tick::ZERO);
+}
+
+/// On a clip's edge with nothing under the playhead, the "nearest edit" on that side is the far end
+/// of the clip: Q and W must refuse, not delete it.
+#[test]
+fn ripple_trim_on_a_clip_edge_never_deletes_the_clip() {
+    let (mut s, a, b) = demo_with_gap();
+    let before = v1(&s);
+    s.execute("playhead.set", json!({"time": a.0})).unwrap();
+    assert!(s.execute("trim.ripplePrevious", json!({})).is_err(), "Q at a clip's end would remove the clip");
+    s.execute("playhead.set", json!({"time": b.0})).unwrap();
+    assert!(s.execute("trim.rippleNext", json!({})).is_err(), "W at a clip's start would remove the clip");
+    assert_eq!(v1(&s), before);
+    assert_eq!(s.playhead(), b);
+    // the other way each closes the gap beside the clip, as one undo step
+    let d0 = s.active_sequence().unwrap().duration();
+    for (at, command) in [(b, "trim.ripplePrevious"), (a, "trim.rippleNext")] {
+        s.execute("playhead.set", json!({"time": at.0})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(v1(&s)[0], before[0], "{command}: the first clip is untouched");
+        assert_eq!(v1(&s)[1].1, a, "{command} closes the whole gap");
+        assert_eq!(v1(&s)[1].2, before[1].2 - (b - a), "{command}: the next clip keeps its length");
+        assert_eq!(v1(&s).len(), before.len(), "{command}");
+        assert_eq!(s.active_sequence().unwrap().duration(), d0 - (b - a), "{command}");
+        assert_eq!(s.playhead(), a, "{command}: the playhead is on the join");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(v1(&s), before, "{command}: one undo step restores it");
+        assert_eq!(s.active_sequence().unwrap().duration(), d0, "{command}");
+    }
+}
+
+/// A caption on a sync-locked caption track would move with the gap, so one inside it refuses both
+/// keys; a locked or unsynced caption track doesn't.
+#[test]
+fn ripple_trim_in_a_gap_refuses_to_cut_a_sync_locked_caption() {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    let (mut s, a, b) = demo_with_gap();
+    let ph = a + s.sequence_rate().tick_of(5);
+    let seq = s.state.active_sequence.unwrap();
+    let mut track = CaptionTrack::new(TrackId(9_001), "Captions".into(), CaptionFormat::default());
+    let caption: Caption = serde_json::from_value(json!({"id": 9_002, "start": a.0, "duration": (b - a).0, "text": "Over the gap"})).unwrap();
+    track.captions.push(caption);
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().caption_tracks.push(track);
+    s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+    let before = s.active_sequence().unwrap().clone();
+    for command in ["trim.ripplePrevious", "trim.rippleNext"] {
+        assert!(s.execute(command, json!({})).is_err(), "{command} would cut the caption");
+        assert_eq!(s.active_sequence().unwrap(), &before, "{command} changed nothing");
+        assert_eq!(s.playhead(), ph, "{command}");
+    }
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().caption_tracks[0].sync_lock = false;
+    s.execute("trim.rippleNext", json!({})).unwrap();
+    assert_eq!(v1(&s)[1].1, ph, "an unsynced caption track stays put and doesn't stand in the way");
+}
+
+/// Where there is nothing to close: W after the last clip, Q at the sequence start, and either in an
+/// empty sequence.
+#[test]
+fn ripple_trim_with_no_gap_to_close_changes_nothing() {
+    let (mut s, _, _) = demo_with_gap();
+    let rate = s.sequence_rate();
+    let seq = s.state.active_sequence.unwrap();
+    let refuses = |s: &mut Session, ph: Tick, command: &str| {
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        let before = s.active_sequence().unwrap().clone();
+        assert!(s.execute(command, json!({})).is_err(), "{command} at {ph:?}");
+        assert_eq!(s.active_sequence().unwrap(), &before, "{command} at {ph:?} changed nothing");
+        assert_eq!(s.playhead(), ph, "{command} at {ph:?}");
+    };
+    let end = s.active_sequence().unwrap().duration();
+    refuses(&mut s, end + rate.tick_of(10), "trim.rippleNext");
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().for_each(|i| i.start += rate.tick_of(20));
+    refuses(&mut s, Tick::ZERO, "trim.ripplePrevious");
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items.clear();
+    refuses(&mut s, rate.tick_of(10), "trim.ripplePrevious");
+    refuses(&mut s, rate.tick_of(10), "trim.rippleNext");
+}
+
+/// Empty on the targeted tracks, but a sync-locked untargeted track has music there: closing the
+/// gap would cut it, so Q and W refuse and change nothing.
+#[test]
+fn ripple_trim_in_a_gap_refuses_to_cut_sync_locked_material() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let (a, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+        q.video_tracks[0].transitions.clear();
+        q.video_tracks[0].items.remove(1);
+        (q.video_tracks[0].items[0].end(), q.video_tracks[0].items[1].start)
+    };
+    s.execute("timeline.toggleAllAudioTargets", json!({})).unwrap();
+    let ph = a + s.sequence_rate().tick_of(5);
+    s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+    let before = s.active_sequence().unwrap().clone();
+    assert!(
+        s.active_sequence().unwrap().audio_tracks.iter().any(|t| t.sync_lock && t.items.iter().any(|i| i.start < b && a < i.end())),
+        "the demo has sound across the gap"
+    );
+    for command in ["trim.ripplePrevious", "trim.rippleNext"] {
+        assert!(s.execute(command, json!({})).is_err(), "{command}");
+        assert_eq!(s.active_sequence().unwrap(), &before, "{command}: no item on any track moved or was trimmed");
+        assert_eq!(s.playhead(), ph, "{command}");
+    }
+}
+
+/// Alt+Q / Alt+W lift, which leaves a gap: on empty space there is nothing for them to do.
+#[test]
+fn trim_without_ripple_still_needs_a_clip_under_the_playhead() {
+    let (mut s, a, b) = demo_with_gap();
+    let ph = a + s.sequence_rate().tick_of(5);
+    s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+    assert!(s.execute("trim.previous", json!({})).is_err());
+    assert!(s.execute("trim.next", json!({})).is_err());
+    assert_eq!(v1(&s)[1].1, b);
+}
+
+/// The active sequence's markers named in `names`, as (name, start), in time order.
+fn marker_times(s: &Session, names: &[&str]) -> Vec<(String, Tick)> {
+    s.active_sequence().unwrap().markers.iter().filter(|m| names.contains(&m.name.as_str())).map(|m| (m.name.clone(), m.start)).collect()
+}
+
+/// With Ripple Sequence Markers on, Q and W move later markers back with the clips, as Extract
+/// does, and the markers in the removed range go with it.
+#[test]
+fn ripple_trim_to_playhead_ripples_sequence_markers() {
+    for next in [true, false] {
+        let mut s = demo_unlocked();
+        s.state.ripple_sequence_markers = true;
+        let rate = s.sequence_rate();
+        let (_, start, end) = v1(&s)[1];
+        let ph = start + rate.tick_of(6);
+        // the removed range touches the playhead: it starts there (W) or ends there (Q), and lies
+        // within the clip, so these three are before it, inside it and after it
+        let inside = if next { ph } else { ph - rate.tick_of(1) };
+        for (name, t) in [("before", start - rate.tick_of(1)), ("inside", inside), ("after", end + rate.tick_of(5))] {
+            s.execute("markers.add", json!({"time": t.0, "name": name})).unwrap();
+        }
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        let r = s.execute(if next { "trim.rippleNext" } else { "trim.ripplePrevious" }, json!({})).unwrap();
+        let removed = Tick(r["range"][1].as_i64().unwrap()) - Tick(r["range"][0].as_i64().unwrap());
+        assert!(removed > Tick::ZERO, "next = {next}: something was removed");
+        assert_eq!(
+            marker_times(&s, &["before", "inside", "after"]),
+            vec![("before".to_string(), start - rate.tick_of(1)), ("after".to_string(), end + rate.tick_of(5) - removed)],
+            "next = {next}: the later marker moves back by the removed length and the one inside it goes"
+        );
+    }
 }
 
 #[test]
@@ -1130,6 +1575,34 @@ fn empty_items_do_not_panic_keyframe_commands() {
     assert!(result.is_ok(), "an empty clip must not supply reversed clamp bounds");
     let error = result.unwrap().unwrap_err();
     assert!(error.to_string().contains("non-positive duration"), "expected the ordinary invariant error, got: {error}");
+}
+
+/// A gesture's own merge key keeps two drags of the same keyframes apart even without `begin`
+/// (the Timeline's Volume line sends no command when a drag starts): each drag is one undo step.
+#[test]
+fn two_keyframe_drags_with_their_own_keys_are_two_undo_steps() {
+    let mut s = demo();
+    let c = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let level = |s: &Session| -> Vec<(i64, f64)> {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+        it.effect("volume").unwrap().params["level"].keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+    };
+    s.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
+    s.execute("effects.addKeyframe", json!({"clip": c, "effect": "volume", "param": "level"})).unwrap();
+    let [(t0, _)] = level(&s)[..] else { panic!("one keyframe: {:?}", level(&s)) };
+    let drag = |s: &mut Session, gesture: &str, values: &[f64]| {
+        for v in values {
+            let p = json!({"clip": c, "effect": "volume", "param": "level", "mediaTime": t0, "value": v, "merge": gesture});
+            s.execute("effects.setKeyframe", p).unwrap();
+        }
+    };
+    let before = s.history.undo.len();
+    drag(&mut s, "line:clip:1:GestureId(1)", &[-1.0, -2.0]);
+    let after_first = level(&s);
+    drag(&mut s, "line:clip:1:GestureId(2)", &[-3.0, -4.0]);
+    assert_eq!(s.history.undo.len(), before + 2, "one undo step per drag");
+    s.undo();
+    assert_eq!(level(&s), after_first, "undo takes back only the second drag");
 }
 
 /// #201: a drag of an effect parameter (`merge`, starting with `begin`) is one undo step, and the
