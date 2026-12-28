@@ -86,13 +86,36 @@ fn a_mixer_that_is_slow_to_jump_is_heard_again_after_a_stall() {
         frame_numbers(Duration::from_millis(stall + restart), Arc::default())(cursor, buf, ch);
     };
     let mut fill = spawn(mix, 1, SR, 2, stats.clone());
-    let out = play(&mut fill, 2, 240);
+    let out = play(&mut fill, 2, 320);
     assert!(stats.underruns.load(Ordering::Relaxed) > 0, "the stall outlasts the lead");
     let frames: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
     for (p, f) in frames.iter().enumerate().filter(|(_, f)| **f != 0.0) {
         assert_eq!(*f, (1 + p) as f32, "frame {p} plays in time");
     }
-    assert!(frames.iter().rev().take(frames.len() / 4).any(|f| *f != 0.0), "sound comes back after the stall");
+    let last_quarter = &frames[frames.len() * 3 / 4..];
+    assert!(last_quarter.chunks(PERIOD * 10).all(|part| part.iter().any(|f| *f != 0.0)), "sound comes back after the stall, and stays");
+}
+
+/// Blocks that take long and no time in turn, a little slower than real time together: the mixer can't
+/// catch up, but the quick blocks are still heard instead of being mixed late and dropped.
+#[test]
+fn a_mixer_that_cannot_keep_up_is_heard_in_between() {
+    let stats = Arc::new(AudioStats::default());
+    let mut slow = false;
+    let mix = move |cursor: i64, buf: &mut [f32], ch: usize| {
+        slow = !slow;
+        frame_numbers(Duration::from_millis(if slow { 50 } else { 0 }), Arc::default())(cursor, buf, ch);
+    };
+    let mut fill = spawn(mix, 1, SR, 2, stats.clone());
+    let out = play(&mut fill, 2, 240);
+    assert!(stats.underruns.load(Ordering::Relaxed) > 0);
+    let frames: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+    for (p, f) in frames.iter().enumerate().filter(|(_, f)| **f != 0.0) {
+        assert_eq!(*f, (1 + p) as f32, "frame {p} plays in time");
+    }
+    let last_half = &frames[frames.len() / 2..];
+    let heard = last_half.iter().filter(|f| **f != 0.0).count() * 100 / last_half.len();
+    assert!(heard >= 10, "only {heard}% of the sound plays");
 }
 
 #[test]

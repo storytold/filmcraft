@@ -20,10 +20,8 @@ use std::time::Duration;
 pub const LEAD_S: f64 = 0.2;
 /// Frames mixed per block on the mixing thread.
 pub const BLOCK_FRAMES: usize = 1024;
-/// Late sound up to this long (s) is mixed and dropped; the mixer jumps over a longer span. A jump
-/// restarts the clips' effects, and a delay or reverb first runs seconds of sound to build its tail.
-/// If that takes longer than one block, the block is late too: jumping again would never catch up.
-const MAX_CATCH_UP_S: f64 = 1.0;
+/// While catching up, the mixer looks this often (blocks) at whether it is less late than before.
+const CATCH_UP_BLOCKS: u32 = 2;
 /// Ceiling on mixed channels (large interfaces and aggregate devices stay well under it).
 const MAX_CHANNELS: usize = 64;
 
@@ -145,16 +143,35 @@ where
         let (ring, skip, stop) = (ring.clone(), skip.clone(), stop.clone());
         let body = move || {
             let mut cursor = start + BLOCK_FRAMES as i64;
-            let max_catch_up = (sample_rate as f64 * MAX_CATCH_UP_S) as u64;
-            // frames from `cursor` on whose time has passed: mixed, but not played
+            // frames from `cursor` on whose time has passed
             let mut late = 0u64;
+            // The mixer jumps over late frames. A jump restarts the clips' effects, and a delay or
+            // reverb first runs seconds of sound to build its tail. When that makes the block after
+            // the jump late too, another jump would never catch up: late frames are then mixed and
+            // dropped for as long as that gains time. How late it was, and the blocks mixed since.
+            let mut catching_up: Option<(u64, u32)> = None;
             while !stop.load(Ordering::Acquire) {
                 if ring.len() + block.len() > lead * ch {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
                 late += skip.swap(0, Ordering::AcqRel);
-                if late > max_catch_up {
+                if late == 0 {
+                    catching_up = None;
+                }
+                let jump = match &mut catching_up {
+                    None => late > 0,
+                    Some((_, blocks)) if *blocks < CATCH_UP_BLOCKS => {
+                        *blocks += 1;
+                        false
+                    }
+                    Some((before, blocks)) => {
+                        let gains = late < *before;
+                        (*before, *blocks) = (late, 1);
+                        !gains
+                    }
+                };
+                if jump {
                     cursor += late as i64;
                     late = 0;
                 }
@@ -163,6 +180,9 @@ where
                 cursor += BLOCK_FRAMES as i64;
                 // silence played while this block was mixing makes its first frames late too
                 late += skip.swap(0, Ordering::AcqRel);
+                if jump {
+                    catching_up = (late >= BLOCK_FRAMES as u64).then_some((late, 0));
+                }
                 let drop = late.min(BLOCK_FRAMES as u64);
                 late -= drop;
                 ring.push(block.get(drop as usize * ch..).unwrap_or_default());
