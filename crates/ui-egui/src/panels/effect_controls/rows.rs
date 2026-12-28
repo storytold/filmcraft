@@ -21,6 +21,8 @@ pub(crate) enum RowContent {
     Group { effect: usize },
     /// A disclosure for parameters sharing a group within this effect.
     ParamGroup { effect: usize, group: &'static str },
+    /// The line under an effect this build doesn't have, saying so.
+    Missing { effect: usize },
     /// The button opening an effect's custom editor.
     CustomSetup { effect: usize },
     /// The mask creation tools for an effect.
@@ -60,8 +62,12 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
     let mut after_fixed = false;
     for idx in order {
         let e = &it.effects[idx];
-        let Some(def) = e.def() else { continue };
-        let separator = if def.intrinsic {
+        let def = e.def();
+        // The state of Clip > Remix is stored as an effect without a definition, to stay out of the panels.
+        if def.is_none() && e.effect == filmcraft_render::remix::EFFECT {
+            continue;
+        }
+        let separator = if def.is_some_and(|d| d.intrinsic) {
             after_fixed = true;
             false
         } else {
@@ -70,8 +76,11 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let open = !app.ui.collapsed_fx.contains(&format!("{}:{idx}", clip.0));
         let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
         let content = RowContent::Group { effect: idx };
+        // An effect this build doesn't have (from a plug-in or a newer version) stays in the project but draws nothing: its
+        // row says so. Its parameters have no definition to show or reset them by.
+        let name = def.map_or_else(|| tlf!("{name} (missing)", name = e.effect), |def| crate::i18n::t(def.name).to_owned());
         b.infos.push(
-            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
+            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, def.is_some()), name)
                 .selected(selected)
                 .separator_above(separator)
                 .automation_key(format!("effectControls.effect.{}", e.effect)),
@@ -81,6 +90,17 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         if !open {
             continue;
         }
+        let Some(def) = def else {
+            let content = RowContent::Missing { effect: idx };
+            b.infos.push(
+                PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tl!("Not available here").to_owned())
+                    .depth(1)
+                    .automation_key(format!("effectControls.effect.{}.missing", e.effect)),
+            );
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
+            continue;
+        };
         if crate::panels::audio_fx_editor::has_editor(&e.effect) {
             let content = RowContent::CustomSetup { effect: idx };
             b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tl!("Custom Setup").to_owned()).depth(1));
@@ -211,7 +231,15 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     }
     let RowContent::Group { effect: idx } = content else { return };
     let Some(effect) = it.effects.get(*idx) else { return };
-    let Some(def) = effect.def() else { return };
+    let Some(def) = effect.def() else {
+        // Presets and Reset need the effect's definition: a missing effect can only be cleared.
+        let mut clear = false;
+        Menu::context(effect.effect.clone(), &out.items.response).show(ui, |ui, _| clear = MenuItem::new(tl!("Clear")).show(ui).ran);
+        if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
+            app.ui.status = err.to_string();
+        }
+        return;
+    };
     let mut save = false;
     let mut clear = false;
     let mut reset = false;
@@ -413,6 +441,30 @@ mod tests {
         assert!(super::super::select_all_keyframes(&mut app));
         assert_eq!(app.ui.keyframe_selection.len(), 2);
         assert!(app.ui.keyframe_selection.iter().all(|k| k.param == "p4_lon"));
+    }
+
+    /// An effect this build doesn't have is shown as missing, in place, without a Reset (there are no defaults to go back
+    /// to), and hides nothing of the effects around it.
+    #[test]
+    fn an_effect_without_a_definition_is_shown_as_missing() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let mut unknown = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+        unknown.effect = "ofx:com.example.Glow".into();
+        let mut remix = unknown.clone();
+        remix.effect = filmcraft_render::remix::EFFECT.into();
+        item.effects = vec![unknown, filmcraft_project::find_effect("mosaic").unwrap().instance(), remix];
+        let mut rows = RowsBuild::default();
+        effect_rows(&mut app, &mut rows, item.id, &item, Tick::ZERO);
+        assert_eq!(rows.content[0], RowContent::Group { effect: 0 });
+        assert!(rows.infos[0].label.as_str().contains("com.example.Glow") && rows.infos[0].label.as_str() != "ofx:com.example.Glow");
+        assert!(matches!(rows.infos[0].kind, RowKind::Group { gate: Some(true), reset: false, .. }));
+        assert_eq!(rows.content[1], RowContent::Missing { effect: 0 });
+        assert_eq!(rows.content[2], RowContent::Group { effect: 1 });
+        assert!(rows.content.iter().any(|c| matches!(c, RowContent::Param { effect: 1, .. })));
+        assert!(!rows.content.contains(&RowContent::Group { effect: 2 }), "a remixed clip's state is not a missing effect");
     }
 
     #[test]
