@@ -1,23 +1,33 @@
-//! Output filename validation shared by export preflight and the UI (#1158).
-//! Native directory separators and drive prefixes belong to the path, not its filename.
+//! Output file names: what an export refuses, and the names made from a project's own texts (#1158).
+//! Native directory separators and drive prefixes belong to the path, not to its file name.
 
 use std::path::Path;
 
 const INVALID_CHARACTERS: &str = "File name cannot contain < > : \" / \\ | ? * or control characters.";
+const MISSING_FILENAME: &str = "Choose an output file name.";
 
-/// Error returned by [`validate_output_path`] when the path has no filename.
-pub const MISSING_FILENAME: &str = "Choose an output file name.";
-
-/// Reject the unsupported filename characters reported for movie exports.
-/// Empty editor text is allowed: Export mode supplies its existing default name.
-pub fn validate_output_filename(name: &str) -> std::result::Result<(), &'static str> {
-    if name.chars().any(|c| c < '\u{20}' || r#"<>:"/\|?*"#.contains(c)) { Err(INVALID_CHARACTERS) } else { Ok(()) }
+fn forbidden(c: char) -> bool {
+    c.is_control() || r#"<>:"/\|?*"#.contains(c)
 }
 
-/// Validate only the filename component of a native output path.
-pub fn validate_output_path(path: &str) -> std::result::Result<(), &'static str> {
+/// Refuse the characters that not every system can keep in a file name.
+pub fn validate_output_filename(name: &str) -> Result<(), &'static str> {
+    if name.contains(forbidden) { Err(INVALID_CHARACTERS) } else { Ok(()) }
+}
+
+/// Validate only the file name of a native output path.
+pub fn validate_output_path(path: &str) -> Result<(), &'static str> {
     let name = Path::new(path).file_name().and_then(|n| n.to_str()).ok_or(MISSING_FILENAME)?;
     validate_output_filename(name)
+}
+
+/// Convert project-derived display text into exactly one safe output filename component. Only what
+/// [`validate_output_filename`] refuses is replaced, so other punctuation, Unicode and combining
+/// marks keep their spelling.
+pub fn file_safe(name: &str) -> String {
+    let name = name.replace(forbidden, "_");
+    let name = name.trim();
+    if name.is_empty() || matches!(name, "." | "..") { "Export".into() } else { name.into() }
 }
 
 #[cfg(test)]
@@ -26,10 +36,10 @@ mod tests {
 
     #[test]
     fn forbidden_filename_characters_are_rejected_without_renaming() {
-        for c in ['<', '>', ':', '"', '/', '\\', '|', '?', '*', '\0', '\u{1f}'] {
+        for c in ['<', '>', ':', '"', '/', '\\', '|', '?', '*', '\0', '\u{1f}', '\u{7f}'] {
             assert!(validate_output_filename(&format!("movie{c}draft.mp4")).is_err(), "{c:?}");
         }
-        for name in ["", "movie draft.mp4", "映像 café 🎬.mp4", "frame_%04d.png", ".hidden.mp4"] {
+        for name in ["movie draft.mp4", "映像 café 🎬.mp4", "frame_%04d.png", ".hidden.mp4"] {
             assert!(validate_output_filename(name).is_ok(), "{name}");
         }
     }

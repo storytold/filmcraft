@@ -1,11 +1,16 @@
 use super::convert::{
-    Matrix, Planes444, covers, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10, rgbf_to_yuv422_10, to_yuv444_10,
+    Matrix, Planes444, covers, rgba_to_rgb24, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_8, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10,
+    rgbf_to_yuv422_10, to_yuv444_10,
 };
 use super::format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
 use super::registry::{AudioEncoder, EncodedPacket, EncoderFrame, PrepareAhead, VideoEncoder};
 use super::stats::{Stage, timed};
-use super::{BitrateMode, ExportError, FrameRate, H264Profile, Result, SampleEntry, SampleFormat};
+use super::{BitrateMode, ExportError, FrameRate, H264Profile, Result, SampleEntry, SampleFormat, UncompressedPixelFormat};
+use craft_video::rawvideo;
 use std::sync::{Arc, Mutex, PoisonError};
+
+#[path = "mjpeg.rs"]
+mod mjpeg;
 
 struct MjpegEncoder {
     w: u16,
@@ -22,10 +27,7 @@ impl VideoEncoder for MjpegEncoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
-        let rgb: Vec<u8> = f.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let mut out = Vec::new();
-        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, self.quality);
-        enc.encode(&rgb, f.width, f.height, image::ExtendedColorType::Rgb8).map_err(|e| ExportError::Encode(e.to_string()))?;
+        let out = mjpeg::encode(f.rgba, f.width, f.height, self.quality).map_err(ExportError::Encode)?;
         Ok(vec![EncodedPacket { data: out, key: true, duration: self.rate.den as u32, composition_offset: 0 }])
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
@@ -35,6 +37,122 @@ impl VideoEncoder for MjpegEncoder {
 
 pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
+}
+
+/// Uncompressed QuickTime encoder: straight RGBA8 to the chosen pixel layout, one sample per
+/// picture. Nothing is compressed, so every sample is a keyframe and the file is as large as the
+/// picture and its rate say ([`UncompressedPixelFormat::frame_bytes`]). An HDR sequence arrives
+/// tone-mapped here, like Motion-JPEG's: this format does not signal HDR.
+struct UncompressedEncoder {
+    layout: UncompressedPixelFormat,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    /// Planar scratch space for the shared 4:2:2 packer, reused between frames.
+    yuv: Option<(rawvideo::Layout, rawvideo::Frame)>,
+}
+
+impl VideoEncoder for UncompressedEncoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // `CodecConfig::Unknown` is written payload-verbatim, including the header and extensions.
+        // Apple TN2162 uses description version 2 for progressive 4:2:2 with `colr`, `fiel`, and `clap`.
+        let rgb = self.layout == UncompressedPixelFormat::Rgb24;
+        let version = if rgb { 0u16 } else { 2 };
+        let mut raw = Vec::with_capacity(if rgb { 97 } else { 146 });
+        raw.extend_from_slice(&[0; 6]);
+        raw.extend_from_slice(&1u16.to_be_bytes());
+        raw.extend_from_slice(&version.to_be_bytes());
+        // revision level, vendor and the two quality words
+        raw.extend_from_slice(&[0; 14]);
+        raw.extend_from_slice(&(self.w as u16).to_be_bytes());
+        raw.extend_from_slice(&(self.h as u16).to_be_bytes());
+        raw.extend_from_slice(&0x0048_0000u32.to_be_bytes());
+        raw.extend_from_slice(&0x0048_0000u32.to_be_bytes());
+        raw.extend_from_slice(&0u32.to_be_bytes());
+        raw.extend_from_slice(&1u16.to_be_bytes());
+        // compressorname: one length byte and 31 characters
+        raw.extend_from_slice(&[0; 32]);
+        raw.extend_from_slice(&24u16.to_be_bytes());
+        raw.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        let (transfer, matrix) = if rgb { (13u16, 0u16) } else { (1, 1) };
+        let color_box_size = if rgb { 19u32 } else { 18 };
+        raw.extend_from_slice(&color_box_size.to_be_bytes());
+        raw.extend_from_slice(b"colr");
+        raw.extend_from_slice(if rgb { b"nclx" } else { b"nclc" });
+        raw.extend_from_slice(&1u16.to_be_bytes());
+        raw.extend_from_slice(&transfer.to_be_bytes());
+        raw.extend_from_slice(&matrix.to_be_bytes());
+        let color = if rgb {
+            raw.push(0x80); // Full-range sRGB is stored directly.
+            filmcraft_isobmff::ColorInfo::Nclx { primaries: 1, transfer, matrix, full_range: true }
+        } else {
+            raw.extend_from_slice(&10u32.to_be_bytes());
+            raw.extend_from_slice(b"fiel");
+            raw.extend_from_slice(&[1, 0]); // One progressive frame.
+            raw.extend_from_slice(&40u32.to_be_bytes());
+            raw.extend_from_slice(b"clap");
+            // The aperture covers the whole picture. Row padding is outside its width.
+            for part in [self.w, 1, self.h, 1, 0, 1, 0, 1] {
+                raw.extend_from_slice(&part.to_be_bytes());
+            }
+            filmcraft_isobmff::ColorInfo::Nclc { primaries: 1, transfer, matrix }
+        };
+        let mut e = SampleEntry::video(
+            filmcraft_isobmff::FourCc(self.layout.fourcc()),
+            filmcraft_isobmff::CodecConfig::Unknown { fourcc: filmcraft_isobmff::FourCc(self.layout.fourcc()), raw },
+            self.w as u16,
+            self.h as u16,
+        );
+        if let Some(v) = e.video.as_mut() {
+            v.color = Some(color);
+        }
+        e
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        if (f.width, f.height) != (self.w, self.h) {
+            return Err(ExportError::Encode("uncompressed frame size differs from the sample entry".into()));
+        }
+        let (w, h) = (f.width as usize, f.height as usize);
+        let data = timed(Stage::Convert, || match &mut self.yuv {
+            Some((layout, frame)) => {
+                let [y, cb, cr] = &mut frame.planes;
+                if *layout == rawvideo::Layout::Uyvy {
+                    rgba_to_yuv422_8(f.rgba, w, h, y, cb, cr);
+                } else {
+                    rgba_to_yuv422_10(f.rgba, w, h, y, cb, cr);
+                }
+                rawvideo::encode(*layout, frame).map_err(|e| ExportError::Encode(e.to_string()))
+            }
+            None => {
+                let mut rgb = Vec::with_capacity(self.layout.frame_bytes(f.width, f.height));
+                rgba_to_rgb24(f.rgba, w, h, &mut rgb);
+                Ok(rgb)
+            }
+        })?;
+        Ok(vec![EncodedPacket { data, key: true, duration: self.rate.den as u32, composition_offset: 0 }])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn uncompressed_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    (format == Format::Uncompressed).then(|| {
+        let layout = s.uncompressed_pixel_format;
+        let packing = match layout {
+            UncompressedPixelFormat::Uyvy8 => Some(rawvideo::Layout::Uyvy),
+            UncompressedPixelFormat::V210 => Some(rawvideo::Layout::V210),
+            UncompressedPixelFormat::Rgb24 => None,
+        };
+        let yuv = packing
+            .map(|packing| rawvideo::Frame::new(w, h, packing.kind(), packing.bit_depth()).map(|frame| (packing, frame)))
+            .transpose()
+            .map_err(|e| ExportError::Encode(e.to_string()))?;
+        Ok(Box::new(UncompressedEncoder { layout, w, h, rate, yuv }) as Box<dyn VideoEncoder>)
+    })
 }
 
 /// AAC-LC (our encoder), 320 kbps stereo by default.
@@ -127,7 +245,7 @@ pub(crate) fn aac_factory(_format: Format, sample_rate: u32, channels: u32, s: &
     )
 }
 
-/// ProRes 422 encoder (HQ unless the settings pick another flavour): sRGB/709 RGBA8 → 10-bit limited-range BT.709 4:2:2.
+/// ProRes 422 encoder (HQ unless the settings pick another flavour): encoded floats → 10-bit limited-range 4:2:2.
 struct ProResEncoder {
     enc: craft_video::prores::Encoder,
     profile: craft_video::prores::Profile,
@@ -209,7 +327,7 @@ pub fn dnx_profile(name: &str) -> craft_video::dnx::Profile {
     }
 }
 
-/// DNxHR encoder (RGBA8 or HDR floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
+/// DNxHR encoder (RGBA8 or encoded floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
 /// LB/SQ/HQ, 10-bit for HQX).
 struct DnxEncoder {
     enc: craft_video::dnx::Encoder,
@@ -487,11 +605,18 @@ impl VideoEncoder for H264Encoder {
     }
 }
 
-/// Slices per H.264 picture: one per four macroblock rows. The encoder's default follows the core
-/// count, which would make the stream (and every decoded picture) depend on the machine; this is
-/// what it picks on a machine with enough cores.
+/// The most slices a picture may have. Hardware H.264 decoders reached through FFmpeg's DXVA2 and
+/// D3D11VA paths keep at most 32 slices per picture and drop the rest, which shows as a green or
+/// rainbow band at the bottom of the frame (#5668).
+pub(crate) const H264_MAX_SLICES: usize = 32;
+
+/// Slices per H.264 picture: one per four macroblock rows, at most [`H264_MAX_SLICES`]. The
+/// encoder's default follows the core count, which would make the stream (and every decoded
+/// picture) depend on the machine; this is what it picks on a machine with enough cores. From
+/// 2048 lines up the cap leaves fewer slices, so less slice-level parallelism (frame-level
+/// parallelism is #3198).
 pub(crate) fn h264_slices(height: u32) -> usize {
-    (height.div_ceil(16) as usize).div_ceil(4).max(1)
+    (height.div_ceil(16) as usize).div_ceil(4).clamp(1, H264_MAX_SLICES)
 }
 
 pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
@@ -512,6 +637,7 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
         BitrateMode::Cbr => craft_video::h264::RateControl::Cbr { kbps },
         // the encoder clamps to 0..=51; a NaN from a hand-edited preset becomes the default
         BitrateMode::Crf => craft_video::h264::RateControl::Crf(if s.crf.is_finite() { s.crf } else { DEFAULT_CRF }),
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("the software H.264 encoder does not support CQP: choose CBR, VBR or CRF".into()))),
         _ => craft_video::h264::RateControl::Vbr { target_kbps: kbps, max_kbps: max },
     };
     cfg.pass = match &s.h264_pass {
@@ -548,4 +674,31 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
             })
             .map_err(|e| ExportError::Encode(e.to_string())),
     )
+}
+
+#[cfg(test)]
+mod mjpeg_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn mjpeg_packet_timing_and_quality_clamp_stay_in_the_adapter() {
+        for rate in [FrameRate::FPS_24, FrameRate::FPS_29_97] {
+            for (requested, clamped) in [(0, 1), (75, 75), (255, 100)] {
+                let settings = ExportSettings { quality: requested, ..Default::default() };
+                let mut encoder = mjpeg_factory(Format::Mjpeg, 1, 1, rate, &settings).unwrap().unwrap();
+                assert_eq!(encoder.timescale(), rate.num as u32);
+                let rgba = [25, 80, 195, 123];
+                for index in [0, 1, 99] {
+                    let packets = encoder.encode(&EncoderFrame { width: 1, height: 1, rgba: &rgba, hdr: None, index }).unwrap();
+                    assert_eq!(packets.len(), 1);
+                    let packet = &packets[0];
+                    assert!(packet.key);
+                    assert_eq!(packet.duration, rate.den as u32);
+                    assert_eq!(packet.composition_offset, 0);
+                    assert_eq!(packet.data, mjpeg::encode(&rgba, 1, 1, clamped).unwrap());
+                }
+                assert!(encoder.flush().unwrap().is_empty());
+            }
+        }
+    }
 }
