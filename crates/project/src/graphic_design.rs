@@ -140,9 +140,10 @@ pub struct StyleRun {
 }
 
 /// The style of character `i`: every run that covers it, later runs over earlier ones (what
-/// [`apply_char_style`] left there); empty where nothing was set.
+/// [`apply_char_style`] left there); empty where nothing was set. A zero-length run at `0..0`
+/// carries the preserved typing style when the text is temporarily empty.
 pub fn char_style_at(runs: &[StyleRun], i: usize) -> CharStyle {
-    runs.iter().filter(|r| r.start <= i && i < r.end).fold(CharStyle::default(), |acc, r| acc.merged(&r.style))
+    runs.iter().filter(|r| (r.start <= i && i < r.end) || (i == 0 && r.start == 0 && r.end == 0)).fold(CharStyle::default(), |acc, r| acc.merged(&r.style))
 }
 
 /// Per-character styles of a text of `n` characters.
@@ -178,6 +179,10 @@ pub fn normalize_runs(runs: &[StyleRun], n: usize) -> Vec<StyleRun> {
 
 /// Merge `style` into characters `start..end` of a text of `n` characters.
 pub fn apply_char_style(runs: &[StyleRun], n: usize, start: usize, end: usize, style: &CharStyle) -> Vec<StyleRun> {
+    if n == 0 {
+        let merged = char_style_at(runs, 0).merged(style);
+        return if merged.is_empty() { Vec::new() } else { vec![StyleRun { start: 0, end: 0, style: merged }] };
+    }
     let mut v = expand(runs, n);
     for c in v.iter_mut().take(end.min(n)).skip(start.min(n)) {
         *c = c.merged(style);
@@ -210,7 +215,8 @@ pub fn clear_char_style(runs: &[StyleRun], n: usize, start: usize, end: usize) -
 
 /// Keep runs on their characters when `old` text becomes `new` (one contiguous replacement:
 /// common prefix and suffix are kept; inserted characters take the style of the character before
-/// the insertion point, or after it at the very start).
+/// the insertion point, or after it at the very start). Deleting all text preserves the deleted
+/// text's style as a `0..0` run so typing again keeps the graphic's formatting.
 pub fn adjust_runs(old: &str, new: &str, runs: &[StyleRun]) -> Vec<StyleRun> {
     if runs.is_empty() || old == new {
         return runs.to_vec();
@@ -221,8 +227,12 @@ pub fn adjust_runs(old: &str, new: &str, runs: &[StyleRun]) -> Vec<StyleRun> {
     let max_suf = a.len().min(b.len()) - pre;
     let suf = a.iter().rev().zip(b.iter().rev()).take(max_suf).take_while(|(x, y)| x == y).count();
     let v = expand(runs, a.len());
+    if b.is_empty() {
+        let kept = v.first().cloned().unwrap_or_else(|| char_style_at(runs, 0));
+        return if kept.is_empty() { Vec::new() } else { vec![StyleRun { start: 0, end: 0, style: kept }] };
+    }
     let inserted = b.len() - pre - suf;
-    let fill = if pre > 0 { v[pre - 1].clone() } else { v.get(a.len() - suf).cloned().unwrap_or_default() };
+    let fill = if pre > 0 { v[pre - 1].clone() } else { v.get(a.len() - suf).or_else(|| v.first()).cloned().unwrap_or_else(|| char_style_at(runs, 0)) };
     let mut out: Vec<CharStyle> = v[..pre].to_vec();
     out.extend(std::iter::repeat_n(fill, inserted));
     out.extend_from_slice(&v[a.len() - suf..]);
@@ -625,6 +635,15 @@ mod tests {
         assert_eq!((b[0].start, b[0].end), (6, 21));
         // deleting the styled word removes the run
         assert!(adjust_runs("Hello World", "Hello ", &r).is_empty());
+        // deleting all text keeps its style for subsequent typing, and replacing all text keeps it too
+        let full = vec![StyleRun { start: 0, end: 5, style: bold() }];
+        let empty = adjust_runs("Hello", "", &full);
+        assert_eq!(empty, vec![StyleRun { start: 0, end: 0, style: bold() }]);
+        assert_eq!(char_style_at(&empty, 0), bold());
+        let retyped = adjust_runs("", "World", &empty);
+        assert_eq!(retyped, vec![StyleRun { start: 0, end: 5, style: bold() }]);
+        let replaced = adjust_runs("Hello", "World", &full);
+        assert_eq!(replaced, vec![StyleRun { start: 0, end: 5, style: bold() }]);
         // runs normalise and clamp
         let n = normalize_runs(&[StyleRun { start: 5, end: 50, style: bold() }, StyleRun { start: 0, end: 5, style: bold() }], 8);
         assert_eq!(n, vec![StyleRun { start: 0, end: 8, style: bold() }]);
