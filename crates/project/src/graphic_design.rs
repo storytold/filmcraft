@@ -140,10 +140,14 @@ pub struct StyleRun {
 }
 
 /// The style of character `i`: every run that covers it, later runs over earlier ones (what
-/// [`apply_char_style`] left there); empty where nothing was set. A zero-length run at `0..0`
-/// carries the preserved typing style when the text is temporarily empty.
+/// [`apply_char_style`] left there); empty where nothing was set.
 pub fn char_style_at(runs: &[StyleRun], i: usize) -> CharStyle {
-    runs.iter().filter(|r| (r.start <= i && i < r.end) || (i == 0 && r.start == 0 && r.end == 0)).fold(CharStyle::default(), |acc, r| acc.merged(&r.style))
+    runs.iter().filter(|r| r.start <= i && i < r.end).fold(CharStyle::default(), |acc, r| acc.merged(&r.style))
+}
+
+/// The preserved typing style carried by zero-length `0..0` runs while the text is empty.
+pub fn empty_text_style(runs: &[StyleRun]) -> CharStyle {
+    runs.iter().filter(|r| r.start == 0 && r.end == 0).fold(CharStyle::default(), |acc, r| acc.merged(&r.style))
 }
 
 /// Per-character styles of a text of `n` characters.
@@ -180,7 +184,7 @@ pub fn normalize_runs(runs: &[StyleRun], n: usize) -> Vec<StyleRun> {
 /// Merge `style` into characters `start..end` of a text of `n` characters.
 pub fn apply_char_style(runs: &[StyleRun], n: usize, start: usize, end: usize, style: &CharStyle) -> Vec<StyleRun> {
     if n == 0 {
-        let merged = char_style_at(runs, 0).merged(style);
+        let merged = empty_text_style(runs).merged(style);
         return if merged.is_empty() { Vec::new() } else { vec![StyleRun { start: 0, end: 0, style: merged }] };
     }
     let mut v = expand(runs, n);
@@ -228,11 +232,11 @@ pub fn adjust_runs(old: &str, new: &str, runs: &[StyleRun]) -> Vec<StyleRun> {
     let suf = a.iter().rev().zip(b.iter().rev()).take(max_suf).take_while(|(x, y)| x == y).count();
     let v = expand(runs, a.len());
     if b.is_empty() {
-        let kept = v.first().cloned().unwrap_or_else(|| char_style_at(runs, 0));
+        let kept = v.first().cloned().unwrap_or_else(|| empty_text_style(runs));
         return if kept.is_empty() { Vec::new() } else { vec![StyleRun { start: 0, end: 0, style: kept }] };
     }
     let inserted = b.len() - pre - suf;
-    let fill = if pre > 0 { v[pre - 1].clone() } else { v.get(a.len() - suf).or_else(|| v.first()).cloned().unwrap_or_else(|| char_style_at(runs, 0)) };
+    let fill = if pre > 0 { v[pre - 1].clone() } else { v.get(a.len() - suf).or_else(|| v.first()).cloned().unwrap_or_else(|| empty_text_style(runs)) };
     let mut out: Vec<CharStyle> = v[..pre].to_vec();
     out.extend(std::iter::repeat_n(fill, inserted));
     out.extend_from_slice(&v[a.len() - suf..]);
@@ -639,7 +643,8 @@ mod tests {
         let full = vec![StyleRun { start: 0, end: 5, style: bold() }];
         let empty = adjust_runs("Hello", "", &full);
         assert_eq!(empty, vec![StyleRun { start: 0, end: 0, style: bold() }]);
-        assert_eq!(char_style_at(&empty, 0), bold());
+        assert_eq!(empty_text_style(&empty), bold());
+        assert_eq!(char_style_at(&empty, 0), CharStyle::default());
         let retyped = adjust_runs("", "World", &empty);
         assert_eq!(retyped, vec![StyleRun { start: 0, end: 5, style: bold() }]);
         let replaced = adjust_runs("Hello", "World", &full);
