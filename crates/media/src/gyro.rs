@@ -327,7 +327,9 @@ impl GyroTrack {
 
     /// The smoothed orientation at video time `t`: the boxcar mean of the track's heading,
     /// pitch and roll over `±window` seconds around it, rebuilt with [`ref_from_angles`] —
-    /// the reference every FlowState-style mode is built from.
+    /// the single-stage filter; the FlowState modes' references now come from
+    /// [`smoothed_cascade`], whose first stage computes this mean vectorised over the
+    /// whole track instead.
     ///
     /// The mean runs in angle space, not over the quaternions: the chordal quaternion mean
     /// tears on a pan longer than a hemisphere (the double cover splits the samples across
@@ -380,11 +382,12 @@ impl GyroTrack {
     /// The cascade-smoothed reference at video time `t`: the two-stage filter Studio's
     /// stabilization runs (`GetMultipleStabilizerRawQuat` + the aligned composition) —
     /// a wide boxcar over the track's angles for the trajectory, then a narrow one over
-    /// what the wide window left (its residual), the two composed in angle space. Both
-    /// windows are ± seconds. The lookup slerps between the bracketing stored references,
-    /// the way [`orientation_at`] slerps the live ones: a nearest pick would step the
-    /// correction `C = S·q⁻¹` in 10 ms jumps, and that is exactly the quantity the
-    /// residual metric measures.
+    /// the first stage's output, each low-passing what the previous passed, so the
+    /// composite attenuates at least as much as either window alone. Both windows are
+    /// ± seconds. The lookup slerps between the bracketing stored references, the way
+    /// [`orientation_at`] slerps the live ones: a nearest pick would step the correction
+    /// `C = S·q⁻¹` in 10 ms jumps, and that is exactly the quantity the residual metric
+    /// measures.
     pub fn smoothed_cascade(&self, t: f64, wide: f64, narrow: f64) -> Quat {
         let n = self.orientations.len();
         if n == 0 {
@@ -490,51 +493,31 @@ impl GyroTrack {
         let half_w = ((wide / dt).floor() as isize).max(1);
         let half_n = ((narrow / dt).floor() as isize).max(1);
         // stage 1: the wide window's trajectory reference at every sample, its angles kept
-        // to compose stage 2's residual onto them
+        // for stage 2 to run over
         let mut s1h = vec![0.0f64; n];
         let mut s1p = vec![0.0f64; n];
         let mut s1r = vec![0.0f64; n];
-        let mut s1: Vec<Quat> = Vec::with_capacity(n);
         for c in 0..n {
             let ci = c as isize;
-            let h = window_mean(&ph, ci, half_w, n);
-            let p = window_mean(&pp, ci, half_w, n);
-            let r = window_mean(&pr, ci, half_w, n);
-            s1h[c] = h;
-            s1p[c] = p;
-            s1r[c] = r;
-            s1.push(ref_from_angles(h, p, r, up, right, forward));
+            s1h[c] = window_mean(&ph, ci, half_w, n);
+            s1p[c] = window_mean(&pp, ci, half_w, n);
+            s1r[c] = window_mean(&pr, ci, half_w, n);
         }
-        // stage 2's material: the residual the wide window left, unwrapped the same way
-        let mut eh = vec![0.0f64; n];
-        let mut ep = vec![0.0f64; n];
-        let mut er = vec![0.0f64; n];
-        let mut prev = 0.0f64;
-        for i in 0..n {
-            let e = quat_mul(quat_inv(s1[i]), to_f64(self.orientations[i]));
-            let mut h = heading_of(e, up, right, forward);
-            if i > 0 {
-                while h - prev > pi {
-                    h -= tau;
-                }
-                while h - prev < -pi {
-                    h += tau;
-                }
-            }
-            eh[i] = h;
-            ep[i] = pitch_of(e, up);
-            er[i] = roll_of(e, up);
-            prev = h;
-        }
-        let (eph, epp, epr) = (prefix_sums(&eh), prefix_sums(&ep), prefix_sums(&er));
-        // the composition and the correction magnitude
+        // stage 2: the narrow window over the wide stage's output — the aligned chain
+        // Studio's multi-stabilizer runs (`GetMultipleStabilizerRawQuat` +
+        // `SetMultiInsStabilizerAligned`), each stage low-passing what the previous one
+        // passed, so the composite attenuates at least as much as either window alone
+        // (|W·N| ≤ min(|W|, |N|) pointwise). The residual composition — stage 1 plus the
+        // narrow-smoothed `S⁻¹·q` — was the first reading; it pulls the reference back
+        // toward the live camera by exactly the wide window's own lag, which cancels FPV's
+        // reach over a step it can still see and lets the walk bob back into the view.
+        let (s1hp, s1pp, s1rp) = (prefix_sums(&s1h), prefix_sums(&s1p), prefix_sums(&s1r));
+        // the composed reference and the correction magnitude
         let mut acc = 0.0f64;
         for c in 0..n {
             let ci = c as isize;
-            let dh = window_mean(&eph, ci, half_n, n);
-            let dp = window_mean(&epp, ci, half_n, n);
-            let dr = window_mean(&epr, ci, half_n, n);
-            let s = ref_from_angles(s1h[c] + dh, s1p[c] + dp, s1r[c] + dr, up, right, forward);
+            let s =
+                ref_from_angles(window_mean(&s1hp, ci, half_n, n), window_mean(&s1pp, ci, half_n, n), window_mean(&s1rp, ci, half_n, n), up, right, forward);
             tables.refs.push(s);
             let corr = quat_mul(s, quat_inv(to_f64(self.orientations[c])));
             acc += (2.0 * corr[0].abs().min(1.0).acos()).to_degrees();

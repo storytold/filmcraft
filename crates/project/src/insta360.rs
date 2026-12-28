@@ -52,6 +52,14 @@ pub const PITCH_LIMIT: f32 = 89.0;
 /// a looser one — drone footage keeps its motion, only the shake comes out.
 const STAB_WINDOW_S: f64 = 2.0;
 const FPV_WINDOW_S: f64 = 3.0;
+/// The cascade's second (narrow) window in seconds (±): Studio runs its stabilizer
+/// aligned in stages — a wide one for the trajectory, a narrow one over its output for
+/// the residual shake — and our single boxcar is one stage of that. The narrow window
+/// keeps only the shake the wide one still passes, so the composite is smoother than
+/// either window alone (|W·N| ≤ min(|W|, |N|) pointwise); ±0.4 s is the old single-stage
+/// value re-purposed as the residual filter, and the measured target it serves is the
+/// ≤1.5° std the real recording's cascade must reach (I360.28d).
+const NARROW_WINDOW_S: f64 = 0.4;
 /// Tilt Recovery: the seconds a tilt held off the first frame's takes to recover to it.
 const TILT_RECOVERY_S: f64 = 2.0;
 /// The pitch band (radians) a tilt counts as back at the anchor's within.
@@ -193,18 +201,18 @@ impl Insta360Interpret {
         let anchor_heading = heading_of(gyro.orientation_at(0.0), up, right, forward);
         // 1. the motion reference the stabilization type builds (FlowState's modes)
         let mut s = match (self.flowstate, self.stab_mode) {
-            (true, StabMode::Standard) => gyro.smoothed(t, STAB_WINDOW_S),
-            (true, StabMode::Advanced) => level(gyro.smoothed(t, STAB_WINDOW_S)),
-            (true, StabMode::Fpv) => gyro.smoothed(t, FPV_WINDOW_S),
+            (true, StabMode::Standard) => gyro.smoothed_cascade(t, STAB_WINDOW_S, NARROW_WINDOW_S),
+            (true, StabMode::Advanced) => level(gyro.smoothed_cascade(t, STAB_WINDOW_S, NARROW_WINDOW_S)),
+            (true, StabMode::Fpv) => gyro.smoothed_cascade(t, FPV_WINDOW_S, NARROW_WINDOW_S),
             // Tilt Recovery: the smoothed heading and roll, the pitch eased back to the
             // first frame's over the recovery time
             (true, StabMode::TiltRecovery) => {
-                let s2 = gyro.smoothed(t, STAB_WINDOW_S);
+                let s2 = gyro.smoothed_cascade(t, STAB_WINDOW_S, NARROW_WINDOW_S);
                 let p = self.tilt_recovery_pitch(gyro, t, up);
                 ref_from_angles(heading_of(s2, up, right, forward), p, roll_of(s2, up), up, right, forward)
             }
             // Jitter: half of the correction — the recording's average shake rides along
-            (true, StabMode::Jitter) => quat_slerp(q, gyro.smoothed(t, STAB_WINDOW_S), JITTER_KEEP),
+            (true, StabMode::Jitter) => quat_slerp(q, gyro.smoothed_cascade(t, STAB_WINDOW_S, NARROW_WINDOW_S), JITTER_KEEP),
             _ => q,
         };
         // 2. Direction Lock: the heading holds at the first frame's, the tilt and roll of
