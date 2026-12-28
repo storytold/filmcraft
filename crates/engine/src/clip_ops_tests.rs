@@ -217,6 +217,9 @@ fn copied_look(s: &mut Session) -> (TrackItem, TrackItem) {
     scale.put_keyframe(from.source_out(), filmcraft_project::ParamValue::Float(200.0));
     s.project = std::sync::Arc::new(p);
     select(s, &[a]);
+    // The mask added above is still the selected mask, and a selected mask is what Copy
+    // takes (#6412): drop it so Copy takes the clip and its attributes.
+    s.state.selected_mask = None;
     s.execute("edit.copy", json!({})).unwrap();
     select(s, &[b]);
     (clip(s, a), clip(s, b))

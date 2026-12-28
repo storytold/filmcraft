@@ -159,6 +159,10 @@ fn open_paste_attributes(d: &mut Driver) -> (u64, u64) {
 
 fn copy_and_open(d: &mut Driver, source: u64, target: u64) {
     d.exec("timeline.select", json!({"clips": [source]}));
+    // A selected mask on the source clip is now what Copy takes (#6412), which
+    // would leave the clip clipboard empty for Paste Attributes; this helper
+    // copies the clip and its attributes, so drop the mask selection first.
+    d.app().session.state.selected_mask = None;
     d.exec("edit.copy", json!({}));
     d.exec("timeline.select", json!({"clips": [target]}));
     d.menu("edit.pasteAttributes");

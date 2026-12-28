@@ -306,3 +306,29 @@ fn ctrl_c_then_ctrl_v_pastes_clips_not_lingering_files() {
     assert_eq!(d.clips().iter().filter(|c| c.0 == 'V' && c.3 == first.3).count(), n + 1);
     assert!(!d.clips().iter().any(|c| c.3.contains("stale")));
 }
+
+/// A mask copy has no clip names to offer, but it must still claim the system clipboard:
+/// an image copied elsewhere before the mask copy is stale, so Ctrl+V pastes the mask
+/// rather than importing that image (#6412).
+#[test]
+fn mask_copy_claims_the_system_clipboard_so_paste_lands_the_mask() {
+    let mut d = Driver::demo("mask-copy");
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    let first = d.clips().into_iter().find(|c| c.0 == 'V' && c.1 == 0).unwrap();
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [first.2]}}));
+    d.exec("masks.add", json!({"clip": first.2, "effect": "opacity", "shape": "ellipse"}));
+    assert!(d.app().session.state.selected_mask.is_some(), "the new mask is selected");
+    d.image();
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy"}));
+    assert!(d.app().session.state.mask_clipboard.is_some(), "the mask was copied");
+    assert!(ClipboardHandle::of(&d.harness.ctx).holds_ours(), "mask copy claimed the system clipboard");
+    let opacity_masks = |d: &mut Driver| {
+        let q = d.app().session.active_sequence().unwrap().clone();
+        let it = q.video_tracks[0].items.iter().find(|c| c.id.0 == first.2).unwrap();
+        it.effects.iter().find(|e| e.effect == "opacity").map(|e| e.masks.len()).unwrap_or(0)
+    };
+    let before = opacity_masks(&mut d);
+    d.ctrl_v_with_text();
+    assert_eq!(opacity_masks(&mut d), before + 1, "Paste lands the copied mask");
+    assert!(!d.clips().iter().any(|c| c.3.contains("Pasted Image")), "the stale external image is not imported");
+}
