@@ -2388,5 +2388,9 @@ fn a_group_of_frames_longer_than_the_audio_window_is_written_whole() {
     let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
     let src = filmcraft_codecs::open_bytes("slow.mp4", bytes).unwrap();
     assert!(src.info().audio().is_some(), "the sound was written");
+    for window in 0..4 {
+        let audio = src.audio(window * 480_000, 480_000, 48_000).unwrap();
+        assert!(audio.channels.iter().flatten().any(|v| v.abs() > 0.001), "missing tone in window {window}");
+    }
     assert!((src.info().duration.seconds() - 40.0).abs() < 1.0, "all 40 s: {}", src.info().duration.seconds());
 }

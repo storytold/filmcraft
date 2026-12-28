@@ -479,6 +479,11 @@ impl Exporter {
         while at < until {
             at = at.saturating_add(window).min(until);
             let pcm = timed(Stage::Audio, || self.audio.as_mut().and_then(|a| a.pull(at, sources)));
+            // The encoder has already advanced. Retrying this batch would duplicate
+            // packets, so stop before writing silence for a source that is still loading.
+            if filmcraft_media::pending::take() {
+                return Err(ExportError::Encode("audio source not ready while writing an interleave window".into()));
+            }
             timed(Stage::Audio, || self.write_audio(pcm))?;
         }
         Ok(())
