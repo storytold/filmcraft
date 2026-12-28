@@ -2,7 +2,6 @@
 //! the left; the Media File settings in the middle (File Name, Location, Preset, Format, then the
 //! Video, Audio, Multiplexer, Captions, Effects and Metadata sections); the preview, Range,
 //! Scaling, the Summary with the estimated file size, and Send to Queue / Export on the right.
-//! Also the Preset Manager (Preset ▸ More presets…) and the header's Quick Export popup.
 //!
 //! Every setting lives in [`ExportUi`] (serde, `ui.inspect` / `ui.set {"export": {…}}`) and every
 //! action runs an engine command (`file.exportMedia`, `export.queue.*`, `export.presets.*`,
@@ -11,20 +10,13 @@
 //! Automation ids: `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
-//! `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`,
-//! `export.queue.start|stop|clear`, `export.queue.item.<id>` and `….<id>.<up|down|cancel|retry|remove>`;
-//! Preset Manager: `presetManager.search`, `presetManager.favoritesOnly`,
-//! `presetManager.item.<name>`, `presetManager.favorite.<name>`, `presetManager.saveName`,
-//! `presetManager.save`, `presetManager.delete`, `presetManager.import`, `presetManager.export`,
-//! `presetManager.ok`, `presetManager.cancel`; Quick Export: `quickExport.path` (the file name),
-//! `quickExport.location` (the folder; opens the save dialog), `quickExport.preset.<name>`,
-//! `quickExport.go`, `quickExport.close`.
-
-use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
+//! `export.captions.warning` and `export.captions.burn` when the selected range would omit captions,
+//! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
+//! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`.
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
-    Placement, SampleFormat, Scaling, TextOverlay, builtin_presets, format_bytes,
+    Placement, SampleFormat, Scaling, TextOverlay, UncompressedPixelFormat, builtin_presets, format_bytes,
 };
 use filmcraft_engine::time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
@@ -32,26 +24,22 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
-use crate::native_dialogs::FileDialog;
-use crate::theme::Tokens;
 
-mod presets;
+pub(crate) mod presets;
 mod preview;
 mod queue;
 mod quick;
 mod settings;
 
-use presets::preset_manager;
 #[cfg(test)]
 pub(crate) use preview::RANGES;
 use preview::preview_column;
+pub(crate) use preview::{preview_bounds, preview_command};
 use queue::queue_column;
 pub use quick::quick_export;
 #[cfg(test)]
 pub(crate) use settings::PARS;
 use settings::settings_column;
-#[cfg(test)]
-use settings::{MAX_LOCATION_DISPLAY_BYTES, location_tail};
 
 /// Export mode state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +51,9 @@ pub struct ExportUi {
     /// File name without extension, and the folder.
     pub file_name: String,
     pub location: String,
+    /// Whether the displayed folder still follows the default.
+    #[serde(skip)]
+    pub(crate) location_uses_default: bool,
     /// `entire` | `inOut` | `workArea` | `custom`.
     pub range: String,
     pub custom_start: f64,
@@ -71,16 +62,58 @@ pub struct ExportUi {
     pub open_sections: Vec<String>,
     /// The sequence the file name was taken from.
     pub for_sequence: Option<u64>,
-    /// Preset Manager (None = closed).
-    pub manager: Option<PresetManager>,
     /// Quick Export popup.
     pub quick_open: bool,
     pub quick_path: String,
+    #[serde(skip)]
+    pub(crate) quick_folder_uses_default: bool,
+    /// The default folder last worked out and what it came from (the preference and the project
+    /// path), so the per-frame sync does not touch the filesystem again until either changes.
+    #[serde(skip)]
+    pub(crate) default_dir: Option<((String, Option<String>), std::path::PathBuf)>,
     pub quick_preset: String,
     /// The sequence and its In/Out marks the Range was last chosen for: when either changes, the
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
     /// the state, so a `ui.set` of other export fields keeps it (and a chosen Range stays).
     pub range_for: Option<(u64, Option<i64>, Option<i64>)>,
+    /// The Export page's render queue selection.
+    #[serde(skip)]
+    pub queue_selection: craft::behavior::Selection<craft::timeline::ui::RenderItemId>,
+    /// The open Preset Manager's dialog id.
+    #[serde(skip)]
+    pub(super) manager_dialog: Option<egui::Id>,
+    /// The preset picker's state.
+    #[serde(skip)]
+    picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
+}
+/// A text value that cannot be committed blank.
+#[derive(Clone)]
+pub(super) struct NonBlank;
+
+impl craft::behavior::Codec for NonBlank {
+    type Value = String;
+
+    fn format(&self, value: &String) -> String {
+        value.clone()
+    }
+
+    fn parse(&self, text: &str, _start: &String) -> Result<String, craft::behavior::NotAValue> {
+        if text.trim().is_empty() { Err(craft::behavior::NotAValue) } else { Ok(text.to_owned()) }
+    }
+
+    fn applies_as_typed(&self, text: &str) -> bool {
+        !text.trim().is_empty()
+    }
+}
+
+impl ExportUi {
+    /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
+    /// picker): a `ui.set` patch replaces the state through JSON, which leaves these out.
+    pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
+        self.queue_selection = old.queue_selection;
+        self.manager_dialog = old.manager_dialog;
+        self.picker = old.picker;
+    }
 }
 
 impl Default for ExportUi {
@@ -91,46 +124,26 @@ impl Default for ExportUi {
             settings: preset,
             file_name: String::new(),
             location: String::new(),
+            location_uses_default: false,
             range: "entire".into(),
             custom_start: 0.0,
             custom_end: 10.0,
             open_sections: vec!["video".into(), "audio".into()],
             for_sequence: None,
-            manager: None,
             quick_open: false,
             quick_path: String::new(),
+            quick_folder_uses_default: false,
+            default_dir: None,
             quick_preset: String::new(),
             range_for: None,
+            queue_selection: Default::default(),
+            manager_dialog: None,
+            picker: Default::default(),
         }
     }
-}
-
-/// The Preset Manager dialog.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct PresetManager {
-    pub query: String,
-    pub favorites_only: bool,
-    pub selected: String,
-    pub save_name: String,
 }
 
 pub const CUSTOM: &str = "Custom";
-
-/// Collected automation ids (registered after drawing, so widgets can borrow the app freely).
-#[derive(Default)]
-struct Reg(Vec<(String, Rect, String)>);
-
-impl Reg {
-    fn add(&mut self, id: impl Into<String>, r: Rect, label: impl Into<String>) {
-        self.0.push((id.into(), r, label.into()));
-    }
-    fn flush(self, app: &mut FilmcraftApp) {
-        for (id, r, l) in self.0 {
-            app.auto.add(&id, r, &l);
-        }
-    }
-}
 
 fn settings_json(s: &ExportSettings) -> Value {
     serde_json::to_value(s).unwrap_or_default()
@@ -151,11 +164,17 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     }
 }
 
+/// The name that will be used on disk, shared by the path and the settings preview.
+fn output_file_name(ex: &ExportUi) -> String {
+    // The user picks the folder in Location; the name must stay one component.
+    let name = filmcraft_engine::export_tools::file_safe(&ex.file_name);
+    format!("{name}.{}", ex.settings.extension())
+}
+
 /// Full output path of the current settings.
 pub fn output_path(ex: &ExportUi) -> String {
-    let name = if ex.file_name.trim().is_empty() { "Export" } else { ex.file_name.trim() };
     let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
-    let file = format!("{name}.{}", ex.settings.extension());
+    let file = output_file_name(ex);
     if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
 }
 
@@ -170,14 +189,30 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
     p
 }
 
+/// [`filmcraft_engine::export_tools::default_export_dir`], worked out again only when the
+/// preference or the project path changes (it can stat `~/Movies`, and this runs every frame).
+pub(crate) fn default_dir(app: &mut FilmcraftApp) -> std::path::PathBuf {
+    let key = (app.session.prefs.general.default_output_folder.clone(), app.session.path.clone());
+    if let Some((cached, dir)) = &app.ui.export.default_dir
+        && *cached == key
+    {
+        return dir.clone();
+    }
+    let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
+    app.ui.export.default_dir = Some((key, dir.clone()));
+    dir
+}
+
 fn sync_sequence(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {
-        app.ui.export.file_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
+        app.ui.export.file_name =
+            filmcraft_engine::export_tools::file_safe(&app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into()));
         app.ui.export.for_sequence = Some(seq.0);
     }
-    if app.ui.export.location.is_empty() {
-        app.ui.export.location = filmcraft_engine::export_tools::default_export_dir(&app.session).to_string_lossy().to_string();
+    if app.ui.export.location_uses_default || app.ui.export.location.trim().is_empty() {
+        app.ui.export.location = default_dir(app).to_string_lossy().into_owned();
+        app.ui.export.location_uses_default = true;
     }
     // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.
     // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays.
@@ -189,60 +224,103 @@ fn sync_sequence(app: &mut FilmcraftApp) {
     }
 }
 
-pub(super) fn active_export_job(app: &FilmcraftApp) -> Option<filmcraft_engine::Job> {
-    app.session
-        .jobs
-        .iter()
-        .find(|j| !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed) && (j.label.starts_with("Export") || j.label.starts_with("Quick Export")))
-        .cloned()
-}
-
+/// Export and Quick Export wait for the queue: two encodes at once would compete for the machine.
 pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
-    active_export_job(app).is_some() || app.session.export_queue.is_active()
+    crate::jobs::running_export(app).is_some() || app.session.export_queue.is_active()
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let left = Rect::from_min_size(rect.min, vec2(300.0, rect.height()));
-    let right = Rect::from_min_max(pos2(rect.max.x - (rect.width() * 0.4).clamp(360.0, 640.0), rect.min.y), rect.max);
-    let mid = Rect::from_min_max(pos2(left.max.x + 4.0, rect.min.y), pos2(right.min.x - 4.0, rect.max.y));
-    for r in [left, mid, right] {
-        ui.painter().rect_filled(r, t.radius, t.panel_bg);
+/// The settings, the range and Send to Queue lock only while an Export runs (#2670). A queued
+/// item keeps its own copy of the settings and the project, so more can be queued while the queue
+/// encodes (#4040).
+pub(super) fn are_settings_locked(app: &FilmcraftApp) -> bool {
+    crate::jobs::running_export(app).is_some()
+}
+
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    use craft::behavior::ColumnWidth;
+    use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::layout_components::{Grid, Stack};
+    use craft::ui::sections::Panel;
+    use craft::ui::style::SurfaceKind;
+
+    let sequence = app.session.state.active_sequence;
+    if sequence.is_some() {
+        sync_sequence(app);
     }
-    let Some(seq_id) = app.session.state.active_sequence else {
-        crate::dock::placeholder(ui, mid, &t, tl!("Open a sequence to export"));
-        queue_column(app, ui, left);
-        return;
-    };
-    sync_sequence(app);
     let before = settings_json(&app.ui.export.settings);
-    queue_column(app, ui, left);
-    settings_column(app, ui, mid);
-    preview_column(app, ui, right, seq_id);
-    // editing any setting turns the preset into "Custom"
-    if settings_json(&app.ui.export.settings) != before
+    let locked = are_settings_locked(app);
+    // Production's shares at a desktop window: a narrow Destinations sidebar, the preview column two fifths of the page.
+    // In a narrow window the sidebar stays a dock column wide, as production's fixed sidebar did, so its queue
+    // buttons keep their labels.
+    let sidebar = {
+        let env = craft::ui::runtime::env::Env::of(ui);
+        craft::ui::contract::LeastWidth::DockColumn.points(craft::ui::style::StyleCx::of_env(ui.ctx(), &env).tokens)
+    };
+    // In a narrow window the settings form gives way, cut at its pane's edge, and the preview keeps its column, as
+    // production's did.
+    let columns = vec![ColumnWidth::fill_at_least(2.0, sidebar), ColumnWidth::fill(3.8).giving_way(), ColumnWidth::fill(4.0)];
+    // The three panes stand apart as the edit page's docked panels do, a pane gap of the window's background between them.
+    Grid::of_columns(columns).gap(Gap::Pane).fill().show(ui, |ui, _| {
+        // The sidebar holds still, as production's: only the queue's list scrolls, and its Start Queue, Stop and Clear
+        // Finished stand at the sidebar's foot.
+        Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
+        // The settings and the preview stand off their panes' edges as production's did (14 px): the control pad
+        // inside the panel's own.
+        Panel::new(tl!("Media File")).enabled(!locked).show(ui, |ui, _| {
+            if sequence.is_some() {
+                Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| settings_column(app, ui));
+            } else {
+                super::empty_state(tl!("Open a sequence to export")).show(ui);
+            }
+        });
+        Panel::new(tl!("Preview")).show(ui, |ui, _| {
+            if let Some(seq_id) = sequence {
+                Stack::new().pad(Pad::Control).fill().show(ui, |ui, _| preview_column(app, ui, seq_id));
+            }
+        });
+    });
+    if sequence.is_some()
+        && settings_json(&app.ui.export.settings) != before
         && app.ui.export.preset != CUSTOM
         && app.session.export_presets.find(&app.ui.export.preset).is_none_or(|p| settings_json(&p.settings) != settings_json(&app.ui.export.settings))
     {
         app.ui.export.preset = CUSTOM.into();
     }
-    preset_manager(app, ui.ctx());
-    if app.session.export_queue.is_active() || app.session.jobs.iter().any(|j| !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)) {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-    }
 }
 
 #[cfg(test)]
-mod location_tests {
+mod mkv_ui_tests {
     use super::*;
 
+    /// Picking Matroska for each video format it supports names the output `.mkv`.
     #[test]
-    fn location_tail_is_bounded_and_keeps_utf8_intact() {
-        let input = format!("/{}終", "é".repeat(MAX_LOCATION_DISPLAY_BYTES));
-        let (tail, truncated) = location_tail(&input);
-        assert!(truncated);
-        assert!(tail.len() <= MAX_LOCATION_DISPLAY_BYTES);
-        assert!(tail.ends_with('終'));
-        assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
+    fn choosing_matroska_names_the_file_mkv() {
+        for format in [Format::H264, Format::Av1, Format::ProRes] {
+            let ex = ExportUi {
+                settings: ExportSettings { format, multiplexer: Multiplexer::Mkv, ..Default::default() },
+                file_name: "Sequence".into(),
+                ..Default::default()
+            };
+            assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
+            assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
+        }
+    }
+
+    #[test]
+    fn displayed_output_name_matches_the_output_path() {
+        let ex = ExportUi { file_name: "My edit?".into(), location: "/exports".into(), ..Default::default() };
+        let name = output_file_name(&ex);
+        assert_eq!(name, format!("My edit_.{}", ex.settings.extension()));
+        let path = output_path(&ex);
+        assert_eq!(std::path::Path::new(&path).file_name().and_then(|name| name.to_str()), Some(name.as_str()));
+    }
+
+    #[test]
+    fn output_path_keeps_a_project_supplied_name_inside_the_location() {
+        for name in ["../../outside", "/etc/passwd", r"..\..\outside", "..", "", "  "] {
+            let ex = ExportUi { file_name: name.into(), location: "/exports".into(), ..Default::default() };
+            let out = std::path::PathBuf::from(output_path(&ex));
+            assert_eq!(out.parent(), Some(std::path::Path::new("/exports")), "{name:?} became {out:?}");
+        }
     }
 }

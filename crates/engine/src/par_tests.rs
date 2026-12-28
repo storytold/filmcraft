@@ -127,7 +127,11 @@ fn interpret_footage_pixel_aspect_wins_over_the_file_and_undoes() {
     assert_eq!(media(&s).interpret.color_space, None);
     s.execute("file.newSequenceFromClip", json!({"items": [item.0]})).unwrap();
     assert_eq!(s.active_sequence().unwrap().settings.par, (2, 1));
-    // a 2:1 picture 144 wide shows 288 wide: wider than the 192-wide square frame at 100 %
+    // Fit the interpreted display width, even though the stored 144 pixels would fit.
+    let fitted = overwrite_into_square_hd(&mut s, item);
+    assert!((motion_scale(&s, fitted) - 100.0 * 192.0 / 288.0).abs() < 1e-9);
+    // With scaling off the picture starts wider than the frame until manually fitted.
+    s.prefs.media.default_media_scaling = "none".into();
     let clip = overwrite_into_square_hd(&mut s, item);
     assert_eq!(motion_scale(&s, clip), 100.0);
     s.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
@@ -228,4 +232,23 @@ fn ffmpeg_anamorphic_files_fill_a_square_frame_and_make_anamorphic_sequences() {
         let c = coverage(&s, &[1, 10, 181, 190]);
         assert!(c.iter().all(|a| *a > 0.99), "{}: {c:?}", file.display());
     }
+}
+
+/// Interpret Footage on a subclip interprets its master clip, the footage it shows (the Project panel's item menu
+/// offers it on a subclip, as Premiere does).
+#[test]
+fn interpret_footage_on_a_subclip_interprets_its_master_clip() {
+    let mut s = Session::default();
+    let item = matte(&mut s, (1, 1));
+    s.execute("source.open", json!({"item": item.0})).unwrap();
+    s.execute("project.setMarks", json!({"item": item.0, "in": 0, "out": filmcraft_time::TICKS_PER_SECOND})).unwrap();
+    let r = s.execute("clip.makeSubclip", json!({})).unwrap();
+    let sub = ItemId(r["item"].as_u64().unwrap());
+    s.execute("project.select", json!({"items": [sub.0]})).unwrap();
+    assert!(s.is_enabled("clip.interpretFootage"), "a selected subclip has footage to interpret");
+    s.execute("clip.interpretFootage", json!({"items": [sub.0], "pixelAspect": [2, 1]})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().interpret.par, Some((2, 1)));
+    // the subclip and its master named together interpret the master once
+    s.execute("clip.interpretFootage", json!({"items": [sub.0, item.0], "pixelAspect": "file"})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().interpret.par, None);
 }
