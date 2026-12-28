@@ -115,6 +115,13 @@ impl Input {
         Ok(Self { file, bytes })
     }
 
+    /// Reuse a fingerprint only for the same resolved file with an unchanged, known stamp.
+    /// A host that supplies bytes without a stamp must identify those bytes again.
+    pub(crate) fn matches_record(&self, record: &FileRecord) -> bool {
+        self.file == record.file
+            && matches!(&self.bytes, Bytes::Reader(r) if r.modified().is_some_and(|t| Some(FileStamp::new(r.len(), t)) == record.stamp))
+    }
+
     /// The record of this read: the file opened, the stamp of the file held open (not a look at
     /// its path, which may name another file by now; bytes handed over whole have none), and the
     /// identity of these bytes, read through this input and nothing else.

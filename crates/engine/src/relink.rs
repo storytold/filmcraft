@@ -244,7 +244,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
 }
 
 /// What reading a candidate file gave (its record, with the content fingerprint), by path: a
-/// search that checks the same file for many items reads it once.
+/// search checks the stamp on each open and shares fingerprints for unchanged files.
 pub type RecordMemo = std::collections::HashMap<String, std::result::Result<filmcraft_project::FileRecord, String>>;
 
 /// [`check_candidate`] taking the reads of earlier checks from `memo`, and adding its own.
@@ -268,18 +268,16 @@ pub fn check_candidate_memo(s: &Session, item: ItemId, path: &str, o: &MatchOpti
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
     // source the item reads
-    // (a file read for an earlier item is not hashed again; it is opened again to read its media)
-    let read = match memo.get(path) {
-        Some(Ok(record)) => Ok((record.clone(), None)),
-        Some(Err(e)) => Err(e.clone()),
-        None => {
-            let read = crate::media_pool::Input::open(path, &*s.services)
-                .and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)))
-                .map_err(|e| e.to_string());
-            memo.insert(path.to_string(), read.as_ref().map(|(record, _)| record.clone()).map_err(Clone::clone));
-            read.map(|(record, input)| (record, Some(input)))
-        }
-    };
+    let read = crate::media_pool::Input::open(path, &*s.services)
+        .and_then(|input| {
+            let record = match memo.get(path) {
+                Some(Ok(record)) if input.matches_record(record) => record.clone(),
+                _ => input.record(crate::media_pool::Identify::Required)?,
+            };
+            Ok((record, input))
+        })
+        .map_err(|e| e.to_string());
+    memo.insert(path.to_string(), read.as_ref().map(|(record, _)| record.clone()).map_err(Clone::clone));
     let input = match read {
         Ok((record, input)) => {
             if let (Some(want), Some(id)) = (m.identity, record.identity) {
@@ -302,11 +300,7 @@ pub fn check_candidate_memo(s: &Session, item: ItemId, path: &str, o: &MatchOpti
         }
     };
     if c.problems.is_empty() {
-        let input = match input {
-            Some(input) => Ok(input),
-            None => crate::media_pool::Input::open(path, &*s.services),
-        };
-        match input.and_then(|input| s.media.open_input(path, input)).and_then(crate::dolby_vision::showable) {
+        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
