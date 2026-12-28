@@ -140,6 +140,58 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     }
 }
 
+#[test]
+fn hue_saturation_colorize_entry_clamps_and_toggling_restores_each_pair() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "hue_saturation";
+    d.exec("effects.apply", json!({"clips":[clip.id],"effect":effect}));
+    for (on, id, value, expected) in
+        [(false, "hue", "195", 180.0), (true, "colorize_hue", "405", 360.0), (false, "saturation", "-109", -100.0), (true, "colorize_saturation", "-25", 0.0)]
+    {
+        if d.parameter(&clip, effect, "colorize").value.as_bool() != Some(on) {
+            d.exec("effects.setParam", json!({"clip":clip.id,"effect":effect,"param":"colorize","value":on}));
+        }
+        let field = format!("effectControls.hue_saturation.{id}");
+        d.reveal(&field);
+        d.click(&field);
+        d.ok("ui.key", json!({"key":"A","ctrl":true}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text":value}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key":"Enter"}));
+        d.frames(3);
+        assert_eq!(d.parameter(&clip, effect, id).value.as_f64(), Some(expected));
+    }
+    assert_eq!(d.parameter(&clip, effect, "hue").value.as_f64(), Some(180.0));
+    assert_eq!(d.parameter(&clip, effect, "colorize_hue").value.as_f64(), Some(360.0));
+}
+
+#[test]
+fn hue_saturation_start_fresh_keeps_animated_tracks_and_undo_restores_settings() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "hue_saturation";
+    d.exec("effects.apply", json!({"clips":[clip.id],"effect":effect}));
+    d.exec("effects.setParam", json!({"clip":clip.id,"effect":effect,"param":"hue","value":75}));
+    d.exec("effects.toggleAnimation", json!({"clip":clip.id,"effect":effect,"param":"hue"}));
+    d.exec("effects.setParam", json!({"clip":clip.id,"effect":effect,"param":"colorize","value":true}));
+    let keys = d.parameter(&clip, effect, "hue");
+    assert_eq!(keys.keyframes.len(), 1);
+    let before = d.parameter(&clip, effect, "colorize");
+    let header = "effectControls.effect.hue_saturation";
+    d.reveal(header);
+    d.right_click(header);
+    d.click("effectControls.effect.hue_saturation.startFresh");
+    assert_eq!(d.parameter(&clip, effect, "colorize").value.as_bool(), Some(false));
+    for id in ["saturation", "colorize_saturation", "colorize_hue", "lightness"] {
+        assert_eq!(d.parameter(&clip, effect, id).value.as_f64(), Some(0.0));
+    }
+    assert_eq!(d.parameter(&clip, effect, "hue"), keys);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.parameter(&clip, effect, "colorize"), before);
+    d.exec("edit.redo", json!({}));
+    assert_eq!(d.parameter(&clip, effect, "hue"), keys);
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {

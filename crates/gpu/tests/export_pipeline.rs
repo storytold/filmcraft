@@ -205,6 +205,68 @@ fn assert_adjustment_layer_export(base: &std::path::Path) {
     assert_eq!(filmcraft_export::gpu_render_stats().fallbacks, fallbacks, "no frame with the adjustment layer fell back to the CPU");
 }
 
+#[test]
+fn hue_saturation_reaches_the_gpu_plan_on_clips_and_adjustments() {
+    use filmcraft_render::{
+        RenderOptions,
+        gpufx::FxOp,
+        plan::{self, DeviceCaps, FramePlan, PlanStep},
+    };
+    for adjusted in [false, true] {
+        let (mut project, seq, sources) = project_with(320, 180, adjusted);
+        let track = usize::from(adjusted);
+        let item = &mut Arc::make_mut(&mut project).sequence_mut(seq).unwrap().video_tracks[track].items[0];
+        let effect = filmcraft_project::find_effect("hue_saturation").unwrap().instance();
+        item.effects.insert(0, effect);
+        let frame = plan::plan_frame(&project, seq, filmcraft_time::Tick::ZERO, RenderOptions::default(), DeviceCaps::ALL, &sources);
+        let hsl = |op: &FxOp| matches!(op, FxOp::HueSaturation { .. });
+        match frame {
+            FramePlan::Layers { layers, .. } if !adjusted => {
+                assert!(layers.iter().filter_map(|layer| layer.fx.as_ref()).flat_map(|fx| &fx.ops).any(hsl), "clip was baked on CPU");
+            }
+            FramePlan::Composite { steps, .. } if adjusted => {
+                assert!(steps.iter().any(|step| matches!(step, PlanStep::Adjust {ops} if ops.iter().any(hsl))));
+            }
+            _ => panic!("missing GPU plan, adjusted={adjusted}"),
+        }
+    }
+}
+
+fn assert_hue_saturation_export(base: &std::path::Path) {
+    use filmcraft_project::ParamValue;
+    use filmcraft_time::{FrameRate, Tick};
+    for adjusted in [false, true] {
+        let (mut project, seq, sources) = project_with(320, 180, adjusted);
+        let mut effect = filmcraft_project::find_effect("hue_saturation").unwrap().instance();
+        effect.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
+        effect.param_mut("colorize_saturation").unwrap().value = ParamValue::Float(80.0);
+        let param = effect.param_mut("colorize_hue").unwrap();
+        param.put_keyframe(Tick::ZERO, ParamValue::Float(120.0));
+        param.put_keyframe(FrameRate::FPS_24.tick_of(1), ParamValue::Float(240.0));
+        Arc::make_mut(&mut project).sequence_mut(seq).unwrap().video_tracks[usize::from(adjusted)].items[0].effects.insert(0, effect);
+        let before = filmcraft_gpu::export_renderer::timing::get().frames;
+        let fallbacks = filmcraft_export::gpu_render_stats().fallbacks;
+        let cpu = format!("hue_saturation-{adjusted}-cpu");
+        let gpu = format!("hue_saturation-{adjusted}-gpu");
+        for (dir, gpu_rendering) in [(&cpu, GpuRendering::Off), (&gpu, GpuRendering::Auto)] {
+            let settings = ExportSettings {
+                format: Format::PngSequence,
+                path: base.join(dir).to_string_lossy().into_owned(),
+                gpu_rendering,
+                range: Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(2))),
+                ..Default::default()
+            };
+            export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        }
+        for pic in ["img000.png", "img001.png"] {
+            assert_parity(&png(base, &cpu, pic), &png(base, &gpu, pic), &format!("hue_saturation {pic} adjusted={adjusted}"));
+        }
+        assert_ne!(png(base, &cpu, "img000.png"), png(base, &cpu, "img001.png"), "keys change the exported picture");
+        assert_eq!(filmcraft_gpu::export_renderer::timing::get().frames - before, 2);
+        assert_eq!(filmcraft_export::gpu_render_stats().fallbacks, fallbacks);
+    }
+}
+
 fn assert_push_transition_export(base: &std::path::Path) {
     let (push_p, push_seq, push_m) = project_with_push_transition(320, 180);
     let export_push = |dir: &str, gpu: GpuRendering| {
@@ -265,4 +327,5 @@ fn gpu_export_matches_cpu_and_counts() {
     // A Push transition (`FramePlan::Composite` with `PlanStep::Transition`) also exports on the
     // GPU `render_rgba8` path without falling back to the CPU, and matches the CPU export.
     assert_push_transition_export(base);
+    assert_hue_saturation_export(base);
 }

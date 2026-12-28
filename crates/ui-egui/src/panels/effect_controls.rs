@@ -129,6 +129,7 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
     // Show the new controls on old gradients without rewriting the saved clip. The
     // first edit stores the parameter through effects.setParam or toggleAnimation.
     for e in &mut selected.effects {
+        e.split_colorize_hue();
         if e.effect == "vr_color_gradients"
             && let Some(def) = e.def()
         {

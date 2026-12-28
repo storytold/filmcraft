@@ -23,6 +23,7 @@ pub(crate) const FX_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Flo
 pub const BOX_PER_PIXEL_MAX: u32 = 32;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1;
+const OP_HUE_SATURATION: u32 = 65;
 const OP_PROC_AMP: u32 = 2;
 const OP_TINT: u32 = 3;
 const OP_BLACK_WHITE: u32 = 4;
@@ -162,6 +163,9 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
     let mut out = Vec::new();
     match op {
         FxOp::BrightnessContrast { br, co } => out.push(step(OP_BRIGHTNESS_CONTRAST, [0; 4], &[*br, *co])),
+        FxOp::HueSaturation { hue, saturation, lightness, colorize } => {
+            out.push(step(OP_HUE_SATURATION, [*colorize as u32, 0, 0, 0], &[*hue, *saturation, *lightness]))
+        }
         FxOp::ProcAmp { br, co, hue, sat } => out.push(step(OP_PROC_AMP, [0; 4], &[*br, *co, *hue, *sat])),
         FxOp::Tint { black, white, amount } => {
             out.push(step(OP_TINT, [0; 4], &[black[0], black[1], black[2], *amount, white[0], white[1], white[2]]));

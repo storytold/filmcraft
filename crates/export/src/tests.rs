@@ -169,6 +169,34 @@ fn gif_names_its_encoder_and_image_sequences_do_not() {
 }
 
 #[test]
+fn hue_saturation_export_follows_the_colorize_hue_keys() {
+    use filmcraft_project::ParamValue;
+    let (mut p, seq, m) = project();
+    let mut tint = filmcraft_project::find_effect("hue_saturation").unwrap().instance();
+    tint.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
+    tint.param_mut("colorize_saturation").unwrap().value = ParamValue::Float(100.0);
+    let rate = FrameRate::FPS_24;
+    let angle = tint.param_mut("colorize_hue").unwrap();
+    angle.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+    angle.put_keyframe(rate.tick_of(2), ParamValue::Float(240.0));
+    Arc::make_mut(&mut p).sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(tint);
+    let settings = ExportSettings {
+        format: Format::PngSequence,
+        path: tmp("hsl.png"),
+        range: Some(TimeRange::new(Tick::ZERO, rate.tick_of(3))),
+        gpu_rendering: crate::GpuRendering::Off,
+        ..Default::default()
+    };
+    export(&p, seq, &settings, &m, &Progress::default()).unwrap();
+    let frame = |i| image::open(tmp(&format!("hsl{i:03}.png"))).unwrap().to_rgb8();
+    let (a, b, c) = (frame(0), frame(1), frame(2));
+    for (frame, idx) in [a, b, c].iter().zip(0..3) {
+        let p = frame.get_pixel(160, 90);
+        assert!(p[idx] > 200 && p[(idx + 1) % 3] < 35 && p[(idx + 2) % 3] < 35, "{idx}: {p:?}");
+    }
+}
+
+#[test]
 fn wav_png_gif() {
     let (p, seq, m) = project();
     for (fmt, name) in [(Format::Wav, "a.wav"), (Format::Gif, "a.gif"), (Format::PngSequence, "seq.png")] {

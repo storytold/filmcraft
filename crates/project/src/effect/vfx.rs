@@ -1181,6 +1181,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "gradient"
                 | "fill"
                 | "channel_mix"
+                | "hue_saturation"
                 | "rounded_crop"
                 | "logo_cutout"
                 | "luma_key"
@@ -1313,17 +1314,22 @@ mod tests {
         }
         assert_eq!(n, 93);
         assert_eq!(CATALOGUE.len(), 16);
-        // Keep the 26 baseline above intact and check the additional Generate effect separately.
+        // Preserve the original 26 list and check additional effects separately.
         let fill = find_effect_by_name("Fill").unwrap();
         assert_eq!(fill.kind, EffectKind::Video);
         assert_eq!(fill.category, &["Video Effects", "Generate"]);
         assert_eq!((fill.accelerated, fill.float32, fill.yuv), (false, true, false));
+        let added = find_effect_by_name("Hue/Saturation").unwrap();
+        assert_eq!(added.id, "hue_saturation");
+        assert_eq!(added.kind, EffectKind::Video);
+        assert_eq!(added.category, &["Video Effects", "Color Correction"]);
+        assert_eq!((added.accelerated, added.float32, added.yuv), (true, true, false));
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || d.id == added.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {

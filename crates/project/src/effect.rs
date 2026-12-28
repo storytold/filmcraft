@@ -369,6 +369,25 @@ impl EffectInstance {
             _ => &pd.default,
         }
     }
+    /// Read the same logical track that the panel shows, without changing a saved
+    /// project during key selection or validation. A separate, empty track counts.
+    pub fn keyframe_param(&self, id: &str) -> Option<&Param> {
+        if self.effect == "hue_saturation" && id == "colorize_hue" && !self.params.contains_key(id) {
+            return self.param("hue");
+        }
+        self.param(id)
+    }
+
+    /// An early Hue/Saturation had a single hue track. On an editable copy
+    /// split that track once, retaining its interpolation in either mode.
+    pub fn split_colorize_hue(&mut self) {
+        if self.effect == "hue_saturation"
+            && !self.params.contains_key("colorize_hue")
+            && let Some(hue) = self.param("hue").cloned()
+        {
+            self.params.insert("colorize_hue".into(), hue);
+        }
+    }
     /// Whether this Light Leaks instance uses the wash and streak model.
     pub fn uses_light_leak_washes(&self) -> bool {
         self.param(REFERENCE_LIGHT_LEAKS).and_then(|p| p.value.as_bool()) == Some(true)
@@ -788,6 +807,19 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("out_black", "(RGB) Output Black Level", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
                 fs("out_white", "(RGB) Output White Level", 255.0, (0.0, 255.0), (0.0, 255.0), "", 0),
                 fs("gamma", "(RGB) Gamma", 100.0, (10.0, 1000.0), (10.0, 300.0), "", 0),
+            ],
+        ),
+        video(
+            "hue_saturation",
+            "Hue/Saturation",
+            COLOR_CORR,
+            vec![
+                fs("hue", "Hue", 0.0, (-180.0, 180.0), (-180.0, 180.0), "", 0),
+                fs("saturation", "Saturation", 25.0, (-100.0, 100.0), (-100.0, 100.0), "", 0),
+                fs("colorize_hue", "Hue", 0.0, (0.0, 360.0), (0.0, 360.0), "", 0),
+                fs("colorize_saturation", "Saturation", 50.0, (0.0, 100.0), (0.0, 100.0), "", 0),
+                fs("lightness", "Lightness", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 0),
+                b("colorize", "Colorize", false),
             ],
         ),
         video(
