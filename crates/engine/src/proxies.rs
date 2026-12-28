@@ -268,7 +268,7 @@ struct ReservedOutput {
     /// The folder the file was created in, opened then: on Unix the file is created and removed
     /// through it, so a link put in the folder's place later leads nothing anywhere.
     #[cfg(unix)]
-    dir: Option<std::os::fd::OwnedFd>,
+    dir: Option<Arc<std::os::fd::OwnedFd>>,
 }
 
 impl ReservedOutput {
@@ -289,7 +289,7 @@ impl Drop for ReservedOutput {
     fn drop(&mut self) {
         if !self.keep {
             #[cfg(unix)]
-            if let (Some(dir), Some(name), Some(file)) = (self.dir.as_ref(), self.path.file_name(), self.file.as_deref()) {
+            if let (Some(dir), Some(name), Some(file)) = (self.dir.as_deref(), self.path.file_name(), self.file.as_deref()) {
                 // Only our own file goes, found in the folder it was made in: what the folder's
                 // path names now does not matter, and a replacement of the file is not ours.
                 let ours = rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
@@ -311,12 +311,39 @@ impl Drop for ReservedOutput {
     }
 }
 
+/// Each job pins a destination directory once, even for a large batch.
+#[derive(Default)]
+struct BatchFolders {
+    #[cfg(unix)]
+    handles: std::collections::HashMap<PathBuf, Arc<std::os::fd::OwnedFd>>,
+}
+
+#[cfg(unix)]
+impl BatchFolders {
+    fn pin(&mut self, dir: &Path) -> Result<Arc<std::os::fd::OwnedFd>> {
+        use rustix::fs::{Mode, OFlags};
+        if let Some(handle) = self.handles.get(dir) {
+            return Ok(handle.clone());
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let access = OFlags::PATH;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let access = OFlags::RDONLY;
+        let fd = rustix::fs::open(dir, access | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+            .map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+        let handle = Arc::new(fd);
+        self.handles.insert(dir.to_owned(), handle.clone());
+        Ok(handle)
+    }
+}
+
 /// Reserve a numbered output name without following a later replacement of its pathname.
-fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
+fn reserve_unique_path(folders: &mut BatchFolders, dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     #[cfg(unix)]
-    let dir_fd = rustix::fs::open(dir, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())
-        .map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    let dir_fd = folders.pin(dir)?;
+    #[cfg(not(unix))]
+    let _ = folders;
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
@@ -329,7 +356,7 @@ fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &
         // one folder whatever the folder's path comes to name.
         #[cfg(unix)]
         let created = rustix::fs::openat(
-            &dir_fd,
+            &*dir_fd,
             name.as_str(),
             rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::EXCL | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::from_raw_mode(0o666),
@@ -883,6 +910,7 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
             .map(|d| d.join("Proxies").to_string_lossy().into_owned())
     });
     let mut work = Vec::new();
+    let mut folders = BatchFolders::default();
     let mut taken = Vec::new();
     let mut skipped = Vec::new();
     for i in items {
@@ -907,7 +935,7 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-        let output = reserve_unique_path(&proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
+        let output = reserve_unique_path(&mut folders, &proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
         let out = output.path().to_string_lossy().into_owned();
         taken.push(out.clone());
         work.push((i, output, pr));
@@ -1021,6 +1049,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
             let pr =
                 preset(if ing.preset.is_empty() { DEFAULT_TRANSCODE_PRESET } else { ing.preset.as_str() }).ok_or_else(|| bad("ingest", "unknown preset"))?;
             let mut work = Vec::new();
+            let mut folders = BatchFolders::default();
             let mut taken = Vec::new();
             for &i in items {
                 let Some((clip, path, name)) = media_path(&s.project, i) else { continue };
@@ -1033,7 +1062,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                     _ => Path::new(&path).parent().unwrap_or(Path::new(".")).join("Ingested Media"),
                 };
                 let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-                let output = reserve_unique_path(&dir, &stem, "", pr.extension, &taken)?;
+                let output = reserve_unique_path(&mut folders, &dir, &stem, "", pr.extension, &taken)?;
                 let out = output.path().to_string_lossy().into_owned();
                 taken.push(out.clone());
                 work.push((i, output, pr));
@@ -1250,6 +1279,22 @@ fn has_file_media(s: &Session) -> std::result::Result<(), String> {
 mod reserved_output_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_batch_shares_a_search_only_directory_handle() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("fc-output-search-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let mut folders = BatchFolders::default();
+        let a = reserve_unique_path(&mut folders, &root, "clip", "", "mov", &[]).unwrap();
+        let b = reserve_unique_path(&mut folders, &root, "clip", "", "mov", &[]).unwrap();
+        assert!(Arc::ptr_eq(a.dir.as_ref().unwrap(), b.dir.as_ref().unwrap()));
+        assert_ne!(a.path(), b.path());
+        drop((a, b));
+        std::fs::remove_dir(root).unwrap();
+    }
+
     /// The folder of a cancelled transcode's output replaced by a link: cleanup removes the file
     /// it made (where the folder went), and a file of the same name that the link leads to stays.
     #[test]
@@ -1258,7 +1303,7 @@ mod reserved_output_tests {
         let _ = std::fs::remove_dir_all(&base);
         let (out, moved, other) = (base.join("out"), base.join("moved"), base.join("other"));
         std::fs::create_dir_all(&other).unwrap();
-        let reserved = reserve_unique_path(&out, "clip", " proxy", "mov", &[]).unwrap();
+        let reserved = reserve_unique_path(&mut BatchFolders::default(), &out, "clip", " proxy", "mov", &[]).unwrap();
         let name = reserved.path().file_name().unwrap().to_owned();
         std::fs::write(other.join(&name), b"the user's own file").unwrap();
         std::fs::rename(&out, &moved).unwrap();
