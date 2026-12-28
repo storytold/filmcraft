@@ -25,7 +25,7 @@ fn storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
 /// instead, and the CPU path, which runs on its own threads, makes the coverage.
 pub const MAX_MASK_WORK: u64 = 1 << 35;
 
-/// Whether `w`×`h` pixels under masks of `edges` points in all are within [`MAX_MASK_WORK`].
+/// Whether `w`×`h` pixels under masks of `edges` points in all (at least one per mask) are within [`MAX_MASK_WORK`].
 fn within_work_budget(w: usize, h: usize, edges: usize) -> bool {
     (w as u64).saturating_mul(h as u64).saturating_mul(edges.max(1) as u64) <= MAX_MASK_WORK
 }
@@ -86,7 +86,7 @@ impl GpuMask {
         if active.is_empty() || w == 0 || h == 0 {
             return None;
         }
-        if !within_work_budget(w, h, active.iter().map(|m| m.pts.len()).sum()) {
+        if !within_work_budget(w, h, active.iter().map(|m| m.pts.len().max(1)).sum()) {
             return None;
         }
         let n = w * h;
@@ -198,6 +198,6 @@ mod budget_tests {
         assert!(within_work_budget(3840, 2160, 400), "an ordinary mask on a 4K frame");
         assert!(!within_work_budget(3840, 2160, 100_000), "a hundred thousand points on a 4K frame");
         assert!(!within_work_budget(usize::MAX, usize::MAX, usize::MAX), "no overflow");
-        assert!(within_work_budget(1, 1, usize::MAX >> 40));
+        assert!(within_work_budget(1, 1, (1 << 24) - 1));
     }
 }
