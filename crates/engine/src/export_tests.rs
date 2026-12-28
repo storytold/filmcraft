@@ -246,6 +246,22 @@ fn a_run_that_wrote_nothing_does_not_make_the_file_its_own() {
     assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty(), "and it still is the one it wrote");
 }
 
+/// A folder that may be written to but not listed still has its stills asked about.
+#[cfg(unix)]
+#[test]
+fn stills_in_a_folder_that_cannot_be_listed_are_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new("unlisted");
+    let mut s = demo();
+    std::fs::write(dir.path("shot003.png"), b"earlier").unwrap();
+    let mode = |mode| std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o300);
+    let params = json!({"path": dir.path("shot.png"), "format": "png", "range": {"startFrame": 0, "endFrame": 10}, "checkFiles": true});
+    let resolved = s.execute("export.resolve", params);
+    mode(0o700);
+    assert_eq!(resolved.unwrap()["replaces"], json!(["shot003.png"]));
+}
+
 /// An export the queue gives a number replaces what is beside the numbered name, such as a caption file. Names that
 /// differ only in letter case are one to the queue.
 #[test]

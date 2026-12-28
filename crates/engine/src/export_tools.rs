@@ -1069,7 +1069,7 @@ fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) ->
     let stem = p.file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_else(|| "png".into());
     let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    folder_names(s, dir).iter().any(|name| {
+    folder_names(s, dir).unwrap_or_default().iter().any(|name| {
         let name = name.to_lowercase();
         name.strip_prefix(stem.as_str())
             .and_then(|rest| rest.strip_suffix(ext.as_str()))
@@ -1078,15 +1078,22 @@ fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) ->
     })
 }
 
-/// The names of the files in `dir`, from the disk and from the host, whose files (web) are not on it.
-fn folder_names(s: &Session, dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> =
-        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
-    if let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
-        names.extend(entries.into_iter().filter(|e| !e.is_dir).map(|e| e.name));
+/// The names of the files in `dir`, from the disk and from the host, whose files (web) are not on it. `None` when the
+/// folder may be there but neither can list it.
+fn folder_names(s: &Session, dir: &Path) -> Option<Vec<String>> {
+    let disk = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>());
+    let missing = matches!(&disk, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let host = s.services.list_entries(&dir.to_string_lossy()).and_then(std::result::Result::ok);
+    if disk.is_err() && host.is_none() && !missing {
+        return None;
     }
-    names
+    let mut names = disk.unwrap_or_default();
+    names.extend(host.into_iter().flatten().filter(|e| !e.is_dir).map(|e| e.name));
+    Some(names)
 }
+
+/// The most stills looked for one by one in a folder that cannot be listed (55 minutes at 30 fps).
+const STILLS_LOOKED_FOR: u64 = 100_000;
 
 /// The names of the files there now that an export of `seq` with `settings` replaces: its own file, or the numbered
 /// stills of an image sequence, then the caption file and the channel files of an OP-Atom MXF written beside it.
@@ -1106,7 +1113,12 @@ fn replaced_files(s: &Session, project: &Project, seq: ItemId, settings: &Export
             (number < stills.count).then(|| (lead.to_owned(), number))
         };
         let (mut listed, mut others) = (HashSet::new(), HashSet::new());
-        for name in folder_names(s, dir) {
+        let names = folder_names(s, dir);
+        // a folder that cannot be listed may still hold the stills: look for each by its name
+        if names.is_none() {
+            others.extend(0..stills.count.min(STILLS_LOOKED_FOR));
+        }
+        for name in names.into_iter().flatten() {
             let Some((lead, number)) = numbered(&name.to_lowercase()) else { continue };
             if lead == prefix {
                 listed.insert(number);
