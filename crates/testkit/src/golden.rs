@@ -66,6 +66,10 @@ pub fn decode_png(bytes: &[u8]) -> Result<Rgba8, String> {
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = dec.read_info().map_err(|e| e.to_string())?;
     // the header declares the size: refuse a picture past the limit before its buffer is allocated
+    let (width, height) = r.info().size();
+    if u64::from(width) * u64::from(height) > (MAX_DECODED_PNG_BYTES / 4) as u64 {
+        return Err("PNG too large".into());
+    }
     let size = r.output_buffer_size().filter(|&n| n <= MAX_DECODED_PNG_BYTES).ok_or("PNG too large")?;
     let mut buf = vec![0; size];
     let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;

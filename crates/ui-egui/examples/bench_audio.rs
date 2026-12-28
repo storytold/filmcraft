@@ -180,11 +180,11 @@ fn main() {
         "sequence", "mode", "callbacks", "dropouts", "overruns", "underruns", "late", "max cb (ms)", "min lead"
     );
     let mut out = Vec::<Value>::new();
-    for (id, name) in &seqs {
+    for (index, (id, name)) in seqs.iter().enumerate() {
         for m in &modes {
             let r = play(&s, *id, m, seconds);
             if let Some(d) = &wav_dir
-                && let Err(e) = write_wav(&d.join(format!("{} - {m}.wav", file_stem(name))), &r.heard)
+                && let Err(e) = write_wav(&d.join(format!("{index} - {} - {m}.wav", file_stem(name))), &r.heard)
             {
                 eprintln!("{}: {e}", d.display());
             }
