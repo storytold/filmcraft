@@ -537,13 +537,21 @@ fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Ti
     (at.is_none() && it.duration > Tick::ZERO && t_edit == it.playhead_edit_time(it.end(), rate)).then(|| it.effect_time_at(it.end() - Tick(1)))
 }
 
-/// The time a value edit at `mt` writes at: a key of `prm` between `mt` and `tail` (the last
-/// frame's start and the clip's last tick, see [`tail_end_time`]) is that frame's key, so the edit
-/// replaces it instead of adding a second one less than a frame away; else `mt`.
-fn key_time_in_tail(prm: &filmcraft_project::Param, mt: Tick, tail: Option<Tick>) -> Tick {
-    let Some(tail) = tail else { return mt };
+/// Before a value edit at `mt` on the clip's last frame: a key of `prm` between `mt` and `tail` (the
+/// last frame's start and the clip's last tick, see [`tail_end_time`]) is that frame's key, so it
+/// moves to `mt` (keeping its interpolation) and the edit replaces it there instead of adding a
+/// second one less than a frame away. The panels read the value at `mt`, so with the key there they
+/// show the value that was written, not a blend with the key before it. A key already at `mt` stays.
+fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<Tick>) {
+    let Some(tail) = tail else { return };
     let (lo, hi) = if mt <= tail { (mt, tail) } else { (tail, mt) };
-    prm.keyframes.iter().map(|k| k.time).filter(|t| (lo..=hi).contains(t)).min_by_key(|t| t.0.abs_diff(mt.0)).unwrap_or(mt)
+    if let Some(k) = prm.keyframes.iter_mut().filter(|k| (lo..=hi).contains(&k.time)).min_by_key(|k| k.time.0.abs_diff(mt.0))
+        && k.time != mt
+    {
+        // only keys between `lo` and `hi` can be crossed, and the others between them keep their order
+        k.time = mt;
+        prm.keyframes.sort_by_key(|k| k.time);
+    }
 }
 
 /// What `effects.setParam` does to each clip in `with` (#4603).
@@ -593,11 +601,11 @@ impl CompanionEdit<'_> {
             oe.params.insert(self.pid.to_string(), filmcraft_project::Param::new(d.default.clone()));
         }
         let prm = oe.params.get_mut(self.pid).ok_or("it has no such parameter")?;
-        let wt = key_time_in_tail(prm, omt, tail);
+        move_tail_key_to(prm, omt, tail);
         if self.keyframe {
-            prm.put_keyframe(wt, ov);
+            prm.put_keyframe(omt, ov);
         } else {
-            prm.set_at(wt, ov);
+            prm.set_at(omt, ov);
         }
         apply_ultra_key_setting(oe, self.pid, self.new);
         Ok(())
@@ -4284,17 +4292,17 @@ fn build() -> Vec<CommandSpec> {
                             return Err(bad("effects.setParam", format!("`{pid}` must be between {min} and {max}, got {x}")));
                         }
                         let old = prm.value_at(mt);
+                        move_tail_key_to(prm, mt, tail);
                         let before = prm.keyframes.len();
-                        let wt = key_time_in_tail(prm, mt, tail);
                         if keyframe {
                             // the stopwatch and the value in one step
-                            prm.put_keyframe(wt, v.clone());
+                            prm.put_keyframe(mt, v.clone());
                         } else {
-                            prm.set_at(wt, v.clone());
+                            prm.set_at(mt, v.clone());
                         }
                         if let Some(interp) = interp
                             && prm.keyframes.len() > before
-                            && let Ok(i) = prm.keyframes.binary_search_by_key(&wt, |k| k.time)
+                            && let Ok(i) = prm.keyframes.binary_search_by_key(&mt, |k| k.time)
                         {
                             prm.keyframes[i].interp = interp;
                         }

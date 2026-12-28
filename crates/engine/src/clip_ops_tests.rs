@@ -412,12 +412,24 @@ fn a_value_edited_after_the_stopwatch_on_the_out_point_replaces_its_key() {
 
         // a key saved on the last tick, between the last frame's start and the out point
         s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
-        s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale", "time": last_tick.0})).unwrap();
+        let key_at = |s: &mut Session, t: Tick| {
+            s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale", "time": t.0})).unwrap();
+        };
+        key_at(&mut s, last_tick);
         assert_eq!(keys(&s).iter().map(|k| k.time).collect::<Vec<_>>(), vec![a.effect_time_at(last_tick)]);
         s.execute("effects.setParam", scale(140.0)).unwrap();
         let k = keys(&s);
         assert_eq!(k.len(), 1, "the edit replaces the key on the last tick: {k:?}");
+        assert_eq!(k[0].time, a.effect_time_at(last), "the key is on the last frame's start, where the panels read");
         assert_eq!(shown(&s), Some(140.0), "the field shows the new value");
+        // with a key before it, the field must not show a blend of the two
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+        key_at(&mut s, a.start);
+        key_at(&mut s, last_tick);
+        s.execute("effects.setParam", scale(150.0)).unwrap();
+        let k = keys(&s);
+        assert_eq!(k.len(), 2, "the key on the last tick is replaced, not joined: {k:?}");
+        assert_eq!(shown(&s), Some(150.0), "the field shows the new value, not a blend with the earlier key");
         s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
     }
 }

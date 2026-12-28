@@ -868,6 +868,25 @@ mod set_with_keyframes {
         let e = s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "keyframe": true, "props": {"nope": 1}}));
         assert!(e.is_err());
     }
+
+    /// #4817: with the playhead on or past the clip's out point, the stopwatch and a value typed
+    /// after it key the same time (the start of the last frame), so there is one keyframe.
+    #[test]
+    fn a_value_set_after_the_stopwatch_at_the_out_point_replaces_its_key() {
+        let (mut s, clip) = ellipse();
+        let rate = s.sequence_rate();
+        let end = Tick::from_seconds_f64(2.0);
+        let effect = s.execute("graphics.list", json!({"clip": clip.0})).unwrap()["layers"][0]["effectIndex"].clone();
+        for ph in [end, end + rate.tick_of(9)] {
+            s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+            s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": "position"})).unwrap();
+            s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "props": {"position": [100, 100]}})).unwrap();
+            let (keys, _) = position(&s, clip);
+            assert_eq!(keys.len(), 1, "the edit replaces the stopwatch's key: {keys:?}");
+            assert_eq!(keys[0].1, 100.0, "{keys:?}");
+            s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": "position"})).unwrap();
+        }
+    }
 }
 
 /// #2186: several layers move together by one delta, as one undo step, keeping their spacing.
