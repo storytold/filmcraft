@@ -101,6 +101,8 @@ fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: O
         (Some("cell_pattern"), "pattern") => Some(7),
         (Some("glint"), "rays") => Some(3),
         (Some("simple_text"), "font") => Some(1),
+        // The renderer only treats Choice(1) as Roll / Perspective; anything else draws Cube / Stepped.
+        (Some("roll_3d"), "style") | (Some("plateau_wipe"), "style") => Some(0),
         (Some("stroke"), "position") => Some(2),
         (Some("paint_bucket"), "selector") => Some(3),
         (Some("checkerboard"), "mode") => Some(5),
@@ -444,4 +446,18 @@ fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
             app.ui.status = err.to_string();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_range_transition_styles_show_the_rendered_option() {
+        for (effect, options) in [("roll_3d", ["Cube", "Roll"]), ("plateau_wipe", ["Stepped", "Perspective"])] {
+            for (saved, shown) in [(0, 0), (1, 1), (2, 0), (u32::MAX, 0)] {
+                assert_eq!(choice_selected(&options, saved, &ParamValue::Choice(1), Some(effect), "style"), shown, "{effect} {saved}");
+            }
+        }
+    }
 }
