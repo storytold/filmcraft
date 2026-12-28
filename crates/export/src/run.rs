@@ -387,16 +387,17 @@ impl StillStager {
             }
             return Ok(StagedTemp::Host { staging, path: temp });
         }
-        let (temp, mut file) = self.create_temp(settings, path)?;
-        let written = std::io::Write::write_all(&mut file, data).and_then(|_| std::io::Write::flush(&mut file));
-        // Capture ownership from the open handle before closing it: the path can be replaced by
-        // another writer once the file is closed, so metadata read from the path cannot establish
-        // that the bytes later published through it are this exporter's.
-        let handle_metadata = file.metadata().ok();
-        let handle_identity = staged_file_identity(&file);
+        // The writer is closed at the end of this block, before its stamp is read: Windows can
+        // update the last-write time on close.
+        let (temp, written, handle_metadata, handle_identity) = {
+            let (temp, mut file) = self.create_temp(settings, path)?;
+            let written = std::io::Write::write_all(&mut file, data).and_then(|_| std::io::Write::flush(&mut file));
+            // Capture ownership from the open handle before closing it: the path can be replaced by
+            // another writer once the file is closed, so metadata read from the path cannot
+            // establish that the bytes later published through it are this exporter's.
+            (temp, written, file.metadata().ok(), staged_file_identity(&file))
+        };
         let handle_len = handle_metadata.as_ref().map(|m| m.len());
-        // Close the writer before reading its stamp: Windows can update the last-write time on close.
-        drop(file);
         if let Err(e) = written {
             let error = ExportError::Io(format!("{}: {e}", temp.display()));
             let modified = closed_staged_modified(&temp, handle_len, handle_identity).or_else(|| handle_metadata.as_ref().and_then(|m| m.modified().ok()));
