@@ -5895,14 +5895,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 }
                 // The backup is a copy of a file others may be barred from reading: it is made with the same
                 // permissions (an empty file first, which the atomic write then keeps the mode of).
-                let reserved = reserve_with_mode_of(&b, path);
-                if let Err(e) = s.services.write_file(&b, &old) {
-                    if reserved {
-                        // an empty file left here would pass for the backup, and no other would be made
-                        let _ = std::fs::remove_file(&b);
-                    }
-                    return Err(EngineError::Other(format!("{b}: {e}")));
-                }
+                reserve_with_mode_of(&b, path);
+                // A concurrent save may have replaced our reservation with a complete
+                // backup. Never unlink by name on failure. An empty file is retried.
+                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
                 backup = Some(b);
             }
         }
