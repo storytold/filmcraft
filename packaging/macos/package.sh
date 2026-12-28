@@ -145,7 +145,8 @@ cp "$WORK/bin/filmcraft" "$APP/Contents/MacOS/FilmCraft"
 # Is Closed says to launch it.
 cp "$WORK/bin/filmcraft-cli" "$APP/Contents/MacOS/filmcraft-cli"
 cp "$ROOT/assets/app-icon/filmcraft.icns" "$APP/Contents/Resources/FilmCraft.icns"
-cp "$ROOT/NOTICE" "$APP/Contents/Resources/"
+# NOTICE and the licence texts it names, as in the CLI zip
+cp "$ROOT/NOTICE" "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$APP/Contents/Resources/"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   -e "s/@BUILD_SHA@/${FILMCRAFT_BUILD_SHA:-unknown}/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
