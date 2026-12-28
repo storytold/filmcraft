@@ -657,5 +657,8 @@ fn a_box_over_a_narrow_picture_sums_its_samples_once_with_a_weight_for_the_edge(
     let f = VideoFrame::rgba8(w as u32, h as u32, vec![200; w * h * 4]);
     let (ow, oh, px) = f.to_linear_f32_decimated(usize::MAX);
     assert_eq!((ow, oh, px.len()), (1, 1, 4));
-    assert!((px[3] - 200.0 / 255.0).abs() < 1e-3 && px[0] > 0.45 && px[0] == px[1], "the mean of a uniform picture (alpha 200/255, premultiplied): {px:?}");
+    let alpha = 200.0 / 255.0;
+    let expected = to_linear(alpha, filmcraft_color::Transfer::Srgb) * alpha;
+    assert!((px[3] - alpha).abs() < 1e-3, "mean alpha: {px:?}");
+    assert!(px[..3].iter().all(|&v| (v - expected).abs() < 1e-3), "premultiplied mean: {px:?}");
 }

@@ -161,7 +161,6 @@ impl Region {
     }
 }
 
-/// First and last index of the items of `row` for which `on` holds.
 /// The source positions along one axis that output sample `o` of an `n`-sample box covers, each
 /// with how many of the box's `n` samples fall on it: the positions inside the picture once
 /// each, and the last position (which the box repeats past the edge) for the rest. A box on a
@@ -176,6 +175,7 @@ fn taps(o: usize, n: usize, len: usize) -> impl Iterator<Item = (usize, f32)> {
     inside.map(|i| (i, 1.0)).chain((repeated > 0).then_some((last, repeated as f32)))
 }
 
+/// First and last index of the items of `row` for which `on` holds.
 fn row_extent<T>(row: &[T], on: impl Fn(&T) -> bool) -> Option<(usize, usize)> {
     let first = row.iter().position(&on)?;
     let last = row.iter().rposition(&on)?;
