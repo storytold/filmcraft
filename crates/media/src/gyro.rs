@@ -112,21 +112,6 @@ pub fn quat_slerp(a: Quat, b: Quat, t: f64) -> Quat {
     quat_norm([la * a[0] + ra * b[0], la * a[1] + ra * b[1], la * a[2] + ra * b[2], la * a[3] + ra * b[3]])
 }
 
-/// The chordal mean of orientations (the vector mean, sign-aligned to the first): the
-/// smoothing every FlowState-style mode runs. A window whose orientations span more than
-/// half a turn averages towards its centre — the intended behaviour on a fast whip.
-pub fn quat_mean(ws: &[Quat]) -> Quat {
-    let Some(&first) = ws.first() else { return QUAT_ID };
-    let mut acc = [0.0; 4];
-    for &q in ws {
-        let flip = if q[0] * first[0] + q[1] * first[1] + q[2] * first[2] + q[3] * first[3] < 0.0 { -1.0 } else { 1.0 };
-        for i in 0..4 {
-            acc[i] += flip * q[i];
-        }
-    }
-    quat_norm(acc)
-}
-
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
@@ -251,23 +236,56 @@ impl GyroTrack {
         quat_slerp(to_f64(self.orientations[i]), to_f64(self.orientations[i + 1]), frac)
     }
 
-    /// The smoothed orientation at video time `t`: the chordal mean of the track's
-    /// orientations over `±window` seconds around it — the reference every FlowState-style
-    /// mode is built from.
+    /// The smoothed orientation at video time `t`: the boxcar mean of the track's heading,
+    /// pitch and roll over `±window` seconds around it, rebuilt with [`ref_from_angles`] —
+    /// the reference every FlowState-style mode is built from.
+    ///
+    /// The mean runs in angle space, not over the quaternions: the chordal quaternion mean
+    /// tears on a pan longer than a hemisphere (the double cover splits the samples across
+    /// the seam and the mean whips — measured 98° per 0.1 s on a real 225°-in-2.5 s pan),
+    /// while an unwrapped heading averages cleanly through any pan. Pitch and roll are
+    /// bounded and average directly.
     pub fn smoothed(&self, t: f64, window: f64) -> Quat {
         let n = self.orientations.len();
         if n == 0 {
             return QUAT_ID;
         }
         let to_f64 = |q: [f32; 4]| -> Quat { [q[0] as f64, q[1] as f64, q[2] as f64, q[3] as f64] };
-        let center = ((t + self.t0 as f64) / self.dt.max(1e-6) as f64).round() as isize;
-        let half = ((window / self.dt.max(1e-6) as f64).floor() as isize).max(1);
-        let mut ws = Vec::with_capacity((2 * half + 1) as usize);
-        for k in center - half..=center + half {
+        let dt = self.dt.max(1e-6) as f64;
+        let center = ((t + self.t0 as f64) / dt).round() as isize;
+        let half = ((window / dt).floor() as isize).max(1);
+        let up = self.up.map(|x| x as f64);
+        let (right, forward) = heading_basis(up);
+        let angle_at = |idx: usize| {
+            let q = to_f64(self.orientations[idx]);
+            (heading_of(q, up, right, forward), pitch_of(q, up), roll_of(q, up))
+        };
+        let idx = (center - half).clamp(0, (n - 1) as isize) as usize;
+        let (h0, p0, r0) = angle_at(idx);
+        let mut hs = vec![h0];
+        let mut ps = vec![p0];
+        let mut rs = vec![r0];
+        let tau = std::f64::consts::TAU;
+        let pi = std::f64::consts::PI;
+        let mut prev = h0;
+        for k in (center - half + 1)..=center + half {
             let idx = k.clamp(0, (n - 1) as isize) as usize;
-            ws.push(to_f64(self.orientations[idx]));
+            let (h, p, r) = angle_at(idx);
+            // unwrap against the running previous heading so a pan reads as one direction
+            let mut h = h;
+            while h - prev > pi {
+                h -= tau;
+            }
+            while h - prev < -pi {
+                h += tau;
+            }
+            hs.push(h);
+            prev = h;
+            ps.push(p);
+            rs.push(r);
         }
-        quat_mean(&ws)
+        let mean = |v: &Vec<f64>| v.iter().sum::<f64>() / v.len() as f64;
+        ref_from_angles(mean(&hs), mean(&ps), mean(&rs), up, right, forward)
     }
 }
 

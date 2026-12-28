@@ -43,11 +43,15 @@ pub const FOV_MIN: f32 = 30.0;
 pub const FOV_MAX: f32 = 150.0;
 pub const PITCH_LIMIT: f32 = 89.0;
 
-/// The stabilization smoothing windows in seconds (±): the chordal mean of the gyro track
-/// the FlowState modes' references are built from. FPV rides a loose one — drone footage
-/// keeps its motion, only the fast shake comes out.
-const STAB_WINDOW_S: f64 = 0.4;
-const FPV_WINDOW_S: f64 = 1.5;
+/// The stabilization smoothing windows in seconds (±): the angle-space boxcar mean of the
+/// gyro track the FlowState modes' references are built from. Measured on a real 32 s
+/// walking recording (per-0.1 s step of the displayed view): the raw track wobbles 4.97°
+/// (std) with 32.8° steps; ±0.4 s left 3.57°/16.3° — the sway the user saw; ±2 s brings
+/// it to 2.19°/7.3° and halves the pitch/roll excursion. A steady pan never lags (the
+/// boxcar of a ramp is the ramp); only its onset softens, which is the point. FPV rides
+/// a looser one — drone footage keeps its motion, only the shake comes out.
+const STAB_WINDOW_S: f64 = 2.0;
+const FPV_WINDOW_S: f64 = 3.0;
 /// Tilt Recovery: the seconds a tilt held off the first frame's takes to recover to it.
 const TILT_RECOVERY_S: f64 = 2.0;
 /// The pitch band (radians) a tilt counts as back at the anchor's within.
@@ -321,9 +325,11 @@ mod tests {
         GyroTrack { up: [0.0, 1.0, 0.0], dt, t0: 0.0, orientations: (0..n).map(|k| f(k as f64 * f64::from(dt)).map(|x| x as f32)).collect() }
     }
 
-    /// The rocking track: a slow yaw pan (0.15 rad/s) under a 2 Hz ±25° roll shake, 6 s.
+    /// The rocking track: a slow yaw pan (0.15 rad/s) under a 2 Hz ±25° roll shake, 9 s —
+    /// long enough that a ±2 s stabilization window sits inside the material everywhere
+    /// the tests look.
     fn rocking() -> GyroTrack {
-        track(600, |t| {
+        track(900, |t| {
             quat_mul(
                 quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t),
                 quat_axis_angle([0.0, 0.0, 1.0], 25.0_f64.to_radians() * (4.0 * std::f64::consts::PI * t).sin()),
@@ -331,11 +337,13 @@ mod tests {
         })
     }
 
-    /// A pure roll shake about the front lens's axis: 2 Hz, ±25°, 6 s. The chordal mean of
-    /// its samples cancels the shake exactly (the ±25-sample pairing flips `sin`), so the
-    /// modes' effects read off it without tolerance games.
+    /// A pure roll shake about the front lens's axis: 2 Hz, ±25°, 9 s. Whole periods of
+    /// the sine average to nothing, so a window over them cancels the shake to a fraction
+    /// of a degree and the modes' effects read off it without tolerance games. The 9 s
+    /// span keeps the ±2 s stabilization window interior at the mid-track moments the
+    /// tests read.
     fn shake() -> GyroTrack {
-        track(600, |t| quat_axis_angle([0.0, 0.0, 1.0], 25.0_f64.to_radians() * (4.0 * std::f64::consts::PI * t).sin()))
+        track(900, |t| quat_axis_angle([0.0, 0.0, 1.0], 25.0_f64.to_radians() * (4.0 * std::f64::consts::PI * t).sin()))
     }
 
     /// The effective world orientation the stabilized view shows: the correction composed
@@ -550,27 +558,62 @@ mod tests {
         let g = rocking();
         let up = [0.0, 1.0, 0.0];
         let (right, forward) = heading_basis(up);
-        // 2.625 s: a +25° roll peak over a 22.6° pan
-        let t = tick(2.625);
+        // 4.625 s: a +25° roll peak over a 39.4° pan, ±2 s window interior to the track
+        let t = tick(4.625);
         let q = g.orientation_at(t.seconds());
         assert!(roll_of(q, up).to_degrees().abs() > 20.0, "live roll = {}", roll_of(q, up).to_degrees());
-        assert!((heading_of(q, up, right, forward).to_degrees() - 22.5).abs() < 0.5);
+        assert!((heading_of(q, up, right, forward).to_degrees() - 39.4).abs() < 0.5);
         // the stabilized view levels the horizon and still shows the pan's direction
         let v = Insta360Interpret { flowstate: true, ..Default::default() };
         let s = effective(&g, &v, t);
         assert!(roll_of(s, up).to_degrees().abs() < 6.0, "roll = {}", roll_of(s, up).to_degrees());
-        assert!((heading_of(s, up, right, forward).to_degrees() - 22.5).abs() < 3.0, "heading = {}", heading_of(s, up, right, forward).to_degrees());
-        // the shake-only track cancels exactly: nothing left to ride
+        assert!((heading_of(s, up, right, forward).to_degrees() - 39.4).abs() < 3.0, "heading = {}", heading_of(s, up, right, forward).to_degrees());
+        // the shake-only track cancels: whole periods inside the window leave nothing to ride
         let gs = shake();
-        let s = effective(&gs, &v, tick(0.125));
+        let s = effective(&gs, &v, tick(4.5));
         assert!(roll_of(s, up).abs() < 0.5_f64.to_radians(), "roll = {}", roll_of(s, up).to_degrees());
     }
 
     #[test]
+    fn the_walk_bob_comes_out_of_the_view() {
+        // the user-visible regression the wide window fixes: a 1 Hz ±10° pitch bob (the
+        // walk) under stabilization — the raw track swings the pitch, the displayed view
+        // (the correction composed back onto the live one) holds it near flat, because a
+        // ±2 s window averages whole bob periods
+        let g = track(900, |t| quat_axis_angle([1.0, 0.0, 0.0], 10.0_f64.to_radians() * (std::f64::consts::TAU * t).sin()));
+        let up = [0.0, 1.0, 0.0];
+        let v = Insta360Interpret { flowstate: true, ..Default::default() };
+        let mut raw_max = 0.0_f64;
+        let mut eff_max = 0.0_f64;
+        for k in 250..650 {
+            let t = tick(k as f64 / 100.0);
+            raw_max = raw_max.max(pitch_of(g.orientation_at(t.seconds()), up).abs().to_degrees());
+            eff_max = eff_max.max(pitch_of(effective(&g, &v, t), up).abs().to_degrees());
+        }
+        assert!(raw_max > 8.0, "the synthetic bob never came: {raw_max}°");
+        assert!(eff_max < 2.0, "the bob still rides the view: {eff_max}°");
+    }
+
+    #[test]
+    fn a_fast_pan_past_a_half_turn_keeps_the_mean_on_the_ramp() {
+        // 60°/s: a ±2 s window straddles 240° of rotation — past the half turn where the
+        // chordal quaternion mean tore across the double cover and the reference whipped
+        // (measured 98° per 0.1 s on a real 225°-in-2.5 s pan). The unwrapped-heading
+        // mean sits on the ramp: the correction stays the identity through the whole pan.
+        let g = track(1000, |t| quat_axis_angle([0.0, 1.0, 0.0], 60.0_f64.to_radians() * t));
+        let v = Insta360Interpret { flowstate: true, ..Default::default() };
+        for t in [3.0, 5.0, 7.0] {
+            let c = v.stab_correction(&g, tick(t)).unwrap();
+            assert!(deg_of(c) < 1.0, "t = {t}: correction = {}°", deg_of(c));
+        }
+    }
+
+    #[test]
     fn a_slow_pan_passes_straight_through() {
-        // a pure slow pan: the chordal mean of a window around a linear pan is the pan
-        // itself, so Standard's correction is the identity to within the discretisation
-        let g = track(300, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t));
+        // a pure slow pan: the boxcar mean of a window around a linear pan is the pan
+        // itself, so Standard's correction is the identity to within the discretisation —
+        // provided the window sits inside the track, hence the 9 s span
+        let g = track(900, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t));
         let v = Insta360Interpret { flowstate: true, ..Default::default() };
         let c = v.stab_correction(&g, tick(2.5)).unwrap();
         assert!(deg_of(c) < 0.5, "correction = {}°", deg_of(c));
@@ -604,12 +647,14 @@ mod tests {
             assert!(roll_of(s, up).abs() < 0.5_f64.to_radians(), "t = {t}: roll = {}", roll_of(s, up).to_degrees());
         }
         // Lock45 on a fast pan: inside ±45° of the anchor's heading it holds, beyond it
-        // clamps at 45°
-        let g2 = track(300, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.5 * t));
+        // clamps at 45°. The pan runs 17.2°/s on an 8 s track so both moments' ±2 s
+        // windows sit inside the material — the boxcar of a ramp is the ramp itself, so
+        // the reference's heading is the live one and the clamp is the only thing moving.
+        let g2 = track(800, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.3 * t));
         let v45 = Insta360Interpret { horizon_lock: HorizonLock::Lock45, ..Default::default() };
-        let s_near = effective(&g2, &v45, tick(1.0)); // heading 28.6°
-        assert!((heading_of(s_near, up, right, forward).to_degrees() - 28.6).abs() < 2.0);
-        let s_far = effective(&g2, &v45, tick(2.5)); // heading 71.6°
+        let s_near = effective(&g2, &v45, tick(2.5)); // heading 43°
+        assert!((heading_of(s_near, up, right, forward).to_degrees() - 43.0).abs() < 2.0);
+        let s_far = effective(&g2, &v45, tick(5.0)); // heading 86°, clamped to 45°
         assert!((heading_of(s_far, up, right, forward).to_degrees() - 45.0).abs() < 2.0);
     }
 
@@ -618,19 +663,20 @@ mod tests {
         let up = [0.0, 1.0, 0.0];
         let g = shake();
         let v = Insta360Interpret { flowstate: true, stab_mode: StabMode::Jitter, ..Default::default() };
-        // at a +25° peak the slerped reference sits at half the shake: 12.5°
-        let s = effective(&g, &v, tick(0.125));
+        // at a +25° peak (4.125 s) the slerped reference sits near half the shake: ~12.5°
+        let s = effective(&g, &v, tick(4.125));
         let r = roll_of(s, up).to_degrees();
         assert!(r > 11.0 && r < 14.0, "roll = {r}");
-        // Standard on the same moment levels it (the shake cancels exactly)
+        // Standard on the same moment levels it (the shake cancels over the window)
         let std = Insta360Interpret { flowstate: true, ..Default::default() };
-        assert!(roll_of(effective(&g, &std, tick(0.125)), up).abs() < 0.5_f64.to_radians());
+        assert!(roll_of(effective(&g, &std, tick(4.125)), up).abs() < 0.5_f64.to_radians());
     }
 
     #[test]
     fn fpv_rides_a_looser_window() {
-        // a 90° yaw step at 0.5 s, held after: the short window settles onto it, the
-        // 1.5 s FPV window still feels the material before the step
+        // a 90° yaw step at 0.5 s, held after: 2.5 s past it the Standard ±2 s window no
+        // longer sees the step and its correction is the identity, while the FPV ±3 s
+        // window still reaches back over it and pulls the view toward the old heading
         let pan = quat_axis_angle([0.0, 1.0, 0.0], 90.0_f64.to_radians());
         let g = track(600, |t| {
             if t <= 0.5 {
@@ -641,7 +687,7 @@ mod tests {
                 pan
             }
         });
-        let t = tick(1.0);
+        let t = tick(3.0);
         let std = Insta360Interpret { flowstate: true, ..Default::default() };
         assert!(deg_of(std.stab_correction(&g, t).unwrap()) < 0.5);
         let fpv = Insta360Interpret { flowstate: true, stab_mode: StabMode::Fpv, ..Default::default() };
