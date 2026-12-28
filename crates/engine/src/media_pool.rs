@@ -1243,6 +1243,9 @@ impl MediaSource for SlateSource {
         {
             return Ok(Arc::new((**f).clone().with_pts(req.time)));
         }
+        if u64::from(w) * u64::from(h) > MAX_PROXY_RESAMPLE_PIXELS {
+            return Err(MediaError::Decode(format!("offline slate dimensions {w}x{h} exceed the picture limit")));
+        }
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
         *last = Some(f.clone());
