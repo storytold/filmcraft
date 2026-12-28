@@ -1039,7 +1039,8 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
 }
 
 /// Notes what the ended run of item `i` wrote as the item's own, so that the app need not ask before a retry writes it
-/// again. A file the run did not write, there before it or made by somebody else during it, is not.
+/// again. A file at a name the run never opened, there before it or made by somebody else during it, is not. One that
+/// somebody else puts in the place of a file the run did open counts as the run's.
 fn keep_written(s: &mut Session, i: usize) {
     // a listing may spell a name in another letter case than the run wrote it with
     let key = |path: &str| queue_path_key(&Path::new(path).components().collect::<PathBuf>().to_string_lossy());

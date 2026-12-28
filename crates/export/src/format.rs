@@ -421,7 +421,8 @@ pub struct ExportSettings {
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
     #[serde(skip)]
     pub exclusive_output: bool,
-    /// Where to note each file the export writes, for a caller that must tell them from files others make.
+    /// Where to note each file the export writes, for a caller that must tell them from files others make. A primary
+    /// file the caller opened itself (`output_file`) is not noted.
     #[serde(skip)]
     pub written: Option<WrittenFiles>,
 }
