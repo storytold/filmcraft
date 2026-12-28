@@ -227,6 +227,8 @@ impl PreviewStore {
                 let name = e.file_name().to_string_lossy().to_string();
                 if parse_video_name(&name).is_some() || name.strip_suffix(".wav").is_some_and(is_hash) {
                     files.insert(name);
+                } else if name.ends_with(".part") {
+                    reclaim_video_part(d, &name);
                 }
             }
         }
@@ -277,7 +279,8 @@ impl PreviewStore {
         let video = self.video.read().unwrap_or_else(|e| e.into_inner());
         let Some(parts) = video.get(&seg.hash) else { return Vec::new() };
         let n = seg.frames.max(0);
-        let mut iv: Vec<(i64, i64)> = parts.iter().map(|p| (p.off.clamp(0, n), p.off.saturating_add(p.len).clamp(0, n))).filter(|(a, b)| a < b).collect();
+        let mut iv: Vec<(i64, i64)> =
+            parts.iter().map(|p| (p.off.clamp(0, n), p.off.saturating_add(p.len).clamp(0, n))).filter(|(a, b)| a < b).collect();
         iv.sort_unstable();
         let mut out: Vec<(i64, i64)> = Vec::new();
         for (a, b) in iv {
@@ -348,7 +351,18 @@ impl PreviewStore {
                 None => files.iter().cloned().collect(),
             }
         };
-        self.delete_files(&victims)
+        let mut removed = self.delete_files(&victims);
+        if hashes.is_none()
+            && let Some(dir) = self.dir()
+            && let Ok(entries) = std::fs::read_dir(&dir)
+        {
+            for entry in entries.flatten() {
+                if reclaim_video_part(&dir, &entry.file_name().to_string_lossy()) {
+                    removed += 1;
+                }
+            }
+        }
+        removed
     }
 
     /// Delete the preview files named `names`. Returns how many were removed.
@@ -589,6 +603,71 @@ fn need_state(seg: &Segment) -> BarState {
     }
 }
 
+/// Hold a separate lock so encoders using a cloned output handle can still
+/// write on Windows. Each job creates its own lease before creating its part.
+struct VideoLease {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl VideoLease {
+    fn acquire(part: &Path) -> std::io::Result<Self> {
+        let path = part.with_extension("part.lock");
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        if let Err(e) = file.try_lock() {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+        Ok(Self { path, _lock: file })
+    }
+}
+
+impl Drop for VideoLease {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A process id may be reused. Skip occupied names without unlinking them.
+fn create_video_part(dir: &Path, name: &str) -> std::io::Result<(PathBuf, VideoLease, std::fs::File)> {
+    static VIDEO_PART: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..256 {
+        let part = dir.join(format!("{name}.{}-{}.part", std::process::id(), VIDEO_PART.fetch_add(1, Ordering::Relaxed)));
+        let lease = match VideoLease::acquire(&part) {
+            Ok(lease) => lease,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, lease, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no unused preview part name"))
+}
+
+/// Only reclaim a video part with a matching, unlocked job lease. Older
+/// versions did not take leases, so their parts might still be in use.
+fn reclaim_video_part(dir: &Path, name: &str) -> bool {
+    let Some((video, job)) = name.strip_suffix(".part").and_then(|s| s.rsplit_once('.')) else { return false };
+    let Some((pid, seq)) = job.split_once('-') else { return false };
+    if parse_video_name(video).is_none() || pid.parse::<u32>().is_err() || seq.parse::<u64>().is_err() {
+        return false;
+    }
+    let part = dir.join(name);
+    let lease = part.with_extension("part.lock");
+    if !part.symlink_metadata().is_ok_and(|m| m.is_file()) || !lease.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+        return false;
+    }
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&lease) else { return false };
+    if file.try_lock().is_err() || std::fs::remove_file(part).is_err() {
+        return false;
+    }
+    let _ = std::fs::remove_file(lease);
+    true
+}
+
 fn is_hash(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -664,7 +743,8 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("preview folder {}: {e}", dir.display())))?;
     let frames: i64 = todo.iter().map(|t| t.len).fold(0, i64::saturating_add);
     let id = s.jobs.len() as u64 + 1;
-    let job = crate::Job::new(id, format!("Rendering {} preview segment{}", todo.len(), if todo.len() == 1 { "" } else { "s" }), crate::JobKind::Preview);
+    let job =
+        crate::Job::new(id, format!("Rendering {} preview segment{}", todo.len(), if todo.len() == 1 { "" } else { "s" }), crate::JobKind::Preview);
     job.progress.total.store(frames.max(1) as u64, Ordering::Relaxed);
     let project = s.project.clone();
     // Previews are cached by content and reused with proxies on or off: always full resolution,
@@ -684,14 +764,10 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             }
             *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Rendering segment {} of {nseg}", k + 1);
             let name = part_name(&t.seg.hash, t.off, t.len, t.seg.frames);
-            static VIDEO_PART: AtomicU64 = AtomicU64::new(0);
-            let part = dir.join(format!("{name}.{}-{}.part", std::process::id(), VIDEO_PART.fetch_add(1, Ordering::Relaxed)));
-            // The part file is made here, new, and the export writes through this handle (never by the path again):
-            // an entry planted at the name, a link above all, cannot redirect the picture into another file.
-            let part_file = match create_part(&part) {
-                Ok(file) => Arc::new(file),
+            let (part, _lease, part_file) = match create_video_part(&dir, &name) {
+                Ok((part, lease, file)) => (part, lease, Arc::new(file)),
                 Err(e) => {
-                    outcome = Err(format!("{}: {e}", part.display()));
+                    outcome = Err(format!("{}: {e}", dir.display()));
                     break;
                 }
             };
@@ -984,6 +1060,36 @@ pub fn bar_json(s: &Session) -> Result<Value> {
 #[cfg(all(test, unix))]
 mod part_file_tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_jobs_hold_separate_video_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "0123456789abcdef0123456789abcdef.mov";
+        let (a, _first, _file_a) = create_video_part(dir.path(), name).unwrap();
+        let (b, _second, _file_b) = create_video_part(dir.path(), name).unwrap();
+        assert_ne!(a, b);
+        for path in [a, b] {
+            assert!(!reclaim_video_part(dir.path(), &path.file_name().unwrap().to_string_lossy()));
+            assert!(path.exists());
+        }
+    }
+
+    #[test]
+    fn reclaim_only_interrupted_video_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "0123456789abcdef0123456789abcdef-0-10.mov.42-1.part";
+        let part = dir.path().join(name);
+        let active = VideoLease::acquire(&part).unwrap();
+        std::fs::write(&part, b"active").unwrap();
+        assert!(!reclaim_video_part(dir.path(), name));
+        assert!(part.exists());
+        drop(active);
+        assert!(!reclaim_video_part(dir.path(), name));
+        std::fs::write(part.with_extension("part.lock"), b"").unwrap();
+        assert!(reclaim_video_part(dir.path(), name));
+        assert!(!part.exists());
+        assert!(!part.with_extension("part.lock").exists());
+    }
 
     /// A link planted at the name of a preview part file is replaced, and the file it pointed at is left alone.
     #[test]
