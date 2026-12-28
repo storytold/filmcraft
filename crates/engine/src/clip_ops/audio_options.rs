@@ -1,4 +1,4 @@
-use super::common::{collapse_history, items_p, media_root};
+use super::common::{items_p, media_root};
 use super::enabled::extract_items;
 use super::{AudioChannelMap, AudioChannels, EngineError, ItemId, ItemKind, MediaRef, Result, Session, Tick, TimeRange, Value, bad, json, str_p};
 
@@ -30,7 +30,7 @@ pub(super) fn breakout_to_mono(s: &mut Session, p: &Value) -> Result<Value> {
                 mm.mark_in = None;
                 mm.mark_out = None;
                 mm.markers.clear();
-                mm.proxy = None;
+                mm.detach_proxy();
                 let id = pr.add_item(&format!("{} {suffix}", it.name), it.label, ItemKind::Media(Box::new(mm)), bin);
                 if let Some(copy) = pr.item_mut(id) {
                     copy.custom_label_color = it.custom_label_color;
@@ -45,6 +45,10 @@ pub(super) fn breakout_to_mono(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn extract_audio(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step("Extract Audio", |s| extract_each(s, p))
+}
+
+fn extract_each(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> = match p.get("items") {
         Some(_) => items_p(s, p),
         None => extract_items(s),
@@ -52,7 +56,6 @@ pub(super) fn extract_audio(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(bad("clip.extractAudio", "select a clip with audio"));
     }
-    let n0 = s.history.undo.len();
     let mut out = Vec::new();
     for item in items {
         let (root, m, sub) = media_root(&s.project, item).ok_or_else(|| bad("clip.extractAudio", "not a media clip"))?;
@@ -101,6 +104,5 @@ pub(super) fn extract_audio(s: &mut Session, p: &Value) -> Result<Value> {
         let id = crate::commands::import_bytes(s, &path_s, bytes.into(), bin)?;
         out.push(json!({"item": id.0, "path": path_s, "from": item.0}));
     }
-    collapse_history(s, n0, "Extract Audio");
     Ok(json!({"extracted": out}))
 }

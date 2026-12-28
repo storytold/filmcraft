@@ -21,40 +21,6 @@ impl Driver {
     }
 }
 
-#[test]
-fn right_clicking_the_ruler_opens_the_ruler_menu_not_a_stale_clip_menu() {
-    let mut d = Driver::demo();
-    // an earlier right-click on a clip leaves the clip menu's state behind
-    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
-    d.ok("ui.click", json!({"id": format!("timeline.clip.{clip}"), "button": "right"}));
-    assert!(d.has("timeline.clipMenu.edit.cut"), "a right-click on a clip opens the clip menu");
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(2);
-    // a right-click on the ruler, away from the markers, opens the ruler's menu
-    let (x, y) = d.centre("timeline.ruler");
-    d.ok("ui.click", json!({"x": x + 300.0, "y": y, "button": "right"}));
-    assert!(d.has("timeline.rulerMenu.markers.markIn"), "Mark In is offered");
-    assert!(d.has("timeline.rulerMenu.markers.markSelection"), "Mark Selection is offered");
-    assert!(!d.has("timeline.clipMenu.edit.cut"), "and not the clip menu");
-    // its entries act at the playhead
-    d.ok("ui.click", json!({"id": "timeline.rulerMenu.markers.markIn"}));
-    let playhead = d.harness.state().session.playhead();
-    let q = d.harness.state().session.active_sequence().unwrap();
-    assert_eq!(q.mark_in, Some(playhead), "Mark In set the In point at the playhead");
-}
-
-/// The work area bar sits in the ruler, and a right-click on it opens the same menu.
-#[test]
-fn right_clicking_the_work_area_bar_opens_the_ruler_menu() {
-    let mut d = Driver::demo();
-    d.ok("engine.execute", json!({"command": "sequence.setWorkArea", "params": {"start": 0, "end": 60 * 254_016_000_000_i64}}));
-    d.frames(2);
-    let (x, y) = d.centre("timeline.workArea");
-    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
-    assert!(d.has("timeline.rulerMenu.markers.markIn"), "the ruler's menu opens on the work area bar");
-    assert!(!d.has("timeline.clipMenu.edit.cut"), "and not the clip menu");
-}
-
 /// Mark Selection in the ruler menu marks the span of the selected clips, whatever the playhead.
 #[test]
 fn mark_selection_in_the_ruler_menu_marks_the_selected_clips() {

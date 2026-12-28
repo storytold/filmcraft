@@ -1,6 +1,6 @@
 //! Clip-level audio: clip gain → clip effects → Volume / Channel Volume / Panner, audio transitions
 //! and speed changes (varispeed resampling, or a time stretch that keeps the pitch with Maintain
-//! Audio Pitch, see [`crate::stretch`]), summed per track. The track/submix/Mix graph that
+//! Audio Pitch, see `stretch`), summed per track. The track/submix/Mix graph that
 //! consumes it is [`crate::mixer`].
 //!
 //! Stereo, mono and adaptive tracks carry two channels. 5.1 tracks carry six (L, R, C, LFE, Ls,
@@ -283,14 +283,14 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, clip_window, w, cache)
+        effected(item, &read, clip_window, w, cache, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
         let read = |start, frames| read_media_audio(item, &*src, Window { start, frames, sr }, sources);
-        effected(item, &read, clip_window, w, cache)
+        effected(item, &read, clip_window, w, cache, Some(&src))
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -389,20 +389,19 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, window: Window, w: usize, cache: &RenderCache) -> Vec<Vec<f32>> {
+fn effected(item: &TrackItem, src: SourceAudio, window: Window, w: usize, cache: &RenderCache, source: Option<&SharedSource>) -> Vec<Vec<f32>> {
     let read = |start, frames| raw_channels(item, src, Window { start, frames, sr: window.sr }, w, cache);
-    if audio_fx::has_effects(item) { audio_fx::process_with_cache(item, window, &read, &cache.clip_effects) } else { read(window.start, window.frames) }
+    if audio_fx::has_effects(item) { audio_fx::process_with_cache(item, window, &read, &cache.clip_effects, source) } else { read(window.start, window.frames) }
 }
 
 fn read_media_audio(item: &TrackItem, source: &dyn MediaSource, window: Window, sources: &dyn SourceProvider) -> Option<AudioBuffer> {
     let Window { start, frames, sr } = window;
     let was_pending = filmcraft_media::pending::take();
     let result = source.audio_stream(item.audio_stream, start, frames, sr);
-    let deferred = filmcraft_media::pending::is_set();
     if let Err(error) = &result {
         sources.audio_read_failed(item.item, error);
     }
-    if was_pending || deferred {
+    if was_pending && !filmcraft_media::pending::is_set() {
         filmcraft_media::pending::mark();
     }
     result.ok()
@@ -425,7 +424,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
         let read = |start, frames| read_media_audio(item, &*src, Window { start, frames, sr }, sources);
-        let buf = effected(item, &read, Window { start: a0, frames: n, sr }, 2, sources.audio_render_cache());
+        let buf = effected(item, &read, Window { start: a0, frames: n, sr }, 2, sources.audio_render_cache(), Some(&src));
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;

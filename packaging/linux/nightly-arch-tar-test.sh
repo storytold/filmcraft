@@ -42,7 +42,9 @@ expect() {
 }
 # A launch starts the GUI with the Launcher's private profile, as the deb, rpm, AppImage, Flatpak
 # and tarball launchers do; a version query and an existing protocol pass through untouched.
-profile="${XDG_DATA_HOME:-${HOME:-}/.local/share}/filmcraft-nightly/profile"
+# The data folder is this test's own, so the launcher creates nothing in the caller's.
+export XDG_DATA_HOME="$work/data with space"
+profile="$(cd "$work" && pwd -P)/data with space/filmcraft-nightly/profile"
 expect "$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$profile" -- 'clip with spaces.fcproj' '--other-name.fcproj')" \
   'clip with spaces.fcproj' '--other-name.fcproj'
 expect "$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$profile" -- 'clip with spaces.fcproj')" \
