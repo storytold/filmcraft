@@ -390,13 +390,17 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// The most samples (frames × input channels) a take may hold.
+const MAX_TAKE_SAMPLES: usize = 268_435_456;
+const TAKE_TOO_LONG: &str = "recording exceeds the input buffer limit";
+
 /// Playback really started at `time`: drop what was captured so far and count from there. A sync that comes
 /// `playedSeconds` after that keeps the input's newest audio of that length.
 fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.pending_stop.is_some() {
         return Err(bad("audio.voiceover.sync", "save or discard the stopped take before restarting capture"));
     }
-    let Some(rate) = s.voiceover.rec.as_ref().map(|rec| rec.format.sample_rate) else {
+    let Some(InputFormat { sample_rate: rate, channels }) = s.voiceover.rec.as_ref().map(|rec| rec.format) else {
         return Err(bad("audio.voiceover.sync", "no voice-over is recording"));
     };
     let played = match p.get("playedSeconds") {
@@ -407,8 +411,15 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad("audio.voiceover.sync", "`playedSeconds` must be a number of seconds, 0 or more"))?,
     };
     let t = time_p(s, p, "").unwrap_or(s.playhead());
-    // a minute is far more than a late notice, and the second bound holds for any device rate
-    let frames = ((played.min(60.0) * f64::from(rate)).round() as usize).min(1 << 24);
+    // checked before the cast, so that no length is cut short and an absurd one allocates nothing
+    let frames = (played * f64::from(rate)).round();
+    if frames * f64::from(channels.max(1)) > MAX_TAKE_SAMPLES as f64 {
+        return Err(bad("audio.voiceover.sync", TAKE_TOO_LONG));
+    }
+    let frames = frames as usize;
+    s.voiceover.captured.clear();
+    // room for the silence first: a failure here leaves the input as it was
+    s.voiceover.captured.try_reserve(frames).map_err(|e| bad("audio.voiceover.sync", format!("unable to allocate the recording: {e}")))?;
     let input = s.voiceover.input();
     let kept = if frames == 0 {
         input.discard();
@@ -416,7 +427,6 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         input.keep_last(frames).min(frames)
     };
-    s.voiceover.captured.clear();
     // silence stands for what the input no longer had, so that what it kept does not move earlier
     s.voiceover.captured.resize(frames - kept, 0.0);
     s.voiceover.pending_stop = None;
@@ -490,8 +500,8 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let end = rec.punch_out.map_or(t_stop, |o| o.min(t_stop)).to_units_floor(sr);
     // read the input up to the end of the take
     let want = end.saturating_sub(c0).max(0) as usize;
-    if want.saturating_mul(usize::from(rec.format.channels).max(1)) > 268_435_456 {
-        return Err(bad("audio.voiceover.stop", "recording exceeds the input buffer limit"));
+    if want.saturating_mul(usize::from(rec.format.channels).max(1)) > MAX_TAKE_SAMPLES {
+        return Err(bad("audio.voiceover.stop", TAKE_TOO_LONG));
     }
     let have = s.voiceover.captured.len();
     s.voiceover.captured.try_reserve(want.saturating_sub(have)).map_err(|e| bad("audio.voiceover.stop", format!("unable to allocate the recording: {e}")))?;

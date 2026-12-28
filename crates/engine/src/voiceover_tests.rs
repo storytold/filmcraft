@@ -371,13 +371,49 @@ fn a_late_sync_keeps_what_was_said_since_the_sound_began() {
     }
 }
 
+/// However late the notice, silence stands only for what the input no longer holds: what it kept
+/// stays where it was said.
+#[test]
+fn a_very_late_sync_keeps_the_audio_at_its_place() {
+    const RATE: usize = 48_000;
+    let played = 61 * RATE;
+    let mark = |i: usize| (i % 4001) as f32 / 8192.0;
+    for missing in [0, 2 * RATE] {
+        let (mut s, track, _) = demo();
+        let dir = tmp(&format!("very-late-sync-{missing}"));
+        s.voiceover.input = Some(Box::new(Held((missing + 1..=played).map(mark).collect())));
+        s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 0})).unwrap();
+        s.execute("audio.voiceover.sync", json!({"time": sec(1.0), "playedSeconds": 61.0})).unwrap();
+        let v = s.execute("audio.voiceover.stop", json!({"time": sec(62.0), "dir": dir})).unwrap();
+        assert_eq!(v["samples"], played);
+        let heard = mix(&s, RATE as i64, played);
+        for (i, &x) in heard[0].iter().enumerate() {
+            let want = if i < missing { 0.0 } else { mark(i + 1) };
+            assert!((x - want).abs() < 1e-6, "{missing} missing, sample {i}: {x} vs {want}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_sync_refuses_a_played_time_that_is_not_one() {
     let (mut s, track, _) = demo();
-    s.execute("audio.voiceover.start", json!({"track": track, "preroll": 0})).unwrap();
+    let dir = tmp("refused-sync");
+    s.voiceover.input = Some(Box::new(Held::new(0, 480)));
+    s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 0})).unwrap();
     for bad in [json!(-0.1), json!("soon")] {
         assert!(s.execute("audio.voiceover.sync", json!({"playedSeconds": bad})).is_err(), "{bad}");
     }
-    s.execute("audio.voiceover.sync", json!({"playedSeconds": 1e300})).unwrap();
-    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    // more than a take may hold: one second past the limit at 48 kHz mono, and absurd values
+    for long in [5594.0, 1e300, f64::MAX] {
+        let e = s.execute("audio.voiceover.sync", json!({"time": 0, "playedSeconds": long})).expect_err("too long for a take");
+        assert!(e.to_string().contains("input buffer limit"), "{e}");
+    }
+    // a refused sync changed nothing: the take still stops, with what the input held, at its place
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(1.0) + sec(0.01), "dir": dir})).unwrap();
+    assert_eq!(v["samples"], 480);
+    for (i, &x) in mix(&s, 48_000, 480)[0].iter().enumerate() {
+        assert!((x - ramp(i + 1)).abs() < 1e-6, "sample {i}: {x}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
