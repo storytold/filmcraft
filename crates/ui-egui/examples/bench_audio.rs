@@ -97,11 +97,14 @@ fn device(fill: &mut dyn FnMut(&mut [f32], usize), seconds: f64) -> Run {
 
 /// A sequence name as one file name: a project is untrusted, and its names may hold separators.
 fn file_stem(name: &str) -> String {
-    name.chars()
+    let mut stem = name.chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
         .collect::<String>()
         .trim_matches('.')
-        .to_string()
+        .to_string();
+    // Leave room for a 20-digit index, separators, mode and extension.
+    stem.truncate(stem.floor_char_boundary(215));
+    stem
 }
 
 /// 32-bit float stereo WAV at the device rate.
@@ -174,7 +177,14 @@ fn main() {
     }
     let mut seqs: Vec<(ItemId, String)> = s.project.sequences().map(|i| (i.id, i.name.clone())).filter(|(_, n)| only.is_empty() || only.contains(n)).collect();
     seqs.sort_by(|a, b| a.1.cmp(&b.1));
-    let modes: Vec<&str> = if mode == "both" { vec!["direct", "ahead"] } else { vec![mode.as_str()] };
+    let modes: Vec<&str> = match mode.as_str() {
+        "both" => vec!["direct", "ahead"],
+        "direct" | "ahead" => vec![mode.as_str()],
+        _ => {
+            eprintln!("expected --mode direct, ahead or both");
+            std::process::exit(2);
+        }
+    };
     println!(
         "{:<48} {:<7} {:>9} {:>8} {:>9} {:>9} {:>8} {:>11} {:>9}",
         "sequence", "mode", "callbacks", "dropouts", "overruns", "underruns", "late", "max cb (ms)", "min lead"
