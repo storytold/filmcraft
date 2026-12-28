@@ -136,6 +136,15 @@ pub struct ViewPose {
     /// Euler pose ([`posed`]). `None` when no flag asks for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stab: Option<[f32; 4]>,
+    /// The stabilization zoom (Studio's `SetGyroFilterRenderFovAdjust`): the correction
+    /// `stab` rotates the view by swings the smooth reference still leaves at the frame
+    /// edges, and the crop this factor asks for hides them — the source sample moves
+    /// inward, never out past the lens circle. `u' = 0.5 + (u − 0.5)/zoom` narrows every
+    /// pixel ray's cone about its centre before the mode branch. `1.0` — no crop —
+    /// unless a stabilization caller sets it ([`Insta360Interpret::stab_zoom`]); a stored
+    /// pose never carries one.
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
     /// The working image is an equirect panorama — a baked master — rather than the
     /// camera's fused dual-fisheye layout: the warp then samples it by the ray's own
     /// longitude and latitude (the inverse of [`equirect_ray`], the seam wrapping) instead
@@ -147,6 +156,10 @@ pub struct ViewPose {
 
 fn default_max_angle() -> f32 {
     MAX_ANGLE_DEG
+}
+
+fn default_zoom() -> f32 {
+    1.0
 }
 
 /// The generic equidistant half-angle in degrees — the calibration a model the per-model
@@ -224,6 +237,7 @@ impl Default for ViewPose {
             out_w: 0,
             out_h: 0,
             stab: None,
+            zoom: 1.0,
             src_equirect: false,
         }
     }
@@ -323,8 +337,14 @@ pub fn posed(dir: [f32; 3], pose: &ViewPose) -> [f32; 3] {
 /// panorama — a baked master, `pose.src_equirect` — the ray's own longitude and latitude name
 /// the pixel instead (the inverse of [`equirect_ray`], the seam wrapping), so a Flat view
 /// re-frames the picture. The result is pixel coordinates for a bilinear sample of the source
-/// (`w × h`). Pure: the caller does the sampling.
+/// (`w × h`). A pose's [`zoom`](ViewPose::zoom) narrows the pixel's ray about the frame
+/// centre first — the stabilization crop. Pure: the caller does the sampling.
 pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
+    // the stabilization zoom: the pixel's own ray cone narrows about the frame centre,
+    // `u' = 0.5 + (u − 0.5)/zoom` — the crop that hides the shake the correction leaves
+    // at the edges, applied before the mode branch so every projection pays it the same
+    let u = 0.5 + (u - 0.5) / pose.zoom.max(1e-4);
+    let v = 0.5 + (v - 0.5) / pose.zoom.max(1e-4);
     let dir = match pose.mode {
         ViewMode::Flat => flat_ray(u, v, w, h, pose),
         ViewMode::Equirect => equirect_ray(u, v),
@@ -504,6 +524,28 @@ mod tests {
                 assert!((a[i] - b[i]).abs() < 1e-5, "{dir:?}: {a:?} vs {b:?}");
             }
         }
+    }
+
+    /// The stabilization zoom narrows every pixel's ray about the frame centre: the centre
+    /// pixel's own sample does not move at all, and an off-centre pixel's sample walks
+    /// toward the lens circle's centre — the crop that hides the shake the correction
+    /// leaves, in every mode's ray branch alike.
+    #[test]
+    fn the_stabilization_zoom_crops_toward_the_centre() {
+        let bare = ViewPose::default();
+        let (cx, cy) = fused_uv(0.5, 0.5, 64.0, 32.0, &bare);
+        let (zx, zy) = fused_uv(0.5, 0.5, 64.0, 32.0, &ViewPose { zoom: 1.5, ..bare });
+        assert!((cx - zx).abs() < 1e-6 && (cy - zy).abs() < 1e-6, "the centre moved: ({cx},{cy}) vs ({zx},{zy})");
+        let dist = |(x, y): (f32, f32)| ((x - 0.5 * 32.0).powi(2) + (y - 0.5 * 32.0).powi(2)).sqrt();
+        for (u, v) in [(0.3f32, 0.7f32), (0.8, 0.2), (0.45, 0.9)] {
+            let plain = fused_uv(u, v, 64.0, 32.0, &bare);
+            let zoomed = fused_uv(u, v, 64.0, 32.0, &ViewPose { zoom: 1.5, ..bare });
+            assert!(dist(zoomed) < dist(plain), "({u},{v}): {zoomed:?} is no closer than {plain:?}");
+        }
+        // a zoom of 1.0 changes nothing
+        let plain = fused_uv(0.3, 0.7, 64.0, 32.0, &bare);
+        let one = fused_uv(0.3, 0.7, 64.0, 32.0, &ViewPose { zoom: 1.0, ..bare });
+        assert!((plain.0 - one.0).abs() < 1e-6 && (plain.1 - one.1).abs() < 1e-6);
     }
 
     /// The correction is the outermost turn: `C·(pose·dir)`, not `pose·(C·dir)`. The

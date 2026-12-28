@@ -69,6 +69,14 @@ const TILT_BAND: f64 = 2.0_f64.to_radians();
 const JITTER_KEEP: f64 = 0.5;
 /// Horizon Lock 45°: the heading holds within this much of the anchor's, radians.
 const LOCK45_SPAN: f64 = 45.0_f64.to_radians();
+/// The stabilization zoom's reach (Studio's `SetGyroFilterRenderFovAdjust` hides the
+/// residual shake behind a tightened render FOV): `zoom = 1 + GAIN·θ̃/fov`, θ̃ the
+/// boxcar-smoothed correction magnitude the cascade leaves (degrees), so the crop buys
+/// exactly the swing the correction still swings. Measured on the real 32 s walking
+/// recording the cascade's θ̃ peaks around 7° against a 75° view — a ≈1.10 crop; the
+/// gain stays at 1.0 and the clamp at 1.5, the zoom isolated here to be tuned alone.
+const ZOOM_GAIN: f32 = 1.0;
+const ZOOM_MAX: f32 = 1.5;
 
 /// A 360 clip's interpretation: the view its dual fisheyes are reprojected through, the
 /// angles as parameters (static or keyframed), plus the reorient base, the output size, the
@@ -156,8 +164,10 @@ impl Insta360Interpret {
             out_w: self.out_w,
             out_h: self.out_h,
             // the stabilization correction is a separate query — `stab_correction` rides the
-            // pose in from the caller, which owns the media's gyro track
+            // pose in from the caller, which owns the media's gyro track; the zoom
+            // (`stab_zoom`) arrives the same way
             stab: None,
+            zoom: 1.0,
             // the source's layout is the media's (a baked master is an equirect picture
             // whatever the clip's view asks of it); the renderer inherits it onto the pose
             src_equirect: false,
@@ -187,6 +197,21 @@ impl Insta360Interpret {
         let q = gyro.orientation_at(t);
         let c = quat_mul(self.stab_reference(gyro, q, t), quat_inv(q));
         Some([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+    }
+
+    /// The stabilization zoom at video time `t` (`1.0` unless a flag asks and the track
+    /// holds shake): `1 + ZOOM_GAIN·θ̃/fov`, θ̃ the cascade's smoothed correction magnitude —
+    /// the same quantity [`stab_correction`] turns, boxcar-averaged so the crop does not
+    /// pulse with the raw 100 Hz shake. Studio pays its residual shake the same way, with
+    /// the render FOV; here it is the source sample's inward crop ([`ViewPose::zoom`]).
+    pub fn stab_zoom(&self, gyro: &GyroTrack, t: Tick) -> f32 {
+        if !self.wants_stabilization() || gyro.is_empty() {
+            return 1.0;
+        }
+        let wide = if matches!(self.stab_mode, StabMode::Fpv) { FPV_WINDOW_S } else { STAB_WINDOW_S };
+        let theta = gyro.smoothed_correction_deg(t.seconds(), wide, NARROW_WINDOW_S);
+        let fov = self.pose_at(t).fov_deg;
+        (1.0 + ZOOM_GAIN * theta / fov.max(1.0)).clamp(1.0, ZOOM_MAX)
     }
 
     /// The reference orientation `S` the flags build at video time `t` from the live one
@@ -678,6 +703,22 @@ mod tests {
         // Standard on the same moment levels it (the shake cancels over the window)
         let std = Insta360Interpret { flowstate: true, ..Default::default() };
         assert!(roll_of(effective(&g, &std, tick(4.125)), up).abs() < 0.5_f64.to_radians());
+    }
+
+    /// The stabilization zoom pays the residual shake with the crop: no flag asks, no
+    /// crop; FlowState on the shake tracks, a crop above 1.0 that follows the smoothed
+    /// correction magnitude and stays within the clamp; a still track asks none.
+    #[test]
+    fn the_zoom_pays_the_residual_shake() {
+        let g = shake();
+        let mut v = Insta360Interpret::default();
+        assert_eq!(v.stab_zoom(&g, tick(4.5)), 1.0, "no flag, no crop");
+        v.flowstate = true;
+        let z = v.stab_zoom(&g, tick(4.5));
+        assert!(z > 1.0, "the shake rides uncropped: {z}");
+        assert!(z <= 1.5, "over the clamp: {z}");
+        let still = track(900, |_| QUAT_ID);
+        assert_eq!(v.stab_zoom(&still, tick(4.5)), 1.0, "a still track crops for nothing");
     }
 
     #[test]

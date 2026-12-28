@@ -241,6 +241,9 @@ pub enum FxOp {
         /// track minus the live one, applied as the outermost turn of the view. `None` when
         /// no flag asks for one.
         stab: Option<[f32; 4]>,
+        /// The stabilization zoom: the crop that hides the shake the correction leaves
+        /// (`1.0` — no crop).
+        zoom: f32,
         /// The source is an equirect panorama (a baked master) rather than the fused
         /// dual-fisheye working image: the warp samples it by longitude and latitude.
         src_equirect: bool,
@@ -1152,7 +1155,7 @@ impl FxOp {
                     dec(v)
                 });
             }
-            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab, src_equirect } => {
+            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab, zoom, src_equirect } => {
                 let pose = insta360::ViewPose {
                     mode: *mode,
                     yaw: *yaw,
@@ -1163,6 +1166,7 @@ impl FxOp {
                     out_w: *out_w,
                     out_h: *out_h,
                     stab: *stab,
+                    zoom: *zoom,
                     src_equirect: *src_equirect,
                 };
                 let (ow, oh) = (*out_w as usize, *out_h as usize);

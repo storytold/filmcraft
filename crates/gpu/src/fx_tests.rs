@@ -866,6 +866,7 @@ fn gpu_reproject_matches_cpu_on_both_sources() {
                 out_w: 0,
                 out_h: 0,
                 stab: None,
+                zoom: 1.0,
                 src_equirect,
             };
             let plan = FramePlan::Layers {
@@ -933,6 +934,7 @@ fn gpu_reproject_applies_the_stabilization_quaternion() {
             out_w: 0,
             out_h: 0,
             stab,
+            zoom: 1.0,
             src_equirect: false,
         };
         FramePlan::Layers {
@@ -959,6 +961,83 @@ fn gpu_reproject_applies_the_stabilization_quaternion() {
     for i in (0..gpu.len().min(moved.len())).step_by(4) {
         for k in 0..3 {
             let (got, want) = (gpu[i + k] as i32, moved[i + k] as i32);
+            assert!((got - want).unsigned_abs() <= 8, "byte {}: gpu {got}, cpu {want}", i + k);
+        }
+    }
+}
+
+/// The stabilization zoom reaches the shader: the crop narrows every ray's cone about the
+/// frame centre, so the centre pixel samples the same source point as the unzoomed one
+/// (the crop is centred on it) while an off-centre pixel crosses a band edge, and the GPU
+/// warp of the zoomed plan agrees with the CPU's byte for byte.
+#[test]
+fn gpu_reproject_applies_the_stabilization_zoom() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (64usize, 32usize);
+    let mut px = Vec::with_capacity(w * h * 4);
+    for _y in 0..h {
+        for x in 0..w {
+            let rgba = if (w / 8..3 * w / 8).contains(&x) {
+                [1.0, 0.0, 0.0, 1.0]
+            } else if (3 * w / 8..5 * w / 8).contains(&x) {
+                [0.0, 1.0, 0.0, 1.0]
+            } else if (5 * w / 8..7 * w / 8).contains(&x) {
+                [0.0, 0.0, 1.0, 1.0]
+            } else {
+                [1.0, 1.0, 0.0, 1.0]
+            };
+            px.extend_from_slice(&rgba.map(half));
+        }
+    }
+    let frame = Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px));
+    let centre = (h / 2) * w * 4 + (w / 2) * 4;
+    // a pixel whose source sample sits a band edge away: the equidistant mapping pulls
+    // output x = 3w/16 onto source ~7.5 (yellow) unzoomed and ~8.7 (red) zoomed, so the
+    // crop moves it across the red/green boundary at w/8 while the centre's does not
+    let edge = (h / 2) * w * 4 + (3 * w / 16) * 4;
+    let plan_with = |zoom: f32| {
+        let op = FxOp::Reproject {
+            mode: filmcraft_media::insta360::ViewMode::Flat,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_deg: 90.0,
+            max_angle_deg: 95.0,
+            out_w: 0,
+            out_h: 0,
+            stab: None,
+            zoom,
+            src_equirect: false,
+        };
+        FramePlan::Layers {
+            width: w,
+            height: h,
+            layers: vec![PlanLayer {
+                frame: frame.clone(),
+                matrix: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: Blend::Normal,
+                fx: Some(Arc::new(LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] })),
+                input: None,
+            }],
+        }
+    };
+    let plain = execute_cpu(&plan_with(1.0)).over_black_rgba8();
+    let zoomed = execute_cpu(&plan_with(1.3)).over_black_rgba8();
+    for k in 0..3 {
+        let (got, want) = (plain[centre + k] as i32, zoomed[centre + k] as i32);
+        assert!((got - want).unsigned_abs() <= 4, "centre byte {}: zoom moved it, {got} vs {want}", centre + k);
+    }
+    assert_ne!(&plain[edge..edge + 3], &zoomed[edge..edge + 3], "the CPU's own off-centre pixel stands still under the crop");
+    c.composite(&plan_with(1.3));
+    let (_, _, gpu) = c.read_output().expect("readback");
+    for i in (0..gpu.len().min(zoomed.len())).step_by(4) {
+        for k in 0..3 {
+            let (got, want) = (gpu[i + k] as i32, zoomed[i + k] as i32);
             assert!((got - want).unsigned_abs() <= 8, "byte {}: gpu {got}, cpu {want}", i + k);
         }
     }

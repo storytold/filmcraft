@@ -597,6 +597,9 @@ pub(crate) fn view_of(project: &Project, item: &TrackItem, t: Tick) -> Option<in
             // clip's own timeline only placing the keyed angles
             let gyro = project.resolve_media(item.item).and_then(|(_, media, _)| media.interpret.gyro.as_ref());
             pose.stab = gyro.and_then(|g| v.stab_correction(g, item.effect_time_at(t)));
+            // the crop that hides the shake the correction leaves (Studio pays it with the
+            // render FOV): the same track, the same media time
+            pose.zoom = gyro.map_or(1.0, |g| v.stab_zoom(g, item.effect_time_at(t)));
         }
         return Some(pose);
     }

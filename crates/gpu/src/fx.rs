@@ -325,15 +325,15 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         // Insta360 reprojection: i1.x = the view mode's id (ViewMode::shader_id);
         // p0 = yaw, pitch, roll, fov (degrees); p1.x = the lens calibration half-angle
         // (degrees); p1.y = 1 when the source is an equirect panorama (a baked master)
-        // rather than the fused dual-fisheye working image; p2 = the stabilization
-        // correction quaternion (w, x, y, z), all-zero for none — a unit quaternion is
-        // never all-zero.
-        FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, stab, src_equirect, .. } => {
+        // rather than the fused dual-fisheye working image; p1.z = the stabilization
+        // zoom (1.0 — no crop); p2 = the stabilization correction quaternion
+        // (w, x, y, z), all-zero for none — a unit quaternion is never all-zero.
+        FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, stab, zoom, src_equirect, .. } => {
             let stab = stab.unwrap_or([0.0; 4]);
             out.push(step(
                 OP_REPROJECT,
                 [mode.shader_id(), 0, 0, 0],
-                &[*yaw, *pitch, *roll, *fov_deg, *max_angle_deg, f32::from(*src_equirect), 0.0, 0.0, stab[0], stab[1], stab[2], stab[3]],
+                &[*yaw, *pitch, *roll, *fov_deg, *max_angle_deg, f32::from(*src_equirect), *zoom, 0.0, stab[0], stab[1], stab[2], stab[3]],
             ))
         }
     }

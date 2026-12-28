@@ -658,15 +658,20 @@ const DEG: f32 = 0.017453292519943295;
 // p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
 // degrees (the distortion control), clamped as the CPU's; p1.y = 1 when the source is an
 // equirect panorama (a baked master) rather than the fused dual-fisheye working image;
-// p2 = the stabilization correction quaternion (w, x, y, z), all-zero for none. The
-// circles live in the working image's own pixels and the source draw maps the source
-// frame onto the working image, so the canvas may be any size.
+// p1.z = the stabilization zoom (1.0 — no crop); p2 = the stabilization correction
+// quaternion (w, x, y, z), all-zero for none. The circles live in the working image's
+// own pixels and the source draw maps the source frame onto the working image, so the
+// canvas may be any size.
 fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
     let s = size();
     let w = f32(s.x);
     let h = f32(s.y);
-    let uu = pc.x / w;
-    let vv = pc.y / h;
+    // the stabilization zoom: the pixel's own ray cone narrows about the frame centre,
+    // u' = 0.5 + (u − 0.5)/zoom — the crop that hides the shake the correction leaves,
+    // applied before the mode branch so every projection pays it the same
+    let zu = max(u.p1.z, 1e-4);
+    let uu = 0.5 + (pc.x / w - 0.5) / zu;
+    let vv = 0.5 + (pc.y / h - 0.5) / zu;
     var dir: vec3<f32>;
     if u.i1.x == 1u {
         // equirect: longitude 2π(u − ¼), latitude 90° − 180°v
