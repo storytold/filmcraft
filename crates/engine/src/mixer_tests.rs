@@ -885,3 +885,24 @@ fn a_recording_pass_ignores_insert_edits_in_another_sequence() {
     assert!(!mix.lane_keyframes("fx.0.boost").is_empty(), "the pass is written where it was recorded");
     assert!(mix.lane_keyframes("fx.1.boost").is_empty(), "not to the insert after it");
 }
+
+#[test]
+fn undo_in_another_sequence_keeps_a_recording_pass_on_its_insert() {
+    let mut s = demo();
+    let recorded = s.state.active_sequence.unwrap();
+    s.execute("file.newSequence", json!({})).unwrap();
+    let other = s.state.active_sequence.unwrap();
+    s.execute("sequence.open", json!({"item": recorded.0})).unwrap();
+    s.execute("mixer.addInsert", json!({"strip": "Mix", "effect": "hard_limiter"})).unwrap();
+    set_mode(&mut s, "Mix", "Latch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "Mix", "lane": "fx.0.boost", "value": 6.0, "time": sec(1.0)})).unwrap();
+    s.execute("mixer.release", json!({"strip": "Mix", "lane": "fx.0.boost", "time": sec(2.0)})).unwrap();
+    s.execute("mixer.addInsert", json!({"strip": "Mix", "effect": "parametric_eq", "slot": 0})).unwrap();
+    s.execute("sequence.open", json!({"item": other.0})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
+    let mix = s.project.sequence(recorded).unwrap().strip(MASTER_STRIP).unwrap();
+    assert_eq!(mix.effects.len(), 1, "the undo took the EQ out");
+    assert!(!mix.lane_keyframes("fx.0.boost").is_empty(), "the samples went back with their insert");
+}

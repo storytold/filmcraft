@@ -27,6 +27,13 @@ impl Driver {
         self.frames(3);
     }
 
+    /// One pass with a key press in it: the command it fires waits for the next logic pass.
+    fn press_now(&mut self, key: egui::Key) {
+        let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        self.parts().0.input_mut().events.push(event);
+        self.frames(1);
+    }
+
     fn escape(&mut self) {
         self.ok("ui.key", json!({"key": "Escape"}));
         self.frames(3);
@@ -143,4 +150,60 @@ fn an_insert_moves_by_its_menu_and_by_dragging() {
         assert!(d.element(&format!("{}.bypass", slot(0))).is_none(), "{:?}", d.ids("mixer."));
         assert_eq!(d.harness.state().session.history.undo.len(), steps + 1, "{strip}");
     }
+}
+
+#[test]
+fn delete_right_after_a_reorder_removes_the_selected_effects_keyframe() {
+    let mut d = <Driver as Launch>::demo_snap_off();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let item = |d: &mut Driver| d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let start = item(&mut d).start.0;
+    d.exec("playhead.set", json!({"time": start}));
+    for _ in 0..2 {
+        d.exec("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"}));
+    }
+    let first = item(&mut d).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    for (effect, value) in [(first, 5.0), (first + 1, 10.0)] {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": effect, "param": "blurriness", "value": value}));
+        d.exec("effects.toggleAnimation", json!({"clip": clip, "effect": effect, "param": "blurriness"}));
+    }
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.frames(3);
+    let time = item(&mut d).effects[first].params["blurriness"].keyframes[0].time;
+    let app = d.harness.state_mut();
+    app.ui.keyframe_selection = vec![filmcraft_ui_egui::state::KeyframeRef { clip, effect: first, param: "blurriness".into(), mask: None, time }];
+    // the pass that draws takes the key; the move lands before the next logic pass runs its command
+    d.press_now(egui::Key::Delete);
+    d.harness.state_mut().session.execute("effects.move", json!({"clip": clip, "from": first, "to": first + 1})).unwrap();
+    d.frames(3);
+    let effects = item(&mut d).effects;
+    let left: Vec<(f64, usize)> = effects[first..first + 2]
+        .iter()
+        .map(|e| {
+            let p = &e.params["blurriness"];
+            (p.keyframes.first().map_or(p.value.as_f64().unwrap(), |k| k.value.as_f64().unwrap()), p.keyframes.len())
+        })
+        .collect();
+    assert_eq!(left, [(10.0, 1), (5.0, 0)]);
+}
+
+#[test]
+fn a_timeline_automation_lane_follows_its_insert() {
+    let mut d = <Driver as Launch>::demo_snap_off();
+    for _ in 0..2 {
+        d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "hard_limiter"}));
+    }
+    d.exec("mixer.setInsert", json!({"strip": "A1", "slot": 1, "params": {"boost": 4.0}}));
+    d.frames(3);
+    let a1 = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].id.0;
+    d.harness.state_mut().ui.timeline.track_lanes.insert(a1, "fx.0.boost".into());
+    d.frames(3);
+    d.exec("mixer.moveInsert", json!({"strip": "A1", "from": 0, "to": 1}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.timeline.track_lanes[&a1], "fx.1.boost");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.timeline.track_lanes[&a1], "fx.0.boost");
 }

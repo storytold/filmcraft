@@ -863,8 +863,8 @@ fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
 /// slot, go with their insert to `new_slot`; those of an insert that left are dropped, not written
 /// to whatever takes its slot. A recording pass belongs to one sequence: while it runs, edits of
 /// another one leave it alone (every sequence's Mix is the same strip id).
-fn follow_inserts(s: &mut Session, strip: TrackId, new_slot: impl Fn(usize) -> Option<usize>) {
-    if s.mixrec.seq.is_some_and(|seq| s.state.active_sequence != Some(seq)) {
+fn follow_inserts(s: &mut Session, sequence: ItemId, strip: TrackId, new_slot: impl Fn(usize) -> Option<usize>) {
+    if s.mixrec.seq.is_some_and(|recorded| recorded != sequence) {
         return;
     }
     let renamed = |lane: &str| match lane.strip_prefix("fx.").and_then(|rest| rest.split_once('.')) {
@@ -888,7 +888,8 @@ fn follow_inserts(s: &mut Session, strip: TrackId, new_slot: impl Fn(usize) -> O
 /// [`follow_inserts`] after undo or redo restored another project than `before`: inserts are told
 /// by their settings; in a chain of the same length, one that changed stays in its slot.
 pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Project) {
-    let Some(id) = s.state.active_sequence else { return };
+    // a recording pass's sequence, which need not be the one on screen
+    let Some(id) = s.mixrec.seq.or(s.state.active_sequence) else { return };
     let (Some(old), Some(new)) = (before.sequence(id), s.project.sequence(id)) else { return };
     let strips = old.all_tracks().chain(&old.submix_tracks).map(|t| t.id).chain([MASTER_STRIP]);
     let changed: Vec<_> = strips
@@ -914,12 +915,13 @@ pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Projec
                 }
             }
         }
-        follow_inserts(s, strip, |slot| places.get(slot).copied().flatten());
+        follow_inserts(s, id, strip, |slot| places.get(slot).copied().flatten());
     }
 }
 
 fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.addInsert")?;
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let eid = str_p(p, "effect").ok_or_else(|| bad("mixer.addInsert", "need `effect` (an audio effect id)"))?;
     let def = find_effect(eid)
         .filter(|d| d.kind == filmcraft_project::EffectKind::Audio && !d.intrinsic)
@@ -935,24 +937,26 @@ fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit_sequence(&format!("Add Track Effect {}", def.name), move |q, _, _| {
         q.with_strip_mut(id, |t| t.effects.insert(at, inst)).ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
-    follow_inserts(s, id, |slot| Some(if slot >= at { slot + 1 } else { slot }));
+    follow_inserts(s, sequence, id, |slot| Some(if slot >= at { slot + 1 } else { slot }));
     Ok(json!({"slot": at}))
 }
 
 fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.removeInsert")?;
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let slot = slot_p(p, "mixer.removeInsert")?;
     let ok = s.edit_sequence("Remove Track Effect", move |q, _, _| Ok(q.with_strip_mut(id, |t| t.remove_insert(slot)).unwrap_or(false)))?;
     if !ok {
         return Err(bad("mixer.removeInsert", "no effect in that slot"));
     }
-    follow_inserts(s, id, |at| (at != slot).then(|| if at > slot { at - 1 } else { at }));
+    follow_inserts(s, sequence, id, |at| (at != slot).then(|| if at > slot { at - 1 } else { at }));
     Ok(Value::Null)
 }
 
 fn move_insert(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "mixer.moveInsert";
     let id = strip_p(s, p, CMD)?;
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let from = u64_p(p, "from").ok_or_else(|| bad(CMD, "need `from` (0-based slot)"))? as usize;
     let to = u64_p(p, "to").ok_or_else(|| bad(CMD, "need `to` (0-based slot)"))? as usize;
     let n = active_seq(s)?.strip(id).map(|t| t.effects.len()).unwrap_or(0);
@@ -966,7 +970,7 @@ fn move_insert(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
-    follow_inserts(s, id, |slot| moved_from.iter().position(|&old| old == slot));
+    follow_inserts(s, sequence, id, |slot| moved_from.iter().position(|&old| old == slot));
     Ok(Value::Null)
 }
 

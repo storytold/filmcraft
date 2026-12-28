@@ -128,6 +128,14 @@ pub(crate) fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
             eyedropper.effect = map.get(eyedropper.effect).copied().unwrap_or(eyedropper.effect);
         }
     }
+    for (track, lane) in &mut app.ui.timeline.track_lanes {
+        let Some((slot, param)) = lane.strip_prefix("fx.").and_then(|rest| rest.split_once('.')) else { continue };
+        let (Some(was), Some(now)) = (old.strip(TrackId(*track)), new.strip(TrackId(*track))) else { continue };
+        let moved = permutation(&was.effects, &now.effects).and_then(|map| map.get(slot.parse::<usize>().ok()?).copied());
+        if let Some(slot) = moved {
+            *lane = filmcraft_project::mixer::fx_lane(slot, param);
+        }
+    }
     super::audio_fx_editor::retarget(ctx, |target| match *target {
         FxTarget::Clip { clip, index } => Some(FxTarget::Clip { clip, index: *clip_map(ClipId(clip))?.get(index)? }),
         FxTarget::Insert { strip, slot } => {

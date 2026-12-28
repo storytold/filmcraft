@@ -3966,6 +3966,12 @@ fn build() -> Vec<CommandSpec> {
                 it.effects = new;
                 Ok(())
             })?;
+            // pending mask tracking writes by effect index
+            for job in s.mask_jobs.iter_mut().filter(|j| j.target.clip == c && Some(j.seq) == s.state.active_sequence) {
+                if let Some(i) = now_at(job.target.effect) {
+                    job.target.effect = i;
+                }
+            }
             if let Some(i) = selected {
                 s.state.selected_effect = crate::EffectSel::of(c, &reordered, i);
             }

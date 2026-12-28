@@ -613,3 +613,41 @@ fn splitting_an_animated_closing_curve_preserves_the_path_between_keys_and_undo(
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(paths(&mut s), before);
 }
+
+#[test]
+fn a_pending_tracking_job_follows_its_effect_through_a_move_and_its_undo() {
+    let (mut s, clip) = tracking_session();
+    for effect in ["gaussian_blur", "tint"] {
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": effect})).unwrap();
+    }
+    let at = |s: &Session, effect: &str| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == effect).unwrap();
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    for effect in ["tint", "gaussian_blur"] {
+        s.execute("masks.add", json!({"effect": effect, "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    }
+    let blur = at(&s, "gaussian_blur");
+    let job = s.execute("masks.track", json!({"effect": "gaussian_blur", "mask": 0, "direction": "forward"})).unwrap()["job"].clone();
+    // hold the job open: progress the worker never finishes, so that no poll drops it mid-test
+    let progress = s.jobs.iter().position(|j| json!(j.id) == job).unwrap();
+    let worker = std::mem::take(&mut s.jobs[progress].progress);
+    // and keep its keys out of the polls: one arriving between the move and its undo would be a step of its own
+    let tracked = std::mem::take(&mut s.mask_jobs[0].keys);
+    s.execute("effects.move", json!({"clip": clip.0, "from": blur, "to": blur + 1})).unwrap();
+    assert_eq!(s.mask_jobs[0].target.effect, at(&s, "gaussian_blur"), "moved with its effect");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.mask_jobs[0].target.effect, blur, "and back with the undo");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.mask_jobs[0].target.effect, blur + 1);
+    let t0 = std::time::Instant::now();
+    while !worker.finished.load(std::sync::atomic::Ordering::Relaxed) && t0.elapsed().as_secs() < 120 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.mask_jobs[0].keys = tracked;
+    s.poll_persistence();
+    let keys = |s: &Session, effect: &str| {
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        it.effects[at(s, effect)].masks[0].path.keyframes.len()
+    };
+    assert!(keys(&s, "gaussian_blur") > 1, "tracked into its own mask");
+    assert_eq!(keys(&s, "tint"), 0, "not into the other effect's");
+}
