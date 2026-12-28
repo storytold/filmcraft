@@ -13,7 +13,7 @@ use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
-use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
+use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat, CaptionTrack, ClipId};
 
 /// Shows the track font picker and returns a committed family.
 pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
@@ -50,6 +50,28 @@ impl DisplayOrder<filmcraft_project::ClipId> for CaptionRows<'_> {
 }
 impl ItemSource<filmcraft_project::ClipId> for CaptionRows<'_> {}
 
+/// The track picked in the Text panel, or the selected caption's track, then the first track.
+pub(crate) fn shown_caption_track(app: &FilmcraftApp) -> Option<&CaptionTrack> {
+    let seq = app.session.active_sequence()?;
+    let selected_track = app.session.state.caption_selection.first().and_then(|id| seq.find_caption(*id)).map(|(track, _)| track);
+    app.ui
+        .caption_track
+        .and_then(|id| seq.caption_track(id))
+        .or_else(|| selected_track.and_then(|id| seq.caption_track(id)))
+        .or_else(|| seq.caption_tracks.first())
+}
+
+fn modified_pick(id: ClipId, shift: bool, command: bool) -> Option<(String, Value)> {
+    let params = if shift {
+        json!({"captions": [id.0], "range": true})
+    } else if command {
+        json!({"captions": [id.0], "add": true})
+    } else {
+        return None;
+    };
+    Some(("captions.select".into(), params))
+}
+
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let project = app.session.project.clone();
     let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
@@ -57,7 +79,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         crate::panels::empty_state(tl!("Open a sequence to work with captions")).show(&mut child);
         return;
     };
-    if seq.caption_tracks.is_empty() {
+    let Some(track) = shown_caption_track(app) else {
         use craft::behavior::IconId;
         use craft::ui::notices::{NoticeAction, NoticeIcon};
         use craft::ui::primitives::IconSpec;
@@ -71,13 +93,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             .automation_key("text.captions");
         crate::panels::show_feature_empty_state(notice, &mut child);
         return;
-    }
+    };
+    // Keep using the project snapshot so the panel can update its controls while it draws.
+    let Some(track) = seq.caption_track(track.id) else { return };
     let format = TimeFormat::timecode(seq.settings.frame_rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
-    // the track shown: the one picked in the track list, else the one holding the first selected caption, else C1
     let sel = app.session.state.caption_selection.clone();
-    let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(0);
-    let track_idx = app.ui.caption_track.and_then(|id| seq.caption_tracks.iter().position(|track| track.id == id)).unwrap_or(track_idx);
-    let track = &seq.caption_tracks[track_idx];
 
     let ph = app.session.playhead();
     let styles = StyleMenu {
@@ -149,7 +169,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if let Some(id) = reveal {
                 app.ui.caption_followed = Some(id);
             }
-            let picked = Selection::new(sel.clone(), sel.last().copied(), sel.first().copied());
+            let anchor = sel.last().copied().filter(|id| track.caption(*id).is_some());
+            let picked = Selection::new(sel.clone(), anchor, anchor);
             let pending = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
             let search = &app.ui.caption_search;
             // The rows sit in a sunken well under the toolbar, as production set them apart from the panel (as the
@@ -207,8 +228,31 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .lead_key(format!("text.captions.{}.goto", c.id.0))
                         .automation_key(format!("text.captions.{}.row", c.id.0))
                         .label_field(field, move |out| {
-                            if out.response.gained_focus() && !selected {
-                                actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
+                            let response = &out.response;
+                            let pointer = craft::ui::runtime::pointer::frame(&response.ctx);
+                            // The text editor consumes Shift-click when it changes the caret selection.
+                            // Check the primary click at the field itself to pick the caption row.
+                            let modified_click = modified_pick(caption, pointer.click_mods.shift, pointer.click_mods.cmd).filter(|_| {
+                                response.ctx.input(|i| i.pointer.primary_clicked())
+                                    && pointer.pick_pos.is_some_and(|at| {
+                                        let local = response.ctx.layer_transform_from_global(response.layer_id).map_or(at, |map| map * at);
+                                        response.ctx.layer_id_at(at) == Some(response.layer_id) && response.interact_rect.contains(local)
+                                    })
+                            });
+                            // A modified mouse press can focus the field before release. Keep the range anchor
+                            // through that press, while allowing keyboard focus changes such as Shift+Tab.
+                            let modified_press = pointer.press_mods.is_some_and(|mods| mods.shift || mods.cmd);
+                            if let Some(action) = modified_click {
+                                response.surrender_focus();
+                                actions.borrow_mut().push(action);
+                            } else if !selected && !modified_press {
+                                // The inline editor's text part has a different focus ID from the field response.
+                                let gained_focus = response.gained_focus()
+                                    || (craft::ui::runtime::focus::has(&response.ctx, response.id)
+                                        && response.ctx.memory(|m| m.focused().is_some_and(|id| !m.had_focus_last_frame(id))));
+                                if gained_focus {
+                                    actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
+                                }
                             }
                             for event in &out.events {
                                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
@@ -229,7 +273,14 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             for event in output.events {
                 match event {
                     CollectionEvent::Selection { .. } if lead_clicked => {}
-                    CollectionEvent::Selection { change: SelectionChange::Set(ids), .. } => {
+                    CollectionEvent::Selection { change: SelectionChange::Set(mut ids), mods, .. } => {
+                        if mods.shift
+                            && let Some(anchor) = anchor
+                            && let Some(at) = ids.iter().position(|id| *id == anchor)
+                        {
+                            ids.remove(at);
+                            ids.push(anchor);
+                        }
                         actions.push(("captions.select".into(), json!({"captions": ids.iter().map(|id| id.0).collect::<Vec<_>>() })));
                     }
                     CollectionEvent::Selection { change: SelectionChange::Toggle(id), .. } => {
@@ -245,8 +296,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         actions.push(("captions.select".into(), json!({"captions": []})));
                     }
                     CollectionEvent::Item(id, RowEvent::LeadClicked { mods, .. }) => {
-                        if mods.cmd || mods.shift {
-                            actions.push(("captions.select".into(), json!({"captions": [id.0], "add": true})));
+                        if let Some(action) = modified_pick(id, mods.shift, mods.cmd) {
+                            actions.push(action);
                         } else {
                             actions.push(("captions.goTo".into(), json!({"caption": id.0})));
                         }

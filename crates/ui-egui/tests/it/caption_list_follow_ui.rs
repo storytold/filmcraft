@@ -86,3 +86,51 @@ fn caption_rows_edit_both_edges_in_the_sequence_display_format() {
         assert_eq!(span(&mut d), (tick(24), tick(96)), "{display}: Undo restores Start");
     }
 }
+
+#[test]
+fn shift_click_selects_the_caption_range_from_the_same_anchor() {
+    let mut d = Driver::demo_snap_off();
+    let ids: Vec<_> = (0..4)
+        .map(|i| d.exec("captions.add", json!({"seconds": i, "durationSeconds": 0.5, "text": format!("Caption {i}")}))["caption"].as_u64().unwrap())
+        .collect();
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.click("text.tab.Captions");
+
+    d.click(&format!("text.captions.{}.goto", ids[0]));
+    for (index, part) in [(3, "goto"), (2, "text")] {
+        d.ok("ui.click", json!({"id": format!("text.captions.{}.{part}", ids[index]), "shift": true}));
+        d.frames(3);
+        let mut selected: Vec<_> = d.harness.state().session.state.caption_selection.iter().map(|id| id.0).collect();
+        selected.sort_unstable();
+        assert_eq!(selected, ids[..=index]);
+    }
+}
+
+#[test]
+fn focus_with_shift_held_selects_the_caption_whose_text_gains_focus() {
+    let mut d = Driver::demo_snap_off();
+    let ids: Vec<_> = (0..2)
+        .map(|i| d.exec("captions.add", json!({"seconds": i, "durationSeconds": 0.5, "text": format!("Caption {i}")}))["caption"].as_u64().unwrap())
+        .collect();
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.click("text.tab.Captions");
+
+    let focused = |d: &Driver| d.harness.ctx.memory(|m| m.focused());
+    d.click(&format!("text.captions.{}.text", ids[0]));
+    let first = focused(&d).expect("first caption text has focus");
+    d.click(&format!("text.captions.{}.text", ids[1]));
+    assert_ne!(focused(&d), Some(first));
+    assert_eq!(d.harness.state().session.state.caption_selection, vec![filmcraft_project::ClipId(ids[1])]);
+
+    // Give the inline field the same focus change a backward keyboard traversal delivers.
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    d.harness.input_mut().events.push(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Focus,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: first.accesskit_id(),
+        data: None,
+    }));
+    d.frames(1);
+    assert_eq!(focused(&d), Some(first));
+    assert_eq!(d.harness.state().session.state.caption_selection, vec![filmcraft_project::ClipId(ids[0])]);
+}

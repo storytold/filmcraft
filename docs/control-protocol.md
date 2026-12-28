@@ -133,8 +133,13 @@ record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below t
 `mixer.A1.fader.thumb` or `clipMixer.A1.fader.thumb`), `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
 
-`captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts
-another in, leaving the other captions and the clip selection as they are. `graphics.template.set`,
+`captions.select {captions, add?, toggle?, range?}`: `toggle` takes a selected caption out of the selection and puts
+another in, leaving the other captions and the clip selection as they are. `range` selects from the last selected
+caption to the final supplied caption on the same track and keeps the anchor for subsequent ranges.
+`captions.selectTrack {track: id|"C1"}` selects the captions of the requested unlocked track and clears the clip
+selection.
+
+`graphics.template.set`,
 `graphics.setRoll` and `graphics.setResponsiveTime` take a gesture's `merge` key (or `true`) and `begin`, as
 the other value commands do. `ui.menu.invoke` of `clip.synchronize`, `clip.mergeClips` and
 `clip.createMulticam` replies `{"dialog": "synchronize"|"merge"|"multicam"}`; of `mixer.showHideTracks`,

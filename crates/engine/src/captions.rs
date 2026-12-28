@@ -259,6 +259,19 @@ fn one_caption(s: &Session, p: &Value, cmd: &str) -> Result<ClipId> {
     caption_ids(s, p).first().copied().ok_or_else(|| bad(cmd, "no caption (pass `caption` or select one)"))
 }
 
+/// Keep the anchor last so successive Shift-clicks can extend or shrink the same range.
+fn caption_range(s: &Session, to: ClipId) -> Option<Vec<ClipId>> {
+    let seq = s.active_sequence()?;
+    let anchor = *s.state.caption_selection.last()?;
+    let (track, _) = seq.find_caption(to)?;
+    let captions = &seq.caption_track(track)?.captions;
+    let a = captions.iter().position(|c| c.id == anchor)?;
+    let b = captions.iter().position(|c| c.id == to)?;
+    let mut ids: Vec<_> = captions.get(a.min(b)..=a.max(b))?.iter().map(|c| c.id).filter(|id| *id != anchor).collect();
+    ids.push(anchor);
+    Some(ids)
+}
+
 fn parse_color(v: &Value) -> Option<[u8; 4]> {
     if let Some(a) = v.as_array() {
         let c: Vec<u8> = a.iter().filter_map(|x| x.as_u64().map(|n| n.min(255) as u8)).collect();
@@ -894,14 +907,19 @@ pub fn commands() -> Vec<CommandSpec> {
             "Select Captions",
             &[],
             None,
-            r#"{"captions":[id],"add":bool?,"toggle":bool? (a selected caption leaves the selection, another joins it; other captions and clips stay)}"#,
+            r#"{"captions":[id],"add":bool?,"toggle":bool? (a selected caption leaves the selection, another joins it; other captions and clips stay),"range":bool? (select from the last selected caption to the clicked caption on the same track)}"#,
             has_seq,
             |s, p| {
                 let ids: Vec<ClipId> =
                     p.get("captions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
                 let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
                 let ids: Vec<ClipId> = ids.into_iter().filter(|c| seq.find_caption(*c).is_some()).collect();
-                if bool_p(p, "toggle").unwrap_or(false) {
+                if bool_p(p, "range").unwrap_or(false) {
+                    s.state.caption_selection = ids.last().map(|&to| caption_range(s, to).unwrap_or_else(|| vec![to])).unwrap_or_default();
+                    s.state.selection.clear();
+                    s.state.gap_selection = None;
+                    s.state.transition_selection.clear();
+                } else if bool_p(p, "toggle").unwrap_or(false) {
                     for c in ids {
                         match s.state.caption_selection.iter().position(|x| *x == c) {
                             Some(i) => {
@@ -923,6 +941,18 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
             },
         ),
+        spec("captions.selectTrack", "Select All Captions on Track", &[], None, r#"{"track":id|"C1"}"#, has_caption_track, |s, p| {
+            let track = p.get("track").filter(|v| v.is_u64() || v.is_string()).and_then(|_| track_param(s, p));
+            let track = track.and_then(|id| s.active_sequence()?.caption_track(id)).ok_or_else(|| bad("captions.selectTrack", "no such caption track"))?;
+            if track.locked {
+                return Err(bad("captions.selectTrack", "the caption track is locked"));
+            }
+            s.state.caption_selection = track.captions.iter().map(|c| c.id).collect();
+            s.state.selection.clear();
+            s.state.gap_selection = None;
+            s.state.transition_selection.clear();
+            Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
+        }),
         spec("captions.goTo", "Go to Caption", &[], None, r#"{"caption":id}"#, has_captions, |s, p| {
             let id = one_caption(s, p, "captions.goTo")?;
             let start = s.active_sequence().and_then(|q| q.find_caption(id)).map(|(_, c)| c.start).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;

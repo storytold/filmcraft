@@ -944,3 +944,64 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
 }
+
+#[test]
+fn caption_range_keeps_its_anchor_and_stays_on_one_track() {
+    let mut s = demo();
+    for _ in 0..2 {
+        s.execute("captions.newTrack", json!({"format": "Subtitle"})).unwrap();
+    }
+    let add = |s: &mut Session, track: &str, seconds| {
+        s.execute("captions.add", json!({"track": track, "text": "Hi", "seconds": seconds, "durationSeconds": 0.5})).unwrap()["caption"].as_u64().unwrap()
+    };
+    let a = add(&mut s, "C1", 1.0);
+    let b = add(&mut s, "C1", 2.0);
+    let c = add(&mut s, "C1", 3.0);
+    let d = add(&mut s, "C1", 4.0);
+    let other = add(&mut s, "C2", 1.0);
+
+    s.execute("captions.select", json!({"captions": [b]})).unwrap();
+    for (to, expected) in [(d, vec![c, d, b]), (c, vec![c, b]), (a, vec![a, b]), (other, vec![other])] {
+        let reply = s.execute("captions.select", json!({"captions": [to], "range": true})).unwrap();
+        assert_eq!(reply["captions"], json!(expected));
+    }
+}
+
+#[test]
+fn clear_after_caption_range_selection_preserves_the_timeline_transition() {
+    let mut s = demo();
+    let transition = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.transitions).next().unwrap().id;
+    let add = |s: &mut Session, seconds| {
+        s.execute("captions.add", json!({"text": "Hi", "seconds": seconds, "durationSeconds": 0.5})).unwrap()["caption"].as_u64().unwrap()
+    };
+    let (a, b, other) = (add(&mut s, 1.0), add(&mut s, 2.0), add(&mut s, 3.0));
+    s.execute("timeline.select", json!({"transitions": [transition.0]})).unwrap();
+    s.execute("captions.select", json!({"captions": [a]})).unwrap();
+    assert_eq!(s.state.transition_selection, vec![transition], "the earlier transition is still selected before the range pick");
+
+    let range = s.execute("captions.select", json!({"captions": [b], "range": true})).unwrap();
+    assert_eq!(range["captions"], json!([b, a]));
+    let before_clear = s.project.clone();
+    s.execute("edit.clear", json!({})).unwrap();
+    let seq = s.active_sequence().unwrap();
+    assert!(seq.video_tracks.iter().flat_map(|t| &t.transitions).any(|t| t.id == transition));
+    assert!(seq.find_caption(ClipId(a)).is_none() && seq.find_caption(ClipId(b)).is_none());
+    assert!(seq.find_caption(ClipId(other)).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before_clear);
+}
+
+#[test]
+fn caption_track_selection_rejects_bad_tracks_without_changing_selection() {
+    let mut s = demo();
+    s.execute("captions.newTrack", json!({"format": "Subtitle"})).unwrap();
+    let caption = s.execute("captions.add", json!({"track": "C1", "text": "Hi", "seconds": 1.0})).unwrap()["caption"].as_u64().unwrap();
+    s.execute("captions.selectTrack", json!({"track": "C1"})).unwrap();
+    for invalid in [json!({}), json!({"track": false}), json!({"track": "C0"}), json!({"track": u64::MAX})] {
+        assert!(s.execute("captions.selectTrack", invalid).is_err());
+        assert_eq!(s.state.caption_selection, vec![ClipId(caption)]);
+    }
+    s.execute("captions.setTrack", json!({"track": "C1", "locked": true})).unwrap();
+    assert!(s.execute("captions.selectTrack", json!({"track": "C1"})).is_err());
+    assert_eq!(s.state.caption_selection, vec![ClipId(caption)]);
+}
