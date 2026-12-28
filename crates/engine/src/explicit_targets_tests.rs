@@ -535,8 +535,13 @@ fn an_edge_of_two_touching_clips_takes_both() {
                 clips.reverse();
             }
             s.execute("sequence.applyVideoTransition", json!({"clips": clips, "edge": edge})).unwrap();
-            let added = s.active_sequence().unwrap().video_tracks[0].transitions.len();
-            assert_eq!(added, 2, "edge {edge}, reversed {reversed}");
+            let added = &s.active_sequence().unwrap().video_tracks[0].transitions;
+            assert_eq!(added.len(), 2, "edge {edge}, reversed {reversed}");
+            for named in [a.id, b.id] {
+                // an In transition leads into its clip, an Out transition leads away from it
+                let own = added.iter().filter(|t| if edge == "in" { t.to == Some(named) } else { t.from == Some(named) });
+                assert_eq!(own.count(), 1, "edge {edge}, reversed {reversed}, clip {named:?}: {added:?}");
+            }
         }
     }
 }
