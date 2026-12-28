@@ -319,7 +319,10 @@ fn a_numbered_export_replaces_the_files_beside_its_number() {
         let resolved = s.execute("export.resolve", asked).unwrap();
         let numbered = name.replace(".wav", "_2.wav");
         assert_eq!(resolved["settings"]["path"], json!(dir.path(&numbered)), "the name the queue gives it");
-        assert!(resolved["replaces"].as_array().unwrap().iter().all(|file| file.as_str().unwrap().eq_ignore_ascii_case("clip_2.srt")), "{resolved}");
+        // a file system that takes both spellings for one name finds the caption file for either
+        let sidecar = numbered.replace(".wav", ".srt");
+        let expected = if Path::new(&dir.path(&sidecar)).exists() { json!([sidecar]) } else { json!([]) };
+        assert_eq!(resolved["replaces"], expected, "{resolved}");
     }
     let added = s.execute("export.queue.add", params("clip.wav")).unwrap();
     assert_eq!(added["items"][2]["path"], json!(dir.path("clip_2.wav")));
