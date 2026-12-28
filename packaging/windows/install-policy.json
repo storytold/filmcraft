@@ -11,6 +11,8 @@
     "UI"
   ],
   "payloads": [
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
     "NOTICE",
     "filmcraft-cli.exe",
     "filmcraft.exe"

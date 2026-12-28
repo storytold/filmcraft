@@ -54,6 +54,14 @@
       <RegistryValue Root="HKMU" Key="Software\FilmCraft" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
       </Component>
 
+      <!-- The licence texts NOTICE names. -->
+      <Component Id="FilmcraftLicenseMit">
+        <File Id="FilmcraftLicenseMitFile" Source="$(var.BinDir)\LICENSE-MIT" KeyPath="yes" />
+      </Component>
+      <Component Id="FilmcraftLicenseApache">
+        <File Id="FilmcraftLicenseApacheFile" Source="$(var.BinDir)\LICENSE-APACHE" KeyPath="yes" />
+      </Component>
+
       <Component Id="FilmcraftCli">
         <File Id="FilmcraftCliExe" Source="$(var.BinDir)\filmcraft-cli.exe" KeyPath="yes" />
       </Component>
