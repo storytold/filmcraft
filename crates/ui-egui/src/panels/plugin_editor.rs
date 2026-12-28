@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use filmcraft_project::effect::{places, same_instances};
+use filmcraft_project::effect::same_instances;
 use filmcraft_project::plugin::{PluginParam, PluginParamKind};
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ParamValue, TrackId};
 use filmcraft_render::plugins::{EditorEvents, EditorWindow};
@@ -188,12 +188,14 @@ fn try_open(app: &mut FilmcraftApp, ctx: &egui::Context, target: &FxTarget) -> R
 }
 
 impl Editor {
-    /// Finds the edited instance again in `effects`; false when it is gone.
+    /// Finds the edited instance again in `effects`; false when it is gone. Only that very
+    /// instance will do: what the window still has queued is not for a like effect in its place.
     fn follow(&mut self, effects: &[EffectInstance]) -> bool {
         let slot = slot_of(&self.target);
         // twins that traded places compare equal, so their ids are compared too
         if effects != self.chain.as_slice() || !same_instances(&self.chain, effects) {
-            let Some(found) = places(&self.chain, effects).get(slot).copied().flatten() else { return false };
+            let Some(edited) = self.chain.get(slot) else { return false };
+            let Some(found) = effects.iter().position(|e| e.instance.is(edited.instance)) else { return false };
             set_slot(&mut self.target, found);
             self.chain = effects.to_vec();
         }
@@ -390,15 +392,10 @@ impl Editor {
     }
 }
 
-/// Every logic pass, hidden ones too (an editor stays up while the main window is minimized):
-/// takes what the open editors told, sends them what changed elsewhere and closes those whose
-/// effect left. `now` is the logic clock.
-pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
-    if app.plugin_editors.open.is_empty() {
-        return;
-    }
+/// Takes the open editors out of the app, every window following its effect under the lane names
+/// of its new slot; those whose effect, sequence or project left are closed.
+fn follow_all(app: &mut FilmcraftApp) -> Vec<Editor> {
     let mut editors = std::mem::take(&mut app.plugin_editors.open);
-    // first every window follows its effect, under the lane names of its new slot
     editors.retain_mut(|e| {
         if e.document != app.session.document_epoch || !app.project_open() {
             return false;
@@ -417,6 +414,31 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
         e.move_lanes(from);
         true
     });
+    editors
+}
+
+/// Takes what the editors have already told, before an automation pass ends: a gesture still
+/// queued belongs to the pass.
+pub(crate) fn flush(app: &mut FilmcraftApp, now: f64) {
+    let mut editors = follow_all(app);
+    editors.retain_mut(|e| {
+        let open = e.take(app, now);
+        if !open {
+            e.finish(app);
+        }
+        open
+    });
+    app.plugin_editors.open = editors;
+}
+
+/// Every logic pass, hidden ones too (an editor stays up while the main window is minimized):
+/// takes what the open editors told, sends them what changed elsewhere and closes those whose
+/// effect left. `now` is the logic clock.
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
+    if app.plugin_editors.open.is_empty() {
+        return;
+    }
+    let mut editors = follow_all(app);
     editors.retain_mut(|e| {
         let open = e.take(app, now);
         if open && e.window.is_open() {

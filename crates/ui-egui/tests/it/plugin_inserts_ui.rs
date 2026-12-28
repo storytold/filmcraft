@@ -658,3 +658,39 @@ fn a_moved_insert_keeps_its_editor_window() {
     d.frames(3);
     assert_eq!(d.inserts("A1")[1]["params"]["1"].as_f64(), Some(-45.0), "{:?}", d.inserts("A1"));
 }
+
+/// Removed and put back between two passes: what the window had queued is not for the new copy.
+#[test]
+fn a_window_does_not_write_to_the_copy_that_took_its_effects_place() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let (mut d, w) = inserts_with_editor(&[id], 0);
+    w.events.begin(1);
+    w.events.value(1, 0.25);
+    w.events.end(1);
+    let session = &mut d.harness.state_mut().session;
+    session.execute("mixer.removeInsert", json!({"strip": "A1", "slot": 0})).unwrap();
+    session.execute("mixer.addInsert", json!({"strip": "A1", "effect": id})).unwrap();
+    d.frames(3);
+    assert!(w.dropped.load(Ordering::SeqCst), "closed with its effect");
+    assert_ne!(d.inserts("A1")[0]["params"]["1"].as_f64(), Some(-45.0), "{:?}", d.inserts("A1"));
+}
+
+/// Playback stops with the gesture still queued: it is part of the automation pass.
+#[test]
+fn a_gesture_queued_when_the_pass_ends_is_recorded() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let (mut d, w) = inserts_with_editor(&[id], 0);
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"}));
+    d.exec("mixer.recordStart", json!({}));
+    w.events.begin(1);
+    w.events.value(1, 0.25);
+    w.events.end(1);
+    d.harness.state_mut().stop();
+    let session = &d.harness.state().session;
+    let strip = &session.active_sequence().unwrap().audio_tracks[0];
+    let recorded = |k: &filmcraft_project::Keyframe| matches!(k.value, filmcraft_project::ParamValue::Float(v) if (v + 45.0).abs() < 1e-9);
+    assert!(strip.effects[0].params["1"].keyframes.iter().any(recorded), "{:?}", strip.effects[0].params["1"]);
+    assert!(a1_hold(&d, "fx.0.1").is_none(), "nothing is left held");
+}
