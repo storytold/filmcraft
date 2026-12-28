@@ -143,8 +143,8 @@ returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at 
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts
 `linear`, `bezier`, `autoBezier`, `continuousBezier`, `hold`, `easeIn`, and `easeOut`, ignoring case.
-An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` inherits the preceding
-key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
+Any other name is an "invalid parameters" error, here and in `effects.setInterpolation`. When
+`interp` is omitted, `effects.setParam` inherits the preceding key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
 ### From an installed release
