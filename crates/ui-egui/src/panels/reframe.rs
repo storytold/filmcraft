@@ -1,6 +1,6 @@
 //! The Reframe panel: a 360 clip's view in a Studio-shaped panel — the viewfinder's mode, the
 //! view's presets, the angles and the lens calibration as numbers, the reorient with its reset,
-//! the keyframe controls, the stabilization and the output size.
+//! the keyframe controls, the stabilization, the output size and the bake settings.
 //!
 //! Every control writes the engine's `clip.360*` commands, gated on a 360 clip being selected;
 //! drags and scrubs run through [`crate::value_edit::run`] so one gesture is one undo step. The
@@ -20,7 +20,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::sections::{HeaderStrength, Section, TitleRow};
 use craft::ui::text::{FieldLook, NumberField, NumberFit};
-use filmcraft_engine::insta360::PRESET_TABLE;
+use filmcraft_engine::insta360::{ACCESSORY_TABLE, PRESET_TABLE};
 use filmcraft_media::insta360::{MAX_ANGLE_DEG_MAX, MAX_ANGLE_DEG_MIN};
 use filmcraft_project::insta360::{FOV_MAX, FOV_MIN, PITCH_LIMIT};
 use filmcraft_project::{ClipId, MediaRef, TrackItem};
@@ -75,6 +75,55 @@ pub(crate) fn is_360(app: &FilmcraftApp, it: &TrackItem) -> bool {
     })
 }
 
+/// The clip's bake settings as `clip.360Info` reports them: what «Bake 360…» writes through the
+/// SDK's stitcher — the stitch type, Studio's Color suite and its switches, the accessory.
+pub(crate) struct BakeView {
+    pub(crate) stitch_type: String,
+    pub(crate) exposure: i32,
+    pub(crate) highlights: i32,
+    pub(crate) shadows: i32,
+    pub(crate) contrast: i32,
+    pub(crate) brightness: i32,
+    pub(crate) blackpoint: i32,
+    pub(crate) saturation: i32,
+    pub(crate) vibrance: i32,
+    pub(crate) warmth: i32,
+    pub(crate) tint: i32,
+    pub(crate) definition: i32,
+    pub(crate) color_plus: bool,
+    pub(crate) color_plus_strength: f64,
+    pub(crate) deflicker: bool,
+    pub(crate) defringe: bool,
+    pub(crate) accessory: i32,
+}
+
+impl BakeView {
+    fn of(info: &Value) -> Self {
+        let bake = &info["bake"];
+        let num = |key: &str| bake[key].as_i64().unwrap_or(0) as i32;
+        let flag = |key: &str| bake[key].as_bool().unwrap_or(false);
+        Self {
+            stitch_type: bake["stitchType"].as_str().unwrap_or("optFlow").to_owned(),
+            exposure: num("exposure"),
+            highlights: num("highlights"),
+            shadows: num("shadows"),
+            contrast: num("contrast"),
+            brightness: num("brightness"),
+            blackpoint: num("blackpoint"),
+            saturation: num("saturation"),
+            vibrance: num("vibrance"),
+            warmth: num("warmth"),
+            tint: num("tint"),
+            definition: num("definition"),
+            color_plus: flag("colorPlus"),
+            color_plus_strength: bake["colorPlusStrength"].as_f64().unwrap_or(1.0),
+            deflicker: flag("deflicker"),
+            defringe: flag("defringe"),
+            accessory: bake["accessory"].as_i64().unwrap_or(-1) as i32,
+        }
+    }
+}
+
 /// The clip's view as `clip.360Info` reports it, at clip time `now`: everything the panel shows.
 pub(crate) struct View {
     pub(crate) mode: String,
@@ -98,6 +147,7 @@ pub(crate) struct View {
     pub(crate) keyframe_copied: bool,
     /// The four view parameters' keyframe times, in the order yaw, pitch, roll, fov.
     pub(crate) keyframe_times: [Vec<i64>; 4],
+    pub(crate) bake: BakeView,
 }
 
 impl View {
@@ -127,6 +177,7 @@ impl View {
             now: info["time"].as_i64().unwrap_or(0),
             keyframe_copied: flag("keyframeCopied"),
             keyframe_times: [times("yaw"), times("pitch"), times("roll"), times("fov")],
+            bake: BakeView::of(info),
         }
     }
 
@@ -442,6 +493,113 @@ fn output(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View) 
     Text::new(tl!("0 in either half follows the fused frame's size")).shade(Shade::Muted).show(ui);
 }
 
+/// One of the bake Color suite's sliders: an integer NumberField writing `clip.360BakeSettings`'s
+/// `param` on the clip, one gesture per undo step, on the panel's bake merge key.
+#[allow(clippy::too_many_arguments)]
+fn color_slider(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    clip: ClipId,
+    label: impl Into<Label>,
+    key: &str,
+    param: &'static str,
+    current: i32,
+    range: RangeInclusive<i32>,
+) {
+    let merge = format!("360Bake:{}", clip.0);
+    let mut shown = Some(f64::from(current));
+    let out = NumberField::new(label, Bind::bound(&mut shown))
+        .automation_key(key)
+        .look(FieldLook::Inline)
+        .fit(NumberFit::Value)
+        .range(f64::from(*range.start())..=f64::from(*range.end()))
+        .step(1.0)
+        .scrub_step(2.0)
+        .fixed_decimals(0)
+        .show(ui);
+    for event in &out.edit.events {
+        let v = event.value().copied().flatten().unwrap_or(f64::from(current));
+        let params = json!({"clip": clip.0, param: v});
+        if let Err(error) = crate::value_edit::run(app, event, "clip.360BakeSettings", params, &merge) {
+            app.ui.status = error;
+        }
+    }
+}
+
+/// The Bake section: the stitch type «Bake 360…» stitches with, Studio's Color suite and its
+/// switches, and the recording's camera accessory — Studio's export panel's settings, per clip.
+fn bake(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View) {
+    let b = &view.bake;
+    // The stitch type: the four the SDK stitches with; the clip's own setting, which the bake
+    // command defaults to when its press names none.
+    let types = [("template", tl!("Template")), ("optFlow", tl!("Optical Flow")), ("dynamicStitch", tl!("Dynamic Stitch")), ("aiStitch", tl!("AI Stitch"))];
+    let mut shown = b.stitch_type.clone();
+    let out = Select::new(tl!("Stitch Type"), Bind::bound(&mut shown), &types.iter().map(|(id, label)| Entry::new(id.to_string(), *label)).collect::<Vec<_>>())
+        .sizing(Sizing::FillWidth)
+        .automation_key("reframe.bake.stitchType")
+        .show(ui);
+    if let Some(t) = out.value().filter(|t| **t != b.stitch_type) {
+        command(app, "clip.360BakeSettings", json!({"clip": clip.0, "stitchType": t}));
+    }
+    // Studio's Color suite: its eleven sliders, ten in [-100, 100] and Definition in [0, 100].
+    Text::new(tl!("Color")).shade(Shade::Muted).show(ui);
+    color_slider(app, ui, clip, tl!("Exposure"), "reframe.bake.exposure", "exposure", b.exposure, -100..=100);
+    color_slider(app, ui, clip, tl!("Highlights"), "reframe.bake.highlights", "highlights", b.highlights, -100..=100);
+    color_slider(app, ui, clip, tl!("Shadows"), "reframe.bake.shadows", "shadows", b.shadows, -100..=100);
+    color_slider(app, ui, clip, tl!("Contrast"), "reframe.bake.contrast", "contrast", b.contrast, -100..=100);
+    color_slider(app, ui, clip, tl!("Brightness"), "reframe.bake.brightness", "brightness", b.brightness, -100..=100);
+    color_slider(app, ui, clip, tl!("Black Point"), "reframe.bake.blackpoint", "blackpoint", b.blackpoint, -100..=100);
+    color_slider(app, ui, clip, tl!("Saturation"), "reframe.bake.saturation", "saturation", b.saturation, -100..=100);
+    color_slider(app, ui, clip, tl!("Vibrance"), "reframe.bake.vibrance", "vibrance", b.vibrance, -100..=100);
+    color_slider(app, ui, clip, tl!("Warmth"), "reframe.bake.warmth", "warmth", b.warmth, -100..=100);
+    color_slider(app, ui, clip, tl!("Tint"), "reframe.bake.tint", "tint", b.tint, -100..=100);
+    color_slider(app, ui, clip, tl!("Definition"), "reframe.bake.definition", "definition", b.definition, 0..=100);
+    // ColorPlus and its strength, then the three switches.
+    let mut color_plus = b.color_plus;
+    let out = Switch::new(Bind::bound(&mut color_plus)).label(tl!("ColorPlus")).automation_key("reframe.bake.colorPlus").show(ui);
+    if out.value().is_some_and(|on| *on != b.color_plus) {
+        command(app, "clip.360BakeSettings", json!({"clip": clip.0, "colorPlus": color_plus}));
+    }
+    let mut strength = Some(b.color_plus_strength);
+    let out = NumberField::new(tl!("ColorPlus Strength"), Bind::bound(&mut strength))
+        .automation_key("reframe.bake.colorPlusStrength")
+        .look(FieldLook::Inline)
+        .fit(NumberFit::Value)
+        .range(0.0..=2.0)
+        .step(0.05)
+        .scrub_step(0.05)
+        .fixed_decimals(2)
+        .show(ui);
+    for event in &out.edit.events {
+        let v = event.value().copied().flatten().unwrap_or(b.color_plus_strength);
+        let params = json!({"clip": clip.0, "colorPlusStrength": v});
+        if let Err(error) = crate::value_edit::run(app, event, "clip.360BakeSettings", params, &format!("360Bake:{}", clip.0)) {
+            app.ui.status = error;
+        }
+    }
+    let mut deflicker = b.deflicker;
+    let out = Switch::new(Bind::bound(&mut deflicker)).label(tl!("Deflicker")).automation_key("reframe.bake.deflicker").show(ui);
+    if out.value().is_some_and(|on| *on != b.deflicker) {
+        command(app, "clip.360BakeSettings", json!({"clip": clip.0, "deflicker": deflicker}));
+    }
+    let mut defringe = b.defringe;
+    let out = Switch::new(Bind::bound(&mut defringe)).label(tl!("Defringe")).automation_key("reframe.bake.defringe").show(ui);
+    if out.value().is_some_and(|on| *on != b.defringe) {
+        command(app, "clip.360BakeSettings", json!({"clip": clip.0, "defringe": defringe}));
+    }
+    // The recording's accessory: the lens correction the stitcher applies for the housing it was
+    // shot through. The picker's values are the SDK's raw accessory numbers.
+    let entries = ACCESSORY_TABLE.iter().map(|a| Entry::new(a.raw.to_string(), crate::i18n::tr_ctx("360", a.name))).collect::<Vec<_>>();
+    let current = b.accessory.to_string();
+    let mut shown = current.clone();
+    let out = Select::new(tl!("Accessory"), Bind::bound(&mut shown), &entries).sizing(Sizing::FillWidth).automation_key("reframe.bake.accessory").show(ui);
+    if let Some(raw) = out.value().filter(|raw| **raw != current)
+        && let Ok(raw) = raw.parse::<i32>()
+    {
+        command(app, "clip.360BakeSettings", json!({"clip": clip.0, "accessory": raw}));
+    }
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: egui::Rect) {
     let Some(clip) = target(app) else {
         super::empty_state(tl!("Select a 360 clip in the timeline to reframe it")).show(ui);
@@ -465,5 +623,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: egui::Rect) {
         section(app, ui, "Reorient", |app, ui| reorient(app, ui, clip, &view));
         section(app, ui, "Stabilization", |app, ui| stabilization(app, ui, clip, &view));
         section(app, ui, "Output", |app, ui| output(app, ui, clip, &view));
+        section(app, ui, "Bake", |app, ui| bake(app, ui, clip, &view));
     });
 }

@@ -38,6 +38,47 @@ pub enum StabMode {
     Jitter,
 }
 
+/// The stitch algorithm a clip's bake asks the SDK's stitcher for — the clip's own copy of
+/// Studio's stitch-type choice. The names are the ones the commands and the CLI spell it by
+/// ([`StitchType::parse`]/[`StitchType::name`]); the SDK's own enum lives in the mediasdk
+/// crate, and the engine maps between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StitchType {
+    /// Template stitching: the fixed template match.
+    Template,
+    /// Optical flow (the SDK's own default).
+    #[default]
+    OptFlow,
+    /// Dynamic stitching.
+    DynamicStitch,
+    /// AI stitching.
+    AiStitch,
+}
+
+impl StitchType {
+    /// The type a name spells; `None` for an unknown one.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "template" => Self::Template,
+            "optFlow" => Self::OptFlow,
+            "dynamicStitch" => Self::DynamicStitch,
+            "aiStitch" => Self::AiStitch,
+            _ => return None,
+        })
+    }
+
+    /// The type as the commands and the CLI spell it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Template => "template",
+            Self::OptFlow => "optFlow",
+            Self::DynamicStitch => "dynamicStitch",
+            Self::AiStitch => "aiStitch",
+        }
+    }
+}
+
 /// The limits a Flat view's field of view and pitch obey, degrees: the warp's own reach.
 pub const FOV_MIN: f32 = 30.0;
 pub const FOV_MAX: f32 = 150.0;
@@ -127,10 +168,97 @@ pub struct Insta360Interpret {
     /// Direction Lock (implies FlowState).
     #[serde(default)]
     pub direction_lock: bool,
+    /// The bake-time picture settings the clip's «Bake 360…» writes through the SDK's
+    /// stitcher — Studio's export panel's settings, per clip.
+    #[serde(default)]
+    pub bake: BakeSettings,
+}
+
+/// The bake-time picture settings a clip carries: what «Bake 360…» writes through the
+/// SDK's stitcher when it bakes the clip — the stitch type, the Color suite, ColorPlus,
+/// the flicker and fringe corrections and the camera accessory the recording wore. Every
+/// slider is neutral at its default, so a clip that never touches the bake bakes the
+/// picture the SDK would give it anyway.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BakeSettings {
+    /// The stitch algorithm the bake asks for.
+    #[serde(default)]
+    pub stitch_type: StitchType,
+    // The Color suite's eleven sliders, Studio's own: each `[-100, 100]` neutral at 0
+    // (Definition takes `[0, 100]`), the SDK's picture untouched at the neutral value.
+    #[serde(default)]
+    pub exposure: i32,
+    #[serde(default)]
+    pub highlights: i32,
+    #[serde(default)]
+    pub shadows: i32,
+    #[serde(default)]
+    pub contrast: i32,
+    #[serde(default)]
+    pub brightness: i32,
+    #[serde(default)]
+    pub blackpoint: i32,
+    #[serde(default)]
+    pub saturation: i32,
+    #[serde(default)]
+    pub vibrance: i32,
+    #[serde(default)]
+    pub warmth: i32,
+    #[serde(default)]
+    pub tint: i32,
+    #[serde(default)]
+    pub definition: i32,
+    /// ColorPlus on, and the strength its enable carries (the SDK's enable takes one).
+    #[serde(default)]
+    pub color_plus: bool,
+    #[serde(default = "default_color_plus_strength")]
+    pub color_plus_strength: f32,
+    /// Deflicker: the inter-lens exposure flicker's correction.
+    #[serde(default)]
+    pub deflicker: bool,
+    /// Defringe: the seam's colour fringe.
+    #[serde(default)]
+    pub defringe: bool,
+    /// The camera accessory the recording wore — a `CameraAccessoryType` raw value (the
+    /// SDK's enum, non-contiguous: auto-detect is -1, the bare camera 0, undetermined 100).
+    #[serde(default = "default_accessory")]
+    pub accessory: i32,
 }
 
 fn default_max_angle() -> f32 {
     filmcraft_media::insta360::MAX_ANGLE_DEG
+}
+
+fn default_color_plus_strength() -> f32 {
+    1.0
+}
+
+fn default_accessory() -> i32 {
+    -1 // CameraAccessoryType::AutoDetect — the SDK reads the file's own metadata.
+}
+
+impl Default for BakeSettings {
+    fn default() -> Self {
+        Self {
+            stitch_type: StitchType::default(),
+            exposure: 0,
+            highlights: 0,
+            shadows: 0,
+            contrast: 0,
+            brightness: 0,
+            blackpoint: 0,
+            saturation: 0,
+            vibrance: 0,
+            warmth: 0,
+            tint: 0,
+            definition: 0,
+            color_plus: false,
+            color_plus_strength: 1.0,
+            deflicker: false,
+            defringe: false,
+            accessory: -1,
+        }
+    }
 }
 
 impl Default for Insta360Interpret {
@@ -151,6 +279,7 @@ impl Default for Insta360Interpret {
             flowstate: false,
             stab_mode: StabMode::default(),
             direction_lock: false,
+            bake: BakeSettings::default(),
         }
     }
 }
@@ -546,6 +675,48 @@ mod tests {
         assert_eq!(k.interp, Interpolation::Bezier);
         assert_eq!(k.out_influence, 0.5);
         assert!((back.pose_at(Tick(3)).yaw - 67.0).abs() < 1e-6, "yaw = {}", back.pose_at(Tick(3)).yaw);
+    }
+
+    /// The bake settings survive a save and reopen, every field of them; a clip saved before
+    /// the field loads carries the default bake (the SDK's own picture).
+    #[test]
+    fn the_bake_settings_survive_a_save_and_reopen() {
+        let v = Insta360Interpret {
+            bake: BakeSettings {
+                stitch_type: StitchType::AiStitch,
+                exposure: -30,
+                highlights: 10,
+                shadows: 20,
+                contrast: -5,
+                brightness: 3,
+                blackpoint: -100,
+                saturation: 15,
+                vibrance: 25,
+                warmth: -40,
+                tint: 50,
+                definition: 100,
+                color_plus: true,
+                color_plus_strength: 0.8,
+                deflicker: true,
+                defringe: true,
+                accessory: 100,
+            },
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&v).unwrap();
+        let back: Insta360Interpret = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.bake, v.bake);
+        assert_eq!(back.bake.stitch_type, StitchType::AiStitch);
+        // the stitch type's wire names are the command and CLI ones
+        let wire = serde_json::to_value(StitchType::DynamicStitch).unwrap();
+        assert_eq!(wire, serde_json::json!("dynamicStitch"));
+        assert_eq!(StitchType::parse("dynamicStitch"), Some(StitchType::DynamicStitch));
+        assert_eq!(StitchType::parse("nope"), None);
+        // a clip without the field loads the default bake
+        let mut bare = serde_json::to_value(Insta360Interpret::default()).unwrap();
+        bare.as_object_mut().unwrap().remove("bake");
+        let back: Insta360Interpret = serde_json::from_value(bare).unwrap();
+        assert_eq!(back.bake, BakeSettings::default(), "a project saved before the field loads the default bake");
     }
 
     #[test]

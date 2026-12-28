@@ -209,7 +209,7 @@ cones about the frame centre so the sampled region moves inboard and never past 
 
 `directionLock: true` implies `flowstate` in the command, and switching FlowState off releases
 Direction Lock with it. `bake_request` in `crates/engine/src/insta360.rs` maps the two flags onto
-the MediaSDK's `StitchRequest` for the phase-6 bake.
+the MediaSDK's `StitchRequest` for the phase-6 bake, together with the clip's bake settings below.
 
 **Studio parity — two deliberate skips** from the Studio binary's render path: the 2D *rotation
 fix* matrix (Studio's 2D-reflow orientation correction; our reprojection already emits its
@@ -227,8 +227,14 @@ stopped or failed bake removes the file it reserved; a replaced document discard
 
 - The request is [`bake_request`](../../crates/engine/src/insta360.rs)'s: the clip's own
   interpretation carries the stabilization (FlowState, Direction Lock), the picture settings
-  follow the probe's conventions. `stitchType` picks the SDK's stitcher
-  (`template` / `optFlow` / `dynamicStitch` / `aiStitch`, default optical flow); `wait` runs the
+  follow the probe's conventions, and the clip's **bake settings** ride the stitch request — the
+  stitch type, the Studio Color suite (the eleven ±100 sliders), ColorPlus with its strength,
+  Deflicker, Defringe and the accessory type, all written by `clip.360BakeSettings` onto the
+  clip's `Insta360Interpret.bake` and edited from the Reframe panel's Bake section. A slider left
+  at 0 rides as `None` — the SDK's own default — exactly as a Color Grading clip's untouched
+  slider does. `stitchType` picks the SDK's stitcher
+  (`template` / `optFlow` / `dynamicStitch` / `aiStitch`, default optical flow; the command's own
+  `stitchType` overrides, else the clip's bake setting); `wait` runs the
   job to its end on the calling thread (the CLI and the tests). The output size follows the
   recording's own picture — a packed 2:1 keeps its size, a square single lens doubles into 2:1 —
   because the SDK refuses an unset size.

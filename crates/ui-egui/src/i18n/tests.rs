@@ -170,7 +170,7 @@ fn insta360_strings_keep_their_russian_rows() {
             "ru has no row for the {name:?} preset, under the \"360 preset\" context or plain"
         );
     }
-    for section in ["View", "Keyframes", "Reorient", "Stabilization", "Output"] {
+    for section in ["View", "Keyframes", "Reorient", "Stabilization", "Output", "Bake"] {
         assert!(
             I18N.get(ru, "360", section).is_some() || I18N.get(ru, "", section).is_some(),
             "ru has no row for the {section:?} section, under the \"360\" context or plain"
@@ -598,10 +598,13 @@ fn dynamic_names() -> Vec<String> {
         "Reorient",
         "Stabilization",
         "Output",
+        "Bake",
     ];
     sections.iter().for_each(|s| push(&mut out, s));
     // the 360 view presets (the Reframe panel's chips and the monitor's 360 row)
     filmcraft_engine::insta360::PRESET_TABLE.iter().for_each(|p| push(&mut out, p.name));
+    // the bake's accessory picker (the Reframe panel's Bake section)
+    filmcraft_engine::insta360::ACCESSORY_TABLE.iter().for_each(|a| push(&mut out, a.name));
     for p in filmcraft_render::lumetri_presets::presets() {
         push(&mut out, p.name);
         push(&mut out, p.folder);

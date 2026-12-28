@@ -3856,3 +3856,44 @@
 360	Roll	Крен
 360	View	Вид
 360	Advanced	Расширенная
+# The Reframe panel's Bake section (what «Bake 360…» writes) and its Clip ▸ menu entry; the
+# Color suite's own labels (Color, Exposure … Vibrance, Tint) reuse the Color Grading panel's rows
+	360 Bake Settings…	Настройки запекания 360…
+	Stitch Type	Тип сшивки
+	Template	Шаблон
+	Dynamic Stitch	Динамическая сшивка
+	AI Stitch	ИИ-сшивка
+	Black Point	Чёрная точка
+	Warmth	Теплота
+	Definition	Чёткость
+	ColorPlus	ColorPlus
+	ColorPlus Strength	Сила ColorPlus
+	Deflicker	Подавление мерцания
+	Defringe	Устранение цветной каёмки
+	Accessory	Аксессуар
+360	Bake	Запекание
+# The accessory picker's entries — the SDK's CameraAccessoryType values, under the "360" context
+360	Auto Detect	Автоопределение
+360	No Accessory	Без аксессуара
+360	Waterproof Case	Водонепроницаемый чехол
+360	ONE R Lens Guard	Защита объектива ONE R
+360	ONE R Lens Guard Pro	Защита объектива ONE R Pro
+360	ONE X2 Lens Guard	Защита объектива ONE X2
+360	ONE X2 Lens Guard Pro	Защита объектива ONE X2 Pro
+360	283° Panoramic Lens Guard Pro	Защита 283° панорамного объектива Pro
+360	Dive Case (Air)	Дайв-чехол (воздух)
+360	Dive Case (Water)	Дайв-чехол (вода)
+360	Invisible Dive Case (Air)	Невидимый дайв-чехол (воздух)
+360	Invisible Dive Case (Water)	Невидимый дайв-чехол (вода)
+360	Lens Guard A	Защита объектива A
+360	Lens Guard S	Защита объектива S
+360	Lens Guard A/S	Защита объектива A/S
+360	ONE X5 ND16	Фильтр ONE X5 ND16
+360	ONE X5 ND32	Фильтр ONE X5 ND32
+360	ONE X5 ND64	Фильтр ONE X5 ND64
+360	ONE R 283° Lens Guard Pro	Защита 283° объектива ONE R Pro
+360	FPV Lens Guard	Защита объектива FPV
+360	X4 AIR Dive Case (Air)	Дайв-чехол X4 AIR (воздух)
+360	X4 AIR Dive Case (Water)	Дайв-чехол X4 AIR (вода)
+360	X4 AIR ND Filter	Фильтр X4 AIR ND
+360	Undetermined	Не определён

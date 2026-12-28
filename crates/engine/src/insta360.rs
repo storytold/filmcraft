@@ -20,7 +20,7 @@ use std::sync::Arc;
 use filmcraft_frame::{AudioBuffer, PixelData, VideoFrame};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaInfo, MediaSource, SharedSource, insta360};
 use filmcraft_project::insta360::{FOV_MAX, FOV_MIN, PITCH_LIMIT};
-use filmcraft_project::{ClipId, HorizonLock, Insta360Interpret, ItemId, Keyframe, MediaRef, Param, ParamValue, StabMode, TrackItem};
+use filmcraft_project::{ClipId, HorizonLock, Insta360Interpret, ItemId, Keyframe, MediaRef, Param, ParamValue, StabMode, StitchType, TrackItem};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -124,16 +124,21 @@ pub(crate) fn ensure_gyro(s: &mut Session, c: ClipId) -> Result<()> {
 }
 
 /// The bake request a clip's interpretation asks for: the inputs and the output are the job's
-/// own, and the interpretation carries the stabilization — FlowState and Direction Lock as they
-/// stand, the SDK's DirectionLock implying FlowState on its own. The remaining picture settings
-/// follow the probe's conventions (CUDA on, everything else at the SDK's defaults) until the
-/// bake command itself grows its own settings to set.
+/// own, the interpretation carries the stabilization — FlowState and Direction Lock as they
+/// stand, the SDK's DirectionLock implying FlowState on its own — and the clip's bake settings
+/// ([`BakeSettings`](filmcraft_project::BakeSettings): the Color suite and its switches, the
+/// accessory) carry over as they stand, a slider left at neutral (0) riding as the SDK's own
+/// default. The settings no command writes yet follow the probe's conventions (CUDA on,
+/// everything else at the SDK's defaults).
 pub fn bake_request(
     inputs: Vec<std::path::PathBuf>,
     output: std::path::PathBuf,
     stitch_type: filmcraft_mediasdk::StitchType,
     v: &Insta360Interpret,
 ) -> filmcraft_mediasdk::StitchRequest {
+    let b = &v.bake;
+    // a slider at neutral is the SDK's own default, so it rides as None
+    let slider = |x: i32| if x == 0 { None } else { Some(x) };
     filmcraft_mediasdk::StitchRequest {
         inputs,
         output,
@@ -147,11 +152,34 @@ pub fn bake_request(
         h265: false,
         ten_bit: false,
         stitch_fusion: false,
-        color: filmcraft_mediasdk::ColorSuite::default(),
-        color_plus: None,
-        deflicker: false,
-        defringe: false,
-        accessory: filmcraft_mediasdk::CameraAccessoryType::default(),
+        color: filmcraft_mediasdk::ColorSuite {
+            exposure: slider(b.exposure),
+            highlights: slider(b.highlights),
+            shadows: slider(b.shadows),
+            contrast: slider(b.contrast),
+            brightness: slider(b.brightness),
+            blackpoint: slider(b.blackpoint),
+            saturation: slider(b.saturation),
+            vibrance: slider(b.vibrance),
+            warmth: slider(b.warmth),
+            tint: slider(b.tint),
+            definition: slider(b.definition),
+        },
+        color_plus: b.color_plus.then_some((true, b.color_plus_strength)),
+        deflicker: b.deflicker,
+        defringe: b.defringe,
+        accessory: filmcraft_mediasdk::CameraAccessoryType::from_raw(b.accessory),
+    }
+}
+
+/// The project's stitch type as the SDK's: the two enums mirror each other, and `impl From`
+/// between two foreign crates is the orphan rule's, so the mapping is a function.
+pub(crate) fn sdk_stitch_type(t: StitchType) -> filmcraft_mediasdk::StitchType {
+    match t {
+        StitchType::Template => filmcraft_mediasdk::StitchType::Template,
+        StitchType::OptFlow => filmcraft_mediasdk::StitchType::OptFlow,
+        StitchType::DynamicStitch => filmcraft_mediasdk::StitchType::DynamicStitch,
+        StitchType::AiStitch => filmcraft_mediasdk::StitchType::AiStitch,
     }
 }
 
@@ -373,6 +401,46 @@ pub fn find_preset(name: &str) -> Option<&'static ViewPreset> {
     PRESET_TABLE.iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
+/// One row of the bake's Accessory picker: the UI label (a translation key, drawn under the
+/// "360" context) and the raw `CameraAccessoryType` value the setting stores.
+pub struct AccessoryEntry {
+    pub name: &'static str,
+    pub raw: i32,
+}
+
+/// The camera accessories the bake's Accessory picker offers — the SDK's own
+/// `CameraAccessoryType` values, in the SDK's order, auto-detect and the bare camera first.
+/// The recording's accessory bends the stitch through its glass (a dive case refracts, an ND
+/// filter darkens), so the bake asks for it the way Studio's export does. The single source
+/// for the UI and the tests; every raw value round-trips through the SDK's enum (the test
+/// below pins it, so a renamed variant cannot silently drift from the SDK).
+pub const ACCESSORY_TABLE: &[AccessoryEntry] = &[
+    AccessoryEntry { name: "Auto Detect", raw: -1 },
+    AccessoryEntry { name: "No Accessory", raw: 0 },
+    AccessoryEntry { name: "Waterproof Case", raw: 1 },
+    AccessoryEntry { name: "ONE R Lens Guard", raw: 2 },
+    AccessoryEntry { name: "ONE R Lens Guard Pro", raw: 3 },
+    AccessoryEntry { name: "ONE X2 Lens Guard", raw: 4 },
+    AccessoryEntry { name: "ONE X2 Lens Guard Pro", raw: 5 },
+    AccessoryEntry { name: "283° Panoramic Lens Guard Pro", raw: 6 },
+    AccessoryEntry { name: "Dive Case (Air)", raw: 7 },
+    AccessoryEntry { name: "Dive Case (Water)", raw: 8 },
+    AccessoryEntry { name: "Invisible Dive Case (Air)", raw: 9 },
+    AccessoryEntry { name: "Invisible Dive Case (Water)", raw: 10 },
+    AccessoryEntry { name: "Lens Guard A", raw: 11 },
+    AccessoryEntry { name: "Lens Guard S", raw: 12 },
+    AccessoryEntry { name: "Lens Guard A/S", raw: 13 },
+    AccessoryEntry { name: "ONE X5 ND16", raw: 14 },
+    AccessoryEntry { name: "ONE X5 ND32", raw: 15 },
+    AccessoryEntry { name: "ONE X5 ND64", raw: 16 },
+    AccessoryEntry { name: "ONE R 283° Lens Guard Pro", raw: 17 },
+    AccessoryEntry { name: "FPV Lens Guard", raw: 18 },
+    AccessoryEntry { name: "X4 AIR Dive Case (Air)", raw: 19 },
+    AccessoryEntry { name: "X4 AIR Dive Case (Water)", raw: 20 },
+    AccessoryEntry { name: "X4 AIR ND Filter", raw: 21 },
+    AccessoryEntry { name: "Undetermined", raw: 100 },
+];
+
 /// A clip's source is an Insta360 recording: its media reports a view, or the file is one of
 /// the camera's `.insv` recordings.
 fn is_360_item(s: &Session, item: ItemId) -> bool {
@@ -495,6 +563,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"flowstate":bool?,"mode":"standard"|"advanced"|"fpv"|"tiltRecovery"|"jitter"?,"directionLock":bool? (true implies FlowState)}"#,
             has_360,
             clip_360_stabilization,
+        ),
+        spec(
+            "clip.360BakeSettings",
+            "360 Bake Settings…",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"stitchType":"template"|"optFlow"|"dynamicStitch"|"aiStitch"?,"exposure":int?,…,"definition":int? (the Color suite's sliders, [-100, 100], Definition [0, 100]),"colorPlus":bool?,"colorPlusStrength":num? (clamped to [0, 2]),"deflicker":bool?,"defringe":bool?,"accessory":int? (a CameraAccessoryType raw value; unknown ones become auto-detect),"merge":bool|key?,"begin":bool?} (each key writes its own bake setting)"#,
+            has_360,
+            clip_360_bake_settings,
         ),
         spec(
             "clip.360Distortion",
@@ -800,6 +876,130 @@ fn clip_360_stabilization(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(read360(s, c, p))
 }
 
+/// One of the bake Color suite's sliders as the command takes it: the number clamped into the
+/// suite's range, `None` when the parameter was not written — each key writes its own setting.
+fn bake_slider(p: &Value, key: &str, lo: i32, hi: i32) -> Option<i32> {
+    f64_p(p, key).map(|v| (v.round() as i32).clamp(lo, hi))
+}
+
+/// The clip's bake settings ([`BakeSettings`](filmcraft_project::BakeSettings)): what «Bake 360…»
+/// writes through the SDK's stitcher — the stitch type, Studio's Color suite and its switches,
+/// and the recording's accessory. Every key writes its own setting; a call without one refuses.
+fn clip_360_bake_settings(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360BakeSettings";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let stitch = match str_p(p, "stitchType") {
+        None => None,
+        Some(name) => {
+            Some(StitchType::parse(name).ok_or_else(|| bad(CMD, format!("unknown stitch type `{name}` (template, optFlow, dynamicStitch, aiStitch)")))?)
+        }
+    };
+    // the Color suite's eleven sliders: ten in [-100, 100], Definition in [0, 100]
+    let (exposure, highlights, shadows, contrast, brightness, blackpoint, saturation, vibrance, warmth, tint, definition) = (
+        bake_slider(p, "exposure", -100, 100),
+        bake_slider(p, "highlights", -100, 100),
+        bake_slider(p, "shadows", -100, 100),
+        bake_slider(p, "contrast", -100, 100),
+        bake_slider(p, "brightness", -100, 100),
+        bake_slider(p, "blackpoint", -100, 100),
+        bake_slider(p, "saturation", -100, 100),
+        bake_slider(p, "vibrance", -100, 100),
+        bake_slider(p, "warmth", -100, 100),
+        bake_slider(p, "tint", -100, 100),
+        bake_slider(p, "definition", 0, 100),
+    );
+    let color_plus = bool_p(p, "colorPlus");
+    let strength = f64_p(p, "colorPlusStrength").map(|v| v.clamp(0.0, 2.0) as f32);
+    let deflicker = bool_p(p, "deflicker");
+    let defringe = bool_p(p, "defringe");
+    // the accessory is a raw CameraAccessoryType value; an unknown one canonicalises to auto-detect
+    let accessory = f64_p(p, "accessory").map(|v| filmcraft_mediasdk::CameraAccessoryType::from_raw(v.round() as i32).to_raw());
+    let wrote = [
+        stitch.is_some(),
+        exposure.is_some(),
+        highlights.is_some(),
+        shadows.is_some(),
+        contrast.is_some(),
+        brightness.is_some(),
+        blackpoint.is_some(),
+        saturation.is_some(),
+        vibrance.is_some(),
+        warmth.is_some(),
+        tint.is_some(),
+        definition.is_some(),
+        color_plus.is_some(),
+        strength.is_some(),
+        deflicker.is_some(),
+        defringe.is_some(),
+        accessory.is_some(),
+    ];
+    if wrote.iter().all(|w| !w) {
+        return Err(bad(CMD, "need a bake setting to write (stitchType, a Color slider, colorPlus, deflicker, defringe or accessory)"));
+    }
+    let merge = merge_key_p(p, || format!("360Bake:{}", c.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, _| {
+        let b = &mut v.bake;
+        if let Some(t) = stitch {
+            b.stitch_type = t;
+        }
+        if let Some(x) = exposure {
+            b.exposure = x;
+        }
+        if let Some(x) = highlights {
+            b.highlights = x;
+        }
+        if let Some(x) = shadows {
+            b.shadows = x;
+        }
+        if let Some(x) = contrast {
+            b.contrast = x;
+        }
+        if let Some(x) = brightness {
+            b.brightness = x;
+        }
+        if let Some(x) = blackpoint {
+            b.blackpoint = x;
+        }
+        if let Some(x) = saturation {
+            b.saturation = x;
+        }
+        if let Some(x) = vibrance {
+            b.vibrance = x;
+        }
+        if let Some(x) = warmth {
+            b.warmth = x;
+        }
+        if let Some(x) = tint {
+            b.tint = x;
+        }
+        if let Some(x) = definition {
+            b.definition = x;
+        }
+        if let Some(x) = color_plus {
+            b.color_plus = x;
+        }
+        if let Some(x) = strength {
+            b.color_plus_strength = x;
+        }
+        if let Some(x) = deflicker {
+            b.deflicker = x;
+        }
+        if let Some(x) = defringe {
+            b.defringe = x;
+        }
+        if let Some(x) = accessory {
+            b.accessory = x;
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
 fn clip_360_distortion(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "clip.360Distortion";
     let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
@@ -1099,6 +1299,25 @@ fn read360(s: &Session, c: ClipId, p: &Value) -> Value {
         "flowstate": v.flowstate,
         "stabMode": stab_mode_name(v.stab_mode),
         "directionLock": v.direction_lock,
+        "bake": {
+            "stitchType": v.bake.stitch_type.name(),
+            "exposure": v.bake.exposure,
+            "highlights": v.bake.highlights,
+            "shadows": v.bake.shadows,
+            "contrast": v.bake.contrast,
+            "brightness": v.bake.brightness,
+            "blackpoint": v.bake.blackpoint,
+            "saturation": v.bake.saturation,
+            "vibrance": v.bake.vibrance,
+            "warmth": v.bake.warmth,
+            "tint": v.bake.tint,
+            "definition": v.bake.definition,
+            "colorPlus": v.bake.color_plus,
+            "colorPlusStrength": f64::from(v.bake.color_plus_strength),
+            "deflicker": v.bake.deflicker,
+            "defringe": v.bake.defringe,
+            "accessory": v.bake.accessory,
+        },
         "animated": v.is_animated(),
         "keyframeCopied": !s.state.keyframe_clipboard.is_empty(),
         "keyframeTimes": {
@@ -1268,6 +1487,7 @@ mod cmd_tests {
     use crate::EngineError;
     use crate::media_test_util::{make_movie, session_with, tmp_dir};
     use filmcraft_media::DemoScene;
+    use filmcraft_project::BakeSettings;
 
     /// A session holding a 360 recording on V1/A1, and its clip's id.
     fn session360(name: &str) -> (Session, ItemId, ClipId) {
@@ -1558,8 +1778,9 @@ mod cmd_tests {
         assert_eq!(v.yaw.keyframes[0].value, ParamValue::Float(30.0));
     }
 
-    /// The interpretation carries the bake's stabilization flags over as they stand; the rest
-    /// of the request follows the bake's own defaults.
+    /// The interpretation carries the bake's stabilization flags over as they stand, and the
+    /// clip's bake settings — the Color suite, ColorPlus, the switches, the accessory — with
+    /// them: a slider left at neutral rides as the SDK's own default (`None`).
     #[test]
     fn the_interpretation_maps_onto_the_bake_request() {
         let (input, output) = (std::path::PathBuf::from("in.insv"), std::path::PathBuf::from("out.mp4"));
@@ -1568,9 +1789,85 @@ mod cmd_tests {
         assert_eq!(req.output, output);
         assert_eq!(req.stitch_type, filmcraft_mediasdk::StitchType::OptFlow);
         assert!(!req.flowstate && !req.directionlock, "a default clip bakes unstabilized");
-        let v = Insta360Interpret { flowstate: true, direction_lock: true, ..Default::default() };
-        let req = bake_request(vec![], output, filmcraft_mediasdk::StitchType::AiStitch, &v);
+        assert_eq!(req.color, filmcraft_mediasdk::ColorSuite::default(), "a default clip's sliders ride unset");
+        assert_eq!(req.color_plus, None);
+        assert!(!req.deflicker && !req.defringe);
+        assert_eq!(req.accessory, filmcraft_mediasdk::CameraAccessoryType::AutoDetect);
+        let v = Insta360Interpret {
+            flowstate: true,
+            direction_lock: true,
+            bake: BakeSettings {
+                stitch_type: StitchType::AiStitch,
+                exposure: 10,
+                contrast: -25,
+                definition: 30,
+                color_plus: true,
+                color_plus_strength: 0.8,
+                deflicker: true,
+                accessory: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let req = bake_request(vec![], output, sdk_stitch_type(v.bake.stitch_type), &v);
         assert!(req.flowstate && req.directionlock, "both flags carry over: {req:?}");
+        assert_eq!(req.stitch_type, filmcraft_mediasdk::StitchType::AiStitch, "the project's stitch type maps onto the SDK's");
+        assert_eq!(req.color.exposure, Some(10), "a written slider carries over");
+        assert_eq!(req.color.contrast, Some(-25));
+        assert_eq!(req.color.definition, Some(30));
+        assert_eq!(req.color.shadows, None, "a neutral slider rides as the SDK's default");
+        assert_eq!(req.color_plus, Some((true, 0.8)), "ColorPlus carries its strength");
+        assert!(req.deflicker && !req.defringe);
+        assert_eq!(req.accessory, filmcraft_mediasdk::CameraAccessoryType::from_raw(3));
+    }
+
+    /// The Accessory table's every raw value round-trips through the SDK's enum, so a renamed
+    /// variant cannot silently drift the picker from what the SDK bakes.
+    #[test]
+    fn the_accessory_table_matches_the_sdk() {
+        for a in ACCESSORY_TABLE {
+            assert_eq!(filmcraft_mediasdk::CameraAccessoryType::from_raw(a.raw).to_raw(), a.raw, "{}", a.name);
+        }
+    }
+
+    /// `clip.360BakeSettings` writes each key it is given and clamps the sliders into the
+    /// suite's ranges; the info echoes what was written. A call without a setting refuses,
+    /// and so does an unknown stitch type.
+    #[test]
+    fn the_bake_settings_command_writes_and_clamps() {
+        let (mut s, seq, c) = session360("insta360-cmd-bake-settings");
+        let r = s
+            .execute(
+                "clip.360BakeSettings",
+                json!({ "clip": c.0, "stitchType": "aiStitch", "exposure": 500.0, "definition": -5.0, "colorPlus": true, "accessory": 7777.0 }),
+            )
+            .unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.bake.stitch_type, StitchType::AiStitch);
+        assert_eq!(v.bake.exposure, 100, "the slider clamps to [-100, 100]");
+        assert_eq!(v.bake.definition, 0, "Definition clamps to [0, 100]");
+        assert!(v.bake.color_plus);
+        assert_eq!(v.bake.accessory, -1, "an unknown accessory canonicalises to auto-detect");
+        // the info echoes what was written
+        assert_eq!(r["bake"]["stitchType"], json!("aiStitch"));
+        assert_eq!(r["bake"]["exposure"], json!(100));
+        assert_eq!(r["bake"]["colorPlus"], json!(true));
+        assert_eq!(r["bake"]["accessory"], json!(-1));
+        // one gesture is one undo step, like the other value edits
+        let undo0 = s.history.undo.len();
+        s.execute("clip.360BakeSettings", json!({ "clip": c.0, "shadows": 10.0, "begin": true, "merge": true })).unwrap();
+        s.execute("clip.360BakeSettings", json!({ "clip": c.0, "shadows": 20.0, "merge": true })).unwrap();
+        assert_eq!(s.history.undo.len(), undo0 + 1, "one gesture is one undo step");
+        assert_eq!(view_of_clip(&s, seq).bake.shadows, 20);
+        s.undo();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.bake.shadows, 0, "the whole gesture undoes");
+        assert_eq!(v.bake.exposure, 100, "the standalone write stands");
+        // a call without a setting refuses; an unknown stitch type refuses too
+        let e = s.execute("clip.360BakeSettings", json!({ "clip": c.0 })).unwrap_err();
+        assert!(matches!(e, EngineError::BadParams { .. }), "{e:?}");
+        let e = s.execute("clip.360BakeSettings", json!({ "clip": c.0, "stitchType": "nope" })).unwrap_err();
+        assert!(matches!(e, EngineError::BadParams { .. }), "{e:?}");
     }
 
     /// The gyro track the item `media_id` carries, if any.

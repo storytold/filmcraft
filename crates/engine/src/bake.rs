@@ -26,11 +26,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use filmcraft_export::Progress;
 use filmcraft_media::insta360::{Insta360View, ViewMode, ViewPose};
 use filmcraft_mediasdk::StitchRequest;
-use filmcraft_project::{ItemId, MediaRef};
+use filmcraft_project::{ItemId, MediaRef, StitchType};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p};
-use crate::insta360::{bake_request, clip_target, has_360, spec};
+use crate::insta360::{bake_request, clip_target, has_360, sdk_stitch_type, spec};
 use crate::proxies::{ReservedOutput, reserve_unique_path};
 use crate::{EngineError, Job, JobKind, Result, Session};
 
@@ -49,22 +49,16 @@ pub struct PendingBake {
 }
 
 /// `clip.360Bake {clip?, stitchType?, destination?, wait?}` — start the bake of the selected
-/// 360 clip's recording. The stitch type defaults to the SDK's own default (optical flow);
-/// `wait` runs the job to its end on this call instead of a thread, for the CLI and the tests.
+/// 360 clip's recording. The stitch type defaults to the clip's own bake setting (optical flow
+/// until one is written); `wait` runs the job to its end on this call instead of a thread, for
+/// the CLI and the tests.
 fn clip_360_bake(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "clip.360Bake";
     let Some(clip) = clip_target(s, p) else {
         return Err(bad(cmd, "select a 360 clip in the timeline"));
     };
-    let stitch_type = match str_p(p, "stitchType").unwrap_or("optFlow") {
-        "template" => filmcraft_mediasdk::StitchType::Template,
-        "optFlow" => filmcraft_mediasdk::StitchType::OptFlow,
-        "dynamicStitch" => filmcraft_mediasdk::StitchType::DynamicStitch,
-        "aiStitch" => filmcraft_mediasdk::StitchType::AiStitch,
-        other => return Err(bad(cmd, format!("unknown stitch type `{other}` (template, optFlow, dynamicStitch, aiStitch)"))),
-    };
     // Every check that can refuse the press is above the side effects: the recording, and the
-    // view whose stabilization flags the request carries.
+    // view whose stabilization flags and bake settings the request carries.
     let (input, view, default_size) = {
         let Some((_, it)) = s.active_sequence().and_then(|q| q.find_item(clip)) else {
             return Err(bad(cmd, format!("clip {} is not on the open sequence", clip.0)));
@@ -76,6 +70,14 @@ fn clip_360_bake(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "the clip's media is not a file"));
         };
         (path.clone(), it.insta360.clone().unwrap_or_default(), default_output_size(media.info.video.as_ref()))
+    };
+    // The stitch type: the parameter when given, else the clip's own bake setting — the same
+    // four names either way, and `clip.360BakeSettings` is what writes the clip's.
+    let stitch_type = match str_p(p, "stitchType") {
+        Some(other) => sdk_stitch_type(
+            StitchType::parse(other).ok_or_else(|| bad(cmd, format!("unknown stitch type `{other}` (template, optFlow, dynamicStitch, aiStitch)")))?,
+        ),
+        None => sdk_stitch_type(view.bake.stitch_type),
     };
     let dir = bake_dir(
         &input,
@@ -462,7 +464,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         "clip.360Bake",
         "Bake 360…",
         &["Clip", "360 Video"],
-        r#"{"clip":id?,"stitchType":"template"|"optFlow"|"dynamicStitch"|"aiStitch"?,"destination":str?,"wait":bool?}"#,
+        r#"{"clip":id?,"stitchType":"template"|"optFlow"|"dynamicStitch"|"aiStitch"? (default the clip's own bake setting),"destination":str?,"wait":bool?}"#,
         has_360,
         clip_360_bake,
     )]
@@ -540,12 +542,16 @@ mod tests {
 
     /// The whole bake on the test recording: the job's progress reaches 100, the file lands in
     /// the chosen folder, and the imported item reads as an equirect 360 master with a picture.
+    /// The clip's bake settings ride the request: they are written first, and a master that
+    /// bakes under them proves the settings reached the stitcher.
     #[test]
     fn a_real_recording_bakes_to_an_equirect_master() {
         let Ok(insv) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
         let dir = tmp_dir("insta360-bake-real");
         let (mut s, _, seq) = session_with(&[Path::new(&insv)]);
         let c = clip_of(&s, seq);
+        s.execute("clip.360BakeSettings", json!({ "clip": c.0, "exposure": 10, "saturation": -5, "definition": 30, "deflicker": true, "accessory": 3 }))
+            .unwrap();
         let r = s
             .execute("clip.360Bake", json!({ "clip": c.0, "stitchType": "template", "destination": dir.to_string_lossy(), "wait": true }))
             .unwrap_or_else(|e| panic!("the bake failed: {e}"));
