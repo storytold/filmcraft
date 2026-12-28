@@ -254,8 +254,10 @@ fn ensure_dir(s: &Session, dir: &str) -> Result<()> {
         return Ok(());
     }
     confine_write(s, dir)?;
-    if !s.services.export_in_memory() {
-        let _ = std::fs::create_dir_all(dir);
+    if !s.services.export_in_memory()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("create_dir_all failed: {:?}", e.kind());
     }
     Ok(())
 }

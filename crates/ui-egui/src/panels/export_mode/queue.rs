@@ -1,116 +1,85 @@
-use super::{Align2, CUSTOM, Color32, FilmcraftApp, Rect, Reg, Tokens, Value, json, pos2, vec2};
+use super::{CUSTOM, FilmcraftApp, Value, json};
+use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
+use craft::theme::TypeRole;
+use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderStatus};
+use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _};
+use craft::ui::display::Text;
+use craft::ui::list::{List, ListRow};
 
-// ---------------------------------------------------------------------------------------------
-// left: destinations + queue
-// ---------------------------------------------------------------------------------------------
+struct Destination;
+impl DisplayOrder<u8> for Destination {
+    fn len(&self) -> usize {
+        1
+    }
+    fn key(&self, _: usize) -> u8 {
+        0
+    }
+}
+impl ItemSource<u8> for Destination {}
 
-pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let mut reg = Reg::default();
-    let p = ui.painter();
-    p.text(rect.min + vec2(14.0, 20.0), Align2::LEFT_CENTER, tl!("Destinations"), Tokens::semibold(13.0), t.text);
-    let mf = Rect::from_min_size(rect.min + vec2(8.0, 38.0), vec2(rect.width() - 16.0, 26.0));
-    p.rect_filled(mf, 4.0, t.row_selected);
-    p.text(pos2(mf.min.x + 10.0, mf.center().y), Align2::LEFT_CENTER, tl!("Media File"), Tokens::ui(12.5), t.text);
-    reg.add("export.destination.mediaFile", mf, "Media File");
-    let qtop = mf.max.y + 18.0;
-    let n = app.session.export_queue.items.len();
-    p.text(pos2(rect.min.x + 14.0, qtop), Align2::LEFT_CENTER, tlf!("Queue ({n})", n), Tokens::semibold(13.0), t.text);
-    let body = Rect::from_min_max(pos2(rect.min.x + 8.0, qtop + 14.0), pos2(rect.max.x - 8.0, rect.max.y - 40.0));
-    let items: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
+pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    Text::new(tl!("Destinations")).role(TypeRole::BodyStrong).show(ui);
+    let mut selected = Selection::single(0u8);
+    List::new(tl!("Destinations"))
+        .natural_height(true)
+        .select(SelectMode::Single)
+        .selection(Bind::bound(&mut selected))
+        .automation_key("export.destination")
+        .show_items(ui, &Destination, &mut |_, _| ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile"));
+
+    let values: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
     let now = app.now();
-    let encoding: std::collections::HashMap<u64, String> = items
+    let items: Vec<_> = values
         .iter()
-        .filter(|it| it["status"] == "encoding")
         .map(|it| {
             let id = it["id"].as_u64().unwrap_or(0);
-            let text = app.steady_texts.get(&format!("queue.{id}"), now, || {
-                tlf!("Encoding {n}%", n = format!("{:.0}", it["progress"].as_f64().unwrap_or(0.0) * 100.0)) + &crate::panels::eta_suffix(it)
-            });
-            (id, text)
+            let reached = it["job"].as_u64().and(it["progress"].as_f64()).map(|fraction| fraction as f32);
+            let status = match it["status"].as_str().unwrap_or("") {
+                "ready" => RenderStatus::Ready,
+                "encoding" => {
+                    let remaining = app.steady_texts.sample::<Option<std::time::Duration>>(&format!("queue.{id}"), now, || {
+                        it["etaSeconds"].as_f64().and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
+                    });
+                    RenderStatus::encoding(it["progress"].as_f64().unwrap_or(0.0) as f32, remaining)
+                }
+                "done" => RenderStatus::Done,
+                // An item that ran keeps the share it reached; one cancelled before it ran has none.
+                "failed" => RenderStatus::failed(it["error"].as_str().unwrap_or(""), reached),
+                _ => RenderStatus::cancelled(reached),
+            };
+            let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let preset = it["preset"].as_str().filter(|s| !s.is_empty()).unwrap_or(CUSTOM);
+            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, crate::i18n::t(preset), status)
         })
         .collect();
-    let mut action: Option<(&'static str, Value)> = None;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("export-queue"));
-    egui::ScrollArea::vertical().id_salt("export-queue-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
-        if items.is_empty() {
-            ui.label(egui::RichText::new(tl!("Send exports here with Send to Queue, then start the queue.")).color(t.text_dim).size(11.5));
+    let n = items.len();
+    let label = tlf!("Queue ({n})", n);
+    Text::new(label.clone()).role(TypeRole::BodyStrong).show(ui);
+    let events = RenderQueueList::new(label, &items, Bind::bound(&mut app.ui.export.queue_selection))
+        .running(app.session.export_queue.running)
+        .automation_key("export.queue")
+        .show(ui)
+        .events;
+    // RenderItemId is opaque; map the reported key back to the engine id in the same snapshot.
+    let id_of = |key| items.iter().position(|item| item.id == key).and_then(|i| values[i]["id"].as_u64());
+    // Events belong to this pass only; a second pass receives no first-pass input.
+    for event in events {
+        let action = match event {
+            RenderQueueEvent::Reorder(
+                EditEvent::Set { before: Mixed::Same(before), after, .. } | EditEvent::Commit { before: Mixed::Same(before), after, .. },
+            ) => id_of(after.key).map(|id| ("export.queue.move", json!({"id": id, "by": after.to as i64 - before.to as i64}))),
+            RenderQueueEvent::Cancel(key) => id_of(key).map(|id| ("export.queue.cancel", json!({"id": id}))),
+            RenderQueueEvent::Retry(key) => id_of(key).map(|id| ("export.queue.retry", json!({"id": id, "start": true}))),
+            RenderQueueEvent::Remove(key) => id_of(key).map(|id| ("export.queue.remove", json!({"id": id}))),
+            RenderQueueEvent::Start => Some(("export.queue.start", json!({}))),
+            RenderQueueEvent::Stop => Some(("export.queue.stop", json!({}))),
+            RenderQueueEvent::ClearFinished => Some(("export.queue.clear", json!({}))),
+            _ => None,
+        };
+        if let Some((command, params)) = action
+            && let Err(e) = app.session.execute(command, params)
+        {
+            app.ui.status = e.to_string();
         }
-        for (i, it) in items.iter().enumerate() {
-            let id = it["id"].as_u64().unwrap_or(0);
-            let status = it["status"].as_str().unwrap_or("");
-            let frame = egui::Frame::NONE.fill(if i % 2 == 0 { t.row_alt } else { Color32::TRANSPARENT }).inner_margin(egui::Margin::same(6));
-            let r = frame
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                    ui.label(egui::RichText::new(format!("{} → {file}", it["sequenceName"].as_str().unwrap_or(""))).size(12.0).color(t.text));
-                    let preset = it["preset"].as_str().filter(|s| !s.is_empty()).unwrap_or(CUSTOM);
-                    let (label, col) = match status {
-                        "ready" => (tl!("Ready").to_string(), t.text_dim),
-                        "encoding" => (encoding.get(&id).cloned().unwrap_or_default(), t.accent),
-                        "done" => (tl!("Done").to_string(), t.render_green),
-                        "failed" => (tlf!("Failed: {e}", e = it["error"].as_str().unwrap_or("")), t.danger),
-                        _ => (tl!("Cancelled").to_string(), t.text_faint),
-                    };
-                    if status == "encoding" {
-                        // the progress and the time left on a line of their own: the column is narrow, and a wrapped "· 15 s left" reads badly
-                        ui.label(egui::RichText::new(crate::i18n::t(preset)).size(11.0).color(t.text_dim));
-                        // once a second, with digits of one width, so the time left doesn't shuffle the line
-                        crate::widgets::tabular_label(ui, &label, &Tokens::ui(11.0), col);
-                    } else {
-                        ui.label(egui::RichText::new(format!("{} · {label}", crate::i18n::t(preset))).size(11.0).color(col));
-                    }
-                    if status == "encoding" {
-                        ui.add(egui::ProgressBar::new(it["progress"].as_f64().unwrap_or(0.0) as f32).desired_height(6.0));
-                    }
-                    ui.horizontal(|ui| {
-                        let mut b = |ui: &mut egui::Ui, key: &'static str, text: &str, enabled: bool, cmd: &'static str, params: Value| {
-                            let r = ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).size(11.0)).small());
-                            reg.add(format!("export.queue.item.{id}.{key}"), r.rect, text);
-                            if r.clicked() {
-                                action = Some((cmd, params));
-                            }
-                        };
-                        b(ui, "up", "Up", i > 0 && status != "encoding", "export.queue.move", json!({"id": id, "by": -1}));
-                        b(ui, "down", "Down", i + 1 < items.len(), "export.queue.move", json!({"id": id, "by": 1}));
-                        if matches!(status, "ready" | "encoding") {
-                            b(ui, "cancel", "Cancel", true, "export.queue.cancel", json!({"id": id}));
-                        } else {
-                            b(ui, "retry", "Retry", true, "export.queue.retry", json!({"id": id, "start": true}));
-                        }
-                        b(ui, "remove", "Remove", status != "encoding", "export.queue.remove", json!({"id": id}));
-                    });
-                })
-                .response;
-            reg.add(format!("export.queue.item.{id}"), r.rect, status);
-        }
-    });
-    // footer
-    let running = app.session.export_queue.running;
-    let has_ready = items.iter().any(|i| i["status"] == "ready");
-    let foot = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.max.y - 34.0), pos2(rect.max.x - 8.0, rect.max.y - 6.0));
-    let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let r = f.add_enabled(!running && has_ready, egui::Button::new(tl!("Start Queue")));
-    reg.add("export.queue.start", r.rect, "Start Queue");
-    if r.clicked() {
-        action = Some(("export.queue.start", json!({})));
-    }
-    let r = f.add_enabled(running, egui::Button::new(tl!("Stop")));
-    reg.add("export.queue.stop", r.rect, "Stop");
-    if r.clicked() {
-        action = Some(("export.queue.stop", json!({})));
-    }
-    let r =
-        f.add_enabled(items.iter().any(|i| matches!(i["status"].as_str(), Some("done" | "failed" | "cancelled"))), egui::Button::new(tl!("Clear Finished")));
-    reg.add("export.queue.clear", r.rect, "Clear Finished");
-    if r.clicked() {
-        action = Some(("export.queue.clear", json!({})));
-    }
-    reg.flush(app);
-    if let Some((cmd, p)) = action
-        && let Err(e) = app.session.execute(cmd, p)
-    {
-        app.ui.status = e.to_string();
     }
 }

@@ -263,6 +263,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 (x - uy * off, y + ux * off)
             });
         }
+        "lens_distortion" if b(e, filmcraft_project::effect::REFERENCE_SIGN) => lens_distortion_reference(img, e, cx),
         "lens_distortion" => {
             let k = f(e, "curvature", cx) as f64 / 100.0;
             let (cxp, cyp) = (
@@ -377,6 +378,20 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     *v *= a;
                 }
             });
+        }
+        "fill" => {
+            let [r, g, b, alpha] = color(e, "color", cx);
+            let amount = alpha.clamp(0.0, 1.0) * (f(e, "opacity", cx) / 100.0).clamp(0.0, 1.0);
+            if amount > 0.0 {
+                // Mix in premultiplied linear light. A fill recolors existing coverage, including soft edges.
+                let fill = dec([r, g, b]);
+                img.px.par_chunks_mut(4).for_each(|p| {
+                    let coverage = p[3] * amount;
+                    for k in 0..3 {
+                        p[k] = p[k] * (1.0 - amount) + fill[k] * coverage;
+                    }
+                });
+            }
         }
         "four_color_gradient" => {
             let cs = [color(e, "c1", cx), color(e, "c2", cx), color(e, "c3", cx), color(e, "c4", cx)];
@@ -524,6 +539,61 @@ pub(crate) fn fill_over(img: &mut Image, op: f32, f: impl Fn(f32, f32) -> [f32; 
     });
 }
 
+/// Lens Distortion on a new instance (#6510), fitted to the reference's output (its strength and
+/// decentering, recorded privately by a separate observer session). With `x`, `y` the offset from
+/// the centre of the picture and `r` its length, all in units of the half diagonal, the source
+/// point of an output pixel is
+///
+/// ```text
+/// sx = x (1 + k r) + v (3x² + y²)
+/// sy = y (1 + k r) + h (3x² + y²)
+/// ```
+///
+/// with `k` = Curvature / 100, `v` = Vertical Decentering / 200 and `h` = Horizontal Decentering /
+/// 200. A positive Curvature is barrel: the picture shrinks and uncovers its corners. Vertical
+/// Decentering moves the picture along x and Horizontal Decentering along y, as the reference
+/// does. Uncovered areas take Fill Color when Fill Alpha is on, and stay transparent when it is off.
+fn lens_distortion_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let k = f(e, "curvature", cx) as f64 / 100.0;
+    let v = f(e, "v_decentering", cx) as f64 / 200.0;
+    let h = f(e, "h_decentering", cx) as f64 / 200.0;
+    let fill = if b(e, "fill_alpha") {
+        let c = color(e, "fill_color", cx);
+        let l = dec([c[0], c[1], c[2]]);
+        let a = c[3].clamp(0.0, 1.0);
+        Some([l[0] * a, l[1] * a, l[2] * a, a])
+    } else {
+        None
+    };
+    let (w, hgt) = (img.w, img.h);
+    let (hw, hh) = (w as f64 / 2.0, hgt as f64 / 2.0);
+    let norm = hw.hypot(hh);
+    let src = img.clone();
+    // the share of a bilinear sample that lies inside the picture along one axis
+    let inside = |p: f64, n: usize| {
+        let f0 = (p - 0.5).floor();
+        let t = p - 0.5 - f0;
+        let ok = |i: f64| if i >= 0.0 && i < n as f64 { 1.0 } else { 0.0 };
+        ok(f0) * (1.0 - t) + ok(f0 + 1.0) * t
+    };
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (dx, dy) = ((x as f64 + 0.5 - hw) / norm, (y as f64 + 0.5 - hh) / norm);
+            let r = dx.hypot(dy);
+            let q = 3.0 * dx * dx + dy * dy;
+            let (u, v2) = (hw + (dx * (1.0 + k * r) + v * q) * norm, hh + (dy * (1.0 + k * r) + h * q) * norm);
+            let mut p = src.sample_bilinear(u as f32, v2 as f32);
+            if let Some(c) = fill {
+                let uncovered = (1.0 - inside(u, w) * inside(v2, hgt)) as f32;
+                for (o, c) in p.iter_mut().zip(c) {
+                    *o += c * uncovered;
+                }
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&p);
+        }
+    });
+}
+
 pub(crate) fn warp(img: &mut Image, f: impl Fn(f64, f64) -> (f64, f64) + Sync) {
     warp_opt(img, |x, y| Some(f(x, y)));
 }
@@ -649,6 +719,9 @@ pub(crate) fn lift_scale(l: f32, nl: f32) -> (f32, f32) {
     (k, nl - l.max(0.0) * k)
 }
 
+/// Lumetri Color: Basic Correction, Creative, Curves, Color Wheels, HSL Secondary, Vignette and
+/// Creative ▸ Sharpen, in Premiere's order, on the grading signal (normalised to HDR White in PQ /
+/// HLG working spaces, so highlights above it are values above 1).
 fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
     let input_lut = if basic_on { crate::luts::resolve(cx.project, text(e, "input_lut")) } else { None };
@@ -701,21 +774,25 @@ fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         let (k, add) = lift_scale(l, nl);
         v = v.map(|q| q * k + add);
         // contrast: smooth S-curve around mid grey (HDR: over 0 … HDR White; speculars above it
-        // keep their distance from white)
+        // keep their distance from white: they continue from the curve's value at 1 with slope 1,
+        // unchanged for positive contrast, moved with white for negative, with no step at white)
+        // `white`: where HDR White ends up (1 unless negative contrast moves it down)
+        let mut white = 1.0f32;
         if contrast.abs() > 1e-4 {
             let k = 1.0 + contrast;
-            v = v.map(|q| {
-                if hdr && q > 1.0 {
-                    return q;
-                }
-                let q = q.clamp(0.0, 1.0);
+            let curve = |q: f32| {
                 let s = q * q * (3.0 - 2.0 * q);
                 if k >= 1.0 { q + (s - q) * (k - 1.0) } else { 0.5 + (q - 0.5) * k }
-            });
+            };
+            let top = curve(1.0);
+            if hdr {
+                white = top;
+            }
+            v = v.map(|q| if hdr && q > 1.0 { top + (q - 1.0) } else { curve(q.clamp(0.0, 1.0)) });
         }
-        // HDR Specular: brightness of the highlights above HDR White
+        // HDR Specular: brightness of the highlights above (the graded) HDR White
         if specular.abs() > 1e-4 {
-            v = v.map(|q| if q > 1.0 { 1.0 + (q - 1.0) * (1.0 + specular).max(0.0) } else { q });
+            v = v.map(|q| if q > white { white + (q - white) * (1.0 + specular).max(0.0) } else { q });
         }
         // faded film: lift blacks and compress
         if faded > 0.0 {
@@ -1206,6 +1283,53 @@ mod tests {
         let (before, after) = (s(&dark_red), s(&img.px));
         assert!((after - before).abs() < 1e-3, "shadow saturation {before} became {after}");
     }
+
+    /// Keyframes curve `id` as `effects.toggleAnimation` then `effects.setParam` do (`first` at
+    /// 0 s, `second` at 4 s) and renders each keyframe's frame: it must equal the same curve left
+    /// static, differ from no curve, and stay off the GPU shader, which has no curves.
+    fn assert_keyframed_curve_renders_like_static(id: &str, first: &[[f32; 2]], second: &[[f32; 2]]) {
+        let later = Tick(4 * filmcraft_time::TICKS_PER_SECOND);
+        let lumetri = find_effect("lumetri").unwrap();
+        let orange = dec([0.6, 0.45, 0.3]);
+        let render = |e: &EffectInstance, t: Tick| {
+            let mut img = Image::filled(2, 2, [orange[0], orange[1], orange[2], 1.0]);
+            apply(&mut img, e, &FxCtx { t, ..cx() });
+            img.px
+        };
+        let plain = render(&lumetri.instance(), Tick::ZERO);
+        let mut animated = lumetri.instance();
+        let p = animated.params.get_mut(id).unwrap();
+        p.toggle_animation(Tick::ZERO);
+        p.set_at(Tick::ZERO, ParamValue::Curve(first.to_vec()));
+        p.set_at(later, ParamValue::Curve(second.to_vec()));
+        let mut frames = Vec::new();
+        for (t, curve) in [(Tick::ZERO, first), (later, second)] {
+            let mut unanimated = lumetri.instance();
+            unanimated.params.get_mut(id).unwrap().value = ParamValue::Curve(curve.to_vec());
+            let want = render(&unanimated, t);
+            assert_ne!(want, plain, "{id}: the static curve changes the picture");
+            let got = render(&animated, t);
+            assert_eq!(got, want, "{id} at {t:?}: the keyframed curve renders as the static one");
+            let op = crate::gpufx::FxOp::eval(&animated, &FxCtx { t, ..cx() }, 2, 2);
+            assert!(!op.is_some_and(|op| op.gpu_ok()), "{id} at {t:?}: planned for the GPU shader, which has no curves");
+            frames.push(got);
+        }
+        assert_ne!(frames[0], frames[1], "{id}: the picture follows the keyframes");
+    }
+
+    /// #4417: a keyframed RGB curve (Red, as reported) renders the keyframe that applies at the
+    /// frame time; it used to render the unanimated identity curve, as if there were no curve.
+    #[test]
+    fn lumetri_keyframed_rgb_curve_renders_at_the_frame_time() {
+        assert_keyframed_curve_renders_like_static("curve_red", &[[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]], &[[0.0, 0.0], [0.5, 0.2], [1.0, 1.0]]);
+    }
+
+    /// #4417: the hue and "vs Sat" curves are read the same way and have no points by default: a
+    /// keyframed Hue vs Sat curve renders at the frame time too.
+    #[test]
+    fn lumetri_keyframed_hue_curve_renders_at_the_frame_time() {
+        assert_keyframed_curve_renders_like_static("hue_vs_sat", &[[0.5, 0.9]], &[[0.5, 0.2]]);
+    }
 }
 
 /// Monotone cubic (Fritsch–Carlson) interpolation through sorted control points, as a LUT of `n`
@@ -1286,8 +1410,13 @@ pub fn vs_sat_lut(points: &[[f32; 2]], n: usize) -> Option<Vec<f32>> {
     (!points.is_empty()).then(|| curve_lut(points, n))
 }
 
-pub(crate) fn curve_param(e: &EffectInstance, id: &str) -> Option<Vec<[f32; 2]>> {
-    e.param(id).and_then(|p| p.value.as_curve().map(|c| c.to_vec()))
+/// Curve `id` at the frame time: a keyframed curve holds each keyframe until the next (curve
+/// points do not interpolate).
+pub(crate) fn curve_param(e: &EffectInstance, id: &str, cx: &FxCtx) -> Option<Vec<[f32; 2]>> {
+    e.param(id).and_then(|p| match p.value_at(cx.t) {
+        ParamValue::Curve(c) => Some(c),
+        _ => None,
+    })
 }
 
 pub(crate) fn is_identity_curve(c: &[[f32; 2]]) -> bool {
@@ -1338,10 +1467,10 @@ pub fn apply_look(look: u32, c: [f32; 3]) -> [f32; 3] {
 fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     const N: usize = 1024;
     let (creative_on, curves_on, wheels_on) = (on(e, "creative_on"), on(e, "curves_on"), on(e, "wheels_on"));
-    let lut = |id: &str| curve_param(e, id).filter(|c| curves_on && !is_identity_curve(c)).map(|c| curve_lut(&c, N));
+    let lut = |id: &str| curve_param(e, id, cx).filter(|c| curves_on && !is_identity_curve(c)).map(|c| curve_lut(&c, N));
     let (luma_c, red_c, green_c, blue_c) = (lut("curve_luma"), lut("curve_red"), lut("curve_green"), lut("curve_blue"));
-    let hue = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| hue_lut(&c, N));
-    let vs_sat = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| vs_sat_lut(&c, N));
+    let hue = |id: &str| curve_param(e, id, cx).filter(|_| curves_on).and_then(|c| hue_lut(&c, N));
+    let vs_sat = |id: &str| curve_param(e, id, cx).filter(|_| curves_on).and_then(|c| vs_sat_lut(&c, N));
     let (hvs, hvh, hvl, lvs, svs) = (hue("hue_vs_sat"), hue("hue_vs_hue"), hue("hue_vs_luma"), vs_sat("luma_vs_sat"), vs_sat("sat_vs_sat"));
     // Creative ▸ Look: a LUT ("Browse…" / built-in) takes precedence over the procedural menu
     let look_lut = if creative_on { crate::luts::resolve(cx.project, text(e, "look_lut")) } else { None };
@@ -1441,14 +1570,19 @@ fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 }
 
 /// The HSL Secondary key of one pixel's grading signal (0…1 per channel).
+///
+/// Soften ramps the key up inside each limit. A limit at the end of its range (Saturation Min or
+/// Luma Min at 0, Luma Max at 1) has nothing to soften towards, so it has no ramp: greys, black
+/// and white are fully keyed (#5204).
 #[inline]
 fn hsl_key(v: [f32; 3], hc: f32, hr: f32, smin: f32, lmin: f32, lmax: f32, soft: f32) -> f32 {
     let h = rgb_to_hsl(v[0], v[1], v[2]);
     let dh = (h[0] - hc).abs().min(1.0 - (h[0] - hc).abs());
     let mh = 1.0 - ((dh - hr / 2.0) / soft).clamp(0.0, 1.0);
-    let ms = ((h[1] - smin) / soft).clamp(0.0, 1.0);
-    let ml = ((h[2] - lmin) / soft).clamp(0.0, 1.0).min(((lmax - h[2]) / soft).clamp(0.0, 1.0));
-    mh * ms * ml
+    let ms = if smin <= 0.0 { 1.0 } else { ((h[1] - smin) / soft).clamp(0.0, 1.0) };
+    let above_min = if lmin <= 0.0 { 1.0 } else { ((h[2] - lmin) / soft).clamp(0.0, 1.0) };
+    let below_max = if lmax >= 1.0 { 1.0 } else { ((lmax - h[2]) / soft).clamp(0.0, 1.0) };
+    mh * ms * above_min.min(below_max)
 }
 
 /// Color Grading ▸ HSL Secondary: key on hue / saturation / lightness, Refine (Denoise, Blur) the key,

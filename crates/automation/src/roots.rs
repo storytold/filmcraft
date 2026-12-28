@@ -484,6 +484,7 @@ const READS: &[(&str, &[&str])] = &[
 
 /// Commands that write files named by these parameters.
 const WRITES: &[(&str, &[&str])] = &[
+    ("file.newProject", &["path"]),
     ("file.save", &["path"]),
     ("file.saveAs", &["path"]),
     ("file.saveCopy", &["path"]),
@@ -512,6 +513,7 @@ const WRITES: &[(&str, &[&str])] = &[
     ("labels.exportPreset", &["path"]),
     ("export.presets.export", &["path"]),
     ("export.queue.add", &["path"]),
+    ("export.queue.addBin", &["path"]),
     ("export.quick", &["path"]),
     ("export.resolve", &["path"]),
     ("clip.extractAudio", &["dir"]),
@@ -519,6 +521,7 @@ const WRITES: &[(&str, &[&str])] = &[
     ("tts.create", &["dir"]),
     ("tts.edit", &["dir"]),
     ("tts.preview", &["path"]),
+    ("transcript.export", &["path"]),
     ("lumetri.presetThumbnails", &["path"]),
     ("prefs.set", &[]),
 ];
@@ -539,6 +542,7 @@ const IMPORTS: &[&str] = &[
 
 /// Commands in [`READS`] or [`WRITES`] that touch no file when their parameter is left out.
 const LOCATION_OPTIONAL: &[&str] = &[
+    "file.newProject",
     "lumetri.setInputLut",
     "lumetri.setLook",
     "lumetri.presets",
@@ -558,8 +562,9 @@ const IGNORED_KEYS: &[(&str, &str)] = &[
     ("effects.list", "folder"),   // a folder of the Effects panel
     ("masks.add", "path"),        // the mask's outline
     ("media.autoRelink", "from"), // the part of the stored paths to replace: not opened
-    ("masks.set", "path"),        // the mask's outline
-    ("mixer.setStrip", "output"), // the bus the strip feeds
+    ("masks.set", "path"),            // the mask's outline
+    ("mixer.setStrip", "output"),     // the bus the strip feeds
+    ("clip.sourceSettings", "output"), // colour-space output option, not a file path
 ];
 
 /// Commands an agent can't run while confined, and why.
@@ -570,6 +575,14 @@ const REFUSED: &[(&str, &str)] = &[
     ("file.recover", "it reads the app's recovery folder"),
     ("file.recoveryList", "it reads the app's recovery folder"),
     ("file.discardRecovery", "it deletes from the app's recovery folder"),
+    ("file.recentProjects", "it reads the app's recent-projects list and checks files outside the roots"),
+    ("project.recoveryVersions", "it reads the project's backup folder"),
+    ("project.recoverySequences", "it reads the project's backup folder"),
+    ("project.restoreSequenceCopy", "it reads the project's backup folder"),
+    ("project.recoveryRetention", "it reads the project's backup folder"),
+    ("project.configureRetention", "it changes the project's backup folder"),
+    ("project.previewCleanup", "it reads the project's backup folder"),
+    ("project.cleanUpBackups", "it deletes from the project's backup folder"),
     ("file.reveal", "it opens the system's file manager"),
     ("file.projectManager", "it copies the media a project names, wherever that is"),
     ("edit.editOriginal", "it opens the media a project names in another application"),
@@ -609,7 +622,10 @@ const REFUSED: &[(&str, &str)] = &[
     ("labels.deletePreset", "it deletes from the library in the app's data folder"),
     ("graphics.template.install", "it adds to the library in the app's data folder"),
     ("graphics.template.remove", "it deletes from the library in the app's data folder"),
+    ("captions.stylePreset.save", "it adds to the library in the app's data folder"),
+    ("captions.stylePreset.delete", "it deletes from the library in the app's data folder"),
     ("transcript.downloadModel", "it downloads into the app's data folder"),
+    ("transcript.removeModel", "it deletes from the app's data folder"),
     ("tts.downloadVoices", "it downloads into the app's data folder"),
 ];
 

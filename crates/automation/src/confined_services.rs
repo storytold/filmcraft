@@ -51,10 +51,22 @@ impl Services for ConfinedServices {
         self.inner.read_file(path)
     }
 
+    /// Allowed inside the read root, keeping the host's byte limit.
+    fn read_file_bounded(&self, path: &str, max: u64) -> Result<Vec<u8>> {
+        self.check(path, Access::Read)?;
+        self.inner.read_file_bounded(path, max)
+    }
+
     /// Allowed inside the write root.
     fn write_file(&self, path: &str, data: &[u8]) -> Result<()> {
         self.check(path, Access::Write)?;
         self.inner.write_file(path, data)
+    }
+
+    /// Allowed inside the write root, streaming through `fill` only after the check passes.
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> Result<()>) -> Result<()> {
+        self.check(path, Access::Write)?;
+        self.inner.write_file_with(path, fill)
     }
 
     /// Allowed inside the write root.
@@ -63,11 +75,48 @@ impl Services for ConfinedServices {
         self.inner.write_file_new(path, data)
     }
 
+    /// Allowed inside the write root.
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> Result<()> {
+        self.check(path, Access::Write)?;
+        self.inner.stage_export_sidecar(path, data)
+    }
+
+    /// Allowed inside the write root.
+    fn publish_export_sidecar(&self, path: &str) {
+        if self.check(path, Access::Write).is_ok() {
+            self.inner.publish_export_sidecar(path);
+        }
+    }
+
+    /// Exclusive writes are only reported available inside the write root.
+    fn exclusive_writes(&self, dir: &str) -> bool {
+        self.check(dir, Access::Write).is_ok() && self.inner.exclusive_writes(dir)
+    }
+
+    /// Allowed inside the write root.
+    fn remove_file(&self, path: &str) -> Result<()> {
+        self.check(path, Access::Write)?;
+        self.inner.remove_file(path)
+    }
+
+    /// Allowed inside the write root.
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> Result<()> {
+        self.check(path, Access::Write)?;
+        self.inner.write_file_new_in_folder(path, data)
+    }
+
     /// Allowed inside either root: commands pick a free file name in the write root this way, and
     /// a refusal would read as "free" and overwrite the file that is there.
     fn file_size(&self, path: &str) -> Result<u64> {
         self.check(path, Access::Read).or_else(|_| self.check(path, Access::Write))?;
         self.inner.file_size(path)
+    }
+
+    /// Allowed inside either root, matching [`Self::file_size`], so the default `std::fs::metadata`
+    /// never touches paths outside the roots.
+    fn file_stamp(&self, path: &str) -> Result<Option<filmcraft_engine::project::FileStamp>> {
+        self.check(path, Access::Read).or_else(|_| self.check(path, Access::Write))?;
+        self.inner.file_stamp(path)
     }
 
     /// Allowed inside the read root.
@@ -112,6 +161,14 @@ impl Services for ConfinedServices {
         self.check(path, Access::Write)
     }
 
+    /// Allowed inside the read root; a refusal is an error, not `None`.
+    fn file_entry(&self, path: &str) -> Option<Result<DirEntry>> {
+        if let Err(e) = self.check(path, Access::Read) {
+            return Some(Err(e));
+        }
+        self.inner.file_entry(path)
+    }
+
     /// Allowed inside the read root; a refusal is an error, not `None`. The host's own listing follows every link to
     /// say whether it is a folder, which would look at a target outside the root, and on Windows contact its host,
     /// before any check. So a link is put to the roots first and left out when they refuse it, and the rest is
@@ -138,6 +195,11 @@ impl Services for ConfinedServices {
 
     /// No home directory: reporting one would name a folder outside the roots.
     fn home_dir(&self) -> Option<String> {
+        None
+    }
+
+    /// No Documents directory: reporting one would name a folder outside the roots.
+    fn documents_dir(&self) -> Option<String> {
         None
     }
 }
