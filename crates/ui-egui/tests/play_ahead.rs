@@ -72,6 +72,29 @@ fn a_mixer_slower_than_the_device_plays_silence_and_stays_in_time() {
     assert!(heard > PERIOD, "some sound still plays");
 }
 
+/// Every jump of the mixer restarts the clips' effects, which can take longer than a block lasts
+/// (a reverb, a long delay). One stall must not leave it jumping, and silent, for the rest of the play.
+#[test]
+fn a_mixer_that_is_slow_to_jump_is_heard_again_after_a_stall() {
+    let stats = Arc::new(AudioStats::default());
+    let (mut next, mut blocks) = (1, 0);
+    let mix = move |cursor: i64, buf: &mut [f32], ch: usize| {
+        blocks += 1;
+        let stall = if blocks == 12 { 1500 } else { 0 };
+        let restart = if cursor == next { 0 } else { 100 };
+        next = cursor + (buf.len() / ch) as i64;
+        frame_numbers(Duration::from_millis(stall + restart), Arc::default())(cursor, buf, ch);
+    };
+    let mut fill = spawn(mix, 1, SR, 2, stats.clone());
+    let out = play(&mut fill, 2, 240);
+    assert!(stats.underruns.load(Ordering::Relaxed) > 0, "the stall outlasts the lead");
+    let frames: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+    for (p, f) in frames.iter().enumerate().filter(|(_, f)| **f != 0.0) {
+        assert_eq!(*f, (1 + p) as f32, "frame {p} plays in time");
+    }
+    assert!(frames.iter().rev().take(frames.len() / 4).any(|f| *f != 0.0), "sound comes back after the stall");
+}
+
 #[test]
 fn a_mixer_that_panics_leaves_silence_not_a_crash() {
     let stats = Arc::new(AudioStats::default());

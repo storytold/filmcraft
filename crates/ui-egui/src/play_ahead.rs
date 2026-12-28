@@ -7,7 +7,7 @@
 //! only drains part of the lead; the callback never decodes, allocates or takes a lock.
 //!
 //! When the ring does run dry (an underrun), the callback plays silence for the missing frames and
-//! counts them, and the mixer skips the same span, so sound stays locked to the picture.
+//! counts them, and the mixer drops the same span, so sound stays locked to the picture.
 //!
 //! Desktop only: the web build has no threads and keeps mixing in its callback.
 
@@ -20,6 +20,10 @@ use std::time::Duration;
 pub const LEAD_S: f64 = 0.2;
 /// Frames mixed per block on the mixing thread.
 pub const BLOCK_FRAMES: usize = 1024;
+/// Late sound up to this long (s) is mixed and dropped; the mixer jumps over a longer span. A jump
+/// restarts the clips' effects, and a delay or reverb first runs seconds of sound to build its tail.
+/// If that takes longer than one block, the block is late too: jumping again would never catch up.
+const MAX_CATCH_UP_S: f64 = 1.0;
 /// Ceiling on mixed channels (large interfaces and aggregate devices stay well under it).
 const MAX_CHANNELS: usize = 64;
 
@@ -134,27 +138,34 @@ where
     let mut block = vec![0.0; BLOCK_FRAMES * ch];
     mix(start, &mut block, ch);
     ring.push(&block);
-    // Frames the callback played as silence that the mixer has not skipped yet.
+    // Frames the callback played as silence that the mixer has not counted yet.
     let skip = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     {
         let (ring, skip, stop) = (ring.clone(), skip.clone(), stop.clone());
         let body = move || {
             let mut cursor = start + BLOCK_FRAMES as i64;
+            let max_catch_up = (sample_rate as f64 * MAX_CATCH_UP_S) as u64;
+            // frames from `cursor` on whose time has passed: mixed, but not played
+            let mut late = 0u64;
             while !stop.load(Ordering::Acquire) {
                 if ring.len() + block.len() > lead * ch {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
-                cursor += skip.swap(0, Ordering::AcqRel) as i64;
+                late += skip.swap(0, Ordering::AcqRel);
+                if late > max_catch_up {
+                    cursor += late as i64;
+                    late = 0;
+                }
                 block.fill(0.0);
                 mix(cursor, &mut block, ch);
                 cursor += BLOCK_FRAMES as i64;
-                // silence played while this block was mixing: its first frames are already late
-                let late = skip.swap(0, Ordering::AcqRel) as usize;
-                let drop = late.min(BLOCK_FRAMES);
-                cursor += (late - drop) as i64;
-                ring.push(block.get(drop * ch..).unwrap_or_default());
+                // silence played while this block was mixing makes its first frames late too
+                late += skip.swap(0, Ordering::AcqRel);
+                let drop = late.min(BLOCK_FRAMES as u64);
+                late -= drop;
+                ring.push(block.get(drop as usize * ch..).unwrap_or_default());
             }
         };
         let spawned = std::thread::Builder::new().name("filmcraft-audio-mix".into()).spawn(move || {
