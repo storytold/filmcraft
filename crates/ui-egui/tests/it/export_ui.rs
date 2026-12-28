@@ -890,6 +890,23 @@ fn export_asks_before_it_replaces_a_file() {
     assert!(!d.has("export.replace.ok"), "a command does not ask");
 }
 
+/// The question is about the sequence that was exported: another one activated while it is open is not exported in its
+/// place.
+#[test]
+fn replace_exports_the_sequence_that_was_asked_about() {
+    let mut d = Driver::new("replace-sequence");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    let asked = d.app().session.state.active_sequence.unwrap();
+    d.click("export.sendToQueue");
+    d.exec("file.newSequence", json!({"name": "Another"}));
+    assert_ne!(d.app().session.state.active_sequence, Some(asked));
+    d.click("export.replace.ok");
+    d.frames(2);
+    let queued: Vec<_> = d.app().session.export_queue.items.iter().map(|item| item.sequence).collect();
+    assert_eq!(queued, [asked]);
+}
+
 /// Send to Queue asks too, and Start does not ask again about what was agreed. A name another queued export writes gets
 /// a number instead. Start and Retry ask about a file made or changed while the export waited.
 #[test]

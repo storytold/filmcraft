@@ -43,7 +43,13 @@ pub(crate) struct ExportAsk {
 
 /// Starts an export, or first asks when it would replace a file not `agreed` to: the save dialog or this question has
 /// asked about those, as they were then.
-pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, params: Value, agreed: &HashSet<ReplacedFile>) {
+pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, mut params: Value, agreed: &HashSet<ReplacedFile>) {
+    // the sequence asked about is the one exported, whichever is active when the question is answered
+    if params.get("sequence").is_none()
+        && let Some(sequence) = app.session.state.active_sequence
+    {
+        params["sequence"] = json!(sequence.0);
+    }
     // the engine knows what it will write; an export it refuses says why as it is run
     let mut check = params.clone();
     check["checkFiles"] = json!(true);
