@@ -1367,6 +1367,9 @@ impl Session {
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
+        if st.selected_mask == self.state.selected_mask {
+            st.selected_mask = self.followed_mask(&old);
+        }
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
             self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
@@ -1400,6 +1403,9 @@ impl Session {
         self.drop_orphan_transitions(&mut p);
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
+        if st.selected_mask == self.state.selected_mask {
+            st.selected_mask = self.followed_mask(&before);
+        }
         self.state = st;
         self.drop_stale_gap();
         self.bump();
@@ -1520,6 +1526,7 @@ impl Session {
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
+            self.state.selected_mask = self.followed_mask(&cur);
             self.fix_state();
             self.bump();
         }
@@ -1604,6 +1611,7 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
+        self.state.selected_mask = self.followed_mask(&cur);
         self.fix_state();
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
@@ -1683,6 +1691,14 @@ impl Session {
         }
         self.state.project_selection.retain(|i| p.item(*i).is_some());
         self.drop_stale_gap();
+    }
+
+    /// The selected mask, followed through the change of the project from `before` to what it is now.
+    fn followed_mask(&self, before: &Project) -> Option<masks::MaskSel> {
+        let selected = self.state.selected_mask?;
+        let Some(id) = self.state.active_sequence else { return Some(selected) };
+        let (Some(was), Some(is)) = (before.sequence(id), self.project.sequence(id)) else { return Some(selected) };
+        selected.follow(was, is)
     }
 
     /// Forget the selected gap when it is no longer a gap of the active sequence (a clip moved
