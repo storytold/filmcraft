@@ -518,3 +518,26 @@ fn auto_save_is_not_told_of_a_project_a_run_may_still_take_back() {
     assert!(sent(&s) != before);
     s.shutdown();
 }
+
+/// Playback reads the last published project while it runs: the steps of a run that may still be
+/// taken back are not published, and the run publishes what it keeps or gives back.
+#[test]
+fn playback_is_not_given_a_project_a_run_may_still_take_back() {
+    let two = one_action("two", &format!(r#"{LABEL},{{"command":"effects.apply","target":"selectedClips","params":{{"effect":"no such effect"}}}}"#));
+    let mut s = demo(&data_dir(&[("two", &two), ("one", &one_action("one", LABEL))]));
+    let clip = clips(&s, TrackKind::Video, 0)[0];
+    s.state.selection = vec![clip];
+    let heard = |s: &Session| s.previews.live.project().unwrap();
+    // a step of a run: a command that ends while the run can still be taken back
+    let before = heard(&s);
+    s.uncommitted = Some(Vec::new());
+    s.execute("edit.label", json!({"clips": [clip.0], "label": "Mango"})).unwrap();
+    assert!(!Arc::ptr_eq(&before, &s.project), "the premise: the step edited");
+    assert!(Arc::ptr_eq(&heard(&s), &before), "the step's project is not published");
+    s.uncommitted = None;
+    // and the whole run, taken back or kept
+    run(&mut s, "two").unwrap_err();
+    assert!(Arc::ptr_eq(&heard(&s), &s.project), "after a failed run, the project it gave back");
+    run(&mut s, "one").unwrap();
+    assert!(Arc::ptr_eq(&heard(&s), &s.project), "after a run, its result");
+}

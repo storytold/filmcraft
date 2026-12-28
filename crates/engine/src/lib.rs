@@ -1234,8 +1234,11 @@ impl Session {
             self.log.push(panels::Level::Error, id, e.to_string());
         }
         self.sync_persistence();
-        // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
-        self.previews.live.publish_project(self.project.clone());
+        // playback reads the newest snapshot (mixer moves, mutes… are heard while playing); not the steps of a run
+        // that may still be taken back, which the command that started the run publishes once it is kept or undone
+        if self.uncommitted.is_none() {
+            self.previews.live.publish_project(self.project.clone());
+        }
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
