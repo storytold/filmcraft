@@ -117,6 +117,67 @@ fn box_decimation_averages_blocks_per_plane() {
     assert!(VideoFrame::rgba8(2, 2, vec![0; 16]).box_decimated(2).is_none());
 }
 
+/// The box mean written the plain way: one output sample at a time, every source sample of its
+/// block (clamped at the right and bottom edges) added and counted.
+fn box_plane_reference<T: Copy + Into<u32> + TryFrom<u32> + Default>(src: &[T], w: usize, h: usize, ow: usize, oh: usize, n: usize) -> Vec<T> {
+    let mut out = vec![T::default(); ow * oh];
+    for oy in 0..oh {
+        for ox in 0..ow {
+            let (mut sum, mut count) = (0u64, 0u64);
+            for y in (oy.saturating_mul(n)..(oy + 1).saturating_mul(n)).take_while(|&y| y < h) {
+                for x in (ox.saturating_mul(n)..(ox + 1).saturating_mul(n)).take_while(|&x| x < w) {
+                    sum += u64::from(src[y * w + x].into());
+                    count += 1;
+                }
+            }
+            if let Some(mean) = (sum + count / 2).checked_div(count) {
+                out[oy * ow + ox] = T::try_from(mean as u32).unwrap_or_default();
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn box_decimation_gives_the_plain_mean_of_every_block() {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // sizes with and without a remainder, narrower and shorter than a block, and one whose output
+    // has more rows than one rayon band holds
+    let sizes = [(1, 1), (2, 2), (3, 1), (7, 5), (16, 16), (33, 17), (64, 48), (101, 67), (203, 151), (600, 1000)];
+    for (w, h) in sizes {
+        let bytes: Vec<u8> = (0..w * h).map(|_| next() as u8).collect();
+        let words: Vec<u16> = (0..w * h).map(|_| next() as u16).collect();
+        for n in [2usize, 3, 4, 5, 8, 16, 32, 300] {
+            let (ow, oh) = ((w / n).max(1), (h / n).max(1));
+            // the plane itself, as luma and alpha are reduced, and the same samples read as a
+            // plane whose output is one block wider or taller than whole blocks cover, as
+            // subsampled chroma can be
+            for (ow, oh) in [(ow, oh), (w.div_ceil(n), h.div_ceil(n)), (ow + 2, oh + 2)] {
+                // on the calling thread, as planes up to 4K are filtered, and in rayon bands
+                for parallel in [false, true] {
+                    let what = format!("{w}x{h} -> {ow}x{oh}, n={n}, parallel={parallel}");
+                    assert_eq!(box_plane_on(&bytes, w, h, ow, oh, n, parallel), box_plane_reference(&bytes, w, h, ow, oh, n), "8-bit {what}");
+                    assert_eq!(box_plane_on(&words, w, h, ow, oh, n, parallel), box_plane_reference(&words, w, h, ow, oh, n), "16-bit {what}");
+                }
+            }
+        }
+    }
+    // every sample at the top of its range: the sums must not wrap, whatever the factor
+    let white = vec![u16::MAX; 300 * 300];
+    for n in [16usize, 256, 300] {
+        let (ow, oh) = (300 / n, 300 / n);
+        for parallel in [false, true] {
+            assert!(box_plane_on(&white, 300, 300, ow, oh, n, parallel).iter().all(|&v| v == u16::MAX), "n={n}, parallel={parallel}");
+        }
+    }
+}
+
 #[test]
 fn decimation_caps_hostile_factors_to_the_frame_size() {
     let rgba = VideoFrame::rgba8(1, 1, vec![23, 42, 99, 255]);
@@ -550,4 +611,23 @@ fn a_yuv8_picture_with_short_planes_converts_without_panicking() {
     assert!(row(3)[..16].chunks(4).all(white), "the samples the last luma row holds: {:?}", row(3));
     assert!(row(3)[16..].iter().all(|v| *v == 0.0), "the rest of that row is transparent: {:?}", row(3));
     assert!((4..8).all(|y| row(y).iter().all(|v| *v == 0.0)), "rows without luma are transparent");
+}
+
+#[test]
+fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
+    #[derive(Debug)]
+    struct Lost;
+    impl Nv12Surface for Lost {
+        fn textures(&self) -> &dyn std::any::Any {
+            &()
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("device lost".into())
+        }
+    }
+    let f = VideoFrame { data: PixelData::Nv12(Arc::new(Lost)), ..VideoFrame::transparent_f32(6, 4) };
+    // an empty or full region needs no pixels, so a failed download cannot blank the picture
+    for r in [Region { x: 0, y: 0, w: 0, h: 2 }, Region { x: 0, y: 0, w: 6, h: 4 }] {
+        assert!(matches!(f.cropped(r).data, PixelData::Nv12(_)), "{r:?}");
+    }
 }

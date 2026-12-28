@@ -1,191 +1,250 @@
-//! Reusable opaque sRGB color editor with an optional native host picker.
-//! Callers own dialogs, palettes and project commands.
-//! The fallback reuses egui's established picker. Opaque label bytes stay in sRGB;
-//! floating-point effect colors and their alpha handling are outside this editor.
-use crate::{HostHooks, automation::Registry};
-use egui::{Color32, Sense, Stroke, vec2};
+//! Opaque sRGB colour editing for the colour dialogs and form colour requests, and the one app-side driver that
+//! lends the app-held system colour panel to the hosted colour editors.
+
+use std::any::Any;
+use std::{cell::RefCell, rc::Rc};
+
+use craft::color_ui::ui::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, SystemPanel};
+use craft::theme::{Rgba, Srgba};
+use craft::ui::contract::Bind;
+use craft::ui::runtime::windows::WindowHost;
 use filmcraft_project::HexColor;
-use serde::{Deserialize, Serialize};
-use std::rc::Rc;
 
-/// A native picker edits only a draft. Callers still own Apply/Cancel and project commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NativeColorState {
-    pub color: Option<[u8; 3]>,
-    pub open: bool,
+use crate::FilmcraftApp;
+
+/// The source of the app's system colour panel.
+#[derive(Clone, Default)]
+pub enum ColorPanelSource {
+    /// The platform's colour panel.
+    #[default]
+    System,
+    /// A panel the harness scripts.
+    Scripted(Rc<RefCell<dyn FnMut([u8; 3]) -> Result<Box<dyn PanelSession>, String>>>),
+    /// No system panel.
+    Off,
 }
 
-/// Main-thread host session. Dropping the last reference closes its own panel.
-pub trait NativeColorSession: std::fmt::Debug {
-    fn poll(&self) -> Result<NativeColorState, String>;
-    fn set_color(&self, color: [u8; 3]) -> Result<(), String>;
+impl ColorPanelSource {
+    /// A slot whose sessions open from this source; `None` for `Off`.
+    fn slot(&self) -> Option<SystemPanel> {
+        match self {
+            ColorPanelSource::System => Some(SystemPanel::new()),
+            ColorPanelSource::Scripted(open) => {
+                let open = Rc::clone(open);
+                Some(SystemPanel::with(move |color| (open.borrow_mut())(color)))
+            }
+            ColorPanelSource::Off => None,
+        }
+    }
+
+    /// The picker layout for this source: Choose Color shows only when a panel can open. Where the platform has no
+    /// system panel, the editor shows inline, as production's did off macOS.
+    pub fn layout(&self) -> ColorPickerLayout {
+        match self {
+            ColorPanelSource::System if craft::window::color_panel::available() => ColorPickerLayout::SystemPanel,
+            ColorPanelSource::System | ColorPanelSource::Off => ColorPickerLayout::Compact,
+            ColorPanelSource::Scripted(_) => ColorPickerLayout::SystemPanel,
+        }
+    }
 }
 
-pub type NativeColorPicker = Box<dyn FnMut([u8; 3]) -> Result<Rc<dyn NativeColorSession>, String>>;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A colour value being edited before confirmation.
+#[derive(Clone, Debug)]
 pub struct ColorDraft {
-    pub hex: String,
-    #[serde(default = "default_rgb")]
-    rgb: [u8; 3],
-    #[serde(skip)]
-    native: Option<Rc<dyn NativeColorSession>>,
-    #[serde(skip)]
-    native_requested: bool,
-    #[serde(skip)]
-    native_last: Option<[u8; 3]>,
-    #[serde(skip)]
-    native_error: Option<String>,
+    /// The current colour.
+    pub color: PickedColor,
 }
 
 impl ColorDraft {
+    /// A draft of opaque sRGB bytes.
     pub fn new(rgb: [u8; 3]) -> Self {
-        Self { hex: HexColor(rgb).hex().trim_start_matches('#').to_string(), rgb, native: None, native_requested: false, native_last: None, native_error: None }
+        Self { color: picked(rgb) }
     }
 
-    /// End native editing when a retained palette draft returns to its list.
-    pub fn close_native(&mut self) {
-        self.native = None;
+    /// The current opaque sRGB colour.
+    pub fn value(&self) -> HexColor {
+        HexColor(bytes(self.color))
     }
+}
 
-    fn open_native(&mut self, hooks: &mut HostHooks) {
-        let Some(open) = &mut hooks.pick_color else { return };
-        self.close_native();
-        self.native_requested = true;
-        let rgb = self.preview_rgb();
-        match open(rgb) {
-            Ok(session) => {
-                self.native = Some(session);
-                self.native_last = Some(rgb);
-                self.native_error = None;
-            }
-            Err(error) => self.native_error = Some(error),
+fn picked([r, g, b]: [u8; 3]) -> PickedColor {
+    PickedColor::rgb(Srgba::from(Rgba::rgb(r, g, b)))
+}
+
+fn bytes(color: PickedColor) -> [u8; 3] {
+    let [r, g, b, _] = color.color.to_rgba().0;
+    [r, g, b]
+}
+
+/// Shows the editor over `value`, which takes its edits, in `layout` (`ColorPanelSource::layout` of the app's source,
+/// so no Choose Color button shows when no panel is offered). `panel` lends a system panel slot to the picker; a
+/// hosted dialog passes `None`: the app holds the panel, offered where the layout is `SystemPanel`, and the dialog
+/// keeps the output's Choose press and edits as its next `ColorEditorEvent`, and the panel reaches it through
+/// `poll_hosted`. Incomplete hex digits stay in the hex field and the colour stays the last valid one, as production's
+/// editor kept them, so a Choose press with half-typed digits opens the panel on that colour.
+pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Option<&mut SystemPanel>, layout: ColorPickerLayout) -> ColorPickerOutput {
+    let picker = ColorPicker::new(tl!("Color"), Bind::bound(value))
+        .layout(layout)
+        .automation_key(prefix)
+        .keeps_incomplete_hex(true)
+        // Production's colour editors opened with nothing focused.
+        .hex_unfocused(true)
+        // Production said what the hex field wants under it while its digits were no colour, in its own words. The
+        // picker's own note line, not a words override around it: an override applied inside a dialog body would be
+        // re-derived in each of the body's measuring runs.
+        .incomplete_hex_note(tl!("Enter six hex digits, for example FF80C0."));
+    match panel {
+        Some(panel) => picker.system_panel(panel).show(ui),
+        None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
+    }
+}
+
+/// What a hosted colour editor reports to [`poll_hosted`] in one pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ColorEditorEvent {
+    /// The user edited the colour; the payload is the colour after the edits. An open panel is set to it.
+    Values(PickedColor),
+    /// The user pressed Choose Color; the payload is the editor's colour, which the panel opens with.
+    Choose(PickedColor),
+    /// The editor stopped editing a colour while its dialog stays open (the palette manager back at its list); an
+    /// open panel closes.
+    Done,
+}
+
+impl ColorEditorEvent {
+    /// The event of a pass of [`show`]: its Choose press, else its edits, with `value`, the colour after them.
+    pub(crate) fn of(output: &ColorPickerOutput, value: PickedColor) -> Option<ColorEditorEvent> {
+        if output.choose {
+            Some(ColorEditorEvent::Choose(value))
+        } else if !output.events.is_empty() {
+            Some(ColorEditorEvent::Values(value))
+        } else {
+            None
         }
     }
+}
 
-    fn poll_native(&mut self) {
-        let Some(session) = &self.native else { return };
-        match session.poll() {
+/// A hosted dialog that edits a colour with [`show`] and `panel: None`.
+///
+/// [`poll_hosted`] calls `poll` once per pass on the top dialog when it is one of these, after the dialog's own pass.
+/// `poll` returns the event the dialog kept from that pass, if any; with none, it applies
+/// [`take_panel_color`] to its colour when that differs (a colour the user chose in the panel), so the user's own
+/// edit of a pass always wins over the panel's reading. `poll` runs inside the dialog host's lock: it reaches the app
+/// through `app`, never through the dialog host.
+pub(crate) trait HostedColorEditor {
+    fn poll(&mut self, app: &mut FilmcraftApp, ui: &mut egui::Ui) -> Option<ColorEditorEvent>;
+
+    /// The system panel could not open or stopped answering with `error`: an editor that can falls back to its
+    /// inline picker and says why, as production's did.
+    fn panel_failed(&mut self, _error: &str) {}
+}
+
+/// The colour the app-held panel reported this pass for the editor [`poll_hosted`] is polling.
+pub(crate) fn take_panel_color(app: &mut FilmcraftApp) -> Option<PickedColor> {
+    app.hosted_color_panel.color.take()
+}
+
+/// The hosted editor that owns the app-held panel.
+#[derive(Default)]
+pub(crate) struct HostedPanel {
+    /// The dialog whose Choose press opened the panel.
+    owner: Option<egui::Id>,
+    /// The panel's reading of this pass, until the owner's `poll` takes it.
+    color: Option<PickedColor>,
+}
+
+fn hosted_editor(dialog: &mut dyn Any) -> Option<&mut dyn HostedColorEditor> {
+    use crate::panels::{command_forms::ColorEditor, custom_colors::AddCustomColorDialog, palette_manager::PaletteManagerDialog};
+
+    if dialog.is::<ColorEditor>() {
+        return dialog.downcast_mut::<ColorEditor>().map(|editor| editor as &mut dyn HostedColorEditor);
+    }
+    if dialog.is::<AddCustomColorDialog>() {
+        return dialog.downcast_mut::<AddCustomColorDialog>().map(|editor| editor as &mut dyn HostedColorEditor);
+    }
+    dialog.downcast_mut::<PaletteManagerDialog>().map(|editor| editor as &mut dyn HostedColorEditor)
+}
+
+fn close_panel(app: &mut FilmcraftApp) {
+    if let Some(panel) = app.color_panel_slot.as_mut() {
+        panel.close();
+    }
+    app.hosted_color_panel.owner = None;
+}
+
+/// Syncs the top hosted colour editor and the app-held panel, once per pass: the editor's Choose press opens the
+/// panel from `app.color_panel`, its edits set the open panel, the panel's colour goes back to it, and the panel
+/// closes when its editor is no longer the top dialog. A failure shows in the status bar.
+pub(crate) fn poll_hosted(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let dialogs = crate::panels::dialogs::host(ui.ctx());
+    let failed = dialogs.with(|host| {
+        let top = host.stack().top();
+        let editor = top.and_then(|id| Some((id, hosted_editor(host.get_dyn_mut(id)?)?)));
+        sync(app, ui, editor)
+    });
+    if let Err(error) = failed {
+        app.ui.status = tlf!("System color picker unavailable: {error}", error);
+    }
+}
+
+fn sync(app: &mut FilmcraftApp, ui: &mut egui::Ui, editor: Option<(egui::Id, &mut dyn HostedColorEditor)>) -> Result<(), String> {
+    let Some((id, editor)) = editor else {
+        close_panel(app);
+        return Ok(());
+    };
+    if app.hosted_color_panel.owner.is_some_and(|owner| owner != id) {
+        close_panel(app);
+    }
+    if matches!(app.color_panel, ColorPanelSource::Off) {
+        app.color_panel_slot = None;
+        app.hosted_color_panel.owner = None;
+    }
+    let mut failed = Ok(());
+    if app.hosted_color_panel.owner == Some(id)
+        && let Some(reading) = app.color_panel_slot.as_ref().and_then(|panel| panel.poll(ui.ctx()))
+    {
+        match reading {
             Ok(state) => {
-                if let Some(rgb) = state.color
-                    && self.native_last != Some(rgb)
-                {
-                    self.hex = HexColor(rgb).hex().trim_start_matches('#').to_string();
-                    self.rgb = rgb;
-                    self.native_last = Some(rgb);
-                }
-                // A native panel can hide when the app deactivates. Keep its draft/session;
-                // Apply/Cancel owns its lifetime and Choose Color can bring it back.
-                if state.color.is_none() && !state.open {
-                    self.close_native();
+                app.hosted_color_panel.color = state.color.map(picked);
+                // A panel hidden while the app is inactive keeps its session; Choose Color brings it back.
+                if !state.open && (state.color.is_none() || WindowHost::of(ui.ctx()).shell().window.active) {
+                    close_panel(app);
                 }
             }
             Err(error) => {
-                self.native_error = Some(error);
-                self.close_native();
+                close_panel(app);
+                editor.panel_failed(&error);
+                failed = Err(error);
             }
         }
     }
-
-    pub fn value(&self) -> Option<HexColor> {
-        HexColor::parse(&self.hex)
-    }
-
-    /// An incomplete hex edit keeps the most recent valid selection visible.
-    fn preview_rgb(&self) -> [u8; 3] {
-        self.value().map_or(self.rgb, |color| color.0)
-    }
-}
-
-fn default_rgb() -> [u8; 3] {
-    [128, 128, 128]
-}
-
-pub fn show(ui: &mut egui::Ui, auto: &mut Registry, hooks: &mut HostHooks, prefix: &str, draft: &mut ColorDraft) {
-    if hooks.pick_color.is_some() && !draft.native_requested {
-        draft.open_native(hooks);
-    }
-    draft.poll_native();
-    if hooks.pick_color.is_some() && draft.native_error.is_none() {
-        ui.horizontal(|ui| {
-            preview_and_hex(ui, auto, prefix, draft);
-            let response = ui.button(tl!("Choose Color…"));
-            auto.add_response(&format!("{prefix}.native"), &response, tl!("Choose color with system picker"));
-            if response.clicked() {
-                draft.open_native(hooks);
-            }
-        });
-        // Keep observing focus even while AppKit hides its panel. Reactivating that
-        // native window need not produce a focus event for eframe's main window.
-        if draft.native.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        }
-        if draft.value().is_none() {
-            ui.colored_label(ui.visuals().error_fg_color, tl!("Enter six hex digits, for example FF80C0."));
-        }
-        return;
-    }
-    if let Some(error) = &draft.native_error {
-        ui.colored_label(ui.visuals().error_fg_color, crate::i18n::fmt(tl!("System color picker unavailable: {error}"), &[("error", error)]));
-    }
-    // Match FilmCraft's other opaque sRGB controls without converting label bytes
-    // through the linear floating-point representation used by effect parameters.
-    let [r, g, b] = draft.preview_rgb();
-    let mut color = Color32::from_rgb(r, g, b);
-    let picker = ui.push_id(prefix, |ui| egui::color_picker::color_picker_color32(ui, &mut color, egui::color_picker::Alpha::Opaque));
-    auto.add_response(&format!("{prefix}.picker"), &picker.response, tl!("Color picker"));
-    if picker.inner {
-        draft.rgb = [color.r(), color.g(), color.b()];
-        draft.hex = HexColor(draft.rgb).hex().trim_start_matches('#').to_string();
-    }
-    hex_field(ui, auto, prefix, draft);
-    if draft.value().is_none() {
-        ui.colored_label(ui.visuals().error_fg_color, tl!("Enter six hex digits, for example FF80C0."));
-    }
-}
-
-fn preview_and_hex(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: &mut ColorDraft) {
-    let [r, g, b] = draft.preview_rgb();
-    let color = Color32::from_rgb(r, g, b);
-    let (rect, _) = ui.allocate_exact_size(vec2(68.0, 48.0), Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, color);
-    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, ui.visuals().text_color()), egui::StrokeKind::Inside);
-    hex_field(ui, auto, prefix, draft);
-}
-
-fn hex_field(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: &mut ColorDraft) {
-    ui.label(tl!("Hex"));
-    let response = super::accessible_name(
-        ui.add(egui::TextEdit::singleline(&mut draft.hex).font(egui::TextStyle::Monospace).desired_width(58.0).char_limit(7)),
-        tl!("Hex color"),
-    );
-    auto.add_response(&format!("{prefix}.hex"), &response, tl!("Hex color"));
-    if response.changed() {
-        if let Some(hex) = draft.hex.strip_prefix('#') {
-            draft.hex = hex.to_string();
-        }
-        if let Some(color) = draft.value() {
-            draft.rgb = color.0;
-            if let Some(session) = &draft.native {
-                if let Err(error) = session.set_color(color.0) {
-                    draft.native_error = Some(error);
-                    draft.close_native();
-                } else {
-                    draft.native_last = Some(color.0);
+    let event = editor.poll(app, ui);
+    app.hosted_color_panel.color = None;
+    match event {
+        Some(ColorEditorEvent::Choose(color)) => {
+            // The source can change between openings (`ui.set colorPanel`), so each opening takes a fresh slot.
+            close_panel(app);
+            app.color_panel_slot = app.color_panel.slot();
+            if let Some(panel) = app.color_panel_slot.as_mut() {
+                if let Err(error) = panel.open(bytes(color)) {
+                    editor.panel_failed(&error);
+                    return Err(error);
                 }
+                app.hosted_color_panel.owner = Some(id);
             }
         }
+        Some(ColorEditorEvent::Values(color)) => {
+            if app.hosted_color_panel.owner == Some(id)
+                && let Some(panel) = app.color_panel_slot.as_ref()
+                && let Err(error) = panel.set(bytes(color))
+            {
+                close_panel(app);
+                editor.panel_failed(&error);
+                failed = Err(error);
+            }
+        }
+        Some(ColorEditorEvent::Done) => close_panel(app),
+        None => {}
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_drafts_keep_exact_srgb_bytes_without_hsv_conversion() {
-        let draft: ColorDraft = serde_json::from_value(serde_json::json!({"hex":"12ABCD","hue":0.2,"saturation":1.0,"brightness":0.8})).unwrap();
-        assert_eq!(draft.value(), Some(HexColor([18, 171, 205])));
-        assert!(draft.native.is_none());
-    }
+    failed
 }

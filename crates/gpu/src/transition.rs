@@ -1,18 +1,20 @@
 use filmcraft_project::{EffectInstance, ParamValue};
-use wgpu::util::DeviceExt;
+use filmcraft_render::transitions::wipe::HalftoneWipe;
 
-pub(crate) struct PushStage {
+pub(crate) struct TransitionStage {
     pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    uniform: wgpu::Buffer,
 }
 
-impl PushStage {
+impl TransitionStage {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("push"),
+            label: Some("transition"),
             source: wgpu::ShaderSource::Wgsl(include_str!("transition.wgsl").into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("push"),
+            label: Some("transition"),
             layout: None,
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             primitive: Default::default(),
@@ -31,42 +33,53 @@ impl PushStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { pipeline }
+        let layout = pipeline.get_bind_group_layout(0);
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("transition-params"),
+            size: std::mem::size_of::<[f32; 8]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, layout, uniform }
     }
 
     pub fn draw(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
-        canvas: &wgpu::TextureView,
+        (canvas, load): (&wgpu::TextureView, wgpu::LoadOp<wgpu::Color>),
         inputs: [&wgpu::TextureView; 2],
         size: (u32, u32),
         effect: &EffectInstance,
-        progress: f32,
+        (progress, scale): (f32, f32),
     ) {
-        let value = effect.param("direction").map(|p| p.value.clone()).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| p.default.clone()));
-        let direction = match value {
-            Some(ParamValue::Choice(v)) => v,
-            _ => 0,
-        };
-        let blur = effect.f64_at("motion_blur", Default::default()) as f32;
-        let blur = if blur.is_finite() { (blur / 100.0).clamp(0.0, 1.0) } else { 0.0 };
         let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
-        let values = [size.0 as f32, size.1 as f32, progress, blur, direction as f32, 0.0, 0.0, 0.0];
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let uniform =
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("push-params"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
+        let values = if effect.effect == "halftone_wipe" {
+            let HalftoneWipe { spacing, radius, edge_half_width } = HalftoneWipe::new(effect, progress, scale);
+            [size.0 as f32, size.1 as f32, progress, 1.0, spacing, radius, edge_half_width, 0.0]
+        } else {
+            let value = effect.param("direction").map(|p| &p.value).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| &p.default));
+            let direction = match value {
+                Some(ParamValue::Choice(v)) => *v,
+                _ => 0,
+            };
+            let blur = effect.f64_at("motion_blur", Default::default()) as f32;
+            let blur = if blur.is_finite() { (blur / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+            [size.0 as f32, size.1 as f32, progress, 0.0, direction as f32, blur, 0.0, 0.0]
+        };
+        // Each draw submits before the next write, so queue order protects the shared buffer.
+        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&values.map(f32::to_le_bytes)));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("push"),
-            layout: &self.pipeline.get_bind_group_layout(0),
+            label: Some("transition"),
+            layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(inputs[0]) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs[1]) },
-                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.uniform.as_entire_binding() },
             ],
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("push") });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition") });
         {
-            let mut pass = super::accum_pass(&mut encoder, canvas, wgpu::LoadOp::Load);
+            let mut pass = super::accum_pass(&mut encoder, canvas, load);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
