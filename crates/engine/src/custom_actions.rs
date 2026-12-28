@@ -121,7 +121,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // a step may ask to join the undo step before it (`merge`): the run never joins the user's last edit
     s.history.merge_key = None;
     s.uncommitted = Some(Vec::new());
-    let done = s.one_undo_step_or_none(label, |s| run_steps(s, name, action, &selection));
+    let done = s.one_undo_step_or_none(label, |s| {
+        // a panic here must not leave the run half done, nor auto-save and playback waiting for its end
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_steps(s, name, action, &selection)))
+            .unwrap_or_else(|_| Err(EngineError::Other(format!("{name}: internal error (see the crash log). Nothing was changed."))))
+    });
     let held = s.uncommitted.take().unwrap_or_default();
     // nor does the user's next edit join the run
     s.history.merge_key = None;

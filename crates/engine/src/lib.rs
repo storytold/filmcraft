@@ -728,9 +728,9 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
-    /// Set while a custom action runs, which may still be taken back: auto-save is not told of the
-    /// project, and the analyses its steps would stop (job ids) are noted here, to be stopped only
-    /// if the run is kept.
+    /// Set while a custom action runs, which may still be taken back: auto-save and playback are not
+    /// told of the project, and the analyses its steps would stop (job ids) are noted here, to be
+    /// stopped only if the run is kept.
     pub(crate) uncommitted: Option<Vec<u64>>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
