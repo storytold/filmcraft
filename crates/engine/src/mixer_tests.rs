@@ -906,3 +906,46 @@ fn undo_in_another_sequence_keeps_a_recording_pass_on_its_insert() {
     assert_eq!(mix.effects.len(), 1, "the undo took the EQ out");
     assert!(!mix.lane_keyframes("fx.0.boost").is_empty(), "the samples went back with their insert");
 }
+
+/// Twins compare equal once a parameter edit is undone, and each still keeps its own samples.
+#[test]
+fn undo_tells_twin_inserts_apart() {
+    for case in ["parameter", "move"] {
+        let mut s = demo();
+        let effects: &[&str] = if case == "move" { &["parametric_eq", "hard_limiter", "hard_limiter"] } else { &["hard_limiter", "hard_limiter"] };
+        for effect in effects {
+            s.execute("mixer.addInsert", json!({"strip": "A1", "effect": effect})).unwrap();
+        }
+        set_mode(&mut s, "A1", "Latch");
+        // the step to undo, and the slot then touched: the insert that ends up in `home`
+        let (touched, home) = if case == "move" {
+            s.execute("mixer.moveInsert", json!({"strip": "A1", "from": 0, "to": 2})).unwrap();
+            (1, 2)
+        } else {
+            s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"boost": 6.0}})).unwrap();
+            (0, 0)
+        };
+        s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+        s.execute("mixer.touch", json!({"strip": "A1", "lane": format!("fx.{touched}.boost"), "value": 6.0, "time": sec(1.0)})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+        let keyed: Vec<_> = (0..effects.len()).filter(|&i| a1(&s).effects[i].params.get("boost").is_some_and(|p| p.is_animated())).collect();
+        assert_eq!(keyed, [home], "{case}");
+    }
+}
+
+/// An instance's id is for the session only: it is not written to the project.
+#[test]
+fn instance_ids_are_not_saved_and_a_copy_in_one_chain_gets_its_own() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "hard_limiter"})).unwrap();
+    let copy = a1(&s).effects[0].clone();
+    assert!(!serde_json::to_string(&copy).unwrap().contains("instance"));
+    let seq = s.state.active_sequence.unwrap();
+    s.edit("Copy Insert", |p, _| {
+        p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(copy);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!a1(&s).effects[0].instance.is(a1(&s).effects[1].instance));
+}

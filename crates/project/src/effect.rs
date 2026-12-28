@@ -104,6 +104,7 @@ impl EffectDef {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
         EffectInstance {
+            instance: Default::default(),
             effect: self.id.to_string(),
             enabled: true,
             params,
@@ -158,8 +159,81 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     }
 }
 
+/// Tells one effect instance from another while the project is open, however alike their settings:
+/// copies of the project (undo states) keep it, it is not saved, and it takes no part in equality.
+#[derive(Clone, Copy)]
+pub struct InstanceId(u32);
+
+/// Constant: nothing built from an effect's `{:?}` may differ between runs or between equal effects.
+impl std::fmt::Debug for InstanceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InstanceId")
+    }
+}
+
+impl InstanceId {
+    /// Whether both name one instance.
+    pub fn is(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Default for InstanceId {
+    /// An id no other instance has.
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for InstanceId {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Where each effect of the chain `was` is in `now`; `None` for one that left. In a chain of the
+/// same length, one replaced where it is by another of its kind keeps its place.
+pub fn places(was: &[EffectInstance], now: &[EffectInstance]) -> Vec<Option<usize>> {
+    let find = |chain: &[EffectInstance], e: &EffectInstance| chain.iter().position(|n| n.instance.is(e.instance));
+    was.iter()
+        .enumerate()
+        .map(|(slot, e)| {
+            find(now, e).or_else(|| {
+                let replaced = now.get(slot).is_some_and(|n| was.len() == now.len() && n.effect == e.effect && find(was, n).is_none());
+                replaced.then_some(slot)
+            })
+        })
+        .collect()
+}
+
+/// Whether both chains hold the same instances in the same order (their settings aside).
+pub fn same_instances(a: &[EffectInstance], b: &[EffectInstance]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.instance.is(b.instance))
+}
+
+/// Gives every effect of `chain` that shares its id with an earlier one (a copy pasted next to its
+/// original) its own.
+pub(crate) fn separate_instances(chain: &mut [EffectInstance]) {
+    for at in 1..chain.len() {
+        let (before, rest) = chain.split_at_mut(at);
+        if let Some(e) = rest.first_mut()
+            && before.iter().any(|b| b.instance.is(e.instance))
+        {
+            e.instance = InstanceId::default();
+        }
+    }
+}
+
+/// Whether two effects of `chain` share an id.
+pub(crate) fn shares_instances(chain: &[EffectInstance]) -> bool {
+    chain.iter().enumerate().any(|(at, e)| chain.iter().skip(at + 1).any(|o| o.instance.is(e.instance)))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectInstance {
+    #[serde(skip)]
+    pub instance: InstanceId,
     pub effect: String,
     pub enabled: bool,
     pub params: BTreeMap<String, Param>,

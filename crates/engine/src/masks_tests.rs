@@ -651,3 +651,36 @@ fn a_pending_tracking_job_follows_its_effect_through_a_move_and_its_undo() {
     assert!(keys(&s, "gaussian_blur") > 1, "tracked into its own mask");
     assert_eq!(keys(&s, "tint"), 0, "not into the other effect's");
 }
+
+/// Two like effects that an undone edit tells apart again: the job stays on its own.
+#[test]
+fn a_pending_tracking_job_stays_on_its_twin_through_an_undo() {
+    let (mut s, clip) = tracking_session();
+    for _ in 0..2 {
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})).unwrap();
+    }
+    let effects = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+    let first = effects(&s).iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    let seq = s.state.active_sequence.unwrap();
+    s.execute("masks.add", json!({"effect": first, "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    // the second twin gets the same mask, and another blurriness
+    s.edit("Twin", |p, _| {
+        let it = p.sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().find(|i| i.id == clip).unwrap();
+        let masks = it.effects[first].masks.clone();
+        it.effects[first + 1].masks = masks;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": first + 1, "param": "blurriness", "value": 10.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": first, "param": "blurriness", "value": 5.0})).unwrap();
+    let job = s.execute("masks.track", json!({"effect": first, "mask": 0, "direction": "forward"})).unwrap()["job"].clone();
+    // hold the job open, and keep its keys out of the polls
+    let progress = s.jobs.iter().position(|j| json!(j.id) == job).unwrap();
+    let _worker = std::mem::take(&mut s.jobs[progress].progress);
+    let _keys = std::mem::take(&mut s.mask_jobs[0].keys);
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": first, "param": "blurriness", "value": 10.0})).unwrap();
+    assert_eq!(effects(&s)[first], effects(&s)[first + 1], "equal by their settings");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.mask_jobs[0].target.effect, first);
+}

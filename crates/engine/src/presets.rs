@@ -581,6 +581,7 @@ fn kf(t_secs: f64, v: ParamValue) -> Keyframe {
 /// which the preset tests rule out).
 pub(crate) fn effect_instance(id: &str) -> EffectInstance {
     filmcraft_project::find_effect(id).map(|d| d.instance()).unwrap_or_else(|| EffectInstance {
+        instance: Default::default(),
         effect: id.to_string(),
         enabled: true,
         params: Default::default(),

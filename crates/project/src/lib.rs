@@ -342,6 +342,32 @@ impl Project {
     pub fn sequence(&self, id: ItemId) -> Option<&Sequence> {
         self.items.get(&id).and_then(ProjectItem::as_sequence)
     }
+    /// Gives a copy of an effect that sits in one chain with its original an id of its own
+    /// ([`effect::InstanceId`]). Sequences without one are left untouched.
+    pub fn separate_effect_instances(&mut self) {
+        let shared: Vec<ItemId> = self
+            .sequences()
+            .filter(|i| {
+                i.as_sequence().is_some_and(|q| {
+                    q.all_tracks()
+                        .chain(&q.submix_tracks)
+                        .flat_map(|t| std::iter::once(&t.effects).chain(t.items.iter().map(|c| &c.effects)))
+                        .chain([&q.master_effects])
+                        .any(|chain| effect::shares_instances(chain))
+                })
+            })
+            .map(|i| i.id)
+            .collect();
+        for id in shared {
+            let Some(q) = self.sequence_mut(id) else { continue };
+            for t in q.video_tracks.iter_mut().chain(&mut q.audio_tracks).chain(&mut q.submix_tracks) {
+                effect::separate_instances(&mut t.effects);
+                t.items.iter_mut().for_each(|c| effect::separate_instances(&mut c.effects));
+            }
+            effect::separate_instances(&mut q.master_effects);
+        }
+    }
+
     pub fn sequence_mut(&mut self, id: ItemId) -> Option<&mut Sequence> {
         self.items.get_mut(&id).and_then(ProjectItem::as_sequence_mut)
     }

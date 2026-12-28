@@ -713,6 +713,7 @@ pub(crate) fn pending_for_test(
     let identity =
         s.project.sequence(seq).and_then(|q| q.find_item(clip)).and_then(|(_, it)| it.effects.get(effect)).map(effect_identity).unwrap_or_else(|| {
             EffectInstance {
+                instance: Default::default(),
                 effect: "warp_stabilizer".into(),
                 enabled: true,
                 params: Default::default(),

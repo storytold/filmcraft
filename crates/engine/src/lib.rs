@@ -1384,6 +1384,7 @@ impl Session {
         // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
         if !display_only {
             self.drop_orphan_transitions(&mut p);
+            p.separate_effect_instances();
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
@@ -1418,6 +1419,7 @@ impl Session {
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
+        p.separate_effect_instances();
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
         self.state = st;

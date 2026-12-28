@@ -70,17 +70,11 @@ pub(crate) fn drop_target(entries: impl Iterator<Item = (usize, f32)>, y: f32) -
 
 /// For a reorder of `old` into `new`, the new place of each old index; `None` for any other change.
 fn permutation(old: &[EffectInstance], new: &[EffectInstance]) -> Option<Vec<usize>> {
-    if old.len() != new.len() || old == new {
+    if old.len() != new.len() {
         return None;
     }
-    let mut used = vec![false; new.len()];
-    old.iter()
-        .map(|was| {
-            let at = (0..new.len()).find(|&i| used.get(i) == Some(&false) && new.get(i) == Some(was))?;
-            *used.get_mut(at)? = true;
-            Some(at)
-        })
-        .collect()
+    let map: Vec<usize> = filmcraft_project::effect::places(old, new).into_iter().collect::<Option<_>>()?;
+    map.iter().enumerate().any(|(at, &to)| at != to).then_some(map)
 }
 
 /// A section key of `collapsed_fx` or `expanded_fx` that names an effect of `clip`, remapped.
@@ -143,4 +137,19 @@ pub(crate) fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
             Some(FxTarget::Insert { strip, slot: *map.get(slot)? })
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_twins_that_traded_places_are_a_reorder() {
+        let twin = || filmcraft_project::find_effect("hard_limiter").map(|d| d.instance());
+        let a: Vec<EffectInstance> = [twin(), twin()].into_iter().flatten().collect();
+        let b: Vec<EffectInstance> = a.iter().rev().cloned().collect();
+        assert_eq!(a, b, "equal by their settings");
+        assert_eq!(permutation(&a, &b), Some(vec![1, 0]));
+        assert_eq!(permutation(&a, &a), None);
+    }
 }

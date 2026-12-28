@@ -533,35 +533,78 @@ fn a_window_on_one_of_two_like_inserts_keeps_it_and_its_touched_lane() {
     assert_eq!(level(&mut d, 1), Some(-45.0), "{:?}", d.inserts("A1"));
 }
 
+/// A1 with `effects` as inserts and the plug-in editor of the one in `slot` open.
+fn inserts_with_editor(effects: &[&str], slot: usize) -> (Driver, Arc<Opened>) {
+    let mut d = <Driver as crate::support::Launch>::demo_snap_off();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    for effect in effects {
+        d.exec("mixer.addInsert", json!({"strip": "A1", "effect": effect}));
+    }
+    d.frames(3);
+    let cell = d.element(&format!("mixer.A1.fx.{slot}")).expect("the filled slot");
+    let before = windows();
+    d.ok("ui.click", json!({"x": cell[0] + cell[2] / 2.0, "y": cell[1] + cell[3] / 2.0, "count": 2}));
+    d.frames(3);
+    (d, opened(before))
+}
+
+fn a1_hold(d: &Driver, lane: &str) -> Option<f64> {
+    let session = &d.harness.state().session;
+    let strip = session.active_sequence().unwrap().audio_tracks[0].id;
+    session.previews.live.get(strip, lane).map(|h| h.value)
+}
+
 #[test]
-fn removing_one_of_two_identical_inserts_closes_the_window_on_it() {
+fn removing_one_of_two_identical_inserts_closes_only_its_own_window() {
     let listed = Listed::new();
     let id = listed.id.as_str();
-    // the edited twin leaves, or the other one does and it cannot be told which
     for removed in [1, 0] {
-        let mut d = <Driver as crate::support::Launch>::demo_snap_off();
-        d.ok("ui.set", json!({"workspace": "Audio"}));
-        d.frames(3);
-        d.click("mixer.showEffects");
-        d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
-        d.exec("mixer.addInsert", json!({"strip": "A1", "effect": id}));
-        d.frames(3);
-        let slot = d.element("mixer.A1.fx.1").expect("the second slot");
-        let before = windows();
-        d.ok("ui.click", json!({"x": slot[0] + slot[2] / 2.0, "y": slot[1] + slot[3] / 2.0, "count": 2}));
-        d.frames(3);
-        let w = opened(before);
+        let (mut d, w) = inserts_with_editor(&[id, id], 1);
         w.events.begin(1);
         w.events.value(1, 0.25);
         d.frames(2);
         d.exec("mixer.removeInsert", json!({"strip": "A1", "slot": removed}));
         d.frames(2);
-        assert!(w.dropped.load(Ordering::SeqCst), "not moved to its twin");
-        let session = &d.harness.state().session;
-        let strip = session.active_sequence().unwrap().audio_tracks[0].id;
-        for slot in 0..2 {
-            assert!(session.previews.live.get(strip, &format!("fx.{slot}.1")).is_none(), "removed {removed}: slot {slot} still held");
-        }
+        assert_eq!(w.dropped.load(Ordering::SeqCst), removed == 1, "removed {removed}");
+        assert_eq!(a1_hold(&d, "fx.0.1").is_some(), removed == 0, "removed {removed}: only the edited twin's gesture stays");
+        assert!(a1_hold(&d, "fx.1.1").is_none(), "removed {removed}");
+    }
+}
+
+#[test]
+fn a_removed_inserts_window_leaves_its_twins_mixer_gesture_alone() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    let (mut d, w) = inserts_with_editor(&[id, id], 0);
+    w.events.begin(1);
+    w.events.value(1, 0.25);
+    d.frames(2);
+    d.exec("mixer.touch", json!({"strip": "A1", "lane": "fx.1.1", "value": -20.0}));
+    d.exec("mixer.removeInsert", json!({"strip": "A1", "slot": 0}));
+    d.frames(2);
+    assert!(w.dropped.load(Ordering::SeqCst));
+    assert_eq!(a1_hold(&d, "fx.0.1"), Some(-20.0), "the other gesture is still held");
+}
+
+#[test]
+fn a_window_stays_on_its_instance_when_identical_twins_trade_places() {
+    let listed = Listed::new();
+    let id = listed.id.as_str();
+    // (inserts, window on, move from, to, where its instance ends up)
+    for (effects, slot, from, to, home) in [(vec!["hard_limiter", id, id], 2, 0, 2, 1), (vec![id, id], 0, 0, 1, 1)] {
+        let (mut d, w) = inserts_with_editor(&effects, slot);
+        d.exec("mixer.moveInsert", json!({"strip": "A1", "from": from, "to": to}));
+        d.frames(3);
+        assert!(!w.dropped.load(Ordering::SeqCst));
+        w.events.begin(1);
+        w.events.value(1, 0.25);
+        w.events.end(1);
+        d.frames(3);
+        let level = |d: &mut Driver, at: usize| d.inserts("A1")[at]["params"]["1"].as_f64();
+        assert_eq!(level(&mut d, home), Some(-45.0), "{effects:?}: {:?}", d.inserts("A1"));
+        assert_ne!(level(&mut d, 1 - home), Some(-45.0), "{effects:?}: not its twin");
     }
 }
 

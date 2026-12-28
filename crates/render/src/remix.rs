@@ -87,6 +87,7 @@ impl Remix {
         params.insert("original".to_string(), Param::new(ParamValue::Float(self.original.0 as f64)));
         params.insert("plan".to_string(), Param::new(ParamValue::Text(if self.pieces.is_empty() { String::new() } else { plan.to_text() })));
         EffectInstance {
+            instance: Default::default(),
             effect: EFFECT.to_string(),
             enabled: true,
             params,

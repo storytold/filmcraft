@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use filmcraft_project::effect::{places, same_instances};
 use filmcraft_project::plugin::{PluginParam, PluginParamKind};
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ParamValue, TrackId};
 use filmcraft_render::plugins::{EditorEvents, EditorWindow};
@@ -73,7 +74,6 @@ struct Editor {
     document: u64,
     sequence: ItemId,
     target: FxTarget,
-    effect: String,
     /// The chain as last seen: how the edited instance is found again when effects are added,
     /// removed or moved around it.
     chain: Vec<EffectInstance>,
@@ -173,7 +173,6 @@ fn try_open(app: &mut FilmcraftApp, ctx: &egui::Context, target: &FxTarget) -> R
         document,
         sequence,
         target: target.clone(),
-        effect: inst.effect.clone(),
         chain: effects,
         params,
         known: values.into_iter().map(Some).collect(),
@@ -192,12 +191,13 @@ impl Editor {
     /// Finds the edited instance again in `effects`; false when it is gone.
     fn follow(&mut self, effects: &[EffectInstance]) -> bool {
         let slot = slot_of(&self.target);
-        if effects != self.chain.as_slice() {
-            let Some(found) = moved_to(&self.chain, effects, slot) else { return false };
+        // twins that traded places compare equal, so their ids are compared too
+        if effects != self.chain.as_slice() || !same_instances(&self.chain, effects) {
+            let Some(found) = places(&self.chain, effects).get(slot).copied().flatten() else { return false };
             set_slot(&mut self.target, found);
             self.chain = effects.to_vec();
         }
-        effects.get(slot_of(&self.target)).is_some_and(|e| e.effect == self.effect)
+        true
     }
 
     /// Renames this gesture's lanes to the slot the insert moved to from `from`. The engine moved
@@ -215,25 +215,6 @@ impl Editor {
                 None => lane,
             })
             .collect();
-    }
-
-    /// Lets go, without writing, what this gesture still holds: the engine dropped the holds of
-    /// an insert that left and renamed those of one that moved, which may be a twin of it.
-    fn cancel_holds(&mut self, app: &mut FilmcraftApp) {
-        let touched = std::mem::take(&mut self.touched);
-        let FxTarget::Insert { strip, .. } = self.target else { return };
-        let Some(effects) = chain(app, &self.target) else { return };
-        for lane in &touched {
-            let Some((_, param)) = lane.strip_prefix("fx.").and_then(|rest| rest.split_once('.')) else { continue };
-            for (slot, _) in effects.iter().enumerate().filter(|(_, e)| e.effect == self.effect) {
-                let lane = format!("fx.{slot}.{param}");
-                if app.session.previews.live.get(TrackId(strip), &lane).is_some()
-                    && let Err(e) = app.session.execute("mixer.release", json!({"strip": strip, "lane": lane, "cancel": true}))
-                {
-                    app.ui.status = e.to_string();
-                }
-            }
-        }
     }
 
     fn idle(&self) -> bool {
@@ -409,47 +390,6 @@ impl Editor {
     }
 }
 
-/// Where the instance at `slot` of `old` is in `new`; `None` when it is gone (or cannot be told
-/// from another like it that was removed).
-fn moved_to(old: &[EffectInstance], new: &[EffectInstance], slot: usize) -> Option<usize> {
-    let was = old.get(slot)?;
-    let same_id = |e: &EffectInstance| e.effect == was.effect;
-    if old.len() == new.len() {
-        if new.get(slot) == Some(was) {
-            return Some(slot);
-        }
-        // moved, as it was
-        let mut moved = (0..new.len()).filter(|&i| new.get(i) == Some(was) && old.get(i) != Some(was));
-        if let (Some(at), None) = (moved.next(), moved.next()) {
-            return Some(at);
-        }
-        // edited where it is
-        return new.get(slot).filter(|e| same_id(e)).map(|_| slot);
-    }
-    // one of several identical ones is gone: which one cannot be told
-    let copies = |chain: &[EffectInstance]| chain.iter().filter(|e| *e == was).count();
-    if copies(old) > 1 && copies(new) < copies(old) {
-        return None;
-    }
-    // effects added or removed: those before and after the change keep their order
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count().min(old.len().min(new.len()).saturating_sub(prefix));
-    if slot < prefix {
-        return Some(slot);
-    }
-    if slot >= old.len() - suffix {
-        return (slot + new.len()).checked_sub(old.len());
-    }
-    let mut equal = (0..new.len()).filter(|&i| new.get(i) == Some(was));
-    if let (Some(at), None) = (equal.next(), equal.next()) {
-        return Some(at);
-    }
-    let ordinal = old.iter().take(slot).filter(|e| same_id(e)).count();
-    let count = old.iter().filter(|e| same_id(e)).count();
-    let same: Vec<usize> = new.iter().enumerate().filter(|(_, e)| same_id(e)).map(|(i, _)| i).collect();
-    (same.len() == count).then(|| same.get(ordinal).copied()).flatten()
-}
-
 /// Every logic pass, hidden ones too (an editor stays up while the main window is minimized):
 /// takes what the open editors told, sends them what changed elsewhere and closes those whose
 /// effect left. `now` is the logic clock.
@@ -469,8 +409,9 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
             return false;
         }
         if !chain(app, &e.target).is_some_and(|effects| e.follow(&effects)) {
-            // its insert left, or cannot be told from a twin that did
-            e.cancel_holds(app);
+            // its effect left: the engine dropped that insert's holds, and those under its
+            // lane names now belong to other inserts
+            e.touched.clear();
             return false;
         }
         e.move_lanes(from);

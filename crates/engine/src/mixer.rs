@@ -885,8 +885,7 @@ fn follow_inserts(s: &mut Session, sequence: ItemId, strip: TrackId, new_slot: i
     });
 }
 
-/// [`follow_inserts`] after undo or redo restored another project than `before`: inserts are told
-/// by their settings; in a chain of the same length, one that changed stays in its slot.
+/// [`follow_inserts`] after undo or redo restored another project than `before`.
 pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Project) {
     // a recording pass's sequence, which need not be the one on screen
     let Some(id) = s.mixrec.seq.or(s.state.active_sequence) else { return };
@@ -894,27 +893,12 @@ pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Projec
     let strips = old.all_tracks().chain(&old.submix_tracks).map(|t| t.id).chain([MASTER_STRIP]);
     let changed: Vec<_> = strips
         .filter_map(|strip| {
-            let (was, now) = (old.strip(strip)?.effects.clone(), new.strip(strip)?.effects.clone());
-            (was != now).then_some((strip, was, now))
+            let (was, now) = (old.strip(strip)?, new.strip(strip)?);
+            (!filmcraft_project::effect::same_instances(&was.effects, &now.effects))
+                .then(|| (strip, filmcraft_project::effect::places(&was.effects, &now.effects)))
         })
         .collect();
-    for (strip, was, now) in changed {
-        let mut taken = vec![false; now.len()];
-        let mut places: Vec<Option<usize>> = was
-            .iter()
-            .map(|e| {
-                let at = now.iter().enumerate().position(|(i, n)| n == e && taken.get(i) == Some(&false))?;
-                *taken.get_mut(at)? = true;
-                Some(at)
-            })
-            .collect();
-        if was.len() == now.len() {
-            for (slot, place) in places.iter_mut().enumerate() {
-                if place.is_none() && taken.get(slot) == Some(&false) {
-                    *place = Some(slot);
-                }
-            }
-        }
+    for (strip, places) in changed {
         follow_inserts(s, id, strip, |slot| places.get(slot).copied().flatten());
     }
 }

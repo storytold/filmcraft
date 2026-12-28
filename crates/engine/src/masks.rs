@@ -808,31 +808,6 @@ pub fn discard_jobs(s: &mut Session) {
     }
 }
 
-/// Where effect `at` of the chain `was` is in `now`. Unchanged effects claim their places first;
-/// a changed one is told by everything but its mask paths (what tracking itself writes), else it
-/// stays in its place in a chain of the same length. `None`: it left.
-fn new_place(was: &[EffectInstance], now: &[EffectInstance], at: usize) -> Option<usize> {
-    let mut taken = vec![false; now.len()];
-    let mut claim = |slot: usize, same: &dyn Fn(&EffectInstance) -> bool| {
-        let found = std::iter::once(slot).chain(0..now.len()).find(|&i| taken.get(i) == Some(&false) && now.get(i).is_some_and(same))?;
-        *taken.get_mut(found)? = true;
-        Some(found)
-    };
-    let places: Vec<Option<usize>> = was.iter().enumerate().map(|(slot, e)| claim(slot, &|n| n == e)).collect();
-    if let Some(place) = places.get(at).copied().flatten() {
-        return Some(place);
-    }
-    let pathless = |e: &EffectInstance| {
-        let mut e = e.clone();
-        for mask in &mut e.masks {
-            mask.path = filmcraft_project::Param::new(ParamValue::Bool(false));
-        }
-        e
-    };
-    let wanted = pathless(was.get(at)?);
-    claim(at, &|n| pathless(n) == wanted).or_else(|| (was.len() == now.len()).then(|| claim(at, &|_| true)).flatten())
-}
-
 /// After undo or redo restored another project than `before`: pending tracking jobs follow their
 /// effect to its restored place.
 pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Project) {
@@ -840,10 +815,8 @@ pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Projec
     for job in &mut s.mask_jobs {
         let effects = |p: &filmcraft_project::Project| p.sequence(job.seq).and_then(|q| q.find_item(job.target.clip)).map(|(_, it)| it.effects.clone());
         let (Some(was), Some(now)) = (effects(before), effects(&project)) else { continue };
-        if was != now {
-            // past the end: `poll` reports the mask gone and stops the job
-            job.target.effect = new_place(&was, &now, job.target.effect).unwrap_or(usize::MAX);
-        }
+        // past the end: `poll` reports the mask gone and stops the job
+        job.target.effect = filmcraft_project::effect::places(&was, &now).get(job.target.effect).copied().flatten().unwrap_or(usize::MAX);
     }
 }
 

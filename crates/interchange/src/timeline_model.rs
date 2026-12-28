@@ -104,6 +104,7 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         .collect::<Result<_, serde_json::Error>>()?;
     let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
     Ok(film::EffectInstance {
+        instance: Default::default(),
         effect: effect.effect.clone(),
         enabled: effect.enabled,
         params,
@@ -1699,6 +1700,7 @@ mod tests {
     #[test]
     fn effect_keyframes_and_app_fields_roundtrip() {
         let mut effect = film::EffectInstance {
+            instance: Default::default(),
             effect: "unknown".into(),
             enabled: true,
             params: Default::default(),
