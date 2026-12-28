@@ -757,3 +757,22 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
     assert_eq!(points(b), applied, "presets.apply");
     assert_eq!(points(c), applied, "presets.applyEffect");
 }
+
+/// A preset saved from an effect of this session holds a copy of it: applying it must not move that
+/// effect's identity (which an open editor follows) to the copy.
+#[test]
+fn applying_a_preset_does_not_take_the_source_effects_identity() {
+    let (mut s, clips) = demo();
+    let c = clips[0];
+    s.state.selection = vec![c];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let blurs: Vec<usize> = item(&s, c).effects.iter().enumerate().filter(|(_, e)| e.effect == "gaussian_blur").map(|(i, _)| i).collect();
+    let (slot, source) = (blurs[0], blurs[1]);
+    let id = item(&s, c).effects[source].instance;
+    s.execute("presets.save", json!({"clip": c.0, "name": "twin", "effects": [source]})).unwrap();
+    s.execute("presets.applyEffect", json!({"clip": c.0, "index": slot, "preset": "twin"})).unwrap();
+    let after = item(&s, c);
+    assert!(after.effects[source].instance.is(id), "the source keeps its identity");
+    assert!(!after.effects[slot].instance.is(id), "the copy has its own");
+}
