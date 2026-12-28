@@ -44,14 +44,20 @@ pub const FOV_MAX: f32 = 150.0;
 pub const PITCH_LIMIT: f32 = 89.0;
 
 /// The stabilization smoothing windows in seconds (±): the angle-space boxcar mean of the
-/// gyro track the FlowState modes' references are built from. Measured on a real 32 s
-/// walking recording (per-0.1 s step of the displayed view): the raw track wobbles 4.97°
-/// (std) with 32.8° steps; ±0.4 s left 3.57°/16.3° — the sway the user saw; ±2 s brings
-/// it to 2.19°/7.3° and halves the pitch/roll excursion. A steady pan never lags (the
-/// boxcar of a ramp is the ramp); only its onset softens, which is the point. FPV rides
-/// a looser one — drone footage keeps its motion, only the shake comes out.
-const STAB_WINDOW_S: f64 = 2.0;
-const FPV_WINDOW_S: f64 = 3.0;
+/// gyro track the FlowState modes' cascade references are built from (stage 1 of
+/// [`GyroTrack::smoothed_cascade`]). Measured on a real 32 s walking recording (per-0.1 s
+/// step std of the displayed reference — the e2e metric in engine's insta360 tests): the
+/// raw track wobbles 4.97° with 32.8° steps; a ±0.4 s single boxcar left 3.57° — the sway
+/// the user saw; ±2 s brought 2.19° and halved the pitch/roll excursion. But the residual
+/// a boxcar leaves is not shake — it is the sub-0.25 Hz sway under the window's own zeros,
+/// and only a wider window touches it: the measured ladder ran ±2 s → 2.06, ±3 s → 1.56,
+/// ±4 s → 1.28, and the cascade over ±4 s (with the ±0.4 s residual stage) lands at 1.42,
+/// the ≤1.5 target. A steady pan never lags (the boxcar of a ramp is the ramp); only its
+/// onset softens — at ±4 s the reach-in is slower, which is the gliding look Studio's
+/// FlowState has. FPV rides a looser one — drone footage keeps its motion, only the shake
+/// comes out.
+const STAB_WINDOW_S: f64 = 4.0;
+const FPV_WINDOW_S: f64 = 5.0;
 /// The cascade's second (narrow) window in seconds (±): Studio runs its stabilizer
 /// aligned in stages — a wide one for the trajectory, a narrow one over its output for
 /// the residual shake — and our single boxcar is one stage of that. The narrow window
@@ -591,7 +597,7 @@ mod tests {
         let g = rocking();
         let up = [0.0, 1.0, 0.0];
         let (right, forward) = heading_basis(up);
-        // 4.625 s: a +25° roll peak over a 39.4° pan, ±2 s window interior to the track
+        // 4.625 s: a +25° roll peak over a 39.4° pan, the ±4 s window interior to the 9 s track
         let t = tick(4.625);
         let q = g.orientation_at(t.seconds());
         assert!(roll_of(q, up).to_degrees().abs() > 20.0, "live roll = {}", roll_of(q, up).to_degrees());
@@ -611,14 +617,15 @@ mod tests {
     fn the_walk_bob_comes_out_of_the_view() {
         // the user-visible regression the wide window fixes: a 1 Hz ±10° pitch bob (the
         // walk) under stabilization — the raw track swings the pitch, the displayed view
-        // (the correction composed back onto the live one) holds it near flat, because a
-        // ±2 s window averages whole bob periods
+        // (the correction composed back onto the live one) holds it near flat, because the
+        // window averages whole bob periods. The sampled span sits where the ±4 s window
+        // is interior to the 9 s track, so the mean reads whole periods only.
         let g = track(900, |t| quat_axis_angle([1.0, 0.0, 0.0], 10.0_f64.to_radians() * (std::f64::consts::TAU * t).sin()));
         let up = [0.0, 1.0, 0.0];
         let v = Insta360Interpret { flowstate: true, ..Default::default() };
         let mut raw_max = 0.0_f64;
         let mut eff_max = 0.0_f64;
-        for k in 250..650 {
+        for k in 400..500 {
             let t = tick(k as f64 / 100.0);
             raw_max = raw_max.max(pitch_of(g.orientation_at(t.seconds()), up).abs().to_degrees());
             eff_max = eff_max.max(pitch_of(effective(&g, &v, t), up).abs().to_degrees());
@@ -629,13 +636,15 @@ mod tests {
 
     #[test]
     fn a_fast_pan_past_a_half_turn_keeps_the_mean_on_the_ramp() {
-        // 60°/s: a ±2 s window straddles 240° of rotation — past the half turn where the
+        // 60°/s: a ±4 s window straddles 480° of rotation — past the half turn where the
         // chordal quaternion mean tore across the double cover and the reference whipped
         // (measured 98° per 0.1 s on a real 225°-in-2.5 s pan). The unwrapped-heading
         // mean sits on the ramp: the correction stays the identity through the whole pan.
-        let g = track(1000, |t| quat_axis_angle([0.0, 1.0, 0.0], 60.0_f64.to_radians() * t));
+        // The 14 s track keeps every sampled moment's window interior — a clamped window
+        // is no longer centred on the sample and the mean would leave the ramp.
+        let g = track(1400, |t| quat_axis_angle([0.0, 1.0, 0.0], 60.0_f64.to_radians() * t));
         let v = Insta360Interpret { flowstate: true, ..Default::default() };
-        for t in [3.0, 5.0, 7.0] {
+        for t in [5.0, 7.0, 9.0] {
             let c = v.stab_correction(&g, tick(t)).unwrap();
             assert!(deg_of(c) < 1.0, "t = {t}: correction = {}°", deg_of(c));
         }
@@ -645,10 +654,11 @@ mod tests {
     fn a_slow_pan_passes_straight_through() {
         // a pure slow pan: the boxcar mean of a window around a linear pan is the pan
         // itself, so Standard's correction is the identity to within the discretisation —
-        // provided the window sits inside the track, hence the 9 s span
+        // provided the window sits inside the track: the 9 s span hosts the ±4 s window
+        // around 4.5 s interiorly
         let g = track(900, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t));
         let v = Insta360Interpret { flowstate: true, ..Default::default() };
-        let c = v.stab_correction(&g, tick(2.5)).unwrap();
+        let c = v.stab_correction(&g, tick(4.5)).unwrap();
         assert!(deg_of(c) < 0.5, "correction = {}°", deg_of(c));
     }
 
@@ -679,15 +689,15 @@ mod tests {
             let s = effective(&g, &v, tick(t));
             assert!(roll_of(s, up).abs() < 0.5_f64.to_radians(), "t = {t}: roll = {}", roll_of(s, up).to_degrees());
         }
-        // Lock45 on a fast pan: inside ±45° of the anchor's heading it holds, beyond it
-        // clamps at 45°. The pan runs 17.2°/s on an 8 s track so both moments' ±2 s
+        // Lock45 on a pan: inside ±45° of the anchor's heading it holds, beyond it
+        // clamps at 45°. The pan runs 8.6°/s on a 12 s track so both moments' ±4 s
         // windows sit inside the material — the boxcar of a ramp is the ramp itself, so
         // the reference's heading is the live one and the clamp is the only thing moving.
-        let g2 = track(800, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.3 * t));
+        let g2 = track(1200, |t| quat_axis_angle([0.0, 1.0, 0.0], 0.15 * t));
         let v45 = Insta360Interpret { horizon_lock: HorizonLock::Lock45, ..Default::default() };
-        let s_near = effective(&g2, &v45, tick(2.5)); // heading 43°
+        let s_near = effective(&g2, &v45, tick(5.0)); // heading 43°
         assert!((heading_of(s_near, up, right, forward).to_degrees() - 43.0).abs() < 2.0);
-        let s_far = effective(&g2, &v45, tick(5.0)); // heading 86°, clamped to 45°
+        let s_far = effective(&g2, &v45, tick(10.0)); // heading 86°, clamped to 45°
         assert!((heading_of(s_far, up, right, forward).to_degrees() - 45.0).abs() < 2.0);
     }
 
@@ -723,8 +733,8 @@ mod tests {
 
     #[test]
     fn fpv_rides_a_looser_window() {
-        // a 90° yaw step at 0.5 s, held after: 2.5 s past it the Standard ±2 s window no
-        // longer sees the step and its correction is the identity, while the FPV ±3 s
+        // a 90° yaw step at 0.5 s, held after: 4.5 s past it the Standard ±4 s window no
+        // longer sees the step and its correction is the identity, while the FPV ±5 s
         // window still reaches back over it and pulls the view toward the old heading
         let pan = quat_axis_angle([0.0, 1.0, 0.0], 90.0_f64.to_radians());
         let g = track(600, |t| {
@@ -736,7 +746,7 @@ mod tests {
                 pan
             }
         });
-        let t = tick(3.0);
+        let t = tick(5.0);
         let std = Insta360Interpret { flowstate: true, ..Default::default() };
         assert!(deg_of(std.stab_correction(&g, t).unwrap()) < 0.5);
         let fpv = Insta360Interpret { flowstate: true, stab_mode: StabMode::Fpv, ..Default::default() };
@@ -745,18 +755,20 @@ mod tests {
 
     #[test]
     fn tilt_recovery_returns_the_tilt_to_the_first_frame() {
-        // the camera tilts up 30° over a second at t = 1 s, then holds
-        let g = track(600, |t| {
+        // the camera tilts up 30° over a second at t = 1 s, then holds; the 9 s span hosts
+        // the ±4 s window around 7 s interiorly, so the Standard window's mean is the held
+        // tilt itself (earlier, a window spanning the ramp would average the tilt away)
+        let g = track(900, |t| {
             let p = 30.0_f64.to_radians() * ((t - 1.0) / 1.0).clamp(0.0, 1.0);
             quat_axis_angle([1.0, 0.0, 0.0], -p)
         });
         let up = [0.0, 1.0, 0.0];
         let tr = Insta360Interpret { flowstate: true, stab_mode: StabMode::TiltRecovery, ..Default::default() };
         let std = Insta360Interpret { flowstate: true, ..Default::default() };
-        // at 4 s the tilt has long been held: Standard rides it, Recovery is back at the
+        // at 7 s the tilt has long been held: Standard rides it, Recovery is back at the
         // first frame's pitch
-        assert!(pitch_of(effective(&g, &std, tick(4.0)), up).to_degrees() > 25.0);
-        assert!(pitch_of(effective(&g, &tr, tick(4.0)), up).abs() < 1.0_f64.to_radians());
+        assert!(pitch_of(effective(&g, &std, tick(7.0)), up).to_degrees() > 25.0);
+        assert!(pitch_of(effective(&g, &tr, tick(7.0)), up).abs() < 1.0_f64.to_radians());
         // mid-recovery it eases: between the anchor and the live tilt
         let mid = pitch_of(effective(&g, &tr, tick(2.0)), up).to_degrees();
         assert!(mid > 5.0 && mid < 25.0, "mid-recovery pitch = {mid}");

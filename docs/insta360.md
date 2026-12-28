@@ -165,27 +165,56 @@ right-multiplied quaternion substeps, the world frame taken from the first sampl
 from the accelerometer. The track rides the **media** (`Interpretation.gyro`), filled at import
 and filled lazily by the stabilization commands for a project saved before it existed.
 
-The flags build a **reference orientation** per frame — Studio's mode table:
+The flags build a **reference orientation** per frame — Studio's mode table. All of FlowState's
+modes run through the **aligned cascade** (`GyroTrack::smoothed_cascade`), Studio's
+multi-stabilizer chain (`GetMultipleStabilizerRawQuat` + `SetMultiInsStabilizerAligned`): a wide
+boxcar over the track's heading/pitch/roll angles gives the trajectory (stage 1), then a narrow
+boxcar over the first stage's output removes the residual shake (stage 2), each low-passing what
+the previous passed. The whole table is prefix-summed and cached on the track
+(`StabTables` behind a `RefCell`, built once per window pair), so a frame costs an O(1) lookup
+plus a **slerp** between the two neighbouring samples — the same 10 ms grid the live orientation
+reads.
 
 | Flag | Reference |
 | --- | --- |
-| FlowState · Standard | the motion smoothed over a ±0.4 s window (chordal mean) |
-| FlowState · Advanced | that smoothing, then levelled (the horizon flat) |
-| FlowState · FPV | the same over a looser ±1.5 s window — the drone's glide |
+| FlowState · Standard | the cascade over the ±4 s trajectory window and the ±0.4 s residual window |
+| FlowState · Advanced | that, then levelled (the horizon flat) |
+| FlowState · FPV | the same cascade over the looser ±5 s trajectory window — the drone's glide |
 | FlowState · Tilt Recovery | smoothed heading and roll; the pitch eases back to the first frame's over 2 s once it leaves a 2° band |
-| FlowState · Jitter | half-way between the live motion and the smoothing — the shake stays, damped |
+| FlowState · Jitter | half-way between the live motion and the cascade — the shake stays, damped |
 | Direction Lock | the reference heading is the first frame's, held |
 | Horizon Lock 360° / 45° | levelled; 45° also holds the heading within ±45° of the anchor |
 
+The windows are measured, not guessed: on the real 32 s walking recording
+(`VID_20260730_084643_00_004.insv`), the std of the per-0.1 s step angle of the displayed view
+is 4.97° raw, 2.06° under a single ±2 s boxcar, 1.56° under ±3 s, and **1.42° under the ±4 s +
+±0.4 s cascade** — the ≤1.5° target (`the_cascade_smoothness_metric_on_the_real_recording`,
+env-gated on `FILMCRAFT_360_TEST_INSV`; `FILMCRAFT_360_GRID=1` re-measures the window ladder).
+The residual a boxcar leaves is not shake but sub-0.25 Hz sway, which only a wider window
+touches — hence the widening from the original ±2 s.
+
 The correction `C = S·q⁻¹` rides the pose as `ViewPose.stab` and is the warp's **outermost** turn
 — after the Euler angles, in both the GPU shader (`fx.wgsl`'s uniform `p2`) and the CPU path. A
-slow pan passes through Standard's window unchanged; the shake cancels where the chordal mean
-pairs its samples. The clip's own flags drive this (`view_of` reads the gyro at the frame's media
+slow pan passes through the windows unchanged; the shake cancels where the boxcar means its
+samples. The clip's own flags drive this (`view_of` reads the gyro at the frame's media
 time); the media-level fallback view stays unstabilized — it carries no flags.
+
+The **stabilization zoom** pays what the correction still swings (Studio's
+`SetGyroFilterRenderFovAdjust` hides the residual shake behind a tightened render FOV):
+`zoom = clamp(1 + θ̃/fov°, 1.0, 1.5)`, θ̃ the boxcar-smoothed correction magnitude the cascade
+leaves (degrees, O(1) from the cached table). `Insta360Interpret::stab_zoom` computes it into
+`ViewPose.zoom`, and the reproject applies the crop before its mode branch — `u' = 0.5 +
+(u − 0.5)/zoom`, same for `v'`, in both `fx.wgsl` and the CPU `fused_uv` — narrowing the ray
+cones about the frame centre so the sampled region moves inboard and never past the lens circle.
 
 `directionLock: true` implies `flowstate` in the command, and switching FlowState off releases
 Direction Lock with it. `bake_request` in `crates/engine/src/insta360.rs` maps the two flags onto
 the MediaSDK's `StitchRequest` for the phase-6 bake.
+
+**Studio parity — two deliberate skips** from the Studio binary's render path: the 2D *rotation
+fix* matrix (Studio's 2D-reflow orientation correction; our reprojection already emits its
+`out_w×out_h` canvas under the placement matrix) and `SetVideoDelayMs` (the live-capture
+latency knob; reading a file, we take alignment from `first_timestamp_us`).
 
 ## The bake (phase 6)
 

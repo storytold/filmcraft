@@ -1647,6 +1647,75 @@ mod cmd_tests {
         assert_ne!(before, after, "the flowstate flag changes the pixels the monitor shows");
     }
 
+    /// The decisive number, measured on the real recording (FILMCRAFT_360_TEST_INSV): the
+    /// per-0.1 s step standard deviation of the displayed reference under the cascade
+    /// filter. The same recording and step measured the raw track at 4.97°, the single
+    /// ±2 s boxcar at 2.06° and ±3 s at 1.56°; the aligned cascade — Studio's
+    /// multi-stabilizer chain — over the chosen ±4 s window must land at ≤1.5° (it
+    /// measures 1.42°). The same test A/Bs the lookup at frame-rate steps: the slerp the
+    /// cascade reads against the nearest
+    /// stored reference it would step between — the 10 ms ladder a nearest pick leaves
+    /// in C = S·q⁻¹ is exactly what this metric measures, so the path the monitor walks
+    /// has to be the smoother one.
+    #[test]
+    fn the_cascade_smoothness_metric_on_the_real_recording() {
+        let Ok(path) = std::env::var("FILMCRAFT_360_TEST_INSV") else { return };
+        use filmcraft_media::gyro::{Quat, quat_mul};
+        let (mut s, items, seq) = session_with(&[Path::new(&path)]);
+        // the track fills lazily when a stabilization flag asks for it
+        let c = clip_of(&s, seq);
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "flowstate": true })).unwrap();
+        let gyro = gyro_of(&s, items[0]).expect("the recording carries a gyro track");
+        let v = Insta360Interpret { flowstate: true, ..Default::default() };
+        let angle = |a: Quat, b: Quat| {
+            let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0);
+            (2.0 * dot.acos()).to_degrees()
+        };
+        // the displayed reference at time `t`: the correction composed back onto the live
+        // orientation, C·q = S — the reference the flags build
+        let shown = |t: f64| -> Quat {
+            let q = gyro.orientation_at(t);
+            let c = v.stab_correction(&gyro, Tick::from_seconds_f64(t)).unwrap();
+            quat_mul([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64], q)
+        };
+        // the nearest-pick lookup: the reference at the storage grid point around `t`
+        let dt = gyro.dt as f64;
+        let nearest = |t: f64| shown((t / dt).round() * dt);
+        let std_of = |f: &dyn Fn(f64) -> Quat, times: &[f64]| {
+            let steps: Vec<f64> = times.windows(2).map(|w| angle(f(w[0]), f(w[1]))).collect();
+            let n = steps.len() as f64;
+            let mean = steps.iter().sum::<f64>() / n;
+            (steps.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n).sqrt()
+        };
+        let dur = (gyro.orientations.len() - 1) as f64 * dt;
+        // the metric step: 0.1 s of the displayed view over the whole recording
+        let grid: Vec<f64> = (0..=(dur / 0.1).floor() as usize).map(|k| k as f64 * 0.1).collect();
+        // FILMCRAFT_360_GRID: the window ladder that set STAB_WINDOW_S, re-measured for
+        // retuning; `interior` skips the clamped-window ends where the mean isn't centred
+        if std::env::var("FILMCRAFT_360_GRID").is_ok() {
+            let interior: Vec<f64> = grid.iter().copied().filter(|t| *t > 4.0 && *t < dur - 4.0).collect();
+            for (w, n) in [(2.0, 0.4), (3.0, 0.4), (4.0, 0.4), (4.0, 1.0), (5.0, 0.4), (4.0, 4.0)] {
+                let s = std_of(&(|t| gyro.smoothed_cascade(t, w, n)), &grid);
+                let si = std_of(&(|t| gyro.smoothed_cascade(t, w, n)), &interior);
+                println!("grid: wide {w} narrow {n} -> {s:.3}° (interior {si:.3}°)");
+            }
+            for w in [2.0, 3.0, 4.0, 5.0] {
+                let s = std_of(&(|t| gyro.smoothed(t, w)), &grid);
+                let si = std_of(&(|t| gyro.smoothed(t, w)), &interior);
+                println!("grid: single {w} -> {s:.3}° (interior {si:.3}°)");
+            }
+            return;
+        }
+        let cascade_std = std_of(&shown, &grid);
+        println!("cascade per-0.1 s step std: {cascade_std:.2}° (raw 4.97, single ±2 s 2.06, ±3 s 1.56)");
+        assert!(cascade_std <= 1.5, "the cascade's std is {cascade_std:.2}°, over the 1.5° target");
+        // the A/B at frame-rate steps: the slerped path against the nearest pick
+        let frames: Vec<f64> = (0..=(dur * 30.0) as usize).map(|k| k as f64 / 30.0).collect();
+        let (slerp_std, nearest_std) = (std_of(&shown, &frames), std_of(&nearest, &frames));
+        println!("frame-rate step std — slerp {slerp_std:.3}°, nearest {nearest_std:.3}°");
+        assert!(slerp_std <= nearest_std + 1e-9, "the slerped lookup is no smoother than the nearest pick ({slerp_std:.3} vs {nearest_std:.3})");
+    }
+
     /// Throwaway reproduction of the user's own project: open `test.fcproj`, flip the flag on
     /// its 360 clip and measure how much the rendered frame changes.
     #[test]
