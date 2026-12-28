@@ -918,7 +918,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Replace Footage…",
             menu: &[],
             shortcut: None,
-            params: r#"{"item":id,"path":str}"#,
+            params: r#"{"item":id,"path":str,"confirmScriptSameFootage":bool=false,"alignTimecode":bool=false}"#,
             enabled: always,
             run: |s, p| {
                 let mut q = p.clone();
@@ -934,7 +934,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Relink Moved Media",
             menu: &[],
             shortcut: None,
-            params: r#"{"from":str,"to":str}|{"folder":str} + match options"#,
+            params: r#"{"from":str,"to":str,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?,"alignTimecode":bool=false}|{"folder":str,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?,"alignTimecode":bool=false}"#,
             enabled: always,
             run: auto_relink,
             journal: true,
@@ -945,7 +945,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Search for Media",
             menu: &[],
             shortcut: None,
-            params: r#"{"folder":str,"item":id?,"exactName":bool=true}"#,
+            params: r#"{"folder":str,"item":id?,"exactName":bool=true,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
             enabled: always,
             run: |s, p| search(s, p),
             journal: false,
@@ -956,7 +956,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Make Offline…",
             menu: &["File"],
             shortcut: None,
-            params: r#"{"items":[id]?,"deleteFiles":bool=false}"#,
+            params: r#"{"items":[id]?|"item":id?,"deleteFiles":bool=false}"#,
             enabled: |s| {
                 let any = s
                     .state

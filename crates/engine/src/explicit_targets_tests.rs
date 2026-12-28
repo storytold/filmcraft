@@ -101,8 +101,8 @@ fn clip_commands_take_explicit_clips_without_a_selection() {
     assert!(clip(&s, a.id).unwrap().enabled);
     s.execute("edit.redo", json!({})).unwrap();
     assert!(!clip(&s, a.id).unwrap().enabled);
-    // `clip.enable` documents `clips` only: a key it does not document is not a named target
-    assert_eq!(disabled(s.execute("clip.enable", json!({"clip": a.id.0}))), "no clips selected");
+    // `clip.audioGain` documents `clips` only: a key it does not document is not a named target
+    assert_eq!(disabled(s.execute("clip.audioGain", json!({"clip": au.id.0, "mode": "set", "db": -6.0}))), "no clips selected");
     // Paste Attributes: naming the clips lifts only the selection condition, not the clipboard one
     assert_eq!(disabled(s.execute("edit.pasteAttributes", json!({"clips": [b.id.0]}))), "copy a clip first");
     s.execute("timeline.select", json!({"clips": [a.id.0]})).unwrap();

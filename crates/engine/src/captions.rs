@@ -751,7 +751,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Add Caption at Playhead",
             &["Sequence", "Captions"],
             Some("Cmd+Alt+C"),
-            r#"{"track":id|"C1"?,"text":str?,"time":ticks?,"seconds":f64?,"durationSeconds":f64=3}"#,
+            r#"{"track":id|"C1"?,"text":str?,"time":ticks?|"frame":i64?|"timecode":str?,"seconds":f64?,"durationSeconds":f64=3}"#,
             has_seq,
             |s, p| {
                 // a caption track is created when the sequence has none
@@ -774,23 +774,31 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"caption": id.0}))
             },
         ),
-        spec("captions.split", "Split Caption", &[], None, r#"{"caption":id?,"time":ticks?}"#, has_captions, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
-            let explicit = u64_p(p, "caption").map(ClipId);
-            let ids = s.edit_sequence("Split Caption", |q, ctx, st| {
-                let ids = match explicit {
-                    Some(c) => vec![edit::captions::split_caption(q, c, t, ctx)?],
-                    None => edit::captions::split_captions_at(q, &[], t, ctx),
-                };
-                if ids.is_empty() {
-                    return Err(edit::EditError::Nothing.into());
-                }
-                st.caption_selection = ids.clone();
-                Ok(ids)
-            })?;
-            Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
-        }),
-        spec("captions.merge", "Merge Captions", &[], None, r#"{"captions":[id]?}"#, has_captions, |s, p| {
+        spec(
+            "captions.split",
+            "Split Caption",
+            &[],
+            None,
+            r#"{"caption":id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
+            has_captions,
+            |s, p| {
+                let t = time_p(s, p, "").unwrap_or(s.playhead());
+                let explicit = u64_p(p, "caption").map(ClipId);
+                let ids = s.edit_sequence("Split Caption", |q, ctx, st| {
+                    let ids = match explicit {
+                        Some(c) => vec![edit::captions::split_caption(q, c, t, ctx)?],
+                        None => edit::captions::split_captions_at(q, &[], t, ctx),
+                    };
+                    if ids.is_empty() {
+                        return Err(edit::EditError::Nothing.into());
+                    }
+                    st.caption_selection = ids.clone();
+                    Ok(ids)
+                })?;
+                Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+            },
+        ),
+        spec("captions.merge", "Merge Captions", &[], None, r#"{"captions":[id]?|"caption":id?}"#, has_captions, |s, p| {
             let ids = caption_ids(s, p);
             let id = s.edit_sequence("Merge Captions", |q, _, st| {
                 let id = edit::captions::merge_captions(q, &ids)?;
@@ -799,26 +807,34 @@ pub fn commands() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"caption": id.0}))
         }),
-        spec("captions.setText", "Edit Caption Text", &[], None, r#"{"caption":id?,"text":str?,"speaker":str|null?}"#, has_captions, |s, p| {
-            let id = one_caption(s, p, "captions.setText")?;
-            let text = str_p(p, "text").map(str::to_string);
-            let speaker: Option<Option<String>> = match p.get("speaker") {
-                None => None,
-                Some(Value::Null) => Some(None),
-                Some(v) => Some(v.as_str().map(str::to_string)),
-            };
-            if text.is_none() && speaker.is_none() {
-                return Err(bad("captions.setText", "need `text` or `speaker`"));
-            }
-            s.edit_sequence("Edit Caption", |q, _, _| Ok(edit::captions::set_caption(q, id, text.as_deref(), speaker.as_ref().map(|o| o.as_deref()))?))?;
-            Ok(Value::Null)
-        }),
+        spec(
+            "captions.setText",
+            "Edit Caption Text",
+            &[],
+            None,
+            r#"{"caption":id?|"captions":[id]? (the first only),"text":str?,"speaker":str|null?}"#,
+            has_captions,
+            |s, p| {
+                let id = one_caption(s, p, "captions.setText")?;
+                let text = str_p(p, "text").map(str::to_string);
+                let speaker: Option<Option<String>> = match p.get("speaker") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(v) => Some(v.as_str().map(str::to_string)),
+                };
+                if text.is_none() && speaker.is_none() {
+                    return Err(bad("captions.setText", "need `text` or `speaker`"));
+                }
+                s.edit_sequence("Edit Caption", |q, _, _| Ok(edit::captions::set_caption(q, id, text.as_deref(), speaker.as_ref().map(|o| o.as_deref()))?))?;
+                Ok(Value::Null)
+            },
+        ),
         spec(
             "captions.setTimes",
             "Set Caption In/Out",
             &[],
             None,
-            r#"{"caption":id?,"startTime|startFrame|startSeconds|startTimecode":…,"endTime|endFrame|endSeconds|endTimecode":…}"#,
+            r#"{"caption":id?|"captions":[id]? (the first only),"startTime":ticks|"startFrame":i64|"startSeconds":f64|"startTimecode":str,"endTime":ticks|"endFrame":i64|"endSeconds":f64|"endTimecode":str}"#,
             has_captions,
             |s, p| {
                 let id = one_caption(s, p, "captions.setTimes")?;
@@ -834,58 +850,74 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"start": start.0, "end": end.0}))
             },
         ),
-        spec("captions.trim", "Trim Caption", &[], None, r#"{"caption":id,"edge":"in|out","delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
-            let id = one_caption(s, p, "captions.trim")?;
-            let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-            let d = delta_p(s, p).ok_or_else(|| bad("captions.trim", "need `delta` or `deltaFrames`"))?;
-            let applied = s.edit_sequence("Trim Caption", |q, ctx, _| Ok(edit::captions::trim_caption(q, id, edge, d, ctx)?))?;
-            Ok(json!({"applied": applied.0}))
-        }),
-        spec("captions.move", "Move Captions", &[], None, r#"{"captions":[id]?,"delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
+        spec(
+            "captions.trim",
+            "Trim Caption",
+            &[],
+            None,
+            r#"{"caption":id|"captions":[id] (the first only),"edge":"in|out","delta":ticks|"deltaFrames":i64}"#,
+            has_captions,
+            |s, p| {
+                let id = one_caption(s, p, "captions.trim")?;
+                let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
+                let d = delta_p(s, p).ok_or_else(|| bad("captions.trim", "need `delta` or `deltaFrames`"))?;
+                let applied = s.edit_sequence("Trim Caption", |q, ctx, _| Ok(edit::captions::trim_caption(q, id, edge, d, ctx)?))?;
+                Ok(json!({"applied": applied.0}))
+            },
+        ),
+        spec("captions.move", "Move Captions", &[], None, r#"{"captions":[id]?|"caption":id?,"delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
             let ids = caption_ids(s, p);
             let d = delta_p(s, p).ok_or_else(|| bad("captions.move", "need `delta` or `deltaFrames`"))?;
             let applied = s.edit_sequence("Move Captions", |q, _, _| Ok(edit::captions::move_captions(q, &ids, d)?))?;
             Ok(json!({"applied": applied.0}))
         }),
-        spec("captions.duplicate", "Duplicate Captions", &[], None, r#"{"captions":[id]?,"delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
-            // Option-drag in the Timeline: copies `delta` later (or earlier) on their own
-            // tracks, overwriting what is there; the originals stay
-            let mut ids = caption_ids(s, p);
-            // each caption is copied once, however often it is named
-            let mut seen = std::collections::HashSet::new();
-            ids.retain(|id| seen.insert(*id));
-            if ids.is_empty() {
-                return Err(EngineError::Edit(edit::EditError::Nothing));
-            }
-            let d = delta_p(s, p).ok_or_else(|| bad("captions.duplicate", "need `delta` or `deltaFrames`"))?;
-            let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let mut by_track: Vec<(TrackId, Vec<filmcraft_project::Caption>)> = Vec::new();
-            for id in &ids {
-                let (tid, c) = q.find_caption(*id).ok_or(EngineError::Edit(edit::EditError::NoItem(*id)))?;
-                match by_track.iter_mut().find(|(t, _)| *t == tid) {
-                    Some((_, v)) => v.push(c.clone()),
-                    None => by_track.push((tid, vec![c.clone()])),
+        spec(
+            "captions.duplicate",
+            "Duplicate Captions",
+            &[],
+            None,
+            r#"{"captions":[id]?|"caption":id?,"delta":ticks|"deltaFrames":i64}"#,
+            has_captions,
+            |s, p| {
+                // Option-drag in the Timeline: copies `delta` later (or earlier) on their own
+                // tracks, overwriting what is there; the originals stay
+                let mut ids = caption_ids(s, p);
+                // each caption is copied once, however often it is named
+                let mut seen = std::collections::HashSet::new();
+                ids.retain(|id| seen.insert(*id));
+                if ids.is_empty() {
+                    return Err(EngineError::Edit(edit::EditError::Nothing));
                 }
-            }
-            // never before the start of the sequence
-            let earliest = by_track.iter().flat_map(|(_, v)| v.iter().map(|c| c.start)).min().unwrap_or_default();
-            let d = d.max(-earliest);
-            if d == Tick::ZERO {
-                return Err(EngineError::Edit(edit::EditError::Nothing));
-            }
-            let new = s.edit_sequence("Duplicate Captions", |q, ctx, st| {
-                let mut new = Vec::new();
-                for (tid, caps) in &by_track {
-                    let moved: Vec<_> = caps.iter().map(|c| filmcraft_project::Caption { start: c.start + d, ..c.clone() }).collect();
-                    new.extend(edit::captions::overwrite_captions(q, *tid, &moved, ctx)?);
+                let d = delta_p(s, p).ok_or_else(|| bad("captions.duplicate", "need `delta` or `deltaFrames`"))?;
+                let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                let mut by_track: Vec<(TrackId, Vec<filmcraft_project::Caption>)> = Vec::new();
+                for id in &ids {
+                    let (tid, c) = q.find_caption(*id).ok_or(EngineError::Edit(edit::EditError::NoItem(*id)))?;
+                    match by_track.iter_mut().find(|(t, _)| *t == tid) {
+                        Some((_, v)) => v.push(c.clone()),
+                        None => by_track.push((tid, vec![c.clone()])),
+                    }
                 }
-                st.caption_selection = new.clone();
-                st.selection.clear();
-                Ok(new)
-            })?;
-            Ok(json!({"captions": new.iter().map(|c| c.0).collect::<Vec<_>>(), "delta": d.0}))
-        }),
-        spec("captions.delete", "Delete Captions", &[], None, r#"{"captions":[id]?,"ripple":bool=false}"#, has_captions, |s, p| {
+                // never before the start of the sequence
+                let earliest = by_track.iter().flat_map(|(_, v)| v.iter().map(|c| c.start)).min().unwrap_or_default();
+                let d = d.max(-earliest);
+                if d == Tick::ZERO {
+                    return Err(EngineError::Edit(edit::EditError::Nothing));
+                }
+                let new = s.edit_sequence("Duplicate Captions", |q, ctx, st| {
+                    let mut new = Vec::new();
+                    for (tid, caps) in &by_track {
+                        let moved: Vec<_> = caps.iter().map(|c| filmcraft_project::Caption { start: c.start + d, ..c.clone() }).collect();
+                        new.extend(edit::captions::overwrite_captions(q, *tid, &moved, ctx)?);
+                    }
+                    st.caption_selection = new.clone();
+                    st.selection.clear();
+                    Ok(new)
+                })?;
+                Ok(json!({"captions": new.iter().map(|c| c.0).collect::<Vec<_>>(), "delta": d.0}))
+            },
+        ),
+        spec("captions.delete", "Delete Captions", &[], None, r#"{"captions":[id]?|"caption":id?,"ripple":bool=false}"#, has_captions, |s, p| {
             let ids = caption_ids(s, p);
             delete(s, &ids, bool_p(p, "ripple").unwrap_or(false))
         }),
@@ -923,7 +955,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
             },
         ),
-        spec("captions.goTo", "Go to Caption", &[], None, r#"{"caption":id}"#, has_captions, |s, p| {
+        spec("captions.goTo", "Go to Caption", &[], None, r#"{"caption":id|"captions":[id] (the first only)}"#, has_captions, |s, p| {
             let id = one_caption(s, p, "captions.goTo")?;
             let start = s.active_sequence().and_then(|q| q.find_caption(id)).map(|(_, c)| c.start).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
             s.set_playhead(start);
