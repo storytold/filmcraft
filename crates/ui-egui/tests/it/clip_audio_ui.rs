@@ -229,3 +229,168 @@ fn volume_keyframes_on_the_timeline() {
     d.click(&format!("{id}.kf.0.delete"));
     assert_eq!(d.level(pair.audio).1, keys[1..]);
 }
+
+/// Seconds as the engine's ticks.
+fn ticks(seconds: f64) -> i64 {
+    filmcraft_time::Tick::from_seconds_f64(seconds).0
+}
+
+impl Driver {
+    /// Three audio clips of 4 s, all selected: one on A1 and one on A2 from the sequence's start, the last on A1 from
+    /// 10 s on, with the playhead at 2 s. The view shows them all.
+    fn three_clips() -> (Self, [u64; 3]) {
+        let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0))));
+        let seq = d.exec("sequence.inspect", json!({}));
+        let item = seq["audio"][0]["items"][0]["item"].clone();
+        d.exec("edit.selectAll", json!({}));
+        d.exec("edit.clear", json!({}));
+        for (track, at) in [("A1", 0.0), ("A2", 0.0), ("A1", 10.0)] {
+            d.exec("timeline.place", json!({"item": item, "track": track, "time": ticks(at), "sourceIn": 0, "duration": ticks(4.0), "video": false}));
+        }
+        let seq = d.exec("sequence.inspect", json!({}));
+        let clip = |track: usize, n: usize| seq["audio"][track]["items"][n]["clip"].as_u64().unwrap();
+        let clips = [clip(0, 0), clip(1, 0), clip(0, 1)];
+        d.exec("timeline.select", json!({"clips": clips}));
+        d.exec("playhead.set", json!({"seconds": 2.0}));
+        d.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 60.0, "scroll": 0.0}}));
+        d.frames(3);
+        (d, clips)
+    }
+    /// Gives `clip` volume keyframes at these seconds of its media, each at its level (dB).
+    fn keys(&mut self, clip: u64, keys: &[(f64, f64)]) {
+        let start = self.item(clip).start.0;
+        for (at, level) in keys {
+            self.exec("effects.addKeyframe", json!({"clip": clip, "effect": "volume", "param": "level", "time": start + ticks(*at), "value": level}));
+        }
+        self.frames(2);
+    }
+    /// Drags the volume line of `clip` `up` points with Shift held, at `share` of its width.
+    fn shift_drag(&mut self, clip: u64, share: f64, up: f64) {
+        let (body, line) = (self.rect(&format!("timeline.clip.{clip}")), self.rect(&format!("timeline.clip.{clip}.volume")));
+        let (x, y) = (body[0] + body[2] * share, centre(line).1);
+        self.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y - up}, "steps": 6, "modifiers": {"shift": true}}));
+        self.frames(3);
+    }
+    fn selected(&self) -> Vec<u64> {
+        let mut clips: Vec<u64> = self.harness.state().session.state.selection.iter().map(|c| c.0).collect();
+        clips.sort_unstable();
+        clips
+    }
+}
+
+/// A Shift drag of one selected clip's volume line moves the volume of every selected audio clip by the same decibels,
+/// as one undo step, and leaves the selection as it was. Without Shift only the dragged clip moves.
+#[test]
+fn a_shift_drag_moves_the_volume_of_every_selected_clip() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    let by = after[0] - before[0];
+    assert!(by < -1.0, "{before:?} to {after:?}");
+    for (a, b) in after.iter().zip(before) {
+        assert!((a - b - by).abs() < 1e-6, "all by the same: {before:?} to {after:?}");
+    }
+    let mut all = clips.to_vec();
+    all.sort_unstable();
+    assert_eq!(d.selected(), all);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(levels(&d), before, "one undo step");
+
+    let line = d.rect(&format!("timeline.clip.{}.volume", clips[0]));
+    d.drag((line[0] + line[2] * 0.75, centre(line).1), (0.0, 10.0));
+    let alone = levels(&d);
+    assert!(alone[0] < before[0] - 1.0 && alone[1..] == before[1..], "{before:?} to {alone:?}");
+}
+
+/// A selected clip on a locked track keeps its level: the Shift drag moves the other selected clips without it.
+#[test]
+fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    d.exec("timeline.setTrack", json!({"track": "A2", "locked": true}));
+    d.frames(2);
+    assert!(d.selected().contains(&clips[1]), "premise: the clip on the locked track is still selected");
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    let by = after[0] - before[0];
+    assert!(by < -1.0 && (after[2] - before[2] - by).abs() < 1e-6, "the unlocked clips move together: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the locked track's clip stays");
+}
+
+/// Clips with volume keyframes move at the playhead, wherever the line was grabbed: the keyframe on the playhead, or
+/// the two around it. A clip the playhead is not on moves as a whole.
+#[test]
+fn a_shift_drag_moves_the_keyframes_at_the_playhead() {
+    let (mut d, clips) = Driver::three_clips();
+    d.keys(clips[0], &[(0.5, 0.0), (1.0, -3.0), (3.0, -6.0), (3.5, 0.0)]);
+    let playhead = d.harness.state().session.playhead().seconds();
+    d.keys(clips[1], &[(1.0, 0.0), (playhead, -4.0), (3.0, 0.0)]);
+    d.keys(clips[2], &[(1.0, -2.0), (3.0, -8.0)]);
+    d.frames(2);
+    let keys = |d: &Driver| clips.map(|c| d.level(c).1);
+    let before = keys(&d);
+    // the stretch before the first keyframe, away from the playhead
+    d.shift_drag(clips[0], 0.05, -10.0);
+    let after = keys(&d);
+    let moved: Vec<Vec<f64>> = after.iter().zip(&before).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.1 - b.1).collect()).collect();
+    let by = moved[0][1];
+    assert!(by < -1.0, "{moved:?}");
+    let want = [vec![0.0, by, by, 0.0], vec![0.0, by, 0.0], vec![by, by]];
+    for (got, want) in moved.iter().zip(&want) {
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "{moved:?} for {want:?}");
+    }
+    let times = |keys: &[Vec<(i64, f64)>; 3]| keys.clone().map(|k| k.iter().map(|k| k.0).collect::<Vec<_>>());
+    assert_eq!(times(&after), times(&before), "no keyframe moves in time");
+
+    d.exec("edit.undo", json!({}));
+    assert_eq!(keys(&d), before, "one undo step");
+
+    // a keyframe grabbed with Shift moves the others too, and only up and down
+    let key = centre(d.rect(&format!("timeline.clip.{}.volume.kf.1", clips[1])));
+    d.ok("ui.drag", json!({"from": {"x": key.0, "y": key.1}, "to": {"x": key.0 + 40.0, "y": key.1 + 10.0}, "steps": 6, "modifiers": {"shift": true}}));
+    d.frames(3);
+    let after = keys(&d);
+    assert!(after[1][1].1 < before[1][1].1 - 1.0 && after[0][1].1 < before[0][1].1 - 1.0, "{before:?} to {after:?}");
+    assert_eq!(times(&after), times(&before));
+}
+
+/// The clips keep their distance in decibels: they all stop where the loudest reaches the top of the range, and one
+/// that is already at the bottom does not hold the others up there.
+#[test]
+fn a_shift_drag_stops_all_clips_where_one_reaches_the_end_of_the_range() {
+    let (mut d, clips) = Driver::three_clips();
+    let set = |d: &mut Driver, clip: u64, db: f64| {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": db}));
+    };
+    set(&mut d, clips[1], 14.0);
+    d.shift_drag(clips[0], 0.75, 14.0);
+    assert_eq!(clips.map(|c| d.level(c).0), [1.0, 15.0, 1.0]);
+    d.exec("edit.undo", json!({}));
+
+    set(&mut d, clips[1], -96.0);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let [dragged, silent, other] = clips.map(|c| d.level(c).0);
+    assert!(dragged < -1.0 && dragged == other && silent == -96.0, "{dragged} {silent} {other}");
+}
+
+/// A keyframe trimmed off the clip still shapes its line, so beside the playhead it moves too: the level there changes
+/// by as much as the other clips'.
+#[test]
+fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
+    let (mut d, clips) = Driver::three_clips();
+    d.keys(clips[0], &[(0.5, 0.0), (1.0, 0.0), (3.0, -6.0)]);
+    d.exec("timeline.trim", json!({"clip": clips[0], "edge": "out", "delta": -ticks(1.5)}));
+    d.frames(2);
+    let keys = |d: &Driver| d.level(clips[0]).1.iter().map(|k| k.1).collect::<Vec<_>>();
+    let (before, still) = (keys(&d), d.level(clips[1]).0);
+    assert_eq!(before.len(), 3, "premise: the keyframe is kept");
+    d.shift_drag(clips[1], 0.75, -10.0);
+    let by = d.level(clips[1]).0 - still;
+    let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
+    assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
+}

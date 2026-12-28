@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use filmcraft_bitstream::{BitWriter, escape_rbsp, unescape_rbsp};
 use filmcraft_color::{ColorInfo, ColorSpace, Matrix, Primaries, Range, Transfer};
-use filmcraft_isobmff::{Av1Config, AvcConfig, Brand, CodecConfig, HevcConfig, HevcNalArray, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_isobmff::{Av1Config, AvcConfig, CodecConfig, HevcConfig, HevcNalArray, SampleEntry};
 use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_media::MediaSource;
 
 use crate::stream_color::{ColorCodes, MAX_SAMPLE_BYTES, from_codec_config, resolve, stated_by_stream};
+use crate::tests::one_sample_mp4;
 
 /// The video signal description of a VUI: (colour_primaries, transfer_characteristics,
 /// matrix_coefficients) when `colour_description_present_flag` is set, and the range flag.
@@ -201,14 +202,6 @@ fn hevc(sps: Vec<u8>) -> CodecConfig {
 
 fn av1(obus: Vec<u8>) -> CodecConfig {
     CodecConfig::Av1(Av1Config { high_bitdepth: true, chroma_subsampling_x: true, chroma_subsampling_y: true, config_obus: obus, ..Default::default() })
-}
-
-/// An MP4 of one `entry` track holding the one sample `data`.
-fn one_sample_mp4(entry: SampleEntry, data: &[u8]) -> Arc<[u8]> {
-    let mut mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).expect("writer");
-    let t = mux.add_track(TrackConfig::new(entry, 30)).expect("track");
-    mux.write_sample(t, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
-    mux.finish().expect("finish").into_inner().into()
 }
 
 /// A Matroska file of one 30 fps H.264, HEVC or AV1 track described by `codec`, which `set`

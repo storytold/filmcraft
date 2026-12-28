@@ -37,6 +37,11 @@ impl Driver {
         wait_for(&format!("{key:?} to be rendered"), Duration::from_millis(5), || self.harness.state().frames.is_ready(&key));
     }
 
+    /// Wait (without a UI pass) until the frame workers have finished every job asked for so far.
+    fn workers_idle(&self) {
+        wait_for("the frame workers to finish their jobs", Duration::from_millis(5), || self.harness.state().frames.pending_jobs() == 0);
+    }
+
     /// The Program monitor at rest: the picture of the frame due is on screen.
     fn settled(&mut self) -> FrameKey {
         let mut shown = None;
@@ -319,8 +324,7 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
     d.harness.state_mut().play(1.0);
     let mut frames = std::collections::BTreeSet::new();
     let mut newest = at_rest.revision;
-    // Drag for up to ten seconds of playback. Keep yielding to the real frame workers
-    // between changes, even when the host is slower than the simulated transport.
+    // Drag for up to ten seconds of playback.
     for i in 0..600 {
         // one change and one UI pass, as a mouse move while dragging the value
         d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": (i % 30) as f64}));
@@ -330,8 +334,39 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
         if frames.len() >= 5 && newest > at_rest.revision {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        // Let the workers finish what this pass asked for before the next change: a change drops
+        // the queued jobs of the revision before and cancels the ones still rendering, so a host
+        // whose UI pass is slower than one frame render (the coverage build) would never show a
+        // frame. A fixed sleep only guessed at that time; the workers' own idle state is the signal.
+        d.workers_idle();
     }
     assert!(frames.len() >= 5, "the picture kept playing during the drag: frames shown {frames:?}");
     assert!(newest > at_rest.revision, "the picture showed the dragged value, not only the one from before");
+}
+
+/// #1673: a change made while a worker is still rendering the revision before it (the next pass of
+/// a drag, on a host where a UI pass is slower than a frame render) does not stop the Program
+/// monitor: the frame of the newest change is rendered and shown. The drag test waits for the
+/// workers between changes, so this is the case that keeps the overtaking path covered.
+#[test]
+fn a_change_made_while_a_frame_renders_is_shown() {
+    let mut d = Driver::demo();
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "crop"}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let at_rest = d.settled();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 5.0}));
+    let first = d.due(at_rest);
+    assert_ne!(first.revision, at_rest.revision, "each change is a new revision");
+    // the worker has taken the first frame (or finished it): change again without waiting for it
+    wait_for("a worker to take the frame", Duration::from_micros(50), || d.harness.state().frames.queue_len() == 0);
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 6.0}));
+    let due = d.due(at_rest);
+    assert!(due.revision > first.revision, "the second change is a new revision: first {first:?}, second {due:?}");
+    // the picture moves on past the frame at rest before it settles on the newest change
+    wait_for("the Program monitor to show a frame of a change", Duration::from_millis(5), || {
+        d.frames(1);
+        d.harness.state().program_picture().is_some_and(|k| k.revision > at_rest.revision)
+    });
+    assert_eq!(d.settled().revision, due.revision, "the picture moved on to the newest change");
 }

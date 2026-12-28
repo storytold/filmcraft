@@ -125,7 +125,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
         let body = ui.available_rect_before_wrap();
-        match tab_of(&app.ui.text_tab) {
+        let tab = tab_of(&app.ui.text_tab);
+        if tab != TextTab::Graphics {
+            graphics::track_selection(app, ui);
+        }
+        match tab {
             TextTab::Captions => captions::show(app, ui, body),
             TextTab::Transcript => transcript::show(app, ui, body),
             TextTab::Graphics => graphics::show(app, ui, body),

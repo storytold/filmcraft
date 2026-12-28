@@ -1,6 +1,9 @@
 //! Exercise the actual resident output and its lazy CPU fallback with B-frames and a seek.
 
-use filmcraft_codecs::{VideoDecoder, hw::NalStreamInfo};
+use filmcraft_codecs::{
+    VideoDecoder,
+    hw::{NalStreamInfo, StreamInfo},
+};
 use filmcraft_frame::{PixelData, with_resident_nv12};
 use wgpu::{Backends, DeviceDescriptor, Instance, InstanceDescriptor};
 
@@ -67,8 +70,8 @@ fn h264_4k_nvdec_feeds_vulkan_plane_textures_without_host_pixels() {
     .expect("4K H.264 fixture");
     let stream = fixtures::read_stream(&path);
     let info = NalStreamInfo::from_entry(&stream.entry).unwrap().unwrap();
-    let mut reference = NvDecoder::new(info.clone()).expect("NVDEC reference");
-    let mut candidate = NvDecoder::new(info).expect("NVDEC Vulkan candidate");
+    let mut reference = NvDecoder::new(StreamInfo::Nal(info.clone())).expect("NVDEC reference");
+    let mut candidate = NvDecoder::new(StreamInfo::Nal(info)).expect("NVDEC Vulkan candidate");
     let second_key = stream.sync.iter().enumerate().skip(1).find(|(_, sync)| **sync).expect("second GOP").0;
     for start in [0, second_key] {
         let samples = &stream.samples[start..];

@@ -15,6 +15,7 @@ pub mod blend;
 pub mod color_match;
 pub mod colorman;
 pub mod effects;
+mod exact;
 pub mod flow;
 pub mod gpufx;
 pub mod graphic_clip;
@@ -45,6 +46,7 @@ use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackIt
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
+pub use exact::ExactSources;
 pub use image::Image;
 
 /// Resolves project items to media sources (the engine owns the media pool).
@@ -282,14 +284,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             };
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
-            let p = tr.progress(t) as f32;
-            // Reverse plays the transition backwards (e.g. an iris closing on the outgoing clip)
-            // while still going from A to B.
-            let mixed = if tr.reverse {
-                transitions::apply_scaled(&tr.effect, &lb, &la, 1.0 - p, opts.scale)
-            } else {
-                transitions::apply_scaled(&tr.effect, &la, &lb, p, opts.scale)
-            };
+            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale);
             blend::composite(canvas.get(), &mixed, 1.0, bl);
             continue;
         }

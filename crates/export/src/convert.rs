@@ -52,6 +52,42 @@ pub fn to_yuv444_10(rgba: &[u8], hdr: Option<&[f32]>, w: usize, h: usize, m: Mat
     }
 }
 
+/// BT.709 limited-range 8-bit 4:2:2 planes from straight RGBA8, with horizontal chroma averaging.
+/// The raw-video encoder supplies exact-sized planes and an even width.
+pub fn rgba_to_yuv422_8(rgba: &[u8], w: usize, h: usize, y: &mut [u16], cb: &mut [u16], cr: &mut [u16]) {
+    let cw = w / 2;
+    debug_assert!(rgba.len() >= w * h * 4);
+    for row in 0..h {
+        let src = &rgba[row * w * 4..(row + 1) * w * 4];
+        let yr = &mut y[row * w..(row + 1) * w];
+        let cbr = &mut cb[row * cw..(row + 1) * cw];
+        let crr = &mut cr[row * cw..(row + 1) * cw];
+        let rgb = |x: usize| (src[x * 4] as f32 / 255.0, src[x * 4 + 1] as f32 / 255.0, src[x * 4 + 2] as f32 / 255.0);
+        for cx in 0..cw {
+            let (a, b) = (cx * 2, cx * 2 + 1);
+            let (r0, g0, b0) = rgb(a);
+            let (r1, g1, b1) = rgb(b);
+            let (y0, y1) = (0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0, 0.2126 * r1 + 0.7152 * g1 + 0.0722 * b1);
+            let u = ((b0 - y0) + (b1 - y1)) * 0.5 / 1.8556;
+            let v = ((r0 - y0) + (r1 - y1)) * 0.5 / 1.5748;
+            cbr[cx] = (128.0 + 224.0 * u).round().clamp(1.0, 254.0) as u16;
+            yr[a] = (16.0 + 219.0 * y0).round().clamp(1.0, 254.0) as u16;
+            crr[cx] = (128.0 + 224.0 * v).round().clamp(1.0, 254.0) as u16;
+            yr[b] = (16.0 + 219.0 * y1).round().clamp(1.0, 254.0) as u16;
+        }
+    }
+}
+
+/// Straight 24-bit RGB from straight RGBA8 (the alpha channel is dropped), rows tight.
+pub fn rgba_to_rgb24(rgba: &[u8], w: usize, h: usize, out: &mut Vec<u8>) {
+    debug_assert!(rgba.len() >= w * h * 4);
+    out.clear();
+    out.reserve(w * h * 3);
+    for p in rgba.as_chunks::<4>().0.iter().take(w * h) {
+        out.extend_from_slice(&p[..3]);
+    }
+}
+
 /// BT.709 limited-range 10-bit 4:2:2 from straight RGBA8 (chroma averaged horizontally).
 pub fn rgba_to_yuv422_10(rgba: &[u8], w: usize, h: usize, y: &mut [u16], cb: &mut [u16], cr: &mut [u16]) {
     let cw = w.div_ceil(2);

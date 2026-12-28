@@ -99,8 +99,8 @@ impl FontFetcher for BrowserFetcher {
     }
 }
 
-/// GET `url` (relative to the page) with Subresource Integrity `integrity`, aborted after
-/// `timeout_ms`.
+/// GET `url` (resolved by [`crate::asset_url`]) with Subresource Integrity `integrity`, aborted
+/// after `timeout_ms`.
 async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("no window")?;
     let abort = web_sys::AbortController::new().map_err(js)?;
@@ -116,7 +116,8 @@ async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<
     };
     let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(on_timeout.as_ref().unchecked_ref(), timeout_ms).map_err(js)?;
     let result = async {
-        let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await.map_err(js)?.dyn_into().map_err(js)?;
+        let response: web_sys::Response =
+            JsFuture::from(window.fetch_with_str_and_init(&crate::asset_url(url), &init)).await.map_err(js)?.dyn_into().map_err(js)?;
         if !response.ok() {
             return Err(format!("HTTP {} for {url}", response.status()));
         }

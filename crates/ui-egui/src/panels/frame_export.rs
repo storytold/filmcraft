@@ -1,6 +1,7 @@
 //! Export a captured monitor frame.
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
+use craft::timeline::{TimeFormat, format_time};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
@@ -8,6 +9,28 @@ use craft::ui::runtime::memory::{Lifetime, SaveKey};
 use craft::ui::runtime::requests::PathKind;
 use filmcraft_engine::keyboard::{FrameExportTarget, StillFormat, frame_export_target};
 use serde_json::{Value, json};
+
+fn chosen_folder_id() -> egui::Id {
+    egui::Id::unique("frame-export-folder")
+}
+
+/// Where Export Frame saves when no folder was chosen: the Default Output Folder preference, else beside the
+/// project, or in the home folder for a project that has never been saved (#2211).
+fn default_folder(app: &FilmcraftApp) -> String {
+    if cfg!(target_arch = "wasm32") {
+        "/exports".into()
+    } else if let Some(dir) = filmcraft_engine::export_tools::configured_export_dir(&app.session) {
+        dir.to_string_lossy().into_owned()
+    } else {
+        app.session
+            .path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent())
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| app.session.services.home_dir())
+            .unwrap_or_else(|| ".".into())
+    }
+}
 
 fn clean(name: &str) -> String {
     name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect()
@@ -23,23 +46,18 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
         let sequence = app.session.project.sequence(target.item).ok_or("Program sequence is unavailable")?;
         (sequence.settings.frame_rate, sequence.settings.drop_frame)
     };
-    let timecode = filmcraft_time::format_time(target.time, rate, drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
+    let display = app.session.active_sequence().map(|sequence| sequence.settings.display).unwrap_or_default();
+    let format = TimeFormat::timecode(rate).drop_frame(drop_frame).display(display);
+    let frame_time = format_time(target.time, &format);
     if target.source {
         app.stop_source();
     } else if app.playback.playing {
         app.stop();
     }
-    let folder = if cfg!(target_arch = "wasm32") {
-        "/exports".into()
-    } else {
-        app.session
-            .path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).parent())
-            .map(|p| p.to_string_lossy().into_owned())
-            .or_else(|| app.session.services.home_dir())
-            .unwrap_or_else(|| ".".into())
-    };
+    // A folder chosen in an earlier export is reused for the session; otherwise the dialog opens at the default,
+    // which follows the Default Output Folder preference.
+    let default_folder = default_folder(app);
+    let folder = ctx.data(|m| m.get_temp::<String>(chosen_folder_id())).unwrap_or_else(|| default_folder.clone());
     let name = if target.source { std::path::Path::new(&target.name).file_stem().and_then(|s| s.to_str()).unwrap_or(&target.name) } else { &target.name };
     let name = clean(name);
     let can_browse = craft::host::Host::try_of_ctx(ctx).is_some_and(|host| {
@@ -64,7 +82,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .resets(["depth"])
             .not_remembered(),
             depth,
-            Param::new("path", tl!("Path"), ParamKind::text(folder.clone())).browse(PathKind::Folder).browse_enabled(can_browse).remembered_text(),
+            Param::new("path", tl!("Path"), ParamKind::text(folder.clone())).browse(PathKind::Folder).browse_enabled(can_browse).not_remembered(),
             Param::new("import", tl!("Import into project"), ParamKind::bool(false)).not_remembered(),
         ];
         let ready = !fields.text("name").unwrap_or(&name).trim().is_empty() && !fields.text("path").unwrap_or(&folder).trim().is_empty();
@@ -85,14 +103,16 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     form.set_notes(vec![
         format!("{} — {} × {}", if target.source { "Source" } else { "Program" }, target.width, target.height).into(),
         target.name.clone().into(),
-        format!("Frame time: {timecode}").into(),
+        format!("Frame time: {frame_time}").into(),
     ]);
     form.set_note_key(2, "exportFrame.timecode");
-    command_forms::open(app, ctx, form, Box::new(Owner { target }))
+    command_forms::open(app, ctx, form, Box::new(Owner { target, default_folder }))
 }
 
 struct Owner {
     target: FrameExportTarget,
+    /// The folder the dialog offered when nothing was chosen; a different folder is a choice to keep.
+    default_folder: String,
 }
 
 impl Owner {
@@ -120,6 +140,15 @@ impl Owner {
             Ok(exported) => {
                 app.ui.status = format!("Exported frame to {}", exported["path"].as_str().unwrap_or_default());
                 result.remember(ctx);
+                // Only a folder the user chose is reused; the default follows the preference.
+                let folder = result.fields.text("path").unwrap_or_default();
+                ctx.data_mut(|m| {
+                    if folder == self.default_folder {
+                        m.remove_temp::<String>(chosen_folder_id());
+                    } else {
+                        m.insert_temp(chosen_folder_id(), folder.to_owned());
+                    }
+                });
                 Accepted::Close
             }
             Err(e) => {

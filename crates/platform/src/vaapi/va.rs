@@ -170,8 +170,14 @@ pub fn displays_opened() -> usize {
     OPENED.load(Ordering::Relaxed)
 }
 
-/// The shared display, opened on first use.
+/// The shared display, opened on first use (after [`crate::driver_order`]'s order).
 fn shared() -> Result<Arc<Display>, String> {
+    let _ = crate::driver_order::ready();
+    open_shared()
+}
+
+/// [`shared`] without waiting for the driver order: only for that order itself.
+fn open_shared() -> Result<Arc<Display>, String> {
     let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(d) = shared.as_ref() {
         return Ok(d.clone());
@@ -374,6 +380,35 @@ fn formats(bits: u32) -> Result<(c_uint, u32, u32), String> {
     }
 }
 
+/// Whether a [`Session::on`] failure may mean the shared display stopped working, so trying
+/// again on a fresh display is worth opening one (see [`Session::new`]).
+///
+/// `on`'s failures are either plain messages of its own (no libva status: a bit depth it does
+/// not decode, a profile that does not decode to the stream's format, a size or surface count)
+/// or `Display::check` messages (`"<call>: <libva error> (<status>)"`). The plain ones and the
+/// unsupported profile / entrypoint / rt-format / resolution statuses are properties of the
+/// stream and the driver, which a fresh display would answer the same way, so they are not
+/// retried: opening a display is the expensive part (see [`SHARED`]). A libva call failing on
+/// the shared display with any other status may mean the display stopped working (a GPU
+/// reset). This classifier only sees [`Session::on`] failures: a failure to open the shared
+/// display returns from [`Session::new`] via `shared()?` before `on` is tried, so it never
+/// reaches here.
+fn fresh_display_may_help(error: &str) -> bool {
+    if [
+        ffi::VA_STATUS_ERROR_UNSUPPORTED_PROFILE,
+        ffi::VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT,
+        ffi::VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT,
+        ffi::VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED,
+    ]
+    .iter()
+    .any(|st| error.ends_with(&format!("({st:#x})")))
+    {
+        return false;
+    }
+    // `check` messages end in the status in hex; the plain messages above do not.
+    error.ends_with(')') && error.contains(": ")
+}
+
 impl Session {
     /// A decoder for the first of `profiles` the driver decodes (VLD, 4:2:0 of `geometry.bits`:
     /// 8 or 10), with `count` surfaces of `size` (coded luma samples); pictures read back are cut
@@ -383,9 +418,11 @@ impl Session {
         match Self::on(display.clone(), profiles, size, count, geometry) {
             Ok(s) => Ok(s),
             Err(first) => {
+                if !fresh_display_may_help(&first) {
+                    return Err(first);
+                }
                 // The shared display may have stopped working (a GPU reset): try a new one, and
-                // share that one from now on if it works. (A stream the driver does not take
-                // fails on both and costs the one extra display opening.)
+                // share that one from now on if it works.
                 let fresh = Arc::new(Display::open().map_err(|e| format!("{first}; a new display: {e}"))?);
                 let s = Self::on(fresh.clone(), profiles, size, count, geometry).map_err(|_| first)?;
                 replace_shared(&display, fresh);
@@ -467,13 +504,13 @@ impl Session {
 
     /// Decode one picture into `surface`: the picture parameters `pic`, the scaling matrices `iq`
     /// when given, and a parameter + data buffer per slice; the buffers made go into `buffers`.
-    fn decode_into<P, Q, S>(
+    fn decode_into<P, Q, S, D: AsRef<[u8]>>(
         &self,
         surface: VASurfaceID,
         buffers: &mut Vec<ffi::VABufferID>,
         pic: &P,
         iq: Option<&Q>,
-        slices: &[(S, Vec<u8>)],
+        slices: &[(S, D)],
     ) -> Result<(), String> {
         buffers.push(self.value_buffer(ffi::VAPictureParameterBufferType, pic)?);
         if let Some(iq) = iq {
@@ -481,6 +518,7 @@ impl Session {
         }
         let head = buffers.len();
         for (params, data) in slices {
+            let data = data.as_ref();
             buffers.push(self.value_buffer(ffi::VASliceParameterBufferType, params)?);
             buffers.push(self.buffer(ffi::VASliceDataBufferType, data.as_ptr().cast(), data.len())?);
         }
@@ -582,7 +620,7 @@ impl Session {
         if ptr.is_null() { Err("vaMapBuffer returned no data".into()) } else { Ok(()) }
     }
 
-    fn decode_picture<P, Q, S>(&mut self, target: usize, pic: &P, iq: Option<&Q>, slices: &[(S, Vec<u8>)]) -> Result<(), String> {
+    fn decode_picture<P, Q, S, D: AsRef<[u8]>>(&mut self, target: usize, pic: &P, iq: Option<&Q>, slices: &[(S, D)]) -> Result<(), String> {
         let surface = *self.surfaces.get(target).ok_or("surface out of range")?;
         let mut buffers = Vec::with_capacity(2 + 2 * slices.len());
         let decoded = self.decode_into(surface, &mut buffers, pic, iq, slices);
@@ -650,6 +688,59 @@ impl Accel for Session {
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
     ) -> Result<(), String> {
         self.decode_picture(target, pic, iq, slices)
+    }
+
+    /// Decode one VP9 picture: the frame header goes in `pic`, the frame data (uncompressed
+    /// header + partitions) goes in the slice buffers.
+    fn decode_vp9(&mut self, target: usize, pic: &ffi::VAPictureParameterBufferVP9, slices: &[(ffi::VASliceParameterBufferVP9, &[u8])]) -> Result<(), String> {
+        self.decode_picture(target, pic, None::<&ffi::VAIQMatrixBufferHEVC>, slices)
+    }
+
+    /// Decode one AV1 picture: the frame header goes in `pic`, the OBU data goes in the slice
+    /// buffers.
+    fn decode_av1(&mut self, target: usize, pic: &ffi::VAPictureParameterBufferAV1, slices: &[(ffi::VASliceParameterBufferAV1, &[u8])]) -> Result<(), String> {
+        self.decode_picture(target, pic, None::<&ffi::VAIQMatrixBufferHEVC>, slices)
+    }
+
+    /// Decode one VP8 frame into surface `target`.
+    ///
+    /// `data` is the frame after its header, not the whole frame: the VP8 front end passes
+    /// `&frame[hdr_offset..]`, where `hdr_offset` is 3 (the frame tag) for an inter frame and
+    /// 10 for a key frame (the tag, the 3-byte start code and the 2+2 dimension bytes).
+    /// `slice` is built to match: `slice_data_offset` is 0, `slice_data_size` is `data.len()`
+    /// and `macroblock_offset` is the bool decoder's bit offset within the compressed header
+    /// starting at `data[0]`, so it is counted from there, not from the frame tag.
+    fn decode_vp8(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferVP8,
+        iq: &ffi::VAIQMatrixBufferVP8,
+        prob: &ffi::VAProbabilityDataBufferVP8,
+        slice: &ffi::VASliceParameterBufferVP8,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let surface = *self.surfaces.get(target).ok_or("target surface out of range")?;
+        let mut buffers = Vec::with_capacity(5);
+        let api = self.display.api;
+        let r = (|| -> Result<(), String> {
+            buffers.push(self.value_buffer(ffi::VAPictureParameterBufferType, pic)?);
+            buffers.push(self.value_buffer(ffi::VAIQMatrixBufferType, iq)?);
+            buffers.push(self.value_buffer(ffi::VAProbabilityBufferType, prob)?);
+            buffers.push(self.value_buffer(ffi::VASliceParameterBufferType, slice)?);
+            buffers.push(self.buffer(ffi::VASliceDataBufferType, data.as_ptr().cast(), data.len())?);
+            // SAFETY: `surface` is one of this context's render targets.
+            let st = unsafe { (api.begin_picture)(self.display.dpy, self.context, surface) };
+            self.display.check(st, "vaBeginPicture")?;
+            let rendered = self.render(&mut buffers);
+            // SAFETY: `vaBeginPicture` succeeded above.
+            let end = self.display.check(unsafe { (api.end_picture)(self.display.dpy, self.context) }, "vaEndPicture");
+            rendered.and(end)
+        })();
+        for id in buffers {
+            // SAFETY: each id is a buffer made above on this display, destroyed once.
+            unsafe { (api.destroy_buffer)(self.display.dpy, id) };
+        }
+        r
     }
 
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
@@ -747,14 +838,60 @@ pub fn can_export_surface() -> bool {
 /// Whether this system has a working VA-API driver on a DRM render node (checked once), with the
 /// driver's description, or why not.
 pub fn probe() -> &'static Result<String, String> {
-    static PROBE: OnceLock<Result<String, String>> = OnceLock::new();
+    // the driver order opens the display (through `open_shared_probe`) before CUDA starts
+    let _ = crate::driver_order::ready();
+    open_shared_probe()
+}
+
+static PROBE: OnceLock<Result<String, String>> = OnceLock::new();
+
+/// [`probe`] without waiting for the driver order: only for [`crate::driver_order`] itself.
+pub(crate) fn open_shared_probe() -> &'static Result<String, String> {
     // the display opened to answer is the one sessions share
-    PROBE.get_or_init(|| shared().map(|d| d.vendor().to_string()))
+    PROBE.get_or_init(|| open_shared().map(|d| d.vendor().to_string()))
+}
+
+/// Whether the driver decodes `profile` (VLD entrypoint) to the 4:2:0 format of `bits`-bit
+/// pictures: a cheap question that makes no session, for deciding whether a decoder can be made
+/// before the stream's parameters are known.
+pub fn supports(profile: ffi::VAProfile, bits: u32) -> bool {
+    let Ok(display) = shared() else { return false };
+    let Ok((rt_format, _, _)) = formats(bits) else { return false };
+    let mut attr = VAConfigAttrib { type_: ffi::VAConfigAttribRTFormat, value: 0 };
+    // SAFETY: `display`'s `dpy` is initialised; `attr` is one live attribute (count 1).
+    let st = unsafe { (display.api.get_config_attributes)(display.dpy, profile, ffi::VAEntrypointVLD, &mut attr, 1) };
+    display.check(st, "vaGetConfigAttributes").is_ok() && attr.value & rt_format != 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh display is only opened for failures a fresh display may fix: a libva call
+    /// failing on the shared display, which may have stopped working. A status or message
+    /// naming what the driver does not take for this stream is not retried, because a new
+    /// display would refuse it the same way (the status suffixes are `Display::check`'s).
+    #[test]
+    fn fresh_display_may_help_only_for_display_failures() {
+        for error in
+            ["vaCreateContext: invalid VA display (0x4)", "vaGetConfigAttributes: invalid VA display (0x4)", "vaCreateSurfaces: operation failed (0x8)"]
+        {
+            assert!(fresh_display_may_help(error), "{error}");
+        }
+        for error in [
+            format!("vaGetConfigAttributes: unsupported profile ({:#x})", ffi::VA_STATUS_ERROR_UNSUPPORTED_PROFILE),
+            format!("vaGetConfigAttributes: unsupported entrypoint ({:#x})", ffi::VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT),
+            format!("vaCreateConfig: unsupported rt format ({:#x})", ffi::VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT),
+            format!("vaCreateContext: resolution not supported ({:#x})", ffi::VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED),
+            "no VA-API profile for the stream".to_string(),
+            "profile 14 does not decode to 8-bit 4:2:0".to_string(),
+            "12-bit pictures are not decoded through VA-API".to_string(),
+            "picture too wide".to_string(),
+            "too many surfaces".to_string(),
+        ] {
+            assert!(!fresh_display_may_help(&error), "{error}");
+        }
+    }
 
     /// The DMABUF export describes a decoded surface's planes and hands over its objects: the first
     /// half of the zero-copy path, checked on the real driver. Skips without one (and without

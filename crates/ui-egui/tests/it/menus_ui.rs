@@ -7,7 +7,8 @@
 use std::sync::mpsc::channel;
 use std::{cell::RefCell, rc::Rc};
 
-use crate::support::{Drive, build, builder, demo_session, disclosure_click, driver, start};
+use crate::support::{Drive, Launch, build, builder, demo_session, disclosure_click, driver, start};
+use filmcraft_engine::autosave::Preferences;
 use filmcraft_engine::project::ItemId;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
@@ -136,6 +137,45 @@ fn menu_items_toggles_and_help() {
     let _ = std::fs::remove_file(&path);
     // Import from Media Browser needs a Media Browser selection
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "file.importFromMediaBrowser"}))["ok"], false);
+}
+
+#[test]
+fn quiet_waveform_boost_is_a_separate_persisted_view_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs_path = dir.path().join("preferences.json");
+    std::fs::write(&prefs_path, r#"{"timeline":{}}"#).unwrap();
+    let open_with_prefs = || {
+        let mut session = demo_session();
+        session.prefs = Preferences::load(&prefs_path);
+        session.prefs_path = Some(prefs_path.clone());
+        Driver::open(session, builder())
+    };
+    let mut d = open_with_prefs();
+    let view_item = |d: &mut Driver, id: &str| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone()
+    };
+    let boost = "view.boostQuietWaveforms";
+    let dynamic = "view.dynamicAudioWaveforms";
+    let menus = d.ok("ui.menu.list", json!({}));
+    assert!(menus.as_array().unwrap().windows(2).any(|pair| pair[0]["id"] == dynamic && pair[1]["id"] == boost));
+    let initial = view_item(&mut d, boost);
+    assert_eq!(initial["path"], json!(["View"]));
+    assert_eq!(initial["checked"], false);
+    assert_eq!(view_item(&mut d, dynamic)["checked"], true);
+
+    d.menu(boost);
+    assert_eq!(view_item(&mut d, boost)["checked"], true);
+    assert_eq!(view_item(&mut d, dynamic)["checked"], true);
+    d.menu(dynamic);
+    assert_eq!(view_item(&mut d, dynamic)["checked"], false);
+    assert_eq!(view_item(&mut d, boost)["checked"], true);
+
+    let mut reopened = open_with_prefs();
+    assert_eq!(view_item(&mut reopened, boost)["checked"], true);
+    reopened.menu(boost);
+    assert_eq!(view_item(&mut reopened, boost)["checked"], false);
+    assert!(!Preferences::load(&prefs_path).timeline.boost_quiet_waveforms);
 }
 
 /// #2623: the engine's on/off commands in the Sequence and Markers menus show their state, so

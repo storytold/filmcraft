@@ -25,7 +25,7 @@ use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
 use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, target_items_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -1327,7 +1327,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
-    let items: Vec<ItemId> = match ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
+    // only a call that names no item deletes every transcript: one that names them unreadably is refused
+    let items: Vec<ItemId> = match target_items_p(p, "transcript.delete")? {
         Some(v) => v.into_iter().filter_map(|i| media_item(s, i)).collect(),
         None => s.project.transcripts.keys().copied().collect(),
     };

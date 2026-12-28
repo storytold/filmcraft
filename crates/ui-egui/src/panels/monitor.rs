@@ -149,7 +149,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
             Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
-            None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
+            // The decoder may still be catching up, but a stand-in must belong to this document.
+            None => app.gpu.as_ref().filter(|g| g.presented_epoch == app.session.document_epoch).map_or((None, None), |g| (g.texture, g.last_key)),
         }
     } else if grid {
         let recent = playing_recent(app, key, dir);
@@ -160,7 +161,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     let exact = on_screen == Some(key);
     if which == Which::Program {
-        app.program_shown = on_screen;
+        app.program_shown = on_screen.filter(|_| shown.is_some());
+        app.program_plan_requested = matches!(target, Target::SequencePlan(..)).then_some(frame);
     }
     if !playing && !exact {
         app.monitor_inexact = true;
@@ -212,7 +214,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         geometry::{SnapOptions, SnapTargets},
         kurbo::{Point, Rect as DocRect},
     };
-    use craft::theme::variant::{Emphasis, Tone};
     use craft::ui::canvas::{
         AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
     };
@@ -304,11 +305,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         runtime_mut(app, which).drag_tool.payload = payload;
     }
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
-    let dot = (which == Which::Program && !reference && !cinema && app.program_playing()).then_some(if app.playback.meter.counts().1 > 0 {
-        Tone::Warn
-    } else {
-        Tone::Good
-    });
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
@@ -388,19 +384,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             raster.show_at(ui, body.rect);
             for (rect, id) in path_keys {
                 crate::automation::access_region(ui, &id, rect, "motion path keyframe");
-            }
-            if let Some(tone) = dot {
-                use craft::ui::contract::Gap;
-                use craft::ui::display::Badge;
-                use craft::ui::style::Variant;
-                let label = if tone == Tone::Warn { tl!("Dropping frames") } else { tl!("Playing in time") };
-                // In the picture area's top start corner, where production's drop dot stood; the badge keeps its words,
-                // so its colour is not the only signal.
-                Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
-                    Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
-                    });
-                });
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);

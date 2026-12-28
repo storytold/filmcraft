@@ -1,6 +1,6 @@
 //! Information about the selected item and active sequence.
 
-use craft::ui::contract::{CaptionInk, Gap, LabelGap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{CaptionInk, Gap, LabelGap, MemoView, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
@@ -15,10 +15,14 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
     });
 }
 
+fn clip_names(tracks: &[filmcraft_project::Track], at: filmcraft_time::Tick) -> Vec<&str> {
+    tracks.iter().map(|track| track.item_at(at).map_or("", |clip| clip.name.as_str())).collect()
+}
+
 /// Shows the selected item's metadata, sequence and UI statistics.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let target = super::metadata::target(app);
-    let item = target.and_then(|id| app.session.project.item(id)).cloned();
+    let item = target.and_then(|id| app.session.project.item(id));
     // A subclip has no media of its own: its rows describe the media its chain of subclips ends in, as the Metadata
     // panel's do. Its Duration reads at that media's rate too; a subclip item's own rate is the default.
     let media = target.and_then(|id| app.session.project.resolve_media(id)).map(|(_, media, _)| media);
@@ -36,11 +40,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             },
             |ui| {
                 FieldGroup::new(tl!("Info")).gap(Gap::Row).show(ui, |ui, _| {
-                    if let Some(item) = &item {
+                    // These optional captions share the track rows' label column. Its width
+                    // can change even when the playhead and all track names stay put.
+                    let (mut has_video, mut has_dolby, mut has_audio) = (false, false, false);
+                    if let Some(item) = item {
                         Text::new(item.name.clone()).elide(Elide::End).automation_key("info.item").show(ui);
                         line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
                         if let Some(media) = media {
                             if let Some(video) = &media.info.video {
+                                has_video = true;
                                 line(
                                     ui,
                                     tl!("Video"),
@@ -54,14 +62,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 );
                                 line(ui, tl!("Codec"), video.codec.clone());
                                 if let Some(dv) = &video.dolby_vision {
+                                    has_dolby = true;
                                     line(ui, crate::i18n::t(filmcraft_engine::dolby_vision::CAPTION), dv.label(|base| crate::i18n::t(base).to_owned()));
                                 }
                             }
                             if let Some(audio) = media.info.audio() {
+                                has_audio = true;
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                             }
                         }
-                        line(ui, tl!("Duration"), format_time(item.duration(), rate, false, super::time_display::current(app), 48000));
+                        // counted as the media counts its timecode, drop-frame when it does, as the Metadata panel's Media Duration
+                        let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+                        line(ui, tl!("Duration"), format_time(item.duration(), rate, df, super::time_display::current(app), 48000));
                     }
                     if let Some(seq) = sequence {
                         if item.is_some() {
@@ -81,17 +93,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 seq.settings.sample_rate
                             ),
                         );
-                        line(
-                            ui,
-                            tl!("Playhead"),
-                            format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000),
-                        );
-                        for (i, track) in seq.video_tracks.iter().enumerate().rev() {
-                            line(ui, tlf!("Video {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());
-                        }
-                        for (i, track) in seq.audio_tracks.iter().enumerate() {
-                            line(ui, tlf!("Audio {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());
-                        }
+                        let at = app.session.playhead();
+                        line(ui, tl!("Playhead"), format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000));
+                        // Keep the timecode and performance counters live. Replay only unchanged track rows.
+                        // Using the displayed names also catches renames with the playhead parked.
+                        let captions = (item.is_some(), has_video, has_dolby, has_audio);
+                        let rows = (clip_names(&seq.video_tracks, at), clip_names(&seq.audio_tracks, at), crate::i18n::generation(), captions);
+                        let _ = MemoView::new("info.tracks", rows, |(video, audio, _, _), ui| {
+                            for (i, name) in video.iter().enumerate().rev() {
+                                line(ui, tlf!("Video {n}", n = i + 1), (*name).to_owned());
+                            }
+                            for (i, name) in audio.iter().enumerate() {
+                                line(ui, tlf!("Audio {n}", n = i + 1), (*name).to_owned());
+                            }
+                        })
+                        .shown_out_of_view()
+                        .show(ui);
                     }
                     Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));

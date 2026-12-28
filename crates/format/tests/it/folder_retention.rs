@@ -366,3 +366,22 @@ fn a_deleted_bin_is_a_version_of_it() {
     assert!(versions(&f.folder).contains(&revision), "the only backup of the deleted bin");
     assert_eq!(rescued(&f, &revision, f.cut).unwrap(), 0);
 }
+
+#[test]
+fn confirmed_cleanup_retires_versions_even_when_no_records_can_be_deleted() {
+    use filmcraft_format::project_folder::{CleanupOutcome, clean_up_confirmed, preview_cleanup};
+    let mut f = Feature::new();
+    let packed = f.session.revision().to_owned();
+    // Only two cuts alternate, so the remaining two saves still use every record.
+    let original = f.saved.sequence(f.cut).unwrap().start_timecode;
+    f.save_trim(f.cut, original + 1);
+    let previous = f.save_trim(f.cut, original);
+    let live = f.save_trim(f.cut, original + 1);
+    limit(&f.folder, 1, 1);
+    let (versions_due, records, token) = preview_cleanup(&f.folder, &live).unwrap().unwrap();
+    assert_eq!((versions_due, records), (2, 0));
+    assert!(versions(&f.folder).contains(&packed));
+    assert_eq!(clean_up_confirmed(&f.folder, &token, &Default::default()).unwrap(), CleanupOutcome::Completed(0));
+    assert_eq!(versions(&f.folder), [live, previous]);
+    assert_eq!(opened(&f.folder), f.saved);
+}

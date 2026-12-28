@@ -125,7 +125,21 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         })
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
-    let mut out = vec![(clip, it.clone(), kind)];
+    let mut selected = it.clone();
+    // Show the new controls on old gradients without rewriting the saved clip. The
+    // first edit stores the parameter through effects.setParam or toggleAnimation.
+    for e in &mut selected.effects {
+        if e.effect == "vr_color_gradients"
+            && let Some(def) = e.def()
+        {
+            for pd in &def.params {
+                if !e.params.contains_key(pd.id) {
+                    e.params.insert(pd.id.to_owned(), filmcraft_project::Param::new(pd.default.clone()));
+                }
+            }
+        }
+    }
+    let mut out = vec![(clip, selected, kind)];
     if kind == TrackKind::Video {
         let linked = picked.iter().find(|p| p.2 == TrackKind::Audio && p.1.link.is_some() && p.1.link == it.link).copied().or_else(|| {
             if !app.session.state.linked_selection {
@@ -469,6 +483,7 @@ pub(super) fn param_text(project: &filmcraft_project::Project, id: &str, value: 
         ParamValue::Text(s) => s.clone(),
         ParamValue::Curve(pts) if pts.is_empty() || *pts == [[0.0, 0.0], [1.0, 1.0]] => tl!("Default").into(),
         ParamValue::Curve(pts) => tlf!("Custom ({n} points)", n = pts.len()),
+        ParamValue::Vec2(v) => format!("{:.2}, {:.2}", v.x, v.y),
         other => format!("{other:?}"),
     }
 }
@@ -477,7 +492,7 @@ pub(super) fn param_text(project: &filmcraft_project::Project, id: &str, value: 
 /// runs. The harness runs a frame as it is built, before its context can be installed on, so that frame shows nothing:
 /// a panel shown there would publish its command states to a board that has no command sets.
 #[cfg(test)]
-fn ui_harness(
+pub(super) fn ui_harness(
     size: egui::Vec2,
     app: FilmcraftApp,
     mut show: impl FnMut(&mut egui::Ui, &mut FilmcraftApp) + 'static,

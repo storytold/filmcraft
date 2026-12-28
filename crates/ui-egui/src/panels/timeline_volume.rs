@@ -5,9 +5,10 @@
 //! Automation ids: `timeline.clip.<id>.volume` (the line) and `timeline.clip.<id>.volume.kf.<n>`
 //! (the keyframes).
 
+use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
-use filmcraft_project::{Param, TrackItem};
-use filmcraft_time::Tick;
+use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
+use filmcraft_time::{FrameRate, Tick};
 
 use super::mixer::{FADER_RANGE, FADER_SCALE};
 use super::timeline::lines::{LineData, sampled};
@@ -88,10 +89,71 @@ pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
     shown_keys(it).filter(|(t, _)| at.contains(t)).map(|(_, k)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
 }
 
+/// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.
+type Level = (Option<Tick>, f64);
+
+/// A Shift drag of the Volume line of one of several selected audio clips: it moves the level of all of them.
+#[derive(Clone, Debug)]
+pub(crate) struct VolumesDrag {
+    /// The gesture.
+    pub id: GestureId,
+    /// The level (dB) under the pointer when it began.
+    pub from: f64,
+    /// The levels it moves, as they were then.
+    pub levels: Vec<(ClipId, Level)>,
+}
+
+impl VolumesDrag {
+    /// The drag that starts on the line of `clip` at `from` dB; `None` when no other selected clip has a Volume to move
+    /// with it, so the drag is that line's alone.
+    pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64) -> Option<Self> {
+        let selection = &session.state.selection;
+        let seq = session.active_sequence().filter(|_| selection.contains(&clip))?;
+        let items = || seq.audio_tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.items).filter(|it| selection.contains(&it.id) && level(it).is_some());
+        items().nth(1)?;
+        let levels = items().flat_map(|it| levels_at(it, session.playhead(), seq.settings.frame_rate).into_iter().map(|l| (it.id, l))).collect();
+        Some(VolumesDrag { id, from, levels })
+    }
+
+    /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them
+    /// reaches an end of the range. One that is there from the start stays there and does not hold the others.
+    pub(crate) fn change(&self, to: f64) -> f64 {
+        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let levels = || self.levels.iter().map(|(_, (_, level))| *level);
+        let down = levels().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
+        let up = levels().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+        (to - self.from).clamp(down, up)
+    }
+}
+
+/// The levels of `it` that a Shift drag moves with the playhead at `playhead`: the keyframe on the playhead's frame, or
+/// the two around it (one where the clip has none on the other side), also one trimmed off the clip, which still shapes
+/// the line there. A clip the playhead is not on moves as a whole, with all its keyframes, and so does one that has none.
+fn levels_at(it: &TrackItem, playhead: Tick, rate: FrameRate) -> Vec<Level> {
+    let Some(param) = level(it) else { return Vec::new() };
+    let db = |value: &ParamValue| value.as_f64().unwrap_or(0.0);
+    if param.keyframes.is_empty() {
+        return vec![(None, db(&param.value))];
+    }
+    let mut keys: Vec<(Tick, Level)> = param.keyframes.iter().map(|k| (timeline_time(it, k.time), (Some(k.time), db(&k.value)))).collect();
+    if !it.range().contains(playhead) {
+        return param.keyframes.iter().map(|k| (Some(k.time), db(&k.value))).collect();
+    }
+    keys.sort_by_key(|(t, _)| *t);
+    // a keyframe can sit a little off the frame it belongs to: its media's frames are not the sequence's
+    let frame = |t: Tick| rate.frame_at(rate.snap_nearest(t));
+    let on: Vec<Level> = keys.iter().filter(|(t, _)| frame(*t) == frame(playhead)).map(|(_, l)| *l).collect();
+    if !on.is_empty() {
+        return on;
+    }
+    let after = keys.partition_point(|(t, _)| *t < playhead);
+    keys[after.saturating_sub(1)..(after + 1).min(keys.len())].iter().map(|(_, l)| *l).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_project::{ClipId, ItemId, Label};
+    use filmcraft_project::{ItemId, Label};
 
     fn clip(speed: f64, reverse: bool) -> TrackItem {
         TrackItem {

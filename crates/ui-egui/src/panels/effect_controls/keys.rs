@@ -174,6 +174,18 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
     app.ui.keyframe_selection = retained;
 }
 
+/// Delete the same editable keys whether the lane or the panel received the shortcut.
+pub(crate) fn delete_selection(app: &mut FilmcraftApp) {
+    let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
+    prune(app, &clips);
+    if !app.ui.keyframe_selection.is_empty() {
+        match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
+            Ok(_) => app.ui.keyframe_selection.clear(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+}
+
 /// Applies only the key events reported by this pass. When `copy` (Alt held for the
 /// drag) a commit duplicates the selected keys instead of moving them, as in Premiere's
 /// Effect Controls: originals stay, the drop creates copies, one undo step selects the copies.
@@ -191,14 +203,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         }
     }
     if keys.delete {
-        let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
-        prune(app, &clips);
-        if !app.ui.keyframe_selection.is_empty() {
-            match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
-                Ok(_) => app.ui.keyframe_selection.clear(),
-                Err(error) => app.ui.status = error.to_string(),
-            }
-        }
+        delete_selection(app);
         return;
     }
     if let Some(event) = &keys.delta {
@@ -286,6 +291,9 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 
 /// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.
 pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if e.effect == "vr_color_gradients" {
+        return filmcraft_project::effect::VR_GRADIENT_POINTS[e.vr_gradient_point_count()..].iter().any(|ids| ids.contains(&param));
+    }
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }

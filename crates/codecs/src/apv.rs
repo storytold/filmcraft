@@ -82,7 +82,7 @@ impl ApvSource {
         let duration = Tick::from_rational(samples.len() as i64 * rate.den, 1, rate.num);
         let total_bits = samples.iter().map(|sample| u64::from(sample.size)).sum::<u64>().saturating_mul(8);
         let secs = duration.seconds();
-        let bitrate = (secs > 0.0).then(|| (total_bits as f64 / secs) as u64);
+        let bitrate = (secs > 0.0).then_some((total_bits as f64 / secs) as u64);
         let codec = match craft_video::apv::Profile::from_idc(fh.profile_idc) {
             Some(p) => p.name().into(),
             None => "APV".into(),

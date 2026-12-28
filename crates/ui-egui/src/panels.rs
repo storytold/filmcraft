@@ -2,6 +2,7 @@
 //! `crate::drag::DragPayload`.
 
 pub(crate) mod about;
+mod attributes_dialog;
 pub mod audio_fx_editor;
 pub mod caption_export;
 pub mod caption_import;
@@ -17,6 +18,8 @@ pub mod essential_sound;
 pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod folder_recovery;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
@@ -82,6 +85,49 @@ pub mod workspaces;
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
+
+/// A list's `events` without the selection changes that keys made, for a list whose click opens or applies a row and
+/// whose arrow keys only move through the rows. `shown` is the list's shown rows.
+///
+/// The list reports a click that a screen reader or an agent asked for as `Keys`, as it does an arrow key. In a pass
+/// with key input, such a click is told from a key by the request for a click on its row.
+pub(crate) fn without_key_moves<K: PartialEq, E>(
+    ctx: &egui::Context,
+    shown: &[craft::ui::contract::ShownRow<K>],
+    events: Vec<craft::ui::contract::CollectionEvent<K, E>>,
+) -> Vec<craft::ui::contract::CollectionEvent<K, E>> {
+    use craft::behavior::SelectionChange;
+    use craft::ui::contract::{CollectionEvent, LeadSource};
+    if !craft::ui::runtime::keys::keyed(ctx) {
+        return events;
+    }
+    let click_count = |key: &K| {
+        shown.iter().find(|row| row.key == *key).map_or(0, |row| ctx.input(|input| input.num_accesskit_action_requests(row.id, egui::accesskit::Action::Click)))
+    };
+    /// The row of a single-item pick that can count against its click requests.
+    fn picked<K, E>(event: &CollectionEvent<K, E>) -> Option<&K> {
+        match event {
+            CollectionEvent::Selection { by: LeadSource::Pointer, .. } => None,
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.len() == 1 => keys.first(),
+            CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } | CollectionEvent::Picked { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+    let kept: Vec<bool> = events
+        .iter()
+        .enumerate()
+        .map(|(at, event)| match event {
+            CollectionEvent::Selection { by: LeadSource::Pointer, .. } => true,
+            // Requests follow key navigation, so keep the last pick for each request on this row.
+            CollectionEvent::Selection { .. } => picked(event).is_some_and(|key| {
+                let clicks = click_count(key);
+                events[at + 1..].iter().filter(|later| picked(later) == Some(key)).take(clicks).count() < clicks
+            }),
+            _ => true,
+        })
+        .collect();
+    events.into_iter().zip(kept).filter_map(|(event, kept)| kept.then_some(event)).collect()
+}
 
 /// A panel's empty state (no sequence, nothing selected): the framework's empty-state notice saying
 /// `message`, filling the room it is shown in, so it stands in the middle of the panel's body as
