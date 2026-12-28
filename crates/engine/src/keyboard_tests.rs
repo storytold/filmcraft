@@ -2,6 +2,7 @@
 //! nudging, targeting, clip volume, text layers, poster and export frames.
 
 use super::*;
+use crate::keyboard::{AudioParam, audio_from};
 use crate::shortcut_presets as presets;
 use craft::keymap::Chord;
 use filmcraft_project::ParamValue;
@@ -289,6 +290,188 @@ fn clip_volume_keys_and_scrub_toggle() {
     let r = s.execute("audio.toggleScrubbing", json!({})).unwrap();
     assert_eq!(r["scrubAudio"], json!(!on));
     assert_eq!(s.prefs.audio.scrub_audio, !on);
+}
+
+fn pan(s: &Session, id: u64) -> f64 {
+    clip(s, id).effect("panner").unwrap().params["balance"].value.as_f64().unwrap()
+}
+
+fn level_keys(s: &Session, id: u64) -> Vec<f64> {
+    clip(s, id).effect("volume").unwrap().params["level"].keyframes.iter().filter_map(|k| k.value.as_f64()).collect()
+}
+
+/// #3710: the Properties panel's Level and Pan with several audio clips selected. Every clip moves
+/// by the same amount (its keyframes too), values clamp at the parameter's range, a drag (`merge`)
+/// is one undo step, and bad parameters are refused.
+#[test]
+fn adjust_audio_moves_every_selected_clip_by_the_same_amount() {
+    let mut s = demo();
+    let (first, start, end) = items(&s, TrackKind::Audio, 0)[0];
+    let third = Tick((end.0 - start.0) / 3);
+    s.execute("timeline.razor", json!({"clip": first, "time": (start + third).0})).unwrap();
+    let second = items(&s, TrackKind::Audio, 0)[1].0;
+    s.execute("timeline.razor", json!({"clip": second, "time": (start + third + third).0})).unwrap();
+    let ids: Vec<u64> = items(&s, TrackKind::Audio, 0).iter().take(3).map(|i| i.0).collect();
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let c_start = clip(&s, c).start;
+    // different levels, and keyframes on the third
+    s.execute("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": -3.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": b, "effect": "volume", "param": "level", "value": 0.0})).unwrap();
+    for (t, v) in [(c_start.0, 2.0), (c_start.0 + third.0 / 2, 8.0)] {
+        s.execute("effects.setParam", json!({"clip": c, "effect": "volume", "param": "level", "value": v, "keyframe": true, "time": t})).unwrap();
+    }
+    s.execute("effects.setParam", json!({"clip": a, "effect": "panner", "param": "balance", "value": 80.0})).unwrap();
+    let before = (level(&s, a), level(&s, b), level_keys(&s, c));
+
+    s.execute("timeline.select", json!({"clips": ids})).unwrap();
+    let r = s.execute("clip.adjustAudio", json!({"volumeDb": -2.0})).unwrap();
+    assert_eq!(r["clips"].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!((level(&s, a), level(&s, b)), (-5.0, -2.0), "each keeps its own level, moved by the same amount");
+    assert_eq!(level_keys(&s, c), vec![0.0, 6.0], "keyframes move too");
+
+    // Pan: clamped at the range; the clips the command names, not the selection
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "pan": 30.0})).unwrap();
+    assert_eq!((pan(&s, a), pan(&s, b)), (100.0, 30.0));
+
+    // a drag: one undo step for every change with `merge`, from the first (`begin`)
+    s.undo();
+    s.execute("clip.adjustAudio", json!({"volumeDb": 1.0, "merge": true, "begin": true})).unwrap();
+    s.execute("clip.adjustAudio", json!({"volumeDb": 1.5, "merge": true})).unwrap();
+    assert_eq!((level(&s, a), level(&s, b)), (-2.5, 0.5));
+    s.undo();
+    assert_eq!((level(&s, a), level(&s, b)), (-5.0, -2.0), "the drag undoes in one step");
+    s.undo();
+    assert_eq!((level(&s, a), level(&s, b), level_keys(&s, c)), before);
+
+    // Level and Pan in one call are one undo step
+    let pans = (pan(&s, a), pan(&s, b));
+    s.execute("clip.adjustAudio", json!({"volumeDb": -1.0, "pan": -10.0})).unwrap();
+    assert_eq!((level(&s, a), pan(&s, b)), (before.0 - 1.0, pans.1 - 10.0));
+    s.undo();
+    assert_eq!((level(&s, a), level(&s, b), pan(&s, a), pan(&s, b)), (before.0, before.1, pans.0, pans.1), "volume and pan undo together");
+
+    // refused: nothing to change, a non-number, no audio clip
+    for bad in [json!({}), json!({"volumeDb": "loud"}), json!({"clips": [], "volumeDb": 1.0})] {
+        assert!(s.execute("clip.adjustAudio", bad.clone()).is_err(), "{bad}");
+    }
+    let v = items(&s, TrackKind::Video, 0)[0].0;
+    s.state.linked_selection = false;
+    assert!(s.execute("clip.adjustAudio", json!({"clips": [v], "volumeDb": 1.0})).is_err(), "a video clip alone has no audio to change");
+}
+
+/// #3738 review: a drag passes the values it began with as `from`, so each change counts from them.
+/// A clip held at its bound gets its distance back, edits made during the drag stay, and a keyframe
+/// made since the drag began is left alone.
+#[test]
+fn adjust_audio_from_the_start_of_a_drag_keeps_later_edits() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let (first, start, end) = items(&s, TrackKind::Audio, 0)[0];
+    let half = Tick((end.0 - start.0) / 2);
+    s.execute("timeline.razor", json!({"clip": first, "time": (start + half).0})).unwrap();
+    let (a, b) = (items(&s, TrackKind::Audio, 0)[0].0, items(&s, TrackKind::Audio, 0)[1].0);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": 10.0})).unwrap();
+    let key = |s: &mut Session, at: Tick, v: f64| {
+        s.execute("effects.setParam", json!({"clip": b, "effect": "volume", "param": "level", "value": v, "keyframe": true, "time": at.0})).unwrap();
+    };
+    let b_start = clip(&s, b).start;
+    key(&mut s, b_start, 1.0);
+    key(&mut s, b_start + Tick(half.0 / 2), 2.0);
+
+    let from = audio_from(&s, &[a, b], AudioParam::Volume);
+    let drag = |s: &mut Session, db: f64, begin: bool| {
+        s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": db, "from": from, "merge": "drag", "begin": begin})).unwrap();
+    };
+    let steps = s.history.undo.len();
+    drag(&mut s, 2.0, true);
+    drag(&mut s, 9.0, false);
+    assert_eq!(level(&s, a), 15.0, "held at its bound");
+    assert_eq!(level_keys(&s, b), vec![10.0, 11.0], "from the start, not from the last change");
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step");
+
+    let markers = s.active_sequence().unwrap().markers.len();
+    s.execute("markers.add", json!({"time": 0})).unwrap();
+    key(&mut s, b_start + Tick(half.0 / 4), -30.0);
+    drag(&mut s, 3.0, false);
+    assert_eq!((level(&s, a), level_keys(&s, b)), (13.0, vec![4.0, -30.0, 5.0]));
+    assert_eq!(s.active_sequence().unwrap().markers.len(), markers + 1, "the marker stays");
+
+    // a clip that `from` doesn't name stays; a malformed one, or one with both parameters, is refused
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 1.0, "from": [{"clip": a, "value": 0.0}]})).unwrap();
+    assert_eq!((level(&s, a), level_keys(&s, b)), (1.0, vec![4.0, -30.0, 5.0]));
+    for bad in [json!({"volumeDb": 1.0, "from": 3}), json!({"volumeDb": 1.0, "from": [{"clip": a}]}), json!({"volumeDb": 1.0, "pan": 1.0, "from": from})] {
+        let mut p = bad.clone();
+        p["clips"] = json!([a, b]);
+        assert!(s.execute("clip.adjustAudio", p).is_err(), "{bad}");
+    }
+}
+
+/// #3738 review: a selection that mixes audio with video clips and with a clip on a locked track
+/// changes only the unlocked audio clips; the others are skipped, not an error. With every audio
+/// clip locked, the command says so.
+#[test]
+fn adjust_audio_skips_video_and_locked_clips() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let (first, start, end) = items(&s, TrackKind::Audio, 0)[0];
+    s.execute("timeline.razor", json!({"clip": first, "time": (start + Tick((end.0 - start.0) / 2)).0})).unwrap();
+    let (a, b) = (items(&s, TrackKind::Audio, 0)[0].0, items(&s, TrackKind::Audio, 0)[1].0);
+    // a clip on a second audio track, which gets locked
+    s.execute("timeline.place", json!({"item": clip(&s, a).item.0, "track": "A2", "seconds": 0.0, "insert": false})).unwrap();
+    let locked = items(&s, TrackKind::Audio, 1)[0].0;
+    s.execute("timeline.setTrack", json!({"track": "A2", "locked": true})).unwrap();
+    let video = items(&s, TrackKind::Video, 0)[0].0;
+    s.execute("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": -4.0})).unwrap();
+    let before = (level(&s, a), level(&s, b), level(&s, locked));
+
+    let r = s.execute("clip.adjustAudio", json!({"clips": [a, b, locked, video], "volumeDb": 2.0})).unwrap();
+    assert_eq!(r["clips"], json!([a, b]), "only the unlocked audio clips: {r}");
+    assert_eq!((level(&s, a), level(&s, b), level(&s, locked)), (before.0 + 2.0, before.1 + 2.0, before.2), "the locked clip keeps its level");
+    s.undo();
+    assert_eq!((level(&s, a), level(&s, b), level(&s, locked)), before);
+
+    // the clip volume keys skip it too
+    s.execute("timeline.select", json!({"clips": [a, locked, video]})).unwrap();
+    s.execute("clip.volumeUp", json!({})).unwrap();
+    assert_eq!((level(&s, a), level(&s, locked)), (before.0 + 1.0, before.2));
+
+    let e = s.execute("clip.adjustAudio", json!({"clips": [locked, video], "volumeDb": 1.0})).unwrap_err();
+    assert!(e.to_string().contains("locked tracks"), "{e}");
+}
+
+/// An adjustment that changes nothing (a zero difference, or a raise the range clamps away on every
+/// clip) adds no undo step and keeps redo (#3738 review).
+#[test]
+fn adjust_audio_that_changes_nothing_adds_no_undo_step() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let (first, start, end) = items(&s, TrackKind::Audio, 0)[0];
+    s.execute("timeline.razor", json!({"clip": first, "time": (start + Tick((end.0 - start.0) / 2)).0})).unwrap();
+    let (a, b) = (items(&s, TrackKind::Audio, 0)[0].0, items(&s, TrackKind::Audio, 0)[1].0);
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": -3.0})).unwrap();
+    s.undo();
+    assert!(!s.history.redo.is_empty());
+    let steps = s.history.undo.len();
+
+    let r = s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 0.0, "pan": 0.0})).unwrap();
+    assert_eq!(r["clips"], json!([a, b]), "{r}");
+    assert_eq!(r["levels"].as_array().map(Vec::len), Some(2), "the response still reports the levels: {r}");
+    assert_eq!(s.history.undo.len(), steps, "a zero change adds no undo step");
+    assert!(!s.history.redo.is_empty(), "and keeps redo");
+
+    // both clips at the top of the range: raising them further is clamped to nothing
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 1000.0})).unwrap();
+    let top = (level(&s, a), level(&s, b));
+    let steps = s.history.undo.len();
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 6.0})).unwrap();
+    assert_eq!((level(&s, a), level(&s, b)), top);
+    assert_eq!(s.history.undo.len(), steps, "a change clamped away on every clip adds no undo step");
+    // one clip below the top still moves, so that is a step
+    s.execute("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": -4.0})).unwrap();
+    let steps = s.history.undo.len();
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 6.0})).unwrap();
+    assert_eq!((level(&s, a), level(&s, b)), (2.0, top.1));
+    assert_eq!(s.history.undo.len(), steps + 1);
 }
 
 #[test]
