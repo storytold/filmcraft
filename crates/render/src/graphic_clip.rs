@@ -463,10 +463,12 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         let grow = (sh.size + sh.blur) * s + 2.0;
         bb = union(bb, [bb[0] + shadow_dev.0 - grow, bb[1] + shadow_dev.1 - grow, bb[2] + shadow_dev.0 + grow, bb[3] + shadow_dev.1 + grow]);
     }
-    // clip to the canvas, keeping enough margin for blur to read content just outside it
-    // (a template sets the shadow, so the margin it asks for is bounded by the canvas it is drawn
-    // on: a blur or offset past a canvas length leaves the same picture on it as one of a length)
-    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0).min(cw.max(ch).max(1) as f32);
+    // A shadow can reach the canvas from farther away than its width. Keep the
+    // offset in the source bounds, and limit the actual allocation below.
+    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0);
+    if !margin.is_finite() || margin > (i32::MAX / 2) as f32 {
+        return None;
+    }
     let x0 = bb[0].floor().max(-margin) as i32;
     let y0 = bb[1].floor().max(-margin) as i32;
     let x1 = bb[2].ceil().min(cw as f32 + margin) as i32;
@@ -474,8 +476,8 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     if x1 <= x0 || y1 <= y0 || x1 <= 0 || y1 <= 0 || x0 >= cw as i32 || y0 >= ch as i32 {
         return None;
     }
-    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
-    if w * h > 64 << 20 {
+    let (w, h) = (x1.checked_sub(x0)? as usize, y1.checked_sub(y0)? as usize);
+    if w.checked_mul(h)? > 64 << 20 {
         return None;
     }
     let mut cover = Mask::new(w, h);
