@@ -1359,7 +1359,7 @@ impl Worker {
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
         if beside {
-            refuse_linked_auto_save_dir(&dir)?;
+            refuse_linked_auto_save_dir(&dir).inspect_err(|e| self.error(e.clone()))?;
         }
         let unix = unix_now();
         let t0 = Instant::now();
