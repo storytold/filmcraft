@@ -127,6 +127,24 @@ void* MsStitchJobNew(const MsStitchParams* params) {
         s.EnableCuda(params->cuda != 0);
         s.EnableH265Encoder(params->h265 != 0);
         s.Enable10BitExport(params->ten_bit != 0);
+        // The Color suite: every unset slider keeps the SDK's neutral default.
+        if (params->color_exposure != MS_DEFAULT_INT32) s.SetExposure(params->color_exposure);
+        if (params->color_highlights != MS_DEFAULT_INT32) s.SetHighlights(params->color_highlights);
+        if (params->color_shadows != MS_DEFAULT_INT32) s.SetShadows(params->color_shadows);
+        if (params->color_contrast != MS_DEFAULT_INT32) s.SetContrast(params->color_contrast);
+        if (params->color_brightness != MS_DEFAULT_INT32) s.SetBrightness(params->color_brightness);
+        if (params->color_blackpoint != MS_DEFAULT_INT32) s.SetBlackpoint(params->color_blackpoint);
+        if (params->color_saturation != MS_DEFAULT_INT32) s.SetSaturation(params->color_saturation);
+        if (params->color_vibrance != MS_DEFAULT_INT32) s.SetVibrance(params->color_vibrance);
+        if (params->color_warmth != MS_DEFAULT_INT32) s.SetWarmth(params->color_warmth);
+        if (params->color_tint != MS_DEFAULT_INT32) s.SetTint(params->color_tint);
+        if (params->color_definition != MS_DEFAULT_INT32) s.SetDefinition(params->color_definition);
+        if (params->color_plus != MS_DEFAULT_INT32) {
+            s.EnableColorPlus(params->color_plus != 0, params->color_plus_strength);
+        }
+        s.EnableDeflicker(params->deflicker != 0);
+        s.EnableDefringe(params->defringe != 0);
+        s.SetCameraAccessoryType(static_cast<ins::CameraAccessoryType>(params->accessory));
     } catch (...) {
         return nullptr;
     }

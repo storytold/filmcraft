@@ -44,6 +44,143 @@ impl StitchType {
     }
 }
 
+/// The studio's Color suite: the eleven sliders of Insta360 Studio's Color panel,
+/// each in [-100, 100] (Definition takes [0, 100]); `None` leaves the SDK's
+/// neutral default (0) — the setter is not called at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColorSuite {
+    pub exposure: Option<i32>,
+    pub highlights: Option<i32>,
+    pub shadows: Option<i32>,
+    pub contrast: Option<i32>,
+    pub brightness: Option<i32>,
+    pub blackpoint: Option<i32>,
+    pub saturation: Option<i32>,
+    pub vibrance: Option<i32>,
+    pub warmth: Option<i32>,
+    pub tint: Option<i32>,
+    pub definition: Option<i32>,
+}
+
+/// The recording's camera accessory (the SDK's `CameraAccessoryType`): the lens
+/// correction the stitcher applies for the housing it was shot through — dive
+/// cases, lens guards, ND filters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraAccessoryType {
+    /// Auto-detect the accessory from the file's metadata (the SDK default).
+    #[default]
+    AutoDetect,
+    /// No accessory — the bare camera.
+    Normal,
+    /// The waterproof dive case (ONE / ONE X / ONE X2 / ONE R / ONE RS / ONE X3).
+    Waterproof,
+    /// The adhesive lens guard (ONE R / ONE RS).
+    OnerLensGuard,
+    /// The snap-on lens guard pro (ONE R / ONE RS).
+    OnerLensGuardPro,
+    /// The adhesive lens guard (ONE R / ONE RS / ONE X2 / ONE X3).
+    Onex2LensGuard,
+    /// The snap-on lens guard pro (ONE X2).
+    Onex2LensGuardPro,
+    /// The snap-on lens guard pro for the 283° panoramic lens (ONE R / ONE RS).
+    Pano283LensGuardPro,
+    /// The dive case used above water (ONE X / ONE X2 / ONE R / ONE RS / ONE X3).
+    DiveCaseAir,
+    /// The dive case used under water (ONE X / ONE X2 / ONE R / ONE RS / ONE X3).
+    DiveCaseWater,
+    /// The invisible dive case above water (X3 / X4 / X5 / X6 / X4 AIR).
+    InvisibleDiveCaseAir,
+    /// The invisible dive case under water (X3 / X4 / X5 / X6 / X4 AIR).
+    InvisibleDiveCaseWater,
+    /// The grade-A plastic lens guard (X3 / X4 / X5 / X6 / X4 AIR; X6 ND too).
+    LensGuardA,
+    /// The grade-S glass lens guard (X3 / X4 / X5 / X6 / X4 AIR; X6 ND too).
+    LensGuardS,
+    /// Auto-detect between the grade-A and grade-S guards (X3 / X4).
+    LensGuardAs,
+    /// The ND16 filter (X5).
+    Onex5Nd16,
+    /// The ND32 filter (X5).
+    Onex5Nd32,
+    /// The ND64 filter (X5).
+    Onex5Nd64,
+    /// The lens guard pro for the 283° lens on ONE R / ONE RS.
+    Oner283LensGuardPro,
+    /// The adhesive lens guard for the FPV lens (non-283 ONE R / ONE RS).
+    OnerLensGuardFpv,
+    /// The dive case above water (X4 AIR).
+    Onex4AirDiveCaseAir,
+    /// The dive case under water (X4 AIR).
+    Onex4AirDiveCaseWater,
+    /// The ND filter (X4 AIR); one value covers ND16, ND32 and ND64.
+    Onex4AirNd,
+    /// The accessory type could not be determined.
+    Undetermined,
+}
+
+impl CameraAccessoryType {
+    /// The SDK's enum value (its `CameraAccessoryType` discriminants, non-contiguous:
+    /// auto-detect is -1, undetermined 100).
+    pub fn to_raw(self) -> i32 {
+        match self {
+            Self::AutoDetect => -1,
+            Self::Normal => 0,
+            Self::Waterproof => 1,
+            Self::OnerLensGuard => 2,
+            Self::OnerLensGuardPro => 3,
+            Self::Onex2LensGuard => 4,
+            Self::Onex2LensGuardPro => 5,
+            Self::Pano283LensGuardPro => 6,
+            Self::DiveCaseAir => 7,
+            Self::DiveCaseWater => 8,
+            Self::InvisibleDiveCaseAir => 9,
+            Self::InvisibleDiveCaseWater => 10,
+            Self::LensGuardA => 11,
+            Self::LensGuardS => 12,
+            Self::LensGuardAs => 13,
+            Self::Onex5Nd16 => 14,
+            Self::Onex5Nd32 => 15,
+            Self::Onex5Nd64 => 16,
+            Self::Oner283LensGuardPro => 17,
+            Self::OnerLensGuardFpv => 18,
+            Self::Onex4AirDiveCaseAir => 19,
+            Self::Onex4AirDiveCaseWater => 20,
+            Self::Onex4AirNd => 21,
+            Self::Undetermined => 100,
+        }
+    }
+
+    /// The variant a raw value names; an unknown one reads as [`Self::AutoDetect`].
+    pub fn from_raw(v: i32) -> Self {
+        match v {
+            0 => Self::Normal,
+            1 => Self::Waterproof,
+            2 => Self::OnerLensGuard,
+            3 => Self::OnerLensGuardPro,
+            4 => Self::Onex2LensGuard,
+            5 => Self::Onex2LensGuardPro,
+            6 => Self::Pano283LensGuardPro,
+            7 => Self::DiveCaseAir,
+            8 => Self::DiveCaseWater,
+            9 => Self::InvisibleDiveCaseAir,
+            10 => Self::InvisibleDiveCaseWater,
+            11 => Self::LensGuardA,
+            12 => Self::LensGuardS,
+            13 => Self::LensGuardAs,
+            14 => Self::Onex5Nd16,
+            15 => Self::Onex5Nd32,
+            16 => Self::Onex5Nd64,
+            17 => Self::Oner283LensGuardPro,
+            18 => Self::OnerLensGuardFpv,
+            19 => Self::Onex4AirDiveCaseAir,
+            20 => Self::Onex4AirDiveCaseWater,
+            21 => Self::Onex4AirNd,
+            100 => Self::Undetermined,
+            _ => Self::AutoDetect,
+        }
+    }
+}
+
 /// One bake request: the inputs, the output, and the picture parameters.
 /// Paths must be valid Unicode — the SDK takes UTF-8 strings.
 #[derive(Clone, Debug)]
@@ -73,6 +210,17 @@ pub struct StitchRequest {
     pub ten_bit: bool,
     /// ImageFusion (not with [`StitchType::Template`]).
     pub stitch_fusion: bool,
+    /// The studio's Color suite; the unset sliders keep the SDK's defaults.
+    pub color: ColorSuite,
+    /// ColorPlus (`EnableColorPlus`): on with a strength, or off; `None` never
+    /// calls the setter, leaving the SDK's own default (off).
+    pub color_plus: Option<(bool, f32)>,
+    /// Deflicker — the exposure flicker between the lenses.
+    pub deflicker: bool,
+    /// Defringe — the colour fringe along the seam.
+    pub defringe: bool,
+    /// The recording's camera accessory.
+    pub accessory: CameraAccessoryType,
 }
 
 /// Media file properties as the SDK sees them.
@@ -120,6 +268,26 @@ struct MsStitchParams {
     h265: c_int,
     ten_bit: c_int,
     stitch_fusion: c_int,
+    /// The Color suite's eleven sliders; `i32::MIN` (`MS_DEFAULT_INT32`) keeps the SDK default.
+    color_exposure: c_int,
+    color_highlights: c_int,
+    color_shadows: c_int,
+    color_contrast: c_int,
+    color_brightness: c_int,
+    color_blackpoint: c_int,
+    color_saturation: c_int,
+    color_vibrance: c_int,
+    color_warmth: c_int,
+    color_tint: c_int,
+    color_definition: c_int,
+    /// `MS_DEFAULT_INT32`: ColorPlus never requested; otherwise on/off.
+    color_plus: c_int,
+    /// ColorPlus strength (1.0 the SDK default; read only when `color_plus` is set).
+    color_plus_strength: f32,
+    deflicker: c_int,
+    defringe: c_int,
+    /// A [`CameraAccessoryType::to_raw`] value.
+    accessory: c_int,
 }
 
 /// The shim's media info struct, mirroring `MsMediaInfo`.
@@ -358,6 +526,7 @@ fn start_job(request: &StitchRequest) -> Result<StitchJob, MediaSdkError> {
     let c_inputs: Vec<CString> = request.inputs.iter().map(|p| c_string(p)).collect::<Result<_, _>>()?;
     let c_output = c_string(&request.output)?;
     let input_ptrs: Vec<*const c_char> = c_inputs.iter().map(|s| s.as_ptr()).collect();
+    let color = &request.color;
     let params = MsStitchParams {
         inputs: input_ptrs.as_ptr(),
         input_count: input_ptrs.len() as c_int,
@@ -373,6 +542,22 @@ fn start_job(request: &StitchRequest) -> Result<StitchJob, MediaSdkError> {
         h265: request.h265 as c_int,
         ten_bit: request.ten_bit as c_int,
         stitch_fusion: request.stitch_fusion as c_int,
+        color_exposure: color.exposure.unwrap_or(i32::MIN),
+        color_highlights: color.highlights.unwrap_or(i32::MIN),
+        color_shadows: color.shadows.unwrap_or(i32::MIN),
+        color_contrast: color.contrast.unwrap_or(i32::MIN),
+        color_brightness: color.brightness.unwrap_or(i32::MIN),
+        color_blackpoint: color.blackpoint.unwrap_or(i32::MIN),
+        color_saturation: color.saturation.unwrap_or(i32::MIN),
+        color_vibrance: color.vibrance.unwrap_or(i32::MIN),
+        color_warmth: color.warmth.unwrap_or(i32::MIN),
+        color_tint: color.tint.unwrap_or(i32::MIN),
+        color_definition: color.definition.unwrap_or(i32::MIN),
+        color_plus: request.color_plus.map_or(i32::MIN, |(on, _)| on as c_int),
+        color_plus_strength: request.color_plus.map_or(1.0, |(_, s)| s),
+        deflicker: request.deflicker as c_int,
+        defringe: request.defringe as c_int,
+        accessory: request.accessory.to_raw(),
     };
     let job = unsafe { MsStitchJobNew(&params) };
     if job.is_null() {
@@ -421,6 +606,45 @@ mod tests {
         assert!(!available());
         assert_eq!(init(None), Err(MediaSdkError::NotConfigured));
         assert_eq!(version(), None);
+    }
+
+    /// The accessory mirror round-trips every value the SDK names, and an unknown raw
+    /// value reads as the auto-detect default — the CLI's `--accessory K` lands where
+    /// the SDK's own enum does.
+    #[test]
+    fn the_accessory_mirror_round_trips() {
+        use CameraAccessoryType as A;
+        let all = [
+            A::AutoDetect,
+            A::Normal,
+            A::Waterproof,
+            A::OnerLensGuard,
+            A::OnerLensGuardPro,
+            A::Onex2LensGuard,
+            A::Onex2LensGuardPro,
+            A::Pano283LensGuardPro,
+            A::DiveCaseAir,
+            A::DiveCaseWater,
+            A::InvisibleDiveCaseAir,
+            A::InvisibleDiveCaseWater,
+            A::LensGuardA,
+            A::LensGuardS,
+            A::LensGuardAs,
+            A::Onex5Nd16,
+            A::Onex5Nd32,
+            A::Onex5Nd64,
+            A::Oner283LensGuardPro,
+            A::OnerLensGuardFpv,
+            A::Onex4AirDiveCaseAir,
+            A::Onex4AirDiveCaseWater,
+            A::Onex4AirNd,
+            A::Undetermined,
+        ];
+        for v in all {
+            assert_eq!(A::from_raw(v.to_raw()), v, "{v:?}");
+        }
+        assert_eq!(A::from_raw(7777), A::AutoDetect, "an unknown raw value auto-detects");
+        assert_eq!(A::default(), A::AutoDetect);
     }
 
     /// The camera's own report of a recording matches what ffprobe reads of the same file:

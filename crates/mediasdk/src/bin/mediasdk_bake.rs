@@ -15,6 +15,8 @@
 //!       [--stitch template|optflow|dynamicstitch|aistitch] [--size WxH]
 //!       [--bitrate-kbps N] [--flowstate|--no-flowstate] [--directionlock] [--denoise]
 //!       [--cuda|--no-cuda] [--h265] [--ten-bit] [--fusion]
+//!       [--exposure N]...[--definition N] [--color-plus [strength]] [--deflicker]
+//!       [--defringe] [--accessory K]
 //!
 //! Protocol on stdout, one line at a time:
 //!   `PROGRESS <0..100>` — repeating SDK progress
@@ -26,12 +28,31 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use filmcraft_mediasdk::{StitchJob, StitchRequest, StitchType};
+use filmcraft_mediasdk::{CameraAccessoryType, ColorSuite, StitchJob, StitchRequest, StitchType};
 
 fn say(line: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+/// The Color suite's slider a flag names (`--exposure` .. `--definition`), or `None`
+/// for an unknown name — the Color suite's one parse shared by the eleven flags.
+fn color_slot<'a>(color: &'a mut ColorSuite, name: &str) -> Option<&'a mut Option<i32>> {
+    match name {
+        "exposure" => Some(&mut color.exposure),
+        "highlights" => Some(&mut color.highlights),
+        "shadows" => Some(&mut color.shadows),
+        "contrast" => Some(&mut color.contrast),
+        "brightness" => Some(&mut color.brightness),
+        "blackpoint" => Some(&mut color.blackpoint),
+        "saturation" => Some(&mut color.saturation),
+        "vibrance" => Some(&mut color.vibrance),
+        "warmth" => Some(&mut color.warmth),
+        "tint" => Some(&mut color.tint),
+        "definition" => Some(&mut color.definition),
+        _ => None,
+    }
 }
 
 /// End the process without running the CRT's atexit handlers or any DLL detach.
@@ -68,7 +89,12 @@ fn main() {
     let mut stitch_type = StitchType::OptFlow;
     let mut size: Option<(u32, u32)> = None;
     let mut bitrate_kbps: Option<u64> = None;
+    let mut color = ColorSuite::default();
+    let mut color_plus: Option<(bool, f32)> = None;
+    let mut accessory = CameraAccessoryType::default();
     let (mut flowstate, mut directionlock, mut denoise, mut cuda, mut h265, mut ten_bit, mut fusion) = (true, false, false, true, false, false, false);
+    let mut deflicker = false;
+    let mut defringe = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -115,7 +141,36 @@ fn main() {
             "--h265" => h265 = true,
             "--ten-bit" => ten_bit = true,
             "--fusion" => fusion = true,
-            other => inputs.push(PathBuf::from(other)),
+            "--deflicker" => deflicker = true,
+            "--defringe" => defringe = true,
+            "--accessory" => {
+                i += 1;
+                if let Some(a) = args.get(i).and_then(|s| s.trim().parse::<i32>().ok()) {
+                    accessory = CameraAccessoryType::from_raw(a);
+                }
+            }
+            // `--color-plus [strength]`: the strength is the next argument when it
+            // reads as a number, and 1.0 (the SDK default) when it does not.
+            "--color-plus" => {
+                let next = args.get(i + 1);
+                let strength = next.and_then(|s| s.trim().parse::<f32>().ok()).filter(|s| s.is_finite()).unwrap_or(1.0);
+                if next.is_some_and(|s| s.trim().parse::<f32>().is_ok()) {
+                    i += 1;
+                }
+                color_plus = Some((true, strength));
+            }
+            // `--exposure N` .. `--definition N`: the Color suite's sliders; anything
+            // else is an input path.
+            other => {
+                if let Some(slot) = other.strip_prefix("--").and_then(|n| color_slot(&mut color, n))
+                    && let Some(a) = args.get(i + 1).and_then(|s| s.trim().parse::<i32>().ok())
+                {
+                    *slot = Some(a);
+                    i += 1;
+                } else {
+                    inputs.push(PathBuf::from(other));
+                }
+            }
         }
         i += 1;
     }
@@ -148,6 +203,11 @@ fn main() {
         h265,
         ten_bit,
         stitch_fusion: fusion,
+        color,
+        color_plus,
+        deflicker,
+        defringe,
+        accessory,
     };
     let job = match StitchJob::start(&request) {
         Ok(j) => j,

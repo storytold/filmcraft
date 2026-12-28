@@ -147,6 +147,11 @@ pub fn bake_request(
         h265: false,
         ten_bit: false,
         stitch_fusion: false,
+        color: filmcraft_mediasdk::ColorSuite::default(),
+        color_plus: None,
+        deflicker: false,
+        defringe: false,
+        accessory: filmcraft_mediasdk::CameraAccessoryType::default(),
     }
 }
 

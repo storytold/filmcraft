@@ -231,6 +231,35 @@ fn bake_via_helper(helper: &Path, req: &StitchRequest, prog: &Progress, settled:
     if req.stitch_fusion {
         cmd.arg("--fusion");
     }
+    // The Color suite's sliders by name; the unset ones ride no flag.
+    let color = req.color;
+    for (flag, v) in [
+        ("--exposure", color.exposure),
+        ("--highlights", color.highlights),
+        ("--shadows", color.shadows),
+        ("--contrast", color.contrast),
+        ("--brightness", color.brightness),
+        ("--blackpoint", color.blackpoint),
+        ("--saturation", color.saturation),
+        ("--vibrance", color.vibrance),
+        ("--warmth", color.warmth),
+        ("--tint", color.tint),
+        ("--definition", color.definition),
+    ] {
+        if let Some(v) = v {
+            cmd.arg(flag).arg(v.to_string());
+        }
+    }
+    if let Some((true, strength)) = req.color_plus {
+        cmd.arg("--color-plus").arg(strength.to_string());
+    }
+    if req.deflicker {
+        cmd.arg("--deflicker");
+    }
+    if req.defringe {
+        cmd.arg("--defringe");
+    }
+    cmd.arg("--accessory").arg(req.accessory.to_raw().to_string());
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start the bake helper: {e}"))?;
     // The SDK logs heavily on stderr: drain it on a side thread so its pipe never fills.
     let err_pipe = child.stderr.take();

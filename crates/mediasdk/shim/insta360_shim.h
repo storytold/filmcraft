@@ -34,6 +34,24 @@ typedef struct MsStitchParams {
     int h265;                 ///< != 0: H.265 encoder instead of H.264.
     int ten_bit;              ///< != 0: 10-bit export (downgraded for 8-bit sources).
     int stitch_fusion;        ///< != 0: ImageFusion (not with the template stitch).
+    // The studio's Color suite: MS_DEFAULT_INT32 keeps the SDK default (0, neutral);
+    // the setter is skipped for every unset slider. Definition takes [0, 100].
+    int color_exposure;       ///< [-100, 100].
+    int color_highlights;
+    int color_shadows;
+    int color_contrast;
+    int color_brightness;
+    int color_blackpoint;
+    int color_saturation;
+    int color_vibrance;
+    int color_warmth;
+    int color_tint;
+    int color_definition;
+    int color_plus;           ///< MS_DEFAULT_INT32: never requested; else != 0: on.
+    float color_plus_strength; ///< ColorPlus strength; read only when color_plus is set.
+    int deflicker;            ///< != 0: EnableDeflicker (the inter-lens exposure flicker).
+    int defringe;             ///< != 0: EnableDefringe (the seam's colour fringe).
+    int accessory;            ///< A CameraAccessoryType value (-1 auto-detect .. 100 undetermined).
 } MsStitchParams;
 
 /// Media file properties, mirroring ins::MediaFileInfo.

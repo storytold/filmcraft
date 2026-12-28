@@ -79,6 +79,11 @@ fn bake(inputs: &[PathBuf], output: &std::path::Path) -> Result<(), mediasdk::Me
         h265: false,
         ten_bit: false,
         stitch_fusion: false,
+        color: mediasdk::ColorSuite::default(),
+        color_plus: None,
+        deflicker: false,
+        defringe: false,
+        accessory: mediasdk::CameraAccessoryType::default(),
     };
     println!("baking {} -> {} ...", inputs.len(), output.display());
     let job = StitchJob::start(&request)?;
