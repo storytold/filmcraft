@@ -940,7 +940,8 @@ pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, s
         Ok(buf) => buf,
         Err(e) => {
             log::warn!("{e}");
-            AudioBuffer::silence(crate::audio::bounded_sample_rate(seq.settings.sample_rate), 2, frames)
+            // the fallback keeps the Mix's configured width, like a rendered mix does
+            AudioBuffer::silence(crate::audio::bounded_sample_rate(seq.settings.sample_rate), width_of(seq.settings.audio_master), frames)
         }
     }
 }
@@ -1035,6 +1036,10 @@ pub(crate) fn mix_graph_at(
     // tracks: independent, in parallel
     let ntr = plan.strips.iter().take_while(|s| s.kind == Kind::Track).count();
     let (track_states, rest) = st.strips.split_at_mut(ntr);
+    // a nested sequence whose own graph is refused records that here: the nest plays as silence,
+    // but this mix must fail (checked) or fall back to silence (playback) instead of presenting
+    // the nest's silence as a rendered one. MixError has a single variant, so a flag carries it.
+    let nested_refusal = std::sync::atomic::AtomicBool::new(false);
     let track_outs: Vec<Option<StripOut>> = track_states
         .par_iter_mut()
         .enumerate()
@@ -1049,7 +1054,8 @@ pub(crate) fn mix_graph_at(
                 return None;
             }
             let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
+                let mut v =
+                    track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth, &nested_refusal).channels;
                 v.resize(s.width, vec![0.0; total]);
                 v
             } else {
@@ -1058,6 +1064,9 @@ pub(crate) fn mix_graph_at(
             Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
         })
         .collect();
+    if nested_refusal.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(MixError::GraphTooLarge);
+    }
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
         meters.push((plan.strips[si].track.id, o.meter));
         for (ri, sig) in o.routes {

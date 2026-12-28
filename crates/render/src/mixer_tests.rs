@@ -890,6 +890,51 @@ fn a_refused_51_graph_returns_six_channels_of_silence() {
     assert!(out.iter().all(|c| c.iter().all(|s| *s == 0.0)));
 }
 
+/// #6500: a nested sequence whose own graph crosses the latency limit fails the checked export
+/// with the refusal instead of writing the nest's silence, while playback keeps its silent
+/// fallback. The inner graph uses the same construction as the direct refusal test above.
+#[test]
+fn a_refused_nested_graph_fails_the_checked_export_instead_of_silence() {
+    let mut p = Project::new("nest");
+    let ten = TimeRange::new(Tick::ZERO, Tick(10 * TICKS_PER_SECOND));
+    let inner = p.new_sequence("inner", SequenceSettings::default(), 1, 1, None);
+    let outer = p.new_sequence("outer", SequenceSettings::default(), 1, 1, None);
+    let nest = p.make_track_item(inner, TrackKind::Audio, Tick::ZERO, ten, FrameRate::FPS_24).unwrap();
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items.push(nest);
+    // 47 submixes: the first carries the reference Graphic EQ plus four FFT Filters, the other
+    // 46 carry five each; 234 FFT Filters of 2048 samples plus the EQ's 788 cross the
+    // 480,000-sample cap, like the direct refusal test above.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let eq = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    assert!(filmcraft_project::effect::reference_eq(&eq), "a fresh Graphic EQ runs the reference model");
+    let mut chain = Vec::new();
+    for i in 0..47 {
+        let id = filmcraft_project::TrackId(p.alloc_id());
+        p.sequence_mut(inner).unwrap().submix_tracks.push(filmcraft_project::Track::new(id, TrackKind::Audio, format!("S{i}")));
+        chain.push(id);
+    }
+    for (i, id) in chain.iter().enumerate() {
+        let t = p.sequence_mut(inner).unwrap().mix_track_mut(*id).unwrap();
+        if i == 0 {
+            t.effects.push(eq.clone());
+            for _ in 0..4 {
+                t.effects.push(fft.clone());
+            }
+        } else {
+            for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+                t.effects.push(fft.clone());
+            }
+        }
+        t.mixer.output = chain.get(i + 1).copied();
+    }
+    p.sequence_mut(inner).unwrap().audio_tracks[0].mixer.output = Some(chain[0]);
+    let map = SourceMap::default();
+    let seq = p.sequence(outer).unwrap();
+    assert_eq!(crate::audio::mix_sequence_checked(&p, seq, 0, 1_000, &map), Err(MixError::GraphTooLarge), "the checked export reports the nested refusal");
+    let out = crate::audio::mix_sequence(&p, seq, 0, 1_000, &map);
+    assert!(out.channels.iter().all(|c| c.iter().all(|s| *s == 0.0)), "playback keeps its silent fallback");
+}
+
 // ---- Speed/Duration ▸ Maintain Audio Pitch
 
 /// Positive-going zero crossings per second of the mix's left channel.

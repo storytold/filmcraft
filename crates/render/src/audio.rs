@@ -114,7 +114,9 @@ pub fn track_input_live(
     sources: &dyn SourceProvider,
     ovs: &HashMap<(TrackId, String), Override>,
 ) -> AudioBuffer {
-    track_input_at(project, track, Window { start, frames, sr }, sources, ovs, 0)
+    // this entry point returns a buffer, not a checked mix: a refused nested graph stays silent here
+    let nested_refusal = std::sync::atomic::AtomicBool::new(false);
+    track_input_at(project, track, Window { start, frames, sr }, sources, ovs, 0, &nested_refusal)
 }
 
 /// A run of `frames` samples starting at sample `start`, counted at `sr` samples per second.
@@ -126,6 +128,8 @@ pub(crate) struct Window {
 }
 
 /// [`track_input_live`] for a track `depth` nested sequences down from the one being mixed.
+/// `nested_refusal` records a nested sequence whose own mixer graph was refused, so the checked
+/// mix can fail instead of playing the nest's silence as if it were renderable.
 pub(crate) fn track_input_at(
     project: &Project,
     track: &Track,
@@ -133,6 +137,7 @@ pub(crate) fn track_input_at(
     sources: &dyn SourceProvider,
     ovs: &HashMap<(TrackId, String), Override>,
     depth: u32,
+    nested_refusal: &std::sync::atomic::AtomicBool,
 ) -> AudioBuffer {
     let Window { start, frames, sr } = win;
     let w = crate::mixer::width_of(track.channels);
@@ -141,7 +146,7 @@ pub(crate) fn track_input_at(
     let range = TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
     let mut dry = AudioBuffer::silence(sr, w, frames);
     for item in track.items.iter().filter(|i| i.enabled && i.range().overlaps(&range)) {
-        mix_item(project, item, item, win, sources, &mut dry, &live);
+        mix_item(project, item, item, win, sources, &mut dry, &live, nested_refusal);
     }
     // Each transition replaces its span in track order. Keep the underlying clip mix
     // available so an overlapping fade always starts from the audio of the active piece.
@@ -184,10 +189,10 @@ pub(crate) fn track_input_at(
         let mut a = AudioBuffer::silence(sr, w, n);
         let mut b = AudioBuffer::silence(sr, w, n);
         if let (Some(f), Some(orig)) = (&from, from_src) {
-            mix_item(project, f, orig, Window { start: s0, frames: n, sr }, sources, &mut a, &live);
+            mix_item(project, f, orig, Window { start: s0, frames: n, sr }, sources, &mut a, &live, nested_refusal);
         }
         if let (Some(tt), Some(orig)) = (&to, to_src) {
-            mix_item(project, tt, orig, Window { start: s0, frames: n, sr }, sources, &mut b, &live);
+            mix_item(project, tt, orig, Window { start: s0, frames: n, sr }, sources, &mut b, &live, nested_refusal);
         }
         let dur = (tr.end() - tr.start).to_units_floor(sr as i64).max(1) as f32;
         let base = (s0 - tr.start.to_units_floor(sr as i64)) as f32;
@@ -242,7 +247,16 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
 
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
-fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
+fn mix_item(
+    project: &Project,
+    item: &TrackItem,
+    timing: &TrackItem,
+    win: Window,
+    sources: &dyn SourceProvider,
+    out: &mut AudioBuffer,
+    live: &ClipLive,
+    nested_refusal: &std::sync::atomic::AtomicBool,
+) {
     let Window { start, frames, sr } = win;
     let item_s0 = item.start.to_units_floor(sr as i64);
     let item_s1 = item.end().to_units_floor(sr as i64);
@@ -272,7 +286,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         };
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
-        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
+        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth, nested_refusal));
         effected(item, &read, a0, n, sr, w, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
@@ -334,7 +348,15 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
 /// `sr` (the rate of the sequence the nest is in), as `w` channels. The nested sequence is mixed at
 /// its own sample rate and converted when the two differ; time before its start is silent.
 /// `depth` is the nesting depth of the sequence the nest is in.
-fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn SourceProvider, w: usize, depth: u32) -> AudioBuffer {
+fn nested_mix(
+    project: &Project,
+    nested: &Sequence,
+    win: Window,
+    sources: &dyn SourceProvider,
+    w: usize,
+    depth: u32,
+    nested_refusal: &std::sync::atomic::AtomicBool,
+) -> AudioBuffer {
     let Window { start: m0, frames: len, sr } = win;
     // a damaged project can claim any rate: keep the buffer below sized by a real one
     let own = bounded_sample_rate(nested.settings.sample_rate);
@@ -347,10 +369,16 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
     let lead = first.min(0).unsigned_abs().min(count as u64) as usize;
     let mut mix = AudioBuffer::silence(own, w, count);
     if count > lead {
-        let b = crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, depth + 1).unwrap_or_else(|e| {
-            log::warn!("{e}");
-            AudioBuffer::silence(own, w, count - lead)
-        });
+        // the nest stays silent here, but the refusal is recorded so the checked mix above can
+        // fail instead of delivering this silence as if the graph had rendered it
+        let b = match crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, depth + 1) {
+            Ok(b) => b,
+            Err(e) => {
+                nested_refusal.store(true, std::sync::atomic::Ordering::Relaxed);
+                log::warn!("{e}");
+                AudioBuffer::silence(own, w, count - lead)
+            }
+        };
         let b = to_layout(b, Layout::from_channels(w), Mixdown::FrontRear);
         for (dst, src) in mix.channels.iter_mut().zip(&b.channels) {
             let m = src.len().min(count - lead);
