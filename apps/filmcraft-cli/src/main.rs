@@ -117,7 +117,8 @@ OPTIONS
   --project <p.fcproj>          open this project first (headless). In exec, run and import, edits
                                 are kept only by --save, --save-as or a file.save / file.saveAs line
                                 in the script; a local run that ends with unsaved edits warns on
-                                stderr. mcp has no --save: its client saves with file.save
+                                stderr, and what it suggests depends on the open project.
+                                mcp has no --save: its client saves with file.save
   --demo                        open the built-in demo project (headless)
   --save                        save the project back to --project when done; runs saving one
                                 project take turns, so each edits what the last one saved
