@@ -52,6 +52,17 @@ Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
 FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
 FilmCraft warns on export when this will change a saved effect.
 
+### Sharpening in older projects
+
+Saved Sharpen, Unsharp Mask and Reduce Interlace Flicker effects keep their original
+processing in a FilmCraft project. Remove an effect and apply it again to use the new
+processing. FCP7 XML and FCPXML carry the settings but lose that choice. FilmCraft uses
+the new processing when it reads the XML back.
+
+After **File ▸ Export** writes either XML format, the **XML export report** lists any
+compatibility notes, including saved effects that will look different. Press Escape or
+choose **Close** to dismiss the report.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
