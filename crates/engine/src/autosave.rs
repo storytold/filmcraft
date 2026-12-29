@@ -17,15 +17,16 @@
 //! means an older editor sees an unreadable snapshot, never an empty journal to delete.
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
-//! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
+//! engine already keeps for undo) — consecutive pending edits share one channel slot. Serialization and all file
 //! I/O happen on the worker thread, so neither ever stalls the UI.
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -819,9 +820,53 @@ struct Snapshot {
     path: Option<String>,
 }
 
+struct Pending {
+    first: Instant,
+    last: Instant,
+    latest: Snapshot,
+}
+
+// Only the queued message owns the slot. Dropping the receiver must release the project
+// even if the session stays open. Taking the slot seals it before any worker I/O.
+type Slot = Mutex<Option<Pending>>;
+
+struct Mailbox {
+    tx: Sender<Msg>,
+    tail: Cell<Weak<Slot>>,
+}
+
+impl Mailbox {
+    fn new(tx: Sender<Msg>) -> Self {
+        Self { tx, tail: Cell::default() }
+    }
+
+    fn dirty(&self, snapshot: Snapshot, now: Instant) -> Result<(), ()> {
+        if let Some(slot) = self.tail.take().upgrade() {
+            let mut pending = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(edit) = pending.as_mut() {
+                edit.last = now;
+                let old = std::mem::replace(&mut edit.latest, snapshot);
+                drop(pending);
+                self.tail.set(Arc::downgrade(&slot));
+                drop(old);
+                return Ok(());
+            }
+        }
+        let slot = Arc::new(Mutex::new(Some(Pending { first: now, last: now, latest: snapshot })));
+        self.tail.set(Arc::downgrade(&slot));
+        self.tx.send(Msg::Dirty(slot)).map_err(|_| ())
+    }
+
+    // Every control message must observe exactly the edits preceding it.
+    fn send(&self, msg: Msg) -> Result<(), ()> {
+        self.tail.set(Weak::new());
+        self.tx.send(msg).map_err(|_| ())
+    }
+}
+
 enum Msg {
     /// The project has unsaved changes at this revision.
-    Dirty(Snapshot),
+    Dirty(Arc<Slot>),
     /// Nothing unsaved (just saved / opened): drop the journal.
     Clean,
     Prefs(AutoSavePrefs),
@@ -901,7 +946,7 @@ pub struct Persistence {
     pub status: Status,
     pub(crate) last_sent: Option<Sent>,
     lock: Option<File>,
-    tx: Sender<Msg>,
+    tx: Mailbox,
     events: Receiver<WorkerEvent>,
     thread: Option<JoinHandle<()>>,
     failure: Arc<WorkerFailure>,
@@ -960,7 +1005,7 @@ impl Persistence {
             status: Status::default(),
             last_sent: None,
             lock: Some(lock),
-            tx,
+            tx: Mailbox::new(tx),
             events,
             thread: Some(thread),
             failure,
@@ -968,7 +1013,9 @@ impl Persistence {
     }
 
     pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+        if self.tx.dirty(Snapshot { project, media, revision, path }, Instant::now()).is_err() {
+            self.failure.report();
+        }
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1194,11 +1241,13 @@ impl Worker {
                 },
             };
             match msg {
-                Some(Msg::Dirty(s)) => {
-                    let now = Instant::now();
-                    self.first_pending.get_or_insert(now);
-                    self.last_change = now;
-                    self.latest = Some(s);
+                Some(Msg::Dirty(slot)) => {
+                    let pending = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(edit) = pending {
+                        self.first_pending.get_or_insert(edit.first);
+                        self.last_change = edit.last;
+                        self.latest = Some(edit.latest);
+                    }
                 }
                 Some(Msg::Clean) => {
                     self.latest = None;
@@ -1409,6 +1458,107 @@ mod durability_tests {
 }
 
 #[cfg(test)]
+mod mailbox_tests {
+    use super::*;
+
+    fn edit(revision: u64) -> Snapshot {
+        Snapshot { project: Arc::new(Project::new("Test")), media: Arc::new(crate::MediaPool::default()), revision, path: None }
+    }
+
+    fn next_edit(rx: &Receiver<Msg>) -> Pending {
+        let Msg::Dirty(slot) = rx.try_recv().unwrap() else { panic!("expected a snapshot") };
+        slot.lock().unwrap().take().unwrap()
+    }
+
+    #[test]
+    fn stalled_writer_keeps_one_project_until_close() {
+        let (tx, rx) = channel();
+        let mailbox = Mailbox::new(tx);
+        let mut projects = Vec::new();
+        let first = Instant::now();
+        for revision in 1..=1650 {
+            let snapshot = edit(revision);
+            projects.push(Arc::downgrade(&snapshot.project));
+            mailbox.dirty(snapshot, first + Duration::from_millis(revision - 1)).unwrap();
+            if matches!(revision, 201 | 1650) {
+                assert_eq!(projects.iter().filter(|p| p.strong_count() > 0).count(), 1);
+            }
+        }
+        mailbox.send(Msg::Clean).unwrap();
+        let (reply, _ack) = channel();
+        mailbox.send(Msg::Flush(reply)).unwrap();
+        let pending = next_edit(&rx);
+        assert_eq!(pending.latest.revision, 1650);
+        assert_eq!(pending.first, first);
+        assert_eq!(pending.last, first + Duration::from_millis(1649));
+        drop(pending);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Clean)));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Flush(_))));
+        assert!(projects.iter().all(|p| p.upgrade().is_none()));
+    }
+
+    #[test]
+    fn later_edits_cannot_replace_the_revision_before_a_request() {
+        let (tx, rx) = channel();
+        let mailbox = Mailbox::new(tx);
+        let (flush, _ack) = channel();
+        let (save, _result) = channel();
+        let now = Instant::now();
+        mailbox.dirty(edit(1), now).unwrap();
+        mailbox.dirty(edit(2), now).unwrap();
+        mailbox.send(Msg::Flush(flush)).unwrap();
+        mailbox.dirty(edit(3), now).unwrap();
+        mailbox.send(Msg::AutoSaveNow(save)).unwrap();
+        mailbox.dirty(edit(4), now).unwrap();
+        mailbox.send(Msg::Prefs(AutoSavePrefs::default())).unwrap();
+        mailbox.dirty(edit(5), now).unwrap();
+        mailbox.send(Msg::Stop).unwrap();
+        assert_eq!(next_edit(&rx).latest.revision, 2);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Flush(_))));
+        assert_eq!(next_edit(&rx).latest.revision, 3);
+        assert!(matches!(rx.try_recv(), Ok(Msg::AutoSaveNow(_))));
+        assert_eq!(next_edit(&rx).latest.revision, 4);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Prefs(_))));
+        assert_eq!(next_edit(&rx).latest.revision, 5);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Stop)));
+    }
+
+    #[test]
+    fn consumed_or_disconnected_slots_cannot_swallow_new_edits() {
+        let (tx, rx) = channel();
+        let mailbox = Mailbox::new(tx);
+        mailbox.dirty(edit(1), Instant::now()).unwrap();
+        let Msg::Dirty(slot) = rx.try_recv().unwrap() else { panic!("expected a snapshot") };
+        assert_eq!(slot.lock().unwrap().take().unwrap().latest.revision, 1);
+        let snapshot = edit(2);
+        let project = Arc::downgrade(&snapshot.project);
+        mailbox.dirty(snapshot, Instant::now()).unwrap();
+        assert!(project.upgrade().is_some());
+        drop(rx);
+        assert!(project.upgrade().is_none());
+        assert!(mailbox.dirty(edit(3), Instant::now()).is_err());
+    }
+
+    #[test]
+    fn flush_confirms_the_latest_edit_then_close_releases_it() {
+        let dir = std::env::temp_dir().join(format!("fc-mailbox-{}", std::process::id()));
+        let worker = Persistence::start(&AutosaveConfig::new(&dir), AutoSavePrefs { enabled: false, ..Default::default() }).unwrap();
+        let media = Arc::new(crate::MediaPool::default());
+        worker.send_dirty(Arc::new(Project::new("First")), media.clone(), 1, None);
+        let project = Arc::new(Project::new("Second"));
+        let saved = Arc::downgrade(&project);
+        worker.send_dirty(project, media, 2, None);
+        assert_eq!(worker.flush(), Ok(Some(2)));
+        assert!(saved.upgrade().is_some());
+        worker.send_clean();
+        assert_eq!(worker.flush(), Ok(None));
+        assert!(saved.upgrade().is_none());
+        worker.close();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod worker_failure_tests {
     use super::*;
     use crate::{Event, Session};
@@ -1524,7 +1674,7 @@ mod worker_failure_tests {
         let (mut s, dir) = session("flush-reply", |_| 0);
         s.persistence.as_mut().unwrap().stop_worker();
         let (tx, rx) = channel();
-        s.persistence.as_mut().unwrap().tx = tx;
+        s.persistence.as_mut().unwrap().tx = Mailbox::new(tx);
         let worker = std::thread::spawn(move || match rx.recv().unwrap() {
             Msg::Flush(reply) => drop(reply),
             _ => panic!("expected a flush request"),
