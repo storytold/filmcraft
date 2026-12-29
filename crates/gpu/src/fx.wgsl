@@ -648,13 +648,14 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 
 // ---- Insta360 reprojection: the source layout of `filmcraft_media::insta360` (flat /
 // equirect / planet rays, the pose rotation, the equidistant mapping into the two circles —
-// or, on an equirect source, the picture's own longitude and latitude), mirroring
-// `insta360::fused_uv` operation by operation.
+// or, on an equirect source, the picture's own longitude and latitude — and the seam's
+// feather across the lenses' overlap), mirroring `insta360::fused_uv_blend` operation by
+// operation.
 
 const DEG: f32 = 0.017453292519943295;
 
-// The source-image pixel a reprojected pixel samples: i1.x = the view mode's id (0 flat,
-// 1 equirect, 2 tiny planet, 3 crystal ball — `ViewMode::shader_id`);
+// The sphere direction a pixel looks along — the CPU's `pixel_ray`: i1.x = the view mode's id
+// (0 flat, 1 equirect, 2 tiny planet, 3 crystal ball — `ViewMode::shader_id`);
 // p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
 // degrees (the distortion control), clamped as the CPU's; p1.y = 1 when the source is an
 // equirect panorama (a baked master) rather than the fused dual-fisheye working image;
@@ -662,7 +663,7 @@ const DEG: f32 = 0.017453292519943295;
 // quaternion (w, x, y, z), all-zero for none. The circles live in the working image's
 // own pixels and the source draw maps the source frame onto the working image, so the
 // canvas may be any size.
-fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
+fn view_dir(pc: vec2<f32>) -> vec3<f32> {
     let s = size();
     let w = f32(s.x);
     let h = f32(s.y);
@@ -720,25 +721,30 @@ fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
         let wz = qx * yy - qy * xx;
         dir = vec3(dir.x + 2.0 * (qw * xx + wx), dir.y + 2.0 * (qw * yy + wy), dir.z + 2.0 * (qw * zz + wz));
     }
-    if u.p1.y > 0.5 {
-        // an equirect source (a baked master): the direction's own longitude and latitude
-        // name the pixel — the inverse of the equirect ray above, the longitude wrapping at
-        // the seam as the ray's does
-        let lon = atan2(dir.x, dir.z);
-        let lat = asin(clamp(dir.y, -1.0, 1.0));
-        let su = fract(lon / 6.283185307179586 + 0.25);
-        let sv = 0.5 - lat / 3.141592653589793;
-        return vec2(su * w, sv * h);
-    }
-    // the lens that sees it (the seam epsilon as the CPU's), equidistant into its circle
-    let front = dir.z >= -1e-6;
+    return dir;
+}
+
+// The equidistant mapping of a ray into one lens's circle of the fused working image — the
+// CPU's `circle_uv`: the front lens's circle on the frame's left, the rear one's on the
+// right, both of radius h / 2.
+fn lens_uv(dir: vec3<f32>, front: bool, h: f32, max: f32) -> vec2<f32> {
     let cx = select(1.5 * h, 0.5 * h, front);
     let lx = select(-dir.x, dir.x, front);
     let theta = acos(clamp(select(-dir.z, dir.z, front), -1.0, 1.0));
-    let max = clamp(u.p1.x, 50.0, 120.0) * DEG;
     let rr = theta / max;
     let phi = atan2(lx, dir.y);
     return vec2(cx + 0.5 * h * rr * sin(phi), 0.5 * h * (1.0 - rr * cos(phi)));
+}
+
+// How much of the picture the front lens owns at a ray's z — the CPU's `fused_uv_blend`'s
+// weight. The two 190° lenses overlap at the seam and Insta360 Studio feathers the switch
+// across the whole overlap instead of cutting at z = 0: 1 where the front lens alone sees
+// the ray, 0 where the rear alone does, a smoothstep between (the same curve WGSL's
+// `smoothstep` is, so the two seams match).
+fn seam_weight(z: f32, max: f32) -> f32 {
+    let e0 = cos(max);
+    let t = clamp((z - e0) / (-2.0 * e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
 }
 
 // One output pixel of every op but the running-sum box blur.
@@ -750,8 +756,36 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     }
     switch op {
         case OP_REPROJECT: {
-            let q = reproject_uv(pc);
-            return sample_clamped(q.x, q.y);
+            let s2 = size();
+            let w2 = f32(s2.x);
+            let h2 = f32(s2.y);
+            let dir = view_dir(pc);
+            if u.p1.y > 0.5 {
+                // an equirect source (a baked master): the direction's own longitude and
+                // latitude name the pixel — the inverse of the equirect ray above, the
+                // longitude wrapping at the seam as the ray's does
+                let lon = atan2(dir.x, dir.z);
+                let lat = asin(clamp(dir.y, -1.0, 1.0));
+                let su = fract(lon / 6.283185307179586 + 0.25);
+                let sv = 0.5 - lat / 3.141592653589793;
+                return sample_clamped(su * w2, sv * h2);
+            }
+            // the lens that sees it, equidistant into its circle — and the seam's feather:
+            // across the lenses' overlap the pixel mixes both lenses' own samples instead
+            // of cutting at z = 0 (the CPU's `sample_reprojected` mirrors this)
+            let max = clamp(u.p1.x, 50.0, 120.0) * DEG;
+            let t = seam_weight(dir.z, max);
+            if t >= 0.999 {
+                let a = lens_uv(dir, true, h2, max);
+                return sample_clamped(a.x, a.y);
+            }
+            if t <= 0.001 {
+                let b = lens_uv(dir, false, h2, max);
+                return sample_clamped(b.x, b.y);
+            }
+            let a = lens_uv(dir, true, h2, max);
+            let b = lens_uv(dir, false, h2, max);
+            return mix(sample_clamped(b.x, b.y), sample_clamped(a.x, a.y), t);
         }
         case OP_INVERT_ALPHA: {
             let o = ld(p);

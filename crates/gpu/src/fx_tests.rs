@@ -895,6 +895,68 @@ fn gpu_reproject_matches_cpu_on_both_sources() {
     }
 }
 
+/// The seam feathers: on a picture split down the middle between the two lens circles —
+/// the front circle's half red, the rear circle's half blue — a view aimed at the seam
+/// itself (yaw 90°, the X3's 94° calibration) renders the mix of both lenses' own samples
+/// instead of either alone: the hard lens switch's purple-free red would fail the lower
+/// bounds, and the CPU and the GPU agree on the feathered pixel.
+#[test]
+fn the_seam_feathers_between_the_lenses() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (64usize, 32usize);
+    // the split picture: the front circle (x < w/2) red, the rear one (x >= w/2) blue
+    let mut px = Vec::with_capacity(w * h * 4);
+    for _y in 0..h {
+        for x in 0..w {
+            let rgba = if x < w / 2 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
+            px.extend_from_slice(&rgba.map(half));
+        }
+    }
+    let frame = Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px));
+    let centre = (h / 2) * w * 4 + (w / 2) * 4;
+    let op = FxOp::Reproject {
+        mode: filmcraft_media::insta360::ViewMode::Flat,
+        yaw: 90.0,
+        pitch: 0.0,
+        roll: 0.0,
+        fov_deg: 90.0,
+        max_angle_deg: 94.0,
+        out_w: 0,
+        out_h: 0,
+        stab: None,
+        zoom: 1.0,
+        src_equirect: false,
+    };
+    let plan = FramePlan::Layers {
+        width: w,
+        height: h,
+        layers: vec![PlanLayer {
+            frame: frame.clone(),
+            matrix: Affine::IDENTITY,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            fx: Some(Arc::new(LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] })),
+            input: None,
+        }],
+    };
+    let cpu = execute_cpu(&plan).over_black_rgba8();
+    c.composite(&plan);
+    let (_, _, gpu) = c.read_output().expect("readback");
+    for (side, out) in [("cpu", cpu), ("gpu", gpu)] {
+        let p = &out[centre..centre + 3];
+        // the seam's own pixel — and no pixel of an even-width frame lands exactly on the
+        // seam plane, this one's half-pixel-off-centre ray sitting a degree and a half past
+        // it, so the mix leans to the rear lens. What the feather promises is the front
+        // lens's red being unmistakably in it: the hard switch gave the rear alone here,
+        // no red at all, and the band's ends would give the full 255 of one lens.
+        assert!(p[0] > 60 && p[0] < 200 && p[1] < 30 && p[2] > 180, "{side}: {p:?}, want the purple mix");
+    }
+}
+
 /// The stabilization quaternion reaches the shader: with a real correction in `stab`, the GPU
 /// warp agrees with the CPU's and the picture actually moves. The old test ran `stab: None`
 /// only — the all-zero "no correction" branch — so the correction branch had no coverage.

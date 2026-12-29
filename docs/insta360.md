@@ -109,7 +109,7 @@ tests' fake `.insv`s, a baked master — seeds no view and stands on the generic
 `ViewMode` is `Flat | Equirect | TinyPlanet | CrystalBall` (`crates/media/src/insta360.rs`); the
 last two wrap the sphere onto the picture with a **polar projection** — the pixel's distance from
 the canvas centre in half-heights is the zenith angle, its angle around the centre the azimuth
-(`polar_ray`, the CPU's source of truth; `fx.wgsl`'s `reproject_uv` agrees through the uniform's
+(`polar_ray`, the CPU's source of truth; `fx.wgsl`'s `view_dir` agrees through the uniform's
 mode id, `ViewMode::shader_id`). The view's centre is the zenith, and the FOV is the centre-to-rim
 span: **Tiny Planet** wraps the field of view itself onto the disc (FOV 90 puts the horizon at the
 rim); **Crystal Ball** doubles it (FOV 90 wraps the whole sphere, the nadir at the rim), both
@@ -256,15 +256,24 @@ stopped or failed bake removes the file it reserved; a replaced document discard
 
 ## The Flat view over a baked master (phase 7)
 
-The warp samples a source picture two ways ([`insta360::fused_uv`](../../crates/media/src/insta360.rs),
-mirrored by `fx.wgsl`'s `reproject_uv` through the uniform's `p1.y`): on the camera's **fused
-dual-fisheye** working image every ray lands in the lens circle that sees it (the equidistant
-mapping); on an **equirect panorama** — a baked master, `ViewPose::src_equirect` — the ray's own
-longitude and latitude name the picture's pixel (the inverse of `equirect_ray`, the seam wrapping),
-so a Flat view re-frames the picture and an Equirect view is the picture. The layout is the
-media's, never the clip's: `view_of` inherits it from the media's view onto a clip's own pose, so
-a clip of a baked master re-frames the picture whatever view it grows. The lens calibration
+The warp samples a source picture two ways ([`insta360::fused_uv_blend`](../../crates/media/src/insta360.rs),
+mirrored by `fx.wgsl`'s `view_dir`/`lens_uv`/`seam_weight` through the uniform's `p1.y`): on the
+camera's **fused dual-fisheye** working image every ray lands in the lens circle that sees it (the
+equidistant mapping); on an **equirect panorama** — a baked master, `ViewPose::src_equirect` — the
+ray's own longitude and latitude name the picture's pixel (the inverse of `equirect_ray`, the seam
+wrapping), so a Flat view re-frames the picture and an Equirect view is the picture. The layout is
+the media's, never the clip's: `view_of` inherits it from the media's view onto a clip's own pose,
+so a clip of a baked master re-frames the picture whatever view it grows. The lens calibration
 (`max_angle_deg`, the Distortion control) stays circles' business — an equirect source ignores it.
+
+The two 190° lenses **overlap** at the seam, and the warp feathers the switch across the whole
+overlap the way Insta360 Studio does — a hard lens cut leaves each lens's distorted outer ring
+ending the picture on its own. `fused_uv_blend` returns where each lens alone would put the pixel
+plus the front lens's weight: 1 where the front lens alone sees the ray, 0 where the rear alone
+does, a smoothstep across the band between (`cos(max)`…`−cos(max)` of the ray's z — ±4° on the
+X3's 94° calibration); the render (`gpufx.rs`'s `sample_reprojected`) and the shader mix the two
+lenses' own bilinear samples by that weight, taking one alone at the weight's ends. An equirect
+source has no seam to feather — both pixels are the one the ray names.
 
 ## The export
 
@@ -287,15 +296,16 @@ painted in both camera layouts (the fused dual-fisheye pair and the equirect pan
 640×320, so the fused frame tiles the two lens circles exactly:
 
 - `insta360_view` — a clip-level view (yaw 25°, pitch 15°, FOV 75°) over a fused source: the
-  dual-fisheye → Flat reproject through the whole stack (fused_uv, the equidistant model,
-  placement letterboxing 2:1 into 16:9).
+  dual-fisheye → Flat reproject through the whole stack (the equidistant model, placement
+  letterboxing 2:1 into 16:9). The view sits inside the front lens, so the seam's feather
+  (weight 1 everywhere) leaves the scene untouched — the scene pins the warp, not the seam.
 - `insta360_baked_master` — a clip's Flat view over a baked equirect master (`src_equirect`
   inherited from the media view, I360.22): yaw 180° shows the chart's back hemisphere, pinning
   the longitude/latitude sampling of a source that is itself a panorama.
 
 Both run on the CPU and the GPU compositor alike (`gpu_matches_cpu_on_golden_scenes`), so a
-change to `fused_uv`, the shader, or the reproject plumbing that moves a pixel shows up here
-before it can reach an export.
+change to `fused_uv`/`fused_uv_blend`, the shader, or the reproject plumbing that moves a pixel
+shows up here before it can reach an export.
 
 ## The final comparison with Studio
 

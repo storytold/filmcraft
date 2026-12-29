@@ -97,7 +97,7 @@ pub enum ViewMode {
 
 impl ViewMode {
     /// The mode id the GPU shader's uniform carries (0 flat, 1 equirect, 2 tiny planet,
-    /// 3 crystal ball) — [`crate::insta360`] and `fx.wgsl`'s `reproject_uv` agree on it.
+    /// 3 crystal ball) — [`crate::insta360`] and `fx.wgsl`'s `view_dir` agree on it.
     pub fn shader_id(self) -> u32 {
         match self {
             ViewMode::Flat => 0,
@@ -327,22 +327,12 @@ pub fn posed(dir: [f32; 3], pose: &ViewPose) -> [f32; 3] {
     }
 }
 
-/// Where a reprojected frame's pixel samples its source picture.
-///
-/// The pixel at `(u, v)` (fractions across the source frame, v down) traces its ray through
-/// `pose` onto the sphere. On a fused dual-fisheye working image — the camera's own layout —
-/// it then lands in the lens that sees it: the front lens fills the frame's left circle and
-/// the rear the right one, both of radius `h / 2` centred `(h/2, h/2)` and `(3h/2, h/2)`; the
-/// 190° lenses overlap at the seam, so every ray lands inside a circle. On an equirect
-/// panorama — a baked master, `pose.src_equirect` — the ray's own longitude and latitude name
-/// the pixel instead (the inverse of [`equirect_ray`], the seam wrapping), so a Flat view
-/// re-frames the picture. The result is pixel coordinates for a bilinear sample of the source
-/// (`w × h`). A pose's [`zoom`](ViewPose::zoom) narrows the pixel's ray about the frame
-/// centre first — the stabilization crop. Pure: the caller does the sampling.
-pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
-    // the stabilization zoom: the pixel's own ray cone narrows about the frame centre,
-    // `u' = 0.5 + (u − 0.5)/zoom` — the crop that hides the shake the correction leaves
-    // at the edges, applied before the mode branch so every projection pays it the same
+/// The sphere direction a pixel looks along: the stabilization zoom's crop about the frame
+/// centre (`u' = 0.5 + (u − 0.5)/zoom` — the crop that hides the shake the correction leaves
+/// at the edges, applied before the mode branch so every projection pays it the same), the
+/// mode's own ray, the pose rotation and the stabilization correction — the shared first half
+/// of [`fused_uv`] and [`fused_uv_blend`].
+fn pixel_ray(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> [f32; 3] {
     let u = 0.5 + (u - 0.5) / pose.zoom.max(1e-4);
     let v = 0.5 + (v - 0.5) / pose.zoom.max(1e-4);
     let dir = match pose.mode {
@@ -350,27 +340,85 @@ pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
         ViewMode::Equirect => equirect_ray(u, v),
         ViewMode::TinyPlanet | ViewMode::CrystalBall => polar_ray(u, v, w, h, pose),
     };
-    let dir = posed(dir, pose);
-    if pose.src_equirect {
-        // an equirect source: the direction's own longitude and latitude name the pixel —
-        // `equirect_ray`'s inverse (x = sin(lon)·cos(lat), z = cos(lon)·cos(lat), y = sin(lat)),
-        // the longitude wrapping at the seam as the ray's does.
-        let lon = dir[0].atan2(dir[2]);
-        let lat = dir[1].clamp(-1.0, 1.0).asin();
-        let u = (lon / std::f32::consts::TAU + 0.25).rem_euclid(1.0);
-        let v = 0.5 - lat / std::f32::consts::PI;
-        return (u * w, v * h);
-    }
-    // z >= 0 (within rounding at the seam): the front lens. The 190° lenses overlap by 5° at
-    // the seam, so the epsilon costs nothing — without it, `cos(90°)` in f32 lands a hair
-    // below zero and the exact side view would jump to the rear lens.
-    let front = dir[2] >= -1e-6;
+    posed(dir, pose)
+}
+
+/// The equidistant mapping of a ray into one lens's circle of the fused working image: the
+/// front lens fills the frame's left circle and the rear the right one, both of radius
+/// `h / 2` centred `(h/2, h/2)` and `(3h/2, h/2)`. The 190° lenses overlap at the seam, so
+/// every ray lands inside a circle (a ray past its lens's calibration angle lands past the
+/// circle — the caller's calibration, not the mapping's, decides that).
+fn circle_uv(dir: &[f32; 3], front: bool, h: f32, pose: &ViewPose) -> (f32, f32) {
     let (cx, lx) = if front { (0.5 * h, dir[0]) } else { (1.5 * h, -dir[0]) };
     let theta = if front { dir[2] } else { -dir[2] };
     let max = pose.max_angle_deg.clamp(MAX_ANGLE_DEG_MIN, MAX_ANGLE_DEG_MAX).to_radians();
     let r = theta.clamp(-1.0, 1.0).acos() / max;
     let phi = lx.atan2(dir[1]);
     (cx + 0.5 * h * r * phi.sin(), 0.5 * h * (1.0 - r * phi.cos()))
+}
+
+/// The pixel an equirect source's own picture names for a ray: its longitude and latitude
+/// (the inverse of [`equirect_ray`] — x = sin(lon)·cos(lat), z = cos(lon)·cos(lat),
+/// y = sin(lat)), the longitude wrapping at the seam as the ray's does.
+fn equirect_uv(dir: &[f32; 3], w: f32, h: f32) -> (f32, f32) {
+    let lon = dir[0].atan2(dir[2]);
+    let lat = dir[1].clamp(-1.0, 1.0).asin();
+    let u = (lon / std::f32::consts::TAU + 0.25).rem_euclid(1.0);
+    let v = 0.5 - lat / std::f32::consts::PI;
+    (u * w, v * h)
+}
+
+/// Where a reprojected frame's pixel samples its source picture.
+///
+/// The pixel at `(u, v)` (fractions across the source frame, v down) traces its ray through
+/// `pose` onto the sphere. On a fused dual-fisheye working image — the camera's own layout —
+/// it then lands in the lens that sees it: the front lens fills the frame's left circle and
+/// the rear the right one; the 190° lenses overlap at the seam, so every ray lands inside a
+/// circle. On an equirect panorama — a baked master, `pose.src_equirect` — the ray's own
+/// longitude and latitude name the pixel instead, so a Flat view re-frames the picture. The
+/// result is pixel coordinates for a bilinear sample of the source (`w × h`). Pure: the
+/// caller does the sampling.
+///
+/// The hard lens switch this makes is the sharp seam; [`fused_uv_blend`] is the feathered
+/// one the render samples through.
+pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
+    let dir = pixel_ray(u, v, w, h, pose);
+    if pose.src_equirect {
+        return equirect_uv(&dir, w, h);
+    }
+    // z >= 0 (within rounding at the seam): the front lens. The 190° lenses overlap by 5° at
+    // the seam, so the epsilon costs nothing — without it, `cos(90°)` in f32 lands a hair
+    // below zero and the exact side view would jump to the rear lens.
+    let front = dir[2] >= -1e-6;
+    circle_uv(&dir, front, h, pose)
+}
+
+/// The seam-feathered sampling pair: where each lens alone would put the pixel, and how
+/// much of the picture is the front lens's.
+///
+/// The two 190° lenses overlap at the seam — the front lens alone sees a ray down to
+/// `cos(180° − max)` of its axis, the rear alone takes it back over `cos(max)` — and
+/// Insta360 Studio feathers the switch across that whole overlap instead of cutting at
+/// `z = 0`: the front weight is 1 where the front lens alone sees the ray, 0 where the rear
+/// alone does, and a smoothstep between, so neither lens's distorted outer ring ends the
+/// picture on its own. An equirect source has no seam to feather: both pixels are the one
+/// the ray names and the weight is 1. Pure: the caller does the sampling (mix the two
+/// pixels by the weight, taking one alone at the weight's ends).
+pub fn fused_uv_blend(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> ((f32, f32), (f32, f32), f32) {
+    let dir = pixel_ray(u, v, w, h, pose);
+    if pose.src_equirect {
+        let q = equirect_uv(&dir, w, h);
+        return (q, q, 1.0);
+    }
+    let front = circle_uv(&dir, true, h, pose);
+    let rear = circle_uv(&dir, false, h, pose);
+    // the overlap band, symmetric about the seam plane: the front lens alone at
+    // `z >= −cos(max)`, the rear alone at `z <= cos(max)`, a smoothstep between — the
+    // same curve WGSL's `smoothstep` is, so the GPU's seam matches this byte for byte.
+    let max = pose.max_angle_deg.clamp(MAX_ANGLE_DEG_MIN, MAX_ANGLE_DEG_MAX).to_radians();
+    let (e0, e1) = (max.cos(), -max.cos());
+    let t = ((dir[2] - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    (front, rear, t * t * (3.0 - 2.0 * t))
 }
 
 #[cfg(test)]
@@ -670,5 +718,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- the seam's feather: the blend across the lenses' overlap
+
+    /// A ray either lens alone sees takes that lens's own pixel at full weight — the
+    /// feathered pair's ends are the hard switch's own pixels: straight ahead the front
+    /// lens's centre at 1, straight behind the rear one's at 0.
+    #[test]
+    fn the_blend_takes_one_lens_along_either_side() {
+        let front = ViewPose::default();
+        let ((fx, fy), (_rx, _ry), t) = fused_uv_blend(0.5, 0.5, 64.0, 32.0, &front);
+        assert!(t > 0.999, "t = {t}");
+        let (hx, hy) = fused_uv(0.5, 0.5, 64.0, 32.0, &front);
+        assert!((fx - hx).abs() < 1e-4 && (fy - hy).abs() < 1e-4, "({fx},{fy}) vs ({hx},{hy})");
+        let behind = ViewPose { yaw: 180.0, ..Default::default() };
+        let ((_fx, _fy), (rx, ry), t) = fused_uv_blend(0.5, 0.5, 64.0, 32.0, &behind);
+        assert!(t < 0.001, "t = {t}");
+        let (hx, hy) = fused_uv(0.5, 0.5, 64.0, 32.0, &behind);
+        assert!((rx - hx).abs() < 1e-4 && (ry - hy).abs() < 1e-4, "({rx},{ry}) vs ({hx},{hy})");
+    }
+
+    /// The seam itself carries half of each lens: a ray on the seam plane takes weight 0.5,
+    /// and both lenses' own pixels sit in their circle's rim band (90° of the 94°
+    /// calibration) — the two samples the feather mixes.
+    #[test]
+    fn the_seam_carries_half_of_each_lens() {
+        let pose = ViewPose { yaw: 90.0, ..Default::default() };
+        let ((fx, fy), (rx, ry), t) = fused_uv_blend(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((t - 0.5).abs() < 0.02, "t = {t}");
+        // the front circle is centred (16, 16), the rear one (48, 16), both radius 16.
+        let in_rim_band = |(x, y, cx): (f32, f32, f32)| {
+            let r = ((x - cx).powi(2) + (y - 16.0).powi(2)).sqrt() / 16.0;
+            (0.8..1.0).contains(&r)
+        };
+        assert!(in_rim_band((fx, fy, 16.0)), "front ({fx},{fy})");
+        assert!(in_rim_band((rx, ry, 48.0)), "rear ({rx},{ry})");
+    }
+
+    /// The weight feathers across the whole overlap and nowhere else: with the X3's 94°
+    /// calibration the band is ±4° about the seam, so a yaw sweep is front-alone at 80°,
+    /// rear-alone at 100°, and walks monotonically down through the middle.
+    #[test]
+    fn the_weight_feathers_across_the_overlap() {
+        let weight_at = |yaw: f32| {
+            let pose = ViewPose { yaw, ..Default::default() };
+            fused_uv_blend(0.5, 0.5, 64.0, 32.0, &pose).2
+        };
+        assert!(weight_at(80.0) > 0.999, "80°: {}", weight_at(80.0));
+        assert!(weight_at(100.0) < 0.001, "100°: {}", weight_at(100.0));
+        let mut prev = 1.0f32;
+        for i in 82..=98 {
+            let w = weight_at(i as f32);
+            assert!(w <= prev + 1e-6, "yaw {i}: {w} after {prev}");
+            prev = w;
+        }
+        let mid = weight_at(90.0);
+        assert!((0.3..0.7).contains(&mid), "the seam's own weight: {mid}");
+    }
+
+    /// An equirect source has no seam to feather: both pixels are the one the ray names —
+    /// the picture's own — and the weight is the front lens's own.
+    #[test]
+    fn an_equirect_source_has_no_seam() {
+        let pose = ViewPose { src_equirect: true, yaw: 90.0, ..Default::default() };
+        let ((fx, fy), (rx, ry), t) = fused_uv_blend(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!(t > 0.999, "t = {t}");
+        assert!((fx - rx).abs() < 1e-6 && (fy - ry).abs() < 1e-6, "({fx},{fy}) vs ({rx},{ry})");
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((fx - x).abs() < 1e-4 && (fy - y).abs() < 1e-4, "({fx},{fy}) vs ({x},{y})");
     }
 }

@@ -1181,17 +1181,18 @@ impl FxOp {
 }
 
 /// The source picture re-sampled through `pose`: every output pixel samples
-/// [`insta360::fused_uv`]'s point of the source — the fused dual-fisheye working image, or the
-/// equirect panorama of a baked master — bilinear, clamped to the frame (the CPU reference of
-/// [`FxOp::Reproject`]; the shader mirrors this).
+/// [`insta360::fused_uv_blend`]'s seam-feathered pair of points of the source — the fused
+/// dual-fisheye working image, or the equirect panorama of a baked master — bilinear,
+/// clamped to the frame, the two lenses' samples mixed across their overlap (the CPU
+/// reference of [`FxOp::Reproject`]; the shader mirrors this).
 pub(crate) fn reproject(img: &mut Image, pose: &insta360::ViewPose) {
     let (w, h) = (img.w, img.h);
     let (wf, hf) = (w as f32, h as f32);
     let src = img.clone();
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
-            let (sx, sy) = insta360::fused_uv((x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf, wf, hf, pose);
-            row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear_clamped(sx, sy));
+            let px = sample_reprojected(&src, (x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf, wf, hf, pose);
+            row[x * 4..x * 4 + 4].copy_from_slice(&px);
         }
     });
 }
@@ -1206,11 +1207,29 @@ pub(crate) fn reproject_to(src: &Image, pose: &insta360::ViewPose, out: (usize, 
     let mut img = Image::new(tw, th);
     img.px.par_chunks_mut(tw * 4).enumerate().for_each(|(y, row)| {
         for x in 0..tw {
-            let (sx, sy) = insta360::fused_uv((x as f32 + 0.5) / tw.max(1) as f32, (y as f32 + 0.5) / th.max(1) as f32, sw, sh, pose);
-            row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear_clamped(sx, sy));
+            let px = sample_reprojected(src, (x as f32 + 0.5) / tw.max(1) as f32, (y as f32 + 0.5) / th.max(1) as f32, sw, sh, pose);
+            row[x * 4..x * 4 + 4].copy_from_slice(&px);
         }
     });
     img
+}
+
+/// One output pixel of the reproject: the seam-feathered sample. Outside the lenses'
+/// overlap a pixel takes the one lens that sees it alone; across the overlap — Studio's
+/// feather at the seam instead of the hard lens switch — the two lenses' own bilinear
+/// samples mix by the front weight ([`insta360::fused_uv_blend`]).
+fn sample_reprojected(src: &Image, u: f32, v: f32, sw: f32, sh: f32, pose: &insta360::ViewPose) -> [f32; 4] {
+    let (front, rear, t) = insta360::fused_uv_blend(u, v, sw, sh, pose);
+    if t >= 0.999 {
+        return src.sample_bilinear_clamped(front.0, front.1);
+    }
+    if t <= 0.001 {
+        return src.sample_bilinear_clamped(rear.0, rear.1);
+    }
+    let a = src.sample_bilinear_clamped(front.0, front.1);
+    let b = src.sample_bilinear_clamped(rear.0, rear.1);
+    let k = 1.0 - t;
+    [a[0] * t + b[0] * k, a[1] * t + b[1] * k, a[2] * t + b[2] * k, a[3] * t + b[3] * k]
 }
 
 /// Horizontal scale of the Color Grading vignette's coordinates for a Roundness of `vround`
