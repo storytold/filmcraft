@@ -174,16 +174,18 @@ use the installed CLI path above. Choose one set of arguments:
 
 - **Without a window**, use `["mcp"]`. The CLI runs the engine in process. Opening FilmCraft later
   leaves that session separate.
-- **To drive the desktop**, save your work and quit FilmCraft first. The bridge cannot attach to
-  an already open window. Follow the [v0.21.1 control setup](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/control-protocol.md#desktop-control-channel)
-  to generate a fresh `FILMCRAFT_CONTROL_TOKEN` for each session. Launch FilmCraft and the MCP server
-  with the same token in their environments. Keep it out of command arguments and shared files.
+- **To drive the desktop**, register `["mcp", "--bridge", "127.0.0.1:9886"]` in your client, using
+  the desktop's actual control port if it differs. If a control listener is already running, keep the
+  window open and give the MCP server the token used to launch FilmCraft.
+
+  If the listener was disabled at launch, save your work and quit FilmCraft. For the new launch,
+  generate a fresh `FILMCRAFT_CONTROL_TOKEN` using the [v0.21.1 control setup](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/control-protocol.md#desktop-control-channel).
+  Launch FilmCraft and the MCP server with the same token in their environments. Keep it out of
+  command arguments and shared files.
   On macOS, run `/Applications/FilmCraft.app/Contents/MacOS/FilmCraft --control 9886` directly
   from the shell with the token set. Adjust the path if you installed the app elsewhere.
   On Windows, start `filmcraft.exe` beside `filmcraft-cli.exe` with `--control 9886`. On Linux,
-  choose the launch command for your package below. Reopen the project in that instance, then use
-  `["mcp", "--bridge", "127.0.0.1:9886"]`
-  in the client.
+  choose the launch command for your package below. Reopen your project after relaunching.
 
 On Linux, export `FILMCRAFT_CONTROL_TOKEN` in the shell you use to launch FilmCraft. Give the MCP
 client launch the same environment so its server inherits the token.
@@ -209,7 +211,7 @@ client launch the same environment so its server inherits the token.
 
 - **deb, rpm or another install with `filmcraft` on `PATH`.** Run `filmcraft --control 9886`.
 
-For example, in Windows PowerShell with the default per-user install, quit FilmCraft and your
+For a fresh launch from Windows PowerShell with the default per-user install, quit FilmCraft and your
 MCP client first. Replace the client path with the executable that starts your configured client.
 Run these commands in one PowerShell window so both programs inherit the same token:
 
