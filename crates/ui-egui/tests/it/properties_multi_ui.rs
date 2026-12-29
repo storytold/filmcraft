@@ -141,6 +141,17 @@ fn transform_diamond_matches_the_shown_action_on_each_clips_own_frame() {
             })
             .collect::<Vec<_>>()
     };
+    // Remove must leave the unkeyed companions alone, even after undo restores the primary key.
+    let primary = json!({"clip": clips[0], "effect": "motion", "param": "position"});
+    d.ok("engine.execute", json!({"command": "effects.addKeyframe", "params": primary}));
+    let only_primary = keyed(&d);
+    assert!(only_primary[0] && !only_primary[1..].iter().any(|k| *k));
+    d.ok("ui.click", json!({"id": diamond}));
+    assert!(keyed(&d).iter().all(|k| !*k));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(keyed(&d), only_primary);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+
     // The primary has no key but the second clip already does. Adding must keep that key.
     let params = json!({"clip": clips[1], "effect": "motion", "param": "position"});
     d.ok("engine.execute", json!({"command": "effects.addKeyframe", "params": params}));
