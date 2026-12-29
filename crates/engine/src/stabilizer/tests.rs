@@ -163,6 +163,23 @@ fn a_refused_press_leaves_no_flag_and_no_undo_entry() {
     assert_eq!(s.history.undo.len(), undo);
 }
 
+/// A press whose analysis thread can't start leaves nothing of itself: no job, no flag, and the
+/// analysis stored before it.
+#[test]
+fn a_press_whose_thread_is_refused_leaves_no_job_and_keeps_the_stored_analysis() {
+    let (mut s, clip, idx) = with_stabilizer();
+    let stored = fake_analysis(&s, clip);
+    let sid = s.state.active_sequence.unwrap();
+    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.effects[idx].analysis = Some(stored.clone());
+    let jobs = s.jobs.len();
+    crate::export_tools::REFUSE_NEXT_SPAWN.set(true);
+    assert!(s.execute("effects.stabilize", json!({"clip": clip.0, "effect": idx})).is_err());
+    assert_eq!(s.jobs.len(), jobs, "the job is forgotten");
+    assert!(s.stabilizer_jobs.is_empty());
+    assert!(!flag(&s, clip, idx));
+    assert_eq!(analysis(&s, clip, idx), Some(stored));
+}
+
 #[test]
 fn cancelling_a_job_refuses_a_fractional_id() {
     let mut s = Session::default();

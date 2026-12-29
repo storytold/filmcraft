@@ -30,3 +30,17 @@ fn engine_toasts_show_in_the_status_bar() {
     }
     assert_eq!(h.state().ui.status, "It failed");
 }
+
+#[test]
+fn an_external_error_can_be_shown_with_limited_test_fonts() {
+    let mut h = harness();
+    crate::support::allow_host_error_text(&h.ctx);
+    // U+D30C is a Hangul syllable outside the test harness's bundled font.
+    let message = "Unable to open the project (\u{D30C}).";
+    h.state_mut().session.error_toast("test", message);
+    for _ in 0..2 {
+        h.step();
+    }
+    assert_eq!(h.state().ui.status, message);
+    assert!(crate::support::painted_texts(&h).iter().any(|shape| shape.galley.text().contains(message)));
+}

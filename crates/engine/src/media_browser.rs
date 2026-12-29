@@ -907,11 +907,7 @@ const PROBE_THREADS: usize = 4;
 /// [`probe`] without blocking: an unknown file is probed on a background thread and `None` is
 /// returned until its result is in (big files take seconds to open).
 pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>> {
-    let done = std::mem::take(&mut *s.browser.probe_results.lock().unwrap_or_else(PoisonError::into_inner));
-    for (p, info) in done {
-        s.browser.probing.remove(&p);
-        s.browser.probes.insert(p, info);
-    }
+    collect_probes(s);
     if let Some(v) = s.browser.probes.get(path) {
         return Some(v.clone());
     }
@@ -945,6 +941,27 @@ pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>
     }
 }
 
+/// Caches the results the [`probe_background`] threads have handed back.
+fn collect_probes(s: &mut Session) {
+    let done = std::mem::take(&mut *s.browser.probe_results.lock().unwrap_or_else(PoisonError::into_inner));
+    for (p, info) in done {
+        s.browser.probing.remove(&p);
+        s.browser.probes.insert(p, info);
+    }
+}
+
+/// Drops what is cached for `path`, so the next [`probe_background`] reads the file as it is now.
+/// `false` while an earlier probe of it is still running, as its result may describe an older file:
+/// call again later.
+pub fn forget_probe(s: &mut Session, path: &str) -> bool {
+    collect_probes(s);
+    if s.browser.probing.contains(path) {
+        return false;
+    }
+    s.browser.probes.remove(path);
+    true
+}
+
 /// The text of a list column for an entry (`probe`: its media properties, when known).
 pub fn column_text(e: &Entry, column: &str, probe: Option<&MediaInfo>) -> String {
     match column {
@@ -963,7 +980,8 @@ pub fn column_text(e: &Entry, column: &str, probe: Option<&MediaInfo>) -> String
             .filter(|_| e.kind != "image")
             .map(|i| {
                 let rate = i.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
-                filmcraft_time::format_time(i.duration, rate, false, filmcraft_time::TimeDisplay::Timecode, 48000)
+                // counted as the file counts its timecode, drop-frame when it does, as the Project panel's column
+                filmcraft_time::format_time(i.duration, rate, i.drop_frame_timecode, filmcraft_time::TimeDisplay::Timecode, 48000)
             })
             .unwrap_or_default(),
         "Video Info" => probe.and_then(|i| i.video.as_ref()).map(|v| format!("{} x {}", v.width, v.height)).unwrap_or_default(),

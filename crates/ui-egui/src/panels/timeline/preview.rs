@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
+use crate::panels::timeline_volume::VolumesDrag;
 use crate::panels::{slip_monitor, timeline_automation};
 
 /// The previewed clips, transitions and lines of the gesture that runs.
@@ -123,6 +124,12 @@ impl Preview {
         self.clip.tip.clone().or_else(|| self.line.as_ref().and_then(|l| l.tip.clone()))
     }
 
+    /// Lines affected by a gesture belong to that pass alone. The same id
+    /// can have both a replacement item and a new span.
+    pub(super) fn changed_clips(&self) -> impl Iterator<Item = ClipId> + '_ {
+        self.clip.items.keys().chain(self.clip.spans.keys()).copied()
+    }
+
     /// The previewed clip `clip`.
     pub(crate) fn item(&self, clip: ClipId) -> Option<&TrackItem> {
         self.clip.items.get(&clip)
@@ -166,7 +173,17 @@ impl LineGesture {
             ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } | ValueLineEdit::AddKey { position, .. } => Some(*position),
             _ => None,
         };
-        LineGesture { tip: position.and_then(|p| line_tip(app, owner, p)) }
+        // several clips moved together each keep a level of their own: the tip reads what they all change by
+        let change = |drag: &VolumesDrag, p: f32| {
+            let db = drag.change(FADER_SCALE.value_at(&FADER_RANGE, f64::from(p)));
+            tlf!("{db} dB", db = format!("{db:+.2}"))
+        };
+        LineGesture {
+            tip: position.and_then(|p| match &app.volumes_drag {
+                Some(drag) => Some(change(drag, p)),
+                None => line_tip(app, owner, p),
+            }),
+        }
     }
 }
 
@@ -244,8 +261,11 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
+                // a trim stops where the engine's trim does (a video edge on a whole frame), as the commit
+                let mode = if *kind == TrimKind::Ripple { filmcraft_edit::TrimMode::Ripple } else { filmcraft_edit::TrimMode::Regular };
+                let delta = &filmcraft_engine::commands::trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).unwrap_or(*delta);
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
@@ -379,10 +399,16 @@ mod tests {
 
     #[test]
     fn trimming_the_music_keeps_its_waveform_in_place() {
-        let (app, seq) = demo();
-        let music = music(&seq);
+        let (mut app, seq) = demo();
+        let id = music(&seq).id;
         for (edge, delta) in [(ClipEdge::In, 5), (ClipEdge::Out, -5), (ClipEdge::In, -1)] {
             let delta = Tick(delta * TICKS_PER_SECOND);
+            if edge == ClipEdge::In && delta < Tick::ZERO {
+                // the In edge goes back only over media an earlier trim cut off
+                let cut = serde_json::json!({"clip": id.0, "edge": "in", "mode": "regular", "delta": 5 * TICKS_PER_SECOND});
+                app.session.execute("timeline.trim", cut).unwrap();
+            }
+            let music = music(app.session.active_sequence().unwrap());
             let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: true });
             let shown = p.item(music.id).expect("the trimmed clip is drawn from its edited item");
             let want = match edge {
@@ -393,7 +419,7 @@ mod tests {
             assert_eq!((shown.start, shown.duration), (want.0, want.1));
             assert_same_media(&music, shown);
             if edge == ClipEdge::In {
-                assert_eq!(shown.source_in, music.source_in + delta, "5 s into the music, not the music squeezed");
+                assert_eq!(shown.source_in, music.source_in + delta, "further into the music, not the music squeezed");
             }
             assert_eq!(p.delta(music.id), Some(delta));
         }

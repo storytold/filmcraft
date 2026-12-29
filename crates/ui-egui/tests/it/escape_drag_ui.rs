@@ -117,7 +117,7 @@ fn escape_takes_back_the_crop_a_first_crop_drag_applied() {
 #[test]
 fn escape_keeps_the_media_browser_thumbnail_size_on_release() {
     let dir = tempfile::tempdir().unwrap();
-    let mut d = Driver::demo();
+    let mut d = Driver::open(crate::support::in_browser_dir(crate::support::demo_session(), dir.path()), crate::support::builder());
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));

@@ -26,6 +26,7 @@ filmcraft-frame = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-isobmff = { workspace = true }
 filmcraft-format = { workspace = true }
+filmcraft-text = { workspace = true }
 filmcraft-time = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu"] }
@@ -36,6 +37,8 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-time = "1"
 web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
     "AudioContext",
     "AudioContextOptions",
     "AudioContextState",
@@ -68,6 +71,7 @@ web-sys = { version = "0.3", features = [
     "Navigator",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d",
+    "RequestInit",
     "Response",
     "StorageManager",
     "UrlSearchParams",

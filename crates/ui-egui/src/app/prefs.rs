@@ -1,5 +1,5 @@
 use craft::theme::MotionChoice;
-use craft::theme_store::SelectionChange;
+use craft::theme_store::{Scope, SelectionChange};
 
 use super::{FilmcraftApp, dock, i18n, state};
 
@@ -86,7 +86,7 @@ impl FilmcraftApp {
             && q.appearance.animations != p.appearance.animations
         {
             let motion = if p.appearance.animations { MotionChoice::System } else { MotionChoice::Reduced };
-            self.theme.change(SelectionChange::motion(motion));
+            self.theme.change(Scope::Suite, SelectionChange::motion(motion));
             ctx.request_repaint();
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
@@ -140,11 +140,34 @@ impl FilmcraftApp {
         self.applied_prefs = Some(p);
     }
 
+    /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`]) across restarts: reads its file before the
+    /// first frame, and writes it after a change, once the pointer that drags the change is up.
+    pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, closing: bool) {
+        let Some(path) = self.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE)) else { return };
+        if self.timeline_setup.is_none() {
+            let saved = state::TimelineSetup::load(&path);
+            saved.show(&mut self.ui.timeline, &mut self.ui.extras);
+            self.timeline_setup = Some(saved);
+            return;
+        }
+        let now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
+        let retry = closing && self.timeline_setup_unsaved;
+        if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
+            return;
+        }
+        let saved = now.save(&path);
+        self.timeline_setup_unsaved = saved.is_err();
+        if let Err(e) = saved {
+            self.ui.status = format!("saving the Timeline's setup: {e}");
+        }
+        self.timeline_setup = Some(now);
+    }
+
     /// Every sequence has its own Timeline view (zoom, scroll, track heights), as Premiere's
     /// sequence tabs do. `ui.timeline` holds the active sequence's; the views of all sequences are
     /// in `session.state.timeline_views`, which is saved with the project. Each frame this
     /// - gives `ui.timeline` the view of a sequence that has just become active (a sequence shown
-    ///   for the first time is fitted, with default track heights),
+    ///   for the first time is fitted, with the track heights last used),
     /// - writes a change made in the panel to the session,
     /// - and takes over a view that was changed in the session (by a command or the control
     ///   channel).
@@ -177,8 +200,7 @@ impl FilmcraftApp {
                     self.timeline_view_last = Some(s);
                 }
                 None => {
-                    let d = state::TimelineView::default();
-                    (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, d.video_track_h, d.audio_track_h);
+                    (v.v_scroll, v.a_scroll) = (0.0, 0.0);
                     (v.fit_requested, v.fit_empty) = (true, None);
                     self.timeline_view_last = None;
                 }
@@ -199,6 +221,8 @@ impl FilmcraftApp {
 #[cfg(test)]
 mod tests {
     use craft::theme::MotionChoice;
+    use craft::theme_store::Scope;
+
     use serde_json::json;
 
     use crate::FilmcraftApp;
@@ -211,9 +235,9 @@ mod tests {
         app.apply_prefs(&ctx);
         app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": false})).unwrap();
         app.apply_prefs(&ctx);
-        assert_eq!(app.theme.shown().motion, Some(MotionChoice::Reduced));
+        assert_eq!(app.theme.shown(&Scope::Suite).motion, Some(MotionChoice::Reduced));
         app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": true})).unwrap();
         app.apply_prefs(&ctx);
-        assert_eq!(app.theme.shown().motion, Some(MotionChoice::System));
+        assert_eq!(app.theme.shown(&Scope::Suite).motion, Some(MotionChoice::System));
     }
 }

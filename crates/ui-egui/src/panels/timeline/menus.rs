@@ -1,6 +1,6 @@
 use craft::keymap::CommandRef;
 use craft::menu::{Item, Node};
-use craft::timeline::ui::{ContextTarget, LineOwner, TimelineEdit};
+use craft::timeline::ui::{ContextTarget, LineOwner, TimelineEdit, TimelineToolbar};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, ShowContainer as _};
@@ -143,6 +143,16 @@ fn edit_point_at(app: &FilmcraftApp, clip: ClipId, edge: filmcraft_edit::Edge) -
     let seq = app.session.active_sequence()?;
     let (track, _) = seq.find_item(clip)?;
     EditPointTarget::at(seq, track, clip, edge)
+}
+
+/// The large current time over the toolbar, for its own menu. The framework's panel hands back no response for that
+/// field, so it is found by place: the one control above the toolbar's buttons.
+pub fn time_field(ui: &egui::Ui, panel: egui::Rect, toolbar: &TimelineToolbar) -> Option<egui::Response> {
+    let buttons = toolbar.lead.iter().fold(toolbar.snap.response.rect.union(toolbar.settings.rect), |all, lead| all.union(lead.rect));
+    let place = egui::Rect::from_x_y_ranges(panel.left()..=buttons.right(), panel.top()..=buttons.top());
+    let over = |w: &&egui::WidgetRect| w.sense.is_focusable() && place.contains(w.rect.center()) && w.rect.bottom() <= buttons.top();
+    let id = ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(ui.layer_id()).find(over).map(|w| w.id))?;
+    ui.ctx().read_response(id)
 }
 
 /// Draws the requested menu on the Timeline's response.

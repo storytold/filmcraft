@@ -363,3 +363,83 @@ fn a_long_repeated_prefix_does_not_make_search_quadratic() {
     // (a quadratic search would need ~10^8 comparisons here; the result is the check, not a clock)
     assert!(search(&words, &query).is_empty());
 }
+
+#[test]
+fn word_at_returns_the_earlier_word_after_an_overlap_ends() {
+    let mut t = fixture();
+    t.words.truncate(3);
+    for (word, (start, end)) in t.words.iter_mut().zip([(0.2, 0.4), (1.0, 1.6), (2.04, 2.12)]) {
+        word.start = s(start);
+        word.end = s(end);
+    }
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 1.4, 0.4, 2.0));
+    q.audio_tracks[1].items.push(clip(101, 0.0, 1.8, 0.0));
+    // The long word's midpoint is before the A1 clip, so it survives track deduplication.
+    let w = sequence_words(&q, &Transcripts::from([(MEDIA, Arc::new(t))]), Some);
+    assert_eq!(w.iter().map(|word| word.track).collect::<Vec<_>>(), [1, 1, 0]);
+    assert_eq!(word_at(&w, s(1.48)), Some(2));
+    assert_eq!(word_at(&w, s(1.56)), Some(1));
+    assert_eq!(word_at(&w, s(1.6)), None);
+}
+
+#[test]
+fn indexed_word_lookup_matches_overlap_and_gap_boundaries() {
+    let mut t = fixture();
+    t.words.truncate(3);
+    for (word, (start, end)) in t.words.iter_mut().zip([(0.2, 0.4), (1.0, 1.6), (2.04, 2.12)]) {
+        word.start = s(start);
+        word.end = s(end);
+    }
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 1.4, 0.4, 2.0));
+    q.audio_tracks[1].items.push(clip(101, 0.0, 1.8, 0.0));
+    let words = sequence_words(&q, &Transcripts::from([(MEDIA, Arc::new(t))]), Some);
+    let lookup = WordLookup::new(words);
+
+    for i in 0..=175 {
+        let time = s(f64::from(i) / 100.0);
+        assert_eq!(lookup.word_at(time), word_at(lookup.words(), time), "t={time:?}");
+    }
+    assert_eq!(lookup.word_at(s(1.48)), Some(2));
+    assert_eq!(lookup.word_at(s(1.56)), Some(1));
+    assert_eq!(lookup.word_at(s(1.6)), None);
+    assert_eq!(WordLookup::default().word_at(s(0.0)), None);
+}
+
+#[test]
+fn indexed_word_lookup_bounds_work_after_a_long_transcript() {
+    const WORDS: usize = 20_000;
+    let mut words: Vec<_> = (0..=WORDS)
+        .map(|index| {
+            // Synthetic ticks: short words, then a longer gap before the last word.
+            let start = if index == WORDS { 4 * index + 100 } else { 4 * index } as i64;
+            SeqWord {
+                text: "word".into(),
+                start: Tick(start),
+                end: Tick(start + 2),
+                clip: ClipId(1),
+                item: MEDIA,
+                index,
+                track: 0,
+                speaker: None,
+                confidence: 1.0,
+            }
+        })
+        .collect();
+    let gap = 4 * WORDS as i64;
+
+    let check = |lookup: WordLookup, expected| {
+        let height = WORDS.next_power_of_two().ilog2() as usize;
+        for t in gap..gap + 64 {
+            let mut probes = 0;
+            assert_eq!(lookup.word_at_with_probe(Tick(t), || probes += 1), expected);
+            assert!((1..=3 * height + 4).contains(&probes), "{probes} inspected boundaries at tick {t}");
+        }
+    };
+    check(WordLookup::new(words.clone()), None);
+
+    // Expired words cannot hide the only still active word, even if it started long ago.
+    words[0].end = Tick(gap + 64);
+    check(WordLookup::new(words), Some(0));
+}

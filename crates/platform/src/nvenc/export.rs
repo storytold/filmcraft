@@ -29,6 +29,8 @@ use super::{Codec, Config, Nvenc, Profile, Sei, Signal};
 /// The NVENC export encoder.
 struct NvencEncoder {
     enc: Nvenc,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu_input: bool,
     w: u32,
     h: u32,
     rate: FrameRate,
@@ -63,7 +65,21 @@ pub fn nvenc_signal(signal: &ColorSignal) -> Signal {
 }
 
 fn new_encoder(enc: Nvenc, w: u32, h: u32, rate: FrameRate, signal: ColorSignal) -> NvencEncoder {
-    NvencEncoder { enc, w, h, rate, signal, y: Vec::new(), u: Vec::new(), v: Vec::new(), y16: Vec::new(), u16: Vec::new(), v16: Vec::new() }
+    NvencEncoder {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        gpu_input: enc.codec() == Codec::H264 && enc.takes_rgba() && super::gpu::enabled(),
+        enc,
+        w,
+        h,
+        rate,
+        signal,
+        y: Vec::new(),
+        u: Vec::new(),
+        v: Vec::new(),
+        y16: Vec::new(),
+        u16: Vec::new(),
+        v16: Vec::new(),
+    }
 }
 
 impl NvencEncoder {
@@ -82,6 +98,10 @@ fn composition_offset(pts: i64, dts: i64, den: i64) -> i32 {
 }
 
 impl VideoEncoder for NvencEncoder {
+    fn id(&self) -> &'static str {
+        "nvenc"
+    }
+
     fn sample_entry(&self) -> SampleEntry {
         let (sps, pps) = self.enc.parameter_sets();
         // `config` declines sizes above u16::MAX
@@ -150,6 +170,33 @@ impl VideoEncoder for NvencEncoder {
 
     fn hardware(&self) -> Option<&'static str> {
         Some("NVENC")
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn accepts_gpu_rgba8(&self) -> bool {
+        self.gpu_input
+    }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn encode_gpu_rgba8(&mut self, frame: &dyn std::any::Any, index: u64) -> Option<Result<Vec<EncodedPacket>>> {
+        if !self.gpu_input {
+            return None;
+        }
+        let frame = frame.downcast_ref::<super::gpu::Frame>()?;
+        match self.enc.encode_gpu_rgba(frame, index) {
+            Some(packets) => Some(
+                packets
+                    .map(|packets| {
+                        filmcraft_export::note_hw_encode_frame();
+                        self.packets(packets)
+                    })
+                    .map_err(|error| ExportError::Encode(format!("NVENC GPU input: {error}"))),
+            ),
+            None => {
+                self.gpu_input = false;
+                None
+            }
+        }
     }
 }
 
@@ -236,8 +283,9 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
 /// The Export encoder factory (see the module documentation).
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     if format == Format::Hevc {
-        // H.265 through NVENC is Windows-only for now; on Linux this backend takes H.264 only
-        return if cfg!(target_os = "windows") { hevc_factory(w, h, rate, s) } else { None };
+        // Choosing the format is the opt-in: H.265 has no software encoder, and NVENC is
+        // FilmCraft's HEVC encoder on every platform it runs on.
+        return hevc_factory(w, h, rate, s);
     }
     if format == Format::Av1 {
         return if cfg!(target_os = "windows") { av1_factory(w, h, rate, s) } else { None };
@@ -289,12 +337,13 @@ fn factory_with(
     }
 }
 
-/// The H.265 side of [`factory`]: FilmCraft's only HEVC encoder on Windows, so the Hardware encoding toggle
-/// does not apply and a request NVENC cannot take is an error, not a fall-through.
+/// The H.265 side of [`factory`]: NVENC is one of the Windows HEVC encoders (beside AMD AMF
+/// and Intel QSV), so the Hardware encoding toggle does not apply and a request NVENC cannot
+/// take is an error, not a fall-through.
 fn hevc_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     let declined = |why: &str| {
         log::info!("hardware H.265 encoding declined: {why}");
-        filmcraft_export::note_hw_encode_declined();
+        filmcraft_export::note_hw_encode_declined_by("NVENC", why);
         Some(Err(ExportError::Unsupported(format!("H.265 export with NVENC: {why}"))))
     };
     let cfg = match config(Format::Hevc, w, h, rate, s) {

@@ -8,7 +8,7 @@ use craft::host::{Files, Picked, ScriptedFiles};
 
 use crate::support::{Drive, Launch, driver};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::project::{ItemKind, Label};
 use serde_json::{Value, json};
 
@@ -148,6 +148,161 @@ fn paste_attributes(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
     assert!(pasted.effect("gaussian_blur").is_none());
 }
 
+/// Copy V1's first clip, turned and at half scale, and select the third, with Paste Attributes open on it.
+fn open_paste_attributes(d: &mut Driver) -> (u64, u64) {
+    let (source, target) = (d.v1(0).id.0, d.v1(2).id.0);
+    d.exec("effects.setParam", json!({"clip": source, "effect": "motion", "param": "rotation", "value": 45.0}));
+    d.exec("effects.setParam", json!({"clip": source, "effect": "motion", "param": "scale", "value": 50.0}));
+    copy_and_open(d, source, target);
+    (source, target)
+}
+
+fn copy_and_open(d: &mut Driver, source: u64, target: u64) {
+    d.exec("timeline.select", json!({"clips": [source]}));
+    d.exec("edit.copy", json!({}));
+    d.exec("timeline.select", json!({"clips": [target]}));
+    d.menu("edit.pasteAttributes");
+    assert!(d.dialog_open("pasteAttributes"));
+}
+
+fn motion(d: &mut Driver, param: &str) -> f64 {
+    d.v1(2).effect("motion").unwrap().param(param).unwrap().value.as_f64().unwrap()
+}
+
+/// What the check box of the category `key` shows: `None` while only some of its attributes are ticked.
+fn category(d: &mut Driver, label: &str) -> Option<bool> {
+    use egui::accesskit::Toggled;
+    match d.harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled().expect("a check box") {
+        Toggled::True => Some(true),
+        Toggled::False => Some(false),
+        Toggled::Mixed => None,
+    }
+}
+
+#[test]
+fn a_category_ticks_all_its_attributes_and_shows_when_only_some_are() {
+    const VIDEO: [&str; 8] = ["position", "scale", "rotation", "anchor", "antiFlicker", "opacity", "blend", "timeRemapping"];
+    let mut d = Driver::demo();
+    open_paste_attributes(&mut d);
+    let ticks = |d: &mut Driver| {
+        let fields = d.dialog_fields("pasteAttributes");
+        VIDEO.map(|key| fields[key].as_bool().unwrap_or_else(|| panic!("no {key} in {fields}")))
+    };
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 8], Some(true)));
+    d.click("pasteAttributes.category.video");
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([false; 8], Some(false)));
+    d.click("pasteAttributes.scale");
+    assert_eq!(category(&mut d, "Video"), None, "some are ticked");
+    d.click("pasteAttributes.category.video");
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 8], Some(true)), "a click on a mixed category ticks the rest");
+    // an agent sets a category as it sets one attribute
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "category.video", "value": false}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "scale", "value": true}));
+    d.frames(2);
+    assert_eq!(category(&mut d, "Video"), None);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!((motion(&mut d, "scale"), motion(&mut d, "rotation")), (50.0, 0.0), "only Scale was pasted");
+}
+
+#[test]
+fn paste_attributes_lists_only_what_was_copied() {
+    let mut d = Driver::demo();
+    open_paste_attributes(&mut d);
+    let fields = d.dialog_fields("pasteAttributes");
+    assert!(fields.get("opacityMasks").is_none() && fields.get("markers").is_none(), "the clip has no masks and no markers: {fields}");
+    assert_eq!(fields["label"], false, "the label is left alone unless asked for");
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    d.frames(3);
+
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    let sounds = d.app().session.active_sequence().unwrap().audio_tracks[0].items.clone();
+    copy_and_open(&mut d, sounds[0].id.0, sounds[1].id.0);
+    let fields = d.dialog_fields("pasteAttributes");
+    assert!(fields.get("volume").is_some() && fields.get("position").is_none(), "{fields}");
+    assert!(d.harness.query_by_role_and_label(Role::CheckBox, "Video").is_none(), "no picture was copied");
+}
+
+/// A copied clip without masks offers none, so pasting all that is listed leaves the other clip's masks as they are.
+/// One with masks offers them, and pasting them replaces the other clip's.
+#[test]
+fn paste_attributes_leaves_masks_alone_unless_some_were_copied() {
+    let mut d = Driver::demo();
+    let (source, target) = (d.v1(0).id.0, d.v1(2).id.0);
+    d.exec("effects.setParam", json!({"clip": source, "effect": "opacity", "param": "opacity", "value": 25.0}));
+    for _ in 0..2 {
+        d.exec("masks.add", json!({"clip": target, "effect": "opacity", "shape": "ellipse"}));
+    }
+    let opacity = |d: &mut Driver| {
+        let effect = d.v1(2).effect("opacity").unwrap().clone();
+        (effect.param("opacity").unwrap().value.as_f64().unwrap(), effect.masks.len())
+    };
+    copy_and_open(&mut d, source, target);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(opacity(&mut d), (25.0, 2), "the opacity is pasted and the masks stay");
+
+    d.exec("masks.add", json!({"clip": source, "effect": "opacity", "shape": "ellipse"}));
+    copy_and_open(&mut d, source, target);
+    assert_eq!(d.dialog_fields("pasteAttributes")["opacityMasks"], true, "the copied clip has a mask now");
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(opacity(&mut d).1, 1, "the copied mask replaces them");
+}
+
+#[test]
+fn paste_attributes_stays_away_until_the_next_copy() {
+    let mut d = Driver::demo();
+    let (source, target) = open_paste_attributes(&mut d);
+    let skip = json!({"dialog": "top", "fields": [{"field": "scale", "value": false}, {"field": "skipUntilCopy", "value": true}]});
+    d.ok("ui.dialog.set", skip.clone());
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    d.frames(3);
+    d.menu("edit.pasteAttributes");
+    assert!(d.dialog_open("pasteAttributes"), "Cancel keeps nothing");
+
+    d.ok("ui.dialog.set", skip);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!((motion(&mut d, "scale"), motion(&mut d, "rotation")), (100.0, 45.0));
+    d.exec("effects.setParam", json!({"clip": target, "effect": "motion", "param": "rotation", "value": 0.0}));
+    d.menu("edit.pasteAttributes");
+    assert!(!d.dialog_open("pasteAttributes"), "the window stays away");
+    assert_eq!((motion(&mut d, "scale"), motion(&mut d, "rotation")), (100.0, 45.0), "pasted with the same ticks");
+
+    copy_and_open(&mut d, source, target);
+    assert_eq!(d.dialog_fields("pasteAttributes")["scale"], true, "a new copy starts afresh");
+
+    // a copy made while the window is open, as an agent can, even of the same clip: the ticks were not chosen for it
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    d.frames(3);
+    for copied in [target, source] {
+        copy_and_open(&mut d, source, target);
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "skipUntilCopy", "value": true}));
+        d.exec("timeline.select", json!({"clips": [copied]}));
+        d.exec("edit.copy", json!({}));
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        d.frames(3);
+        assert_eq!(d.app().session.state.attribute_choice, None, "copied {copied}");
+    }
+
+    // another project opened under the window, as an agent can, starts counting copies anew: the same count there is
+    // not the same copy
+    copy_and_open(&mut d, source, target);
+    let copies = d.app().session.state.clipboard_copies;
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "skipUntilCopy", "value": true}));
+    d.exec("file.openDemoProject", json!({"force": true}));
+    d.exec("timeline.select", json!({"clips": [source]}));
+    for _ in 0..copies {
+        d.exec("edit.copy", json!({}));
+    }
+    d.exec("timeline.select", json!({"clips": [target]}));
+    assert_eq!(d.app().session.state.clipboard_copies, copies);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.app().session.state.attribute_choice, None, "copied in another project");
+}
+
 fn new_offline_file(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     d.menu(menu);
     assert!(d.dialog_open(key));
@@ -253,7 +408,15 @@ fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     assert!(d.dialog_open(key));
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "language", "value": "auto"}));
     d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-    d.frames(3);
+    // the app transcribes in the background (#2517): its result is stored when the job finishes
+    for _ in 0..400 {
+        d.frames(1);
+        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.frames(1);
     assert!(d.app().session.project.transcripts.len() > before_transcripts);
     let observed = languages.lock().unwrap();
     assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));
@@ -390,6 +553,66 @@ fn remove_attributes_dialog_leaves_out_essential_sound_effects() {
     let left = a1(&mut d);
     assert_eq!(left.effects.iter().filter(|e| e.effect == manual).count(), 1, "the Essential Sound one stays");
     assert!(left.effects.iter().filter(|e| e.effect == manual).all(|e| e.essential));
+}
+
+#[test]
+fn make_subclip_uses_the_focused_timeline_cut_over_the_loaded_source() {
+    let mut d = Driver::demo();
+    let original = d.v1(0);
+    let other = d.app().session.project.items.values().find(|item| item.id != original.item && item.as_media().is_some()).unwrap().id;
+    d.exec("source.open", json!({"item": other.0}));
+    let split = original.start + d.app().session.sequence_rate().tick_of(5);
+    d.exec("timeline.razor", json!({"clip": original.id.0, "time": split.0}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    for (index, name) in ["First split", "Second split"].into_iter().enumerate() {
+        let clip = d.v1(index);
+        d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+        d.menu("clip.makeSubclip");
+        d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "name", "value": name}]}));
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        d.frames(3);
+        let id = filmcraft_engine::project::ItemId(d.item_named(name));
+        let item = d.app().session.project.item(id).unwrap();
+        let ItemKind::Subclip { parent, range, .. } = &item.kind else { panic!("expected a subclip") };
+        assert_eq!((*parent, range.start, range.end()), (original.item, clip.source_in, clip.source_out()));
+    }
+    // a selected clip that cannot be subclipped leaves Make Subclip on the Source monitor's clip
+    let first = d.v1(0).id.0;
+    d.exec("timeline.select", json!({"clips": [first]}));
+    d.exec("clip.nest", json!({"name": "Nest"}));
+    let nest = d.v1(0).id.0;
+    d.exec("timeline.select", json!({"clips": [nest]}));
+    d.menu("clip.makeSubclip");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "name", "value": "From the source"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let id = filmcraft_engine::project::ItemId(d.item_named("From the source"));
+    let item = d.app().session.project.item(id).unwrap();
+    let ItemKind::Subclip { parent, .. } = &item.kind else { panic!("expected a subclip") };
+    assert_eq!(*parent, other);
+}
+
+/// The subclip is the range the dialog showed, even when the Timeline clip was trimmed while the
+/// dialog was open (the control channel and the Timeline keep working with it up).
+#[test]
+fn make_subclip_confirms_the_bounds_the_dialog_shows_after_the_clip_was_trimmed() {
+    let mut d = Driver::demo();
+    let clip = d.v1(0);
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+    d.menu("clip.makeSubclip");
+    let shown = d.dialog_fields("makeSubclip");
+    let rate = d.app().session.sequence_rate();
+    assert_eq!((shown["startFrame"].as_i64(), shown["endFrame"].as_i64()), (Some(rate.frame_at(clip.source_in)), Some(rate.frame_at(clip.source_out()))));
+    d.exec("timeline.trim", json!({"clip": clip.id.0, "edge": "out", "deltaFrames": -3}));
+    assert!(d.v1(0).source_out() < clip.source_out(), "the clip is shorter than the dialog shows");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "name", "value": "As shown"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let id = filmcraft_engine::project::ItemId(d.item_named("As shown"));
+    let item = d.app().session.project.item(id).unwrap();
+    let ItemKind::Subclip { range, .. } = &item.kind else { panic!("expected a subclip") };
+    assert_eq!((range.start, range.end()), (clip.source_in, clip.source_out()));
 }
 
 #[test]

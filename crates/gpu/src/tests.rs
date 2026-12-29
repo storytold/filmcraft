@@ -999,3 +999,72 @@ fn output_readback_retires_after_failed_wait_and_recovers() {
     assert!(compositor.map_output_with_wait((u32::MAX, u32::MAX, 256), wait_mapped).is_none());
     assert_recovers(&mut compositor);
 }
+
+#[test]
+fn resident_nv12_matches_planar_yuv_colors() {
+    #[derive(Debug)]
+    struct Surface(Nv12Textures);
+
+    impl filmcraft_frame::Nv12Surface for Surface {
+        fn textures(&self) -> &dyn std::any::Any {
+            &self.0
+        }
+
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("The compositor must sample the resident planes".into())
+        }
+    }
+
+    let Some((device, queue)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut comp = GpuCompositor::new(&device, &queue);
+    let y = [32, 96, 155, 210, 210, 155, 96, 32];
+    let u = [83, 169];
+    let v = [179, 91];
+    let nv12 = [u[0], v[0], u[1], v[1]];
+    let surface = Arc::new(Surface(Nv12Textures {
+        device: device.clone(),
+        y: comp.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &y, 1),
+        uv: comp.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &nv12, 2),
+    }));
+    for range in [Range::Limited, Range::Full] {
+        let draw = |comp: &mut GpuCompositor, data| {
+            let frame = VideoFrame {
+                width: 4,
+                height: 2,
+                data,
+                color: filmcraft_color::ColorInfo { range, ..filmcraft_color::ColorInfo::REC709 },
+                par: (1, 1),
+                pts: Default::default(),
+            };
+            let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)] };
+            comp.render_export_rgba8_prepared(&plan, None).expect("GPU color comparison").2
+        };
+        let resident = draw(&mut comp, PixelData::Nv12(surface.clone()));
+        let planar =
+            draw(&mut comp, PixelData::Yuv8 { planes: [Arc::new(y.to_vec()), Arc::new(u.to_vec()), Arc::new(v.to_vec())], chroma: Chroma::C420, alpha: None });
+        assert_eq!(resident, planar, "NV12 and planar YUV should render the same colors in {range:?} range");
+    }
+    // the second draw reuses the first one's cached views and still counts as a resident layer
+    assert_eq!(comp.resident_layers, 2);
+
+    // Only drawn layers count: one run layer, one destination-reading layer on the output and one
+    // off it (its quad touches no pixel, so it is skipped), all of the same resident picture
+    let layer = |blend, matrix| {
+        let frame = VideoFrame {
+            width: 4,
+            height: 2,
+            data: PixelData::Nv12(surface.clone()),
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Default::default(),
+        };
+        PlanLayer::new(Arc::new(frame), matrix, 1.0, blend)
+    };
+    let layers =
+        vec![layer(Blend::Normal, Affine::IDENTITY), layer(Blend::Multiply, Affine::translate(100.0, 100.0)), layer(Blend::Multiply, Affine::IDENTITY)];
+    comp.render_export_rgba8_prepared(&FramePlan::Layers { width: 4, height: 2, layers }, None).expect("GPU draw of the resident layers");
+    assert_eq!(comp.resident_layers, 4, "the layer off the output is not counted");
+}

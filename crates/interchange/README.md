@@ -24,7 +24,8 @@ read off files it exports, never from the application itself.
 | WAVE / AIFF | Microsoft RIFF WAVE; Apple AIFF 1.3 | — | embedded and separate audio files |
 | FCPXML | Apple [FCPXML Document Type Definition](https://developer.apple.com/documentation/professional-video-applications/document-type-definition) | 1.10 (2021) | standalone `video` asset references, source selection and clip timing |
 
-The other formats' editions are listed in the module docs (`edl`, `fcp7`, `fcpxml`, `otio`, `ale`).
+Final Cut Pro 7 XML (`xmeml` versions 4 and 5) is read and written by `craft_timeline::fcp7`.
+The other formats' editions are listed in the module docs (`edl`, `fcpxml`, `otio`, `ale`).
 
 **Invariant — Unicode media URLs:** file URL prefix probes must not panic when their byte boundary
 falls inside a UTF-8 character. Timeline importers use the shared converter; `tests/it/file_urls.rs`
@@ -117,7 +118,7 @@ OMF carries no video at all.
 
 ## Tests
 
-- `src/otio.rs` (unit tests): OTIO repeats a nested sequence for every use, so compound clips that each hold
+- `craft_timeline::otio` (craft-libs unit tests): OTIO repeats a nested sequence for every use, so compound clips that each hold
   several uses of the next are exponential (a 3 KB FCPXML nested 12 deep made the export run for minutes and grow to
   gigabytes). After 25 000 clips written inside nested sequences the rest are gaps, with one warning; an ordinary
   project is far below that and unchanged.

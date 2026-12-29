@@ -7,7 +7,7 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, Swatch};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, LeadSource, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow, StripeLook};
 use craft::ui::menu::{Menu, MenuItem};
@@ -195,7 +195,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     let source = Rows { shown: &shown };
     let label_prefs = &app.session.prefs.labels;
-    let time = |tick| filmcraft_time::format_time(tick, rate, drop, filmcraft_time::TimeDisplay::Timecode, 48000);
+    let display = super::time_display::current(app);
+    let time = |tick| filmcraft_time::format_time(tick, rate, drop, display, 48000);
     let out =
         List::<u64>::new(tl!("Markers")).selection(Bind::bound(&mut state.selection)).automation_key("markers.list").show_items(ui, &source, &mut |_, icx| {
             let m = shown[icx.at];
@@ -225,9 +226,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if tip.is_empty() { row } else { row.tooltip(tip) }
         });
     let response = out.response.clone();
-    for event in out.events {
+    for event in super::without_key_moves(&ctx, &out.shown, out.events) {
         match event {
-            CollectionEvent::Selection { change, by: LeadSource::Pointer, .. } => {
+            CollectionEvent::Selection { change, .. } => {
                 let key = match &change {
                     SelectionChange::Set(keys) => keys.last().copied(),
                     SelectionChange::Toggle(key) => Some(*key),

@@ -61,6 +61,7 @@ fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, 
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which).clone();
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, &view);
     let button = IconButton::new(IconId::new("wrench")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
     Menu::new(tl!("Settings")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         view_row(app, ui, which, "display.composite", tl!("Composite Video"), view.display_mode() == Some(crate::state::DisplayMode::Composite), false);
@@ -103,10 +104,25 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
             let head = format!("{}.settings.{group}", monitor_view::prefix(which));
             Menu::submenu_row_keyed(ui, label, head, true, None, |ui, _| {
                 for (key, resolution) in monitor_view::RES_NAMES {
-                    view_row(app, ui, which, &format!("{group}.{key}"), crate::i18n::t(resolution.label()), current == resolution, false);
+                    view_row(
+                        app,
+                        ui,
+                        which,
+                        &format!("{group}.{key}"),
+                        monitor_view::resolution_choice_label(resolution, use_gpu),
+                        current == resolution,
+                        false,
+                    );
                 }
             });
         }
+        // keyed as the resolution submenus are, so the control channel opens it by name
+        let head = format!("{}.settings.cpuPreview", monitor_view::prefix(which));
+        Menu::submenu_row_keyed(ui, tl!("CPU Preview"), head, true, None, |ui, _| {
+            for (key, mode) in monitor_view::CPU_PREVIEW_NAMES {
+                view_row(app, ui, which, &format!("cpuPreview.{key}"), crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
+            }
+        });
         view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);
@@ -208,8 +224,10 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
     if source_drag {
         super::source_drag::buttons(app, ui);
     }
-    let resolution = monitor_view::view(app, which).res;
-    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, crate::i18n::t(r.label()).to_string())).collect();
+    let view = monitor_view::view(app, which);
+    let resolution = view.res;
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, view);
+    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, monitor_view::resolution_choice_label(r, use_gpu).to_string())).collect();
     if let Some(pick) = Select::new(tl!("Select Playback Resolution"), Bind::given(resolution), &entries)
         .automation_key(format!("{prefix}.resolution"))
         .show(ui)
@@ -222,7 +240,7 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
     settings(app, ui, which);
 }
 
-fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) -> egui::Vec2 {
     let prefix = monitor_view::prefix(which);
     let minimum = if which == Which::Program { filmcraft_time::Tick::ZERO } else { strip.origin };
     let field = TimecodeField::new(tl!("Current Time"), Bind::given(strip.time), strip.format)
@@ -231,6 +249,7 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .large()
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
+    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"));
     if let Some(time) = field.edit.events.landed() {
         // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
         // seeks do
@@ -242,26 +261,88 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
             app.ui.status = error.to_string();
         }
     }
-    if let Some(error) = field.error {
-        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(&error);
+    if let Some(error) = &field.error {
+        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
+    field.response.rect.size()
 }
 
 /// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
 /// accent, as production wrote it.
 fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
+    duration_text(strip).show(ui);
+}
+
+fn duration_text(strip: &StripCtx) -> Text {
     let end = marked_end(strip.mark_out, strip.rate).unwrap_or(strip.end);
     let start = strip.mark_in.unwrap_or(strip.origin);
-    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
+    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted)
+}
+
+/// The playback status badge: its words, or in the compact form a mark that says the same without colour. Either way
+/// the translated status is the tooltip.
+fn playback_status(compact: bool, dropped: bool) -> craft::ui::display::Badge {
+    use craft::theme::variant::Emphasis;
+    use craft::ui::display::Badge;
+    use craft::ui::style::Variant;
+
+    let (label, mark, tone) = status_label(dropped);
+    Badge::new(if compact { mark } else { label }).tooltip(label).variant(Variant::look(Emphasis::Soft, tone))
+}
+
+/// The translated status, its compact mark and its tone.
+fn status_label(dropped: bool) -> (&'static str, &'static str, craft::theme::variant::Tone) {
+    use craft::theme::variant::Tone;
+    if dropped { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) }
+}
+
+/// The width the status slot needs: that of the wider of the two statuses in the form shown, so the slot keeps its
+/// size through Play, drops and Stop and a long translation is not cut.
+fn status_width(ui: &egui::Ui, compact: bool) -> f32 {
+    [false, true].into_iter().map(|dropped| playback_status(compact, dropped).measure_in(ui, craft::behavior::Proposal::Ideal).x).fold(0.0, f32::max)
+}
+
+/// Whether the words of the status fit the first line of the bar, beside the time field `field` wide and the
+/// duration, in a bar `room` wide.
+fn status_fits(ui: &egui::Ui, room: f32, field: f32, strip: &StripCtx) -> bool {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let tokens = env.tokens.tokens();
+    let duration = duration_text(strip).measure_in(ui, craft::behavior::Proposal::Ideal).x;
+    let needed = field + tokens.space.gap.item + status_width(ui, false) + tokens.space.gap.item + duration + 2.0 * tokens.space.pad.regular;
+    room >= needed
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
-/// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
-/// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
+/// and the view choices between them, on a centred line of their own when the three do not fit one line. The Program
+/// bar also holds the playback status in a slot after the current time, in words where they fit beside the time and the
+/// duration and as a mark otherwise. It stands close under the picture and over the strip, as production's controls
+/// row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+    // Use the whole bar width, including during the bar's group measurement pass.
+    let room = ui.available_width();
+    let mut compact = false;
+    let mut slot = None;
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
-        BarGroup::Start => timecode(app, ui, which, strip),
+        BarGroup::Start => {
+            let field = timecode(app, ui, which, strip);
+            if which == Which::Program {
+                // Keep the row the same size through Play, drops and Stop. Reflowing the
+                // bar on Stop costs a layout pass while the audio meters are settling.
+                compact = !status_fits(ui, room, field.x, strip);
+                slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(status_width(ui, compact), field.y)));
+            }
+        }
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),
     });
+    if let Some(rect) = slot
+        && app.program_playing()
+    {
+        let dropped = app.playback.meter.counts().1 > 0;
+        let badge = playback_status(compact, dropped).show_at(ui, rect);
+        if compact {
+            // the mark is all it draws; the accessible name is the status
+            ui.ctx().accesskit_node_builder(badge.id, |node| node.set_label(status_label(dropped).0.to_owned()));
+        }
+    }
 }

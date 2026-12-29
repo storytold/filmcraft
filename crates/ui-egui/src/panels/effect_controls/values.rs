@@ -37,6 +37,8 @@ pub(crate) enum ParamTarget {
         id: TransitionId,
         /// What its automation keys begin with.
         key: &'static str,
+        /// Bound only newly edited axes of an iris centre to the picture.
+        bound_center: bool,
     },
 }
 
@@ -65,7 +67,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (None, ParamTarget::Transition { key, .. }) => format!("{key}.param.{}", pd.id),
         _ => format!("effectControls.{pkey}"),
     };
-    let label = crate::i18n::t(pd.label).to_owned();
+    let label = super::rows::param_label(pd);
     let text_key = match target {
         ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
             format!("effectControls.text.{idx}.{}", pd.id)
@@ -74,7 +76,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     match (&pd.kind, value) {
         (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
-            let events = NumberField::new(label, Bind::given(Some(*v)))
+            // Older transitions can store a fractional seed. Show the integer the renderer
+            // samples (including its f32 conversion) without rewriting the saved edit.
+            let shown = if matches!(target, ParamTarget::Transition { .. }) && pd.id == "seed" { f64::from((*v as f32).max(0.0).trunc()) } else { *v };
+            let events = NumberField::new(label, Bind::given(Some(shown)))
                 .range(*min..=*max)
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
@@ -102,10 +107,29 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             apply(app, target, pd.id, events.filter_map(|v| v.map(|v| json!(v))), json!(v));
         }
         (ParamKind::Point, ParamValue::Vec2(p)) => {
+            // A transition's unset center follows the frame. Editing one axis must send
+            // the other axis as a coordinate too, since JSON cannot carry the NaN default.
+            let mut p = *p;
+            let mut limits = None;
+            if matches!(target, ParamTarget::Transition { .. })
+                && pd.id == "center"
+                && let Some(seq) = app.session.active_sequence()
+            {
+                if matches!(target, ParamTarget::Transition { bound_center: true, .. }) {
+                    limits = Some([f64::from(seq.settings.width), f64::from(seq.settings.height)]);
+                }
+                if !p.x.is_finite() {
+                    p.x = f64::from(seq.settings.width) / 2.0;
+                }
+                if !p.y.is_finite() {
+                    p.y = f64::from(seq.settings.height) / 2.0;
+                }
+            }
             Row::new().show(ui, |ui, _| {
                 for (axis, current, other) in [("x", p.x, p.y), ("y", p.y, p.x)] {
+                    let range = limits.map_or(-100_000.0..=100_000.0, |[w, h]| 0.0..=if axis == "x" { w } else { h });
                     let events = NumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
-                        .range(-100_000.0..=100_000.0)
+                        .range(range)
                         .step(0.1)
                         .scrub_step(1.0)
                         .look(FieldLook::Inline)
@@ -116,6 +140,35 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .events;
                     let pair = |v| if axis == "x" { json!([v, other]) } else { json!([other, v]) };
                     apply(app, target, pd.id, events.filter_map(|v| v.map(pair)), json!([p.x, p.y]));
+                }
+            });
+        }
+        // Color Grading's Shadows / Midtones / Highlights wheels: the puck's offset as X and Y in
+        // −1..1, kept inside the unit disc the Color Grading panel's wheel writes (they showed
+        // `Vec2(..)`, #4623)
+        (ParamKind::Wheel, ParamValue::Vec2(p)) => {
+            let p = *p;
+            Row::new().show(ui, |ui, _| {
+                for (axis, name, current, other) in [("x", "X", p.x, p.y), ("y", "Y", p.y, p.x)] {
+                    let events = NumberField::new(format!("{label} {name}"), Bind::given(Some(current)))
+                        .range(-1.0..=1.0)
+                        .step(0.01)
+                        .scrub_step(0.005)
+                        .look(FieldLook::Inline)
+                        .fit(NumberFit::Value)
+                        .automation_key(format!("{key}.{axis}"))
+                        .show(ui)
+                        .edit
+                        .events;
+                    let pair = |v| if axis == "x" { wheel_offset(v, other) } else { wheel_offset(other, v) };
+                    // a step on an axis that already reads its limit (X shows 1.00 while 0.996 is stored) would only
+                    // rescale the stored pair below what is shown: it applies nothing
+                    let shown = |[x, y]: [f64; 2]| format!("{x:.2}, {y:.2}");
+                    let pinned = |e: &EditEvent<f64>| {
+                        matches!(e, EditEvent::Set { .. }) && e.value().is_some_and(|v| v.abs() >= 1.0 && shown(pair(*v)) == shown([p.x, p.y]))
+                    };
+                    let events: EditEvents<f64> = events.filter_map(|v| v).iter().filter(|e| !pinned(e)).cloned().collect();
+                    apply(app, target, pd.id, events.map(|v| json!(pair(v))), json!([p.x, p.y]));
                 }
             });
         }
@@ -285,6 +338,13 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
     }
 }
 
+/// A colour wheel offset scaled back onto the unit disc when it is longer than 1, as the Color
+/// Grading panel's wheel limits it (and the renderer ignores anything past it).
+fn wheel_offset(x: f64, y: f64) -> [f64; 2] {
+    let len = x.hypot(y);
+    if len > 1.0 { [x / len, y / len] } else { [x, y] }
+}
+
 fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
     let ParamTarget::Effect { clip, idx, mask } = *target else { return };
     let (param, label) = (pd.id.to_owned(), pd.label);
@@ -312,4 +372,28 @@ fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
             app.ui.status = err.to_string();
         }
     });
+}
+
+#[cfg(test)]
+mod wheel_offset_tests {
+    use super::wheel_offset;
+    use filmcraft_project::ParamValue;
+
+    #[test]
+    fn wheel_offsets_stay_inside_the_unit_disc() {
+        assert_eq!(wheel_offset(0.4, -0.25), [0.4, -0.25]);
+        assert_eq!(wheel_offset(1.0, 0.0), [1.0, 0.0]);
+        // a corner: each axis at its limit is a vector of length √2
+        let [x, y] = wheel_offset(1.0, 1.0);
+        assert!((x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12 && (y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{x}, {y}");
+        let [x, y] = wheel_offset(-0.9, 0.9);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-12 && x < 0.0 && (x + y).abs() < 1e-12, "{x}, {y}");
+    }
+
+    #[test]
+    fn a_point_reads_as_x_and_y() {
+        // #4623: a point read as `Vec2(Vec2 { x: 0.0, y: 0.0 })`
+        let p = filmcraft_project::Project::default();
+        assert_eq!(super::super::param_text(&p, "wheel_shadows", &ParamValue::Vec2(filmcraft_geom::Vec2::new(0.0, -0.25))), "0.00, -0.25");
+    }
 }

@@ -444,7 +444,7 @@ pub(super) fn activate_commands(id: ItemId, kind: &ItemKind) -> Vec<(String, Val
 // ------------------------------------------------------------------------------------ menus
 
 /// A row running `command` with `params`, keyed `key`.
-fn row(command: &str, params: Value, label: &str, key: String) -> Node {
+pub(super) fn row(command: &str, params: Value, label: &str, key: String) -> Node {
     Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), label).to_string()).key(key))
 }
 
@@ -476,6 +476,9 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     }
     if !script {
         nodes.push(row("file.newSequence", json!({"fromItem": id.0}), "New Sequence From Clip", k("newSequenceFromClip")));
+    }
+    if matches!(kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) {
+        nodes.push(on_items(targets, "clip.editMetadata", json!({}), "Edit Metadata…", k("editMetadata")));
     }
     nodes.push(on_items(&one, "edit.duplicate", json!({}), "Duplicate", k("duplicate")));
     if !script {
@@ -545,6 +548,8 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
 pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.binMenu.{part}");
     vec![
+        row("projectPanel.queueBin", json!({"bin": bin}), "Send to Export Queue", k("queue")),
+        Node::Separator,
         row("projectPanel.openBin", json!({"bin": bin, "how": "inPlace"}), "Open in Place", k("inPlace")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newTab"}), "Open in New Tab", k("newTab")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newWindow"}), "Open in New Window", k("newWindow")),
@@ -584,6 +589,7 @@ pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
         row("clip.automateToSequence", json!({}), "Automate to Sequence…", k("automateToSequence")),
         // a floating bin's own Import goes to that bin; the root's to the default
         row("file.import", bin.map_or_else(|| json!({}), |bin| json!({"bin": bin})), "Import…", k("import")),
+        row("file.importImageSequence", json!({"bin": bin}), "Import Image Sequence…", k("importImageSequence")),
         Node::submenu(I18N.t(lang(), "New Item").to_string(), new_item_nodes(prefix, bin)).keyed(k("newItem")),
     ]
 }

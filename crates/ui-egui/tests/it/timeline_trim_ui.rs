@@ -673,3 +673,17 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
         }
     }
 }
+
+#[test]
+fn double_click_on_a_clip_edge_opens_its_source() {
+    let mut d = Driver::demo_snap_off();
+    let clip = d.v1_clip(CITY);
+    let source = d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.item;
+    d.harness.state_mut().session.state.source_item = None;
+    let (_, x, y) = d.edges(clip);
+    let at = pos2(x - 2.0, y);
+    d.drag(at, at, 1);
+    assert_eq!(d.app().session.state.source_item, None);
+    d.drag(at, at, 1);
+    assert_eq!(d.app().session.state.source_item, Some(source));
+}

@@ -4,9 +4,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use filmcraft_frame::{PixelData, VideoFrame};
+use filmcraft_media::reader::{ByteReader, MemReader};
 
 pub fn dir() -> PathBuf {
     filmcraft_testkit::fixtures_dir("codecs")
@@ -14,21 +15,38 @@ pub fn dir() -> PathBuf {
 
 /// Generate `name` with `ffmpeg -y -v error <args> <out>` (cached).
 pub fn fixture(ff: &Path, name: &str, args: &[&str]) -> Option<PathBuf> {
-    let out = dir().join(name);
-    filmcraft_testkit::fixtures::generate(&out, |tmp| {
-        let st = Command::new(ff).args(["-y", "-v", "error"]).args(args).arg(tmp).stdin(Stdio::null()).status();
-        match st {
-            Ok(s) if s.success() => true,
-            other => {
-                eprintln!("fixture {name}: ffmpeg failed: {other:?}");
-                false
-            }
-        }
-    })
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(ff, &dir().join(name), args)
 }
 
 pub fn bytes(p: &Path) -> Arc<[u8]> {
     std::fs::read(p).unwrap().into()
+}
+
+/// Reads `bytes` and remembers every read it is asked for: where it starts and how long it is.
+pub struct RecordingReader {
+    bytes: Arc<[u8]>,
+    reads: Mutex<Vec<(u64, usize)>>,
+}
+
+impl RecordingReader {
+    pub fn new(bytes: Arc<[u8]>) -> Self {
+        Self { bytes, reads: Mutex::new(Vec::new()) }
+    }
+
+    /// The reads so far, in order, as (offset, length).
+    pub fn reads(&self) -> Vec<(u64, usize)> {
+        self.reads.lock().unwrap().clone()
+    }
+}
+
+impl ByteReader for RecordingReader {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.reads.lock().unwrap().push((offset, buf.len()));
+        MemReader(self.bytes.clone()).read_at(offset, buf)
+    }
 }
 
 /// Run ffmpeg and capture stdout.

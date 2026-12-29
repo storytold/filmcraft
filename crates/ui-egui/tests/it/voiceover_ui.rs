@@ -49,6 +49,7 @@ impl Driver {
 #[test]
 fn a_failed_take_can_be_discarded_from_the_settings_dialog() {
     let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
     d.exec("audio.voiceover.start", json!({"track":"A1","time":0,"preroll":0}));
     let blocker = std::env::temp_dir().join(format!("filmcraft-voiceover-ui-blocker-{}", std::process::id()));
     std::fs::write(&blocker, b"not a directory").unwrap();

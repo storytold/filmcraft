@@ -697,6 +697,19 @@ fn resolve_param(
             }
         }
     }
+    // Lens Distortion's unnamed parameters follow the reference's order, which has Prism FX at 3 and 4
+    // (not in FilmCraft: dropped) before Fill Alpha at 5 and Fill Color at 6.
+    if key.is_empty() && effect_id == "lens_distortion" {
+        let target = match index {
+            0 => "curvature",
+            1 => "v_decentering",
+            2 => "h_decentering",
+            5 => "fill_alpha",
+            6 => "fill_color",
+            _ => return None,
+        };
+        return (!used.contains(target)).then_some(target);
+    }
     // Last resort: a few effects use an unnamed first parameter in Premiere (e.g. Crop's zoom),
     // so fall back to the parameter at the same index only when the names gave us nothing and the
     // effect is small enough that a positional match cannot silently mix up a large parameter list.
@@ -776,6 +789,9 @@ fn param_by_premiere_id(effect_id: &str, id: i32) -> Option<&'static str> {
             1 => "curvature",
             2 => "v_decentering",
             3 => "h_decentering",
+            // verified against the reference: API index 5 is Fill Alpha and 6 Fill Color, ids = index + 1
+            6 => "fill_alpha",
+            7 => "fill_color",
             _ => return None,
         },
         "wave_warp" => match id {
@@ -1273,4 +1289,20 @@ fn sanitize_name(text: &str) -> String {
     }
     let trimmed = out.trim();
     if trimmed.chars().count() > 200 { trimmed.chars().take(200).collect::<String>().trim_end().to_string() } else { trimmed.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #6510: unnamed Lens Distortion parameters follow the reference's order, so its two Prism FX
+    /// controls (idx 3 and 4) are dropped and do not land on Fill Alpha and Fill Color (idx 5 and 6).
+    #[test]
+    fn lens_distortion_unnamed_params_follow_the_reference_order() {
+        let def = filmcraft_project::find_effect("lens_distortion").unwrap();
+        let at = |index| resolve_param(def, "lens_distortion", "", 0, index, "", &HashSet::new());
+        assert_eq!([at(0), at(1), at(2)], [Some("curvature"), Some("v_decentering"), Some("h_decentering")]);
+        assert_eq!([at(3), at(4)], [None, None]);
+        assert_eq!([at(5), at(6)], [Some("fill_alpha"), Some("fill_color")]);
+    }
 }

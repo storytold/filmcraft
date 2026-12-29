@@ -147,7 +147,7 @@ pub fn keep_media(path: &str, file: &web_sys::File) {
     let blob: web_sys::Blob = file.clone().into();
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = opfs::store_blob(&format!("media/{name}"), &blob).await {
-            log::warn!("keeping {name} in OPFS: {e:?}");
+            log::warn!("{}", crate::fs::js_failure("keeping media in OPFS", &e));
         }
     });
 }

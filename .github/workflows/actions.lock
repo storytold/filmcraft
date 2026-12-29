@@ -3,6 +3,9 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/cache-prune.yml':
+        - 'step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a'
+        - 'storytold/craft-common-actions@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9'
     '.github/workflows/ci-macos.yml': []
     '.github/workflows/ci-windows.yml': []
     '.github/workflows/ci.yml': []
@@ -61,6 +64,11 @@ dependencies:
         commit: 'sha1-1d88384fd173af6ecb012dfd0264a306b711241a'
         owner_id: 88700172
         repo_id: 422287306
+    'storytold/craft-common-actions@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9':
+        ref: 'main'
+        commit: 'sha1-b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9'
+        owner_id: 76897702
+        repo_id: 1414429108
     'storytold/craft-common-actions@main':
         ref: 'main'
         commit: 'sha1-dd782f9a0a81b1a4d5703c18d82964e06feb226a'

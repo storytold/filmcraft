@@ -45,8 +45,8 @@ pub use schema::{
 
 /// Version of the preferences file layout ([`crate::autosave::Preferences::version`]).
 /// v1: Auto Save, Audio (mixer automation), Playback (pre/postroll), Trim, Media (proxies), guides,
-/// Essential Sound presets. v2: every Settings category.
-pub const PREFS_VERSION: u32 = 2;
+/// Essential Sound presets. v2: every Settings category. v3: audio during scrubbing is off by default.
+pub const PREFS_VERSION: u32 = 3;
 const SPEAKERS: &[(&str, &str)] = &[("on", "Label speakers"), ("off", "Don't label speakers")];
 const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
@@ -121,10 +121,19 @@ pub fn apply_media_scaling(ti: &mut filmcraft_project::TrackItem, scaling: &str,
     }
     match scaling {
         "scaleToFrameSize" => ti.scale_to_frame = true,
-        "setToFrameSize" => {
+        "fitOversized" | "setToFrameSize" => {
             let fit = (frame.0 as f64 / src.0).min(frame.1 as f64 / src.1);
+            let percent = if scaling == "fitOversized" {
+                if fit >= 1.0 {
+                    return;
+                }
+                // Preserve the exact fit so rounding up cannot clip an edge.
+                fit * 100.0
+            } else {
+                (fit * 1000.0).round() / 10.0
+            };
             if let Some(m) = ti.effects.iter_mut().find(|e| e.effect == "motion") {
-                m.params.insert("scale".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float((fit * 1000.0).round() / 10.0)));
+                m.params.insert("scale".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(percent)));
             }
         }
         _ => {}
