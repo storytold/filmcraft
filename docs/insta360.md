@@ -285,6 +285,15 @@ to the shader as the uniform's `p1.w`) — switching it changes the monitor's pi
 the bake answers it at the next bake through the SDK's own stitcher. Stored poses carry the
 default (template, ×1); only the interpretation answers, so an old project keeps its seam.
 
+The Bake panel's **accessory** picker bends the live lens the same way: `pose_at` scales the
+calibration by `accessory_fov_scale` (media) — a dive case's **water** side magnifies the view
+by the underwater 4/3 rule (the flat port refracts through water, the half-angle scales by
+¾ — the X3's 94° becomes 70.5°, the seam's band with it), while its air side, the lens guards
+and the ND filters leave the geometry to the bake (the air side refracts through air, the
+guards are flat glass, the filters only darken). Like the stitch type, the accessory rides the
+interpretation, so the monitor answers the switch at once and the bake answers it at the next
+bake through the SDK's own correction profile.
+
 ## The export
 
 Exporting renders the timeline through the same plan the monitor shows, so a 360 clip exports

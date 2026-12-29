@@ -270,6 +270,27 @@ pub fn model_max_angle(camera: &str) -> f32 {
     MODEL_CALIB.iter().find(|(name, _)| name.eq_ignore_ascii_case(camera)).map_or(MAX_ANGLE_DEG, |(_, angle)| *angle)
 }
 
+/// How much a dive case's water side narrows the live lens's field of view: the flat port
+/// refracts with the water's index, magnifying the view by the classic underwater 4/3 — the
+/// lens's half-angle scales by its reciprocal. This port's display-side proxy for the SDK's
+/// per-accessory correction profile (the bake asks the stitcher for it the way Studio's
+/// export does); tunable here alone, as the stabilization windows and the seam's band are.
+pub const DIVE_CASE_FOV_SCALE: f32 = 0.75;
+
+/// The field-of-view scale the recording's camera accessory asks of the live lens, by the
+/// SDK's `CameraAccessoryType` raw value: a dive case's **water** side magnifies (the flat
+/// port refracts through water — [`DIVE_CASE_FOV_SCALE`]); its air side, the lens guards and
+/// the ND filters leave the geometry alone (the air side refracts through air, the guards
+/// are flat glass, the filters only darken — the bake carries those), and so does everything
+/// else, auto-detect and undetermined included.
+pub fn accessory_fov_scale(raw: i32) -> f32 {
+    match raw {
+        // kWaterproof, kDiveCaseWater, kInvisibleDiveCaseWater, kOnex4AirDiveCaseWater
+        1 | 8 | 10 | 20 => DIVE_CASE_FOV_SCALE,
+        _ => 1.0,
+    }
+}
+
 impl Default for ViewPose {
     fn default() -> Self {
         Self {
@@ -542,6 +563,27 @@ mod tests {
         // every entry stays inside the warp's clamp
         for (name, angle) in MODEL_CALIB {
             assert!((*angle).clamp(MAX_ANGLE_DEG_MIN, MAX_ANGLE_DEG_MAX) == *angle, "{name}: {angle}");
+        }
+    }
+
+    /// The accessory's glass bends the live lens's field of view: a dive case's water side
+    /// magnifies (the flat port refracts through water), every other accessory leaves the
+    /// geometry to the bake — the air side refracts through air, the guards are flat glass,
+    /// the filters only darken.
+    #[test]
+    fn the_accessory_bends_the_live_field_of_view() {
+        // the SDK's raw values, its order's own: the water-side dive cases
+        for raw in [1, 8, 10, 20] {
+            assert_eq!(accessory_fov_scale(raw), DIVE_CASE_FOV_SCALE, "raw {raw}");
+            assert!(accessory_fov_scale(raw) > 0.0 && accessory_fov_scale(raw) < 1.0, "the water side narrows");
+        }
+        // the air-side cases, the guards, the filters, auto-detect and the rest: untouched
+        for raw in [-1, 0, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 100, 7777] {
+            assert_eq!(accessory_fov_scale(raw), 1.0, "raw {raw}");
+        }
+        // a scaled calibration stays inside the warp's clamp for every model the table carries
+        for (_, angle) in MODEL_CALIB {
+            assert!((*angle * DIVE_CASE_FOV_SCALE) > MAX_ANGLE_DEG_MIN, "{angle}");
         }
     }
 

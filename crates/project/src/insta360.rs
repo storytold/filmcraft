@@ -309,7 +309,9 @@ impl Insta360Interpret {
             pitch: (self.pitch.f64_at(t) as f32 + self.reorient_pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT),
             roll: self.roll.f64_at(t) as f32 + self.reorient_roll,
             fov_deg: (self.fov.f64_at(t) as f32).clamp(FOV_MIN, FOV_MAX),
-            max_angle_deg: self.calib_max_angle_deg,
+            // the clip's accessory bends the live lens too — a dive case's water side
+            // magnifies the view, as the bake asks the SDK's stitcher at the next bake
+            max_angle_deg: self.calib_max_angle_deg * filmcraft_media::insta360::accessory_fov_scale(self.bake.accessory),
             out_w: self.out_w,
             out_h: self.out_h,
             // the stabilization correction is a separate query — `stab_correction` rides the
@@ -755,6 +757,22 @@ mod tests {
         // the default interpretation — the SDK's own default stitch — dissolves further
         // than the template's own overlap
         assert_eq!(Insta360Interpret::default().pose_at(Tick(0)).seam, SeamMode::OptFlow);
+    }
+
+    /// The clip's accessory bends the live lens: a dive case's water side magnifies the
+    /// calibration, the air side and every other accessory leave it — the display answers
+    /// the Bake panel's accessory picker at once, as the bake answers it at the next bake.
+    #[test]
+    fn the_accessory_bends_the_live_calibration() {
+        use filmcraft_media::insta360::DIVE_CASE_FOV_SCALE;
+        let with =
+            |accessory: i32| Insta360Interpret { calib_max_angle_deg: 94.0, bake: BakeSettings { accessory, ..Default::default() }, ..Default::default() };
+        assert_eq!(with(-1).pose_at(Tick(0)).max_angle_deg, 94.0, "auto-detect leaves the lens alone");
+        assert_eq!(with(0).pose_at(Tick(0)).max_angle_deg, 94.0, "the bare camera");
+        assert_eq!(with(7).pose_at(Tick(0)).max_angle_deg, 94.0, "the dive case's air side refracts through air");
+        assert_eq!(with(11).pose_at(Tick(0)).max_angle_deg, 94.0, "a lens guard is flat glass");
+        assert!((with(8).pose_at(Tick(0)).max_angle_deg - 94.0 * DIVE_CASE_FOV_SCALE).abs() < 1e-4, "the water side magnifies");
+        assert!((with(20).pose_at(Tick(0)).max_angle_deg - 94.0 * DIVE_CASE_FOV_SCALE).abs() < 1e-4);
     }
 
     #[test]
