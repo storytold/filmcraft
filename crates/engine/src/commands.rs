@@ -4379,7 +4379,7 @@ fn build() -> Vec<CommandSpec> {
                 // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
                 for (clip, slot, job) in pending {
                     if accepted.contains(&(clip, slot)) {
-                        crate::stabilizer::cancel_job(s, job);
+                        crate::stabilizer::invalidate_job(s, job);
                     }
                 }
                 // 0 keyframes: the value is static (`time` was not used)

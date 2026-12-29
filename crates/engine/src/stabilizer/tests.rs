@@ -137,6 +137,11 @@ fn clamped_companion_edit_cancels_the_job_before_it_can_match_an_identical_neigh
     assert!(!flag(&s, b, bi));
     assert_eq!(effect(&s, b, bi + 1), neighbour);
     assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
+    poll(&mut s);
+    assert!(!running(&s, b, bi + 1));
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
+    poll(&mut s);
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effect(&s, b, bi), neighbour);
 }

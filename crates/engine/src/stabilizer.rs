@@ -41,6 +41,8 @@ pub struct PendingStabilizer {
     /// The effect as it was when the press started, without the `stabilize` flag and analysis:
     /// lets the job follow that effect through stack edits instead of trusting an index.
     identity: EffectInstance,
+    /// The edit already cleared the flag, so this job no longer owns an effect.
+    invalidated: bool,
     /// Cooperative cancellation for the analysis threads (the job's own flag as well, so
     /// `jobs.cancel` reaches both).
     stop: Arc<AtomicBool>,
@@ -132,7 +134,7 @@ fn flag_on(e: &EffectInstance) -> bool {
 /// effect there if it is a Warp Stabilizer with the flag on, else the one such effect on the clip
 /// that no other pending analysis sits at. `None` when the effect is gone or no longer stabilizing.
 fn resolve(s: &Session, pj: &PendingStabilizer) -> Option<usize> {
-    if pj.epoch != s.document_epoch {
+    if pj.invalidated || pj.epoch != s.document_epoch {
         return None;
     }
     let (_, it) = s.project.sequence(pj.seq)?.find_item(pj.clip)?;
@@ -142,7 +144,7 @@ fn resolve(s: &Session, pj: &PendingStabilizer) -> Option<usize> {
     if it.effects.get(pj.effect).is_some_and(matches) {
         return Some(pj.effect);
     }
-    let taken = |i: usize| s.stabilizer_jobs.iter().any(|o| o.job != pj.job && o.clip == pj.clip && o.seq == pj.seq && o.effect == i);
+    let taken = |i: usize| s.stabilizer_jobs.iter().any(|o| !o.invalidated && o.job != pj.job && o.clip == pj.clip && o.seq == pj.seq && o.effect == i);
     let mut free = it.effects.iter().enumerate().filter(|(i, e)| matches(e) && !taken(*i)).map(|(i, _)| i);
     let first = free.next()?;
     free.next().is_none().then_some(first)
@@ -389,6 +391,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
         seq: seq_id,
         epoch: s.document_epoch,
         identity,
+        invalidated: false,
         stop,
         analysis: analysis_slot,
         outcome,
@@ -703,6 +706,14 @@ pub fn cancel_job(s: &mut Session, id: u64) {
     }
 }
 
+/// Stop analysis after a committed edit has removed its target's stabilization flag.
+pub(crate) fn invalidate_job(s: &mut Session, id: u64) {
+    if let Some(index) = s.stabilizer_jobs.iter().position(|j| j.job == id) {
+        s.stabilizer_jobs[index].invalidated = true;
+        stop_pending(s, &s.stabilizer_jobs[index]);
+    }
+}
+
 /// A pending analysis the tests drive by hand (no worker thread): `finished` jobs carry `result`
 /// and `analysis` as a worker would have left them.
 #[cfg(test)]
@@ -740,6 +751,7 @@ pub(crate) fn pending_for_test(
         seq,
         epoch: s.document_epoch,
         identity,
+        invalidated: false,
         stop: Arc::new(AtomicBool::new(false)),
         analysis: Arc::new(Mutex::new(analysis)),
         outcome: Arc::new(Mutex::new(None)),
