@@ -183,6 +183,26 @@ use the installed CLI path above. Choose one set of arguments:
   `["mcp", "--bridge", "127.0.0.1:9886"]`
   in the client.
 
+For example, in Windows PowerShell with the default per-user install, quit FilmCraft and your
+MCP client first. Replace the client path with the executable that starts your configured client.
+Run these commands in one PowerShell window so both programs inherit the same token:
+
+```powershell
+$bin = Join-Path $env:LOCALAPPDATA 'Programs\ArtCraft\FilmCraft'
+$client = 'C:\path\to\your-mcp-client.exe'
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+$env:FILMCRAFT_CONTROL_TOKEN = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+try {
+    Start-Process -FilePath (Join-Path $bin 'filmcraft.exe') -ArgumentList '--control', '9886'
+    Read-Host 'Reopen the project in FilmCraft, then press Enter' | Out-Null
+    Start-Process -FilePath $client
+} finally {
+    Remove-Item Env:FILMCRAFT_CONTROL_TOKEN
+}
+```
+
 For other releases, check the matching tag's `docs/agents.md` before choosing arguments.
 The examples below register plain `mcp`. With the **current checkout**, follow
 [Setting up an MCP client](#setting-up-an-mcp-client) to enable access to the open window.
