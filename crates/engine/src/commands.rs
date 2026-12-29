@@ -4218,13 +4218,6 @@ fn build() -> Vec<CommandSpec> {
                     .is_some_and(|k| s.history.merge_key.as_deref() == Some(k) && s.history.undo.last().is_some_and(|u| u.0 == "Change Effect Parameter"));
                 let before = if merged { s.history.undo.last().map(|u| u.1.clone()) } else { None };
                 let start_seq = before.as_deref().and_then(|p| s.state.active_sequence.and_then(|id| p.sequence(id)));
-                // where the effect is, to stop a running Warp Stabilizer analysis if another of its
-                // parameters changes (the analysis flag itself was cleared by the edit)
-                let effect_at = match &eff {
-                    Value::Number(n) => n.as_u64().map(|n| n as usize),
-                    Value::String(sid) => s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| it.effects.iter().position(|e| &e.effect == sid)),
-                    _ => None,
-                };
                 // One resolved mask selector for the checks and for `target_param`: an empty or
                 // otherwise malformed `mask` targets the effect's own parameter in both, instead
                 // of being "present" to the checks and "absent" to the edit.
@@ -4234,7 +4227,15 @@ fn build() -> Vec<CommandSpec> {
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
                 let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
-                let mut cancel_companions = Vec::new();
+                let targets_warp = match &eff {
+                    Value::String(id) => id == "warp_stabilizer",
+                    Value::Number(n) => {
+                        n.as_u64().and_then(|i| s.active_sequence()?.find_item(c)?.1.effects.get(i as usize)).is_some_and(|e| e.effect == "warp_stabilizer")
+                    }
+                    _ => false,
+                };
+                let pending = if targets_warp && (stabilize_off || stops_stabilizer) { crate::stabilizer::pending_slots(s, &seen) } else { Vec::new() };
+                let mut accepted = std::collections::HashSet::new();
                 let (keyframes, value, skipped) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let rate = q.settings.frame_rate;
                     let fps = rate.as_f64();
@@ -4274,6 +4275,9 @@ fn build() -> Vec<CommandSpec> {
                     // Stabilize button again, as Premiere does.
                     if e.effect == "warp_stabilizer" && stops_stabilizer {
                         invalidate_stabilizer(e);
+                    }
+                    if !pending.is_empty() {
+                        accepted.insert((c, idx));
                     }
                     // the parameter's definition (a mask's own parameters have none)
                     let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
@@ -4359,7 +4363,9 @@ fn build() -> Vec<CommandSpec> {
                                 let omt = oit.effect_time_at(o_edit);
                                 let otail = tail_end_time(oit, at, o_edit, rate);
                                 match edit.apply(oit, omt, otail, baselines.get(&oc).cloned()) {
-                                    Ok(slot) if eff_id == "warp_stabilizer" && (stabilize_off || stops_stabilizer) => cancel_companions.push((oc, slot)),
+                                    Ok(slot) if !pending.is_empty() => {
+                                        accepted.insert((oc, slot));
+                                    }
                                     Ok(_) => {}
                                     Err(why) => skipped.push((oc, why)),
                                 }
@@ -4371,13 +4377,10 @@ fn build() -> Vec<CommandSpec> {
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
                 // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
-                if (stabilize_off || stops_stabilizer)
-                    && let Some(idx) = effect_at
-                {
-                    crate::stabilizer::cancel(s, c, idx);
-                }
-                for (clip, slot) in cancel_companions {
-                    crate::stabilizer::cancel(s, clip, slot);
+                for (clip, slot, job) in pending {
+                    if accepted.contains(&(clip, slot)) {
+                        crate::stabilizer::cancel_job(s, job);
+                    }
                 }
                 // 0 keyframes: the value is static (`time` was not used)
                 let mut result = json!({"keyframes": keyframes, "param": pid, "value": value});

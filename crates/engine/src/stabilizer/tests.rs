@@ -118,6 +118,30 @@ fn companions_need_their_own_usable_analysis_to_switch_on() {
 }
 
 #[test]
+fn clamped_companion_edit_cancels_the_job_before_it_can_match_an_identical_neighbour() {
+    let (mut s, a, idx) = with_stabilizer();
+    let b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"clips": [b.0], "effect": "warp_stabilizer"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
+    flag_by_hand(&mut s, b, bi);
+    let sid = s.state.active_sequence.unwrap();
+    let effects = &mut Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1.effects;
+    effects[bi].param_mut("smoothness").unwrap().value = ParamValue::Float(1000.0);
+    effects.insert(bi + 1, effects[bi].clone());
+    let neighbour = effect(&s, b, bi + 1);
+    let job = pending_for_test(&mut s, b, bi, false, None, None);
+    assert!(running(&s, b, bi));
+    // The positive delta clamps at the cap. Only the flag distinguishes the edited instance.
+    let edit = json!({"clip": a.0, "effect": idx, "param": "smoothness", "value": 75.0, "with": [b.0]});
+    s.execute("effects.setParam", edit).unwrap();
+    assert!(!flag(&s, b, bi));
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
+    assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effect(&s, b, bi), neighbour);
+}
+
+#[test]
 fn companion_edits_stop_only_the_accepted_stabilizer_slot() {
     for (param, value) in [("smoothness", json!(75.0)), ("stabilize", json!(false))] {
         let (mut s, a, idx) = with_stabilizer();

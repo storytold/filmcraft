@@ -148,6 +148,16 @@ fn resolve(s: &Session, pj: &PendingStabilizer) -> Option<usize> {
     free.next().is_none().then_some(first)
 }
 
+/// Snapshot the job's slot before a parameter edit clears its flag. Afterwards an identical
+/// neighbour can look like the job's new home.
+pub(crate) fn pending_slots(s: &Session, clips: &std::collections::HashSet<ClipId>) -> Vec<(ClipId, usize, u64)> {
+    s.stabilizer_jobs
+        .iter()
+        .filter(|j| clips.contains(&j.clip) && Some(j.seq) == s.state.active_sequence)
+        .filter_map(|j| resolve(s, j).map(|slot| (j.clip, slot, j.job)))
+        .collect()
+}
+
 fn unfinished(s: &Session, pj: &PendingStabilizer) -> bool {
     s.jobs.iter().find(|j| j.id == pj.job).is_some_and(|j| !j.progress.finished.load(Ordering::Relaxed))
 }
