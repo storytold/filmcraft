@@ -590,6 +590,397 @@ fn ripple_trim_shifts_following() {
 }
 
 #[test]
+fn a_trim_to_the_media_end_of_a_speed_changed_clip_stops_on_a_frame() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    // 25 source frames over 43 timeline frames; 35 media frames remain past the Out point, which
+    // is 60.2 timeline frames at this speed
+    let a = fx.put(v1, 0, 43, 940);
+    let b = fx.put(v1, 50, 10, 0);
+    fx.seq.find_item_mut(a).unwrap().1.speed = 25.0 / 43.0;
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(60));
+    let it = fx.seq.find_item(a).unwrap().1;
+    assert_eq!((it.start, it.duration), (f(0), f(103)));
+    assert!(it.source_out() <= f(1000));
+    assert_eq!(fx.seq.find_item(b).unwrap().1.start, f(110));
+
+    // the In point: 35 media frames before source In
+    let c = fx.put(v1, 200, 43, 35);
+    fx.seq.find_item_mut(c).unwrap().1.speed = 25.0 / 43.0;
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(60));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration), (f(200), f(103)));
+    assert!(it.source_in >= Tick::ZERO);
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn a_trim_to_the_media_end_keeps_a_frame_the_media_exactly_reaches() {
+    // 7 source frames at speed 0.07 are exactly 100 timeline frames, but 74_088_000_000 / 0.07
+    // lands a tick short of the 100th frame, so the boundary has to be checked against the media
+    // instead of being rounded away
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 43, 0);
+    {
+        let it = fx.seq.find_item_mut(a).unwrap().1;
+        it.speed = 0.07;
+        // leave exactly 7 frames of media past the Out point
+        it.source_in = f(993) - src_of(it.duration, 0.07);
+    }
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(200), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(100));
+    let it = fx.seq.find_item(a).unwrap().1;
+    assert_eq!(it.duration, f(143));
+    assert_eq!(it.source_out(), f(1000), "the Out point reaches the last frame of the media");
+    fx.seq.check().unwrap();
+
+    // the In edge: 7 frames of head handle are exactly 100 timeline frames
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let c = fx.put(v1, 200, 43, 7);
+    fx.seq.find_item_mut(c).unwrap().1.speed = 0.07;
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(200), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(100));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration), (f(200), f(143)));
+    assert_eq!(it.source_in, Tick::ZERO, "the In point reaches the first frame of the media");
+    fx.seq.check().unwrap();
+}
+
+/// The source In that leaves a clip of `duration` at `speed` less than one timeline frame of media
+/// (the media is `f(1000)` long) past its source Out.
+fn media_tail_start(duration: Tick, speed: f64) -> Tick {
+    let tail = Tick((f(1).0 as f64 * speed).floor() as i64);
+    f(1000) - tail - src_of(duration, speed)
+}
+
+#[test]
+fn a_trim_to_the_media_end_does_not_round_the_source_out_past_it() {
+    // at speed 25/43 one timeline frame costs 6_153_488_372.09 source ticks, so the 6_153_488_372
+    // ticks the media still reaches are not a whole frame. Rounded on its own the extension passes,
+    // but the source Out is rounded from the whole duration and lands a tick past the media (#4812).
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let speed = 25.0 / 43.0;
+    let a = fx.put(v1, 0, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(a).unwrap().1;
+        it.speed = speed;
+        it.source_in = media_tail_start(it.duration, speed);
+    }
+    let out_before = fx.seq.find_item(a).unwrap().1.source_out();
+    assert!(((f(1000) - out_before).0 as f64) < f(1).0 as f64 * speed, "less than one timeline frame of media is left");
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, Tick::ZERO, "the media does not reach another whole frame");
+    let it = fx.seq.find_item(a).unwrap().1;
+    assert_eq!(it.source_out(), out_before, "the Out point is unchanged");
+    assert!(it.source_out() <= f(1000), "the source Out stays inside the media");
+    fx.seq.check().unwrap();
+
+    // a reversed clip's In edge consumes the same media, after its source Out
+    let c = fx.put(v1, 200, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(c).unwrap().1;
+        it.speed = speed;
+        it.reverse = true;
+        it.source_in = media_tail_start(it.duration, speed);
+    }
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, Tick::ZERO, "the media does not reach another whole frame");
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert!(it.source_out() <= f(1000), "the source Out stays inside the media");
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let sample = Tick(filmcraft_time::TICKS_PER_SECOND / 48_000);
+    let media_10_plus_100 = f(10) + Tick(100 * sample.0);
+    let media_11_plus_100 = f(11) + Tick(100 * sample.0);
+
+    let dur = |id: ItemId| match id.0 {
+        1 => Some(f(1000)),
+        2 => Some(media_10_plus_100),
+        3 => Some(media_11_plus_100),
+        _ => None,
+    };
+    let mut n = fx.next;
+    fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // Out edge on a frame boundary with 100 samples (sub-frame) of unused source remaining
+    let out_clip = fx.put(a1, 0, 10, 0);
+    fx.seq.find_item_mut(out_clip).unwrap().1.item = ItemId(2);
+    let d = trim(&mut fx.seq, out_clip, Edge::Out, TrimMode::Regular, sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, sample, "standalone audio extends by 1 sample inside sub-frame handle");
+    let it = fx.seq.find_item(out_clip).unwrap().1;
+    assert_eq!(it.duration, f(10) + sample);
+    assert_eq!(it.source_out(), f(10) + sample);
+
+    let d = trim(&mut fx.seq, out_clip, Edge::Out, TrimMode::Regular, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick(99 * sample.0), "clamps to remaining 99 samples rather than rounding to frames");
+    assert_eq!(fx.seq.find_item(out_clip).unwrap().1.source_out(), media_10_plus_100);
+
+    // In edge on a frame boundary with 100 samples of head handle
+    let in_clip = fx.put(a1, 30, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(in_clip).unwrap().1;
+        it.item = ItemId(2);
+        it.source_in = Tick(100 * sample.0);
+    }
+    let d = trim(&mut fx.seq, in_clip, Edge::In, TrimMode::Regular, -sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -sample);
+    assert_eq!(fx.seq.find_item(in_clip).unwrap().1.source_in, Tick(99 * sample.0));
+
+    let d = trim(&mut fx.seq, in_clip, Edge::In, TrimMode::Regular, -f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -Tick(99 * sample.0));
+    assert_eq!(fx.seq.find_item(in_clip).unwrap().1.source_in, Tick::ZERO);
+
+    // Reversed standalone audio clip: In consumes media after source_out, Out consumes head before source_in
+    let rev_in = fx.put(a1, 60, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(rev_in).unwrap().1;
+        it.item = ItemId(2);
+        it.reverse = true;
+    }
+    let d = trim(&mut fx.seq, rev_in, Edge::In, TrimMode::Regular, -sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -sample);
+    assert!(fx.seq.find_item(rev_in).unwrap().1.source_out() <= media_10_plus_100);
+
+    let rev_out = fx.put(a1, 90, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(rev_out).unwrap().1;
+        it.item = ItemId(2);
+        it.reverse = true;
+        it.source_in = Tick(100 * sample.0);
+    }
+    let d = trim(&mut fx.seq, rev_out, Edge::Out, TrimMode::Regular, sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, sample);
+    assert_eq!(fx.seq.find_item(rev_out).unwrap().1.source_in, Tick(99 * sample.0));
+
+    // Speed-changed standalone audio keeps exact-tick limits without rounding source_out past media
+    let spd_out = fx.put(a1, 120, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(spd_out).unwrap().1;
+        it.speed = 25.0 / 43.0;
+        it.source_in = media_tail_start(it.duration, 25.0 / 43.0);
+    }
+    let d = trim(&mut fx.seq, spd_out, Edge::Out, TrimMode::Regular, f(100), &mut ctx_with(&mut n, &dur)).unwrap();
+    let out = fx.seq.find_item(spd_out).unwrap().1.source_out();
+    assert!(d > Tick::ZERO && d < f(1), "standalone audio takes the sub-frame tail");
+    assert!(out <= f(1000), "the source Out stays inside the media");
+    assert!(f(1000) - out <= Tick(1), "the Out point reaches the media end to the tick");
+
+    let spd_rev_in = fx.put(a1, 140, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(spd_rev_in).unwrap().1;
+        it.speed = 25.0 / 43.0;
+        it.reverse = true;
+        it.source_in = media_tail_start(it.duration, 25.0 / 43.0);
+    }
+    let d = trim(&mut fx.seq, spd_rev_in, Edge::In, TrimMode::Regular, -f(100), &mut ctx_with(&mut n, &dur)).unwrap();
+    let out = fx.seq.find_item(spd_rev_in).unwrap().1.source_out();
+    assert!(d < Tick::ZERO && d > -f(1), "standalone audio takes the sub-frame tail");
+    assert!(out <= f(1000), "the source Out stays inside the media");
+    assert!(f(1000) - out <= Tick(1), "the clip reaches the media end to the tick");
+
+    // Linked picture+audio keeps picture on the video frame grid when audio limits mid-frame
+    let v1 = fx.v(0);
+    let v_clip = fx.put(v1, 200, 10, 0);
+    let a_clip = fx.put(a1, 200, 10, 0);
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(2);
+    let d = ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick::ZERO, "linked picture stays on frame grid when audio has < 1 frame left");
+
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(3);
+    let d = ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, f(1), "linked picture+audio stops at whole video frame inside audio handle");
+
+    let v_in = fx.put(v1, 0, 10, 5);
+    let a_in = fx.put(a1, 220, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_in).unwrap().1;
+        it.item = ItemId(3);
+        it.source_in = f(1) + Tick(100 * sample.0);
+    }
+    let d = ripple_trim_group(&mut fx.seq, &[v_in, a_in], Edge::In, -f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -f(1), "linked In ripple keeps picture on frame grid even when video starts at 0");
+    assert_eq!(fx.seq.find_item(v_in).unwrap().1.start, Tick::ZERO);
+    assert_eq!(fx.seq.find_item(v_in).unwrap().1.duration, f(11));
+
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn linked_group_trim_aligns_exact_audio_media_boundary_to_video_frame() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a1 = fx.a(0);
+    let sample = Tick(filmcraft_time::TICKS_PER_SECOND / 48_000);
+    let media_10_plus_100 = f(10) + Tick(100 * sample.0);
+    let media_11_plus_100 = f(11) + Tick(100 * sample.0);
+
+    let dur = |id: ItemId| match id.0 {
+        1 => Some(f(1000)),
+        2 => Some(media_10_plus_100),
+        3 => Some(media_11_plus_100),
+        _ => None,
+    };
+    let mut n = fx.next;
+    fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // Linked A/V pair where audio has 100 samples left past Out while video has plenty
+    let v_clip = fx.put(v1, 200, 10, 0);
+    let a_clip = fx.put(a1, 200, 10, 0);
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(2);
+    let exact = Tick(100 * sample.0);
+
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, exact, &ctx_with(&mut n, &dur)).unwrap(),
+        Tick::ZERO,
+        "exact sub-frame audio media boundary aligns to video frame grid"
+    );
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, exact + Tick(1), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, Tick(50 * sample.0), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, exact, &mut ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[a_clip], Edge::Out, TrimMode::Regular, exact, &ctx_with(&mut n, &dur)).unwrap(),
+        exact,
+        "standalone audio still trims to exact media boundary"
+    );
+
+    // 1 frame + 100 samples remaining past Out: exact request stops at 1 whole frame, matching +1 tick
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(3);
+    let one_frame_plus_100 = f(1) + exact;
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, f(1), &ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, one_frame_plus_100, &ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, one_frame_plus_100 + Tick(1), &ctx_with(&mut n, &dur)).unwrap(),
+        f(1)
+    );
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, one_frame_plus_100, &mut ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(fx.seq.find_item(v_clip).unwrap().1.end(), f(211));
+
+    // Linked In edge (Regular and Ripple)
+    let v_in = fx.put(v1, 30, 10, 5);
+    let a_in = fx.put(a1, 30, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_in).unwrap().1;
+        it.item = ItemId(2);
+        it.source_in = exact;
+    }
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_in, a_in], Edge::In, TrimMode::Regular, -exact, &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_in, a_in], Edge::In, TrimMode::Regular, -(exact + Tick(1)), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+
+    let v_rip = fx.put(v1, 0, 10, 5);
+    let a_rip = fx.put(a1, 220, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_rip).unwrap().1;
+        it.item = ItemId(3);
+        it.source_in = one_frame_plus_100;
+    }
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_rip, a_rip], Edge::In, -one_frame_plus_100, &mut ctx_with(&mut n, &dur)).unwrap(), -f(1));
+    assert_eq!(fx.seq.find_item(v_rip).unwrap().1.duration, f(11));
+
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn ripple_in_media_limit_bounds_from_moving_end_on_fractional_duration() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let c = fx.put(v1, 200, 43, 5);
+    let mut n = fx.next;
+    set_speed(&mut fx.seq, c, 2.0 / 3.0, false, false, &mut Fx::ctx(&mut n)).unwrap();
+    let half_frame = Tick(f(1).0 / 2);
+    assert_eq!(fx.seq.find_item(c).unwrap().1.duration, f(64) + half_frame);
+
+    assert_eq!(clamp_trim(&fx.seq, c, Edge::In, TrimMode::Regular, -f(100), &Fx::ctx(&mut n)).unwrap(), -f(7));
+
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -(f(7) + half_frame));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration, it.end(), it.source_in), (f(200), f(72), f(272), Tick::ZERO));
+    assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO);
+    fx.seq.check().unwrap();
+
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let v = fx.put(v1, 200, 43, 5);
+    let a = fx.put(a1, 200, 43, 5);
+    for id in [v, a] {
+        fx.seq.find_item_mut(id).unwrap().1.link = Some(1);
+    }
+    let mut n = fx.next;
+    set_speed_group(&mut fx.seq, &[v, a], 2.0 / 3.0, false, false, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(clamp_trim_group(&fx.seq, &[v, a], Edge::In, TrimMode::Ripple, -f(100), &Fx::ctx(&mut n)).unwrap(), -(f(7) + half_frame));
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v, a], Edge::In, -f(100), &mut Fx::ctx(&mut n)).unwrap(), -(f(7) + half_frame));
+    let vit = fx.seq.find_item(v).unwrap().1;
+    assert_eq!((vit.end(), vit.source_in), (f(272), Tick::ZERO));
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn ripple_trim_moves_sync_locked_caption_tracks() {
+    // V1: a [0,10), b [10,20). C1 has a caption over b and one before the cut; C_Locked and C_Unsynced stay put.
+    let setup = || {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        let b = fx.put(v1, 10, 10, 0);
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        fx.add_caption(c1, 2, 4, "before");
+        fx.add_caption(c1, 12, 4, "over b");
+        let locked = fx.add_caption_track("C_Locked", CaptionFormat::Subtitle);
+        fx.add_caption(locked, 12, 4, "locked");
+        fx.seq.caption_track_mut(locked).unwrap().locked = true;
+        let unsynced = fx.add_caption_track("C_Unsynced", CaptionFormat::Subtitle);
+        fx.add_caption(unsynced, 12, 4, "unsynced");
+        fx.seq.caption_track_mut(unsynced).unwrap().sync_lock = false;
+        (fx, a, b, c1, locked, unsynced)
+    };
+    let untouched = |fx: &Fx, locked, unsynced| {
+        assert_eq!(fx.caption_spans(locked), vec![(12, 4, "locked".into())]);
+        assert_eq!(fx.caption_spans(unsynced), vec![(12, 4, "unsynced".into())]);
+    };
+
+    // trim(): a longer tail opens a gap, a shorter tail closes it, and the head edge does the same
+    let (mut fx, a, b, c1, locked, unsynced) = setup();
+    let mut n = fx.next;
+    trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(4), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (16, 4, "over b".into())], "longer tail");
+    trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, -f(6), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (10, 4, "over b".into())], "shorter tail");
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Ripple, f(2), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (8, 4, "over b".into())], "shorter head");
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Ripple, -f(1), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (9, 4, "over b".into())], "longer head");
+    untouched(&fx, locked, unsynced);
+
+    // ripple_trim_group(): the same, for one clip and for a group
+    let (mut fx, a, _b, c1, locked, unsynced) = setup();
+    let mut n = fx.next;
+    ripple_trim_group(&mut fx.seq, &[a], Edge::Out, f(3), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (15, 4, "over b".into())], "longer tail");
+    ripple_trim_group(&mut fx.seq, &[a], Edge::Out, -f(5), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (10, 4, "over b".into())], "shorter tail");
+    untouched(&fx, locked, unsynced);
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn ripple_trim_group_takes_a_split_edit_along() {
     // V1: a [0,10) then b [10,20). b's linked sound leads it by 4 on sync-locked A1: [6,20).
     let mut fx = Fx::new();
@@ -798,6 +1189,93 @@ fn fades_follow_a_non_ripple_speed_change() {
     fx.seq.check().unwrap();
 }
 
+#[test]
+fn shortening_edits_fit_fades_on_each_affected_track() {
+    #[derive(Clone, Copy, Debug)]
+    enum Edit {
+        Ripple,
+        Roll,
+        Slide,
+        Stretch(Edge),
+        RippleSpeed,
+    }
+
+    for (edit, expected) in [
+        (Edit::Ripple, [(0, 10), (10, 3), (13, 8)]),
+        (Edit::Roll, [(0, 15), (15, 3), (18, 8)]),
+        (Edit::Slide, [(0, 15), (15, 8), (23, 3)]),
+        (Edit::Stretch(Edge::In), [(0, 10), (15, 3), (18, 8)]),
+        (Edit::Stretch(Edge::Out), [(0, 10), (10, 3), (18, 8)]),
+        (Edit::RippleSpeed, [(0, 10), (10, 3), (13, 8)]),
+    ] {
+        for linked in [false, true] {
+            let mut fx = Fx::new();
+            let tracks = [fx.v(0), fx.a(0)];
+            let tracks = if linked { &tracks[..] } else { &tracks[..1] };
+            let mut items = Vec::new();
+            for &track in tracks {
+                let clips = [fx.put(track, 0, 10, 10), fx.put(track, 10, 8, 10), fx.put(track, 18, 8, 10)];
+                let effect = filmcraft_project::find_effect(if track == fx.a(0) { "constant_power" } else { "cross_dissolve" }).unwrap();
+                for (clip, start) in [(clips[1], 10), (clips[2], 18)] {
+                    for (start, from, to) in [(start, None, Some(clip)), (start + 2, Some(clip), None)] {
+                        fx.next += 1;
+                        fx.seq.track_mut(track).unwrap().transitions.push(Transition {
+                            id: TransitionId(fx.next),
+                            effect: effect.instance(),
+                            start: f(start),
+                            duration: f(6),
+                            from,
+                            to,
+                            align: Default::default(),
+                            reverse: false,
+                        });
+                    }
+                }
+                items.push(clips);
+            }
+            if linked {
+                for (video, audio) in items[0].into_iter().zip(items[1]) {
+                    for clip in [video, audio] {
+                        fx.seq.find_item_mut(clip).unwrap().1.link = Some(video.0);
+                    }
+                }
+            }
+            let middle: Vec<_> = items.iter().map(|clips| clips[1]).collect();
+            let ctx = &mut Fx::ctx(&mut fx.next);
+            match edit {
+                Edit::Ripple if linked => assert_eq!(ripple_trim_group(&mut fx.seq, &middle, Edge::Out, -f(5), ctx).unwrap(), -f(5)),
+                Edit::Ripple => assert_eq!(trim(&mut fx.seq, middle[0], Edge::Out, TrimMode::Ripple, -f(5), ctx).unwrap(), -f(5)),
+                Edit::Roll => {
+                    for &[left, right, _] in &items {
+                        assert_eq!(roll(&mut fx.seq, left, right, f(5), ctx).unwrap(), f(5));
+                    }
+                }
+                Edit::Slide => assert_eq!(slide_items(&mut fx.seq, &middle, f(5), ctx).unwrap(), f(5)),
+                Edit::Stretch(edge) => {
+                    let delta = if edge == Edge::In { f(5) } else { -f(5) };
+                    rate_stretch_items(&mut fx.seq, &middle, edge, delta, ctx).unwrap();
+                }
+                Edit::RippleSpeed => set_speed_group(&mut fx.seq, &middle, 8.0 / 3.0, false, true, ctx).unwrap(),
+            }
+
+            for (&track, &[_, middle, next]) in tracks.iter().zip(&items) {
+                assert_eq!(fx.spans(track), expected, "{edit:?}, linked={linked}");
+                let track = fx.seq.track(track).unwrap();
+                assert_eq!(track.transitions.len(), 4, "{edit:?}, linked={linked}");
+                for clip in [middle, next] {
+                    let item = track.item(clip).unwrap();
+                    let fade_in = track.transitions.iter().find(|t| t.to == Some(clip)).unwrap();
+                    let fade_out = track.transitions.iter().find(|t| t.from == Some(clip)).unwrap();
+                    let duration = item.duration.min(f(6));
+                    assert_eq!((fade_in.start, fade_in.duration), (item.start, duration), "fade in after {edit:?}, linked={linked}");
+                    assert_eq!((fade_out.end(), fade_out.duration), (item.end(), duration), "fade out after {edit:?}, linked={linked}");
+                }
+            }
+            fx.seq.check().unwrap();
+        }
+    }
+}
+
 /// A regular trim or a non-ripple speed change that shortens one of the two clips of a transition
 /// keeps the transition within them, and its stored alignment follows where it now sits on the cut.
 #[test]
@@ -937,6 +1415,114 @@ fn rate_stretch_and_speed() {
 }
 
 #[test]
+fn speed_change_with_ripple_moves_sync_locked_captions() {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for speed in [2.0, 0.5] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        let later = fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let clip_moved = fx.seq.find_item(later).unwrap().1.start - f(10);
+        assert_ne!(clip_moved, Tick::ZERO);
+        let caption_moved = fx.seq.find_caption(ClipId(1)).unwrap().1.start - f(12);
+        assert_eq!(caption_moved, clip_moved, "speed {speed}: the caption did not move with the later clip");
+    }
+}
+
+#[test]
+fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
+    // a 10-frame clip with two-frame captions at 0, 3, 6 and 8, and one at 12 after the clip:
+    // the speed change plays the same material faster or slower, so the captions over the clip
+    // are retimed with it (none is deleted) and the later one moves with the later clips
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    let half = |n: i64| Tick(f(n).0 / 2);
+    for (speed, expected) in [
+        (2.0, vec![(f(0), half(2)), (half(3), half(2)), (f(3), half(2)), (f(4), half(2)), (f(7), f(2))]),
+        (0.5, vec![(f(0), f(4)), (f(6), f(4)), (f(12), f(4)), (f(16), f(4)), (f(22), f(2))]),
+    ] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, start) in [0, 3, 6, 8, 12].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(2),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, expected, "speed {speed}");
+    }
+}
+
+#[test]
+fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
+    // a split edit: picture [0,10), its sound [0,14), later clips after both, and a caption at
+    // [12,14) over the sound only. At 2x the sound plays in [0,7) and at 0.5x in [0,28), so the
+    // caption is retimed to [6,7) or [24,28) with it, whichever member of the group comes first.
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for (speed, order, expected) in [(2.0, false, (f(6), f(1))), (2.0, true, (f(6), f(1))), (0.5, false, (f(24), f(4))), (0.5, true, (f(24), f(4)))] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let sound = fx.put(a1, 0, 14, 0);
+        fx.put(a1, 14, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let c = fx.seq.find_caption(ClipId(1)).unwrap().1;
+        assert_eq!((c.start, c.duration), expected, "speed {speed}, sound first: {order}");
+    }
+    // the sound starts 10 frames before the picture: sound [0,50), picture [10,60), captions at
+    // [0,8), [8,12) and [12,20). At 0.5x the sound plays in [0,100), and the captions stay in
+    // order with it, none lost
+    for order in [false, true] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 10, 50, 0);
+        fx.put(v1, 60, 10, 0);
+        let sound = fx.put(a1, 0, 50, 0);
+        fx.put(a1, 50, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, (start, len)) in [(0, 8), (8, 4), (12, 8)].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(len),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, 0.5, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, vec![(f(0), f(16)), (f(16), f(8)), (f(24), f(16))], "sound first: {order}");
+    }
+}
+
+#[test]
 fn linked_rate_stretch_uses_the_tighter_neighbour() {
     // picture and sound are 60 frames; a later clip on A1 starts at 70, so the sound has only 10
     // frames of room. Stretching the pair +20 must not leave the picture at 80f / 0.75x and the
@@ -957,6 +1543,75 @@ fn linked_rate_stretch_uses_the_tighter_neighbour() {
     assert!((p.speed - s.speed).abs() < 1e-12);
     assert_eq!(fx.spans(a1), vec![(0, 70), (70, 10)]);
     fx.seq.check().unwrap();
+}
+
+#[test]
+fn clamped_rate_stretch_keeps_multicam_fade_continuity() {
+    let mut fx = Fx::new();
+    let (video, audio) = (fx.v(0), fx.a(0));
+    let picture = fx.put(video, 0, 8, 0);
+    let first = fx.put(audio, 0, 8, 0);
+    let second = fx.put(audio, 8, 6, 0);
+    let picture_item = fx.seq.find_item_mut(picture).unwrap().1;
+    picture_item.link = Some(first.0);
+    picture_item.speed = -1.25;
+    picture_item.reverse = true;
+
+    let track = fx.seq.track_mut(audio).unwrap();
+    let first_item = track.item_mut(first).unwrap();
+    first_item.link = Some(first.0);
+    first_item.multicam = Some(filmcraft_project::MulticamSel { enabled: true, angle: 0 });
+    first_item.duration += Tick(1);
+    first_item.speed = 0.7;
+    let (cut, source_cut) = (first_item.end(), first_item.source_out());
+    assert_ne!(source_cut.0 as f64 / first_item.duration.0 as f64, first_item.speed, "the rounded source span must distinguish a rewrite");
+    let second_item = track.item_mut(second).unwrap();
+    second_item.multicam = Some(filmcraft_project::MulticamSel { enabled: true, angle: 1 });
+    second_item.start = cut;
+    second_item.source_in = source_cut;
+    second_item.speed = 0.7;
+    let span = TimeRange::from_bounds(Tick::ZERO, second_item.end());
+    track.transitions.push(Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("constant_power").unwrap().instance(),
+        start: Tick::ZERO,
+        duration: f(18),
+        from: None,
+        to: Some(first),
+        align: Default::default(),
+        reverse: false,
+    });
+    assert_eq!(track.multicam_fade_span(&track.transitions[0]), Some(span));
+    fx.seq.check().unwrap();
+    let before = fx.seq.clone();
+
+    for (edge, delta) in [(Edge::In, -f(3)), (Edge::Out, f(3))] {
+        for (clips, expected_speed) in [(&[first][..], 0.7), (&[first, picture][..], 1.25)] {
+            let mut next = fx.next;
+            let actual_speed = rate_stretch_items(&mut fx.seq, clips, edge, delta, &mut Fx::ctx(&mut next)).unwrap();
+            let track = fx.seq.track(audio).unwrap();
+            assert_eq!(track.multicam_fade_span(&track.transitions[0]), Some(span), "the gain ramp must cross the cut");
+            assert_eq!(actual_speed, expected_speed, "report the last writable clip's rate magnitude");
+            assert_eq!(fx.seq, before, "no timing, direction, or stored fade change");
+            assert_eq!(next, fx.next);
+        }
+    }
+}
+
+#[test]
+fn zero_delta_rate_stretch_still_checks_missing_and_locked_clips() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let clip = fx.put(track, 0, 8, 0);
+    fx.seq.track_mut(track).unwrap().locked = true;
+    let missing = ClipId(999);
+    let before = fx.seq.clone();
+    let mut next = fx.next;
+    let ctx = &mut Fx::ctx(&mut next);
+    assert!(matches!(rate_stretch_items(&mut fx.seq, &[clip, missing], Edge::Out, Tick::ZERO, ctx), Err(EditError::NoItem(id)) if id == missing));
+    assert_eq!(rate_stretch_items(&mut fx.seq, &[clip], Edge::Out, Tick::ZERO, ctx), Err(EditError::Locked));
+    assert_eq!(fx.seq, before);
+    assert_eq!(next, fx.next);
 }
 
 #[test]
@@ -1329,6 +1984,90 @@ fn a_ripple_trim_of_the_second_clips_end_keeps_the_transition_within_it() {
     fx.seq.check().unwrap();
 }
 
+/// Razoring a clip leaves every frame showing the same media and effects animation as before,
+/// including a frame hold whose effects keep animating (Hold Filters off).
+#[test]
+fn razor_keeps_the_media_and_effect_time_under_the_timeline() {
+    for (speed, reverse, hold) in [(1.0, false, None), (2.0, false, None), (1.0, true, None), (1.0, false, Some(f(50))), (2.0, false, Some(f(50)))] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.reverse, it.frame_hold) = (speed, reverse, hold);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        let new = razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n));
+        assert_eq!(new.len(), 1);
+        let label = format!("speed {speed} reverse {reverse} hold {hold:?}");
+        for t in (100..140).map(f) {
+            let piece = fx.seq.track(v1).unwrap().items.iter().find(|i| i.start <= t && t < i.end()).unwrap();
+            assert_eq!(piece.source_time_at(t), before.source_time_at(t), "{label}: media at {t:?}");
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "{label}: effects at {t:?}");
+        }
+    }
+}
+
+/// With Hold Filters on a frame hold is a still: its effects read the held frame, and a graphic reads
+/// its layers at that time less `source_in` (Responsive Design – Time). Razoring it or trimming its
+/// In edge must leave that clip-relative time alone, so the right piece keeps its `source_in`.
+#[test]
+fn a_held_clip_with_hold_filters_keeps_its_evaluation_origin() {
+    for (speed, edit) in [(1.0, "razor"), (2.0, "razor"), (1.0, "trim in"), (1.0, "extend in")] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.frame_hold, it.hold_filters) = (speed, Some(f(220)), true);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        match edit {
+            "razor" => assert_eq!(razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n)).len(), 1),
+            "trim in" => assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, f(7), &mut Fx::ctx(&mut n)).unwrap(), f(7)),
+            _ => assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, -f(4), &mut Fx::ctx(&mut n)).unwrap(), -f(4)),
+        }
+        for piece in &fx.seq.track(v1).unwrap().items {
+            let t = piece.start;
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "speed {speed} {edit}: effects");
+            assert_eq!(piece.effect_time_at(t) - piece.source_in, before.effect_time_at(t) - before.source_in, "speed {speed} {edit}: clip-relative time");
+        }
+    }
+}
+
+/// A frame hold extended to the left has a `source_in` below zero (it keeps its effects animation
+/// in place). It needs no spare media, so Roll, Slide and Slip next to it move by what was asked.
+#[test]
+fn edits_next_to_a_held_clip_extended_to_the_left_move_by_what_was_asked() {
+    let setup = || {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let p = fx.put(v1, 10, 20, 100);
+        let h = fx.put(v1, 70, 30, 0);
+        fx.seq.find_item_mut(h).unwrap().1.frame_hold = Some(f(0));
+        let mut n = fx.next;
+        assert_eq!(trim(&mut fx.seq, h, Edge::In, TrimMode::Regular, -f(40), &mut Fx::ctx(&mut n)).unwrap(), -f(40));
+        fx.next = n;
+        assert!(fx.seq.find_item(h).unwrap().1.source_in < Tick::ZERO);
+        (fx, p, h)
+    };
+    for d in [-f(5), f(5)] {
+        let (mut fx, p, h) = setup();
+        let mut n = fx.next;
+        assert_eq!(roll(&mut fx.seq, p, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "roll {d:?}");
+    }
+    let (mut fx, p, _) = setup();
+    let mut n = fx.next;
+    assert_eq!(slide(&mut fx.seq, p, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5), "slide");
+    for d in [f(1), -f(1)] {
+        let (mut fx, _, h) = setup();
+        let mut n = fx.next;
+        assert_eq!(slip(&mut fx.seq, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "slip {d:?}");
+    }
+}
+
 /// #374: moving an edge must not change which media sits under any timeline time the clip still
 /// covers (the timeline's live trim preview draws its waveform from this item), and must leave the
 /// item as the trim itself does.
@@ -1354,6 +2093,9 @@ fn moving_an_edge_keeps_the_media_under_the_timeline() {
             while t < moved.end().min(before.end()) {
                 let (a, b) = (before.source_time_at(t), moved.source_time_at(t));
                 assert!((a - b).0.abs() <= 1, "{label}: at {t:?} {a:?} became {b:?}");
+                // effects animate through a hold (Hold Filters off), so they stay put too
+                let (a, b) = (before.effect_time_at(t), moved.effect_time_at(t));
+                assert!((a - b).0.abs() <= 1, "{label}: effects at {t:?} {a:?} became {b:?}");
                 t += f(1);
             }
             // and the item is what the real (unclamped) trim makes of it
@@ -1391,4 +2133,15 @@ fn trim_caption_shorter_than_min_duration_does_not_cross_bounds() {
         assert!(c.start >= Tick(1000), "{edge:?}: start moved back into previous caption: {:?}", c.start);
         assert!(c.duration >= Tick(1000), "{edge:?}: caption shrank: {:?}", c.duration);
     }
+}
+
+#[test]
+fn ripple_delete_of_an_unknown_clip_changes_nothing() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let a = fx.put(v, 0, 10, 0);
+    fx.put(v, 10, 10, 0);
+    let before = fx.seq.clone();
+    assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
+    assert_eq!(fx.seq, before);
 }

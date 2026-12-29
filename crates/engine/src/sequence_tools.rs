@@ -32,7 +32,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use filmcraft_edit as edit;
 use filmcraft_media::MediaKind;
-use filmcraft_project::{AudioChannels, ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, Project, Sequence, SplitMarks, TrackId, TrackItem, TrackKind};
+use filmcraft_project::{
+    AudioChannels, ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, Project, Sequence, SplitMarks, TrackId, TrackItem, TrackKind, marked_end,
+};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -562,9 +564,8 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let seq_name = s.project.item(seq_id).map(|i| i.name.clone()).unwrap_or_default();
     let sel = with_links(s, &s.state.selection);
-    let fd = q.settings.frame_rate.frame_duration();
     let range = (q.mark_in.is_some() || q.mark_out.is_some())
-        .then(|| TimeRange::from_bounds(q.mark_in.unwrap_or(Tick::ZERO), q.mark_out.map(|o| o + fd).unwrap_or(q.duration())))
+        .then(|| TimeRange::from_bounds(q.mark_in.unwrap_or(Tick::ZERO), marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration())))
         .filter(|r| r.duration > Tick::ZERO);
     if sel.is_empty() && range.is_none() {
         return Err(EngineError::Other("select clips or mark In and Out first".into()));
@@ -1080,20 +1081,32 @@ fn go_to_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
 }
 
 /// Source ranges for Insert / Overwrite with split points: (video range, audio range). Equal when
-/// the source has no split points. `full` is the range the ordinary In/Out give.
-pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) -> (TimeRange, TimeRange) {
-    let Some(pi) = s.project.item(item) else { return (full, full) };
+/// the source has no split points. `full` is the range the ordinary In/Out give. A split point the
+/// Source monitor doesn't show is an error.
+pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) -> Result<(TimeRange, TimeRange)> {
+    let Some(pi) = s.project.item(item) else { return Ok((full, full)) };
     let sp = pi.split;
     if sp.is_empty() {
-        return (full, full);
+        return Ok((full, full));
     }
-    let fd = pi.frame_rate().frame_duration();
+    // A split point can be typed at any time, and a subclip can start restricting trims after its
+    // points were set: past what the Source monitor shows there is no frame of the item to place.
+    // A subclip that doesn't restrict trims shows its movie, so the bound is the Source ruler, not
+    // the ordinary In/Out.
+    if let Some(view) = crate::clip_ops::source_view(s, item)
+        && [sp.video_in, sp.video_out, sp.audio_in, sp.audio_out].into_iter().flatten().any(|t| !view.contains(t))
+    {
+        return Err(EngineError::Other("a split point is outside the Source clip".into()));
+    }
+    // an Out point takes in its whole frame: a subclip's is a frame of the media its chain ends in
+    let rate = s.project.item_rate(item);
+    let fd = rate.frame_duration();
     let range = |i: Option<Tick>, o: Option<Tick>| {
         let a = i.unwrap_or(full.start);
-        let b = o.map(|o| o + fd).unwrap_or(full.end());
+        let b = marked_end(o, rate).unwrap_or(full.end());
         TimeRange::from_bounds(a, b.max(a + fd))
     };
-    (range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out))
+    Ok((range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out)))
 }
 
 // ---------- markers ----------
@@ -1159,8 +1172,10 @@ fn add_range_marker(s: &mut Session, p: &Value) -> Result<Value> {
 /// Markers ▸ Add Range Marker to In and Out: a marker spanning the sequence In to Out (inclusive).
 fn add_range_marker_in_out(s: &mut Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let (Some(i), Some(o)) = (q.mark_in, q.mark_out) else { return Err(EngineError::Other("mark an In and an Out point first".into())) };
-    let dur = o + q.settings.frame_rate.frame_duration() - i;
+    let (Some(i), Some(end)) = (q.mark_in, marked_end(q.mark_out, q.settings.frame_rate)) else {
+        return Err(EngineError::Other("mark an In and an Out point first".into()));
+    };
+    let dur = end - i;
     let name = str_p(p, "name").unwrap_or("").to_string();
     let id = add_marker(
         s,

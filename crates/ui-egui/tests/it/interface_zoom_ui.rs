@@ -46,3 +46,18 @@ fn ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset() {
     d.frames(2);
     assert_eq!(d.harness.ctx.zoom_factor(), 1.0);
 }
+
+/// The interface zoom steps are registered View commands, not keys read past the dispatcher, so the
+/// automation interface and the menu step the interface as the keys do.
+#[test]
+fn the_interface_zoom_steps_are_view_commands() {
+    let mut d = Driver::demo();
+    let start = d.harness.ctx.zoom_factor();
+    d.ok("ui.menu.invoke", json!({"id": "view.interfaceZoomIn"}));
+    d.frames(2);
+    let larger = d.harness.ctx.zoom_factor();
+    assert!(larger > start, "Increase Interface Zoom scales the interface up");
+    d.ok("ui.menu.invoke", json!({"id": "view.interfaceZoomOut"}));
+    d.frames(2);
+    assert!(d.harness.ctx.zoom_factor() < larger, "Decrease Interface Zoom scales it back down");
+}

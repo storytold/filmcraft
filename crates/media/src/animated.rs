@@ -255,10 +255,13 @@ impl AnimatedSource {
                 bitrate: None,
                 hdr: None,
                 color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: format.codec().into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(file_size),
         };
         Some(Self { info, starts, id, format, bytes, raw_indices, cache })

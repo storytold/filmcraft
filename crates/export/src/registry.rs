@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::Ordering;
-use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory};
+use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory, uncompressed_factory};
 use super::format::{ExportSettings, Format};
 #[cfg(test)]
 use super::stats::{GPU_FALLBACKS, GPU_FRAMES};
@@ -16,8 +16,10 @@ pub struct EncodedPacket {
     pub composition_offset: i32,
 }
 
-/// Input picture for encoders: straight sRGB RGBA8 (encoders convert to their own YUV), or for
-/// HDR exports the encoded R'G'B' (PQ/HLG, BT.2020; 3 floats per pixel, 0..1) in `hdr`.
+/// Input picture for encoders: straight sRGB RGBA8 (encoders convert to their own YUV), or the
+/// encoded R'G'B' (3 floats per pixel, 0..1) in `hdr`: PQ/HLG BT.2020 for HDR exports, the sRGB curve
+/// and BT.709 for SDR exports to an encoder that codes more than 8 bits. `rgba` is then empty, or
+/// with alpha the whole RGBA8 picture, for its alpha.
 pub struct EncoderFrame<'a> {
     pub width: u32,
     pub height: u32,
@@ -30,11 +32,47 @@ pub struct EncoderFrame<'a> {
 /// [`VideoEncoder::prepare_ahead`].
 pub type PrepareAhead = std::sync::Arc<dyn Fn(&EncoderFrame) + Send + Sync>;
 
+/// An owned GPU export picture with the same opaque sRGB RGBA8 pixels as the host route.
+/// The renderer must leave it unchanged after returning it, including while rendering later frames.
+pub trait GpuRgba8Frame: Send {
+    fn dimensions(&self) -> (u32, u32);
+    fn encoder_input(&self) -> &dyn std::any::Any;
+    /// Read the same resolved pixels if the encoder cannot consume this GPU resource.
+    fn read_rgba8(&self) -> Option<Vec<u8>>;
+}
+
+/// What [`FrameRenderer::render_gpu_rgba8`] returns for one frame.
+pub enum GpuRgba8Render {
+    /// The finished picture on the rendering device.
+    Resident(Box<dyn GpuRgba8Frame>),
+    /// The renderer already had this frame as one CPU image: opaque sRGB RGBA8 as
+    /// `(width, height, pixels)`, the bytes [`FrameRenderer::render_rgba8`] would return. The export
+    /// uses them instead of rendering the frame again.
+    Host(usize, usize, Vec<u8>),
+}
+
 pub trait VideoEncoder: Send {
     /// MP4/MOV sample entry (codec config) — may only be complete after the first frame.
     fn sample_entry(&self) -> SampleEntry;
+    /// Whether [`sample_entry`](Self::sample_entry) can describe the stream yet. An export may
+    /// open the container's video track before this is true (a hardware encoder can hold its
+    /// first packet until flush); it replaces the track's sample entry after flushing when it
+    /// was not. A Matroska header cannot be replaced, so a Matroska export flushes a short export
+    /// first and otherwise fails. Encoders that learn their codec headers from the first encoded
+    /// packet override it.
+    fn sample_entry_ready(&self) -> bool {
+        true
+    }
     fn timescale(&self) -> u32;
     fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>>;
+    fn accepts_gpu_rgba8(&self) -> bool {
+        false
+    }
+    /// `None` declines this resource before submitting the picture, so it can be read back and
+    /// passed through `encode`. Once submitted, errors are returned without retrying the picture.
+    fn encode_gpu_rgba8(&mut self, _frame: &dyn std::any::Any, _index: u64) -> Option<Result<Vec<EncodedPacket>>> {
+        None
+    }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>>;
     /// Media start offset for an edit list (B-frame delay), in the encoder timescale.
     fn media_start(&self) -> Option<i64> {
@@ -55,6 +93,14 @@ pub trait VideoEncoder: Send {
     /// software encoders: what the export's [`crate::Report::encoder`] names.
     fn hardware(&self) -> Option<&'static str> {
         None
+    }
+    /// A stable identifier of the encoder for [`crate::Report::encoder_id`]: "software",
+    /// "nvenc", "videotoolbox", "media_foundation". Machine-readable where
+    /// [`VideoEncoder::hardware`] is the display name, so a consumer can compare it without
+    /// matching text. A hardware encoder that overrides `hardware` must override this too,
+    /// or its export is reported as software.
+    fn id(&self) -> &'static str {
+        "software"
     }
 }
 
@@ -86,7 +132,7 @@ pub type AudioEncoderFactory = fn(format: Format, sample_rate: u32, channels: u3
 
 pub(crate) fn video_factories() -> &'static RwLock<Vec<EncoderFactory>> {
     static F: OnceLock<RwLock<Vec<EncoderFactory>>> = OnceLock::new();
-    F.get_or_init(|| RwLock::new(vec![h264_factory, prores_factory, dnx_factory, apv_factory, mjpeg_factory]))
+    F.get_or_init(|| RwLock::new(vec![h264_factory, prores_factory, dnx_factory, apv_factory, mjpeg_factory, uncompressed_factory]))
 }
 
 pub(crate) fn audio_factories() -> &'static RwLock<Vec<AudioEncoderFactory>> {
@@ -148,6 +194,21 @@ pub trait FrameRenderer: Send {
             filmcraft_frame::pool::recycle_f32(img.px);
             (w, h, rgba)
         })
+    }
+
+    /// Return the finished RGBA8 picture on the rendering device when this renderer supports
+    /// passing it to a hardware encoder. A frame the renderer had to render on the CPU anyway comes
+    /// back as [`GpuRgba8Render::Host`]. `None` keeps the standard export rendering route, and only
+    /// then may the export render the frame again.
+    fn render_gpu_rgba8(
+        &mut self,
+        _project: &Project,
+        _seq: ItemId,
+        _t: Tick,
+        _opts: filmcraft_render::RenderOptions,
+        _sources: &dyn SourceProvider,
+    ) -> Option<GpuRgba8Render> {
+        None
     }
 }
 

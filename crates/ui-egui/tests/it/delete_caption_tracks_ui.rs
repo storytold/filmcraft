@@ -59,12 +59,9 @@ fn delete_tracks_dialog_has_a_caption_section() {
     let mut d = setup();
     d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions"}));
-    d.frames(2);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions", "value": true}));
     // one specific track: C3 (E2)
-    d.ok("ui.click", json!({"id": "deleteTracks.captions.target"}));
-    d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions.option.C3"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions.target", "value": "C3"}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
     d.frames(3);
@@ -72,9 +69,38 @@ fn delete_tracks_dialog_has_a_caption_section() {
     // All Empty Tracks (the default choice)
     d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions", "value": true}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
     d.frames(3);
     assert_eq!(d.caption_tracks(), [("Keep".into(), 1)]);
+    d.exec("captions.deleteTrack", json!({"track": "C1"}));
+    d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
+    d.frames(3);
+    assert!(d.ids("deleteTracks.captions").is_empty(), "no caption section without caption tracks");
+}
+
+/// Delete Tracks deletes from the sequence whose tracks it lists: with another sequence made active
+/// while it is open, OK deletes nothing in either and says why.
+#[test]
+fn delete_tracks_refuses_after_the_active_sequence_changed() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
+    d.frames(3);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "video", "value": true}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "video.target", "value": "V1"}));
+    d.frames(2);
+    let first = d.app().session.state.active_sequence;
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    d.frames(2);
+    assert_ne!(d.app().session.state.active_sequence, first);
+    let tracks = |d: &mut Driver| {
+        let p = &d.app().session.project;
+        p.sequences().filter_map(|i| p.sequence(i.id)).map(|q| q.video_tracks.len()).collect::<Vec<_>>()
+    };
+    let before = tracks(&mut d);
+    d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
+    d.frames(3);
+    assert_eq!(tracks(&mut d), before, "no sequence lost a track");
+    assert!(!d.ids("deleteTracks.ok").is_empty(), "the form stays open with the reason");
 }

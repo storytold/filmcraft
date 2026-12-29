@@ -57,18 +57,14 @@ A text layer is one of two types, as in Premiere Pro (behaviour observed in Prem
 | | Point text | Paragraph text |
 |---|---|---|
 | Made with the Type tool by | a click | a drag: the dragged rectangle is the box |
-| Lines | only where Return was typed | wrap at the box's width; lines below the box's bottom are not shown, and the bottom-right handle turns into a red plus |
+| Lines | only where Return was typed | wrap at the box's width; lines below the box's bottom are not shown, and an overflow mark appears on the box |
 | Selection box | fits the text | the box, whatever it holds |
 | New layer's anchor point | the origin (left end of the first baseline) | the box's top-left corner |
 | Dragging a handle | scales the layer about its anchor point: every handle scales both axes alike (Uniform Scale stays on), the font size is untouched | moves that side or corner of the box to the pointer, the opposite side stays; the text re-wraps at the same size and Scale is untouched |
 
-- **Point-text scale.** Only the pointer's travel along one side of the box counts: along its
-  width for the two side handles, along its height for the corners and the top and bottom handles.
-  Travel `d` away from the anchor scales by `1 + d / r`, where `r` is the handle's distance from
-  the anchor along that side, plus 60 points when the handle is nearer than 60 points (so a handle
-  on the anchor does not scale without bound). A handle exactly on the anchor grows the text when
-  dragged into the box.
-- **Paragraph box.** A side dragged past its opposite stops at half the font size. When the top or
+- **Point-text scale.** Dragging a transform handle scales the text about its anchor point.
+- **Paragraph box.** The transform box marks overflow when text extends beyond the box. A side
+  dragged past its opposite stops at half the font size. When the top or
   left side moves, the layer's origin moves with the corner, so the anchor point is renumbered to
   stay on the same spot of the picture and Position does not change.
 - **Anchor point.** Drag it with the Selection tool: the anchor moves, the layer stays (Position
@@ -89,8 +85,8 @@ A text layer is one of two types, as in Premiere Pro (behaviour observed in Prem
 
 Known differences from Premiere: the first line of paragraph text sits one font ascent below the
 box's top (Premiere places it higher, about one cap height below); Premiere's smallest box and
-the box it fits when switching to paragraph text were not measured exactly; the 60 points were
-measured with the Program monitor at Fit only; Text Properties has no Hindi Digits option.
+the box it fits when switching to paragraph text were not measured exactly; Text Properties has
+no Hindi Digits option.
 
 ## Rendering
 
@@ -110,7 +106,7 @@ Timecode and Clip Name effects also draw with the text engine.
 | `graphics.newVerticalText` | New Layer ▸ Vertical Text | as `graphics.newText`; characters stack top to bottom, paragraphs are columns right to left |
 | `graphics.newRectangle`, `graphics.newEllipse`, `graphics.newPolygon` | New Layer ▸ Rectangle (⌥⌘R), Ellipse (⌥⌘E), Polygon | `position` (the shape's centre), `size`, `clip`, `seconds` (5), `track`, `time`; polygon `sides` (6) |
 | `graphics.newFromFile` | New Layer ▸ From file… | `path` — imports the image or video and places it above the clips at the playhead (a separate clip; graphics have no media layers yet) |
-| `graphics.newShape` | (agents) | `shape` (rectangle/ellipse/polygon/path), `position` (the shape's centre), `size`, `points`, `clip` (add to this graphic), `seconds` (5), `track`, `time` |
+| `graphics.newShape` | (agents) | `shape` (rectangle/ellipse/polygon/path), `position` (the shape's centre), `size`, `points`, polygon `sides` (6), `clip` (add to this graphic), `seconds` (5), `track`, `time` |
 | `graphics.setTextType` | Text Properties ▸ Text Layer Type | `clip`, `layer`, `type` (`point` / `paragraph`); the text stays where it is |
 | `graphics.setText` | typing on the monitor | `clip`, `layer`, `text`, `merge` (coalesce one typing session into one undo step) |
 | `graphics.set` | Properties panel | `clip` or `clips` (the same props on that layer of each listed graphic clip, as one undo step; an error on any of them changes none), `layer`, `props` {parameter id or camelCase alias: value; choices by index or name}, `time`, `merge` + `begin` (a drag is one undo step: send `merge: true` on every change and `begin: true` on the first change of each press) |
@@ -140,19 +136,17 @@ duration (a track is added if needed).
 
 | Tool | On the Program monitor |
 |---|---|
-| Type (T) | Click empty picture: new point-text layer with a caret. Drag on empty picture: new paragraph-text layer with that box. Click a text layer: caret there. The box of the text being typed into is red. Type; ←/→ (⌥ word, ⌘ line), ↑/↓, Home/End, Shift to select, ⌘A, ⌘C/⌘X/⌘V, Return = new line, Backspace/Delete, Esc = stop editing. Drag inside the edited text to select. |
+| Type (T) | Click empty picture: new point-text layer with a caret. Drag on empty picture: new paragraph-text layer with that box. Click a text layer: caret there. The box of the text being typed into uses the bad tone. Type; ←/→ (⌥ word, ⌘ line), ↑/↓, Home/End, Shift to select, ⌘A, ⌘C/⌘X/⌘V, Return = new line, Backspace/Delete, Esc = stop editing. Drag inside the edited text to select. |
 | Selection (V) | Click a layer to select it (box with handles and anchor point; only selected layers have a box, and a layer whose visibility is off has none and cannot be clicked); drag to move; drag the anchor point to move it alone; drag a handle to scale point text about its anchor, resize a paragraph-text box (see *Point text and paragraph text*), or change a shape's Size: the dragged side or corner follows the pointer while the opposite one and the anchor point stay, Scale is untouched, and Shift on a corner keeps the proportions (a path, which has no Size, stretches instead); double-click a text layer to edit it with all its text selected, so typing replaces it; while text is edited, Select All (Cmd/Ctrl+A or Edit ▸ Select All) selects all of that text instead of the timeline clips. |
 | Rectangle / Ellipse | Drag to draw a shape layer. |
-| Pen (P) | Click to place points; click the first point (or Return) to close the path; Esc cancels. |
+| Pen (P) | Click to place corner points; click the first point (or Return) to close the path; Esc cancels. |
 
 Moving a layer snaps its edges or centre to the frame edges, the frame centre and the guides
 (View ▸ Snap in Program Monitor, on by default; hold ⌘/Ctrl to move freely). See
 [monitors.md](monitors.md) for rulers and guides.
 
-Automation ids: `program.layer.<clip>.<layer>`, `program.layer.<clip>.<layer>.handle.<n>`
-(0–3 the corners from the top-left clockwise, 4–7 the top, right, bottom and left sides),
-`program.layer.<clip>.<layer>.anchor`,
-`program.textEdit` (while editing).
+Automation ids: `program.layer.<clip>.<layer>.<part>` for the layer's parts, and
+`program.textEdit` while editing.
 
 ## Properties / Essential Graphics panels
 
@@ -166,7 +160,7 @@ Properties**: Text Layer Type and Ligatures), **Shape**, and **Appearance** (fil
 shadow). Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
 `graphics.align.<how>`, `graphics.distribute.<axis>`, `graphics.sourceText`, `graphics.NewTextLayer`,
 `graphics.NewRectangle`, `graphics.NewEllipse`, `graphics.deleteLayer`, `graphics.section.<name>`,
-`graphics.textProperties` (the wrench) and in its dialog `graphics.textProperties.type`,
+`graphics.textProperties` (the wrench) and form keys `graphics.textProperties.type`,
 `.type.point`, `.type.paragraph`, `.ligatures`, `.ok`, `.cancel`.
 
 ## Per-character styles
@@ -273,8 +267,11 @@ expose); Replace Fonts in Projects… lists the fonts in use (missing ones flagg
 Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`, `gfxTemplates.category`,
 `gfxTemplates.item.<id>`, `gfxTemplates.apply|install|remove`, `gfxTemplates.control.<control id>`,
 `graphics.roll.*`, `graphics.time.intro|outro`, `graphics.pin.to|left|top|right|bottom`,
-`exportTemplate.*`, `replaceFonts.*`; `ui.set {"gfxTemplates": {...}, "gfxEdit": {...}}` sets the
-panel state and the Type-tool selection.
+`exportTemplate.*`, `replaceFonts.*`. Set the browser search with
+`ui.set {"gfxTemplates": {"browser": {"filter": "..."}}}`. Set dialog fields with
+`ui.dialog.set` using `"top"` or the dialog ID from `ui.inspect`, with `field` and `value`
+or a `fields` list of `{field, value}` entries.
+Type-tool selection offsets in `gfxEdit` are character offsets.
 
 ## Captions, source graphics and fonts
 
@@ -289,9 +286,12 @@ panel state and the Type-tool selection.
 
 Appearance › Fill Type › Linear Gradient paints the shape or the text with a ramp from Gradient
 Start to Gradient End. Stops are blended in linear light. The angle is degrees clockwise on
-screen; 0° runs left to right across the layer's own bounds, and the ramp turns with the layer.
+screen. At 0° the ramp runs left to right across the layer's bounds. **Gradient Position**
+slides the whole ramp along that direction as a percentage of its span. Positive values move
+the ramp toward Gradient End. The ramp turns with the layer.
+
 `graphics.set` accepts `fill_kind` (`solid` or `linear gradient`), `gradient_start`,
-`gradient_end` and `gradient_angle`. A per-character fill colour still paints those characters
+`gradient_end`, `gradient_angle` and `gradient_offset`. A per-character fill colour still paints those characters
 as a solid; the rest of the text keeps the ramp. A singular layer transform falls back to the
 solid fill colour.
 
