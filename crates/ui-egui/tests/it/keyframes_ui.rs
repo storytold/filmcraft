@@ -819,3 +819,166 @@ fn a_zoom_belongs_to_its_clip() {
     d.exec("timeline.select", json!({"clips": [clip.id]}));
     assert!(d.zoomed().1 < 0.6, "the first clip keeps its zoom: {:?}", d.zoomed());
 }
+
+/// Clicks `{row}.nextKeyframe` (or `.prevKeyframe` going back) while it is enabled, at most `most` times: the playhead
+/// after each click.
+fn step_keys(d: &mut Driver, row: &str, forward: bool, most: usize) -> Vec<i64> {
+    let button = format!("{row}.{}", if forward { "nextKeyframe" } else { "prevKeyframe" });
+    if row.starts_with("effectControls.") {
+        d.reveal(&button);
+    }
+    let mut stops = Vec::new();
+    while stops.len() < most && d.find_element(&button).is_some_and(|button| button["enabled"] == json!(true)) {
+        d.click(&button);
+        stops.push(d.playhead());
+    }
+    stops
+}
+
+/// The demo project's music clip, its track and its start on a frame.
+fn music(d: &Driver) -> (Clip, u64, i64) {
+    let session = &d.harness.state().session;
+    let rate = session.sequence_rate();
+    let seq = session.active_sequence().unwrap();
+    let track = seq.audio_tracks.iter().find(|t| t.items.iter().any(|i| i.name == "Ambient_Score.wav")).expect("the music's track");
+    let it = track.items.iter().find(|i| i.name == "Ambient_Score.wav").unwrap();
+    (Clip { id: it.id.0 }, track.id.0, rate.snap(it.start).0)
+}
+
+/// An audio clip moved by part of a frame puts its keys between frames, where the playhead never stands: Next still
+/// steps from key to key, Previous is there on a key's frame, and Add/Remove on a key's frame removes that key instead
+/// of adding a twin beside it.
+#[test]
+fn the_navigator_steps_through_keys_between_frames() {
+    const LEVEL: &str = "effectControls.volume.level";
+    let (mut d, _) = Driver::demo();
+    let (clip, track, start) = music(&d);
+    let rate = d.harness.state().session.sequence_rate();
+    let frame = rate.frame_duration().0;
+    for n in [10, 20, 30] {
+        d.exec("playhead.set", json!({"time": start + n * frame}));
+        d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "volume", "param": "level"}));
+    }
+    d.exec("timeline.move", json!({"moves": [{"clip": clip.id, "track": track, "time": start + frame * 2 / 5}], "insert": false, "linked": false}));
+    let moved = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.start;
+    assert_ne!(rate.snap(moved), moved, "premise: the music stands between two frames");
+    d.exec("timeline.select", json!({"clips": [clip.id], "linked": false}));
+    d.seek(0.0);
+    let stops = step_keys(&mut d, LEVEL, true, 4);
+    assert!(stops.len() == 3 && stops.windows(2).all(|w| w[0] < w[1]), "each Next goes on to the next key: {stops:?}");
+    assert_eq!(d.find_element(&format!("{LEVEL}.prevKeyframe")).expect("Previous")["enabled"], json!(true), "Previous steps back from the last key");
+    let before = d.parameter(&clip, "volume", "level").keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+    d.click(&format!("{LEVEL}.addKeyframe"));
+    let after = d.parameter(&clip, "volume", "level").keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+    assert!(after.len() < before.len() && after.iter().all(|k| before.contains(k)), "Add/Remove on a key's frame removes it: {before:?} to {after:?}");
+}
+
+/// Regression: at 23.976 fps a key made on a frame of a slowed clip that starts between frames came back from its media
+/// time a tick early, so Next put the playhead on the frame before the key, did not see it there and stepped to the
+/// same key again on every press. Next and Previous land on each key's own frame and the next press goes on.
+#[test]
+fn the_navigator_lands_on_each_keys_frame_at_23_976_on_a_slowed_clip() {
+    const LEVEL: &str = "effectControls.volume.level";
+    let (mut d, _) = Driver::demo();
+    d.exec("sequence.settings", json!({"fps": 23.976}));
+    let rate = d.harness.state().session.sequence_rate();
+    assert_eq!((rate.num, rate.den), (24000, 1001), "premise: the sequence runs at 23.976");
+    let (clip, track, start) = music(&d);
+    let frame = rate.frame_duration().0;
+    d.exec("timeline.move", json!({"moves": [{"clip": clip.id, "track": track, "time": start + frame * 2 / 5}], "insert": false, "linked": false}));
+    d.exec("clip.speedDuration", json!({"clips": [clip.id], "speed": 33.3, "ripple": false}));
+    let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone();
+    assert!(rate.snap(it.start) != it.start && it.speed < 1.0, "premise: a slowed clip between frames");
+    let first = rate.frame_at(it.start) + 1;
+    let mut made = Vec::new();
+    for n in [10, 20, 30] {
+        let at = rate.tick_of(first + n).0;
+        d.exec("playhead.set", json!({"time": at}));
+        d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "volume", "param": "level"}));
+        made.push(at);
+    }
+    assert_eq!(d.parameter(&clip, "volume", "level").keyframes.len(), 3, "premise: three keys");
+    d.exec("timeline.select", json!({"clips": [clip.id], "linked": false}));
+    d.seek(0.0);
+    assert_eq!(step_keys(&mut d, LEVEL, true, 4), made, "Next stops on each key's frame, then has none left");
+    assert_eq!(step_keys(&mut d, LEVEL, false, 4)[..], [made[1], made[0]], "Previous stops on each key's frame back");
+}
+
+/// Regression: a key past the clip's end (left there by a trim) held Next or Previous on it: the navigator read the
+/// keys from the clip's last frame, so the key it stood on came first again, and the keys beyond it could not be
+/// reached. Each press goes on to the next key, in Effect Controls and in Properties.
+#[test]
+fn the_navigator_steps_on_through_keys_outside_the_clip() {
+    let (mut d, clip) = Driver::demo();
+    let rate = d.harness.state().session.sequence_rate();
+    let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone();
+    let (first, last) = (rate.frame_at(it.start), rate.frame_at(it.end()));
+    let made: Vec<i64> = [first + 5, last + 5, last + 10].iter().map(|&f| rate.tick_of(f).0).collect();
+    for at in &made {
+        d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "scale", "time": at}));
+    }
+    assert_eq!(d.scale(&clip).0.len(), 3, "premise: three keys, two past the clip's end");
+    for row in ["effectControls.motion.scale", "properties.motion.scale"] {
+        d.exec("playhead.set", json!({"time": it.start.0}));
+        d.frames(2);
+        assert_eq!(step_keys(&mut d, row, true, 4), made, "{row}: Next goes on to each key, then has none left");
+        assert_eq!(step_keys(&mut d, row, false, 4)[..], [made[1], made[0]], "{row}: Previous goes back to each key");
+    }
+}
+
+/// In a reversed clip the lane draws the keys at the times the clip shows them, so Next steps right along the lane to
+/// each key in turn and Previous steps back left, as in any other clip.
+#[test]
+fn the_navigator_steps_along_the_lane_in_a_reversed_clip() {
+    let (mut d, clip) = Driver::demo();
+    d.exec("clip.speedDuration", json!({"clips": [clip.id], "speed": 100, "reverse": true, "ripple": false}));
+    let rate = d.harness.state().session.sequence_rate();
+    let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone();
+    assert!(it.reverse, "premise: the clip plays backwards");
+    let first = rate.frame_at(it.start);
+    let made: Vec<i64> = [first + 5, first + 10, first + 15].iter().map(|&f| rate.tick_of(f).0).collect();
+    for at in &made {
+        d.exec("playhead.set", json!({"time": at}));
+        d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "scale"}));
+    }
+    assert_eq!(d.scale(&clip).0.len(), 3, "premise: three keys");
+    d.exec("playhead.set", json!({"time": it.start.0}));
+    d.frames(2);
+    let row = "effectControls.motion.scale";
+    assert_eq!(step_keys(&mut d, row, true, 4), made, "Next goes right to each key, then has none left");
+    assert_eq!(step_keys(&mut d, row, false, 4)[..], [made[1], made[0]], "Previous goes back left to each key");
+}
+
+/// Regression: a key on the clip's very last tick (the first frame's key of a clip reversed afterwards, or a key added
+/// with the playhead past the end) was not seen on the clip's last frame: Add/Remove there added a second key, and in
+/// a forward clip Next stayed on it. Next lands on that frame and goes no further, and Add/Remove removes the key.
+#[test]
+fn the_navigator_keeps_a_key_at_the_clips_end_on_its_last_frame() {
+    const SCALE: &str = "effectControls.motion.scale";
+    for (speed, reverse) in [(100.0, true), (100.0, false), (200.0, true), (33.3, false), (33.3, true)] {
+        let (mut d, clip) = Driver::demo();
+        let rate = d.harness.state().session.sequence_rate();
+        let item = |d: &Driver| d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone();
+        let key = |d: &mut Driver, time: i64| {
+            d.exec("playhead.set", json!({"time": time}));
+            d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "scale"}));
+        };
+        d.exec("clip.speedDuration", json!({"clips": [clip.id], "speed": speed, "ripple": false}));
+        let it = item(&d);
+        let (first, last) = (rate.frame_at(it.start), rate.frame_at(it.end() - Tick(1)));
+        if reverse {
+            key(&mut d, it.start.0);
+            d.exec("clip.speedDuration", json!({"clips": [clip.id], "speed": speed, "reverse": true, "ripple": false}));
+        } else {
+            key(&mut d, rate.tick_of(last + 1).0);
+        }
+        key(&mut d, rate.tick_of(first + 5).0);
+        assert_eq!(d.scale(&clip).0.len(), 2, "premise: two keys ({speed} %, reverse {reverse})");
+        d.exec("playhead.set", json!({"time": it.start.0}));
+        d.frames(2);
+        let stops = step_keys(&mut d, SCALE, true, 4);
+        assert_eq!(stops, [rate.tick_of(first + 5).0, rate.tick_of(last).0], "{speed} %, reverse {reverse}: Next ends on the last frame");
+        d.click(&format!("{SCALE}.addKeyframe"));
+        assert_eq!(d.scale(&clip).0.len(), 1, "{speed} %, reverse {reverse}: Add/Remove on the last frame removes the key");
+    }
+}

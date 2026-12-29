@@ -15,7 +15,7 @@ use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::{effect_time_now, selected_clips, timeline_time_of};
+use super::{effect_time_now, selected_clips};
 use crate::FilmcraftApp;
 
 fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> bool {
@@ -31,28 +31,33 @@ fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> boo
 fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>) {
     let Prop { effect, param, label, .. } = prop;
     let p = it.effect(effect).and_then(|e| e.param(param));
-    let previous = p.and_then(|p| p.prev_keyframe(mt));
-    let next = p.and_then(|p| p.next_keyframe(mt));
-    let at_key = p.is_some_and(|p| p.keyframes.iter().any(|k| k.time == mt));
-    let out = KeyframeNavigator::new(label.to_owned(), previous.is_some(), next.is_some(), at_key)
+    let nav = p.map(|p| super::key_nav(app, it, p));
+    let previous = nav.as_ref().and_then(|nav| nav.previous);
+    let next = nav.as_ref().and_then(|nav| nav.next);
+    let here = nav.as_ref().and_then(|nav| nav.here);
+    let out = KeyframeNavigator::new(label.to_owned(), previous.is_some(), next.is_some(), here.is_some())
         .automation_key(format!("properties.{effect}.{param}"))
         .animated(p.is_some_and(|p| p.is_animated()))
         .show(ui);
     if out.previous
-        && let Some(key) = previous
+        && let Some(at) = previous
     {
-        command(app, "playhead.set", json!({"time": timeline_time_of(it, key).0}));
+        command(app, "playhead.set", json!({"time": at.0}));
     }
     if out.next
-        && let Some(key) = next
+        && let Some(at) = next
     {
-        command(app, "playhead.set", json!({"time": timeline_time_of(it, key).0}));
+        command(app, "playhead.set", json!({"time": at.0}));
     }
     if out.toggle {
         if it.effect(effect).is_none() && !command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect})) {
             return;
         }
-        command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param}));
+        // a key between frames is on the playhead's frame but not at its time: delete it by its own time
+        match here.filter(|&k| k != mt) {
+            Some(k) => command(app, "effects.deleteKeyframe", json!({"clip": clip.0, "effect": effect, "param": param, "mediaTime": k.0})),
+            None => command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param})),
+        };
     }
 }
 

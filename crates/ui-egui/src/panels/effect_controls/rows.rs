@@ -145,8 +145,10 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let enabled = mask.is_some() || !super::keys::param_disabled(it, e, pd.id, mt);
     let animated = param.is_animated();
     let open = app.ui.expanded_fx.contains(&graph);
-    let navigator = (pd.animatable && animated)
-        .then(|| NavigatorState::new(param.prev_keyframe(mt).is_some(), param.next_keyframe(mt).is_some(), param.keyframes.iter().any(|k| k.time == mt)));
+    let navigator = (pd.animatable && animated).then(|| {
+        let nav = super::key_nav(app, it, param);
+        NavigatorState::new(nav.previous.is_some(), nav.next.is_some(), nav.here.is_some())
+    });
     let content = RowContent::Param { effect: idx, mask, param: pd.id };
     let key = row_key(clip, &content);
     let row = PropertyRowInfo::new(
@@ -330,10 +332,18 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                         None
                     }
                     RowEvent::Previous | RowEvent::Next => {
-                        let at = p.and_then(|p| if matches!(event, RowEvent::Previous) { p.prev_keyframe(mt) } else { p.next_keyframe(mt) });
-                        at.map(|at| ("playhead.set", json!({"time": super::timeline_time_of(it, at).0})))
+                        let nav = p.map(|p| super::key_nav(app, it, p));
+                        let at = nav.and_then(|nav| if matches!(event, RowEvent::Previous) { nav.previous } else { nav.next });
+                        at.map(|at| ("playhead.set", json!({"time": at.0})))
                     }
-                    RowEvent::ToggleKey => Some(("effects.addKeyframe", args)),
+                    // a key between frames is on the playhead's frame but not at its time: delete it by its own time
+                    RowEvent::ToggleKey => match p.and_then(|p| super::key_nav(app, it, p).here).filter(|&k| k != mt) {
+                        Some(k) => {
+                            args["mediaTime"] = json!(k.0);
+                            Some(("effects.deleteKeyframe", args))
+                        }
+                        None => Some(("effects.addKeyframe", args)),
+                    },
                     RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() => Some(("effects.resetParam", args)),
                     RowEvent::Pressed if mask.is_none() => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
                     _ => None,
