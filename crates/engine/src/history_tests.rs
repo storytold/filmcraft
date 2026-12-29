@@ -6,6 +6,33 @@ use serde_json::json;
 
 use crate::Session;
 
+#[test]
+fn a_batch_starts_a_new_step_even_when_it_continues_the_same_drag() {
+    let mut s = Session::default();
+    let original = s.project.name.clone();
+    let drag = |session: &mut Session, name: &str| {
+        session.edit_merged("Rename", "name", |project, _| {
+            project.name = name.into();
+            Ok(())
+        })
+    };
+    drag(&mut s, "First").unwrap();
+    drag(&mut s, "Before batch").unwrap();
+    s.edit_batch("Batch", |session| {
+        drag(session, "Inside batch")?;
+        drag(session, "After batch")
+    })
+    .unwrap();
+    assert_eq!(s.undo().as_deref(), Some("Batch"));
+    assert_eq!(s.project.name, "Before batch");
+    assert_eq!(s.undo().as_deref(), Some("Rename"));
+    assert_eq!(s.project.name, original);
+    assert_eq!(s.redo().as_deref(), Some("Rename"));
+    assert_eq!(s.project.name, "Before batch");
+    assert_eq!(s.redo().as_deref(), Some("Batch"));
+    assert_eq!(s.project.name, "After batch");
+}
+
 /// The demo project with three labeled edits, then two of them undone.
 fn three_edits_two_undone() -> Session {
     let mut s = Session::default();

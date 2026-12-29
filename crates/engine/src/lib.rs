@@ -1443,6 +1443,8 @@ impl Session {
     /// An error or panic rolls the batch back as in [`Session::edit_group`]. The callback must
     /// not undo or revert edits, since intermediate undo steps are never recorded.
     pub fn edit_batch<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        // The first merged edit must record its own snapshot even if it continues a drag.
+        self.history.merge_key = None;
         self.edit_group(label, |s| s.one_undo_step(label, f))
     }
 
