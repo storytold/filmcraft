@@ -13,8 +13,14 @@ workspace = true
 default = []
 # Speech-to-text with Whisper (candle, CPU). Off by default and in wasm builds.
 whisper = ["craft-asr/candle"]
+# Optional NVIDIA CUDA GPU acceleration for Whisper, neural VAD/aligner/diarizer, and local LLMs.
+gpu-cuda = ["whisper", "craft-asr/cuda", "craft-ai/cuda"]
+# Optional Apple Silicon Metal GPU acceleration.
+gpu-metal = ["whisper", "craft-asr/metal", "craft-ai/metal"]
 # Speech-model downloads over HTTPS.
 speech-download = ["craft-asr/download"]
+# In-process local GGUF LLM & text-embedding inference on candle.
+local-ai = ["craft-ai/local"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
 neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
 
@@ -39,6 +45,7 @@ filmcraft-format = { workspace = true }
 filmcraft-interchange = { workspace = true }
 filmcraft-captions = { workspace = true }
 craft-asr = { workspace = true }
+craft-ai = { workspace = true }
 filmcraft-tts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

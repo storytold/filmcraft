@@ -35,7 +35,7 @@ pub const FOLDER: &str = "Transcripts";
 pub const MAX_ENTRY_BYTES: u64 = 64 << 20;
 
 /// Format of an entry; an entry with another version is a miss.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// What a cached transcript must match to be reused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,21 @@ pub struct Key {
     pub diarize: bool,
     /// The speaker limit (0 when speakers were not labelled, since it changes nothing then).
     pub max_speakers: usize,
+    /// Optional custom vocabulary / initial prompt.
+    #[serde(default)]
+    pub initial_prompt: Option<String>,
+    /// Whether filler words were preserved during decoding.
+    #[serde(default)]
+    pub preserve_fillers: bool,
+    /// Whether neural VAD pre-segmentation was enabled.
+    #[serde(default)]
+    pub neural_vad: bool,
+    /// Whether neural forced alignment was enabled.
+    #[serde(default)]
+    pub forced_aligner: bool,
+    /// Whether neural speaker diarization was enabled.
+    #[serde(default)]
+    pub neural_diarizer: bool,
 }
 
 #[derive(Serialize)]

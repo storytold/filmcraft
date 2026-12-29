@@ -101,6 +101,8 @@ craft-time = { version = "0.1.0", git = "https://github.com/storytold/craft-libs
 craft-prproj = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
 # Speech-to-text (Whisper transcription, the model catalogue and its consent-gated downloads).
 craft-asr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
+# Local LLM & semantic embedding inference for AI text-based editing.
+craft-ai = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
 craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
 craft-color = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
 # The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
@@ -224,3 +226,9 @@ set_env = { RUST_MIN_STACK = "8388608" }
 
 # BEGIN port-kit framework patch
 # END port-kit framework patch
+
+[patch."https://github.com/storytold/craft-libs"]
+craft-asr = { path = "../craft-libs/crates/asr" }
+craft-ai = { path = "../craft-libs/crates/ai" }
+craft-time = { path = "../craft-libs/crates/time" }
+craft-atomic = { path = "../craft-libs/crates/atomic" }

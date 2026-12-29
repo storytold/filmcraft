@@ -61,10 +61,22 @@ pub fn trim_word(s: &str) -> &str {
     s.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
-/// A speaker label.
+/// Maximum length of a stored speaker voice embedding (hostile input cap).
+pub const MAX_EMBEDDING_DIMS: usize = 512;
+
+/// A speaker label, optionally carrying a normalised neural voice embedding for cross-clip
+/// matching across a sequence.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Speaker {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
+}
+
+impl Speaker {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), embedding: None }
+    }
 }
 
 /// Longest speaker name [`Transcript::speaker_name`] hands out, in bytes.
@@ -145,7 +157,12 @@ impl Transcript {
         if let Some(m) = max {
             while self.speakers.len() <= m as usize {
                 let n = self.speakers.len() + 1;
-                self.speakers.push(Speaker { name: format!("Speaker {n}") });
+                self.speakers.push(Speaker::new(format!("Speaker {n}")));
+            }
+        }
+        for sp in &mut self.speakers {
+            if sp.embedding.as_ref().is_some_and(|e| e.is_empty() || e.len() > MAX_EMBEDDING_DIMS || e.iter().any(|v| !v.is_finite())) {
+                sp.embedding = None;
             }
         }
     }
@@ -197,11 +214,14 @@ impl Transcript {
             w.start = w.start.max(range.start);
             w.end = w.end.min(range.end()).max(w.start);
             if let Some(i) = word.speaker {
-                let name = part.speakers.get(i as usize).map_or_else(|| format!("Speaker {}", i as usize + 1), |s| s.name.clone());
+                let (name, embedding) = part
+                    .speakers
+                    .get(i as usize)
+                    .map_or_else(|| (format!("Speaker {}", i as usize + 1), None), |s| (s.name.clone(), s.embedding.clone()));
                 let at = match speakers.iter().position(|s| s.name == name) {
                     Some(at) => at,
                     None => {
-                        speakers.push(Speaker { name });
+                        speakers.push(Speaker { name, embedding });
                         speakers.len() - 1
                     }
                 };
@@ -266,7 +286,7 @@ mod tests {
     #[test]
     fn a_huge_speaker_name_is_cut_at_a_character_boundary() {
         let name = "é".repeat(MAX_SPEAKER_NAME_BYTES); // two bytes each: the cut lands on a boundary
-        let mut t = Transcript { words: vec![w("a", 0, 10)], speakers: vec![Speaker { name: name.clone() }], ..Default::default() };
+        let mut t = Transcript { words: vec![w("a", 0, 10)], speakers: vec![Speaker::new(name.clone())], ..Default::default() };
         t.words[0].speaker = Some(0);
         let got = t.speaker_name(&t.words[0]).unwrap();
         assert_eq!(got.len(), MAX_SPEAKER_NAME_BYTES);
@@ -327,13 +347,13 @@ mod tests {
     #[test]
     fn splice_refuses_speakers_past_the_limit_and_changes_nothing() {
         let mut t = Transcript {
-            speakers: (0..MAX_SPEAKERS).map(|i| Speaker { name: format!("Person {i}") }).collect(),
+            speakers: (0..MAX_SPEAKERS).map(|i| Speaker::new(format!("Person {i}"))).collect(),
             words: vec![w("old", 0, 10)],
             ..Default::default()
         };
         t.words[0].speaker = Some(MAX_SPEAKERS - 1);
         let before = t.clone();
-        let mut part = Transcript { words: vec![w("new", 2, 8)], speakers: vec![Speaker { name: "Someone new".into() }], ..Default::default() };
+        let mut part = Transcript { words: vec![w("new", 2, 8)], speakers: vec![Speaker::new("Someone new")], ..Default::default() };
         part.words[0].speaker = Some(0);
         assert!(t.splice(TimeRange::from_bounds(Tick(0), Tick(10)), &part).is_err());
         assert_eq!(t, before);

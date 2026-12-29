@@ -203,8 +203,31 @@ const ANALYSIS_CACHE: &[(&str, &str)] = &[("mediaCache", "In the Media Cache"), 
 const TRANSCRIBE_SCOPE: &[(&str, &str)] =
     &[("sequenceClips", "Auto-transcribe only clips in sequences"), ("allImported", "Auto-transcribe all imported clips")];
 
-const MODELS: &[(&str, &str)] =
-    &[("whisper-tiny", "Whisper tiny (fastest)"), ("whisper-base", "Whisper base (balanced)"), ("whisper-small", "Whisper small (most accurate)")];
+const MODELS: &[(&str, &str)] = &[
+    ("whisper-tiny", "Whisper tiny (fastest, 154 MB)"),
+    ("whisper-base", "Whisper base (balanced CPU, 293 MB)"),
+    ("whisper-small", "Whisper small (accurate CPU, 969 MB)"),
+    ("whisper-large-v3-turbo", "Whisper Large v3 Turbo (flagship multilingual, 1.6 GB)"),
+    ("distil-whisper-large-v3-5", "Distil-Whisper Large v3.5 (fast English, 3.0 GB)"),
+];
+
+const COMPUTE_DEVICES: &[(&str, &str)] = &[
+    ("auto", "Automatic (GPU if available, else CPU)"),
+    ("cpu", "CPU only"),
+    ("cuda", "NVIDIA CUDA GPU"),
+    ("metal", "Apple Metal GPU"),
+];
+
+const LLM_MODELS: &[(&str, &str)] = &[
+    ("qwen2.5-1.5b-q4km", "Qwen2.5 1.5B Instruct Q4_K_M (lightweight, 1.1 GB)"),
+    ("qwen3-4b-q4km", "Qwen3 4B Q4_K_M (recommended, 2.5 GB)"),
+    ("qwen3-8b-q4km", "Qwen3 8B Q4_K_M (high accuracy / RTX GPU, 5.0 GB)"),
+];
+
+const EMBEDDING_MODELS: &[(&str, &str)] = &[
+    ("bge-small-en-v1-5", "BGE Small EN v1.5 (fast English, 133 MB)"),
+    ("snowflake-arctic-embed-m-v2-0", "Snowflake Arctic Embed M v2.0 (multilingual, 1.2 GB)"),
+];
 
 const AUTO_SCROLL: &[(&str, &str)] = &[("noScroll", "No Scroll"), ("pageScroll", "Page Scroll"), ("smoothScroll", "Smooth Scroll")];
 
@@ -513,7 +536,21 @@ pub(super) static CATEGORIES: &[Category] = &[
                     b("mediaAnalysis.languageAutoDetect", "Enable language auto-detection", true),
                     f("mediaAnalysis.defaultLanguage", "Default language", Kind::Choice(LANGUAGES), true),
                     f("mediaAnalysis.whisperModel", "Speech model", Kind::Choice(MODELS), true),
+                    f("mediaAnalysis.computeDevice", "Hardware acceleration", Kind::Choice(COMPUTE_DEVICES), true),
+                    b("mediaAnalysis.preserveFillers", "Preserve filler words (um, uh, ah, er) for cleanup", true),
+                    b("mediaAnalysis.neuralVad", "Use neural voice activity detection (Silero VAD) when installed", true),
+                    b("mediaAnalysis.forcedAlignment", "Use neural forced word alignment (Qwen3-ForcedAligner) when installed", true),
+                    b("mediaAnalysis.neuralDiarization", "Use neural speaker diarization (ECAPA-TDNN) when installed", true),
+                    f("mediaAnalysis.audioMicroCrossfadeMs", "Text-edit audio micro-crossfade", int(0.0, 100.0, "ms"), true),
                     Row::Custom("speechModelInfo"),
+                ],
+            ),
+            Row::Group(
+                "Local AI Text-Based Editing",
+                &[
+                    f("mediaAnalysis.aiLlmModel", "Local AI model", Kind::Choice(LLM_MODELS), true),
+                    f("mediaAnalysis.aiEmbeddingModel", "Semantic search embedding model", Kind::Choice(EMBEDDING_MODELS), true),
+                    b("mediaAnalysis.aiLocalhostEnabled", "Enable opt-in localhost OpenAI-compatible server (127.0.0.1 only)", true),
                 ],
             ),
         ],
