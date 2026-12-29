@@ -275,7 +275,14 @@ CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p filmcraft
 
 **Installed FilmCraft?** Use the [MCP setup for your release](docs/agents.md#from-an-installed-release). In [v0.21.1](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/agents.md), plain `filmcraft-cli mcp` runs its own session. On macOS, extract `filmcraft-cli-0.21.1-macos-universal.zip` from the release and register the extracted CLI by absolute path.
 
-The v0.21.1 bridge cannot attach to an already open window. Save your work and quit FilmCraft. On macOS, run `/Applications/FilmCraft.app/Contents/MacOS/FilmCraft --control 9886` directly from the shell with the token set (adjust the path if installed elsewhere). On Windows with the default per-user MSI installation, run `& "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft.exe" --control 9886` in PowerShell (adjust the path for an all-users or custom install). On other platforms, run `filmcraft --control 9886`. Reopen your project in that instance. Register `filmcraft-cli mcp --bridge 127.0.0.1:9886` with your client. Both processes need the same `FILMCRAFT_CONTROL_TOKEN` in their launch environments.
+The v0.21.1 bridge connects to a window launched with `--control`. Save your work and quit FilmCraft first. Set the same `FILMCRAFT_CONTROL_TOKEN` in the launch environments of FilmCraft and the MCP server.
+
+- **macOS** — Run `/Applications/FilmCraft.app/Contents/MacOS/FilmCraft --control 9886` from the shell. Adjust the path if installed elsewhere.
+- **Windows (per-user MSI)** — Run `& "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft.exe" --control 9886` in PowerShell. Adjust the path for an all-users or custom install.
+- **Linux (AppImage)** — Make the download executable and run it by path, for example `./filmcraft-0.21.1-linux-x86_64.AppImage --control 9886` from its directory.
+- **Linux (Flatpak)** — Run `flatpak run ai.storyteller.filmcraft --control 9886` from the shell where you exported the token. Use the packaged CLI with `flatpak run --command=filmcraft-cli ai.storyteller.filmcraft mcp --bridge 127.0.0.1:9886`.
+
+For a package that puts `filmcraft` on `PATH`, run `filmcraft --control 9886`. Reopen your project in the launched instance, then register `filmcraft-cli mcp --bridge 127.0.0.1:9886` with your client, using the packaged command above for Flatpak.
 
 **Building from this checkout?** Install the CLI with `cargo install --path apps/filmcraft-cli --locked` from the checkout's root and register it by absolute path with your MCP client. Enable Settings › AI Integrations › Let AI agents use this window for `filmcraft-cli mcp` to drive the open window. Use `mcp --headless` for a separate session without a window (no folder confinement yet). See [MCP client setup](docs/agents.md#setting-up-an-mcp-client) and the [control protocol](docs/control-protocol.md). Stuck, or want to show what you made? Ask in [Discord](https://discord.gg/artcraft).
 

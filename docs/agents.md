@@ -163,6 +163,8 @@ Use the CLI for your release. The table reflects packaging in the current checko
 |---|---|
 | Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
+| Linux (AppImage) | Extract the matching Linux release tarball and use its `bin/filmcraft-cli` by absolute path |
+| Linux (Flatpak) | Use the host `flatpak` executable with `run --command=filmcraft-cli ai.storyteller.filmcraft` before the MCP arguments |
 | macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
 
 **v0.21.1.** On macOS, download `filmcraft-cli-0.21.1-macos-universal.zip` from the
@@ -178,10 +180,34 @@ use the installed CLI path above. Choose one set of arguments:
   with the same token in their environments. Keep it out of command arguments and shared files.
   On macOS, run `/Applications/FilmCraft.app/Contents/MacOS/FilmCraft --control 9886` directly
   from the shell with the token set. Adjust the path if you installed the app elsewhere.
-  On other platforms, start the desktop executable with `--control 9886` (on Windows,
-  `filmcraft.exe` beside `filmcraft-cli.exe`). Reopen the project in that instance, then use
+  On Windows, start `filmcraft.exe` beside `filmcraft-cli.exe` with `--control 9886`. On Linux,
+  choose the launch command for your package below. Reopen the project in that instance, then use
   `["mcp", "--bridge", "127.0.0.1:9886"]`
   in the client.
+
+On Linux, export `FILMCRAFT_CONTROL_TOKEN` in the shell you use to launch FilmCraft. Give the MCP
+client launch the same environment so its server inherits the token.
+
+- **AppImage.** From the download directory, run the following commands, using the asset for your
+  architecture. Configure the client with the absolute path to `bin/filmcraft-cli` from the matching
+  extracted Linux tarball.
+
+  ```sh
+  chmod +x ./filmcraft-0.21.1-linux-x86_64.AppImage
+  ./filmcraft-0.21.1-linux-x86_64.AppImage --control 9886
+  ```
+
+- **Flatpak.** Start the installed desktop from the shell with the exported token:
+
+  ```sh
+  flatpak run ai.storyteller.filmcraft --control 9886
+  ```
+
+  Use `flatpak` as the client's executable (use `command -v flatpak` if the client needs an absolute
+  path) and `["run", "--command=filmcraft-cli", "ai.storyteller.filmcraft", "mcp", "--bridge", "127.0.0.1:9886"]`
+  as its arguments. Keep the token in the environment for both launches.
+
+- **deb, rpm or another install with `filmcraft` on `PATH`.** Run `filmcraft --control 9886`.
 
 For example, in Windows PowerShell with the default per-user install, quit FilmCraft and your
 MCP client first. Replace the client path with the executable that starts your configured client.
