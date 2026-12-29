@@ -1112,6 +1112,16 @@ mod tests {
                 continue;
             }
             let info = adapter.get_info();
+            // Intel's Vulkan driver for Gen 9 to 11 dies as the device is created (#512). A
+            // group of Vulkan adapters alone gives `pick` no DirectX 12 entry to take instead.
+            if backend == wgpu::Backend::Vulkan
+                && info.device_type == wgpu::DeviceType::IntegratedGpu
+                && info.vendor == 0x8086
+                && crate::adapter::intel_gen9_to_gen11(info.device)
+            {
+                eprintln!("LUT precision: skipping {} (Vulkan), its driver crashes", info.name);
+                continue;
+            }
             let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else {
                 continue;
             };

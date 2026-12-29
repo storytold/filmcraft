@@ -116,10 +116,12 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
 }
 
 /// Texels a row of a kernel texture holds.
-const KERNEL_ROW: usize = 64;
+const KERNEL_ROW: usize = 256;
 
 /// Bokeh Blur's kernel as a texture: entry `k` at (`k` % [`KERNEL_ROW`], `k` / [`KERNEL_ROW`]),
-/// (dx, dy, weight, 0). At most 2500 entries: 40 rows.
+/// (dx, dy, weight, 0). At most 2500 entries: 10 rows. Wide on
+/// purpose: on Intel's Gen 10 graphics (DirectX 12) an uploaded float texture of more than 2048
+/// texels read back partly as garbage at 64 and 128 wide, and intact at 256.
 fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i32, f32)]) -> wgpu::TextureView {
     let rows = kernel.len().div_ceil(KERNEL_ROW).max(1);
     let mut texels = vec![0f32; rows * KERNEL_ROW * 4];

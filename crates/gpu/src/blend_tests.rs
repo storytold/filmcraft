@@ -20,7 +20,12 @@ pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let info = adapter.get_info();
     eprintln!("GPU test adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     checked_gpu_result(
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: optional_features(&adapter), ..Default::default() })),
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: optional_features(&adapter),
+            // many tests hold a device at once: don't reserve large blocks of memory in each
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        })),
         required,
     )
 }
