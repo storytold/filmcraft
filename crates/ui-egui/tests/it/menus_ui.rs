@@ -625,6 +625,51 @@ fn color_matte_eyedropper_announces_when_a_maximized_panel_hides_program() {
     assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused(), "an enabled Eyedropper takes the focus back");
 }
 
+#[test]
+fn color_matte_eyedropper_announces_when_full_screen_program_monitor_hides_the_canvas_tool() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.menu_settle("view.fullScreenProgram", 0);
+    // an announcement lives in the frame that makes it: look right away, then after one more frame
+    let announcement = "Color picking stopped. Leave Full Screen Program Monitor to sample a color.";
+    if d.harness.query_by_role_and_label(Role::Status, announcement).is_none() {
+        d.frames(1);
+    }
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement).accesskit_node().live(), Live::Polite);
+    d.frames(2);
+    assert!(d.harness.state().ui.matte_eyedropper.is_none(), "the pick ended");
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+    assert!(d.harness.query_by_label("Leave Full Screen Program Monitor to sample a color.").is_some());
+
+    d.menu("view.fullScreenProgram");
+    d.frames(2);
+    assert!(!d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_color_matte_editor_left_open_does_not_edit_the_replacement_projects_matte() {
+    let mut d = Driver::new();
+    // two fresh projects number their first items alike
+    d.exec("file.newProject", json!({"name": "First", "force": true}));
+    let item = d.exec("file.newColorMatte", json!({"color": "#ff6000"}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("project.matteColor");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "color", "value": [32.0 / 255.0, 64.0 / 255.0, 192.0 / 255.0]}));
+    assert!(d.dialog_open());
+
+    d.exec("file.newProject", json!({"name": "Replacement", "force": true}));
+    let replacement = d.exec("file.newColorMatte", json!({"color": "#00ff00"}))["item"].as_u64().unwrap();
+    assert_eq!(replacement, item, "the replacement project reuses the item id");
+    d.frames(3);
+    assert!(!d.dialog_open(), "the editor of the replaced project closed");
+    assert!(!d.has("matteColor.ok"));
+    assert_eq!(matte_color(&mut d, replacement), "#00ff00", "the replacement's matte keeps its color");
+}
+
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
 fn dng() -> Vec<u8> {
     use filmcraft_dng::tiff::tags;

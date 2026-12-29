@@ -518,11 +518,22 @@ pub struct RangeDraft {
     pub revision: u64,
 }
 
-/// The destination for a color sampled from the Program monitor.
+/// The colour parameter an armed eyedropper fills (`effects.setParam` arguments).
 #[derive(Clone, Debug, PartialEq)]
-pub enum Eyedropper {
-    Effect { clip: u64, effect: usize, param: String, mask: Option<usize> },
-    Matte { command: String, document_epoch: u64, center: bool },
+pub struct Eyedropper {
+    pub clip: u64,
+    pub effect: usize,
+    pub param: String,
+    pub mask: Option<usize>,
+}
+
+/// The Color Matte form an armed eyedropper fills: the form's command, the document it was armed in (a pick of a
+/// replaced project does not sample) and whether Pick center color asked for the middle of the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatteEyedropper {
+    pub command: String,
+    pub document_epoch: u64,
+    pub center: bool,
 }
 
 /// A keyframe selected in the Effect Controls keyframe lane: clip, effect index, parameter (of an
@@ -703,10 +714,13 @@ pub struct UiState {
     /// shown until closed ([`crate::panels::caption_export::show_warnings`]). Not restored.
     #[serde(skip_deserializing)]
     pub caption_export_warnings: Option<crate::panels::caption_export::ExportWarnings>,
-    /// An armed eyedropper waiting for a color from the Program monitor (Esc or a click elsewhere
-    /// disarms it). Never saved.
+    /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
+    /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
     pub eyedropper: Option<Eyedropper>,
+    /// The Color Matte form an armed eyedropper will fill; never set together with `eyedropper`. Never saved.
+    #[serde(skip)]
+    pub matte_eyedropper: Option<MatteEyedropper>,
     /// What the last Color Matte pick ended with, until its dialog takes it. Never saved.
     #[serde(skip)]
     pub matte_outcome: Option<crate::panels::eyedropper::MatteOutcome>,
@@ -931,6 +945,7 @@ impl Default for UiState {
             caption_import_warnings: None,
             caption_export_warnings: None,
             eyedropper: None,
+            matte_eyedropper: None,
             matte_outcome: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),

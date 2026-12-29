@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::dock::LayoutExt as _;
-use crate::state::{Eyedropper, Mode};
+use crate::state::{MatteEyedropper, Mode};
 use crate::{FilmcraftApp, dock::PanelKind};
 
 /// Dialog title, automation prefix and OK button text of a command's dialog.
@@ -138,7 +138,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     });
     // a Color Matte form stays open beside the Program monitor, where its Eyedropper samples
     let form = if is_matte_command(cmd) { form.modeless() } else { form };
-    Some(command_forms::open(app, ctx, form, Box::new(MenuForm { command: cmd, carried: values, matte })))
+    Some(command_forms::open(app, ctx, form, Box::new(MenuForm { command: cmd, carried: values, matte, document_epoch: app.session.document_epoch })))
 }
 
 fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Result<(Value, Value), String> {
@@ -517,6 +517,9 @@ struct MenuForm {
     carried: Value,
     /// What the Color Matte picker row shows, kept up to date by `each_pass`.
     matte: Arc<Mutex<MatteView>>,
+    /// The document the form was opened in: a Color Matte form of a replaced project is closed unaccepted, as the
+    /// replacement can reuse the item ids the form carries.
+    document_epoch: u64,
 }
 
 /// What a Color Matte form's picker row shows; the form's owner sets it each pass.
@@ -574,6 +577,9 @@ fn is_matte_command(command: &str) -> bool {
 
 /// Why the Program picture cannot be sampled now; `None` when it can.
 fn matte_picture_unavailable(app: &FilmcraftApp) -> Option<&'static str> {
+    if app.ui.fullscreen_program {
+        return Some(tl!("Leave Full Screen Program Monitor to sample a color."));
+    }
     if super::slip_monitor::active(app) {
         return Some(tl!("Finish the slip edit to sample a color."));
     }
@@ -599,10 +605,7 @@ fn matte_pick_is_current(app: &FilmcraftApp, document_epoch: u64) -> bool {
 
 /// The command of the Color Matte pick that is armed.
 fn armed_matte(app: &FilmcraftApp) -> Option<&str> {
-    match &app.ui.eyedropper {
-        Some(Eyedropper::Matte { command, .. }) => Some(command),
-        _ => None,
-    }
+    app.ui.matte_eyedropper.as_ref().map(|armed| armed.command.as_str())
 }
 
 /// Ends the armed pick of `command`; whether there was one.
@@ -627,7 +630,7 @@ fn matte_pass(app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedPara
     if form.take_sampling_ended() && clear_matte_pick(app, command) {
         focus = true;
     }
-    if let Some(Eyedropper::Matte { command: armed, document_epoch, .. }) = &app.ui.eyedropper
+    if let Some(MatteEyedropper { command: armed, document_epoch, .. }) = &app.ui.matte_eyedropper
         && armed == command
         && !matte_pick_is_current(app, *document_epoch)
     {
@@ -679,8 +682,8 @@ fn toggle_matte_pick(app: &mut FilmcraftApp, command: &str) {
     if matte_program_hidden_by_maximize(app) {
         app.ui.keys.maximized = None;
     }
-    let target = Eyedropper::Matte { command: command.to_owned(), document_epoch: app.session.document_epoch, center: false };
-    super::eyedropper::arm(app, target);
+    let target = MatteEyedropper { command: command.to_owned(), document_epoch: app.session.document_epoch, center: false };
+    super::eyedropper::arm_matte(app, target);
 }
 
 /// Runs the command; `Ok(Some(status))` keeps the dialog open with that status line (Find), `Ok(None)` closes it.
@@ -727,6 +730,14 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
 impl FormOwner for MenuForm {
     fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
         if is_matte_command(self.command) {
+            if self.document_epoch != app.session.document_epoch {
+                // another project replaced the one this form was opened in: it must not edit the replacement
+                clear_matte_pick(app, self.command);
+                let stopped = tl!("The project changed. Reopen the Color Matte form to continue.");
+                app.ui.status = stopped.to_string();
+                craft_ui::contract::announce(ctx, stopped, craft_ui::contract::Politeness::Polite);
+                return ActionDone::Close;
+            }
             matte_pass(app, ctx, form, self.command, &self.matte);
         }
         ActionDone::Stay
@@ -736,7 +747,7 @@ impl FormOwner for MenuForm {
         match id {
             MATTE_EYEDROPPER => toggle_matte_pick(app, self.command),
             MATTE_CENTER => {
-                if let Some(Eyedropper::Matte { command, center, .. }) = app.ui.eyedropper.as_mut()
+                if let Some(MatteEyedropper { command, center, .. }) = app.ui.matte_eyedropper.as_mut()
                     && command == self.command
                 {
                     *center = true;
@@ -757,6 +768,9 @@ impl FormOwner for MenuForm {
     }
 
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
+        if is_matte_command(self.command) && self.document_epoch != app.session.document_epoch {
+            return Accepted::Close;
+        }
         let fields = &result.fields;
         let mut p = serde_json::to_value(fields).unwrap_or_else(|_| json!({}));
         if self.command == "clip.editMetadata" {

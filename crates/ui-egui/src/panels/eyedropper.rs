@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Rgba, Target};
-use crate::state::Eyedropper;
+use crate::state::{Eyedropper, MatteEyedropper};
 
 const EYEDROPPER_SCALE: f32 = 0.5;
 /// The frame server view of the sampling frame: a picture of its own, so its request and the Program monitor's frame
@@ -45,11 +45,33 @@ fn effects_of(app: &FilmcraftApp, clip: u64) -> Option<Vec<String>> {
     Some(item.effects.iter().map(|e| e.effect.clone()).collect())
 }
 
+/// What an armed pick fills: an effect's colour parameter (`UiState::eyedropper`) or a Color Matte form
+/// (`UiState::matte_eyedropper`).
+#[derive(Clone, Debug, PartialEq)]
+enum Destination {
+    Effect(Eyedropper),
+    Matte(MatteEyedropper),
+}
+
+/// The armed pick's destination, if any.
+fn destination(app: &FilmcraftApp) -> Option<Destination> {
+    match (&app.ui.eyedropper, &app.ui.matte_eyedropper) {
+        (Some(effect), _) => Some(Destination::Effect(effect.clone())),
+        (None, Some(matte)) => Some(Destination::Matte(matte.clone())),
+        (None, None) => None,
+    }
+}
+
+/// Whether a pick is armed, for an effect parameter or a Color Matte form.
+pub fn is_armed(app: &FilmcraftApp) -> bool {
+    app.ui.eyedropper.is_some() || app.ui.matte_eyedropper.is_some()
+}
+
 /// The effects of the clip an armed effect parameter belongs to; `None` for a Color Matte pick, which has no clip.
-fn armed_effects(app: &FilmcraftApp, armed: &Eyedropper) -> Option<Vec<String>> {
+fn armed_effects(app: &FilmcraftApp, armed: &Destination) -> Option<Vec<String>> {
     match armed {
-        Eyedropper::Effect { clip, .. } => effects_of(app, *clip),
-        Eyedropper::Matte { .. } => None,
+        Destination::Effect(effect) => effects_of(app, effect.clip),
+        Destination::Matte(_) => None,
     }
 }
 
@@ -62,9 +84,18 @@ pub struct MatteOutcome {
     pub color: Option<[u8; 3]>,
 }
 
-/// Arm the tool for a colour parameter or a Color Matte's color.
+/// Arm the tool for a colour parameter.
 pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
-    let matte = matches!(target, Eyedropper::Matte { .. });
+    arm_destination(app, Destination::Effect(target));
+}
+
+/// Arm the tool for a Color Matte form's color.
+pub fn arm_matte(app: &mut FilmcraftApp, target: MatteEyedropper) {
+    arm_destination(app, Destination::Matte(target));
+}
+
+fn arm_destination(app: &mut FilmcraftApp, target: Destination) {
+    let matte = matches!(target, Destination::Matte(_));
     let mut session = EyedropperSession { effects: armed_effects(app, &target), ..Default::default() };
     let frame = Arc::clone(&session.frame);
     let missing = Arc::clone(&session.missing);
@@ -103,18 +134,21 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
     // a Color Matte pick leaves the keyboard focus in its dialog, which carries the Pick center color button
     session.focus = !matte;
     app.ui.matte_outcome = None;
-    app.ui.eyedropper = Some(target);
+    (app.ui.eyedropper, app.ui.matte_eyedropper) = match target {
+        Destination::Effect(effect) => (Some(effect), None),
+        Destination::Matte(matte) => (None, Some(matte)),
+    };
     app.eyedropper = session;
 }
 
 /// The sampling frame's key: the Program frame of `seq` at `frame`, at a revision of its own for the session
 /// revision and the armed effect (a hash, so no two of them share a key).
-fn sampling_key(seq: filmcraft_project::ItemId, frame: i64, revision: u64, armed: &Eyedropper) -> FrameKey {
+fn sampling_key(seq: filmcraft_project::ItemId, frame: i64, revision: u64, armed: &Destination) -> FrameKey {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     match armed {
-        Eyedropper::Effect { clip, effect, .. } => ("eyedropper", revision, *clip, *effect).hash(&mut hasher),
-        Eyedropper::Matte { .. } => ("eyedropper-matte", revision).hash(&mut hasher),
+        Destination::Effect(effect) => ("eyedropper", revision, effect.clip, effect.effect).hash(&mut hasher),
+        Destination::Matte(_) => ("eyedropper-matte", revision).hash(&mut hasher),
     }
     FrameKey { target: Target::Sequence(seq), frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision: hasher.finish(), draft: false }
 }
@@ -124,9 +158,9 @@ pub fn prepare(app: &mut FilmcraftApp) {
     if let Ok(mut slot) = app.eyedropper.frame.lock() {
         *slot = None;
     }
-    let Some(armed) = app.ui.eyedropper.clone() else { return };
+    let Some(armed) = destination(app) else { return };
     // An armed tool whose clip's effects changed would write to whichever effect now holds the slot.
-    if matches!(armed, Eyedropper::Effect { .. }) {
+    if matches!(armed, Destination::Effect(_)) {
         let effects = armed_effects(app, &armed);
         match &app.eyedropper.effects {
             None => app.eyedropper.effects = effects,
@@ -153,8 +187,8 @@ pub fn prepare(app: &mut FilmcraftApp) {
         let project = match (&app.eyedropper.snapshot, &armed) {
             (Some((asked, project)), _) if *asked == key => Arc::clone(project),
             // a Color Matte pick samples the picture as the Program monitor shows it
-            (_, Eyedropper::Matte { .. }) => Arc::clone(&app.session.project),
-            (_, Eyedropper::Effect { clip, effect, .. }) => {
+            (_, Destination::Matte(_)) => Arc::clone(&app.session.project),
+            (_, Destination::Effect(Eyedropper { clip, effect, .. })) => {
                 let mut project = (*app.session.project).clone();
                 if let Some(effect) = project
                     .sequence_mut(seq)
@@ -173,26 +207,33 @@ pub fn prepare(app: &mut FilmcraftApp) {
         app.eyedropper.snapshot = None;
     }
     // Pick center color: the middle of the picture, completed like a click that waits for its frame.
-    if let Some(Eyedropper::Matte { center, .. }) = app.ui.eyedropper.as_mut()
+    if let Some(MatteEyedropper { center, .. }) = app.ui.matte_eyedropper.as_mut()
         && std::mem::take(center)
         && let Ok(mut waiting) = app.eyedropper.waiting.lock()
     {
         *waiting = Some(([0.5, 0.5], key));
     }
     // A click that came before the frame: completed from the frame it waited for once that is ready, dropped when the
-    // picture moved on (another frame, an edit).
+    // picture moved on (another frame, an edit). A Color Matte pick whose click was dropped ends as unsampled, so its
+    // dialog announces it; an effect pick stays armed.
+    let mut moved_on = false;
     let waiting = app.eyedropper.waiting.lock().ok().and_then(|mut waiting| match *waiting {
         Some((_, asked)) if asked != key => {
             *waiting = None;
+            moved_on = true;
             None
         }
         Some((point, _)) if image.is_some() => waiting.take().map(|_| point),
         _ => None,
     });
+    if moved_on && end_unsampled_matte_pick(app, &armed) {
+        return;
+    }
     if let (Some([u, v]), Some(image)) = (waiting, image.as_ref()) {
         match sample_rgb(image, (u as f32, v as f32)) {
             Some(rgb) => {
                 app.ui.eyedropper = None;
+                app.ui.matte_eyedropper = None;
                 apply(app, &armed, rgb);
                 app.eyedropper = EyedropperSession::default();
                 return;
@@ -211,9 +252,15 @@ pub fn prepare(app: &mut FilmcraftApp) {
 
 /// A pick whose frame cannot be sampled: the status line says so. A Color Matte pick also ends with the failure, which
 /// its dialog announces and answers by returning the focus to its Eyedropper button; returns whether the pick ended.
-fn end_unsampled_pick(app: &mut FilmcraftApp, armed: &Eyedropper) -> bool {
+fn end_unsampled_pick(app: &mut FilmcraftApp, armed: &Destination) -> bool {
     app.ui.status = tl!("Eyedropper: no picture to sample").to_string();
-    let Eyedropper::Matte { command, .. } = armed else { return false };
+    end_unsampled_matte_pick(app, armed)
+}
+
+/// A Color Matte pick that cannot be completed is handed to its dialog as a failed sample and ended; returns whether
+/// the pick was a Color Matte pick.
+fn end_unsampled_matte_pick(app: &mut FilmcraftApp, armed: &Destination) -> bool {
+    let Destination::Matte(MatteEyedropper { command, .. }) = armed else { return false };
     app.ui.matte_outcome = Some(MatteOutcome { command: command.clone(), color: None });
     disarm(app);
     true
@@ -224,9 +271,10 @@ pub fn tool(app: &mut FilmcraftApp) -> Option<&mut dyn CanvasTool> {
     app.eyedropper.tool.as_mut().map(|tool| tool as &mut dyn CanvasTool)
 }
 
-/// Disarm the tool: clear the armed parameter and the session.
+/// Disarm the tool: clear the armed parameter or Color Matte form and the session.
 pub fn disarm(app: &mut FilmcraftApp) {
     app.ui.eyedropper = None;
+    app.ui.matte_eyedropper = None;
     app.eyedropper = EyedropperSession::default();
 }
 
@@ -238,7 +286,9 @@ pub fn finish(app: &mut FilmcraftApp) {
     if cancelled {
         disarm(app);
     } else if let Some(pick) = pick {
-        if let Some(armed) = app.ui.eyedropper.take() {
+        if let Some(armed) = destination(app) {
+            app.ui.eyedropper = None;
+            app.ui.matte_eyedropper = None;
             let color = pick.color;
             let rgb = [color.r, color.g, color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
             apply(app, &armed, rgb);
@@ -251,10 +301,10 @@ pub fn finish(app: &mut FilmcraftApp) {
 
 /// Write the picked color to the armed parameter, while the armed clip still has the effects it had when armed; a
 /// Color Matte pick leaves it for its dialog to take.
-fn apply(app: &mut FilmcraftApp, armed: &Eyedropper, rgb: [u8; 3]) {
+fn apply(app: &mut FilmcraftApp, armed: &Destination, rgb: [u8; 3]) {
     let (clip, effect, param, mask) = match armed {
-        Eyedropper::Effect { clip, effect, param, mask } => (*clip, *effect, param, *mask),
-        Eyedropper::Matte { command, .. } => {
+        Destination::Effect(Eyedropper { clip, effect, param, mask }) => (*clip, *effect, param, *mask),
+        Destination::Matte(MatteEyedropper { command, .. }) => {
             app.ui.matte_outcome = Some(MatteOutcome { command: command.clone(), color: Some(rgb) });
             return;
         }
@@ -316,7 +366,7 @@ mod tests {
 
     #[test]
     fn sampling_keys_differ_for_every_revision_and_effect() {
-        let armed = |effect| crate::state::Eyedropper::Effect { clip: 7, effect, param: "color".into(), mask: None };
+        let armed = |effect| super::Destination::Effect(crate::state::Eyedropper { clip: 7, effect, param: "color".into(), mask: None });
         let seq = filmcraft_project::ItemId(3);
         // an XOR of the revision and the effect index made these two the same key
         assert_ne!(sampling_key(seq, 10, 40, &armed(0)), sampling_key(seq, 10, 41, &armed(1)));
@@ -328,28 +378,61 @@ mod tests {
     /// announcement and the focus return to the Eyedropper button are checked through the dialog in `menus_ui`).
     #[test]
     fn color_matte_pick_that_cannot_be_sampled_is_announced_and_returns_focus() {
-        use crate::state::Eyedropper;
-        let mut session = filmcraft_engine::Session::default();
-        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let mut app = crate::FilmcraftApp::new(session, &egui::Context::default());
+        use super::Destination;
+        use crate::state::{Eyedropper, MatteEyedropper};
+        let mut app = demo_app();
         let command = "file.newColorMatte".to_owned();
-        let armed = Eyedropper::Matte { command: command.clone(), document_epoch: app.session.document_epoch, center: false };
-        super::arm(&mut app, armed.clone());
+        let matte = MatteEyedropper { command: command.clone(), document_epoch: app.session.document_epoch, center: false };
+        let armed = Destination::Matte(matte.clone());
+        super::arm_matte(&mut app, matte);
         assert!(super::end_unsampled_pick(&mut app, &armed));
-        assert!(app.ui.eyedropper.is_none(), "the failed pick ended");
+        assert!(!super::is_armed(&app), "the failed pick ended");
         assert_eq!(app.ui.matte_outcome, Some(super::MatteOutcome { command, color: None }), "the dialog is told it failed");
         assert_eq!(app.ui.status, tl!("Eyedropper: no picture to sample"));
 
-        let effect = Eyedropper::Effect { clip: 7, effect: 0, param: "color".into(), mask: None };
+        let effect = Eyedropper { clip: 7, effect: 0, param: "color".into(), mask: None };
         super::arm(&mut app, effect.clone());
-        assert!(!super::end_unsampled_pick(&mut app, &effect), "an effect pick stays armed after a failed sample");
+        assert!(!super::end_unsampled_pick(&mut app, &Destination::Effect(effect)), "an effect pick stays armed after a failed sample");
         assert!(app.ui.eyedropper.is_some());
+    }
+
+    fn demo_app() -> crate::FilmcraftApp {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        crate::FilmcraftApp::new(session, &egui::Context::default())
+    }
+
+    /// A click that waits for its frame while playback moves the playhead on: a Color Matte pick ends as unsampled
+    /// (its dialog announces it), an effect pick stays armed.
+    #[test]
+    fn a_pending_click_dropped_when_the_frame_moves_on_ends_a_color_matte_pick_only() {
+        use crate::frames::{FrameKey, Target};
+        use crate::state::{Eyedropper, MatteEyedropper};
+        let mut app = demo_app();
+        let seq = app.session.state.active_sequence.expect("the demo project has an active sequence");
+        // the frame the click waited for is not the one the playhead is on now
+        let earlier = FrameKey { target: Target::Sequence(seq), frame: -1, size: 500, revision: 0, draft: false };
+        let wait = |app: &mut crate::FilmcraftApp| *app.eyedropper.waiting.lock().unwrap() = Some(([0.5, 0.5], earlier));
+
+        let command = "file.newColorMatte".to_owned();
+        let document_epoch = app.session.document_epoch;
+        super::arm_matte(&mut app, MatteEyedropper { command: command.clone(), document_epoch, center: false });
+        wait(&mut app);
+        super::prepare(&mut app);
+        assert!(!super::is_armed(&app), "the pick that cannot be completed ended");
+        assert_eq!(app.ui.matte_outcome, Some(super::MatteOutcome { command, color: None }), "the dialog is told it failed");
+
+        super::arm(&mut app, Eyedropper { clip: 7, effect: 0, param: "color".into(), mask: None });
+        wait(&mut app);
+        super::prepare(&mut app);
+        assert!(app.ui.eyedropper.is_some(), "an effect pick stays armed");
+        assert!(app.eyedropper.waiting.lock().unwrap().is_none(), "the dropped click is forgotten");
     }
 
     #[test]
     fn a_color_matte_pick_samples_a_frame_of_its_own_per_revision() {
-        let matte = crate::state::Eyedropper::Matte { command: "file.newColorMatte".into(), document_epoch: 1, center: false };
-        let effect = crate::state::Eyedropper::Effect { clip: 7, effect: 0, param: "color".into(), mask: None };
+        let matte = super::Destination::Matte(crate::state::MatteEyedropper { command: "file.newColorMatte".into(), document_epoch: 1, center: false });
+        let effect = super::Destination::Effect(crate::state::Eyedropper { clip: 7, effect: 0, param: "color".into(), mask: None });
         let seq = filmcraft_project::ItemId(3);
         assert_ne!(sampling_key(seq, 10, 40, &matte), sampling_key(seq, 10, 41, &matte));
         assert_ne!(sampling_key(seq, 10, 40, &matte), sampling_key(seq, 10, 40, &effect), "the matte's frame keeps every effect on");
@@ -364,7 +447,7 @@ mod tests {
         let s = filmcraft_engine::Session::default();
         let frames = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
         let seq = filmcraft_project::ItemId(3);
-        let armed = crate::state::Eyedropper::Effect { clip: 7, effect: 2, param: "color".into(), mask: None };
+        let armed = super::Destination::Effect(crate::state::Eyedropper { clip: 7, effect: 2, param: "color".into(), mask: None });
         let program = FrameKey { target: Target::Sequence(seq), frame: 10, size: 500, revision: 40, draft: false };
         frames.request(program, Tick::ZERO, 0.5, &s.project, 0);
         frames.request_in_view(sampling_key(seq, 10, 40, &armed), Tick::ZERO, 0.5, &s.project, SAMPLING_VIEW);
