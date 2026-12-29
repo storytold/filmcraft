@@ -200,12 +200,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
 /// Warp Stabilizer's Stabilize row: the button (Stop while the analysis runs) and, when the flag is
 /// on but the analysis no longer fits the clip, a note that it has to be pressed again.
-fn stabilize_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx: usize, e: &filmcraft_project::EffectInstance) {
+fn stabilize_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, item: &TrackItem, idx: usize, e: &EffectInstance) {
     use craft::ui::buttons::Button;
     use craft::ui::contract::{Props as _, Show as _};
+    let clip = item.id;
+    let id = rows::effect_id(item, idx, &e.effect);
     let running = filmcraft_engine::stabilizer::running(&app.session, clip, idx);
     let label = if running { tl!("Stop") } else { tl!("Stabilize") };
-    if Button::new(label).automation_key(format!("effectControls.{}.stabilize", e.effect)).show(ui).clicked() {
+    if Button::new(label).automation_key(format!("effectControls.{id}.stabilize")).show(ui).clicked() {
         let cmd = if running { "effects.stopStabilize" } else { "effects.stabilize" };
         if let Err(err) = app.session.execute(cmd, json!({"clip": clip.0, "effect": idx})) {
             app.ui.status = err.to_string();
@@ -422,7 +424,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                 };
                                 if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
-                                        stabilize_button(app, ui, *clip, *effect, e);
+                                        stabilize_button(app, ui, item, *effect, e);
                                     } else {
                                         let value = p.value_at(effect_time_now(item, playhead));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);

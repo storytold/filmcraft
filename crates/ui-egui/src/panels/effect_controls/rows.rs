@@ -394,28 +394,56 @@ mod tests {
         press(panel, egui::Key::Enter, egui::Modifiers::NONE);
     }
 
-    /// Automation must reach the second expanded copy even after the two copies trade places.
-    #[test]
-    fn repeated_effects_edit_only_the_addressed_stack_slot() {
-        let _english = crate::i18n::English::hold();
+    fn effect_panel(id: &str) -> (Panel, ClipId) {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         let seq = session.state.active_sequence.unwrap();
         let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
         session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
         let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
-        let instance = |id: &str| filmcraft_project::find_effect(id).unwrap().instance();
-        item.effects = vec![instance("motion"), instance("move")];
+        item.effects = vec![filmcraft_project::find_effect("motion").unwrap().instance(), filmcraft_project::find_effect(id).unwrap().instance()];
         let app = FilmcraftApp::new(session, &egui::Context::default());
         let mut panel = super::super::ui_harness(egui::vec2(1600.0, 1200.0), app, |ui, app| {
             let rect = ui.available_rect_before_wrap();
             super::super::show(app, ui, rect);
         });
         frame(&mut panel, []);
-        let visible = |panel: &Panel, id: &str| panel.query_by(|node| node.author_id() == Some(id)).is_some();
-        assert!(visible(&panel, "effectControls.move.to.x"));
+        (panel, clip)
+    }
+
+    fn visible(panel: &Panel, id: &str) -> bool {
+        panel.query_by(|node| node.author_id() == Some(id)).is_some()
+    }
+
+    fn duplicate(panel: &mut Panel, clip: ClipId) {
+        let seq = panel.state().session.state.active_sequence.unwrap();
         let project = std::sync::Arc::make_mut(&mut panel.state_mut().session.project);
-        project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(instance("move"));
+        let effects = &mut project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects;
+        effects.push(effects[1].clone());
+    }
+
+    #[test]
+    fn each_warp_stabilizer_has_its_own_analysis_button() {
+        let _english = crate::i18n::English::hold();
+        let (mut panel, clip) = effect_panel("warp_stabilizer");
+        let single = "effectControls.warp_stabilizer.stabilize";
+        assert!(visible(&panel, single));
+        duplicate(&mut panel, clip);
+        frame(&mut panel, []);
+        assert!(!visible(&panel, single));
+        let first = panel.query_by(|node| node.author_id() == Some("effectControls.warp_stabilizer.instance.1.stabilize")).unwrap().rect();
+        let second = panel.query_by(|node| node.author_id() == Some("effectControls.warp_stabilizer.instance.2.stabilize")).unwrap().rect();
+        assert!(first.bottom() <= second.top());
+    }
+
+    /// Automation must reach the second expanded copy even after the two copies trade places.
+    #[test]
+    fn repeated_effects_edit_only_the_addressed_stack_slot() {
+        let _english = crate::i18n::English::hold();
+        let (mut panel, clip) = effect_panel("move");
+        let seq = panel.state().session.state.active_sequence.unwrap();
+        assert!(visible(&panel, "effectControls.move.to.x"));
+        duplicate(&mut panel, clip);
         let point = |panel: &Panel, index: usize| {
             let item = panel.state().session.active_sequence().unwrap().find_item(clip).unwrap().1;
             let p = item.effects[index].params["to"].value.as_vec2().unwrap();
