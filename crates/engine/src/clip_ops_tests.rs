@@ -1919,6 +1919,14 @@ fn sparse_saved_analog_delay_keeps_its_old_look_through_commands_and_reset() {
     assert_eq!(e.f64_at("feedback", Tick::ZERO), 40.0);
     assert_eq!(e.f64_at("trash", Tick::ZERO), 0.0);
     assert_eq!(e.f64_at("dry", Tick::ZERO), 70.0, "the explicitly saved field goes back to the current default on Reset");
+    // Saving a reset must not turn an omitted field into an explicit value on the next reset.
+    let reopened: filmcraft_project::Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+    s.project = std::sync::Arc::new(reopened);
+    s.execute("effects.reset", json!({"clip": second.0, "index": idx})).unwrap();
+    assert_eq!(rendered(&s, second, "delay"), 250.0);
+    s.execute("effects.resetParam", json!({"clip": second.0, "effect": "analog_delay", "param": "delay"})).unwrap();
+    assert_eq!(rendered(&s, second, "delay"), 250.0);
+    assert!(!s.active_sequence().unwrap().find_item(second).unwrap().1.effect("analog_delay").unwrap().params.contains_key("delay"));
 }
 
 /// Transform's Anchor Point and Position are centred in the clip's own picture (on apply and on reset), so Scale grows it

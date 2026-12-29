@@ -572,9 +572,7 @@ struct GraphState {
 
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
 fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
-    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> {
-        v.iter().filter_map(|i| i.map.create(&i.effect, sr, w)).collect()
-    };
+    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| i.map.create(&i.effect, sr, w)).collect() };
     let mut strips: Vec<StripState> = plan
         .strips
         .iter()
