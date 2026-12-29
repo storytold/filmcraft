@@ -572,7 +572,8 @@ fn file_names(dir: &std::path::Path) -> Vec<String> {
 async fn voiceover_take_is_held_to_the_write_root() {
     let (base, roots) = roots_base("voiceover");
     let m = FilmcraftMcp::headless(demo()).with_roots(Some(roots)).unwrap();
-    m.run("audio.voiceover.start", json!({"preroll": 0})).await.unwrap();
+    let started = m.run("audio.voiceover.start", json!({"preroll": 0})).await.unwrap();
+    let record_start = started["recordStart"].as_i64().unwrap();
     for (params, want) in [
         (json!({}), "needs `dir`"),
         (json!({"dir": "../outside"}), "give an absolute path"),
@@ -582,8 +583,12 @@ async fn voiceover_take_is_held_to_the_write_root() {
         let e = m.run("audio.voiceover.stop", params).await.unwrap_err();
         assert!(e.to_string().contains(want), "{e}");
     }
-    m.run("audio.voiceover.stop", json!({"dir": base.join("out").to_string_lossy()})).await.unwrap();
-    assert!(file_names(&base.join("outside")) == ["secret.png"] && file_names(&base.join("in")).is_empty());
+    let stop_at = record_start + filmcraft_time::TICKS_PER_SECOND;
+    m.run("audio.voiceover.stop", json!({"dir": base.join("out").to_string_lossy(), "time": stop_at})).await.unwrap();
+    assert_eq!(file_names(&base.join("out")), ["Voice-over 1.wav"]);
+    assert!(std::fs::metadata(base.join("out/Voice-over 1.wav")).unwrap().len() > 44);
+    assert_eq!(file_names(&base.join("outside")), ["secret.png"]);
+    assert!(file_names(&base.join("in")).is_empty());
 }
 
 /// #985: a project inside the read root that names footage outside it. Unconfined the footage
@@ -663,7 +668,13 @@ async fn sources_opened_before_confinement_are_dropped() {
 /// A session holding one export job, still running while `result` is `None`.
 fn session_with_job(result: Option<Result<filmcraft_engine::export::Report, String>>) -> Session {
     let mut s = Session::default();
-    s.jobs.push(filmcraft_engine::Job { id: 1, label: "export".into(), progress: Arc::default(), result: Arc::new(Mutex::new(result)) });
+    s.jobs.push(filmcraft_engine::Job {
+        id: 1,
+        label: "export".into(),
+        kind: filmcraft_engine::JobKind::Export,
+        progress: Arc::default(),
+        result: Arc::new(Mutex::new(result)),
+    });
     s
 }
 

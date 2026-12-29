@@ -181,11 +181,22 @@ impl Services for ConfinedServices {
             Ok(read) => read,
             Err(e) => return Some(Err(e)),
         };
-        let allowed = |entry: &std::fs::DirEntry| {
-            let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-            !is_link || entry.path().to_str().is_some_and(|path| self.roots.check(path, Access::Read).is_ok())
-        };
-        Some(Ok(read.flatten().filter(allowed).map(|entry| listed(&entry)).collect()))
+        let mut entries = Vec::new();
+        for entry in read {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => return Some(Err(e)),
+            };
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(e) => return Some(Err(e)),
+            };
+            if file_type.is_symlink() && !entry.path().to_str().is_some_and(|path| self.roots.check(path, Access::Read).is_ok()) {
+                continue;
+            }
+            entries.push(listed(&entry));
+        }
+        Some(Ok(entries))
     }
 
     /// Drives and the home folder name places outside the roots.

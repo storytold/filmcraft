@@ -420,7 +420,7 @@ fn prefs_given(params: &Value) -> Vec<(&str, &Value)> {
 
 /// Preferences that hold a folder the app writes into later. A test checks this against the settings
 /// schema, so a new one can't be left out.
-const FOLDER_PREFS: &[&str] = &["mediaCache.location", "mediaCache.databaseLocation"];
+const FOLDER_PREFS: &[&str] = &["general.defaultOutputFolder", "mediaCache.location", "mediaCache.databaseLocation"];
 
 /// A [`FOLDER_PREFS`] value in `prefs.set` must be empty (the default folder) or absolute. A bare name
 /// such as `cache` has no separator for [`other_paths`] to see, and the app reads it against the
@@ -559,11 +559,11 @@ const NAME_OR_PATH: &[(&str, &str)] =
 
 /// Path-like keys that name no file here.
 const IGNORED_KEYS: &[(&str, &str)] = &[
-    ("effects.list", "folder"),   // a folder of the Effects panel
-    ("masks.add", "path"),        // the mask's outline
-    ("media.autoRelink", "from"), // the part of the stored paths to replace: not opened
-    ("masks.set", "path"),            // the mask's outline
-    ("mixer.setStrip", "output"),     // the bus the strip feeds
+    ("effects.list", "folder"),        // a folder of the Effects panel
+    ("masks.add", "path"),             // the mask's outline
+    ("media.autoRelink", "from"),      // the part of the stored paths to replace: not opened
+    ("masks.set", "path"),             // the mask's outline
+    ("mixer.setStrip", "output"),      // the bus the strip feeds
     ("clip.sourceSettings", "output"), // colour-space output option, not a file path
 ];
 
