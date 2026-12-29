@@ -770,6 +770,55 @@ mod tests {
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
     }
 
+    /// #6342: an Analog Delay, Multitap Delay or Bandpass saved before the defaults moved, without
+    /// those fields, renders like one carrying the old values explicitly.
+    #[test]
+    fn saved_delays_and_bandpass_keep_the_old_defaults() {
+        use filmcraft_project::{Param, ParamValue::Float};
+        let old: [(&str, Vec<(&str, f64)>); 3] = [
+            ("analog_delay", vec![("dry", 100.0), ("wet", 40.0), ("delay", 250.0), ("feedback", 40.0), ("trash", 0.0)]),
+            (
+                "multitap_delay",
+                vec![("delay1", 250.0), ("delay2", 500.0), ("delay3", 750.0), ("delay4", 1000.0), ("level2", -9.0), ("level3", -12.0), ("level4", -15.0)],
+            ),
+            ("bandpass", vec![("center", 1000.0), ("q", 1.0)]),
+        ];
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            // 1.5 s: the old fourth tap (1000 ms) starts echoing at sample 48000
+            let mut l: Vec<f32> = (0..72_000).map(|i| if i % 12000 < 200 { 0.5 } else { 0.1 * (((i * 7919) % 1000) as f32 / 1000.0 - 0.5) }).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        for (id, fields) in old {
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut saved = new.clone();
+            let mut explicit = new.clone();
+            for (k, v) in fields {
+                saved.params.remove(k);
+                explicit.params.insert(k.into(), Param::new(Float(v)));
+            }
+            let kept = render(&saved);
+            if id == "analog_delay" {
+                // First block: the constructor seeds the old dry 100%, so the first sample is
+                // the dry input before the ramp toward the saved value. Past the 100 ms ramp
+                // and before the first echo: only the dry signal.
+                assert_eq!(kept[0], 0.5, "the first sample starts from the old dry setting");
+                assert!((kept[6_000] + 0.05).abs() < 1e-6, "the saved 100% dry setting");
+            }
+            if id == "multitap_delay" {
+                // First block: no tap has echoed yet, so the first sample is the dry input
+                // scaled by the seeded mix (50%, unchanged by #6342). The first tap then
+                // echoes at the seeded 250 ms, not the new 500 ms default.
+                assert_eq!(kept[0], 0.25, "the first sample starts from the seeded mix");
+                assert!(kept[12_000] > 0.35, "the first tap still echoes at 250 ms");
+            }
+            assert_eq!(kept, render(&explicit), "{id}: a saved instance renders like main's old defaults");
+            assert_ne!(kept, render(&new), "{id}: a new instance uses the new defaults");
+        }
+    }
+
     /// #6411: a Scientific Filter, Chorus/Flanger, Flanger or Phaser saved before the defaults moved,
     /// without those fields, renders like one carrying the old values explicitly.
     #[test]

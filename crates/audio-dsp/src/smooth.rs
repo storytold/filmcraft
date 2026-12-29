@@ -34,6 +34,20 @@ impl Smoothed {
             self.step = (t - self.current) / self.ramp as f64;
         }
     }
+    /// Restart from `value` and ramp towards the current target (kept unchanged).
+    /// Used when an effect's initial state is a seed distinct from its target.
+    pub fn reseed(&mut self, value: f32) {
+        self.current = value as f64;
+        if self.ramp == 0 {
+            self.current = self.target;
+            self.remaining = 0;
+        } else if self.current != self.target {
+            self.remaining = self.ramp;
+            self.step = (self.target - self.current) / self.ramp as f64;
+        } else {
+            self.remaining = 0;
+        }
+    }
     /// Jump straight to the target.
     pub fn snap(&mut self) {
         self.current = self.target;

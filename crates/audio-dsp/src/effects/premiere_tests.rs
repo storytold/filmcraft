@@ -99,6 +99,10 @@ fn neutral_settings_are_delayed_identity() {
     let r = noise(2, n, 0.25);
     let mut checked = 0;
     for id in NEW_IDS {
+        // The two delays are checked below, after their ramp has passed.
+        if *id == "analog_delay" || *id == "multitap_delay" {
+            continue;
+        }
         let Some(p) = neutral(id) else { continue };
         let mut e = fx(id, &p);
         let lat = e.latency();
@@ -109,6 +113,24 @@ fn neutral_settings_are_delayed_identity() {
         }
         assert!(worst < 2e-4, "{id}: neutral output differs by {worst}");
         checked += 1;
+    }
+    // The two delays start their smoothers at the pre-#6342 defaults and ramp to the
+    // instance's settings (#6342): the delay-time ramp is 100 ms. Wait the ramp out,
+    // then the neutral settings are the delayed identity like every other effect.
+    for id in ["analog_delay", "multitap_delay"] {
+        let Some(p) = neutral(id) else { continue };
+        let mut e = fx(id, &p);
+        let lat = e.latency();
+        for _ in 0..12 {
+            let (mut s, mut t) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            e.process(&mut [&mut s, &mut t]);
+        }
+        let (a, b) = run(e.as_mut(), &l, &r);
+        let mut worst = 0.0f32;
+        for i in lat..n {
+            worst = worst.max((a[i] - l[i - lat]).abs()).max((b[i] - r[i - lat]).abs());
+        }
+        assert!(worst < 2e-4, "{id}: neutral output differs by {worst}");
     }
     assert!(checked >= 20);
     // Dynamics with the expander switched on is still neutral at its 1:1 default ratio, even on
@@ -439,6 +461,13 @@ fn delays_put_echoes_where_asked() {
     assert!((peak as i64 - 4800).abs() <= 3, "analog echo at {peak}");
     let mut m =
         fx("multitap_delay", &[("delay1", 50.0), ("delay2", 120.0), ("level1", 0.0), ("level2", -6.0), ("level3", -96.0), ("level4", -96.0), ("mix", 100.0)]);
+    // #6342: a fresh instance seeds the smoothers at the pre-#6342 defaults (tap 1 at
+    // 250 ms, mix 50 %) and ramps to the requested settings over 100 ms. Wait out the
+    // ramp, then send the impulse: the taps land where asked.
+    for _ in 0..12 {
+        let (mut s, mut t) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        m.process(&mut [&mut s, &mut t]);
+    }
     let (y, _) = run(m.as_mut(), &imp, &imp);
     assert!((y[2400] - 1.0).abs() < 1e-4, "tap 1 {}", y[2400]);
     assert!((y[5760] - db_to_gain(-6.0)).abs() < 1e-4, "tap 2 {}", y[5760]);
@@ -449,6 +478,10 @@ fn delays_put_echoes_where_asked() {
         "multitap_delay",
         &[("delay1", 50.0), ("feedback1", 50.0), ("level1", 0.0), ("level2", -96.0), ("level3", -96.0), ("level4", -96.0), ("mix", 100.0)],
     );
+    for _ in 0..12 {
+        let (mut s, mut t) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        f.process(&mut [&mut s, &mut t]);
+    }
     let (y, _) = run(f.as_mut(), &imp, &imp);
     assert!((y[4800] - 0.5).abs() < 1e-4 && (y[7200] - 0.25).abs() < 1e-4);
 }

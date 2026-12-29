@@ -4620,6 +4620,18 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     {
         param.value = e.missing_value(pd).clone();
     }
+    // #6342: Analog Delay, Multitap Delay and Bandpass fields an old instance never carried keep
+    // their pre-change look on Reset, the way `missing_value` renders them. Fields the instance
+    // carries go back to the current defaults like every other effect.
+    if matches!(e.effect.as_str(), "analog_delay" | "multitap_delay" | "bandpass") {
+        for pd in &d.params {
+            if !e.params.contains_key(pd.id)
+                && let Some(param) = fresh.params.get_mut(pd.id)
+            {
+                param.value = e.missing_value(pd).clone();
+            }
+        }
+    }
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
     for (id, prm) in fresh.params {

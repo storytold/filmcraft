@@ -1858,6 +1858,62 @@ fn toggle_animation_starts_a_missing_parameter_from_its_rendered_value() {
     assert!(prm.keyframes.iter().all(|k| k.value.as_f64() == Some(0.0)), "keyed at the rendered 0, not the new default: {:?}", prm.keyframes);
 }
 
+/// #6342/#6349: a saved Analog Delay from before the default change keeps its old look through a
+/// project reload and through the real commands: enabling animation on an omitted field seeds the
+/// compatibility value, an explicitly saved field seeds its own value, and Reset leaves the
+/// omitted fields at the old look while the explicit one goes back to the current default.
+#[test]
+fn sparse_saved_analog_delay_keeps_its_old_look_through_commands_and_reset() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let sparse_analog_delay = |s: &mut Session, c: ClipId| {
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": "analog_delay"})).unwrap();
+        let p = std::sync::Arc::make_mut(&mut s.project);
+        let q = p.sequence_mut(seq).unwrap();
+        let (_, it) = q.find_item_mut(c).unwrap();
+        let e = it.effects.iter_mut().find(|e| e.effect == "analog_delay").unwrap();
+        // dry was saved explicitly by the user; the rest were left alone, as an instance saved
+        // before #6342 carries them
+        e.params.insert("dry".to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(80.0)));
+        for f in ["wet", "delay", "feedback", "trash"] {
+            e.params.remove(f);
+        }
+    };
+    let first = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    sparse_analog_delay(&mut s, first);
+    // reload the project the way a save and open does
+    let reopened: filmcraft_project::Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+    s.project = std::sync::Arc::new(reopened);
+    let rendered =
+        |s: &Session, c: ClipId, param: &str| s.active_sequence().unwrap().find_item(c).unwrap().1.effect("analog_delay").unwrap().f64_at(param, Tick::ZERO);
+    // the reload changed nothing: the omitted fields still render the old values, dry keeps its own
+    assert_eq!(rendered(&s, first, "delay"), 250.0);
+    assert_eq!(rendered(&s, first, "wet"), 40.0);
+    assert_eq!(rendered(&s, first, "feedback"), 40.0);
+    assert_eq!(rendered(&s, first, "trash"), 0.0);
+    assert_eq!(rendered(&s, first, "dry"), 80.0);
+    // enabling animation on an omitted field seeds the compatibility value, not the new default
+    s.execute("effects.toggleAnimation", json!({"clip": first.0, "effect": "analog_delay", "param": "delay"})).unwrap();
+    let delay = s.active_sequence().unwrap().find_item(first).unwrap().1.effect("analog_delay").unwrap().param("delay").unwrap().clone();
+    assert!(delay.is_animated(), "the stopwatch is on");
+    assert!(delay.keyframes.iter().all(|k| k.value.as_f64() == Some(250.0)), "seeded at the old 250 ms, not the new 200: {:?}", delay.keyframes);
+    // an explicitly saved field seeds its own value
+    s.execute("effects.toggleAnimation", json!({"clip": first.0, "effect": "analog_delay", "param": "dry"})).unwrap();
+    let dry = s.active_sequence().unwrap().find_item(first).unwrap().1.effect("analog_delay").unwrap().param("dry").unwrap().clone();
+    assert!(dry.keyframes.iter().all(|k| k.value.as_f64() == Some(80.0)), "the saved 80 survives the toggle: {:?}", dry.keyframes);
+    // Reset on an untouched sparse instance leaves the omitted fields at the old look
+    let second = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    sparse_analog_delay(&mut s, second);
+    let idx = s.active_sequence().unwrap().find_item(second).unwrap().1.effects.iter().position(|e| e.effect == "analog_delay").unwrap();
+    s.execute("effects.reset", json!({"clip": second.0, "index": idx})).unwrap();
+    let e = s.active_sequence().unwrap().find_item(second).unwrap().1.effect("analog_delay").unwrap().clone();
+    assert_eq!(e.f64_at("delay", Tick::ZERO), 250.0, "an omitted field keeps its old look on Reset");
+    assert_eq!(e.f64_at("wet", Tick::ZERO), 40.0);
+    assert_eq!(e.f64_at("feedback", Tick::ZERO), 40.0);
+    assert_eq!(e.f64_at("trash", Tick::ZERO), 0.0);
+    assert_eq!(e.f64_at("dry", Tick::ZERO), 70.0, "the explicitly saved field goes back to the current default on Reset");
+}
+
 /// Transform's Anchor Point and Position are centred in the clip's own picture (on apply and on reset), so Scale grows it
 /// from its centre (they used to be centred in the sequence frame, off to the side of a smaller picture).
 #[test]
