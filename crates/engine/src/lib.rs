@@ -446,10 +446,11 @@ pub struct History {
     /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
     /// first edit after them adds a step, and every later one folds into it.
     one_step_from: Option<usize>,
-    /// The media time a Time Remapping speed drag writes its keyframe at, with the drag's merge key:
+    /// The media time a Time Remapping speed drag writes its keyframe at on each clip it changes (the
+    /// named one first), with the drag's merge key:
     /// every step of the drag retimes the clip, so the media under the playhead moves and would
     /// take a new keyframe each step.
-    pub remap_anchor: Option<(String, Tick)>,
+    pub remap_anchor: Option<(String, Vec<(ClipId, Tick)>)>,
     /// The keyframe the playhead was last sent to: see [`Session::keyframe_at_playhead`].
     sent_to_key: Option<SentToKey>,
 }

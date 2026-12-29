@@ -476,37 +476,14 @@ fn nth_effect_mut<'a>(it: &'a mut filmcraft_project::TrackItem, effect_id: &str,
     it.effects.iter_mut().filter(|e| e.effect == effect_id).nth(nth)
 }
 
-/// The value `pid` of the `nth` instance of `effect_id` on clip `c` in `seq` has at `at` (or the
-/// playhead, pinned to the clip), when the clip and that effect instance are there. Used to read a
-/// drag's starting values from the project before it began (#4817). A parameter an older instance
-/// lacks reads as its definition's default: that is the value the drag's first update inserts, so
-/// the snapshot's silence must not be mistaken for "no baseline" and fall back to the already-edited
-/// value.
-fn effect_param_value_at(
-    seq: &filmcraft_project::Sequence,
-    c: ClipId,
-    effect_id: &str,
-    nth: usize,
-    pid: &str,
-    at: Option<Tick>,
-    ph: Tick,
-) -> Option<ParamValue> {
-    let (_, it) = seq.find_item(c)?;
-    effect_param_value_in(it, seq.settings.frame_rate, effect_id, nth, pid, at, ph)
-}
-
-/// [`effect_param_value_at`] for a clip already in hand, so a caller with many clips can visit the
-/// tracks once instead of searching the sequence for each.
-fn effect_param_value_in(
-    it: &filmcraft_project::TrackItem,
-    rate: filmcraft_time::FrameRate,
-    effect_id: &str,
-    nth: usize,
-    pid: &str,
-    at: Option<Tick>,
-    ph: Tick,
-) -> Option<ParamValue> {
-    let mt = it.effect_time_at(at.unwrap_or_else(|| it.playhead_edit_time(ph, rate)));
+/// The value `pid` of the `nth` instance of `effect_id` on `it` has at media time `mt`, when that
+/// effect instance is there. Used to read a drag's starting values from the project before it began
+/// (#4817), at the media time the drag writes: a Speed drag retimes the clip and takes the playhead
+/// along, so where the playhead is now says nothing about the clip as it was. A parameter an older
+/// instance lacks reads as its definition's default: that is the value the drag's first update
+/// inserts, so the snapshot's silence must not be mistaken for "no baseline" and fall back to the
+/// already-edited value.
+fn effect_param_value(it: &filmcraft_project::TrackItem, effect_id: &str, nth: usize, pid: &str, mt: Tick) -> Option<ParamValue> {
     let e = nth_effect(it, effect_id, nth)?;
     e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
 }
@@ -4257,14 +4234,15 @@ fn build() -> Vec<CommandSpec> {
                     }
                 }
                 let is_remap = addressed(s, c, &eff).is_some_and(|e| e.effect == "time_remap");
-                let anchor = match (&s.history.remap_anchor, &merge) {
-                    (Some((k, t)), Some(m)) if at.is_none() && is_remap && k == m && s.history.merge_key.as_ref() == Some(m) => Some(*t),
-                    _ => None,
+                let anchors: std::collections::HashMap<ClipId, Tick> = match (&s.history.remap_anchor, &merge) {
+                    (Some((k, t)), Some(m)) if at.is_none() && is_remap && k == m && s.history.merge_key.as_ref() == Some(m) => t.iter().copied().collect(),
+                    _ => std::collections::HashMap::new(),
                 };
+                let anchor = anchors.get(&c).copied();
                 // the playhead was on the clip: a speed keyframe written there takes it along (below)
                 let on_clip = s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| it.range().contains(ph));
                 let sent_to = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| s.sent_to_key(it));
-                let (keyframes, value, skipped, written_at) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                let (keyframes, value, skipped, written) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let rate = q.settings.frame_rate;
                     let fps = rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -4379,19 +4357,15 @@ fn build() -> Vec<CommandSpec> {
                     apply_ultra_key_setting(e, &pid, &v);
                     // the value each clip started the drag with (#4817); the current value when this
                     // is not a drag that folds into an earlier step
-                    let p0 = start_seq.and_then(|seq| effect_param_value_at(seq, c, &eff_id, eff_nth, &pid, at, ph)).unwrap_or(old);
+                    let p0 = start_seq.and_then(|seq| seq.find_item(c)).and_then(|(_, i)| effect_param_value(i, &eff_id, eff_nth, &pid, mt)).unwrap_or(old);
                     // #4603: the other selected clips change by the same amount, in the same step.
                     // The tracks are visited once, for the clips and for the drag's starting values.
                     let mut skipped: Vec<(ClipId, &'static str)> = Vec::new();
+                    // the media time written on each clip
+                    let mut written = vec![(c, mt)];
                     if !with_set.is_empty() {
-                        let baselines: std::collections::HashMap<ClipId, ParamValue> = start_seq
-                            .map(|seq| {
-                                seq.all_tracks()
-                                    .flat_map(|t| t.items.iter())
-                                    .filter(|i| with_set.contains(&i.id))
-                                    .filter_map(|i| effect_param_value_in(i, seq.settings.frame_rate, &eff_id, eff_nth, &pid, at, ph).map(|b| (i.id, b)))
-                                    .collect()
-                            })
+                        let starts: std::collections::HashMap<ClipId, &filmcraft_project::TrackItem> = start_seq
+                            .map(|seq| seq.all_tracks().flat_map(|t| t.items.iter()).filter(|i| with_set.contains(&i.id)).map(|i| (i.id, i)).collect())
                             .unwrap_or_default();
                         let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
                         for t in q.all_tracks_mut() {
@@ -4403,16 +4377,25 @@ fn build() -> Vec<CommandSpec> {
                                     continue;
                                 }
                                 let o_edit = at.unwrap_or_else(|| oit.playhead_edit_time(ph, rate));
-                                let omt = oit.effect_time_at(o_edit);
-                                let otail = tail_end_time(oit, at, o_edit, rate);
-                                if let Err(why) = edit.apply(oit, omt, otail, baselines.get(&oc).cloned()) {
-                                    skipped.push((oc, why));
+                                // as on the named clip: the keyframe a speed drag began on, else
+                                // the one the playhead is on
+                                let oanchor = anchors.get(&oc).copied();
+                                let omt = oanchor.unwrap_or_else(|| {
+                                    let mt = oit.effect_time_at(o_edit);
+                                    let prm = nth_effect(oit, &eff_id, eff_nth).and_then(|e| e.param(&pid)).filter(|_| at.is_none() && oit.is_remapped());
+                                    prm.and_then(|prm| oit.keyframe_near(prm, mt, rate.frame_duration())).unwrap_or(mt)
+                                });
+                                let otail = if oanchor.is_none() { tail_end_time(oit, at, o_edit, rate) } else { None };
+                                let baseline = starts.get(&oc).and_then(|i| effect_param_value(i, &eff_id, eff_nth, &pid, omt));
+                                match edit.apply(oit, omt, otail, baseline) {
+                                    Ok(()) => written.push((oc, omt)),
+                                    Err(why) => skipped.push((oc, why)),
                                 }
                             }
                         }
                         skipped.sort_by_key(|(oc, _)| oc.0);
                     }
-                    Ok((keyframes, accepted_value, skipped, mt))
+                    Ok((keyframes, accepted_value, skipped, written))
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
                 // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
@@ -4421,7 +4404,8 @@ fn build() -> Vec<CommandSpec> {
                 {
                     crate::stabilizer::cancel(s, c, idx);
                 }
-                s.history.remap_anchor = merge.filter(|_| is_remap).map(|m| (m, written_at));
+                let written_at = written.first().map(|w| w.1);
+                s.history.remap_anchor = merge.filter(|_| is_remap).map(|m| (m, written));
                 // A speed keyframe retimes the clip, moving the frame it sits on along the timeline:
                 // the playhead goes with it, so the Program monitor keeps the frame being changed,
                 // Effect Controls keeps showing the keyframe's speed (a drag carries on from it) and
@@ -4433,6 +4417,7 @@ fn build() -> Vec<CommandSpec> {
                     && at.is_none()
                     && on_clip
                     && keyframes > 0
+                    && let Some(written_at) = written_at
                     && let Some(t) = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| {
                         let t = it.timeline_time_of(written_at).clamp(it.start, (it.end() - Tick(1)).max(it.start));
                         let near = rate.snap_nearest(t);

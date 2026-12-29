@@ -1779,3 +1779,56 @@ fn a_speed_drag_starts_from_the_clip_as_it_finds_it() {
     Drag::Static.step(&mut s, v, 100.0, false);
     assert_eq!(clip(&s, v).duration, Tick(24 * frame.0));
 }
+
+/// A speed changed on several selected clips at once (`with`) drags as it does on one: each clip
+/// keeps to the keyframe its first step wrote, moves by the change from where the drag began, and
+/// comes back whole with its neighbor in place.
+#[test]
+fn a_speed_drag_on_several_clips_edits_one_keyframe_on_each() {
+    for keyed in [false, true] {
+        let (mut s, v, a) = Drag::Static.ready(true, false, 0);
+        let rate = s.sequence_rate();
+        // the same clip on a track above, a second later and with a clip right behind it too
+        let (other, behind) = (ClipId(900_100), ClipId(900_101));
+        s.edit_sequence("Second clip", |q, _, _| {
+            let mut above = q.video_tracks[0].clone();
+            above.id = filmcraft_project::TrackId(900_102);
+            for (it, id) in above.items.iter_mut().zip([other, behind]) {
+                (it.id, it.link) = (id, None);
+                it.start += rate.tick_of(24);
+            }
+            q.video_tracks.push(above);
+            Ok(())
+        })
+        .unwrap();
+        for (c, speed) in [(v, 100.0), (other, 60.0)] {
+            set_speed(&mut s, c, speed, None);
+            if keyed {
+                set_speed(&mut s, c, speed, Some(rate.tick_of(48).0));
+            }
+        }
+        s.execute("playhead.set", json!({"frame": 48})).unwrap();
+        let state = |s: &Session| {
+            let q = s.active_sequence().unwrap();
+            (q.video_tracks.clone(), q.audio_tracks.clone())
+        };
+        let keys = |s: &Session, c: ClipId| clip(s, c).effect("time_remap").unwrap().param("speed").unwrap().keyframes.clone();
+        let (start, undo) = (state(&s), s.history.undo.len());
+        let (kv, ko) = (keys(&s, v), keys(&s, other));
+        for (i, value) in [80.0, 60.0, 45.0, 70.0, 130.0, 100.0].into_iter().enumerate() {
+            let p = json!({"clip": v.0, "effect": "time_remap", "param": "speed", "value": value, "with": [other.0], "merge": true, "begin": i == 0});
+            let r = s.execute("effects.setParam", p).unwrap();
+            assert_eq!(r["skipped"], json!([]), "keyed {keyed}");
+            let speed = |c: ClipId| {
+                let p = clip(&s, c).effect("time_remap").unwrap().param("speed").unwrap().clone();
+                assert_eq!(p.keyframes.len(), usize::from(keyed), "keyed {keyed}, {value} %: {:?}", p.keyframes);
+                p.keyframes.first().map_or(p.value, |k| k.value.clone()).as_f64()
+            };
+            assert_eq!((speed(v), speed(other)), (Some(value), Some(value - 40.0)), "keyed {keyed}");
+        }
+        assert_eq!((keys(&s, v), keys(&s, other)), (kv, ko), "keyed {keyed}");
+        assert_in_sync(&s, v, a, 0, "dragged with another clip");
+        assert_eq!(state(&s), start, "keyed {keyed}: back where it began");
+        assert_eq!(s.history.undo.len(), undo + 1);
+    }
+}
