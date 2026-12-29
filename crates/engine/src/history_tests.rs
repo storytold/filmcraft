@@ -33,6 +33,22 @@ fn a_batch_starts_a_new_step_even_when_it_continues_the_same_drag() {
     assert_eq!(s.project.name, "After batch");
 }
 
+#[test]
+fn failed_batch_restores_the_live_playback_project() {
+    let mut s = Session::default();
+    let bin_count = s.project.root.children.len();
+    let result: crate::Result<()> = s.edit_batch("Batch", |s| {
+        s.execute("file.newBin", json!({ "name": "Temporary" }))?;
+        assert_eq!(s.project.root.children.len(), bin_count + 1);
+        assert!(std::sync::Arc::ptr_eq(&s.previews.live.project().unwrap(), &s.project));
+        Err(crate::EngineError::NoSequence)
+    });
+    assert!(matches!(result, Err(crate::EngineError::NoSequence)));
+    assert_eq!(s.project.root.children.len(), bin_count);
+    let playback = s.previews.live.project().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&playback, &s.project));
+}
+
 /// The demo project with three labeled edits, then two of them undone.
 fn three_edits_two_undone() -> Session {
     let mut s = Session::default();

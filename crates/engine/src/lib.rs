@@ -1499,6 +1499,7 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
+        self.previews.live.publish_project(self.project.clone());
         self.bump();
     }
 
