@@ -81,6 +81,13 @@ For `ui.click` and `ui.drag`, omitted or null counts/steps use the defaults. Out
 non-integer values return `{"ok": false, "error": "…"}` before queuing any pointer input.
 These limits also apply to the MCP bridge's `ui_click`, `ui_drag` and `ui_control` tools.
 
+**Repeated effects.** In Effect Controls a single Move effect keeps `effectControls.move.to.x`.
+When the clip has several, each uses its zero-based index in the full effects stack, including
+intrinsic and collapsed effects. For example, `effectControls.move.instance.4.to.x` edits X at
+index 4. Its row controls use the same prefix, e.g. `effectControls.move.instance.4.to.stopwatch`,
+and its heading is `effectControls.effect.move.instance.4`. Read `ui.elements` again after adding,
+removing or reordering effects. The index addresses a slot in the current stack.
+
 **Timeline thumbnails.** `ui.set {timeline: {thumbnails}}` sets the Timeline wrench menu's Show Video
 Thumbnails: `off`, `head`, `headAndTail` or `continuous`.
 

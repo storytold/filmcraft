@@ -53,6 +53,12 @@ pub(crate) struct RowsBuild {
     pub lanes: Vec<LaneKeys>,
 }
 
+/// Keep the old automation id for a unique effect. For repeats use the command's stack
+/// index, independent of display order and whether the other copies are collapsed.
+pub(crate) fn effect_id(it: &TrackItem, idx: usize, name: &str) -> String {
+    if it.effects.iter().enumerate().any(|(i, e)| i != idx && e.effect == name) { format!("{name}.instance.{idx}") } else { name.to_owned() }
+}
+
 /// Adds the group row of every effect of `it` and the rows of its parameters to `b`.
 pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipId, it: &TrackItem, mt: Tick) {
     let mut order: Vec<usize> = (0..it.effects.len()).collect();
@@ -61,6 +67,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
     for idx in order {
         let e = &it.effects[idx];
         let Some(def) = e.def() else { continue };
+        let id = effect_id(it, idx, &e.effect);
         let separator = if def.intrinsic {
             after_fixed = true;
             false
@@ -74,7 +81,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
                 .selected(selected)
                 .separator_above(separator)
-                .automation_key(format!("effectControls.effect.{}", e.effect)),
+                .automation_key(format!("effectControls.effect.{id}")),
         );
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
@@ -102,7 +109,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.infos.push(
                 PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), crate::i18n::t(group).to_owned())
                     .depth(1)
-                    .automation_key(format!("effectControls.{}.group.{}", e.effect, pd.id)),
+                    .automation_key(format!("effectControls.{id}.group.{}", pd.id)),
             );
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
@@ -157,7 +164,7 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     .depth(if pd.group.is_some() { 2 } else { 1 })
     .enabled(enabled)
     .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
-    .automation_key(format!("effectControls.{}.{pkey}", e.effect));
+    .automation_key(format!("effectControls.{}.{pkey}", effect_id(it, idx, &e.effect)));
     b.infos.push(row);
     b.content.push(content);
     b.lanes.push(super::keys::lane_keys(clip, it, idx, mask, pd.id, param));
@@ -186,7 +193,9 @@ pub(crate) fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: 
     use craft::ui::buttons::Button;
     use craft::ui::contract::{Props as _, Show as _};
 
-    if Button::new(tl!("Edit…")).automation_key(format!("effectControls.effect.{effect}.edit")).show(ui).clicked() {
+    let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(clip)) else { return };
+    let id = effect_id(it, idx, effect);
+    if Button::new(tl!("Edit…")).automation_key(format!("effectControls.effect.{id}.edit")).show(ui).clicked() {
         crate::panels::audio_fx_editor::open(app, ui.ctx(), crate::panels::audio_fx_editor::FxTarget::Clip { clip: clip.0, index: idx });
     }
 }
@@ -216,24 +225,24 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut clear = false;
     let mut reset = false;
     let mut apply_preset: Option<String> = None;
-    let fx_id = effect.effect.clone();
-    let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
+    let id = effect_id(it, *idx, &effect.effect);
+    let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == effect.effect)).map(|p| p.name).collect();
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
-        save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
+        save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{id}.savePreset")).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
-        Menu::submenu_row_keyed(ui, tl!("Apply Preset"), format!("effectControls.effect.{fx_id}.applyPreset"), true, None, |ui, _| {
+        Menu::submenu_row_keyed(ui, tl!("Apply Preset"), format!("effectControls.effect.{id}.applyPreset"), true, None, |ui, _| {
             if presets.is_empty() {
                 let _ = MenuItem::new(tl!("No Presets for This Effect")).show(ui);
             }
             for name in &presets {
-                let item = MenuItem::new(crate::i18n::t(name).to_owned()).automation_key(format!("effectControls.effect.{fx_id}.applyPreset.{name}"));
+                let item = MenuItem::new(crate::i18n::t(name).to_owned()).automation_key(format!("effectControls.effect.{id}.applyPreset.{name}"));
                 if item.show(ui).ran {
                     apply_preset = Some(name.clone());
                 }
             }
         });
-        reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
+        reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{id}.resetEffect")).show(ui).ran;
         if !def.intrinsic {
             crate::menus::menu_divider(ui);
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
@@ -352,6 +361,100 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable as _;
+
+    type Panel = egui_kittest::Harness<'static, FilmcraftApp>;
+
+    fn frame(panel: &mut Panel, events: impl IntoIterator<Item = egui::Event>) {
+        panel.input_mut().events.extend(events);
+        let ctx = panel.ctx.clone();
+        crate::framework::before_input(&ctx, panel.state_mut());
+        ctx.request_repaint();
+        panel.step();
+    }
+
+    fn click(panel: &mut Panel, id: &str) {
+        let pos = panel.query_by(|node| node.author_id() == Some(id)).unwrap_or_else(|| panic!("missing {id}")).rect().center();
+        frame(panel, [egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(panel, [egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        frame(panel, []);
+    }
+
+    fn enter(panel: &mut Panel, id: &str, text: &str) {
+        click(panel, id);
+        let press = |panel: &mut Panel, key, modifiers| {
+            for pressed in [true, false] {
+                frame(panel, [egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers }]);
+            }
+        };
+        press(panel, egui::Key::A, egui::Modifiers { command: true, ctrl: true, ..Default::default() });
+        frame(panel, [egui::Event::Text(text.into())]);
+        press(panel, egui::Key::Enter, egui::Modifiers::NONE);
+    }
+
+    /// Automation must reach the second expanded copy even after the two copies trade places.
+    #[test]
+    fn repeated_effects_edit_only_the_addressed_stack_slot() {
+        let _english = crate::i18n::English::hold();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let instance = |id: &str| filmcraft_project::find_effect(id).unwrap().instance();
+        item.effects = vec![instance("motion"), instance("move")];
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let mut panel = super::super::ui_harness(egui::vec2(1600.0, 1200.0), app, |ui, app| {
+            let rect = ui.available_rect_before_wrap();
+            super::super::show(app, ui, rect);
+        });
+        frame(&mut panel, []);
+        let visible = |panel: &Panel, id: &str| panel.query_by(|node| node.author_id() == Some(id)).is_some();
+        assert!(visible(&panel, "effectControls.move.to.x"));
+        let project = std::sync::Arc::make_mut(&mut panel.state_mut().session.project);
+        project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(instance("move"));
+        let point = |panel: &Panel, index: usize| {
+            let item = panel.state().session.active_sequence().unwrap().find_item(clip).unwrap().1;
+            let p = item.effects[index].params["to"].value.as_vec2().unwrap();
+            (p.x, p.y)
+        };
+        for index in [1, 2] {
+            panel.state_mut().session.execute("masks.add", json!({"clip": clip.0, "effect": index, "shape": "ellipse"})).unwrap();
+        }
+        frame(&mut panel, []);
+        assert!(!visible(&panel, "effectControls.move.to.x"));
+        assert!(visible(&panel, "effectControls.motion.scale"));
+        for index in [1, 2] {
+            let base = format!("effectControls.move.instance.{index}");
+            for suffix in ["to.x", "to.y", "to.stopwatch", "to.reset", "mask0.feather.stopwatch"] {
+                assert!(visible(&panel, &format!("{base}.{suffix}")), "{base}.{suffix}");
+            }
+        }
+        enter(&mut panel, "effectControls.move.instance.2.to.x", "25");
+        assert_eq!(point(&panel, 1), (0.0, 0.0));
+        assert_eq!(point(&panel, 2), (25.0, 0.0));
+        // Rebuild the panel with the edited copy first. The same address must now edit its neighbour.
+        let project = std::sync::Arc::make_mut(&mut panel.state_mut().session.project);
+        project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.swap(1, 2);
+        frame(&mut panel, []);
+        enter(&mut panel, "effectControls.move.instance.2.to.y", "37");
+        assert_eq!(point(&panel, 1), (25.0, 0.0));
+        assert_eq!(point(&panel, 2), (0.0, 37.0));
+        click(&mut panel, "effectControls.move.instance.2.to.reset");
+        assert_eq!(point(&panel, 1), (25.0, 0.0));
+        assert_eq!(point(&panel, 2), (0.0, 0.0));
+        click(&mut panel, "effectControls.move.instance.2.to.stopwatch");
+        let item = panel.state().session.active_sequence().unwrap().find_item(clip).unwrap().1;
+        assert!(!item.effects[1].params["to"].is_animated());
+        assert!(item.effects[2].params["to"].is_animated());
+        panel.state_mut().ui.collapsed_fx.push(format!("{}:1", clip.0));
+        frame(&mut panel, []);
+        assert!(visible(&panel, "effectControls.move.instance.2.to.x"));
+        assert!(!visible(&panel, "effectControls.move.instance.1.to.x"));
+    }
 
     #[test]
     fn old_vr_gradients_keep_inactive_points_visible_and_protect_their_keys() {
