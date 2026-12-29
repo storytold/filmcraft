@@ -497,7 +497,7 @@ fn edit_layers(s: &mut Session, label: &str, param: &'static str, text_only: boo
     let n = s.edit_sequence(label, |q, _, _| {
         let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(it.playhead_edit_time(tl, rate));
+        let (mt, tail) = crate::graphics::edit_time(it, None, tl, rate);
         let mut n = 0;
         for ei in &layers {
             let Some(e) = it.effects.get_mut(*ei) else { continue };
@@ -506,6 +506,7 @@ fn edit_layers(s: &mut Session, label: &str, param: &'static str, text_only: boo
             }
             let Some(p) = e.params.get_mut(param) else { continue };
             if let Some(v) = f(&p.value_at(mt)) {
+                crate::commands::move_tail_key_to(p, mt, tail);
                 p.set_at(mt, v);
                 n += 1;
             }
@@ -559,10 +560,11 @@ fn nudge_object(s: &mut Session, dx: f64, dy: f64) -> Result<Value> {
         let rate = q.settings.frame_rate;
         for c in &clips {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
-            let mt = it.source_time_at(it.playhead_edit_time(tl, rate));
+            let (mt, tail) = crate::graphics::edit_time(it, None, tl, rate);
             if let Some(p) = it.effect_mut("motion").and_then(|e| e.param_mut("position"))
                 && let Some(v) = shift(&p.value_at(mt))
             {
+                crate::commands::move_tail_key_to(p, mt, tail);
                 p.set_at(mt, v);
             }
         }

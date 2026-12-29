@@ -530,11 +530,17 @@ fn apply_ultra_key_setting(e: &mut filmcraft_project::EffectInstance, pid: &str,
     }
 }
 
-/// With no explicit time, an edit on the clip's last frame (the playhead at or past the out point)
-/// stands for the whole last frame: the media time of the clip's last tick, the other end of the
-/// span a key saved there (before the frame mapping, `end - 1`) can sit in. `None` anywhere else.
-fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
-    (at.is_none() && it.duration > Tick::ZERO && t_edit == it.playhead_edit_time(it.end(), rate)).then(|| it.effect_time_at(it.end() - Tick(1)))
+/// Whether an edit at timeline time `t_edit`, with no explicit time `at`, is on the clip's last
+/// frame (the playhead on that frame or past the out point). It then stands for the whole frame.
+pub(crate) fn on_last_frame(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> bool {
+    at.is_none() && it.duration > Tick::ZERO && t_edit == it.playhead_edit_time(it.end(), rate)
+}
+
+/// On the clip's last frame ([`on_last_frame`]), the media time of the clip's last tick: the other
+/// end of the span a key saved there (before the frame mapping, `end - 1`) can sit in. `None`
+/// anywhere else.
+pub(crate) fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    on_last_frame(it, at, t_edit, rate).then(|| it.effect_time_at(it.end() - Tick(1)))
 }
 
 /// Before a value edit at `mt` on the clip's last frame: a key of `prm` between `mt` and `tail` (the
@@ -542,8 +548,9 @@ fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Ti
 /// moves to `mt` (keeping its interpolation) and the edit replaces it there instead of adding a
 /// second one less than a frame away. The panels read the value at `mt`, so with the key there they
 /// show the value that was written, not a blend with the key before it. A key already at `mt` stays.
-fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<Tick>) {
-    let Some(tail) = tail else { return };
+/// Returns whether a key moved.
+pub(crate) fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<Tick>) -> bool {
+    let Some(tail) = tail else { return false };
     let (lo, hi) = if mt <= tail { (mt, tail) } else { (tail, mt) };
     if let Some(k) = prm.keyframes.iter_mut().filter(|k| (lo..=hi).contains(&k.time)).min_by_key(|k| k.time.0.abs_diff(mt.0))
         && k.time != mt
@@ -551,7 +558,9 @@ fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<T
         // only keys between `lo` and `hi` can be crossed, and the others between them keep their order
         k.time = mt;
         prm.keyframes.sort_by_key(|k| k.time);
+        return true;
     }
+    false
 }
 
 /// What `effects.setParam` does to each clip in `with` (#4603).
@@ -4438,9 +4447,10 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Reset Effect", |q, _, _| {
                 let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(it.playhead_edit_time(ph, rate));
+                let t_edit = it.playhead_edit_time(ph, rate);
+                let (mt, tail) = (it.effect_time_at(t_edit), tail_end_time(it, None, t_edit, rate));
                 if let Some(e) = it.effects.get_mut(idx) {
-                    reset_params(e, None, frame, source, mt);
+                    reset_params(e, None, frame, source, mt, tail);
                 }
                 Ok(())
             })?;
@@ -4462,14 +4472,15 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Reset Parameter", |q, _, _| {
                 let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(it.playhead_edit_time(ph, rate));
+                let t_edit = it.playhead_edit_time(ph, rate);
+                let (mt, tail) = (it.effect_time_at(t_edit), tail_end_time(it, None, t_edit, rate));
                 let e = match &eff {
                     Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                     Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
-                if !reset_params(e, Some(&pid), frame, source, mt) {
+                if !reset_params(e, Some(&pid), frame, source, mt, tail) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
                 }
                 Ok(())
@@ -4836,10 +4847,11 @@ fn build() -> Vec<CommandSpec> {
 
 /// Put `e`'s parameters (all of them, or only `only`) back to their defaults, as Premiere's reset
 /// buttons do: a parameter that is not animated gets its default as its static value, and an
-/// animated one keeps its keyframes and gets the default as a keyframe at media time `mt`.
+/// animated one keeps its keyframes and gets the default as a keyframe at media time `mt` (on the
+/// clip's last frame, `tail` also names a key to replace, see [`move_tail_key_to`]).
 /// Masks are left alone. Returns whether any parameter was reset. "Auto" points are centred as
 /// when the effect was added: a standard effect's in the clip's `source` picture it runs on.
-fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
+fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick, tail: Option<Tick>) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
     if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
@@ -4865,7 +4877,10 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
         }
         any = true;
         match e.params.get_mut(&id) {
-            Some(old) if old.is_animated() => old.set_at(mt, prm.value),
+            Some(old) if old.is_animated() => {
+                move_tail_key_to(old, mt, tail);
+                old.set_at(mt, prm.value);
+            }
             _ => {
                 e.params.insert(id, prm);
             }
@@ -4900,7 +4915,8 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
 /// the playhead fallback is held on the clip's last frame (`TrackItem::playhead_edit_time`). `add` replies `{added, mediaTime}`:
 /// whether it added the keyframe or (it is a toggle) removed the one there, and the media time of
-/// that keyframe. `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
+/// that keyframe. On the clip's last frame, adding beside a key saved on the last tick moves that key
+/// to the frame's start instead (also `added`). `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
 fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let c = clip_p(p, "clip").ok_or_else(|| bad("keyframe", "need `clip`"))?;
     let pid = str_p(p, "param").ok_or_else(|| bad("keyframe", "need `param`"))?.to_string();
@@ -4925,7 +4941,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         let mut reply = Value::Null;
         let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-        let mt_now = it.effect_time_at(at.unwrap_or_else(|| it.playhead_edit_time(playhead, rate)));
+        let t_edit = at.unwrap_or_else(|| it.playhead_edit_time(playhead, rate));
+        let (mt_now, tail) = (it.effect_time_at(t_edit), tail_end_time(it, at, t_edit, rate));
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4945,13 +4962,18 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
+                // a key saved on the last tick is this frame's key: it comes to where the panels read
+                let moved = move_tail_key_to(prm, mt_now, tail);
                 // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
                 if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
                 }
-                let added = !prm.remove_keyframe_at(mt_now);
+                // Fill Alpha takes no keys, so a moved one is toggled off like any other
+                let added = (moved && !fill_alpha) || !prm.remove_keyframe_at(mt_now);
                 if added {
-                    prm.add_keyframe(mt_now);
+                    if !moved {
+                        prm.add_keyframe(mt_now);
+                    }
                     let value = p.get("value");
                     let interp = str_p(p, "interp").map(parse_interpolation);
                     if (value.is_some() || interp.is_some())

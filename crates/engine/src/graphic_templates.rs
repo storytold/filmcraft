@@ -292,7 +292,6 @@ fn mt_at_playhead(s: &Session, it: &TrackItem) -> Tick {
 fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, Value>, merge: Option<&str>) -> Result<usize> {
     let it = clip_item(s, clip)?;
     let link = it.graphic.as_ref().and_then(|m| m.template.clone()).ok_or_else(|| bad("graphics.template.set", "the graphic was not made from a template"))?;
-    let tl = s.playhead().clamp(it.start, it.end() - Tick(1));
     let mut n = 0;
     for (k, v) in values {
         let c = link
@@ -324,7 +323,7 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
                 props.insert(c.param.clone(), v.clone());
             }
         }
-        set_props(s, clip, ei, &props, tl, "Change Template Property", merge)?;
+        set_props(s, clip, ei, &props, None, "Change Template Property", merge)?;
         n += 1;
     }
     Ok(n)

@@ -434,6 +434,35 @@ fn a_value_edited_after_the_stopwatch_on_the_out_point_replaces_its_key() {
     }
 }
 
+/// #4817: with the playhead past the out point, Reset, Add Keyframe and Nudge also replace a key
+/// saved on the last tick rather than adding a second one inside the last frame.
+#[test]
+fn other_edits_past_the_out_point_replace_a_key_saved_on_the_last_tick() {
+    let mut s = demo();
+    let a = v1(&s)[0].clone();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let last_tick = a.end() - Tick(1);
+    let (tail, mt) = (a.effect_time_at(last_tick), a.effect_time_at(rate.snap(last_tick)));
+    for param in ["scale", "position"] {
+        s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": param, "time": last_tick.0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": (a.end() + rate.tick_of(3)).0})).unwrap();
+    select(&mut s, &[a.id.0]);
+    let index = a.effects.iter().position(|e| e.effect == "motion").unwrap();
+    let times = |s: &Session, param: &str| clip(s, a.id.0).effect("motion").unwrap().param(param).unwrap().keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+    assert_eq!(times(&s, "scale"), vec![tail]);
+    for (command, params, param) in [
+        ("effects.reset", json!({"clip": a.id.0, "index": index}), "scale"),
+        ("effects.resetParam", json!({"clip": a.id.0, "effect": "motion", "param": "scale"}), "scale"),
+        ("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale"}), "scale"),
+        ("graphics.nudgeRight", json!({}), "position"),
+    ] {
+        s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert_eq!(times(&s, param), vec![mt], "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// #4817: an indexed `effects.setParam` with `with` matches the primary effect's identity and
 /// instance occurrence on each companion and reads drag baselines using that same mapping.
 #[test]
