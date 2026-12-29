@@ -670,6 +670,42 @@ fn an_unchanged_sequence_watch_preserves_the_user_start_timecode() {
 }
 
 #[test]
+fn reopening_preserves_the_saved_sequence_timecode_only_for_the_same_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "timecode_", &[1, 2, 3], "bmp");
+    let document = dir.path().join("timecode.fcproj");
+    let mut s = Session::default();
+    let (item, saved_read) = save_proxied_sequence(&mut s, &paths[0], &document);
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 100})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+
+    let media = |session: &Session| session.project.item(item).unwrap().as_media().unwrap().clone();
+    let mut unchanged = Session::default();
+    unchanged.execute("file.open", json!({"path": document})).unwrap();
+    assert_eq!(media(&unchanged).info.start_timecode, Some(100));
+    finish_scan_without_installing(&mut unchanged);
+    assert_eq!(unchanged.poll_media_scan().unwrap().unwrap()["refreshed"], json!([item.0]));
+    assert_eq!(media(&unchanged).info.start_timecode, Some(100));
+    drop(unchanged);
+
+    write_stamped_frame(&paths[2], 200, 20);
+    let mut changed = Session::default();
+    changed.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    changed.execute("file.open", json!({"path": document})).unwrap();
+    crate::proxies_tests::reads_landed(&mut changed);
+    let before_scan = media(&changed);
+    let verified_stamp = before_scan.last_read.as_ref().unwrap().sequence_stamp_v2.expect("verification read proved the changed sequence");
+    assert_ne!(Some(verified_stamp), saved_read.sequence_stamp_v2);
+    assert_eq!(before_scan.info.start_timecode, Some(100), "proxy verification does not install source info");
+    finish_scan_without_installing(&mut changed);
+    assert_eq!(changed.poll_media_scan().unwrap().unwrap()["refreshed"], json!([item.0]));
+    assert!(media(&changed).info.start_timecode.is_none(), "a real change still takes the file's timecode");
+    assert!(media(&changed).proxy_is_stale());
+    assert_eq!(red_at(&changed, item, 2), 200);
+}
+
+#[test]
 fn an_unchanged_failed_sequence_is_retried_only_on_request_or_new_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let paths = write_frames(dir.path(), "corrupt_", &[1, 2], "bmp");

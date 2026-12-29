@@ -158,6 +158,9 @@ pub struct Seen {
     failed_sequence: Option<SequenceLook>,
     /// Observations paired with installed per-item source info. A proxy read cannot advance these.
     installed_sequences: HashMap<ItemId, InstalledSequence>,
+    /// Records from the saved document, kept until the first successful watcher open.
+    /// A proxy verification may replace an item's `last_read` before that open.
+    saved_sequence_reads: HashMap<ItemId, FileRecord>,
     /// The latest read of the file at the path, whole: every read of an item's file puts its
     /// record here as well as in the item. Kept while the project is open, whether or not an item
     /// names the path now, as its history can bring back any path.
@@ -169,6 +172,7 @@ impl Seen {
     fn note_sequence_check(&mut self, check: SequenceCheck, items: &[(ItemId, &MediaClip)], project: &Project, retry_failed_sequences: bool) -> bool {
         let look = check.look;
         self.installed_sequences.retain(|id, _| project.items.contains_key(id));
+        self.saved_sequence_reads.retain(|id, _| project.items.contains_key(id));
         if self.failed_sequence == Some(look) {
             // Metadata still describes a failed open and cannot prove a proxy.
             self.sequence_check = Some(SequenceCheck { look: SequenceLook::Unavailable(look.first_stamp()), ..check });
@@ -189,6 +193,20 @@ impl Seen {
         }
         self.sequence_check = Some(check);
         reopen
+    }
+
+    fn install_sequence(&mut self, item: ItemId, slots: ImageSequenceObservation, record: &FileRecord, previous: &MediaInfo, info: &mut MediaInfo) {
+        // The first watcher open reconciles the actual source even if a proxy read already
+        // updated its record. Keep the saved start only when the file and its timing agree.
+        if let Some(saved) = self.saved_sequence_reads.remove(&item)
+            && saved.describes(record)
+            && previous.duration == info.duration
+            && previous.video == info.video
+            && previous.drop_frame_timecode == info.drop_frame_timecode
+        {
+            info.start_timecode = previous.start_timecode;
+        }
+        self.installed_sequences.insert(item, InstalledSequence::new(slots, info));
     }
 }
 
@@ -472,6 +490,7 @@ impl Session {
             && let Some(path) = MediaPath::of(m)
         {
             let seen = self.media_stamps.entry(path).or_default();
+            seen.saved_sequence_reads.remove(&item);
             seen.installed_sequences.insert(item, InstalledSequence::new(slots, &m.info));
             seen.failed_sequence = None;
         }
@@ -647,7 +666,7 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, record, src, sequence) in fresh {
+        for (id, path, mut info, record, src, sequence) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
                 if let Some(slots) = sequence {
                     let seen = self.media_stamps.entry(path.clone()).or_default();
@@ -656,7 +675,7 @@ impl Session {
                         seen.sequence_check = Some(SequenceCheck { look: SequenceLook::Observed(slots, record.stamp), read_requests });
                         seen.failed_sequence = None;
                     }
-                    seen.installed_sequences.insert(id, InstalledSequence::new(slots, &info));
+                    seen.install_sequence(id, slots, &record, &m.info, &mut info);
                 }
                 m.info = info;
                 // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
@@ -846,17 +865,20 @@ impl Session {
     /// copies didn't keep their times isn't read whole there. A path the pool doesn't follow (one
     /// stored on another computer) is never looked at, so it keeps no read either.
     pub(crate) fn note_saved_reads(&mut self, items: &[ItemId]) {
-        let saved: Vec<ItemId> = items
-            .iter()
-            .copied()
-            .filter(|&id| {
-                let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return false };
-                let (MediaRef::File { path }, Some(read)) = (&m.media, &m.last_read) else { return false };
-                let Ok(file) = self.media.follow(path) else { return false };
-                stamp(&*self.services, &file).is_none() || crate::doc_path::spelled_out(&file) == read.file
-            })
-            .collect();
-        self.note_reads(&saved);
+        for &id in items {
+            let Some(m) = self.project.item(id).and_then(|item| item.as_media()) else { continue };
+            let (Some(path), Some(read)) = (MediaPath::of(m), &m.last_read) else { continue };
+            let Ok(file) = self.media.follow(&path.path) else { continue };
+            if stamp(&*self.services, &file).is_some() && crate::doc_path::spelled_out(&file) != read.file {
+                continue;
+            }
+            let sequence = path.sequence;
+            let seen = self.media_stamps.entry(path).or_default();
+            if sequence && read.current_sequence_stamp().is_some() {
+                seen.saved_sequence_reads.insert(id, read.clone());
+            }
+            seen.read = Some(read.clone());
+        }
     }
 
     /// Keep each of `reads`, a read of the file a path names, as the latest read at that path. An
