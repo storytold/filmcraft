@@ -759,6 +759,163 @@ fn track_matte_uses_the_other_tracks_alpha_and_luma() {
     assert!(close(o.get(1, 1)[3], 1.0, 1e-3) && close(o.get(6, 1)[3], 0.0, 1e-4));
 }
 
+/// Half key colour, half a warm foreground; the alpha of a pixel in each half after Ultra Key.
+fn ultra_halves(key: [f32; 3], screen: [f32; 3], tweak: impl Fn(&mut EffectInstance)) -> (f32, f32) {
+    let mut img = solid(8, 2, screen);
+    let fg = dec([0.7, 0.45, 0.3]);
+    for x in 4..8 {
+        for y in 0..2 {
+            img.px[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].copy_from_slice(&[fg[0], fg[1], fg[2], 1.0]);
+        }
+    }
+    let mut e = inst("ultra_key");
+    set(&mut e, "key_color", ParamValue::Color([key[0], key[1], key[2], 1.0]));
+    tweak(&mut e);
+    let o = run("ultra_key", &e, &img, &cx());
+    (o.get(1, 0)[3], o.get(6, 0)[3])
+}
+
+/// #3618: with Setting at Custom, where a changed slider puts it, the sliders drive the matte, and
+/// a blue or neutral key colour keys out its half.
+#[test]
+fn ultra_key_sliders_and_key_colours() {
+    let green = [0.0, 0.8, 0.2];
+    let custom = |e: &mut EffectInstance, id: &str, v: f64| {
+        set(e, "setting", ParamValue::Choice(3));
+        setf(e, id, v);
+    };
+    let at = |tol: f64| ultra_halves(green, green, |e| custom(e, "tolerance", tol));
+    // a screen a little off the key colour: Tolerance decides whether it keys
+    let off = |tol: f64| ultra_halves(green, [0.45, 0.65, 0.3], |e| custom(e, "tolerance", tol));
+    assert!(at(0.0).0 < 0.05 && at(100.0).0 < 0.05);
+    assert!((off(0.0).0 - off(100.0).0).abs() > 0.2, "Tolerance did nothing: {:?} {:?}", off(0.0), off(100.0));
+    // Transparency changes the matte too
+    let tr = |v: f64| ultra_halves(green, [0.45, 0.65, 0.3], |e| custom(e, "transparency", v)).0;
+    assert!((tr(0.0) - tr(100.0)).abs() > 0.05, "Transparency did nothing");
+    // an untouched Aggressive Setting still applies its preset
+    let (s_def, _) = ultra_halves(green, [0.45, 0.65, 0.3], |_| {});
+    let (s_ag, _) = ultra_halves(green, [0.45, 0.65, 0.3], |e| set(e, "setting", ParamValue::Choice(2)));
+    assert!((s_def - s_ag).abs() > 1e-4);
+    // the Setting command writes Aggressive's values into the sliders, and a changed slider sets
+    // Custom: from then on they are the user's, including an edit back to the Default's value and
+    // edits of every differing slider
+    let written = |edit: &dyn Fn(&mut EffectInstance)| {
+        ultra_halves(green, [0.45, 0.65, 0.3], |e| {
+            set(e, "setting", ParamValue::Choice(3));
+            for (id, v) in filmcraft_project::effect::ultra_key_setting(2).unwrap() {
+                setf(e, id, *v);
+            }
+            edit(e);
+        })
+        .0
+    };
+    let aggressive = written(&|_| {});
+    assert!((written(&|e| setf(e, "tolerance", 50.0)) - aggressive).abs() > 0.05, "Tolerance 50 after the Setting command is honoured");
+    let all_edited = written(&|e| {
+        for (id, v) in filmcraft_project::effect::ultra_key_setting(2).unwrap() {
+            setf(e, id, if *v == 90.0 { 50.0 } else { *v + 1.0 });
+        }
+    });
+    assert!((all_edited - aggressive).abs() > 1e-4, "every edited slider is honoured, none snaps back to the preset");
+    // blue and grey keys remove their half and keep the foreground
+    for key in [[0.0, 0.2, 0.9], [0.5, 0.5, 0.5]] {
+        let (screen, fg) = ultra_halves(key, key, |_| {});
+        assert!(screen < 0.05 && fg > 0.95, "key {key:?}: screen {screen} fg {fg}");
+    }
+}
+
+/// A project that only names a ready Setting, or stores other slider values under it, renders the
+/// Setting's values; a slider with keyframes follows them, and the others stay at the Setting's.
+#[test]
+fn ultra_key_setting_stands_for_the_sliders_without_keyframes() {
+    let green = [0.0, 0.8, 0.2];
+    let screen = [0.45, 0.65, 0.3];
+    let alpha = |tweak: &dyn Fn(&mut EffectInstance)| ultra_halves(green, screen, |e| tweak(e)).0;
+    for setting in 0..3 {
+        let rows = filmcraft_project::effect::ultra_key_setting(setting).unwrap();
+        let written = |e: &mut EffectInstance, custom: u32| {
+            set(e, "setting", ParamValue::Choice(custom));
+            for (id, v) in rows {
+                setf(e, id, *v);
+            }
+        };
+        let shown = alpha(&|e| written(e, 3));
+        assert_eq!(alpha(&|e| set(e, "setting", ParamValue::Choice(setting))), shown, "Setting {setting} only named");
+        let stale = |e: &mut EffectInstance| {
+            set(e, "setting", ParamValue::Choice(setting));
+            for (id, _) in rows {
+                setf(e, id, 1.0);
+            }
+        };
+        assert_eq!(alpha(&stale), shown, "other values stored under Setting {setting}");
+        let keyed = alpha(&|e| {
+            stale(e);
+            e.params.get_mut("tolerance").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(100.0));
+        });
+        let tolerance_100 = alpha(&|e| {
+            written(e, 3);
+            setf(e, "tolerance", 100.0);
+        });
+        assert_eq!(keyed, tolerance_100, "keyframes under Setting {setting}");
+        assert_ne!(keyed, shown, "keyframes do nothing under Setting {setting}");
+    }
+}
+
+/// #3618 review: the neutral-key matte blends into the chroma matte across a band, so the alpha of
+/// a pixel is continuous in the key colour (an animated key colour does not flicker), while a
+/// clearly grey or clearly coloured key keeps its matte.
+#[test]
+fn ultra_key_matte_is_continuous_across_the_neutral_boundary() {
+    let alpha = |r: f32| {
+        let mut img = solid(2, 1, [0.5, 0.5, 0.5]);
+        let mut e = inst("ultra_key");
+        set(&mut e, "key_color", ParamValue::Color([r, 0.5, 0.5, 1.0]));
+        let o = run("ultra_key", &e, &img.clone(), &cx());
+        img.px.clear();
+        o.get(0, 0)[3]
+    };
+    let mut prev = alpha(0.5);
+    let mut worst = 0.0f32;
+    for i in 1..=80 {
+        let a = alpha(0.5 + i as f32 * 0.0005);
+        worst = worst.max((a - prev).abs());
+        prev = a;
+    }
+    assert!(worst < 0.15, "alpha jumps by {worst} for a 0.0005 change of the key colour");
+    assert!(alpha(0.5) < 0.05, "a grey key keys the grey pixel");
+    // inside the band the matte is a mix of the two
+    let inside = alpha(0.525);
+    assert!(inside > 0.05 && inside < 0.95, "a nearly grey key: {inside}");
+}
+
+/// #3618 review: a neutral key colour has no screen tint, so spill suppression leaves the kept
+/// foreground alone. Under a green key it still acts, and it fades out across the same band.
+#[test]
+fn ultra_key_suppresses_no_spill_for_a_neutral_key_colour() {
+    let foreground = [0.2, 0.6, 0.3];
+    // the Colour output: the foreground's colour after spill suppression, whatever its alpha
+    let colour = |key: [f32; 3]| {
+        let mut e = inst("ultra_key");
+        set(&mut e, "key_color", ParamValue::Color([key[0], key[1], key[2], 1.0]));
+        set(&mut e, "output", ParamValue::Choice(2));
+        let p = run("ultra_key", &e, &solid(2, 1, foreground), &cx()).get(0, 0);
+        [p[0], p[1], p[2]]
+    };
+    let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let untouched = dec(foreground);
+    for key in [[0.5, 0.5, 0.5], [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]] {
+        let out = colour(key);
+        assert!(apart(out, untouched) < 1e-4, "key {key:?} changes the foreground: {out:?}");
+    }
+    let green = colour([0.0, 0.8, 0.2]);
+    assert!(apart(green, untouched) > 0.02, "a green key still suppresses spill: {green:?}");
+    // from a grey key to one with a clear green tint, in small steps
+    let ramp: Vec<_> = (0..=80).map(|i| colour([0.5, 0.5 + i as f32 * 0.0005, 0.5])).collect();
+    let total = apart(ramp[0], ramp[80]);
+    let worst = ramp.windows(2).map(|w| apart(w[0], w[1])).fold(0.0f32, f32::max);
+    assert!(worst < total / 8.0, "spill suppression jumps by {worst} of {total}");
+}
+
 /// 4-Color Gradient has a position for each colour (#3682); the old fixed ones are the defaults.
 #[test]
 fn four_color_gradient_points_default_to_the_old_positions_and_move() {

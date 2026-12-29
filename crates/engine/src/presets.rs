@@ -688,6 +688,20 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         e.essential = false;
         // a preset file never carries a clip-specific analysis
         crate::stabilizer::clear_analysis(e);
+        if mode.is_none() {
+            // without keyframes a slider stands still, and a ready Ultra Key Setting would render its own value for it.
+            // Automation can key Setting itself. The renderer shows the stored Setting whatever its keys say, so they are
+            // dropped first: the pass below would take a key's value and could bring a ready preset back
+            if e.effect == "ultra_key"
+                && let Some(setting) = e.params.get_mut("setting")
+            {
+                setting.keyframes.clear();
+            }
+            let animated: Vec<String> = e.params.iter().filter(|(_, p)| p.is_animated()).map(|(id, _)| id.clone()).collect();
+            for id in &animated {
+                crate::commands::leave_ultra_key_preset(e, id);
+            }
+        }
         for p in params_mut(e) {
             match mode {
                 None => {
