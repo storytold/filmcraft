@@ -52,9 +52,11 @@ with neither flag, nothing is confined. While confined:
   final file names after the check, so any name there could be used. A write that would have to
   look at over a million files and folders this way is refused too.
 - Headless sessions enforce the read root when footage is opened, so footage inside the write root
-  but outside the read root fails to open and `media.status` reports it as `unreadable` once an open
-  fails (before an open, it reports `online`). `media.findMissing` can still omit that footage even
-  after the failed open, because its existence check accepts either root (via `file_size`).
+  but outside the read root fails to open. `media.status` reports `unreadable` when a normal
+  media-source open records the failure, and remains `online` before that or when a failed open does
+  not set the offline status (for example, opening the original only for audio behind a proxy with
+  fewer audio streams). `media.findMissing` can still omit that footage even after the failed open,
+  because its existence check accepts either root (via `file_size`).
 - Window modes (`live` connected to the open app, or `--bridge`) enforce the command checks before
   each command reaches the app, and refuse the UI-driving tools (`ui_click`, `ui_drag`, `ui_key`,
   `ui_type`, `ui_control`), since they could drive the app's file dialogs past the roots. The app
