@@ -60,6 +60,9 @@ fn relink_rescales_source_points_and_masks_and_undo_restores_them() {
     make_movie(&old, DemoScene::Aurora, W, H, 12);
     make_movie(&new, DemoScene::Aurora, W * 2, H * 2, 12);
     let (mut s, items, seq) = session_with(&[&old]);
+    // A saved project from before the witness field can still verify the original on disk.
+    let media = std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap();
+    media.probed_video_size = None;
     let clip = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
     let motion = clip.effect_mut("motion").unwrap();
     motion.param_mut("anchor").unwrap().value = ParamValue::Vec2(Vec2::new(40.0, 20.0));
@@ -125,6 +128,36 @@ fn relink_rescales_source_points_and_masks_and_undo_restores_them() {
 }
 
 #[test]
+fn relink_scales_effect_points_when_the_probed_original_is_missing_after_reopen() {
+    let root = tmp_dir("relink-probed-missing-original");
+    std::fs::create_dir_all(&root).unwrap();
+    let original = root.join("original.mov");
+    let replacement = root.join("replacement.mov");
+    make_movie(&original, DemoScene::Aurora, W, H, 12);
+    make_movie(&replacement, DemoScene::Aurora, W * 2, H * 2, 12);
+    let (mut s, items, seq) = session_with(&[&original]);
+    let item = items[0];
+    let clip = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+    let mut effect = find_effect("spherize").unwrap().instance();
+    effect.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(50.0, 25.0));
+    effect.masks.push(Mask::new("mask", MaskPath::rect(10.0, 20.0, 40.0, 60.0)));
+    clip.effects.push(effect);
+
+    let path = root.join("measured.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    drop(s);
+    std::fs::remove_file(&original).unwrap();
+    let mut s = open(&path);
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().probed_video_size, Some((W, H)));
+    s.execute("media.relink", json!({"item": item.0, "path": replacement.to_string_lossy(), "force": true, "relinkOthers": false})).unwrap();
+    assert_eq!(s.project.source_size(item), Some((W * 2, H * 2)));
+    let effect = s.project.sequence(seq).unwrap().video_tracks[0].items[0].effect("spherize").unwrap();
+    assert_eq!(effect.param("center").unwrap().value, ParamValue::Vec2(Vec2::new(100.0, 50.0)));
+    assert_eq!(effect.masks[0].path.value, ParamValue::Path(MaskPath::rect(20.0, 40.0, 80.0, 120.0)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn relink_after_undo_keeps_effect_points_when_only_the_placeholder_size_is_known() {
     let root = tmp_dir("relink-placeholder-read");
     std::fs::create_dir_all(&root).unwrap();
@@ -165,6 +198,7 @@ fn relink_after_undo_keeps_effect_points_when_only_the_placeholder_size_is_known
     let restored = s.project.item(item).unwrap().as_media().unwrap();
     assert!(restored.identity.is_none());
     assert!(!restored.offline);
+    assert!(restored.probed_video_size.is_none());
     assert_eq!(restored.info.video.as_ref().unwrap().codec, "h264");
     assert_eq!(restored.last_read.as_ref(), Some(&read));
     // The relink candidate differs from the last recorded movie, so the old path must be probed.

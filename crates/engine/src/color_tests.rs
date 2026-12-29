@@ -241,6 +241,7 @@ fn export_mxf(path: &std::path::Path, pipeline: filmcraft_color::ColorPipeline) 
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     };
     let mut p = Project::new("fixture");
     let item = p.add_item("matte", Label::Iris, ItemKind::Media(Box::new(clip)), None);

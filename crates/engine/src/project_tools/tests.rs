@@ -685,6 +685,7 @@ fn make_ntsc_mxf(path: &std::path::Path, start: i64, drop_frame: bool) {
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     };
     let mut p = Project::new("fixture");
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);

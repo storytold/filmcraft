@@ -34,6 +34,7 @@ fn media(p: &mut Project, map: &mut SourceMap, g: GeneratorSource) -> ItemId {
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         None,
     );

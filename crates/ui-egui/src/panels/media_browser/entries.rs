@@ -48,6 +48,7 @@ fn preview_item(
                         proxy_made_from: None,
                         identity: None,
                         last_read: None,
+                        probed_video_size: None,
                     })),
                     metadata: Default::default(),
                     created: 0,

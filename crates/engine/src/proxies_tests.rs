@@ -609,6 +609,7 @@ fn make_mxf(path: &std::path::Path, rate: filmcraft_time::FrameRate, start: i64,
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     };
     let mut p = Project::new("fixture");
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
@@ -811,6 +812,7 @@ fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         };
         let mut p = Project::new("timed");
         let item = p.add_item("timed", Label::Iris, ItemKind::Media(Box::new(clip)), None);

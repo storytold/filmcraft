@@ -38,6 +38,7 @@ fn project_in(w: u32, h: u32, frames: i64, color: filmcraft_color::ColorPipeline
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         None,
     );

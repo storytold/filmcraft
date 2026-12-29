@@ -19,6 +19,7 @@ pub(crate) fn add_generator_clip(p: &mut Project, name: &str, src: &GeneratorSou
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         None,
     )

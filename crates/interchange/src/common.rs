@@ -365,6 +365,7 @@ pub(crate) fn media_clip(media: MediaRef, info: MediaInfo) -> MediaClip {
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     }
 }
 
@@ -952,6 +953,7 @@ mod tests {
                 proxy_made_from: None,
                 identity: None,
                 last_read: None,
+                probed_video_size: None,
             })),
             None,
         );

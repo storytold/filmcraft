@@ -138,7 +138,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
             let rate = info.video.as_ref().map(|v| v.frame_rate);
             if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
-                m.info = info;
+                m.set_probed_info(info);
                 m.offline = false;
                 m.identity = record.identity;
                 m.last_read = Some(record);

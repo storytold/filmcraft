@@ -1165,6 +1165,7 @@ fn import_source(
     {
         v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
     }
+    let probed_video_size = info.video.as_ref().map(|v| (v.width, v.height)).filter(|&(width, height)| width > 0 && height > 0);
     let path_s = path.to_string();
     s.media.allow(path);
     let id = s.edit(&format!("Import {name}"), |p, _| {
@@ -1183,6 +1184,7 @@ fn import_source(
                 proxy_made_from: None,
                 identity: record.identity,
                 last_read: Some(record),
+                probed_video_size,
             })),
             bin,
         );

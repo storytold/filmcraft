@@ -127,6 +127,7 @@ fn importing_a_project_remaps_the_editable_relationships_between_sequences_and_a
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         Some(bin),
     );
@@ -398,6 +399,7 @@ fn file_media(path: &str) -> ItemKind {
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     }))
 }
 

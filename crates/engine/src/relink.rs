@@ -403,7 +403,7 @@ fn standard_point_parameters(effect: &EffectInstance) -> impl Iterator<Item = &'
 
 /// Keep source-space effect geometry in the same relative place and size when media item `item`
 /// changes dimensions. Motion Anchor and Transform's Position and Anchor scale per axis. Other
-/// standard-effect points scale only when a probe of the old source confirms its dimensions. Motion
+/// standard-effect points scale only with measured dimensions of the old source. Motion
 /// Position is sequence-space and Scale is relative, so neither changes. Mask
 /// path geometry scales per axis.
 /// Scalar mask feather/expansion follow the renderer's width-derived clip-pixel scale. Static
@@ -452,16 +452,20 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
 fn confirmed_original_size(s: &Session, plan: &Plan) -> Option<(u32, u32)> {
     let media = s.project.item(plan.item)?.as_media()?;
     let MediaRef::File { path } = &media.media else { return None };
-    if media.offline {
-        return None;
-    }
-    let previous = media.last_read.as_ref()?;
     let old = media.info.video.as_ref()?;
     let new = plan.cand.info.as_ref()?.video.as_ref()?;
     let size = (old.width, old.height);
     if size == (new.width, new.height) || size.0 == 0 || size.1 == 0 {
         return None;
     }
+    if media.probed_video_size == Some(size) {
+        return Some(size);
+    }
+    // Older projects did not save a geometry witness. Verify the original only when it is available.
+    if media.offline {
+        return None;
+    }
+    let previous = media.last_read.as_ref()?;
     // When the replacement is the same read, its already-probed size disagrees with the stored size.
     if plan.cand.record.as_ref().is_some_and(|record| previous.describes(record)) {
         return None;
@@ -581,7 +585,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     // timecode in its own file's frames (an EDL item's are at the list's rate)
                     shift = info.frame_rate().tick_of(b) - rate.tick_of(a);
                 }
-                m.info = info.clone();
+                m.set_probed_info(info.clone());
             }
             proj.shift_media_time(p.item, shift);
             for item in proj.items.values_mut() {

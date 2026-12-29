@@ -1157,6 +1157,7 @@ mod tests {
                 proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 10, fingerprint }),
                 last_read: None,
+                probed_video_size: None,
             })),
             None,
         )

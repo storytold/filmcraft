@@ -26,6 +26,7 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
                 proxy_made_from: None,
                 identity: None,
                 last_read: None,
+                probed_video_size: None,
             })),
             None,
         )
@@ -368,6 +369,7 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         None,
     );
@@ -572,6 +574,7 @@ fn gpu_hook_hostile_frame_sizes() {
                 proxy_made_from: None,
                 identity: None,
                 last_read: None,
+                probed_video_size: None,
             })),
             None,
         );
