@@ -225,9 +225,15 @@ impl FilmcraftApp {
             .suggested_extension(ext);
         let p = params.as_object().cloned().unwrap_or_default();
         let id = id.to_string();
+        let report_ctx = ctx.clone();
         self.pick_save(ctx, request, "/exports", move |app, picked| {
             let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-            let _ = export_to(app, &id, p, path);
+            if let Ok(result) = export_to(app, &id, p, path)
+                && matches!(id.as_str(), "file.exportFcp7Xml" | "file.exportFcpxml")
+                && let Some(entries) = result["report"].as_array()
+            {
+                panels::info_dialogs::xml_export_report(app, &report_ctx, entries);
+            }
         })
     }
 }

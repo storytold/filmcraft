@@ -8,6 +8,7 @@ use std::sync::mpsc::channel;
 use crate::support::{Drive, demo_session, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
+use egui_kittest::kittest::{By, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::state::Mode;
 use filmcraft_ui_egui::{
@@ -102,6 +103,34 @@ fn file_export_entries_ask_for_the_destination() {
         assert!(written.metadata().is_ok_and(|m| m.len() > 0), "{id} wrote nothing at {} ({r})", written.display());
     }
     assert_eq!(asked.requests().len(), SAVED.len());
+}
+
+#[test]
+fn xml_export_menu_shows_the_saved_filter_warning_after_saving() {
+    let dir = tmp("xml-warning");
+    let mut s = session();
+    let seq = s.state.active_sequence.unwrap();
+    let mut saved = filmcraft_project::find_effect("unsharp_mask").unwrap().instance();
+    saved.params.remove(filmcraft_project::effect::REFERENCE_SHARPEN);
+    Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(saved);
+    let mut d = Driver::new(s, Some(dir.clone()), Arc::new(ScriptedFiles::held()));
+    for id in ["file.exportFcp7Xml", "file.exportFcpxml"] {
+        d.ok("ui.menu.invoke", json!({"id": id}));
+        d.answer_save();
+        d.frames(3);
+        let path = dir.join(d.files.requests().last().unwrap().file_name.as_ref().unwrap());
+        assert!(path.metadata().is_ok_and(|m| m.len() > 0));
+        let warned = |d: &Driver| {
+            d.harness.query_all(By::new()).any(|n| {
+                let node = n.accesskit_node();
+                !node.is_hidden() && [node.label(), node.value()].into_iter().flatten().any(|text| text.contains("changed how these effects look"))
+            })
+        };
+        assert!(warned(&d), "{id}");
+        d.harness.key_press(egui::Key::Escape);
+        d.frames(3);
+        assert!(!warned(&d), "{id} report stayed open");
+    }
 }
 
 #[test]

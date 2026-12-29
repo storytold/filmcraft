@@ -7,8 +7,8 @@
 use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_project::effect::REFERENCE_SHARPEN;
 use filmcraft_project::{EffectInstance, ParamValue, find_effect};
-use filmcraft_render::effects::{FxCtx, apply, gaussian};
-use filmcraft_render::gpufx::FxOp;
+use filmcraft_render::effects::{FxCtx, Soft, apply, gaussian};
+use filmcraft_render::gpufx::{FxOp, Sharpen, UnsharpMask};
 use filmcraft_render::image::Image;
 use filmcraft_time::Tick;
 
@@ -80,6 +80,33 @@ fn level(img: &Image, x: usize, y: usize) -> f32 {
 fn run(mut img: Image, e: &EffectInstance, px_scale: f32) -> Image {
     apply(&mut img, e, &cx(px_scale));
     img
+}
+
+/// A public plan can bypass effect evaluation. Its kernels and gains still have the same limits.
+#[test]
+fn direct_plan_bounds_sharpening_and_switches_wide_kernels_to_boxes() {
+    let source = step_x(0.4, 0.6);
+    let unsharp = |amount, radius, threshold| UnsharpMask::new(amount, radius, threshold, 1.0, (source.w, source.h));
+    let wide = unsharp(100.0, 12.0, 0.0);
+    assert!(matches!(wide.parameters().0, Soft::Boxes { .. }));
+    let plan = filmcraft_render::plan::LayerFx {
+        size: (source.w as u32, source.h as u32),
+        decimation: 1,
+        turns: 0,
+        ops: vec![
+            FxOp::UnsharpRef { filter: wide, hdr: true },
+            FxOp::UnsharpRef { filter: unsharp(f32::MAX, f32::MAX, f32::NAN), hdr: true },
+            FxOp::UnsharpRef { filter: unsharp(100.0, f32::INFINITY, 0.0), hdr: true },
+            FxOp::SharpenRef { filter: Sharpen::new(f32::NAN, f32::INFINITY), hdr: true },
+        ],
+    };
+    let mut rendered = source.clone();
+    for op in &plan.ops {
+        assert!(op.gpu_ok());
+        op.apply(&mut rendered);
+    }
+    assert!(rendered.px.iter().all(|v| v.is_finite()));
+    assert!(level(&rendered, 16, 4) > level(&source, 16, 4));
 }
 
 /// Sharpen on a step edge: the light side overshoots by a multiple of what the saved Sharpen does

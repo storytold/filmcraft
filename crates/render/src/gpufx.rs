@@ -29,6 +29,58 @@ pub struct Resample {
     pub opacity: f32,
 }
 
+// Keep the same hard control ranges for timeline effects and directly constructed plans.
+// A non-finite value contributes nothing. Only these constructors can set the shader inputs.
+fn bounded(value: f32, max: f32) -> f32 {
+    if value.is_finite() { value.clamp(0.0, max) } else { 0.0 }
+}
+
+/// Sharpen in display space, with the preview's neighbour distance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sharpen {
+    gain: f32,
+    dist: f32,
+}
+
+impl Sharpen {
+    /// Amount in effect controls and working pixels per source pixel.
+    pub fn new(amount: f32, px_scale: f32) -> Self {
+        // Keep Sharpen visible at half and quarter resolution (#1351).
+        Self { gain: bounded(amount, 4000.0) / 64.0, dist: bounded(px_scale, crate::MAX_EFFECT_PX_SCALE).max(0.6) }
+    }
+
+    /// The Laplacian gain and neighbour distance in working pixels.
+    pub fn parameters(&self) -> (f32, f32) {
+        (self.gain, self.dist)
+    }
+}
+
+/// Unsharp Mask in display space. A plan cannot supply arbitrary Gaussian taps or box passes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnsharpMask {
+    soft: crate::effects::Soft,
+    amount: f32,
+    threshold: f32,
+}
+
+impl UnsharpMask {
+    /// Control values in the effect's units, working pixels per source pixel and working image size.
+    pub fn new(amount: f32, radius: f32, threshold: f32, px_scale: f32, size: (usize, usize)) -> Self {
+        let scale = bounded(px_scale, crate::MAX_EFFECT_PX_SCALE);
+        let sigma = if radius.is_finite() { (0.75 * radius.clamp(0.1, 250.0) + 0.6) * scale } else { 0.0 };
+        Self {
+            soft: crate::effects::Soft::new(size.0, size.1, sigma, sigma),
+            amount: bounded(amount, 500.0) / 100.0,
+            threshold: bounded(threshold, 255.0) / 255.0,
+        }
+    }
+
+    /// The bounded kernel, gain and threshold in encoded units.
+    pub fn parameters(&self) -> (&crate::effects::Soft, f32, f32) {
+        (&self.soft, self.amount, self.threshold)
+    }
+}
+
 /// One evaluated effect.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FxOp {
@@ -135,19 +187,15 @@ pub enum FxOp {
         amount: f32,
         threshold: f32,
     },
-    /// Sharpen on a new instance ([`crate::effects::sharpen_reference`]): `gain` times the
-    /// four-neighbour Laplacian of the encoded picture, neighbours `dist` pixels away.
+    /// Sharpen on a new instance, using the four-neighbour Laplacian of the encoded picture.
     SharpenRef {
-        gain: f32,
-        dist: f32,
+        filter: Sharpen,
         /// HDR working space: no upper clamp on a changed value.
         hdr: bool,
     },
     /// Unsharp Mask on a new instance ([`crate::effects::unsharp_reference`]).
     UnsharpRef {
-        soft: crate::effects::Soft,
-        amount: f32,
-        threshold: f32,
+        filter: UnsharpMask,
         /// HDR working space: no upper clamp on a changed value.
         hdr: bool,
     },
@@ -449,19 +497,12 @@ impl FxOp {
                 }
             }
             "sharpen" if b(e, filmcraft_project::effect::REFERENCE_SHARPEN) => {
-                // the neighbours sit one working pixel away at full resolution and scale with the
-                // preview, but never closer than 0.6 px, so Sharpen shows at 1/2 and 1/4 (#1351)
-                FxOp::SharpenRef { gain: f(e, "amount", cx) / 64.0, dist: cx.px_scale.max(0.6), hdr: cx.working != filmcraft_color::WorkingSpace::Rec709 }
+                FxOp::SharpenRef { filter: Sharpen::new(f(e, "amount", cx), cx.px_scale), hdr: cx.working.is_hdr() }
             }
-            "unsharp_mask" if b(e, filmcraft_project::effect::REFERENCE_SHARPEN) => {
-                let sigma = (0.75 * f(e, "radius", cx) + 0.6) * cx.px_scale;
-                FxOp::UnsharpRef {
-                    soft: crate::effects::Soft::new(w, h, sigma, sigma),
-                    amount: f(e, "amount", cx) / 100.0,
-                    threshold: f(e, "threshold", cx) / 255.0,
-                    hdr: cx.working != filmcraft_color::WorkingSpace::Rec709,
-                }
-            }
+            "unsharp_mask" if b(e, filmcraft_project::effect::REFERENCE_SHARPEN) => FxOp::UnsharpRef {
+                filter: UnsharpMask::new(f(e, "amount", cx), f(e, "radius", cx), f(e, "threshold", cx), cx.px_scale, (w, h)),
+                hdr: cx.working.is_hdr(),
+            },
             "sharpen" => {
                 // below a sigma of ~0.58 the three boxes all round to radius 0 and the mask is a
                 // no-op, so Sharpen vanished at 1/2 playback resolution and below (#1351)
@@ -722,8 +763,7 @@ impl FxOp {
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
-            FxOp::SharpenRef { gain, dist, .. } => fin(&[*gain, *dist]),
-            FxOp::UnsharpRef { amount, threshold, .. } => fin(&[*amount, *threshold]),
+            FxOp::SharpenRef { .. } | FxOp::UnsharpRef { .. } => true,
             FxOp::Crop { x0, x1, y0, y1, feather } => fin(&[*x0, *x1, *y0, *y1, *feather]),
             FxOp::Resample(r) => {
                 r.rect[0] != u32::MAX
@@ -931,8 +971,8 @@ impl FxOp {
                 }
             }
             FxOp::Unsharp { rx, ry, amount, threshold } => crate::effects::unsharp_boxes(img, rx, ry, *amount, *threshold),
-            FxOp::SharpenRef { gain, dist, hdr } => crate::effects::sharpen_reference(img, *gain, *dist, *hdr),
-            FxOp::UnsharpRef { soft, amount, threshold, hdr } => crate::effects::unsharp_reference(img, soft, *amount, *threshold, *hdr),
+            FxOp::SharpenRef { filter, hdr } => crate::effects::sharpen_reference(img, filter.gain, filter.dist, *hdr),
+            FxOp::UnsharpRef { filter, hdr } => crate::effects::unsharp_reference(img, &filter.soft, filter.amount, filter.threshold, *hdr),
             FxOp::Crop { x0, x1, y0, y1, feather } => crate::effects::crop_px(img, *x0, *x1, *y0, *y1, *feather),
             FxOp::Resample(r) => {
                 let out = match (&r.inv, r.rect[0]) {

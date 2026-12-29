@@ -234,15 +234,17 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             s.combine = true;
             out.push(s);
         }
-        FxOp::SharpenRef { gain, dist, hdr } => {
+        FxOp::SharpenRef { filter, hdr } => {
+            let (gain, dist) = filter.parameters();
             let mut e = step(OP_ENC_PM, [0; 4], &[]);
             e.unsharp_blur = true;
             out.push(e);
-            let mut s = step(OP_SHARPEN_REF, [*hdr as u32, 0, 0, 0], &[*gain, *dist]);
+            let mut s = step(OP_SHARPEN_REF, [*hdr as u32, 0, 0, 0], &[gain, dist]);
             s.combine = true;
             out.push(s);
         }
-        FxOp::UnsharpRef { soft, amount, threshold, hdr } => {
+        FxOp::UnsharpRef { filter, hdr } => {
+            let (soft, amount, threshold) = filter.parameters();
             // the blur runs on the encoded picture; the combine reads the original beside it
             let mut e = step(OP_ENC_PM, [0; 4], &[]);
             e.unsharp_blur = true;
@@ -264,7 +266,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             for s in &mut out[first..] {
                 s.unsharp_blur = true;
             }
-            let mut s = step(OP_UNSHARP_REF, [*hdr as u32, 0, 0, 0], &[*amount, *threshold]);
+            let mut s = step(OP_UNSHARP_REF, [*hdr as u32, 0, 0, 0], &[amount, threshold]);
             s.combine = true;
             out.push(s);
         }
