@@ -126,8 +126,24 @@ fn wgpu_choice(candidates: &[Candidate], power: PowerPreference) -> Option<usize
 /// There GL starts a WGL context thread inside the vendor driver (NVIDIA's `nvoglv64` is both its
 /// GL driver and its Vulkan ICD); instances created and devices dropped concurrently then deadlock
 /// in that driver (#3418). Elsewhere GL stays, for machines where it is the only working backend.
-pub(crate) fn native_instance() -> wgpu::Instance {
+pub fn native_instance() -> wgpu::Instance {
     wgpu::Instance::new(native_descriptor())
+}
+
+/// The adapter to render off screen with (the export renderer and the GPU tests), chosen as for
+/// the app's window: the high-performance GPU (`WGPU_POWER_PREF` overrides it), among the backends
+/// `WGPU_BACKEND` names when `instance` has any of them, and never one [`choose`] avoids because
+/// its driver crashes. With no preference the first adapter listed can be an integrated GPU whose
+/// read-back memory is uncached.
+pub fn pick_off_screen(instance: &wgpu::Instance) -> Result<Adapter, String> {
+    let power = PowerPreference::from_env().unwrap_or(PowerPreference::HighPerformance);
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    if let Some(named) = wgpu::Backends::from_env()
+        && adapters.iter().any(|a| named.contains(a.get_info().backend.into()))
+    {
+        adapters.retain(|a| named.contains(a.get_info().backend.into()));
+    }
+    pick(&adapters, None, power)
 }
 
 /// [`native_instance`]'s descriptor. wgpu's environment variables apply to its flags and backend

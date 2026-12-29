@@ -16,7 +16,7 @@ use filmcraft_render::plan::execute_cpu;
 pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = crate::adapter::native_instance();
     let required = std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_some();
-    let adapter = checked_gpu_result(pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())), required)?;
+    let adapter = checked_gpu_result(crate::adapter::pick_off_screen(&instance), required)?;
     let info = adapter.get_info();
     eprintln!("GPU test adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
     checked_gpu_result(
