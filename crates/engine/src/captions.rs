@@ -415,8 +415,16 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
         st.selection.clear();
         Ok(ids)
     })?;
+    clear_pending_graphic_layer_selection_restore(s);
     s.set_playhead(at + span);
     Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// A caption operation that replaces Timeline clip selection also ends any pending graphic-layer
+/// restoration. Add/toggle selection deliberately leaves clip selection alone and does not call this.
+fn clear_pending_graphic_layer_selection_restore(s: &mut Session) {
+    s.graphic_layer_selection_restore = None;
+    s.state.graphic_layers.clear();
 }
 
 fn caption_json(s: &Session, c: &filmcraft_project::Caption) -> Value {
@@ -771,6 +779,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     st.selection.clear();
                     Ok(id)
                 })?;
+                clear_pending_graphic_layer_selection_restore(s);
                 Ok(json!({"caption": id.0}))
             },
         ),
@@ -883,6 +892,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 st.selection.clear();
                 Ok(new)
             })?;
+            clear_pending_graphic_layer_selection_restore(s);
             Ok(json!({"captions": new.iter().map(|c| c.0).collect::<Vec<_>>(), "delta": d.0}))
         }),
         spec("captions.delete", "Delete Captions", &[], None, r#"{"captions":[id]?,"ripple":bool=false}"#, has_captions, |s, p| {
@@ -919,6 +929,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 } else {
                     s.state.caption_selection = ids;
                     s.state.selection.clear();
+                    clear_pending_graphic_layer_selection_restore(s);
                 }
                 Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
             },
@@ -929,6 +940,7 @@ pub fn commands() -> Vec<CommandSpec> {
             s.set_playhead(start);
             s.state.caption_selection = vec![id];
             s.state.selection.clear();
+            clear_pending_graphic_layer_selection_restore(s);
             Ok(json!({"time": start.0}))
         }),
         spec("captions.next", "Go to Next Caption Segment", &["Sequence", "Captions"], Some("Cmd+Alt+Down"), "{}", has_captions, |s, _| step(s, true)),

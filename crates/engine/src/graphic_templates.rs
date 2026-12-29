@@ -30,7 +30,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_key_p, str_p, u64_p};
-use crate::graphics::{layer_effect_index, place_video_clip, set_props, target_clip};
+use crate::graphics::{layer_effect_index, place_video_clip, require_unlocked_graphic_track, set_props, target_clip};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -639,10 +639,13 @@ fn edit_meta(
     s: &mut Session,
     clip: ClipId,
     label: &str,
-    merge: Option<&str>,
+    command: &str,
+    params: &Value,
     f: impl FnOnce(&mut GraphicMeta, &TrackItem) -> Result<()>,
 ) -> Result<GraphicMeta> {
-    s.edit_sequence_as(label, merge, |q, _, _| {
+    require_unlocked_graphic_track(s.active_sequence().ok_or(EngineError::NoSequence)?, clip)?;
+    let merge = gesture_merge(s, params, command, clip);
+    s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let mut m = it.graphic.as_deref().cloned().unwrap_or_default();
         f(&mut m, it)?;
@@ -659,8 +662,7 @@ fn set_roll(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (pre, ei, eo, post) = (dur_p(s, p, "preroll"), dur_p(s, p, "easeIn"), dur_p(s, p, "easeOut"), dur_p(s, p, "postroll"));
     let (so, eoff) = (bool_p(p, "startOffScreen"), bool_p(p, "endOffScreen"));
-    let merge = gesture_merge(s, p, "graphics.setRoll", clip);
-    let m = edit_meta(s, clip, "Roll/Crawl Options", merge.as_deref(), |m, _| {
+    let m = edit_meta(s, clip, "Roll/Crawl Options", "graphics.setRoll", p, |m, _| {
         if let Some(x) = mode {
             m.roll.mode = x;
         }
@@ -686,8 +688,7 @@ fn set_responsive_time(s: &mut Session, p: &Value) -> Result<Value> {
     if intro.is_none() && outro.is_none() {
         return Err(bad("graphics.setResponsiveTime", "need `introFrames` / `outroFrames` (or seconds / ticks)"));
     }
-    let merge = gesture_merge(s, p, "graphics.setResponsiveTime", clip);
-    let m = edit_meta(s, clip, "Responsive Design - Time", merge.as_deref(), |m, it| {
+    let m = edit_meta(s, clip, "Responsive Design - Time", "graphics.setResponsiveTime", p, |m, it| {
         if !m.has_responsive_time() {
             m.design_in = it.source_in;
             m.design_duration = Tick((it.duration.0 as f64 * it.speed.abs()).round() as i64);
@@ -859,6 +860,8 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let tl = s.playhead();
     let (start, end) = (u64_p(p, "start").map(|v| v as usize), u64_p(p, "end").map(|v| v as usize));
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    require_unlocked_graphic_track(seq, clip)?;
     // A pointer gesture shares one undo step only within the same clip, layer and range.
     let merge = merge_key_p(p, || format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
     if bool_p(p, "begin").unwrap_or(false) {
