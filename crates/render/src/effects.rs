@@ -360,11 +360,14 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let th = f(e, "threshold", cx) / 100.0;
             let cut = f(e, "cutoff", cx) / 100.0;
             let invert = b(e, "invert");
+            // new instances weigh brightness as the reference does (#6388); saved ones as before
+            let rec601 = filmcraft_project::effect::uses_reference_luma(e);
             img.px.par_chunks_mut(4).for_each(|p| {
                 if p[3] <= 0.0 {
                     return;
                 }
-                let l = linear_to_srgb(luma709(p[0] / p[3], p[1] / p[3], p[2] / p[3]).max(0.0));
+                let c = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+                let l = if rec601 { crate::gpufx::reference_luma(enc(c)) } else { linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0)) };
                 // keying out brights measures Cutoff / Threshold from white: the same ramp, mirrored
                 let l = if invert { 1.0 - l } else { l };
                 let a = if l <= cut {
@@ -636,7 +639,78 @@ pub(crate) fn crop_px(img: &mut Image, x0: f32, x1: f32, y0: f32, y1: f32, fe: f
     });
 }
 
+/// Edge Feather's Gaussian sigma in pixels for a feather of `f`: 0.4 f + 0.4, fitted to the
+/// reference's feathered mattes (#6388).
+fn reference_feather_sigma(f: f32) -> f32 {
+    0.4 * f + 0.4
+}
+
+/// Minimum (`erode`) or maximum of `m` over a square of `(2 r + 1)` pixels, edges repeated.
+fn square_extreme(m: &mut [f32], w: usize, h: usize, r: usize, erode: bool) {
+    // A repeated edge cannot change the minimum or maximum beyond the last distinct pixel.
+    let (rx, ry) = (r.min(w - 1), r.min(h - 1));
+    let pick = |a: f32, b: f32| if erode { a.min(b) } else { a.max(b) };
+    let mut tmp = m.to_vec();
+    tmp.par_chunks_mut(w).zip(m.par_chunks(w)).for_each(|(out, row)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = (1..=rx).fold(row[x], |v, d| pick(v, pick(row[x.saturating_sub(d)], row[(x + d).min(w - 1)])));
+        }
+    });
+    let tmp = &tmp;
+    m.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = (1..=ry).fold(tmp[y * w + x], |v, d| pick(v, pick(tmp[y.saturating_sub(d) * w + x], tmp[(y + d).min(h - 1) * w + x])));
+        }
+    });
+}
+
+/// Color Key on an instance with `REFERENCE_KEY` (#6388): hard matte where the display colour, in
+/// 8-bit steps, is within Color Tolerance of the key by Euclidean RGB distance; Edge Thin erodes
+/// (positive) or grows (negative) the matte by a square of that many pixels; Edge Feather blurs it.
+fn reference_color_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let q8 = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
+    let kc = color(e, "color", cx);
+    let key = [kc[0], kc[1], kc[2]].map(q8);
+    let tol = f(e, "tolerance", cx).max(0.0);
+    // Stored values and interpolated keyframes can exceed the slider ranges. Apply the
+    // limits in source pixels before scaling to the working resolution.
+    let edge = |id, min, max| {
+        let v = f(e, id, cx);
+        if v.is_finite() { v.clamp(min, max) } else { 0.0 }
+    };
+    let thin = edge("thin", -5.0, 5.0).round();
+    let feather = edge("feather", 0.0, 50.0);
+    let (w, h) = (img.w, img.h);
+    let mut matte = vec![1.0f32; w * h];
+    matte.par_iter_mut().zip(img.px.par_chunks(4)).for_each(|(m, p)| {
+        if p[3] <= 0.0 {
+            *m = 0.0;
+            return;
+        }
+        let c = enc([p[0] / p[3], p[1] / p[3], p[2] / p[3]]).map(q8);
+        let d2: f32 = (0..3).map(|k| (c[k] - key[k]).powi(2)).sum();
+        if d2.sqrt() <= tol + 1e-3 {
+            *m = 0.0;
+        }
+    });
+    let r = (thin.abs() * cx.px_scale).round() as usize;
+    if r > 0 && w > 0 && h > 0 {
+        square_extreme(&mut matte, w, h, r, thin > 0.0);
+    }
+    if feather > 0.0 {
+        blur_plane(&mut matte, w, h, reference_feather_sigma(feather) * cx.px_scale);
+    }
+    img.px.par_chunks_mut(4).zip(matte.par_iter()).for_each(|(p, &m)| {
+        for v in p.iter_mut() {
+            *v *= m;
+        }
+    });
+}
+
 pub(crate) fn key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if e.effect == "color_key" && filmcraft_project::effect::uses_reference_key(e) {
+        return reference_color_key(img, e, cx);
+    }
     let ultra = e.effect == "ultra_key";
     let kc = if ultra { color(e, "key_color", cx) } else { color(e, "color", cx) };
     let kycc = filmcraft_color::rgb_to_ycbcr(kc[0], kc[1], kc[2], filmcraft_color::Matrix::Bt709);
@@ -839,7 +913,8 @@ fn boxes_for_gauss(sigma: f32, n: usize) -> Vec<usize> {
         wl -= 1;
     }
     let wu = wl + 2;
-    let mideal = (12.0 * sigma * sigma - (n as i32 * wl * wl) as f32 - 4.0 * n as f32 * wl as f32 - 3.0 * n as f32) / (-4.0 * wl as f32 - 4.0);
+    let mideal =
+        (12.0 * sigma * sigma - (n as i64 * i64::from(wl) * i64::from(wl)) as f32 - 4.0 * n as f32 * wl as f32 - 3.0 * n as f32) / (-4.0 * wl as f32 - 4.0);
     let m = mideal.round() as i32;
     (0..n as i32).map(|i| (((if i < m { wl } else { wu }) - 1) / 2).max(0) as usize).collect()
 }
@@ -1071,6 +1146,16 @@ mod tests {
     }
 
     #[test]
+    fn large_color_key_feather_keeps_the_gaussian_variance() {
+        let sigma = (0.4 * 50.0 + 0.4) * 700.0;
+        let (radii, _) = gaussian_boxes(14_000, 32, sigma, 0.0);
+        // The variance of each box is r(r+1)/3. A wrapped width squared
+        // selects three wider boxes instead of the closest combination.
+        let variance = radii.iter().map(|&r| f64::from(r) * f64::from(r + 1) / 3.0).sum::<f64>();
+        assert!((variance.sqrt() - f64::from(sigma)).abs() < 0.25);
+    }
+
+    #[test]
     fn gaussian_preserves_mean_and_blurs() {
         let mut img = Image::new(64, 64);
         for y in 28..36 {
@@ -1132,6 +1217,34 @@ mod tests {
         assert_eq!(run(Some(false)), (1.0, 0.0), "default keys out the dark grey");
         assert_eq!(run(None), (1.0, 0.0), "a project without the param renders as before");
         assert_eq!(run(Some(true)), (0.0, 1.0), "inverted keys out the white, keeps the grey");
+    }
+
+    /// #6388: a new Extract or Luma Key weighs brightness as the reference does, Rec.601 luma on
+    /// encoded values, so pure blue (luma about 29 of 255) is dark. An instance saved without the
+    /// `reference_luma` flag keeps the old weighting, under which blue is about 76 of 255.
+    #[test]
+    fn extract_and_luma_key_weigh_blue_as_the_reference_on_new_instances_only() {
+        let blue = || Image::filled(1, 1, [0.0, 0.0, 1.0, 1.0]);
+        let run = |id: &str, set: &[(&str, f64)], saved: bool| {
+            let mut e = find_effect(id).unwrap().instance();
+            for (k, v) in set {
+                e.params.get_mut(*k).unwrap().value = ParamValue::Float(*v);
+            }
+            if saved {
+                e.params.remove(filmcraft_project::effect::REFERENCE_LUMA);
+            }
+            let mut img = blue();
+            apply(&mut img, &e, &cx());
+            img.get(0, 0)
+        };
+        let extract = [("black", 50.0), ("white", 200.0), ("softness", 20.0)];
+        let (new, saved) = (run("extract", &extract, false), run("extract", &extract, true));
+        assert!(new[0] < 0.05, "a new Extract turns blue (below Black 50) black: {new:?}");
+        assert!(saved[0] > 0.95, "a saved Extract keeps blue white: {saved:?}");
+        let key = [("threshold", 30.0), ("cutoff", 10.0)];
+        let (new, saved) = (run("luma_key", &key, false), run("luma_key", &key, true));
+        assert!(new[3] > 0.0 && new[3] < 0.5, "a new Luma Key makes blue partly transparent: {new:?}");
+        assert!(saved[3] > 0.9, "a saved Luma Key keeps blue (nearly) opaque: {saved:?}");
     }
 
     /// #3465: Three-Way Color Corrector is the identity at its defaults, each wheel moves only its

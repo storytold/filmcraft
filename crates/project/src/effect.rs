@@ -17,7 +17,10 @@ use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
-pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, ultra_key_setting};
+pub use vfx::{
+    EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, reference_ultra_key_setting,
+    ultra_key_setting,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
@@ -93,6 +96,18 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if takes_reference_curves(self.id) {
+            params.insert(REFERENCE_CURVES.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if takes_reference_luma(self.id) {
+            params.insert(REFERENCE_LUMA.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if carries_reference_selection(self.id) {
+            params.insert(REFERENCE_SELECTION.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if takes_reference_key(self.id) {
+            params.insert(REFERENCE_KEY.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -114,6 +129,66 @@ impl EffectDef {
             analysis: None,
         }
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect's curves were changed to
+/// follow the reference. [`EffectDef::instance`] writes it on every new instance of the effects
+/// [`takes_reference_curves`] names, so every path that builds an instance from the definition gets
+/// it. An instance saved without it keeps the curves it was made with, so opening a saved project
+/// never changes its picture. It is not a declared parameter: Effect Controls and `effects.list`
+/// don't show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_CURVES: &str = "reference_curves";
+
+/// Whether new instances of `effect` carry [`REFERENCE_CURVES`]: ProcAmp's Brightness and
+/// Contrast (#6386).
+pub fn takes_reference_curves(effect: &str) -> bool {
+    effect == "proc_amp"
+}
+
+/// Hidden per-instance flag, `true` on an Extract or Luma Key made after they took the reference's
+/// brightness: Rec.601 luma on the encoded (display) values, 0.299 R' + 0.587 G' + 0.114 B'
+/// (#6388). [`EffectDef::instance`] writes it on every new instance, so every path that builds one
+/// from the definition gets it. An instance saved without it keeps the brightness it was made
+/// with, so opening a saved project never changes its picture. On Extract it also selects the
+/// reference's Softness (a ramp centred on each level, Softness × (White − Black) / 127.5 levels
+/// wide, a hard band with Black in and White out at 0) and a matte that is the display value. It
+/// is not a declared parameter:
+/// Effect Controls and `effects.list` don't show it, `effects.setParam` and the keyframe commands
+/// refuse it, and Reset leaves it as it is.
+pub const REFERENCE_LUMA: &str = "reference_luma";
+
+/// The effects that carry [`REFERENCE_LUMA`]: Extract and Luma Key.
+pub fn takes_reference_luma(effect: &str) -> bool {
+    matches!(effect, "extract" | "luma_key")
+}
+
+/// Whether `e` measures brightness as the reference does ([`REFERENCE_LUMA`]); `false` for an
+/// instance saved without the flag.
+pub fn uses_reference_luma(e: &EffectInstance) -> bool {
+    matches!(e.params.get(REFERENCE_LUMA).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
+/// Hidden per-instance flag, `true` on a Color Key or Ultra Key made after their mattes were fitted
+/// to the reference (#6388). Color Key: a pixel is keyed when its display colour, in 8-bit steps,
+/// is within Color Tolerance of the key by Euclidean RGB distance (a hard matte); Edge Thin erodes
+/// (positive) or grows (negative) the matte by a square of that many whole pixels; Edge Feather
+/// blurs it. Ultra Key: the matte follows the key colour's chroma direction, Transparency scales it,
+/// Shadow and Highlight open darker and brighter colours, Pedestal is applied last, and Setting
+/// Default no longer overrides the sliders. [`EffectDef::instance`] writes it on every new
+/// instance; an instance saved without it keeps the matte it was made with. It is not a declared
+/// parameter: Effect Controls and `effects.list` don't show it, `effects.setParam` and the
+/// keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_KEY: &str = "reference_key";
+
+/// The effects that carry [`REFERENCE_KEY`]: Color Key and Ultra Key.
+pub fn takes_reference_key(effect: &str) -> bool {
+    matches!(effect, "color_key" | "ultra_key")
+}
+
+/// Whether `e` keys as the reference does ([`REFERENCE_KEY`]); `false` for an instance saved
+/// without the flag.
+pub fn uses_reference_key(e: &EffectInstance) -> bool {
+    matches!(e.params.get(REFERENCE_KEY).map(|p| &p.value), Some(ParamValue::Bool(true)))
 }
 
 /// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
@@ -153,6 +228,20 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Color Pass or Color Replace made after they were changed
+/// to select colours as the reference does (#6385): a pixel is selected when no channel of its
+/// display colour, in 8-bit steps, is more than 2 × Similarity from the key, with no feathering;
+/// Color Pass greys the rest to their Rec.601 luma, and Color Replace without Solid Colors paints
+/// the replace colour at the pixel's Rec.601 brightness. Like [`REFERENCE_SIGN`],
+/// [`EffectDef::instance`] writes it, an instance saved without it keeps the selection it was made
+/// with, and it is not a declared parameter.
+pub const REFERENCE_SELECTION: &str = "reference_selection";
+
+/// Whether new instances of `effect` carry [`REFERENCE_SELECTION`]: Color Pass and Color Replace.
+pub fn carries_reference_selection(effect: &str) -> bool {
+    matches!(effect, "color_pass" | "color_replace")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -769,7 +858,8 @@ fn build_effects() -> Vec<EffectDef> {
             "color_pass",
             "Color Pass",
             IMAGE_CONTROL,
-            vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 100.0, ""), b("reverse", "Reverse", false)],
+            // Similarity up to 127.5: a limit of 255 steps on new instances, every colour (#6385)
+            vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 127.5, ""), b("reverse", "Reverse", false)],
         ),
         video("gamma_correction", "Gamma Correction", IMAGE_CONTROL, vec![fs("gamma", "Gamma", 10.0, (1.0, 28.0), (1.0, 28.0), "", 0)]),
         video(
@@ -1226,7 +1316,18 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [
+                    REFERENCE_SIGN,
+                    REFERENCE_STEREO,
+                    CONVOLUTION_ROOM_DECAY,
+                    REFERENCE_LIGHT_LEAKS,
+                    FFT_LINEAR_HZ,
+                    REFERENCE_CURVES,
+                    REFERENCE_LUMA,
+                    REFERENCE_SELECTION,
+                    REFERENCE_KEY
+                ]
+                .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );

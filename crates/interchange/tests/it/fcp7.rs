@@ -646,6 +646,59 @@ fn rotate_3d_tilt_survives_xml_round_trips() {
     }
 }
 
+/// #6386: FCP7 XML and FCPXML hold the reference's ProcAmp curves. A ProcAmp saved before FilmCraft
+/// took them (no `reference_curves` flag), with Brightness and Contrast static or keyframed at
+/// different times, comes back drawing the same levels, and so does a new one. FCPXML carries
+/// static values only.
+#[test]
+fn proc_amp_levels_survive_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let proc_amp = |brightness: Param, contrast: Param, reference: bool| {
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.params.insert("brightness".into(), brightness);
+        e.params.insert("contrast".into(), contrast);
+        if !reference {
+            e.params.remove("reference_curves");
+        }
+        e
+    };
+    let fixed = |v: f64| Param::new(ParamValue::Float(v));
+    let keyed = |keys: [(i64, f64); 2]| {
+        let mut p = fixed(keys[0].1);
+        p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
+        p
+    };
+    it.effects.extend([
+        proc_amp(fixed(20.0), fixed(120.0), false),
+        proc_amp(fixed(20.0), fixed(120.0), true),
+        proc_amp(keyed([(10, -30.0), (30, 40.0)]), keyed([(20, 60.0), (40, 180.0)]), false),
+    ]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "proc_amp").cloned().collect();
+    // the encoded level `v` an instance draws at media time `t`
+    let level = |e: &filmcraft_project::EffectInstance, v: f64, t: Tick, keyed: bool| {
+        let at = |id: &str| if keyed { e.f64_at(id, t) } else { e.param(id).unwrap().value.as_f64().unwrap() } / 100.0;
+        let (b, c) = (at("brightness"), at("contrast"));
+        if e.param("reference_curves").and_then(|p| p.value.as_bool()) == Some(true) { v * c + b } else { (v - 0.5) * c + 0.5 + 0.4 * b }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "proc_amp").collect();
+        assert_eq!(after.len(), 3, "{format:?}: {text}");
+        for (i, (a, b)) in before.iter().zip(after).enumerate() {
+            for f in [0, 10, 15, 20, 25, 30, 40, 50] {
+                for v in [0.0, 0.25, 0.5, 1.0] {
+                    let (a, b) = (level(a, v, r.tick_of(f), keyed), level(b, v, r.tick_of(f), keyed));
+                    assert!((a - b).abs() < 1e-6, "{format:?} ProcAmp {i} frame {f} level {v}: {a} became {b}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
@@ -1061,6 +1114,40 @@ fn a_nested_clip_left_out_by_the_depth_limit_stays_as_an_offline_placeholder_wit
         .find(|ti| p.item(ti.item).and_then(|i| i.as_media()).is_some_and(|m| m.offline))
         .expect("an offline placeholder");
     assert!(placeholder.duration > Tick::ZERO, "the clip keeps its length");
+}
+
+/// #6388: a Color Key or Ultra Key saved before the reference-fitted mattes (no `reference_key`
+/// flag) makes the export say it will key differently when read back; a new one does not, and
+/// every Color Key and Ultra Key read back carries the flag.
+#[test]
+fn saved_keys_warn_on_export_and_read_back_flagged() {
+    let with_keys = |saved: bool| {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        for id in ["color_key", "ultra_key"] {
+            let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+            if saved {
+                e.params.remove("reference_key");
+            }
+            it.effects.push(e);
+        }
+        (p, s)
+    };
+    let (p, s) = with_keys(false);
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+    assert!(!rep.has_warnings(), "a new key writes without a warning: {rep}");
+    let (p, s) = with_keys(true);
+    let (imp_saved, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+    assert!(rep.has_warnings(), "a saved key warns: {rep}");
+    for imp in [imp, imp_saved] {
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let keys: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "color_key" | "ultra_key")).collect();
+        assert_eq!(keys.len(), 2, "{text}");
+        assert!(keys.iter().all(|e| filmcraft_project::effect::uses_reference_key(e)));
+    }
 }
 
 #[test]
