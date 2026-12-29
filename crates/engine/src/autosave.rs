@@ -826,6 +826,14 @@ struct Pending {
     latest: Snapshot,
 }
 
+impl Pending {
+    fn update_deadlines(&self, first_pending: &mut Option<Instant>, last_change: &mut Instant) {
+        first_pending.get_or_insert(self.first);
+        // A failed write restarts the debounce after edits queued during that write.
+        *last_change = (*last_change).max(self.last);
+    }
+}
+
 // Only the queued message owns the slot. Dropping the receiver must release the project
 // even if the session stays open. Taking the slot seals it before any worker I/O.
 type Slot = Mutex<Option<Pending>>;
@@ -1244,8 +1252,7 @@ impl Worker {
                 Some(Msg::Dirty(slot)) => {
                     let pending = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some(edit) = pending {
-                        self.first_pending.get_or_insert(edit.first);
-                        self.last_change = edit.last;
+                        edit.update_deadlines(&mut self.first_pending, &mut self.last_change);
                         self.latest = Some(edit.latest);
                     }
                 }
@@ -1468,6 +1475,25 @@ mod mailbox_tests {
     fn next_edit(rx: &Receiver<Msg>) -> Pending {
         let Msg::Dirty(slot) = rx.try_recv().unwrap() else { panic!("expected a snapshot") };
         slot.lock().unwrap().take().unwrap()
+    }
+
+    #[test]
+    fn queued_edits_preserve_the_failed_write_retry_window() {
+        let (tx, rx) = channel();
+        let mailbox = Mailbox::new(tx);
+        let start = Instant::now();
+        mailbox.dirty(edit(1), start).unwrap();
+        mailbox.dirty(edit(2), start + Duration::from_secs(1)).unwrap();
+        let failure = start + Duration::from_secs(3);
+        let mut first = Some(failure);
+        let mut last = failure;
+        next_edit(&rx).update_deadlines(&mut first, &mut last);
+        assert_eq!((first, last), (Some(failure), failure));
+
+        let later = failure + Duration::from_millis(250);
+        mailbox.dirty(edit(3), later).unwrap();
+        next_edit(&rx).update_deadlines(&mut first, &mut last);
+        assert_eq!((first, last), (Some(failure), later));
     }
 
     #[test]
