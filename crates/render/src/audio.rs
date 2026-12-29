@@ -141,12 +141,16 @@ pub(crate) fn track_input_at(
 ) -> AudioBuffer {
     let Window { start, frames, sr } = win;
     let w = crate::mixer::width_of(track.channels);
-    let live =
-        ClipLive { vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(), pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(), depth };
+    let live = ClipLive {
+        vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(),
+        pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(),
+        depth,
+        nested_refusal,
+    };
     let range = TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
     let mut dry = AudioBuffer::silence(sr, w, frames);
     for item in track.items.iter().filter(|i| i.enabled && i.range().overlaps(&range)) {
-        mix_item(project, item, item, win, sources, &mut dry, &live, nested_refusal);
+        mix_item(project, item, item, win, sources, &mut dry, &live);
     }
     // Each transition replaces its span in track order. Keep the underlying clip mix
     // available so an overlapping fade always starts from the audio of the active piece.
@@ -189,10 +193,10 @@ pub(crate) fn track_input_at(
         let mut a = AudioBuffer::silence(sr, w, n);
         let mut b = AudioBuffer::silence(sr, w, n);
         if let (Some(f), Some(orig)) = (&from, from_src) {
-            mix_item(project, f, orig, Window { start: s0, frames: n, sr }, sources, &mut a, &live, nested_refusal);
+            mix_item(project, f, orig, Window { start: s0, frames: n, sr }, sources, &mut a, &live);
         }
         if let (Some(tt), Some(orig)) = (&to, to_src) {
-            mix_item(project, tt, orig, Window { start: s0, frames: n, sr }, sources, &mut b, &live, nested_refusal);
+            mix_item(project, tt, orig, Window { start: s0, frames: n, sr }, sources, &mut b, &live);
         }
         let dur = (tr.end() - tr.start).to_units_floor(sr as i64).max(1) as f32;
         let base = (s0 - tr.start.to_units_floor(sr as i64)) as f32;
@@ -227,13 +231,13 @@ fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
     ext
 }
 
-/// Held Clip Mixer controls of one track.
-#[derive(Default)]
-struct ClipLive {
+/// Held Clip Mixer controls and nesting state shared by a track's clips and transition handles.
+struct ClipLive<'a> {
     vol: Option<Override>,
     pan: Option<Override>,
     /// How many nested sequences deep this track is ([`crate::MAX_NEST_DEPTH`] ends the descent).
     depth: u32,
+    nested_refusal: &'a std::sync::atomic::AtomicBool,
 }
 
 /// Balance for stereo signals (clip Panner, stereo track pan): centre = unity on both sides, turning
@@ -247,16 +251,7 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
 
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
-fn mix_item(
-    project: &Project,
-    item: &TrackItem,
-    timing: &TrackItem,
-    win: Window,
-    sources: &dyn SourceProvider,
-    out: &mut AudioBuffer,
-    live: &ClipLive,
-    nested_refusal: &std::sync::atomic::AtomicBool,
-) {
+fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive<'_>) {
     let Window { start, frames, sr } = win;
     let item_s0 = item.start.to_units_floor(sr as i64);
     let item_s1 = item.end().to_units_floor(sr as i64);
@@ -286,7 +281,7 @@ fn mix_item(
         };
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
-        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth, nested_refusal));
+        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth, live.nested_refusal));
         effected(item, &read, a0, n, sr, w, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
