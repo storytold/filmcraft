@@ -1022,3 +1022,52 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
     assert_eq!(v["write_folder"], json!(dir.path().join("Agents").to_string_lossy()), "an empty setting is the default agent folder");
     assert_eq!(v["confined"], json!(false));
 }
+
+/// `agent_folders` reports `"confined": true` and the active roots whenever `with_roots(Some(..))`
+/// is configured.
+#[tokio::test]
+async fn agent_folders_reports_active_roots_and_confined_true() {
+    let (base, roots) = roots_base("agent-folders-confined");
+    let m = FilmcraftMcp::headless(Session::default()).with_roots(Some(roots)).unwrap();
+    let r = m.agent_folders().await.unwrap();
+    let text = r.content[0].as_text().unwrap().text.clone();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["confined"], json!(true));
+    assert_eq!(v["read_folder"], json!(base.join("in").canonicalize().unwrap().display().to_string()));
+    assert_eq!(v["write_folder"], json!(base.join("out").canonicalize().unwrap().display().to_string()));
+    assert!(v["note"].as_str().unwrap().contains("enforces these automation roots"), "{v}");
+}
+
+/// On a live server with roots, `render_frame` confines the headless session even when it is the
+/// very first tool call, before any `command_run` or `command_list`.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_render_frame_confines_the_session_on_first_call() {
+    use base64::Engine as _;
+    let (base, roots) = roots_base("live-render-first");
+    let dir = tempfile::tempdir().unwrap();
+    let secret = base.join("outside/secret.png");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255])).save(&secret).unwrap();
+    let secret_str = secret.to_string_lossy().to_string();
+    let config = LiveConfig::new(
+        dir.path().to_path_buf(),
+        Box::new(move || {
+            let mut s = Session::default();
+            s.execute("file.newProject", json!({"name": "p"})).unwrap();
+            s.execute("file.newSequence", json!({"name": "s", "width": 64, "height": 64})).unwrap();
+            let item = s.execute("file.import", json!({"paths": [&secret_str]})).unwrap()["items"][0].as_u64().unwrap();
+            s.execute("timeline.place", json!({"item": item, "track": "V1", "seconds": 0.0})).unwrap();
+            Ok(s)
+        }),
+    );
+    let mut config = config;
+    config.allowed = |_| false;
+    let m = FilmcraftMcp::live(config).with_roots(Some(roots)).unwrap();
+    let r = m.render_frame(Parameters(RenderParams { seconds: Some(0.5), max_side: Some(64) })).await.unwrap();
+    assert_ne!(r.is_error, Some(true), "{r:?}");
+    let content = serde_json::to_value(&r.content).unwrap();
+    let data = content.as_array().unwrap().iter().find_map(|c| (c["type"] == "image").then(|| c["data"].as_str().unwrap())).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+    let pixel = image::load_from_memory(&bytes).unwrap().to_rgba8().get_pixel(32, 32).0;
+    assert_ne!(&pixel[..3], &[255, 0, 0], "footage outside the read root reached the first live render_frame");
+}

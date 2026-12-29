@@ -593,6 +593,7 @@ impl FilmcraftMcp {
         description = "Render the active sequence's frame (at `seconds` or the playhead) and return it as PNG.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
+    /// Render the active sequence frame at `seconds` (or the playhead), confining a headless session first when roots are set.
     async fn render_frame(&self, Parameters(p): Parameters<RenderParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(960);
         let on = match self.on().await {
@@ -601,7 +602,11 @@ impl FilmcraftMcp {
         };
         match on {
             On::Session(s) => {
+                let roots = self.roots.clone();
                 let r = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AutomationError> {
+                    if let Some(roots) = &roots {
+                        Self::confine_session(&s, roots)?;
+                    }
                     let g = s.lock().unwrap_or_else(PoisonError::into_inner);
                     // read-only: render at `seconds` without moving the playhead (#114)
                     let t = p.seconds.map_or_else(|| g.playhead(), filmcraft_time::Tick::from_seconds_f64);
@@ -748,6 +753,7 @@ impl FilmcraftMcp {
         description = "Where FilmCraft opens and saves files for agents. Put files FilmCraft should open in read_folder (or a folder below it) and find what it saves in write_folder. Both are usually FilmCraft's agent folder in Documents/ArtCraft/Agents; the person may have set others in Settings > AI Integrations. null means there is no such folder now. `confined` says whether FilmCraft holds agents to these folders.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
+    /// Report the folders agents should use and whether automation roots are enforced.
     async fn agent_folders(&self) -> Result<CallToolResult, McpError> {
         let folders = match &*self.backend {
             Backend::Live(live) => match live.current() {
@@ -759,7 +765,7 @@ impl FilmcraftMcp {
             },
             Backend::Headless(_) | Backend::Bridge(_) => json!({"read_folder": null, "write_folder": null}),
         };
-        Ok(ok_json(&folders_reply(folders)))
+        Ok(ok_json(&folders_reply(folders, self.roots.as_deref())))
     }
 }
 
@@ -771,13 +777,20 @@ fn headless_folders(f: &craft::control::agents::HeadlessFolders) -> craft::contr
     folders
 }
 
-/// `agent_folders`' answer: the folders, and that FilmCraft does not hold agents to them yet, so the
-/// agent is not told a limit is enforced that isn't.
-fn folders_reply(mut folders: Value) -> Value {
-    folders["confined"] = json!(false);
-    folders["note"] = json!(
-        "Use these folders for the files you give FilmCraft and the files you ask it to save. FilmCraft does not yet refuse paths outside them, so stay inside them yourself."
-    );
+/// `agent_folders`' answer: reports the active automation roots and `"confined": true` when roots
+/// are set, or the configured folders with `"confined": false` when unconfined.
+fn folders_reply(mut folders: Value, roots: Option<&AutomationRoots>) -> Value {
+    if let Some(roots) = roots {
+        folders["read_folder"] = json!(roots.read_root().map(|p| p.display().to_string()));
+        folders["write_folder"] = json!(roots.write_root().map(|p| p.display().to_string()));
+        folders["confined"] = json!(true);
+        folders["note"] = json!(format!("FilmCraft enforces these automation roots: {}.", roots.describe()));
+    } else {
+        folders["confined"] = json!(false);
+        folders["note"] = json!(
+            "Use these folders for the files you give FilmCraft and the files you ask it to save. FilmCraft does not yet refuse paths outside them, so stay inside them yourself."
+        );
+    }
     folders
 }
 

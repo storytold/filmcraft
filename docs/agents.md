@@ -44,15 +44,17 @@ with neither flag, nothing is confined. While confined:
 - Every command has to be known to stay inside the roots. One that isn't is refused, and so are
   commands that can't be kept inside them, each with its reason: render previews, proxies, Project
   Manager, XMP sidecars, ingest, recovery, and adding to the app's libraries.
-- A command must name its destination where it would otherwise pick one: `tts.create`, `tts.edit`
-  and `audio.voiceover.stop` need `dir`; `file.save`, `file.saveAsTemplate` and
-  `graphics.template.export` need `path`.
+- A command must name its destination where it would otherwise pick one: `tts.create` and
+  `tts.edit` need `dir`; `audio.voiceover.stop` needs `dir` unless `{"discard":true}` is passed;
+  `file.save`, `file.saveAsTemplate` and `graphics.template.export` need `path`.
 - A command that writes is refused while the folder it writes in, or any folder below that or
   reached through a link from there, holds a link leading out of the write root: exports choose the
   final file names after the check, so any name there could be used. A write that would have to
   look at over a million files and folders this way is refused too.
-- Headless sessions check every file again as it is opened, so footage a project names outside the
-  read root shows as offline.
+- Headless sessions enforce the read root when footage is opened, so footage outside the read root
+  fails to open and shows as offline once an open fails. Before an open, `media.status` and
+  `media.findMissing` accept paths inside either root (their `file_size` check accepts read or write
+  roots).
 - Window modes (`live` connected to the open app, or `--bridge`) enforce the command checks before
   each command reaches the app, and refuse the UI-driving tools (`ui_click`, `ui_drag`, `ui_key`,
   `ui_type`, `ui_control`), since they could drive the app's file dialogs past the roots. The app
