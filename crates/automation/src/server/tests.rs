@@ -1033,8 +1033,10 @@ async fn agent_folders_reports_active_roots_and_confined_true() {
     let text = r.content[0].as_text().unwrap().text.clone();
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["confined"], json!(true));
-    assert_eq!(v["read_folder"], json!(base.join("in").canonicalize().unwrap().display().to_string()));
-    assert_eq!(v["write_folder"], json!(base.join("out").canonicalize().unwrap().display().to_string()));
+    let read_actual = std::path::Path::new(v["read_folder"].as_str().unwrap()).canonicalize().unwrap();
+    let write_actual = std::path::Path::new(v["write_folder"].as_str().unwrap()).canonicalize().unwrap();
+    assert_eq!(read_actual, base.join("in").canonicalize().unwrap());
+    assert_eq!(write_actual, base.join("out").canonicalize().unwrap());
     assert!(v["note"].as_str().unwrap().contains("enforces these automation roots"), "{v}");
 }
 
