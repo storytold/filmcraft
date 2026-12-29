@@ -146,3 +146,99 @@ fn long_sequence_mode_offers_the_missing_model_download() {
     assert_eq!(download.then_params["mode"], "whole");
     assert_eq!(download.then_params["language"], "en");
 }
+
+/// Minutes of a 40-minute clip that the range tests transcribe: 5:00 to 30:00.
+const RANGE_MINUTES: (f64, f64) = (5.0, 30.0);
+
+/// What the recogniser was asked for: the language, and how much audio (speech-rate samples).
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, usize)>>>;
+
+/// Records every call, and hears one word at the start of the audio it is given.
+struct RangeRecorder(Calls);
+
+impl craft_asr::transcribe::Transcriber for RangeRecorder {
+    fn id(&self) -> String {
+        "range-recorder".into()
+    }
+
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        options: &craft_asr::transcribe::Options,
+        _: craft_asr::transcribe::ProgressFn<'_>,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        use filmcraft_engine::project::{Transcript, Word};
+        use filmcraft_engine::time::Tick;
+        self.0.lock().unwrap().push((options.language.clone(), audio.len()));
+        let words = vec![Word::new("word", Tick::ZERO, Tick::from_seconds_f64(0.5))];
+        Ok(filmcraft_engine::transcript::to_asr(Transcript { language: options.language.clone().unwrap_or_default(), words, ..Default::default() }))
+    }
+}
+
+/// A 40-minute clip, French as the Settings language, and the long-recording dialog open for Korean speech in
+/// [`RANGE_MINUTES`] of it.
+fn range_dialog() -> (Driver, filmcraft_engine::project::ItemId, Calls) {
+    use filmcraft_engine::time::Tick;
+    let mut d = Driver::open(demo_session(), builder());
+    let item = d.exec("file.newBarsAndTone", json!({"seconds": 40.0 * 60.0}))["item"].as_u64().unwrap();
+    let calls = Calls::default();
+    d.app().session.transcriber = Some(std::sync::Arc::new(RangeRecorder(calls.clone())));
+    d.app().session.prefs.media_analysis.language_auto_detect = false;
+    d.app().session.prefs.media_analysis.default_language = "fr".into();
+    let at = |minutes: f64| Tick::from_seconds_f64(minutes * 60.0).0;
+    let range = json!({"start": at(RANGE_MINUTES.0), "end": at(RANGE_MINUTES.1)});
+    d.ok("ui.menu.invoke", json!({"id": "transcript.generate", "params": {"items": [item], "language": "ko", "range": range}}));
+    d.frames(3);
+    assert!(mode_dialog_open(&mut d), "25 minutes are long enough to ask");
+    (d, filmcraft_engine::project::ItemId(item), calls)
+}
+
+fn mode_dialog_open(d: &mut Driver) -> bool {
+    d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "transcribeMode")
+}
+
+#[test]
+fn both_modes_keep_the_selected_range_and_language() {
+    const RATE: usize = 16_000;
+    let expected = ((RANGE_MINUTES.1 - RANGE_MINUTES.0) * 60.0) as usize * RATE;
+    for (mode, parts) in [("whole", 1), ("segmented", 3)] {
+        let (mut d, item, calls) = range_dialog();
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "mode", "value": mode}));
+        if mode == "segmented" {
+            d.ok("ui.dialog.set", json!({"dialog": "top", "field": "partSeconds", "value": "600"}));
+        }
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        for _ in 0..400 {
+            d.frames(1);
+            if d.app().session.project.transcripts.contains_key(&item) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), parts, "{mode}: {calls:?}");
+        assert!(calls.iter().all(|(language, _)| language.as_deref() == Some("ko")), "{mode}: {calls:?}");
+        assert_eq!(calls.iter().map(|(_, samples)| samples).sum::<usize>(), expected, "{mode} reads the selected 25 minutes once: {calls:?}");
+        let words = &d.app().session.project.transcripts[&item].words;
+        assert_eq!(words.len(), parts, "{mode}");
+        let first = words[0].start.seconds();
+        assert!((first - RANGE_MINUTES.0 * 60.0).abs() < 0.01, "{mode} starts where the range starts: {first}");
+        assert!(words.iter().all(|word| word.end.seconds() <= RANGE_MINUTES.1 * 60.0), "{mode} stays inside the range");
+    }
+}
+
+#[test]
+fn cancelling_the_mode_choice_for_a_range_starts_nothing() {
+    for mode in ["whole", "segmented"] {
+        let (mut d, item, calls) = range_dialog();
+        let jobs = d.app().session.jobs.len();
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "mode", "value": mode}));
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(30);
+        assert!(!mode_dialog_open(&mut d));
+        assert_eq!(calls.lock().unwrap().len(), 0, "{mode}: the recogniser is never called");
+        assert_eq!(d.app().session.jobs.len(), jobs, "{mode}: no job is left");
+        assert!(!d.app().session.project.transcripts.contains_key(&item), "{mode}: no transcript is stored");
+    }
+}
