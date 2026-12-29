@@ -9,7 +9,7 @@ use filmcraft_engine::panels::LOG_FIELDS;
 use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde_json::{Value, json};
 
-use super::command_forms::{self, Accepted, FormOwner};
+use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::{FilmcraftApp, dock::PanelKind};
 
 /// Dialog title, automation prefix and OK button text of a command's dialog.
@@ -28,6 +28,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "sequence.normalizeMixTrack" => (tl!("Normalize Mix Track"), "normalizeMix", tl!("OK")),
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
+        "audio.removeSilence" => (tl!("Remove Silence"), "removeSilence", tl!("Apply Cuts")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
@@ -52,6 +53,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "sequence.normalizeMixTrack" => "sequence.normalizeMixTrack",
         "sequence.simplify" => "sequence.simplify",
         "sequence.transcribe" => "sequence.transcribe",
+        "audio.removeSilence" => "audio.removeSilence",
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
@@ -124,11 +126,15 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let build_info = info.clone();
     let form = HostedParamDialog::command(ctx, key, fields, move |fields| {
         let rows = params_for(cmd, &build_info, fields);
-        let dialog =
-            ParamDialog::command(key, title, rows).ok_label(ok.into()).values(Bind::bound(fields)).shaped(command_forms::width(command_forms::MENU_DIALOG));
+        let ready = cmd != "audio.removeSilence" || fields.bool("previewReady") == Some(true);
+        let dialog = ParamDialog::command(key, title, rows)
+            .ok_label(ok.into())
+            .ok_enabled(ready)
+            .values(Bind::bound(fields))
+            .shaped(command_forms::width(command_forms::MENU_DIALOG));
         if cmd == "edit.find" { dialog.cancel_label(tl!("Done").into()) } else { dialog }
     });
-    Some(command_forms::open(app, ctx, form, Box::new(MenuForm { command: cmd, carried: values })))
+    Some(command_forms::open(app, ctx, form, Box::new(MenuForm { command: cmd, carried: values, preview: Value::Null })))
 }
 
 fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Result<(Value, Value), String> {
@@ -201,6 +207,21 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             json!({"ordering":"sort", "placement":"sequentially", "method":"insert", "overlapFrames":30, "stillFrames":150, "videoTransition":true, "audioTransition":true, "ignoreAudio":false, "ignoreVideo":false}),
             json!({"sequence":s.state.active_sequence.and_then(|q| s.project.item(q)).map(|i| i.name.clone()).unwrap_or_default()}),
         ),
+        "audio.removeSilence" => {
+            let track = s.active_sequence().and_then(|q| {
+                let selected: Vec<_> = q.audio_tracks.iter().filter(|t| t.items.iter().any(|c| s.state.selection.contains(&c.id))).collect();
+                if let [track] = selected.as_slice() {
+                    return Some(track.id);
+                }
+                let mut eligible = q.audio_tracks.iter().filter(|t| !t.muted && t.items.iter().any(|c| c.enabled));
+                let first = eligible.next()?;
+                eligible.next().is_none().then_some(first.id)
+            });
+            (
+                json!({"track": track.map(|id| id.0.to_string()).unwrap_or_default(), "thresholdDb": -40.0, "minSeconds": 0.7, "paddingSeconds": 0.12}),
+                json!({"tracks": s.active_sequence().map(|q| q.audio_tracks.iter().enumerate().filter(|(_,t)| !t.muted && t.items.iter().any(|c| c.enabled)).map(|(i,t)| json!([t.id.0.to_string(), format!("A{} — {}", i+1,t.name)])).collect::<Vec<_>>()).unwrap_or_default()}),
+            )
+        }
         "clip.sceneEditDetection" => (json!({"applyCuts":true,"createSubclips":false,"generateMarkers":false,"sensitivity":50.0}), Value::Null),
         "sequence.normalizeMixTrack" => (json!({"db":0.0}), Value::Null),
         "sequence.simplify" => (
@@ -336,6 +357,19 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     let columns: Vec<(&str, &str)> = COLUMNS.iter().copied().chain(custom).map(|c| (c, c)).collect();
     let operators: Vec<(&str, &str)> = FindOp::ALL.iter().map(|o| (o.name(), o.label())).collect();
     match cmd {
+        "audio.removeSilence" => {
+            let mut tracks = vec![("", tl!("Choose an audio track"))];
+            tracks.extend(info["tracks"].as_array().into_iter().flatten().filter_map(|t| Some((t[0].as_str()?, t[1].as_str()?))));
+            vec![
+                choice("track", tl!("Audio track to analyze"), &tracks, false),
+                Param::content_line("warning", tl!("Apply Cuts removes the same time ranges from all unlocked video and audio tracks.")),
+                Param::content_line("limits", tl!("Speed-changed, reversed and remixed clips can't be analyzed.")),
+                Param::number("thresholdDb", tl!("Silence threshold (dBFS)"), -40.0, 1.0, 1).bounds(Some(-120.0), Some(0.0)),
+                Param::number("minSeconds", tl!("Minimum pause (s)"), 0.7, 0.1, 2).bounds(Some(0.0), Some(60.0)),
+                Param::number("paddingSeconds", tl!("Keep padding (s)"), 0.12, 0.01, 2).bounds(Some(0.0), Some(10.0)),
+                Param::read_only_text("previewStatus", "", tl!("Preview cuts before applying.")).action("preview", tl!("Preview cuts")),
+            ]
+        }
         "edit.find" => {
             let mut rows = vec![
                 choice("scope", tl!("Find in"), &[("project", tl!("Project")), ("timeline", tl!("Timeline")), ("markers", tl!("Markers"))], true),
@@ -504,6 +538,8 @@ fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
 struct MenuForm {
     command: &'static str,
     carried: Value,
+    /// The silence preview's last answer (Remove Silence only).
+    preview: Value,
 }
 
 /// Runs the command; `Ok(Some(status))` keeps the dialog open with that status line (Find), `Ok(None)` closes it.
@@ -547,9 +583,83 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     Ok(None)
 }
 
+fn silence_params(fields: &DialogFields) -> Value {
+    let p = serde_json::to_value(fields).unwrap_or_default();
+    json!({"track":p["track"],"thresholdDb":p["thresholdDb"],"minSeconds":p["minSeconds"],"paddingSeconds":p["paddingSeconds"]})
+}
+
 impl FormOwner for MenuForm {
+    fn edited(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
+        if self.command == "audio.removeSilence" && keys.iter().any(|k| matches!(k.as_str(), "track" | "thresholdDb" | "minSeconds" | "paddingSeconds")) {
+            let _ = app.session.execute("audio.silencePreviewCancel", json!({}));
+            self.preview = Value::Null;
+            form.set_field("previewReady", FieldValue::Bool(false));
+            form.set_notes(vec![tl!("Preview cuts before applying.").into()]);
+        }
+    }
+    fn action(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) -> ActionDone {
+        if self.command == "audio.removeSilence" && id == "preview" {
+            let _ = app.session.execute("audio.silencePreviewCancel", json!({}));
+            self.preview = Value::Null;
+            form.set_field("previewReady", FieldValue::Bool(false));
+            match app.session.execute("audio.silencePreviewStart", silence_params(form.fields())) {
+                Ok(v) => {
+                    self.preview = v;
+                    form.set_notes(vec![tl!("Analyzing audio…").into()]);
+                }
+                Err(e) => form.set_notes(vec![e.to_string().into()]),
+            }
+        }
+        ActionDone::Stay
+    }
+    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
+        if self.command == "audio.removeSilence" && self.preview["pending"] == true {
+            match app.session.execute("audio.silencePreviewPoll", silence_params(form.fields())) {
+                Ok(v) if v["pending"] == true => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Ok(v) => {
+                    let count = v["removed"].as_u64().unwrap_or(0);
+                    form.set_field("previewReady", FieldValue::Bool(count > 0));
+                    form.set_notes(vec![
+                        tlf!("{count} cuts, {seconds} seconds to remove", count = count, seconds = format!("{:.2}", v["seconds"].as_f64().unwrap_or(0.0)))
+                            .into(),
+                    ]);
+                    self.preview = v;
+                }
+                Err(e) => {
+                    self.preview = Value::Null;
+                    form.set_notes(vec![e.to_string().into()]);
+                }
+            }
+        }
+        ActionDone::Stay
+    }
+    fn closed(&mut self, app: &mut FilmcraftApp, _ok: bool) {
+        if self.command == "audio.removeSilence" {
+            let _ = app.session.execute("audio.silencePreviewCancel", json!({}));
+        }
+    }
+
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
+        if self.command == "audio.removeSilence" {
+            if self.preview["removed"].as_u64().unwrap_or(0) == 0 {
+                return Accepted::Refused(tl!("Preview cuts before applying.").into());
+            }
+            let mut p = silence_params(fields);
+            p["preview"] = json!(false);
+            p["usePreview"] = json!(true);
+            return match app.session.execute("audio.removeSilence", p) {
+                Ok(v) => {
+                    app.ui.status = tlf!(
+                        "Removed {count} silence ranges ({seconds} seconds)",
+                        count = v["removed"].as_u64().unwrap_or(0),
+                        seconds = format!("{:.2}", v["seconds"].as_f64().unwrap_or(0.0))
+                    );
+                    Accepted::Close
+                }
+                Err(e) => Accepted::Refused(e.to_string()),
+            };
+        }
         let mut p = serde_json::to_value(fields).unwrap_or_else(|_| json!({}));
         if self.command == "clip.editMetadata" {
             if self.carried["epoch"] != app.session.document_epoch || self.carried["revision"] != app.session.revision {

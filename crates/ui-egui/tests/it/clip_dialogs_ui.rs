@@ -1246,3 +1246,44 @@ fn delete_key_under_a_clip_dialog_keeps_the_clip() {
     d.frames(3);
     assert!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().all(|i| i.id != c.id), "without the dialog Delete clears the clip");
 }
+
+/// Remove Silence: OK waits for a preview, a changed setting asks for a new one, and Apply Cuts makes the cuts the
+/// preview found in one undo step.
+#[test]
+fn remove_silence_applies_only_a_current_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("speech.wav");
+    let samples: Vec<f32> = (0..5 * 48_000).flat_map(|i| [if (96_000..192_000).contains(&i) { 0.0 } else { 0.5 * (i as f32 * 0.05).sin() }; 2]).collect();
+    std::fs::write(&wav, filmcraft_engine::previews::write_wav_f32(&samples, 48_000)).unwrap();
+    let mut s = filmcraft_engine::Session::default();
+    s.execute("file.newSequence", json!({"video": 1, "audio": 1})).unwrap();
+    let item = s.execute("file.import", json!({"paths": [wav]})).unwrap()["items"][0].clone();
+    s.execute("timeline.place", json!({"item": item, "audioTrack": "A1", "frame": 0})).unwrap();
+    let mut d = Driver::open(s, crate::support::builder());
+    let clips = |d: &mut Driver| d.app().session.active_sequence().unwrap().audio_tracks[0].items.len();
+    let previewed = |d: &mut Driver| {
+        d.click("removeSilence.preview");
+        for _ in 0..500 {
+            if d.dialog_fields("removeSilence")["previewReady"] == true {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            d.frames(1);
+        }
+        panic!("the preview never finished");
+    };
+
+    d.menu("audio.removeSilence");
+    assert!(d.dialog_open("removeSilence"));
+    previewed(&mut d);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "paddingSeconds", "value": 0.2}));
+    d.frames(2);
+    assert_eq!(d.dialog_fields("removeSilence")["previewReady"], false, "a changed setting needs a new preview");
+    previewed(&mut d);
+    let (undo, before) = (d.app().session.history.undo.len(), clips(&mut d));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!d.dialog_open("removeSilence"));
+    assert_eq!(clips(&mut d), before + 1, "the silence is cut out of the middle of the clip");
+    assert_eq!(d.app().session.history.undo.len(), undo + 1);
+}
