@@ -562,7 +562,7 @@ fn select_all_in_the_search_box_selects_its_text() {
     assert_eq!(search(&d), "stool");
     d.snapshot("project-search-toolbar", Some("panel.Project"));
 
-    d.harness.get_by_role_and_label(egui::Role::Button, "Find…").click();
+    d.click("project.button.find");
     d.frames(3);
     assert!(d.has("find.ok"), "the Find criteria dialog opens");
     d.ok("ui.key", json!({"key": "Escape"}));
