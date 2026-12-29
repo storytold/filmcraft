@@ -176,7 +176,9 @@ use the installed CLI path above. Choose one set of arguments:
   an already open window. Follow the [v0.21.1 control setup](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/control-protocol.md#desktop-control-channel)
   to generate a fresh `FILMCRAFT_CONTROL_TOKEN` for each session. Launch FilmCraft and the MCP server
   with the same token in their environments. Keep it out of command arguments and shared files.
-  Start the matching desktop executable with `--control 9886` (on Windows,
+  On macOS, run `/Applications/FilmCraft.app/Contents/MacOS/FilmCraft --control 9886` directly
+  from the shell with the token set. Adjust the path if you installed the app elsewhere.
+  On other platforms, start the desktop executable with `--control 9886` (on Windows,
   `filmcraft.exe` beside `filmcraft-cli.exe`). Reopen the project in that instance, then use
   `["mcp", "--bridge", "127.0.0.1:9886"]`
   in the client.
