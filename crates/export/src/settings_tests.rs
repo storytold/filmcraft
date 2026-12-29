@@ -1592,6 +1592,37 @@ impl MediaSource for CrestSource {
 }
 
 #[test]
+fn audio_export_reports_a_refused_nested_mixer_even_on_retry() {
+    use filmcraft_project::{Track, TrackId};
+    let (mut project, inner, sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    let p = Arc::make_mut(&mut project);
+    // 234 FFT filters at 2048 samples plus a reference Flanger's 21 ms
+    // cross the 10 s graph limit at 48 kHz, but only inside the nest.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let chain: Vec<_> = (0..47).map(|_| TrackId(p.alloc_id())).collect();
+    for (i, &id) in chain.iter().enumerate() {
+        let mut sub = Track::new(id, TrackKind::Audio, format!("S{i}"));
+        sub.effects = vec![fft.clone(); filmcraft_project::mixer::MAX_INSERTS];
+        if i == 0 {
+            sub.effects[0] = filmcraft_project::find_effect("flanger").unwrap().instance();
+        }
+        sub.mixer.output = chain.get(i + 1).copied();
+        p.sequence_mut(inner).unwrap().submix_tracks.push(sub);
+    }
+    p.sequence_mut(inner).unwrap().audio_tracks[0].mixer.output = Some(chain[0]);
+    let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+    let outer = p.new_sequence("outer", SequenceSettings::default(), 0, 1, None);
+    let nest = p.make_track_item(inner, TrackKind::Audio, Tick::ZERO, range, FrameRate::FPS_24).unwrap();
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items.push(nest);
+    let mut audio = audio_out::AudioOut::new(project, outer, &ExportSettings::default(), range).unwrap();
+    for _ in 0..2 {
+        let error = audio.pull(1024, &sources).unwrap_err();
+        assert!(matches!(error, ExportError::Unsupported(message) if message.contains("mixer graph refused")));
+        assert_eq!(audio.out, 0, "no silent block was delivered");
+    }
+}
+
+#[test]
 fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() {
     use std::cell::Cell;
     let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));

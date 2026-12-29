@@ -60,7 +60,7 @@ use crate::audio_fx::{Mapping, mapping};
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
 /// Effect parameters update on this absolute sample grid.
 pub const PARAM_BLOCK: i64 = 64;
-/// Longest pre-roll for a fresh graph (seconds).
+/// Longest pre-roll for a classic insert (seconds).
 const MAX_PREROLL_S: f64 = 3.0;
 
 /// Most latency (seconds) the inserts of one graph may add up to, and most samples its route
@@ -509,9 +509,20 @@ impl<'a> Plan<'a> {
     }
 
     /// Longest pre-roll the inserts need for a fresh graph (samples).
-    fn preroll(&self, t: Tick, sr: u32) -> usize {
-        let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| (i.map.preroll)(&i.effect, t)).fold(0.0, f64::max);
-        (s.min(MAX_PREROLL_S) * sr as f64).ceil() as usize
+    fn preroll(&self, t: Tick, sr: u32, latency: usize) -> usize {
+        let mut pre = latency;
+        for i in self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)) {
+            let tail = (i.map.preroll)(&i.effect, t);
+            // Only the fitted Flanger needs its full 80 dB decay (at most 181 × 20 ms).
+            // The graph reads ahead by its latency, so include that in the skipped input.
+            let samples = if i.map.dsp == "flanger" && crate::audio_fx::uses_reference_model(&i.effect) {
+                latency + (tail * sr as f64).ceil() as usize
+            } else {
+                (tail.min(MAX_PREROLL_S) * sr as f64).ceil() as usize
+            };
+            pre = pre.max(samples);
+        }
+        pre
     }
 }
 
@@ -915,7 +926,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
     // Playback keeps the previous silent fallback, but a refusal is now logged instead of
     // looking like intentional silence. Offline callers use [`mix_graph_checked`], which fails.
-    match mix_graph_checked(project, seq, start, frames, sources, live) {
+    match mix_on_pool(project, seq, start, frames, sources, live, MixContext::default()) {
         Ok(buf) => buf,
         Err(e) => {
             log::warn!("{e}");
@@ -937,6 +948,34 @@ pub fn mix_graph_checked(
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
 ) -> Result<AudioBuffer, MixError> {
+    let refusal = OnceLock::new();
+    mix_on_pool(project, seq, start, frames, sources, live, MixContext { depth: 0, refusal: Some(&refusal) })
+}
+
+/// Nested clips are read through optional source callbacks, sometimes on parallel tracks.
+/// A checked request keeps its first refusal across those callbacks. Playback logs it and
+/// silences just the affected nest, leaving other tracks audible.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MixContext<'a> {
+    pub depth: u32,
+    pub refusal: Option<&'a OnceLock<MixError>>,
+}
+
+impl MixContext<'_> {
+    pub fn error(self) -> Option<MixError> {
+        self.refusal.and_then(OnceLock::get).copied()
+    }
+}
+
+fn mix_on_pool(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+    context: MixContext<'_>,
+) -> Result<AudioBuffer, MixError> {
     // The desktop mix-ahead thread must not queue its track work behind video
     // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
     // offline work on the caller's pool and web playback on its single thread.
@@ -953,10 +992,10 @@ pub fn mix_graph_checked(
                 .ok()
         });
         if let Some(pool) = pool {
-            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, 0));
+            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, context));
         }
     }
-    mix_graph_at(project, seq, start, frames, sources, live, 0)
+    mix_graph_at(project, seq, start, frames, sources, live, context)
 }
 
 /// [`mix_graph`] for a sequence `depth` nests down from the one being mixed (see
@@ -968,7 +1007,7 @@ pub(crate) fn mix_graph_at(
     frames: usize,
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
-    depth: u32,
+    context: MixContext<'_>,
 ) -> Result<AudioBuffer, MixError> {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
@@ -987,7 +1026,7 @@ pub(crate) fn mix_graph_at(
             if lock(refused_graphs()).contains(&key) {
                 return Err(MixError::GraphTooLarge);
             }
-            let Some(st) = build_state(&plan, sr) else {
+            let Some(mut st) = build_state(&plan, sr) else {
                 let mut r = lock(refused_graphs());
                 if r.len() >= 64 {
                     r.clear();
@@ -995,7 +1034,22 @@ pub(crate) fn mix_graph_at(
                 r.insert(key);
                 return Err(MixError::GraphTooLarge);
             };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr, st.latency);
+            if start != 0 {
+                // A fresh graph starts its oscillator at the first pre-roll sample. Recover
+                // the phase of a continuous render from zero on run_inserts' 64-sample grid.
+                let first = st.latency as i64 - plan.preroll(Tick::ZERO, sr, st.latency) as i64;
+                let seek = start + st.latency as i64 - pre as i64;
+                for (s, strip) in plan.strips.iter().zip(&mut st.strips) {
+                    for (ins, chain, lat) in [(&s.pre, &mut strip.pre, strip.in_lat), (&s.post, &mut strip.post, strip.in_lat + strip.lat_pre)] {
+                        for (i, dsp) in ins.iter().zip(chain) {
+                            if dsp.id() == "flanger_reference" {
+                                crate::audio_fx::seek_mixer_flanger(dsp.as_mut(), &i.effect, sr, first, seek, lat);
+                            }
+                        }
+                    }
+                }
+            }
             (st, pre)
         }
     };
@@ -1023,7 +1077,7 @@ pub(crate) fn mix_graph_at(
                 return None;
             }
             let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
+                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, context).channels;
                 v.resize(s.width, vec![0.0; total]);
                 v
             } else {
@@ -1032,6 +1086,10 @@ pub(crate) fn mix_graph_at(
             Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
         })
         .collect();
+    // All track workers have joined. Never cache or export a partial parent mix.
+    if let Some(e) = context.error() {
+        return Err(e);
+    }
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
         meters.push((plan.strips[si].track.id, o.meter));
         for (ri, sig) in o.routes {

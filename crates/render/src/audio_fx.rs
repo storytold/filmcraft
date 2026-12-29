@@ -485,7 +485,7 @@ fn run(fx: &mut [Box<dyn AudioEffect>], act: &[(&EffectInstance, Mapping)], item
 
 /// Integrate on the same input grid as run. Outside the keyed interval the
 /// rate is constant. Locate its near edge by media time, including on reverse clips.
-fn sweep_cycles(rate: &filmcraft_project::Param, media: impl Fn(i64) -> Tick, hz: impl Fn(i64) -> f64, first: i64, seek: i64, sr: u32) -> f64 {
+fn sweep_cycles(rate: &filmcraft_project::Param, media: impl Fn(i64) -> Tick, hz: impl Fn(i64) -> f64, first: i64, seek: i64, sr: u32, block: i64) -> f64 {
     let (mut pos, end) = (first.min(seek), first.max(seek));
     let mut total = 0.0;
     if let (Some(a), Some(b)) = (rate.keyframes.first(), rate.keyframes.last())
@@ -507,7 +507,7 @@ fn sweep_cycles(rate: &filmcraft_project::Param, media: impl Fn(i64) -> Tick, hz
         total += hz(pos) * (lo - pos) as f64;
         pos = lo;
         while pos < end && media(pos) > a.time && media(pos) < b.time {
-            let next = (pos + BLOCK as i64 - pos.rem_euclid(BLOCK as i64)).min(end);
+            let next = (pos + block - pos.rem_euclid(block)).min(end);
             total += hz(pos) * (next - pos) as f64;
             pos = next;
         }
@@ -617,8 +617,9 @@ fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, clo
     let media = |pos: i64| item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, clock.sr as i64));
     let rate = e.params.get(control);
     let hz = |pos| spec.sanitize(rate.map_or_else(|| f(e, control, media(pos)), |p| p.scalar_at(media(pos)) as f32)) as f64;
-    let integrate =
-        |from: i64, to: i64| rate.map_or_else(|| hz(from) * (to - from) as f64 / clock.sr as f64, |rate| sweep_cycles(rate, media, hz, from, to, clock.sr));
+    let integrate = |from: i64, to: i64| {
+        rate.map_or_else(|| hz(from) * (to - from) as f64 / clock.sr as f64, |rate| sweep_cycles(rate, media, hz, from, to, clock.sr, BLOCK as i64))
+    };
     let (initial, resumed, cycles) = match e.param("mode") {
         Some(mode) if control == "speed" && !mode.keyframes.is_empty() => {
             chorus_sweep(mode, media, clock, item.end().to_units_floor(clock.sr as i64), integrate)
@@ -628,6 +629,18 @@ fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, clo
     // This processor's first output precedes the final output by the remaining latency.
     let warmup = (clock.first_pre - downstream as i64) as f64 / clock.sr as f64;
     let seconds = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", hz(initial), warmup as f32, cycles, hz(resumed));
+    d.set_param("warmup", seconds);
+}
+
+/// Mixer inserts are timed on the sequence clock at the input of their pre/post rack.
+pub(crate) fn seek_mixer_flanger(d: &mut dyn AudioEffect, e: &EffectInstance, sr: u32, first: i64, seek: i64, latency: usize) {
+    use crate::mixer::PARAM_BLOCK;
+    let Some(spec) = d.params().iter().find(|s| s.id == "rate") else { return };
+    let media = |pos: i64| Tick::from_units(pos.div_euclid(PARAM_BLOCK) * PARAM_BLOCK - latency as i64, sr as i64);
+    let hz = |pos| spec.sanitize(f(e, "rate", media(pos))) as f64;
+    let cycles =
+        e.param("rate").map_or_else(|| hz(first) * (seek - first) as f64 / sr as f64, |rate| sweep_cycles(rate, media, hz, first, seek, sr, PARAM_BLOCK));
+    let seconds = filmcraft_audio_dsp::effects::sweep_warmup(true, hz(first), 0.0, cycles, hz(seek));
     d.set_param("warmup", seconds);
 }
 
@@ -702,18 +715,18 @@ impl History<'_> {
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, item, a0, n, sr, read, None)
+    process_for_source(item, item, crate::audio::Window { start: a0, frames: n, sr }, read, None, crate::mixer::MixContext::default())
 }
 
 pub(crate) fn process_for_source(
     item: &TrackItem,
     timing: &TrackItem,
-    a0: i64,
-    n: usize,
-    sr: u32,
+    window: crate::audio::Window,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    context: crate::mixer::MixContext<'_>,
 ) -> Vec<Vec<f32>> {
+    let crate::audio::Window { start: a0, frames: n, sr } = window;
     let anchor = timing.start;
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item, timing), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
@@ -762,6 +775,10 @@ pub(crate) fn process_for_source(
     run(&mut chain.fx, &active(item), item, timing, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    // Discard the chain if any nested source read failed during pre-roll or processing.
+    if context.error().is_some() {
+        return out;
+    }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
@@ -984,7 +1001,7 @@ mod tests {
                 rate.scalar_at(media(i))
             };
             let end = 48_000 * 7200;
-            let cycles = sweep_cycles(&rate, media, hz, 0, end, 48_000);
+            let cycles = sweep_cycles(&rate, media, hz, 0, end, 48_000, BLOCK as i64);
             let expected = (hz(0) * 256.0 + hz(256) * 256.0 + hz(512) * (end - 512) as f64) / 48000.0;
             assert!((cycles - expected).abs() < 1e-8);
             assert!(count.get() < 10);

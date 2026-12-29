@@ -1131,6 +1131,45 @@ fn a_flanger_on_the_reference_model_at_mix_zero_stays_aligned() {
     }
 }
 
+/// The impulse is already more than three seconds old at the seek. A graph that
+/// clips the 95% feedback tail at the classic budget produces silence here.
+#[test]
+fn a_fresh_mixer_seek_preserves_the_reference_flanger_feedback_tail() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static FIRST: AtomicI64 = AtomicI64::new(i64::MAX);
+    let mut r = Rig::new(&[|i, _| {
+        FIRST.fetch_min(i, Ordering::Relaxed);
+        if i == 2 * SR { 0.25 } else { 0.0 }
+    }]);
+    let mut flanger = filmcraft_project::find_effect("flanger").unwrap().instance();
+    for (name, value) in [("initial_delay", 20.0), ("final_delay", 20.0), ("feedback", 95.0), ("mix", 100.0)] {
+        flanger.param_mut(name).unwrap().value = ParamValue::Float(value);
+    }
+    r.track(0).effects.push(flanger);
+    let at = 5 * SR as usize + 4_800;
+    let [whole, _] = r.mix(0, at + 4096);
+    FIRST.store(i64::MAX, Ordering::Relaxed);
+    let [window, _] = r.mix(at as i64, 4096);
+    assert!(FIRST.load(Ordering::Relaxed) >= at as i64 - 4 * SR, "a seek must bound the source read");
+    assert!(whole[at..].iter().any(|s| s.abs() > 1e-5), "the continuous mix still echoes");
+    let error = window.iter().zip(&whole[at..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(error < 1e-6, "seek lost the feedback tail: {error}");
+}
+
+#[test]
+fn seeking_a_reference_flanger_insert_follows_rate_automation() {
+    let mut r = Rig::new(&[noise]);
+    let mut flanger = filmcraft_project::find_effect("flanger").unwrap().instance();
+    flanger.post_fader = true;
+    flanger.param_mut("rate").unwrap().keyframes = vec![kf(0, 0.3), kf(23_111, 1.5), kf(47_000, 0.8)];
+    r.track(0).mixer.mode = AutomationMode::Read;
+    r.track(0).effects.push(flanger);
+    let [whole, _] = r.mix(0, 48_000);
+    let [window, _] = r.mix(36_421, 1600);
+    let error = window.iter().zip(&whole[36_421..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(error < 1e-3, "the fresh graph restarted the sweep: {error}");
+}
+
 /// #6411, #6342: the modulation's cycle starts at the clip's first sample, so a window that starts
 /// inside the clip (a seek, or an In/Out range) sounds like the same window of a full render.
 #[test]
