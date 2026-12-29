@@ -3758,3 +3758,562 @@
 	{added} added to the export queue	{added} aggiunti alla coda di esportazione
 	{added} added to the export queue, {skipped} skipped: {details}	{added} aggiunti alla coda di esportazione, {skipped} saltati: {details}
 	bin must be a Project bin id, not {value}	Il raccoglitore deve essere un ID di raccoglitore del progetto, non {value}
+
+	1/2	1/2
+	Add Script Mark	Aggiungi segno sul copione
+	Backspace	Backspace
+	Cannot check export destination: {e}	Impossibile controllare la destinazione di esportazione: {e}
+	Caption	Sottotitolo
+	Caption Export Settings	Impostazioni di esportazione sottotitoli
+	Caption Track	Traccia sottotitoli
+	Category	Categoria
+	Check for Updates…	Controlla aggiornamenti…
+	Clear History	Cancella cronologia
+	Cmd	Cmd
+	Ctrl	Ctrl
+	Cyan	Ciano
+	DOCX Document (.docx)	Documento DOCX (.docx)
+	Data	Dati
+	Delete Redoable Actions	Elimina azioni ripetibili
+	Delete Track	Elimina traccia
+	Delete the dimmed actions after the current state? They cannot be redone.	Eliminare le azioni attenuate dopo lo stato attuale? Non potranno essere ripetute.
+	Demosaic	Demosaicizzazione
+	Discord	Discord
+	Down	Giù
+	Duration: {tc}	Durata: {tc}
+	End: {tc}	Fine: {tc}
+	Enter	Invio
+	Export Transcript…	Esporta trascrizione…
+	Exported {path} as {format}, from its file extension	Esportato {path} come {format}, in base all'estensione del file
+	Exposure (stops)	Esposizione (stop)
+	Eyedropper: the clip's effects changed; arm it again	Contagocce: gli effetti della clip sono cambiati; riattivalo
+	FilmCraft Updates	Aggiornamenti di FilmCraft
+	FilmCraft {version} is currently the newest version available.	FilmCraft {version} è attualmente la versione più recente disponibile.
+	Fit oversized media	Adatta elementi multimediali troppo grandi
+	Full Screen on Monitor	Schermo intero sul monitor
+	HWPX Document (.hwpx)	Documento HWPX (.hwpx)
+	Imported {n} preset(s)	Predefiniti importati: {n}
+	Imported {n} preset(s); not imported: {error}	Predefiniti importati: {n}; non importati: {error}
+	Imported {n} preset(s); {skipped} skipped	Predefiniti importati: {n}; ignorati: {skipped}
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	Predefiniti importati: {n}; ignorati: {skipped}, con parametri non supportati: {warnings}
+	Imported {n} preset(s); {warnings} with unsupported parameters	Predefiniti importati: {n}; con parametri non supportati: {warnings}
+	Include speaker names	Includi nomi degli interlocutori
+	Include timecodes	Includi timecode
+	Lab	Lab
+	Large	Grande
+	Looks for a newer FilmCraft release and offers to update.	Cerca una versione più recente di FilmCraft e propone di aggiornare.
+	Lumetri	Lumetri
+	Lumetri Color	Colore Lumetri
+	Lumetri Presets	Predefiniti Lumetri
+	Lumetri Scopes	Oscilloscopi Lumetri
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	Audio MPEG (.mp3), joint stereo 48 kHz a 320 kbps
+	Needs analysis	Richiede analisi
+	No presets folder: the app has no data directory	Nessuna cartella dei predefiniti: l'app non ha una cartella dati
+	No save dialog is available; run the command with a `path`.	Nessuna finestra di salvataggio disponibile; esegui il comando con un `path`.
+	Other	Altro
+	Plain Text (.txt)	Testo normale (.txt)
+	Preset library is up to date	La libreria dei predefiniti è aggiornata
+	Preset library updated	Libreria dei predefiniti aggiornata
+	Preset library updated: {imported} loaded, {removed} removed	Libreria dei predefiniti aggiornata: caricati {imported}, rimossi {removed}
+	Regular	Normale
+	Reset Preferences	Ripristina preferenze
+	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	Design reattivo – Tempo rimappa i fotogrammi chiave dei livelli della grafica; gli effetti clip come Opacità e Movimento mantengono il tempo del media
+	Scan Presets Folder	Analizza cartella dei predefiniti
+	Script	Copione
+	Set Work Area Bar In Point	Imposta attacco della barra area di lavoro
+	Set Work Area Bar Out Point	Imposta stacco della barra area di lavoro
+	Shift	Shift
+	Shows this computer's details to copy into a bug report.	Mostra i dettagli di questo computer da copiare in una segnalazione di bug.
+	Small	Piccolo
+	Stabilize	Stabilizza
+	Stabilizing	Stabilizzazione
+	Start: {tc}	Inizio: {tc}
+	System Info…	Informazioni di sistema…
+	Take	Ripresa
+	Target	Obiettivo
+	Temperature (K)	Temperatura (K)
+	Template: {name}	Modello: {name}
+	Templates	Modelli
+	Thumbnail size	Dimensione miniature
+	Ticked attributes are removed from the selected clips.	Gli attributi selezionati vengono rimossi dalle clip selezionate.
+	Time ruler	Righello temporale
+	Transcript Export Settings	Impostazioni di esportazione trascrizione
+	Transition	Transizione
+	Transparency Grid	Griglia trasparenza
+	White balance	Bilanciamento del bianco
+	Work Area Bar	Barra area di lavoro
+	X	X
+	Y	Y
+	and	e
+	lowercase	minuscole
+	no Korean font is installed on this system; the interface stays in English	su questo sistema non è installato alcun font coreano; l'interfaccia resta in inglese
+	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} esiste già, quindi non è stato esportato nulla. Per sostituirlo, sceglilo nella finestra di salvataggio.
+audio.volume	Level	Livello
+	(none)	(nessuno)
+	A Packet on Every Frame	Un pacchetto su ogni fotogramma
+	A save dialog is unavailable	Finestra di salvataggio non disponibile
+	A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window	Un raccoglitore di ricerca elenca i risultati quando lo espandi; non si apre sul posto, in una scheda o in una finestra
+	AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself.	Le app di IA su questo computer potranno aprire, modificare e salvare progetti in questa finestra con il semplice filmcraft-cli mcp, che trova la finestra da solo.
+	AI apps work with the desktop app; the web version has no connection for them.	Le app di IA funzionano con l'app desktop; la versione Web non prevede il collegamento.
+	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 richiede un codificatore hardware; su questa macchina non ne è stato trovato nessuno e FilmCraft non ha ancora un codificatore AV1 software.
+	Action	Azione
+	Add Another Candle	Aggiungi un'altra candela
+	Add a mark at the Source playhead; cues the selected candle's source if needed	Aggiungi un segno all'indicatore di riproduzione della Sorgente; se serve, carica la sorgente della candela selezionata
+	Add candle to this setup	Aggiungi candela a questa posizione camera
+	Add or edit Page on the selected line	Aggiungi o modifica Pagina nella riga selezionata
+	Add or edit Scene on the selected line	Aggiungi o modifica Scena nella riga selezionata
+	Add pause	Aggiungi pausa
+	Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].	Aggiungi pausa inserisce [pause 1s]. Cambia il numero per una pausa più lunga o più breve, ad esempio [pause 500ms] o [pause 2s].
+	Add to timeline	Aggiungi alla timeline
+	Adds a recovered copy. Save the project to keep it.	Aggiunge una copia recuperata. Salva il progetto per conservarla.
+	All files	Tutti i file
+	Allow backup cleanup	Consenti pulizia dei backup
+	Analysing audio	Analisi dell'audio
+	Another download of this model is still running or stopping…	Un altro download di questo modello è ancora in corso o in fase di arresto…
+	Any Color	Qualsiasi colore
+	Any Kind	Qualsiasi tipo
+	Apply Preset	Applica predefinito
+	Applying limits keeps all backups. Use Preview Backup Cleanup to remove old saves.	L'applicazione dei limiti mantiene tutti i backup. Usa Anteprima pulizia backup per rimuovere i salvataggi vecchi.
+	Attach Proxies	Collega proxy
+	Attributes pasted with the last choice. Copy a clip to choose again.	Attributi incollati con l'ultima scelta. Copia una clip per scegliere di nuovo.
+	Audio Previews	Anteprime audio
+	Audio analysis	Analisi audio
+	Auto (Full on GPU)	Automatico (completo su GPU)
+	Backups across all bins	Backup in tutti i raccoglitori
+	Basic voices (built in)	Voci di base (integrate)
+	Bin Backup Limits	Limiti di backup dei raccoglitori
+	Bypassed	Bypassato
+	CPU Preview	Anteprima CPU
+	Camera	Camera
+	Cancel relink	Annulla ricollegamento
+	Candle	Candela
+	Candle Color	Colore candela
+	Candle color	Colore candela
+	Candle distance	Distanza candele
+	Candle width	Larghezza candela
+	Caption burning is enabled.	L'impressione dei sottotitoli è attiva.
+	Caption font	Font sottotitoli
+	Caption font style	Stile font sottotitoli
+	Caption in	Inizio sottotitolo
+	Caption out	Fine sottotitolo
+	Caption size	Dimensione sottotitoli
+	Caption style	Stile sottotitoli
+	Caption style actions and presets	Azioni e predefiniti dello stile sottotitoli
+	Caption text	Testo sottotitolo
+	Caption tools	Strumenti sottotitoli
+	Caption track	Traccia sottotitoli
+	Captions in this range will be omitted.	I sottotitoli in questo intervallo verranno omessi.
+	Capture Format	Formato di acquisizione
+	Captured View	Vista acquisita
+	Captured and Generated	Acquisiti e generati
+	Centering Grid	Griglia di centratura
+	Change Sequence Settings	Cambia impostazioni sequenza
+	Change the sequence to match the clip's settings?	Cambiare la sequenza per adattarla alle impostazioni della clip?
+	Channel Format	Formato canali
+	Checking saved versions…	Controllo delle versioni salvate…
+	Choose a display	Scegli uno schermo
+	Choose a script	Scegli un copione
+	Choose folder	Scegli cartella
+	Choose the display for the full screen preview.	Scegli lo schermo per l'anteprima a schermo intero.
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	Scegli “Importa” e apri un file di testo normale UTF-8. Oppure scegli “Vuoto” e incolla il testo del copione.
+	Clean Up	Pulisci
+	Cleaning up backups in Background Tasks	Pulizia dei backup nelle attività in background
+	Clear Offscreen	Rimuovi fuori schermo
+	Clip Mismatch Warning	Avviso clip non corrispondente
+	Clip Overlap	Sovrapposizione clip
+	Codec	Codec
+	Collecting system information…	Raccolta delle informazioni di sistema…
+	Color Picker	Selettore colore
+	Column	Colonna
+	Comments	Commenti
+	Confirm Same Footage and Relink	Conferma stesso girato e ricollega
+	Confirm cleanup first.	Conferma prima la pulizia.
+	Constant QP needs a hardware encoder that takes these settings	Il QP costante richiede un codificatore hardware che accetti queste impostazioni
+	Copy Track Style	Copia stile traccia
+	Copy these details into your bug report.	Copia questi dettagli nella segnalazione di bug.
+	Corner radius	Raggio angoli
+	Could not load the language font. Please try again.	Impossibile caricare il font della lingua. Riprova.
+	Could not preview backup cleanup.	Impossibile mostrare l'anteprima della pulizia dei backup.
+	Create	Crea
+	Create rectangle mask	Crea maschera rettangolare
+	Crossover 1	Crossover 1
+	Crossover 2	Crossover 2
+	Crossover 3	Crossover 3
+	Cube LUT	LUT cubo
+	Cue Source this many seconds before a script mark or candle row.	Posiziona la Sorgente questo numero di secondi prima di un segno sul copione o di una riga della candela.
+	Cy	Ci
+	DV	DV
+	Default clip size	Dimensione clip predefinita
+	Delete Line	Elimina riga
+	Delete Mark	Elimina segno
+	Delete Mask Vertices	Elimina vertici maschera
+	Demo project hidden	Progetto dimostrativo nascosto
+	Demo project hidden for this session only	Progetto dimostrativo nascosto solo per questa sessione
+	Disk space	Spazio su disco
+	Display	Schermo
+	Display Format	Formato di visualizzazione
+	Don't show until next copy	Non mostrare fino alla prossima copia
+	Download	Scarica
+	Download and Transcribe	Scarica e trascrivi
+	Download natural voices ({mb} MB)…	Scarica voci naturali ({mb} MB)…
+	Download the natural voices? {mb} MB, once.	Scaricare le voci naturali? {mb} MB, una sola volta.
+	Downloaded speech model	Modello vocale scaricato
+	Downloading	Download in corso
+	Downloading natural voices	Download delle voci naturali
+	Drag Audio Only	Trascina solo audio
+	Drag Video Only	Trascina solo video
+	Drag Video and Audio	Trascina video e audio
+	Drag the tab to move the panel	Trascina la scheda per spostare il pannello
+	Drop clip on these script lines	Rilascia la clip su queste righe del copione
+	Dropping frames	Fotogrammi persi
+	Edit Line	Modifica riga
+	Edit Metadata	Modifica metadati
+	Editable properties	Proprietà modificabili
+	Editing Mode	Modalità di montaggio
+	Editing the selected narration	Modifica della narrazione selezionata
+	Effect properties	Proprietà effetto
+	Effect slot	Slot effetto
+	Effects menu	Menu effetti
+	Enabled	Attivato
+	End	Fine
+	Enter a name and path	Inserisci un nome e un percorso
+	Enter a project name	Inserisci un nome per il progetto
+	Entry	Voce
+	Example clip unavailable	Clip di esempio non disponibile
+	Expansion	Espansione
+	Export filename	Nome file di esportazione
+	Family	Famiglia
+	Fields	Campi
+	Files	File
+	Files can't be imported here	Qui non è possibile importare file
+	Files licence: 	Licenza dei file: 
+	FilmCraft GPU Acceleration (wgpu)	Accelerazione GPU FilmCraft (wgpu)
+	FilmCraft Software Only (CPU)	FilmCraft solo software (CPU)
+	FilmCraft cannot confirm this is the same footage used by linked Lined Script takes.	FilmCraft non può confermare che sia lo stesso girato usato dalle riprese collegate del Copione tracciato.
+	FilmCraft shortcuts	Scorciatoie di FilmCraft
+	Find in	Trova in
+	Find in Project	Trova nel progetto
+	Find in Script	Trova nel copione
+	Find spoken words in any transcribed source, including unused clips.	Trova le parole pronunciate in qualsiasi sorgente trascritta, comprese le clip non usate.
+	Flash Cue	Fai lampeggiare il punto
+	Folders	Cartelle
+	Fonts used in the project	Font usati nel progetto
+	For SDI and frame-wrapped MXF: a packet on every frame of a 29.97 fps sequence, not only on the frames with captions	Per SDI e MXF con wrapping per fotogramma: un pacchetto su ogni fotogramma di una sequenza a 29,97 fps, non solo sui fotogrammi con sottotitoli
+	Frames per Still	Fotogrammi per immagine fissa
+	Free draw mask	Maschera a mano libera
+	From preset file:	Dal file dei predefiniti:
+	From {source} and github.com/cmusphinx/cmudict (pronunciations). Licence: {licence}. Every file is checked against a pinned SHA-256.	Da {source} e github.com/cmusphinx/cmudict (pronunce). Licenza: {licence}. Ogni file viene verificato con un SHA-256 prestabilito.
+	From:	Da:
+	Full Screen	Schermo intero
+	Get started with Lined Script	Inizia con Copione tracciato
+	Gradient Position	Posizione sfumatura
+	Graphic text	Testo grafico
+	Graphics template	Modello di grafica
+	Grid spacing	Spaziatura griglia
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) richiede un codificatore hardware (NVENC sulle GPU NVIDIA, VideoToolbox su macOS); su questa macchina non ne è stato trovato nessuno e FilmCraft non ha ancora un codificatore H.265 software. Scegli invece H.264 o ProRes.
+	HDV	HDV
+	HELP	AIUTO
+	HLG to SDR	Da HLG a SDR
+	HLG to SDR conversion:	Conversione da HLG a SDR:
+	Hardware encoders support neither two-pass encoding nor constant quality mode	I codificatori hardware non supportano né la codifica a due passaggi né la modalità a qualità costante
+	Hear this voice	Ascolta questa voce
+	Help script unavailable	Copione di aiuto non disponibile
+	Hide Demo Project	Nascondi progetto dimostrativo
+	Hide page numbers in the right margin	Nascondi i numeri di pagina nel margine destro
+	How do I add a take?	Come aggiungo una ripresa?
+	How do I get back to a line?	Come torno a una riga?
+	How do I get my script in?	Come inserisco il mio copione?
+	I understand this cannot be undone	Ho capito che l'operazione non può essere annullata
+	INT. CUTTING ROOM - DAY	INT. SALA MONTAGGIO - GIORNO
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script.	Se è lo stesso girato, conferma il ricollegamento per conservarne i segni. Altrimenti annulla e sostituisci le riprese nel Copione tracciato.
+	Import Text…	Importa testo…
+	Import into project	Importa nel progetto
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	Nel cinema e nella TV di finzione, i montatori lo usano per vedere quali riprese coprono ogni riga e confrontare le interpretazioni della stessa battuta. Queste clip sono esempi. Di solito vedresti attori che recitano queste battute.
+	In the browser, attach a proxy to one clip at a time	Nel browser, collega un proxy a una clip alla volta
+	Include Handles	Includi margini
+	Include {row}	Includi {row}
+	Input	Ingresso
+	Insert Line Below	Inserisci riga sotto
+	Invalid duration	Durata non valida
+	Keep	Mantieni
+	Keep Existing Settings	Mantieni impostazioni esistenti
+	Keep setup thumbnails visible while scrolling	Mantieni visibili le miniature delle posizioni camera durante lo scorrimento
+	Keyboard shortcuts	Scorciatoie da tastiera
+	Keyboard shortcuts changed	Scorciatoie da tastiera modificate
+	Keyframe	Fotogramma chiave
+	Keyframes:	Fotogrammi chiave:
+	Kind	Tipo
+	Label Color	Colore etichetta
+	Labelling speakers	Etichettatura degli interlocutori
+	Layout	Layout
+	Left margin	Margine sinistro
+	Let AI agents use this window	Consenti agli agenti IA di usare questa finestra
+	Licence: 	Licenza: 
+	Link address	Indirizzo del collegamento
+	Loading language font…	Caricamento del font della lingua…
+	Loading the speech model	Caricamento del modello vocale
+	Maintain Timing	Mantieni tempi
+	Mark Offscreen	Segna fuori schermo
+	Mark or clear the selected candle rows as off-screen	Segna le righe della candela selezionate come fuori schermo o rimuovi il segno
+	Mark this line at the Source playhead	Segna questa riga all'indicatore di riproduzione della Sorgente
+	Marker menu	Menu marcatori
+	Mask	Maschera
+	Mask mode	Modalità maschera
+	Mask offsets	Scostamenti maschera
+	Mask path	Tracciato maschera
+	Mask roundness	Rotondità maschera
+	Match	Corrispondenza
+	Max	Max
+	Media Name	Nome elemento multimediale
+	Mg	Mg
+	Min	Min
+	Monitor controls	Controlli monitor
+	Move Left	Sposta a sinistra
+	Move Right	Sposta a destra
+	Move down	Sposta giù
+	Move up	Sposta su
+	Name the preset	Assegna un nome al predefinito
+	Names	Nomi
+	Names and Comments	Nomi e commenti
+	Natural voices	Voci naturali
+	Natural voices are not included in this build.	Le voci naturali non sono incluse in questa build.
+	Natural voices need a one-time download.	Le voci naturali richiedono un download, una sola volta.
+	New Project	Nuovo progetto
+	New narration	Nuova narrazione
+	Newest first. Select a save to browse its sequences.	Prima i più recenti. Seleziona un salvataggio per sfogliarne le sequenze.
+	Next match	Corrispondenza successiva
+	Next match (Enter)	Corrispondenza successiva (Invio)
+	No Presets for This Effect	Nessun predefinito per questo effetto
+	No audio output device found: playing without sound (check Settings > Audio Hardware)	Nessun dispositivo di uscita audio trovato: riproduzione senza suono (controlla Impostazioni > Hardware audio)
+	No cleanup is due. Check Bin Backup Limits to change the policy.	Nessuna pulizia necessaria. Controlla Limiti di backup dei raccoglitori per cambiare i criteri.
+	No file dialog is available here; type the path instead.	Qui non è disponibile una finestra di dialogo dei file; digita invece il percorso.
+	No file service is available	Nessun servizio file disponibile
+	No matches	Nessuna corrispondenza
+	No matching words.	Nessuna parola corrispondente.
+	No proxies attached	Nessun proxy collegato
+	No recent projects yet. Projects you open or save are listed here.	Ancora nessun progetto recente. Qui compaiono i progetti che apri o salvi.
+	Normalize Mix Track to	Normalizza traccia mix a
+	Not every caption fits this format	Non tutti i sottotitoli rientrano in questo formato
+	Nothing attached: another project opened meanwhile	Nulla è stato collegato: nel frattempo è stato aperto un altro progetto
+	Nothing exported: another project or sequence opened meanwhile	Nulla è stato esportato: nel frattempo è stato aperto un altro progetto o un'altra sequenza
+	Number of Channels	Numero di canali
+	Off Screen	Fuori schermo
+	Offset Audio by	Sposta audio di
+	Older saves…	Salvataggi meno recenti…
+	Only you can change AI Integrations: control input can't set its values.	Solo tu puoi modificare Integrazioni IA: l'input di controllo non può impostarne i valori.
+	Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.	Solo tu puoi modificare Integrazioni IA: questi valori erano stati cambiati da un agente o da uno script, quindi sono stati ripristinati. Impostali tu e clicca su OK.
+	Open Help first	Apri prima l'Aiuto
+	Open Presets Folder	Apri cartella dei predefiniti
+	Open a project clip in Source to insert or overwrite.	Apri una clip del progetto nella Sorgente per inserire o sovrascrivere.
+	Open or start a project first.	Apri o avvia prima un progetto.
+	Open scripts	Apri copioni
+	Operator	Operatore
+	Ordering	Ordinamento
+	Outline	Contorno
+	Outline Color	Colore contorno
+	Outline Width	Larghezza contorno
+	Pace	Ritmo
+	Part of the file was not imported as it is	Parte del file non è stata importata com'è
+	Passed	Superato
+	Paste Track Style	Incolla stile traccia
+	Pasted text exceeds the 4 MiB limit.	Il testo incollato supera il limite di 4 MiB.
+	Peak Amplitude:	Ampiezza di picco:
+	Picture	Immagine
+	Pixel Aspect Ratio	Proporzioni pixel
+	Pixel Format	Formato pixel
+	Plain text .txt supported.	È supportato il testo normale .txt.
+	Plain-text script	Copione in testo normale
+	Play take	Riproduci ripresa
+	Play the selected take in Source.	Riproduci la ripresa selezionata nella Sorgente.
+	Play the take and click candle rows to time script marks.	Riproduci la ripresa e clicca sulle righe della candela per sincronizzare i segni sul copione.
+	Playing in time	Riproduzione a tempo
+	Pre-Roll Playback	Riproduzione con pre-roll
+	Pre-roll	Pre-roll
+	Presets can't be renamed here.	Qui non è possibile rinominare i predefiniti.
+	Preview Backup Cleanup	Anteprima pulizia backup
+	Preview File Format	Formato file di anteprima
+	Previous match	Corrispondenza precedente
+	Previous match (Shift+Enter)	Corrispondenza precedente (Shift+Invio)
+	Project Auto Save	Salvataggio automatico del progetto
+	Project Name	Nome progetto
+	Projection	Proiezione
+	Property	Proprietà
+	Property name	Nome proprietà
+	Quantizer	Quantizzatore
+	Randomize Colors	Colori casuali
+	Read the Lined Script guide	Leggi la guida al Copione tracciato
+	Reattach this candle's source first.	Ricollega prima la sorgente di questa candela.
+	Rebind to Selected Project Clip	Associa alla clip di progetto selezionata
+	Recent Projects	Progetti recenti
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	Ricollega ogni candela corrispondente in tutti i copioni. Il girato corrispondente mantiene i segni; le altre sostituzioni vanno riviste.
+	Reconnect matching candles	Ricollega candele corrispondenti
+	Reconnect matching practice candles. Changes reset when you leave Help.	Ricollega le candele di prova corrispondenti. Le modifiche si azzerano quando esci dall'Aiuto.
+	Reconnect the candle’s source first.	Ricollega prima la sorgente della candela.
+	Record script marks	Registra segni sul copione
+	Recover Sequence	Recupera sequenza
+	Reference track	Traccia di riferimento
+	Relink canceled; Script marks were preserved.	Ricollegamento annullato; i segni sul copione sono stati conservati.
+	Remove from Recent Files	Rimuovi dai file recenti
+	Remove…	Rimuovi…
+	Renderer	Motore di rendering
+	Replace and Clear Marks	Sostituisci e cancella segni
+	Replace matching candles and clear their marks?	Sostituire le candele corrispondenti e cancellarne i segni?
+	Replace take?	Sostituire la ripresa?
+	Reset Tile Count	Ripristina numero riquadri
+	Resize folders	Ridimensiona cartelle
+	Response	Risposta
+	Restore Copy	Ripristina copia
+	Restore Program Monitor	Ripristina monitor programma
+	Review Script marks	Rivedi segni sul copione
+	Row spacing	Spaziatura righe
+	Rulers	Righelli
+	Save Caption Style Preset	Salva predefinito stile sottotitoli
+	Save Current Style as Preset…	Salva stile attuale come predefinito…
+	Saved version	Versione salvata
+	Scope	Ambito
+	Scope settings	Impostazioni oscilloscopio
+	Script help	Aiuto copione
+	Script line	Riga del copione
+	Script mark	Segno sul copione
+	Script section copied	Sezione del copione copiata
+	Script settings	Impostazioni copione
+	Script text exceeds the 4 MiB import limit	Il testo del copione supera il limite di importazione di 4 MiB
+	Script text needs room for five leading setup lines	Il testo del copione deve lasciare spazio a cinque righe iniziali di impostazione
+	Script toolbar	Barra degli strumenti copione
+	Search all source transcripts	Cerca in tutte le trascrizioni delle sorgenti
+	Search captions	Cerca nei sottotitoli
+	Search failed; the project is unchanged	Ricerca non riuscita; il progetto è invariato
+	Search graphics text	Cerca nel testo grafico
+	Search limit reached. Refine your query.	Limite di ricerca raggiunto. Restringi la ricerca.
+	Search results	Risultati della ricerca
+	Search status	Stato della ricerca
+	Search text	Cerca testo
+	Search transcript	Cerca nella trascrizione
+	Search worker stopped	Il processo di ricerca si è interrotto
+	Searching…	Ricerca in corso…
+	Segmentation	Segmentazione
+	Select Playback Resolution	Seleziona risoluzione di riproduzione
+	Select Zoom Level	Seleziona livello di zoom
+	Select a candle first.	Seleziona prima una candela.
+	Select clips in the Project panel.	Seleziona clip nel pannello Progetto.
+	Select one available media clip, subclip, or multicamera source in Project first.	Seleziona prima in Progetto una clip multimediale, una sottoclip o una sorgente multicamera disponibile.
+	Select only media clips or subclips in Project.	Seleziona solo clip multimediali o sottoclip in Progetto.
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	Seleziona la riga della candela, trova il fotogramma nella Sorgente e clicca su “Aggiungi segno sul copione”. Clicca sul segno per posizionare la Sorgente mezzo secondo prima (impostazione predefinita).
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	Seleziona le righe coperte dalla ripresa. Trascina su quella selezione una clip o un gruppo dal pannello Progetto.
+	Send level	Livello mandata
+	Send slot	Slot mandata
+	Sequence Recovery	Recupero sequenze
+	Sequence recovered. Save to keep the copy.	Sequenza recuperata. Salva per conservare la copia.
+	Set as Default Transition	Imposta come transizione predefinita
+	Set selected candle rows to the current color; right-click for palette	Applica il colore attuale alle righe della candela selezionate; clicca con il tasto destro per la tavolozza
+	Setup	Posizione camera
+	Shot/Take	Inquadratura/ripresa
+	Show Help script	Mostra copione di aiuto
+	Show line numbers	Mostra numeri di riga
+	Show page controls	Mostra controlli pagina
+	Show row colors	Mostra colori delle righe
+	Show: Search fields	Mostra: campi di ricerca
+	Signal scale	Scala del segnale
+	Slip Monitor	Monitor scorrimento sorgente
+	Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence.	L'intervallo Attacco/Stacco della sorgente è di 1 solo fotogramma. Scegli Intera sorgente per esportare tutta la sequenza.
+	Source and sequence	Sorgente e sequenza
+	Space between the outer edges of script marks on adjacent takes.	Spazio tra i bordi esterni dei segni sul copione di riprese adiacenti.
+	Start	Inizio
+	Start a project	Avvia un progetto
+	Step #1: Import a script	Passaggio 1: importa un copione
+	Step #2: Add clips	Passaggio 2: aggiungi clip
+	Step #3: Follow candles	Passaggio 3: segui le candele
+	Step #4: Add marks	Passaggio 4: aggiungi segni
+	Stop take playback	Interrompi riproduzione della ripresa
+	Stop the running take before marking another candle.	Interrompi la ripresa in riproduzione prima di segnare un'altra candela.
+	Stopping…	Arresto in corso…
+	Stretch to Fit	Allunga per adattare
+	Subclip:	Sottoclip:
+	Synthesizing speech	Sintesi vocale
+	Synthesizing…	Sintesi in corso…
+	System Info	Informazioni di sistema
+	System information	Informazioni di sistema
+	System information copied	Informazioni di sistema copiate
+	System information is ready to copy	Le informazioni di sistema sono pronte da copiare
+	Target Duration	Durata obiettivo
+	Template Name	Nome modello
+	Text colour	Colore testo
+	Text layer	Livello di testo
+	Text size	Dimensione testo
+	That session was already recovered or discarded.	Quella sessione è già stata recuperata o scartata.
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	Quella è la candela. Mostra quali righe copre la ripresa. Fai doppio clic sulla candela o sulla sua miniatura per aprire la ripresa nella Sorgente. Premi Spazio per riprodurla.
+	The active sequence changed. Cancel and open Project Settings again.	La sequenza attiva è cambiata. Annulla e riapri Impostazioni progetto.
+	The clip or the sequence changed while the Clip Mismatch question was open; the edit was not made.	La clip o la sequenza è cambiata mentre era aperta la domanda sulla clip non corrispondente; la modifica non è stata eseguita.
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	Gli effetti della clip sono cambiati durante la scelta della LUT; la LUT non è stata impostata.
+	The connected displays changed. Choose again.	Gli schermi collegati sono cambiati. Scegli di nuovo.
+	The download failed. Check your connection and try again.	Download non riuscito. Controlla la connessione e riprova.
+	The frame rate changed. Reopen the marker to continue.	La frequenza fotogrammi è cambiata. Riapri il marcatore per continuare.
+	The mask could not be placed on the clip	Impossibile posizionare la maschera sulla clip
+	The other download has ended. You can download the model now.	L'altro download è terminato. Ora puoi scaricare il modello.
+	The project changed. Cancel and open Project Settings again.	Il progetto è cambiato. Annulla e riapri Impostazioni progetto.
+	The project changed. Reopen Edit Metadata to review the current values.	Il progetto è cambiato. Riapri Modifica metadati per vedere i valori attuali.
+	The project changed. Reopen this dialog.	Il progetto è cambiato. Riapri questa finestra di dialogo.
+	The speech model is downloaded. Another project was opened meanwhile, so nothing was transcribed.	Il modello vocale è stato scaricato. Nel frattempo è stato aperto un altro progetto, quindi non è stato trascritto nulla.
+	The speech model is still downloading. Transcribe again when it has finished.	Il download del modello vocale è ancora in corso. Ripeti la trascrizione quando è terminato.
+	There is no folder at this location	In questa posizione non c'è alcuna cartella
+	These are the terms each publisher states. Read them before you download.	Queste sono le condizioni indicate da ciascun editore. Leggile prima di scaricare.
+	These tracks belong to a sequence that is no longer active. Make it active again, or cancel.	Queste tracce appartengono a una sequenza non più attiva. Riattivala oppure annulla.
+	This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window.	Questa finestra Nightly non può accettare agenti IA. Usa per loro la versione stabile di FilmCraft, oppure il semplice filmcraft-cli mcp --headless, che funziona senza finestra.
+	This clip does not match the sequence settings.	Questa clip non corrisponde alle impostazioni della sequenza.
+	This format does not support 16 bit	Questo formato non supporta i 16 bit
+	This preference is not available yet.	Questa preferenza non è ancora disponibile.
+	This project is open	Questo progetto è aperto
+	This replacement could be different footage. Old script marks would point to the wrong frames.	Questa sostituzione potrebbe essere un girato diverso. I vecchi segni sul copione indicherebbero fotogrammi sbagliati.
+	This save contains no sequences.	Questo salvataggio non contiene sequenze.
+	This updates every matching candle in all scripts.	Aggiorna ogni candela corrispondente in tutti i copioni.
+	This updates matching candles in Help.	Aggiorna le candele corrispondenti nell'Aiuto.
+	Thumbnail width; picture keeps a 16:9 aspect ratio	Larghezza miniature; l'immagine mantiene le proporzioni 16:9
+	Timebase	Base dei tempi
+	Times	Tempi
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	Per segnare durante la riproduzione, seleziona una candela e scegli Registra. Clicca sulle sue righe man mano che senti le battute. Clicca di nuovo su Registra per terminare.
+	To:	A:
+	Toggle off-screen passage	Attiva/disattiva passaggio fuori schermo
+	Tracking method	Metodo di tracciamento
+	Transcribing	Trascrizione
+	Transcribing in the background (see the Text panel or Progress)	Trascrizione in background (vedi il pannello Testo o Avanzamento)
+	Transcribing…	Trascrizione in corso…
+	Transcript words	Parole della trascrizione
+	Transcription runs on this computer; the audio is not sent anywhere.	La trascrizione avviene su questo computer; l'audio non viene inviato da nessuna parte.
+	Transfer curve	Curva di trasferimento
+	Transition controls	Controlli transizione
+	Transition settings	Impostazioni transizione
+	Transition timeline	Timeline transizione
+	Transport	Trasporto
+	Trim Monitor	Monitor rifinitura
+	True Peak	Picco reale
+	Try Again	Riprova
+	Type what you want the voice to say	Digita ciò che vuoi far dire alla voce
+	UI	Interfaccia
+	USER	UTENTE
+	Untitled Script	Copione senza titolo
+	Update check is not supported in the web browser.	Il controllo degli aggiornamenti non è supportato nel browser Web.
+	Uses	Utilizzi
+	Variations	Variazioni
+	Versions per bin	Versioni per raccoglitore
+	Vertical text cannot wrap in a box	Il testo verticale non può andare a capo in un riquadro
+	Vocal pitch	Tono della voce
+	Weights licence: 	Licenza dei pesi: 
+	What’s a lined script for?	A cosa serve un copione tracciato?
+	What’s the vertical line?	Che cos'è la linea verticale?
+	When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.	Se attivata, la trasparenza GIF è sì/no: con alfa inferiore a 128 il pixel è trasparente; da 128 in su è opaco.
+	With	Con
+	Wrap margin	Margine di a capo
+	Yl	Gi
+	audio	audio
+	no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged	su questo sistema non è installato alcun font hindi (ad esempio Nirmala UI o Noto Sans Devanagari); la lingua dell'interfaccia non è cambiata
+	no Hindi font is installed on this system; the interface stays in English	su questo sistema non è installato alcun font hindi; l'interfaccia resta in inglese
+	no clip	nessuna clip
+	no sequence	nessuna sequenza
+	the installed fonts cannot draw this language; the interface stays in English	i font installati non possono disegnare questa lingua; l'interfaccia resta in inglese
+	the presets folder is not available in this session	la cartella dei predefiniti non è disponibile in questa sessione
+	track is locked	la traccia è bloccata
+	video	video
+	video + audio	video + audio
+	{voice} (download)	{voice} (download)
