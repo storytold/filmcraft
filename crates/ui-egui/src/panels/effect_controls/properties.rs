@@ -52,7 +52,7 @@ fn edit_transform(app: &mut FilmcraftApp, clip: ClipId, with: &[u64], effect: &s
     };
     let ph = app.session.playhead();
     let rate = app.session.sequence_rate();
-    let result = app.session.edit_group(label, |session| {
+    let result = app.session.edit_batch(label, |session| {
         for id in std::iter::once(clip).chain(with.iter().copied().map(ClipId)) {
             let Some(seq) = session.active_sequence() else { continue };
             let Some((track, item)) = seq.find_item(id) else { continue };

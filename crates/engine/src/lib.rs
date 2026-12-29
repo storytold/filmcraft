@@ -1439,6 +1439,13 @@ impl Session {
         }
     }
 
+    /// Run a batch of undoable edits as one step, retaining only the first undo snapshot.
+    /// An error or panic rolls the batch back as in [`Session::edit_group`]. The callback must
+    /// not undo or revert edits, since intermediate undo steps are never recorded.
+    pub fn edit_batch<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        self.edit_group(label, |s| s.one_undo_step(label, f))
+    }
+
     /// Run any number of undoable edits as one undo step labelled `label`, for work that can make
     /// thousands of them (an import). Unlike [`Session::edit_group`] it keeps one copy of the
     /// project, not one per edit, and takes nothing back when part of `f` fails. `f` must not undo
@@ -1888,6 +1895,51 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
 
 /// Subclips of subclips followed before giving up (real projects nest one or two deep).
 const MAX_SUBCLIP_CHAIN: usize = 16;
+
+#[test]
+fn edit_batch_keeps_one_snapshot_even_before_the_batch_finishes() {
+    let mut session = Session::default();
+    let original = session.project.name.clone();
+    let undo = session.history.undo.len();
+    let rename = |s: &mut Session| -> Result<()> {
+        for i in 0..8 {
+            s.edit("Rename", |project, _| {
+                project.name = format!("Edit {i}");
+                Ok(())
+            })?;
+            assert_eq!(s.history.undo.len(), undo + 1);
+        }
+        Ok(())
+    };
+    session.edit_batch("Batch", rename).expect("batch");
+    assert_eq!(session.project.name, "Edit 7");
+    assert_eq!(session.undo().as_deref(), Some("Batch"));
+    assert_eq!(session.project.name, original);
+
+    let failed: Result<()> = session.edit_batch("Failed", |s| {
+        rename(s)?;
+        Err(EngineError::Other("failed edit".into()))
+    });
+    assert!(failed.is_err());
+    assert_eq!(session.project.name, original);
+    assert_eq!(session.history.undo.len(), undo);
+    assert!(session.history.can_redo());
+
+    let limit = session.history.limit;
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.edit_batch("Interrupted", |s| -> Result<()> {
+            rename(s)?;
+            panic!("interrupted edit");
+        })
+    }));
+    assert!(panic.is_err());
+    assert_eq!(session.history.limit, limit);
+    assert_eq!(session.history.one_step_from, None);
+    assert_eq!(session.history.undo.len(), undo);
+    assert_eq!(session.project.name, original);
+    assert_eq!(session.redo().as_deref(), Some("Batch"));
+    assert_eq!(session.project.name, "Edit 7");
+}
 
 #[cfg(test)]
 mod aaf_omf_tests;
