@@ -448,19 +448,23 @@ fn project_settings_dialog() {
     assert_eq!(st.scratch.captured.as_deref(), Some("/tmp/fc-captured"));
 }
 
+/// The color of the Color Matte `id` in the project, as a hex code.
+fn matte_color(d: &mut Driver, id: u64) -> String {
+    match &d.app().session.project.item(ItemId(id)).unwrap().kind {
+        filmcraft_engine::project::ItemKind::Media(m) => match &m.media {
+            filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) => filmcraft_color::to_hex(*color),
+            g => panic!("not a matte: {g:?}"),
+        },
+        _ => panic!("not media"),
+    }
+}
+
 /// #29: File ▸ New ▸ Color Matte… asks for the color (and name, size, duration), and an existing
 /// matte's color can be changed afterwards (double-click in the Project panel, or
 /// `project.matteColor`), which used to leave every matte stuck at its first, dark grey color.
 #[test]
 fn color_matte_dialog_picks_and_changes_the_color() {
     let mut d = Driver::new();
-    let matte_color = |d: &mut Driver, id: u64| match &d.app().session.project.item(ItemId(id)).unwrap().kind {
-        filmcraft_engine::project::ItemKind::Media(m) => match &m.media {
-            filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) => filmcraft_color::to_hex(*color),
-            g => panic!("not a matte: {g:?}"),
-        },
-        _ => panic!("not media"),
-    };
     assert_eq!(d.menu("file.newColorMatte")["dialog"], "colorMatte");
     for id in ["colorMatte.color", "colorMatte.name", "colorMatte.width", "colorMatte.height", "colorMatte.seconds", "colorMatte.ok"] {
         assert!(d.has(id), "{id}");
@@ -485,6 +489,48 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     d.exec("project.select", json!({"items": [seq]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "project.matteColor"}))["ok"], json!(false));
     assert!(!d.dialog_open());
+}
+
+/// #5068: both Color Matte dialogs take a hex code, pasted or typed. A click on the color opens the color picker, whose
+/// hex field has it.
+#[test]
+fn color_matte_dialogs_take_a_pasted_or_typed_hex_color() {
+    let mut d = Driver::new();
+    // a new matte: paste the code
+    d.menu("file.newColorMatte");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Brand"}));
+    d.click("colorMatte.color");
+    d.click("formColor.hex");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.harness.input_mut().events.push(egui::Event::Paste("#ff8000".into()));
+    d.frames(2);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(!d.has("formColor.hex"), "the picker is closed");
+    d.click("colorMatte.ok");
+    assert!(!d.dialog_open());
+    let brand = d.item_named("Brand");
+    assert_eq!(matte_color(&mut d, brand), "#ff8000");
+    // an existing matte: type it
+    d.exec("project.select", json!({"items": [brand]}));
+    d.menu("project.matteColor");
+    d.click("matteColor.color");
+    d.click("formColor.hex");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "2040c0"}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    assert_eq!(matte_color(&mut d, brand), "#ff8000", "the matte changes on the dialog's own OK");
+    d.click("matteColor.ok");
+    assert_eq!(matte_color(&mut d, brand), "#2040c0");
+    // a code typed before Cancel is dropped
+    d.menu("project.matteColor");
+    d.click("matteColor.color");
+    d.click("formColor.hex");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "aabbcc"}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.click("matteColor.cancel");
+    assert!(!d.dialog_open());
+    assert_eq!(matte_color(&mut d, brand), "#2040c0");
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
