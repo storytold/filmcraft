@@ -625,6 +625,31 @@ fn marker_editor_time_range_delete_and_source_owner() {
     assert_eq!(view.markers[0].author, "BENJI");
 }
 
+/// Arrow keys move through Markers without seeking. A requested click in the same pass still seeks.
+#[test]
+fn a_requested_marker_click_seeks_beside_an_arrow_key() {
+    let mut d = Driver::demo();
+    d.exec("markers.clearAll", json!({}));
+    let a = d.exec("markers.add", json!({"frame": 10, "name": "First"}))["marker"].as_u64().unwrap();
+    let b = d.exec("markers.add", json!({"frame": 20, "name": "Second"}))["marker"].as_u64().unwrap();
+    d.ok("ui.panel.show", json!({"panel": "Markers"}));
+    d.frames(3);
+    d.click(&format!("markers.row.{a}"));
+    let before = d.app().session.playhead();
+    let target = d.app().session.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == b).unwrap().start;
+    assert_ne!(before, target);
+
+    let arrow = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    d.harness.input_mut().events.push(arrow(egui::Key::ArrowDown));
+    d.frames(1);
+    assert_eq!(d.app().session.playhead(), before, "arrow navigation leaves the playhead in place");
+
+    let click = d.requested_click(&format!("markers.row.{b}"));
+    d.harness.input_mut().events.extend([arrow(egui::Key::ArrowUp), click]);
+    d.frames(1);
+    assert_eq!(d.app().session.playhead(), target, "the requested row sets the playhead");
+}
+
 #[test]
 fn marker_panel_search_selection_filters_and_palette_manager() {
     let mut d = Driver::demo();

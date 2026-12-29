@@ -69,6 +69,12 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
 
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+ash = "0.38"
+filmcraft-gpu = { workspace = true }
+pollster = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
 [dev-dependencies]
 # The VP8 encoder, for the real key frame the VA-API front end is tested with.
 craft-video = { workspace = true, features = ["vp8-encode"] }
@@ -78,11 +84,6 @@ filmcraft-media = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
-
-[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
-ash = { version = "0.38", default-features = false }
-filmcraft-gpu = { workspace = true }
-wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 pollster = "1"

@@ -838,6 +838,32 @@ fn a_preset_folder_keeps_its_own_key() {
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with("Warm Glow")), "{:?}", d.ids("effects.preset."));
 }
 
+/// Each requested click toggles its Effects folder once, even beside arrow keys that move through the folders.
+#[test]
+fn a_requested_click_opens_an_effects_folder_once_beside_arrow_keys() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.app().ui.expanded_fx.clear();
+    d.frames(3);
+    // the arrow keys go from Lumetri Presets to Audio Effects, then to Audio Transitions
+    for (arrows, clicked, expanded) in [
+        (1, &["Audio Transitions"][..], "Audio Transitions"),
+        (1, &["Audio Effects"][..], "Audio Effects"),
+        (2, &["Audio Effects"][..], "Audio Effects"),
+        (1, &["Audio Effects", "Audio Transitions", "Audio Effects"][..], "Audio Transitions"),
+    ] {
+        d.click("effects.folder.Lumetri Presets");
+        d.app().ui.expanded_fx.clear();
+        // past the double click time
+        d.frames(60);
+        let arrow = egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let clicks: Vec<_> = clicked.iter().map(|folder| d.requested_click(&format!("effects.folder.{folder}"))).collect();
+        d.harness.input_mut().events.extend(std::iter::repeat_n(arrow, arrows).chain(clicks));
+        d.frames(3);
+        assert_eq!(d.app().ui.expanded_fx, [expanded], "{arrows} arrow keys with clicks on {clicked:?}");
+    }
+}
+
 /// #3669: opening a clip in the Source monitor must also focus it, so Space plays that clip.
 #[test]
 fn opening_a_clip_in_source_focuses_it_so_space_plays_it() {

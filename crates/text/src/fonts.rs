@@ -738,9 +738,24 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
     prefer
 }
 
+/// Whether `bytes` is a font file that maps every character of `sample` to a glyph. The web build
+/// checks a language font it fetched before installing it.
+pub fn font_bytes_cover(bytes: &[u8], sample: &str) -> bool {
+    let Ok(font) = FontRef::from_index(bytes, 0) else { return false };
+    let charmap = font.charmap();
+    sample.chars().all(|ch| charmap.map(ch).is_some_and(|glyph| glyph.to_u32() != 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fetched_font_must_parse_and_cover_its_sample() {
+        assert!(!font_bytes_cover(b"not a font", "中文"));
+        assert!(!font_bytes_cover(INTER_REGULAR, "中文"));
+        assert!(font_bytes_cover(INTER_REGULAR, "FilmCraft"));
+    }
 
     #[test]
     fn bundled_families_and_resolution() {

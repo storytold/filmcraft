@@ -329,6 +329,14 @@ mod tests {
         ) -> Result<(), String> {
             Ok(())
         }
+        fn decode_vp9(
+            &mut self,
+            _target: usize,
+            _pic: &super::super::ffi::VAPictureParameterBufferVP9,
+            _slices: &[(super::super::ffi::VASliceParameterBufferVP9, &[u8])],
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn decode_vp8(
             &mut self,
             target: usize,

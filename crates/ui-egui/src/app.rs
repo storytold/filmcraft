@@ -8,6 +8,7 @@ pub(crate) mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod gpu_scopes;
 mod input;
 mod keys;
 mod playback;
@@ -62,6 +63,8 @@ impl FilmcraftApp {
             offer_recovery,
             control: None,
             resizes: Vec::new(),
+            control_drag: None,
+            control_drag_withdrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -79,6 +82,7 @@ impl FilmcraftApp {
             history_prompt: None,
             forms: Default::default(),
             mask_pen: None,
+            second_press: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
             theme,
@@ -138,6 +142,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            program_plan_requested: None,
             ui_error: None,
             graphics_notice: None,
             notice: None,
@@ -146,6 +151,8 @@ impl FilmcraftApp {
             quit_confirmed: false,
             fonts_ready: false,
             font_source: appearance::FontSource::default(),
+            pending_web_font: None,
+            web_font_request_id: 0,
             timeline_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,
@@ -223,6 +230,19 @@ impl FilmcraftApp {
     pub fn with_font_source(mut self, source: appearance::FontSource) -> Self {
         self.font_source = source;
         self
+    }
+
+    /// Completes the web font request `id` that `apply_language` made, with the bytes the host
+    /// fetched or the failure. The current request installs the font and applies its language; a
+    /// request a later choice superseded is ignored. A font that fails the check leaves the
+    /// language as it was and says so in the status line; choosing the language again retries.
+    pub fn complete_web_font(&mut self, ctx: &egui::Context, id: u64, fetched: Result<Vec<u8>, String>) {
+        let Some(pending) = self.pending_web_font.take_if(|p| p.id == id) else { return };
+        match fetched.and_then(|bytes| self.font_source.set_web_chinese(bytes)) {
+            Ok(()) => i18n::apply_language(self, ctx, &pending.code),
+            Err(_) => self.ui.status = tl!("Could not load the language font. Please try again.").into(),
+        }
+        ctx.request_repaint();
     }
 
     /// Forward browser picks and drops to the window's file intake.

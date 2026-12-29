@@ -531,7 +531,7 @@ opens the dialog on a page.
 
 | Category | Takes effect |
 |---|---|
-| General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
+| General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips, Default Output Folder `defaultOutputFolder` (the default destination for Export mode, Quick Export and Export Frame while their folder is left at its default; an explicit path or folder wins; empty = beside the saved project or the platform default; `~/` is expanded, a relative value is ignored) |
 | Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
@@ -645,6 +645,12 @@ are recorded as this build reads their files.
 - `duration` (true): within one frame;
 - `mediaStart` (false): the start timecode;
 - `metadata` (true): frame size, frame rate and audio channels.
+
+A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
+and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the
+original's fingerprint differs; `fileName` when the names differ). Motion's Anchor Point then keeps
+its spot in the picture, scaled by the new size over the old one, keyframes too. Position (sequence
+pixels) and Scale (relative to the source) stay as they are.
 
 `force: true` bypasses the media matching checks, but not the Script mark review described below.
 **Relink others automatically** works out the folder remap from the

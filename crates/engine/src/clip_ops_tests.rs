@@ -135,6 +135,438 @@ fn select_all_matching_selects_every_use_of_the_source() {
     assert!(s.execute("edit.selectAllMatching", json!({})).is_err());
 }
 
+/// #4603: `with` gives other clips the same change in the same undo step: numbers and points move
+/// by the difference, so clips set apart keep their arrangement, within the parameter's range.
+#[test]
+fn set_param_with_moves_the_other_clips_by_the_same_amount() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let (a, b, c) = (v1(&s)[0].id.0, v1(&s)[1].id.0, v1(&s)[2].id.0);
+    let pos = |s: &Session, id: u64| match clip(s, id).effect("motion").and_then(|e| e.param("position")).map(|p| p.value.clone()) {
+        Some(ParamValue::Vec2(v)) => (v.x, v.y),
+        other => panic!("Position is a point: {other:?}"),
+    };
+    let scale = |s: &Session, id: u64| clip(s, id).effect("motion").and_then(|e| e.param("scale")).and_then(|p| p.value.as_f64()).unwrap_or(f64::NAN);
+    s.execute("effects.setParam", json!({"clip": b, "effect": "motion", "param": "position", "value": [100.0, 50.0]})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 10.0})).unwrap();
+    let (pa, pb, pc) = (pos(&s, a), pos(&s, b), pos(&s, c));
+    let undo = s.history.undo.len();
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [pa.0 + 30.0, pa.1 - 20.0], "with": [b, c, a, b]}))
+        .unwrap();
+    assert_eq!(pos(&s, a), (pa.0 + 30.0, pa.1 - 20.0));
+    assert_eq!(pos(&s, b), (pb.0 + 30.0, pb.1 - 20.0), "the second clip moved by as much");
+    assert_eq!(pos(&s, c), (pc.0 + 30.0, pc.1 - 20.0), "the third clip moved by as much");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((pos(&s, a), pos(&s, b), pos(&s, c)), (pa, pb, pc), "one undo puts all three back");
+    // a scalar too, held inside the parameter's range
+    let sa = scale(&s, a);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": sa - 50.0, "with": [c]})).unwrap();
+    assert_eq!(scale(&s, a), sa - 50.0);
+    assert_eq!(scale(&s, c), 0.0, "10 % less 50 stops at the range's 0 %");
+    // a mask's parameters differ from clip to clip
+    assert!(s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 50.0, "mask": 0, "with": [b]})).is_err());
+}
+
+/// #4603: a malformed `with`, or an id of no clip in the sequence, is refused and changes nothing.
+#[test]
+fn set_param_refuses_a_malformed_with_or_an_unknown_clip() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let before = f64_param(&clip(&s, b), "motion", "scale");
+    let undo = s.history.undo.len();
+    for with in [json!("oops"), json!(5), json!(["12"]), json!([32.0]), json!([-1]), json!([9_999_999]), json!([b, 9_999_999]), json!({"id": b})] {
+        let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 150.0, "with": with}));
+        assert!(r.is_err(), "`with` {with} is refused");
+    }
+    assert_eq!(f64_param(&clip(&s, a), "motion", "scale"), 100.0, "the named clip is untouched");
+    assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), before, "so is the other");
+    assert_eq!(s.history.undo.len(), undo, "no undo step");
+    // an empty or null list is no companions
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 120.0, "with": []})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 130.0, "with": null})).unwrap();
+}
+
+/// #4603: a clip in `with` that can't take the change is left alone and listed in the result.
+#[test]
+fn set_param_with_lists_the_clips_it_leaves_alone() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let a = v1(&s)[0].id.0;
+    let (b, c) = (v1(&s)[1].id.0, v1(&s)[2].id.0);
+    let overlay = s.active_sequence().unwrap().video_tracks[1].items[0].id.0;
+    let edit_clip = |s: &mut Session, id: u64, f: &dyn Fn(&mut TrackItem)| {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        f(p.sequence_mut(seq).unwrap().find_item_mut(ClipId(id)).unwrap().1);
+        s.project = std::sync::Arc::new(p);
+    };
+    // the overlay's track is locked; B has Motion off and a number where Position holds a point
+    {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        p.sequence_mut(seq).unwrap().video_tracks[1].locked = true;
+        s.project = std::sync::Arc::new(p);
+    }
+    edit_clip(&mut s, b, &|it| {
+        let m = it.effect_mut("motion").unwrap();
+        m.enabled = false;
+        m.param_mut("position").unwrap().value = ParamValue::Float(7.0);
+    });
+    let point = |s: &Session, id: u64| match clip(s, id).effect("motion").unwrap().param("position").unwrap().value {
+        ParamValue::Vec2(v) => (v.x, v.y),
+        ref other => panic!("a point: {other:?}"),
+    };
+    let (pa, po, pc) = (point(&s, a), point(&s, overlay), point(&s, c));
+    let r = s
+        .execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [pa.0 + 10.0, pa.1 + 20.0], "with": [overlay, b, c]}))
+        .unwrap();
+    let skipped: Vec<(u64, String)> =
+        r["skipped"].as_array().unwrap().iter().map(|e| (e["clip"].as_u64().unwrap(), e["reason"].as_str().unwrap().to_string())).collect();
+    let ids: Vec<u64> = skipped.iter().map(|(id, _)| *id).collect();
+    assert!(ids.contains(&overlay) && ids.contains(&b) && !ids.contains(&c), "skipped: {skipped:?}");
+    assert_eq!(point(&s, overlay), po, "the locked clip keeps its Position");
+    assert!(!clip(&s, b).effect("motion").unwrap().enabled, "a clip that can't take the value is not switched on either");
+    assert_eq!(clip(&s, b).effect("motion").unwrap().param("position").unwrap().value, ParamValue::Float(7.0));
+    assert_eq!(point(&s, c), (pc.0 + 10.0, pc.1 + 20.0), "the clip that can take it moved by as much");
+    // every companion took it: an empty list; no `with`: no list
+    let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 90.0, "with": [c]})).unwrap();
+    assert_eq!(r["skipped"], json!([]));
+    let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 95.0})).unwrap();
+    assert!(r.get("skipped").is_none());
+    // a clip without the effect
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 80.0, "with": [audio]})).unwrap();
+    assert_eq!(r["skipped"][0]["clip"], json!(audio));
+}
+
+/// #4603: a point coordinate whose shift can't be computed ("auto" is NaN) stays as the other clip
+/// had it, instead of taking the named clip's coordinate.
+#[test]
+fn a_point_with_an_auto_coordinate_keeps_its_own_value_when_shifted() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let set_pos = |s: &mut Session, id: u64, x: f64, y: f64| {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        p.sequence_mut(seq).unwrap().find_item_mut(ClipId(id)).unwrap().1.effect_mut("motion").unwrap().param_mut("position").unwrap().value =
+            ParamValue::Vec2(filmcraft_geom::Vec2 { x, y });
+        s.project = std::sync::Arc::new(p);
+    };
+    let pos = |s: &Session, id: u64| match clip(s, id).effect("motion").unwrap().param("position").unwrap().value {
+        ParamValue::Vec2(v) => (v.x, v.y),
+        ref other => panic!("a point: {other:?}"),
+    };
+    // the other clip's X is auto: only its Y moves with the named clip's
+    set_pos(&mut s, a, 100.0, 100.0);
+    set_pos(&mut s, b, f64::NAN, 50.0);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [110.0, 100.0], "with": [b]})).unwrap();
+    let pb = pos(&s, b);
+    assert!(pb.0.is_nan() && pb.1 == 50.0, "auto X stays auto, Y unchanged: {pb:?}");
+    // the named clip's X is auto: nothing to shift by, so the other clip stays where it was
+    set_pos(&mut s, a, f64::NAN, 100.0);
+    set_pos(&mut s, b, 100.0, 50.0);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [970.0, 110.0], "with": [b]})).unwrap();
+    assert_eq!(pos(&s, b), (100.0, 60.0), "X kept, Y moved by 10");
+}
+
+/// #4817: a drag that folds into one undo step moves the companions by the whole drag's change
+/// from where they started, not by the last step's, so dragging a value down and back up leaves
+/// them where they were even where they clamped on the way.
+#[test]
+fn a_drag_that_comes_back_leaves_the_other_clips_where_they_started() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let opacity = |s: &Session, id: u64| f64_param(&clip(s, id), "opacity", "opacity");
+    s.execute("effects.setParam", json!({"clip": b, "effect": "opacity", "param": "opacity", "value": 10.0})).unwrap();
+    let undo = s.history.undo.len();
+    // one drag: 100 % down to 50 % (B clamps at 0 %) and back up to 100 %
+    for (i, v) in [80.0, 50.0, 80.0, 100.0].into_iter().enumerate() {
+        let mut p = json!({"clip": a, "effect": "opacity", "param": "opacity", "value": v, "with": [b], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+        assert_eq!(opacity(&s, a), v);
+    }
+    assert_eq!(opacity(&s, b), 10.0, "back where it started, not at the 50 % it clamped through");
+    assert_eq!(s.history.undo.len(), undo + 1, "the drag is one undo step");
+}
+
+/// #4817: a clip saved before a parameter existed has none of it, so the value it starts a drag
+/// with is the definition's default — what the first update inserts. The undo snapshot still lacks
+/// the parameter, and reading that as "no baseline" fell back to the already-edited value, so a
+/// second drag step moved the clip twice.
+#[test]
+fn a_drag_moves_a_clip_that_lacks_the_parameter_by_the_whole_change() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    // B's Motion, as an older project saved it, has no Scale
+    {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        p.sequence_mut(seq).unwrap().find_item_mut(ClipId(b)).unwrap().1.effect_mut("motion").unwrap().params.remove("scale");
+        s.project = std::sync::Arc::new(p);
+    }
+    assert!(clip(&s, b).effect("motion").unwrap().param("scale").is_none(), "B has no Scale to begin with");
+    let undo = s.history.undo.len();
+    // one drag: A's Scale 100 % to 110 % to 120 %
+    for (i, v) in [110.0, 120.0].into_iter().enumerate() {
+        let mut p = json!({"clip": a, "effect": "motion", "param": "scale", "value": v, "with": [b], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+        assert_eq!(f64_param(&clip(&s, a), "motion", "scale"), v);
+    }
+    assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), 120.0, "B moved by the whole drag's change, not twice the first step's");
+    assert_eq!(s.history.undo.len(), undo + 1, "the drag is one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(f64_param(&clip(&s, a), "motion", "scale"), 100.0);
+    assert!(clip(&s, b).effect("motion").unwrap().param("scale").is_none(), "one undo takes B's new Scale away again");
+}
+
+/// #4817: the clip the drag names reads its baseline from the snapshot the same way, so a parameter
+/// it lacks must not make the companions fall a step behind.
+#[test]
+fn a_drag_baseline_reads_the_default_of_a_parameter_the_primary_lacks() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.effect_mut("motion").unwrap().params.remove("scale");
+        s.project = std::sync::Arc::new(p);
+    }
+    // one drag: A's Scale 100 % to 110 % to 120 %
+    for (i, v) in [110.0, 120.0].into_iter().enumerate() {
+        let mut p = json!({"clip": a, "effect": "motion", "param": "scale", "value": v, "with": [b], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+    }
+    assert_eq!(f64_param(&clip(&s, a), "motion", "scale"), 120.0);
+    assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), 120.0, "B moved by the whole drag's change");
+}
+
+/// #4817: with the playhead past an animated companion's out point, the companion is keyed on the
+/// start of its last sequence frame, where the keyframe navigator can stop, not on the tick before
+/// its out point (#4840); the drag baseline reads the same time, and one undo removes the key.
+#[test]
+fn a_companion_past_the_playhead_is_keyed_on_its_last_frame() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].clone(), v1(&s)[1].clone());
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let last = rate.snap(a.end() - Tick(1));
+    assert!(last < a.end() - Tick(1) && a.end() <= b.start, "the tick before A's out point is between frames, and B follows A");
+    s.execute("playhead.set", json!({"time": a.start.0})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+    s.execute("playhead.set", json!({"time": (b.start + rate.tick_of(5)).0})).unwrap();
+    let undo = s.history.undo.len();
+    // one drag on B: Scale 100 % to 110 % to 120 %
+    for (i, v) in [110.0, 120.0].into_iter().enumerate() {
+        let mut p = json!({"clip": b.id.0, "effect": "motion", "param": "scale", "value": v, "with": [a.id.0], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+    }
+    let keys = |s: &Session| clip(s, a.id.0).effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+    let k = keys(&s);
+    assert_eq!(k.len(), 2, "the key at A's start and one at its last frame: {k:?}");
+    assert_eq!(k[1].time, a.effect_time_at(last), "keyed on A's last frame");
+    assert_eq!(k[1].value.as_f64(), Some(120.0), "moved by the whole drag's change from its value there");
+    assert_eq!(s.history.undo.len(), undo + 1, "the drag is one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(keys(&s).len(), 1, "one undo removes the new key");
+}
+
+/// #4817: with the playhead on a clip's out point, the stopwatch, a value edit and the read the
+/// panels make all use the start of the clip's last frame, so a value edited after the stopwatch
+/// replaces its key (one key, and the panel's read shows the new value). A key an older version
+/// saved on the last tick, inside that frame, is replaced too, not joined by a second key.
+#[test]
+fn a_value_edited_after_the_stopwatch_on_the_out_point_replaces_its_key() {
+    let mut s = demo();
+    let a = v1(&s)[0].clone();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let last_tick = a.end() - Tick(1);
+    let last = rate.snap(last_tick);
+    assert!(last < last_tick, "the last tick is inside the last frame, after its start");
+    let keys = |s: &Session| clip(s, a.id.0).effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+    let shown = |s: &Session| {
+        let it = clip(s, a.id.0);
+        it.effect("motion").unwrap().param("scale").unwrap().value_at(it.effect_time_at(it.playhead_edit_time(s.playhead(), rate))).as_f64()
+    };
+    let scale = |value: f64| json!({"clip": a.id.0, "effect": "motion", "param": "scale", "value": value});
+    for ph in [a.end(), a.end() + rate.tick_of(7)] {
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+        assert_eq!(keys(&s).iter().map(|k| k.time).collect::<Vec<_>>(), vec![a.effect_time_at(last)], "the stopwatch keys the last frame");
+        s.execute("effects.setParam", scale(130.0)).unwrap();
+        let k = keys(&s);
+        assert_eq!(k.len(), 1, "the edit replaces the stopwatch's key: {k:?}");
+        assert_eq!(shown(&s), Some(130.0), "the field shows the new value");
+
+        // a key saved on the last tick, between the last frame's start and the out point
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+        let key_at = |s: &mut Session, t: Tick| {
+            s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale", "time": t.0})).unwrap();
+        };
+        key_at(&mut s, last_tick);
+        assert_eq!(keys(&s).iter().map(|k| k.time).collect::<Vec<_>>(), vec![a.effect_time_at(last_tick)]);
+        s.execute("effects.setParam", scale(140.0)).unwrap();
+        let k = keys(&s);
+        assert_eq!(k.len(), 1, "the edit replaces the key on the last tick: {k:?}");
+        assert_eq!(k[0].time, a.effect_time_at(last), "the key is on the last frame's start, where the panels read");
+        assert_eq!(shown(&s), Some(140.0), "the field shows the new value");
+        // with a key before it, the field must not show a blend of the two
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+        key_at(&mut s, a.start);
+        key_at(&mut s, last_tick);
+        s.execute("effects.setParam", scale(150.0)).unwrap();
+        let k = keys(&s);
+        assert_eq!(k.len(), 2, "the key on the last tick is replaced, not joined: {k:?}");
+        assert_eq!(shown(&s), Some(150.0), "the field shows the new value, not a blend with the earlier key");
+        s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+    }
+}
+
+/// #4817: with the playhead past the out point, Reset, Add Keyframe and Nudge also replace a key
+/// saved on the last tick rather than adding a second one inside the last frame.
+#[test]
+fn other_edits_past_the_out_point_replace_a_key_saved_on_the_last_tick() {
+    let mut s = demo();
+    let a = v1(&s)[0].clone();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let last_tick = a.end() - Tick(1);
+    let (tail, mt) = (a.effect_time_at(last_tick), a.effect_time_at(rate.snap(last_tick)));
+    for param in ["scale", "position"] {
+        s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": param, "time": last_tick.0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": (a.end() + rate.tick_of(3)).0})).unwrap();
+    select(&mut s, &[a.id.0]);
+    let index = a.effects.iter().position(|e| e.effect == "motion").unwrap();
+    let times = |s: &Session, param: &str| clip(s, a.id.0).effect("motion").unwrap().param(param).unwrap().keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+    assert_eq!(times(&s, "scale"), vec![tail]);
+    for (command, params, param) in [
+        ("effects.reset", json!({"clip": a.id.0, "index": index}), "scale"),
+        ("effects.resetParam", json!({"clip": a.id.0, "effect": "motion", "param": "scale"}), "scale"),
+        ("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale"}), "scale"),
+        ("graphics.nudgeRight", json!({}), "position"),
+    ] {
+        s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert_eq!(times(&s, param), vec![mt], "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
+/// #4817: an indexed `effects.setParam` with `with` matches the primary effect's identity and
+/// instance occurrence on each companion and reads drag baselines using that same mapping.
+#[test]
+fn indexed_set_param_with_matches_effect_identity_and_drag_baseline() {
+    let mut s = demo();
+    let (a, b, c) = (v1(&s)[0].id.0, v1(&s)[1].id.0, v1(&s)[2].id.0);
+    let contrast_at = |s: &Session, id: u64, effect_id: &str, nth: usize| {
+        clip(s, id).effects.iter().filter(|e| e.effect == effect_id).nth(nth).and_then(|e| e.param("contrast")).and_then(|p| p.value.as_f64()).unwrap()
+    };
+
+    // 1. Different effect in the same slot (B holds ProcAmp at slot 2, A holds Brightness & Contrast).
+    s.execute("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [b], "effect": "proc_amp"})).unwrap();
+    let bc_slot_a = clip(&s, a).effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    assert_eq!(clip(&s, b).effects[bc_slot_a].effect, "proc_amp");
+    s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 25.0, "with": [b]})).unwrap();
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 0), 25.0);
+    assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0, "ProcAmp in the same slot must not be edited");
+
+    // 2. Same effect in a different slot + merged drag baseline read from the matching instance.
+    s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 0.0})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c], "effect": "proc_amp"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c], "effect": "brightness_contrast"})).unwrap();
+    let bc_slot_c = clip(&s, c).effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    assert_ne!(bc_slot_c, bc_slot_a);
+    s.execute("effects.setParam", json!({"clip": c, "effect": bc_slot_c, "param": "contrast", "value": -90.0})).unwrap();
+    for (i, v) in [-30.0, 10.0].into_iter().enumerate() {
+        let mut p = json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": v, "with": [b, c], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+    }
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 0), 10.0);
+    assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0);
+    assert_eq!(contrast_at(&s, c, "proc_amp", 0), 100.0, "C's ProcAmp at the primary slot stays untouched");
+    assert_eq!(contrast_at(&s, c, "brightness_contrast", 0), -80.0, "C's Brightness & Contrast shifts from its -90 baseline");
+
+    // 3. Second stacked instance (nth = 1) matches only the second instance on companions.
+    s.execute("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [b], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c], "effect": "brightness_contrast"})).unwrap();
+    let second_bc_a = clip(&s, a).effects.iter().rposition(|e| e.effect == "brightness_contrast").unwrap();
+    s.execute("effects.setParam", json!({"clip": a, "effect": second_bc_a, "param": "contrast", "value": 15.0, "with": [b, c]})).unwrap();
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 0), 10.0);
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 1), 15.0);
+    assert_eq!(contrast_at(&s, c, "brightness_contrast", 0), -80.0);
+    assert_eq!(contrast_at(&s, c, "brightness_contrast", 1), 15.0);
+    assert_eq!(contrast_at(&s, b, "brightness_contrast", 0), 0.0, "B has only one Brightness & Contrast");
+    assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0);
+}
+
+/// #4817: an indexed `effects.setParam` with `with` checks the resolved effect identity when
+/// enabling disabled companion Motion or Opacity effects, matching string-selector behavior.
+#[test]
+fn indexed_set_param_with_enables_disabled_companion_motion_and_opacity() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let pos = |s: &Session, id: u64| match clip(s, id).effect("motion").and_then(|e| e.param("position")).map(|p| p.value.clone()) {
+        Some(ParamValue::Vec2(v)) => (v.x, v.y),
+        other => panic!("Position is a point: {other:?}"),
+    };
+    s.execute("effects.setParam", json!({"clip": b, "effect": "motion", "param": "position", "value": [100.0, 50.0]})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [b], "effect": "brightness_contrast"})).unwrap();
+
+    let slot = |id: u64, effect_id: &str| clip(&s, id).effects.iter().position(|e| e.effect == effect_id).unwrap();
+    let (motion_slot_a, motion_slot_b) = (slot(a, "motion"), slot(b, "motion"));
+    let (opacity_slot_a, opacity_slot_b) = (slot(a, "opacity"), slot(b, "opacity"));
+    let (bc_slot_a, bc_slot_b) = (slot(a, "brightness_contrast"), slot(b, "brightness_contrast"));
+
+    for idx in [motion_slot_b, opacity_slot_b, bc_slot_b] {
+        s.execute("effects.toggleEnabled", json!({"clip": b, "index": idx})).unwrap();
+    }
+    assert!(clip(&s, a).effect("motion").unwrap().enabled);
+    assert!(clip(&s, a).effect("opacity").unwrap().enabled);
+    assert!(!clip(&s, b).effect("motion").unwrap().enabled);
+    assert!(!clip(&s, b).effect("opacity").unwrap().enabled);
+    assert!(!clip(&s, b).effect("brightness_contrast").unwrap().enabled);
+
+    let pa = pos(&s, a);
+    s.execute("effects.setParam", json!({"clip": a, "effect": motion_slot_a, "param": "position", "value": [pa.0 + 30.0, pa.1 - 20.0], "with": [b]})).unwrap();
+    assert!(clip(&s, b).effect("motion").unwrap().enabled, "indexed companion edit must enable disabled Motion");
+    assert_eq!(pos(&s, b), (130.0, 30.0));
+
+    s.execute("effects.setParam", json!({"clip": a, "effect": opacity_slot_a, "param": "opacity", "value": 75.0, "with": [b]})).unwrap();
+    assert!(clip(&s, b).effect("opacity").unwrap().enabled, "indexed companion edit must enable disabled Opacity");
+    assert_eq!(f64_param(&clip(&s, b), "opacity", "opacity"), 75.0);
+
+    s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 25.0, "with": [b]})).unwrap();
+    assert!(!clip(&s, b).effect("brightness_contrast").unwrap().enabled, "non-intrinsic companion effect stays disabled");
+    assert_eq!(f64_param(&clip(&s, b), "brightness_contrast", "contrast"), 25.0);
+
+    // the named clip's own Motion is switched on by its index too, as it is by name
+    for (id, idx) in [(a, motion_slot_a), (b, motion_slot_b)] {
+        s.execute("effects.toggleEnabled", json!({"clip": id, "index": idx})).unwrap();
+        assert!(!clip(&s, id).effect("motion").unwrap().enabled);
+    }
+    s.execute("effects.setParam", json!({"clip": a, "effect": motion_slot_a, "param": "rotation", "value": 12.0, "with": [b]})).unwrap();
+    assert!(clip(&s, a).effect("motion").unwrap().enabled, "the named clip's Motion is on");
+    assert!(clip(&s, b).effect("motion").unwrap().enabled, "so is the other's");
+}
+
 #[test]
 fn paste_attributes_with_scaled_keyframes_and_remove_attributes() {
     let mut s = demo();
