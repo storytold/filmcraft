@@ -969,7 +969,13 @@ fn import_shared(
     let mut shared_report = craft_timeline::Report::default();
     let result = import(text, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
-    into_film(result.map_err(convert_error)?, report)
+    let imported = result.map_err(convert_error)?;
+    if has_adjusted_proc_amp(&imported.project) {
+        report.warn(
+            "XML does not identify the ProcAmp curves. If an older FilmCraft wrote this file, Brightness and Contrast can look different. Export the original project again in this version.",
+        );
+    }
+    into_film(imported, report)
 }
 
 /// Convert a shared reader's result into FilmCraft's model, reporting what it has no place for.
@@ -1016,6 +1022,11 @@ fn export_shared(
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     write_reference_curves(&mut project, report);
+    if has_adjusted_proc_amp(&project) {
+        report.warn(
+            "Older FilmCraft versions interpret ProcAmp Brightness and Contrast differently. Check the picture before using this XML in an older version.",
+        );
+    }
     warn_saved_luma(&project, report);
     warn_saved_selection(&project, report);
     warn_saved_key(&project, report);
@@ -1063,6 +1074,21 @@ fn write_reference_signs(project: &mut shared::Project) {
             }
         }
     }
+}
+
+/// XML carries panel values without a curve identifier. Check the values actually exchanged,
+/// after any conversion on export, and report the version mismatch once per document.
+fn has_adjusted_proc_amp(project: &shared::Project) -> bool {
+    project.items.values().any(|item| {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { return false };
+        seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects).any(|e| {
+            e.enabled
+                && film::effect::takes_reference_curves(&e.effect)
+                && [("brightness", 0.0), ("contrast", 100.0)]
+                    .into_iter()
+                    .any(|(id, neutral)| e.param(id).is_some_and(|p| p.is_animated() || p.value.as_f64() != Some(neutral)))
+        })
+    })
 }
 
 /// FCP7 XML and FCPXML hold the reference's ProcAmp curves (`film::effect::REFERENCE_CURVES`): on

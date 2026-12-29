@@ -52,6 +52,23 @@ Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
 FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
 FilmCraft warns on export when this will change a saved effect.
 
+### Sharing projects with updated effects
+
+This version keeps the original look of ProcAmp, Extract, Luma Key, Color Key, Ultra Key,
+Color Pass and Color Replace in older FilmCraft projects. Newly applied effects use the
+updated controls. Keep projects with those effects in this version or a later one.
+
+An older build that accepts the same project schema can still render the effects differently.
+Choosing **Ultra Key ▸ Setting ▸ Default** there can erase keyframes, including animated
+Pedestal values. Saving the project keeps the effect's mode flag but loses those keyframes.
+Opening it here again cannot recover them. Before trying an older build, choose
+**File ▸ Save a Copy…** and open only that copy there. Keep the original for further edits.
+
+FCP7 XML and FCPXML carry ProcAmp values without identifying the Brightness and Contrast
+curves. This version converts older projects on XML export. Older FilmCraft readers can show
+different levels, and XML written by older FilmCraft versions can look different here.
+For older XML, open the original FilmCraft project here and export it again if available.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.

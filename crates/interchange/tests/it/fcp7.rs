@@ -646,6 +646,35 @@ fn rotate_3d_tilt_survives_xml_round_trips() {
     }
 }
 
+#[test]
+fn proc_amp_xml_reports_cross_version_changes() {
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        for reference in [false, true] {
+            let (mut p, s) = rich_project();
+            let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+            let mut effect = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+            if !reference {
+                effect.params.remove("reference_curves");
+            }
+            let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+            it.effects.push(effect.clone());
+            let (_, neutral) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            assert!(!neutral.mentions("Older FilmCraft"), "{neutral}");
+
+            effect.param_mut("brightness").unwrap().value = ParamValue::Float(20.0);
+            effect.param_mut("contrast").unwrap().value = ParamValue::Float(120.0);
+            let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+            it.effects.extend([effect.clone(), effect]);
+            let (bytes, written) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            let (_, read) = import(&bytes, format, None).unwrap();
+            for (report, text) in [(written, "Older FilmCraft versions interpret ProcAmp"), (read, "XML does not identify the ProcAmp curves")] {
+                let count = report.warnings().filter(|w| w.message.contains(text)).map(|w| w.count).sum::<u32>();
+                assert_eq!(count, 1, "{format:?}, reference={reference}: {report}");
+            }
+        }
+    }
+}
+
 /// #6386: FCP7 XML and FCPXML hold the reference's ProcAmp curves. A ProcAmp saved before FilmCraft
 /// took them (no `reference_curves` flag), with Brightness and Contrast static or keyframed at
 /// different times, comes back drawing the same levels, and so does a new one. FCPXML carries

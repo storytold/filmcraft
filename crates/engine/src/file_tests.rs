@@ -46,6 +46,61 @@ fn saved_file_is_versioned_and_save_copy_keeps_state() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A same-schema reader can preserve an unknown flag but still overwrite the rows it protects.
+/// Exercise the legacy Setting command on a disposable copy and the new command on the original.
+#[test]
+fn ultra_key_downgrade_can_lose_animation_even_when_the_flag_survives() {
+    use filmcraft_project::effect::{REFERENCE_KEY, uses_reference_key};
+
+    let d = temp_dir("ultra-key-downgrade");
+    let original = d.join("original.fcproj");
+    let copy = d.join("legacy.fcproj");
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "ultra_key"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": "ultra_key", "param": "pedestal", "value": 30, "keyframe": true})).unwrap();
+    s.execute("file.saveAs", json!({"path": original})).unwrap();
+    s.execute("file.saveCopy", json!({"path": copy})).unwrap();
+
+    let pedestal = |s: &Session| {
+        let key = s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("ultra_key").unwrap();
+        assert!(uses_reference_key(key));
+        key.param("pedestal").unwrap().clone()
+    };
+    let animated = pedestal(&s);
+    assert_eq!(animated.keyframes[0].value.as_f64(), Some(30.0));
+    let default = json!({"clip": clip.0, "effect": "ultra_key", "param": "setting", "value": 0});
+    s.execute("file.open", json!({"path": copy})).unwrap();
+    assert_eq!(pedestal(&s), animated);
+    // Hide the flag only during the command, as if the handler did not know about it.
+    let flag = s
+        .edit_sequence("Read legacy parameters", |q, _, _| {
+            let (_, it) = q.find_item_mut(clip).unwrap();
+            let key = it.effects.iter_mut().find(|e| e.effect == "ultra_key").unwrap();
+            Ok(key.params.remove(REFERENCE_KEY).unwrap())
+        })
+        .unwrap();
+    s.execute("effects.setParam", default.clone()).unwrap();
+    s.edit_sequence("Preserve unknown parameters", |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).unwrap();
+        let key = it.effects.iter_mut().find(|e| e.effect == "ultra_key").unwrap();
+        key.params.insert(REFERENCE_KEY.into(), flag);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.save", json!({})).unwrap();
+
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": copy})).unwrap();
+    let lost = pedestal(&reopened);
+    assert_eq!(lost.value.as_f64(), Some(10.0));
+    assert!(lost.keyframes.is_empty());
+    reopened.execute("file.open", json!({"path": original})).unwrap();
+    reopened.execute("effects.setParam", default).unwrap();
+    assert_eq!(pedestal(&reopened), animated);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn legacy_project_opens_and_first_save_keeps_a_backup() {
     let d = temp_dir("legacy");
