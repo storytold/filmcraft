@@ -196,3 +196,158 @@ fn maintain_audio_pitch_leaves_a_locked_linked_sound_alone() {
     assert!(flag(&s, picture), "the picture's own setting changes");
     assert!(!flag(&s, sound), "the locked sound keeps its setting");
 }
+
+/// Clears the sequence markers and adds one per frame given, with Ripple Sequence Markers on.
+fn rippling_markers(s: &mut Session, frames: &[i64]) {
+    s.execute("markers.clearAll", json!({})).unwrap();
+    s.execute("markers.rippleSequenceMarkers", json!({"on": true})).unwrap();
+    for frame in frames {
+        s.execute("markers.add", json!({"frame": frame})).unwrap();
+    }
+}
+
+fn marker_starts(s: &Session) -> Vec<Tick> {
+    s.active_sequence().unwrap().markers.iter().map(|m| m.start).collect()
+}
+
+/// Ripple Sequence Markers (#7296): the markers after the clip move with the later clips, one half way
+/// through it stays half way through it, and those before it stay.
+#[test]
+fn speed_with_ripple_moves_the_sequence_markers() {
+    for (speed, expected) in [(200, [10, 48, 60, 72, 96]), (50, [10, 48, 96, 144, 168])] {
+        let mut s = Session::default();
+        let [_, (picture2, _), (picture3, _)] = three_clips(&mut s);
+        rippling_markers(&mut s, &[10, 48, 72, 96, 120]);
+        let before = s.project.clone();
+        s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": speed, "ripple": true})).unwrap();
+        let f = |n: i64| s.sequence_rate().tick_of(n);
+        assert_eq!(marker_starts(&s), expected.map(f), "{speed} %");
+        assert_eq!(range(&s, picture3).0, f(expected[3]), "{speed} %: the marker on the next clip's first frame is still there");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before, "{speed} %: one undo step restores the markers");
+    }
+}
+
+#[test]
+fn sequence_markers_stay_without_ripple_or_the_setting() {
+    for (ripple, setting) in [(false, true), (true, false)] {
+        let mut s = Session::default();
+        let [_, (picture2, _), _] = three_clips(&mut s);
+        rippling_markers(&mut s, &[72, 120]);
+        s.execute("markers.rippleSequenceMarkers", json!({"on": setting})).unwrap();
+        let before = marker_starts(&s);
+        s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 200, "ripple": ripple})).unwrap();
+        assert_eq!(marker_starts(&s), before, "ripple {ripple}, setting {setting}");
+    }
+}
+
+#[test]
+fn sequence_markers_follow_the_speed_of_two_clips() {
+    let mut s = Session::default();
+    let [(picture1, _), (picture2, _), _] = three_clips(&mut s);
+    rippling_markers(&mut s, &[24, 72, 120]);
+    s.execute("clip.speedDuration", json!({"clips": [picture1.0, picture2.0], "speed": 200, "ripple": true})).unwrap();
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    assert_eq!(marker_starts(&s), [f(12), f(36), f(72)]);
+}
+
+/// Two clips above each other, not linked: at 50 % the later clip moves twice, and the markers stay with
+/// the clip they are over all the same.
+#[test]
+fn sequence_markers_stay_with_their_clip_when_stacked_clips_change_speed() {
+    for speed in [200, 50] {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Stacked", "video": 2, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        for (track, frame) in [("V1", 0), ("V2", 0), ("V1", 48)] {
+            let place = json!({"item": item.0, "track": track, "frame": frame, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(48).0, "audio": false});
+            s.execute("timeline.place", place).unwrap();
+        }
+        let id = |track: usize, n: usize| s.active_sequence().unwrap().video_tracks[track].items[n].id;
+        let (below, above, later) = (id(0, 0), id(1, 0), id(0, 1));
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        rippling_markers(&mut s, &[24, 72]);
+        s.execute("clip.speedDuration", json!({"clips": [below.0, above.0], "speed": speed, "ripple": true})).unwrap();
+        let f = |n: i64| s.sequence_rate().tick_of(n);
+        assert_eq!(marker_starts(&s), [f(24 * 100 / speed), range(&s, later).0 + f(24)], "{speed} %");
+    }
+}
+
+/// Slower, with sound that runs 12 frames into the next picture: that picture moves by the sound's
+/// change, and the marker on its first frame with it.
+#[test]
+fn a_sequence_marker_stays_on_the_next_picture_of_a_split_edit() {
+    let mut s = Session::default();
+    let [_, (picture2, sound2), (picture3, sound3)] = three_clips(&mut s);
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+    s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    rippling_markers(&mut s, &[96]);
+    s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 50, "ripple": true})).unwrap();
+    assert_eq!(marker_starts(&s), [range(&s, picture3).0]);
+}
+
+/// A marker over nothing moves with the next clip, and one after the last clip with that one.
+#[test]
+fn sequence_markers_over_empty_time_move_with_the_later_clips() {
+    let mut s = Session::default();
+    let [(picture1, _), (picture2, _), (picture3, _)] = three_clips(&mut s);
+    s.execute("edit.clear", json!({"clips": [picture2.0]})).unwrap();
+    rippling_markers(&mut s, &[72, 200]);
+    s.execute("clip.speedDuration", json!({"clips": [picture1.0], "speed": 200, "ripple": true})).unwrap();
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    assert_eq!(range(&s, picture3).0, f(72));
+    assert_eq!(marker_starts(&s), [f(48), f(176)]);
+}
+
+/// A marker with a duration that runs from the clip into the next one keeps both ends over their clips.
+#[test]
+fn a_marker_with_a_duration_is_retimed_at_both_ends() {
+    let mut s = Session::default();
+    let [_, (picture2, _), _] = three_clips(&mut s);
+    rippling_markers(&mut s, &[]);
+    s.execute("markers.add", json!({"frame": 72, "durationFrames": 36})).unwrap();
+    s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 200, "ripple": true})).unwrap();
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    let marker = &s.active_sequence().unwrap().markers[0];
+    assert_eq!((marker.start, marker.start + marker.duration), (f(60), f(84)));
+}
+
+/// A speed can make a clip end between two frames, and the later markers with it. The marker commands
+/// still find them on their frame.
+#[test]
+fn marker_commands_reach_a_marker_between_two_frames() {
+    let mut s = Session::default();
+    let [(picture1, _), _, _] = three_clips(&mut s);
+    rippling_markers(&mut s, &[60, 100]);
+    s.execute("clip.speedDuration", json!({"clips": [picture1.0], "speed": 130, "ripple": true})).unwrap();
+    let frames: Vec<Tick> = marker_starts(&s).into_iter().map(|m| s.sequence_rate().snap(m)).collect();
+    assert_ne!(marker_starts(&s), frames, "the markers are between two frames");
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    for (command, at) in [("markers.goNext", frames[0]), ("markers.goNext", frames[1]), ("markers.goPrev", frames[0])] {
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(s.playhead(), at, "{command}");
+    }
+    s.execute("markers.clearCurrent", json!({})).unwrap();
+    assert_eq!(marker_starts(&s).into_iter().map(|m| s.sequence_rate().snap(m)).collect::<Vec<_>>(), [frames[1]]);
+}
+
+/// Faster, several markers can end up on one frame: Clear Selected Marker still takes one at a time.
+#[test]
+fn clearing_a_marker_keeps_the_others_on_its_frame() {
+    let mut s = Session::default();
+    let [_, (picture2, _), _] = three_clips(&mut s);
+    rippling_markers(&mut s, &[72, 73, 74]);
+    s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 400, "ripple": true})).unwrap();
+    let before = marker_starts(&s);
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    assert_eq!((before[0], before.iter().all(|m| s.sequence_rate().snap(*m) == f(54))), (f(54), true));
+    s.execute("playhead.set", json!({"frame": 54})).unwrap();
+    for left in [&before[1..], &before[2..], &[]] {
+        s.execute("markers.clearCurrent", json!({})).unwrap();
+        assert_eq!(marker_starts(&s), left);
+    }
+}

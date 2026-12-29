@@ -1126,6 +1126,64 @@ pub fn ripple_markers(markers: &mut Vec<Marker>, from: Tick, shift: Tick) {
     markers.sort_by_key(|m| m.start);
 }
 
+/// A clip that an edit moved or retimed: where it was and where it is.
+struct ClipMove {
+    old: TimeRange,
+    new: TimeRange,
+}
+
+impl ClipMove {
+    /// Where the edit put `t`, a time over the old clip: as far into the new one, in proportion.
+    fn place(&self, t: Tick) -> Tick {
+        let into = i128::from((t - self.old.start).0) * i128::from(self.new.duration.0) / i128::from(self.old.duration.0);
+        self.new.start + Tick(into as i64)
+    }
+}
+
+/// The clips that moved or changed length from `before` to `after`, topmost picture first, sounds last.
+fn clip_moves(before: &Sequence, after: &Sequence) -> Vec<ClipMove> {
+    let tracks = before.video_tracks.iter().rev().chain(&before.audio_tracks);
+    let moved = |old: &TrackItem| {
+        let new = after.find_item(old.id)?.1.range();
+        (new != old.range() && old.duration > Tick::ZERO).then(|| ClipMove { old: old.range(), new })
+    };
+    tracks.flat_map(|t| &t.items).filter_map(moved).collect()
+}
+
+/// Move the sequence markers with the clips after a ripple speed change (`before`: the sequence it
+/// started from). A marker over a clip that moved or was retimed goes with it, one in a gap with
+/// the next such clip, one after them all with the last. The markers before them stay.
+pub fn markers_follow_clips(before: &Sequence, after: &mut Sequence) {
+    let moves = clip_moves(before, after);
+    // `end`: `t` ends a marker, so it belongs to the clip that ends there
+    let place = |t: Tick, end: bool| {
+        let over = |m: &&ClipMove| if end { m.old.start < t && t <= m.old.end() } else { m.old.contains(t) };
+        if let Some(m) = moves.iter().find(over) {
+            return m.place(t);
+        }
+        if !moves.iter().any(|m| m.old.start < t) {
+            return t;
+        }
+        let next = moves.iter().filter(|m| m.old.start >= t).min_by_key(|m| m.old.start).map(|m| m.new.start - m.old.start);
+        let last = moves.iter().max_by_key(|m| m.old.end()).map(|m| m.new.end() - m.old.end());
+        t + next.or(last).unwrap_or_default()
+    };
+    for m in &mut after.markers {
+        let start = place(m.start, false);
+        if m.duration > Tick::ZERO {
+            m.duration = (place(m.start + m.duration, true) - start).max(Tick::ZERO);
+        }
+        m.start = start;
+    }
+    after.markers.sort_by_key(|m| m.start);
+}
+
+/// The frame each sequence marker is on. A ripple by a length that is not whole frames leaves
+/// markers between two frames, where the playhead cannot stop.
+pub(crate) fn marker_frames(q: &Sequence) -> Vec<Tick> {
+    q.markers.iter().map(|m| q.settings.frame_rate.snap(m.start)).collect()
+}
+
 struct MarkerInput<'a> {
     cmd: &'a str,
     label: &'a str,
