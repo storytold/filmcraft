@@ -1645,3 +1645,137 @@ fn a_speed_key_dragged_onto_a_snapping_edge_gets_there() {
     let speed = it.timeline_time_of(keys_of(&it, "time_remap", "speed").1[1]);
     assert!((speed - it.start).0 < frame.0 / 100, "stopped {} ticks before the edge", (speed - it.start).0);
 }
+
+/// Every way a drag changes a speed, on a clip with another right behind it on both tracks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    /// The Speed value without keyframes.
+    Static,
+    /// The Speed value with the stopwatch on: the drag writes a keyframe at the playhead.
+    AtPlayhead,
+    /// The value of a keyframe the clip has.
+    Keyframe,
+}
+
+impl Drag {
+    /// [`one_clip`] at 100 % with the next clip on its end (picture, sound), ready to drag.
+    fn ready(self, audio: bool, reverse: bool, slip: i64) -> (Session, ClipId, ClipId) {
+        let mut s = Session::default();
+        let (v, a) = one_clip(&mut s);
+        let rate = s.sequence_rate();
+        let item = clip(&s, v).item;
+        s.execute("timeline.place", json!({"item": item.0, "frame": 96, "sourceIn": 0, "duration": rate.tick_of(48).0})).unwrap();
+        s.edit_sequence("Prepare", |q, _, _| {
+            for id in [v, a] {
+                q.find_item_mut(id).unwrap().1.reverse = reverse;
+            }
+            q.find_item_mut(a).unwrap().1.source_in += Tick(slip * rate.frame_duration().0);
+            Ok(())
+        })
+        .unwrap();
+        if audio {
+            remap_audio(&mut s, v, true);
+        }
+        if self != Drag::Static {
+            set_speed(&mut s, v, 100.0, Some(rate.tick_of(12).0));
+        }
+        s.execute("playhead.set", json!({"frame": 48})).unwrap();
+        (s, v, a)
+    }
+
+    fn step(self, s: &mut Session, v: ClipId, value: f64, begin: bool) {
+        let mut p = json!({"clip": v.0, "effect": "time_remap", "param": "speed", "value": value, "merge": true, "begin": begin});
+        let mut command = "effects.setParam";
+        if self == Drag::Keyframe {
+            command = "effects.setKeyframe";
+            p["mediaTime"] = json!(clip(s, v).effect("time_remap").unwrap().param("speed").unwrap().keyframes[0].time.0);
+        }
+        s.execute(command, p).unwrap();
+    }
+}
+
+/// A Speed drag that slows a clip down against the next one is cut there, and each later step saw
+/// only what was left: dragged back to 100 % the clip stayed short. Each step now gives what that
+/// speed gives when set at once, so a drag back to where it began changes nothing but the keyframe.
+#[test]
+fn a_speed_drag_back_up_gives_the_clip_its_media_back() {
+    for drag in [Drag::Static, Drag::AtPlayhead, Drag::Keyframe] {
+        for (audio, reverse, slip) in [(false, false, 0), (true, false, 0), (true, false, 3), (false, true, 0), (true, true, 0)] {
+            let on = format!("{drag:?}, audio {audio}, reverse {reverse}, slip {slip}");
+            let (mut s, v, a) = drag.ready(audio, reverse, slip);
+            let tracks = |s: &Session| {
+                let q = s.active_sequence().unwrap();
+                (q.video_tracks[0].clone(), q.audio_tracks[0].clone())
+            };
+            let (start, undo) = (tracks(&s), s.history.undo.len());
+            for (i, value) in [80.0, 50.0, 25.0, 3.0, 40.0, 250.0, 60.0, 100.0].into_iter().enumerate() {
+                drag.step(&mut s, v, value, i == 0);
+                let (mut once, v, _) = drag.ready(audio, reverse, slip);
+                drag.step(&mut once, v, value, true);
+                assert_eq!(tracks(&s), tracks(&once), "{on}: dragged to {value} %");
+            }
+            for (id, old) in [(v, &start.0.items[0]), (a, &start.1.items[0])] {
+                let it = clip(&s, id);
+                assert_eq!((it.start, it.duration, it.source_in, it.source_out()), (old.start, old.duration, old.source_in, old.source_out()), "{on}");
+            }
+            let now = tracks(&s);
+            assert_eq!((&now.0.items[1], &now.1.items[1]), (&start.0.items[1], &start.1.items[1]), "{on}: the next clip stays");
+            if audio && !reverse {
+                assert_in_sync(&s, v, a, slip * s.sequence_rate().frame_duration().0, &on);
+            }
+            assert_eq!(s.history.undo.len(), undo + 1, "{on}: one undo step");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(tracks(&s), start, "{on}: undone");
+        }
+    }
+}
+
+/// A fast step shortens the clip off its cut, which drops the transition there: the drag back brings
+/// it back with the clip.
+#[test]
+fn a_speed_drag_back_up_keeps_the_transition_on_the_cut() {
+    let (mut s, v, _) = Drag::Static.ready(false, false, 0);
+    let rate = s.sequence_rate();
+    let next = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.edit_sequence("Transition", |q, _, _| {
+        q.video_tracks[0].transitions = vec![filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(999_999),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: rate.tick_of(84),
+            duration: rate.tick_of(24),
+            from: Some(v),
+            to: Some(next),
+            align: filmcraft_project::TransitionAlign::CenterAtCut,
+            reverse: false,
+        }];
+        Ok(())
+    })
+    .unwrap();
+    let start = s.active_sequence().unwrap().video_tracks[0].clone();
+    Drag::Static.step(&mut s, v, 400.0, true);
+    assert!(s.active_sequence().unwrap().video_tracks[0].transitions.is_empty(), "the clip left the cut");
+    Drag::Static.step(&mut s, v, 100.0, false);
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0], start);
+}
+
+/// Only the drag itself is taken back: one that ended is done, as any trim is, and so is an edit
+/// made between two steps.
+#[test]
+fn a_speed_drag_starts_from_the_clip_as_it_finds_it() {
+    let (mut s, v, _) = Drag::Static.ready(false, false, 0);
+    let whole = clip(&s, v).duration;
+    Drag::Static.step(&mut s, v, 50.0, true);
+    Drag::Static.step(&mut s, v, 100.0, true);
+    let half = clip(&s, v).duration;
+    assert_eq!(half, Tick(whole.0 / 2), "a new drag starts from what the last one left");
+    // a trim between two steps with one key is an edit of its own
+    Drag::Static.step(&mut s, v, 200.0, true);
+    let frame = s.sequence_rate().frame_duration();
+    s.edit_sequence("Trim", |q, _, _| {
+        q.find_item_mut(v).unwrap().1.duration = Tick(12 * frame.0);
+        Ok(())
+    })
+    .unwrap();
+    Drag::Static.step(&mut s, v, 100.0, false);
+    assert_eq!(clip(&s, v).duration, Tick(24 * frame.0));
+}

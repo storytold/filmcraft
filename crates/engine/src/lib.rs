@@ -1415,10 +1415,12 @@ impl Session {
             self.history.merge_key = Some(key.to_string());
             return Ok(r);
         }
+        // the project as it was when the drag began (in `one_undo_step` the step can hold earlier edits too)
+        let start = self.history.undo.last().filter(|_| self.history.one_step_from.is_none()).map(|u| u.1.clone());
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
-        follow_time_remapping(Some(&*self.project), &mut p)?;
+        follow_time_remapping_of_drag(start.as_deref(), Some(&*self.project), &mut p)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let before = std::mem::replace(&mut self.project, Arc::new(p));
@@ -1906,6 +1908,13 @@ impl Session {
 /// sequence is brought in line. An edit that retimes a clip on a locked track fails, and so does one
 /// that can't keep a linked sound in sync with its picture.
 pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) -> Result<()> {
+    follow_time_remapping_of_drag(None, before, p)
+}
+
+/// [`follow_time_remapping`] after a step of a drag that began with the project at `start`: the clips
+/// it retimes keep the media they showed then, not what the step before left of it
+/// ([`filmcraft_edit::remap::from_drag_start`]).
+fn follow_time_remapping_of_drag(start: Option<&Project>, before: Option<&Project>, p: &mut Project) -> Result<()> {
     // the media a sound kept in sync may use (the sources an edit doesn't change; with no `before`
     // no sound is kept in sync)
     let media = |id: ItemId| before.map_or((Tick::ZERO, None), |b| (media_start(b, id), media_length(b, id)));
@@ -1917,7 +1926,9 @@ pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) -
             _ => None,
         };
         let min = seq.settings.frame_rate.frame_duration().max(Tick(1));
-        filmcraft_edit::remap::follow_time_remapping(old.as_deref(), Arc::make_mut(seq), min, &media)?;
+        let seq = Arc::make_mut(seq);
+        let drag = start.and_then(|s| s.sequence(*id)).zip(old.as_deref()).and_then(|(first, now)| filmcraft_edit::remap::from_drag_start(first, now, seq));
+        filmcraft_edit::remap::follow_time_remapping(drag.as_ref().or(old.as_deref()), seq, min, &media)?;
     }
     Ok(())
 }

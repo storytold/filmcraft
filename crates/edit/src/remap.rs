@@ -8,7 +8,9 @@
 //!   that only know a constant one.
 //!
 //! Either way a new speed keeps the media the clip showed and changes its length, as Speed/Duration
-//! does without ripple: a slower clip grows up to the next clip on its track and is cut there.
+//! does without ripple: a slower clip grows up to the next clip on its track and is cut there. A drag
+//! is one change of speed: each of its steps starts from the clip as the drag found it
+//! ([`from_drag_start`]), so what a slow step cuts off comes back when the drag speeds up again.
 //!
 //! **Sound.** By default only the picture is remapped, as in Premiere, and the sound keeps its own
 //! speed. With Remap Audio turned on, the clip's linked sound from the same source follows: a
@@ -94,6 +96,74 @@ pub fn follow_time_remapping(
         transitions_follow(tr, moved, frame);
     }
     Ok(())
+}
+
+/// The next step of a drag that changes a speed: put the clips whose Time Remapping the step changed,
+/// their linked sound and the transitions beside them back as they were at the `start` of the drag,
+/// keeping the step's new speed. `now` is the sequence before this step and `seq` after it. Returns
+/// the sequence for [`follow_time_remapping`] to follow the step from, or None (and `seq` as it was)
+/// when the step changed no speed, or more than speeds changed since the start: it then follows from
+/// `now`.
+pub fn from_drag_start(start: &Sequence, now: &Sequence, seq: &mut Sequence) -> Option<Sequence> {
+    let timing = |i: &TrackItem| (i.start, i.duration, i.source_in, i.reverse, i.frame_hold);
+    // each clip the step retimes, and whether its new speed is the step's own (a sound's is its picture's)
+    let mut clips: HashMap<ClipId, bool> = HashMap::new();
+    let mut links: Vec<(u64, ItemId)> = Vec::new();
+    for (tracks, sound) in [(&seq.video_tracks, false), (&seq.audio_tracks, true)] {
+        for tr in tracks {
+            let known = clips.len();
+            for it in &tr.items {
+                let (Some((_, was)), Some((_, first))) = (now.find_item(it.id), start.find_item(it.id)) else { continue };
+                let edited = was.effect("time_remap") != it.effect("time_remap");
+                if !edited && !(sound && it.link.is_some_and(|l| links.contains(&(l, it.item)))) {
+                    continue;
+                }
+                // a step that moves or trims the clip sets its timing itself
+                let kept = timing(was) == timing(it) && (first.start, first.reverse, first.frame_hold) == (it.start, it.reverse, it.frame_hold);
+                if !kept || first.item != it.item || (edited && first.effect("time_remap").is_none()) {
+                    return None;
+                }
+                clips.insert(it.id, edited);
+                links.extend(it.link.filter(|_| !sound).map(|l| (l, it.item)));
+            }
+            // the clips beside them, which bound their length, are where they were
+            let places = |t: &Track| t.items.iter().map(|i| (i.id, i.start)).collect::<Vec<_>>();
+            let same = |s: &Sequence| s.track(tr.id).is_some_and(|t| places(t) == places(tr));
+            if clips.len() > known && !(same(start) && same(now)) {
+                return None;
+            }
+        }
+    }
+    if clips.is_empty() {
+        return None;
+    }
+    let mut before = now.clone();
+    for tr in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).filter(|t| t.items.iter().any(|i| clips.contains_key(&i.id))) {
+        let (Some(first), Some(was)) = (start.track(tr.id), before.track_mut(tr.id)) else { continue };
+        if tr.transitions == was.transitions {
+            tr.transitions.clone_from(&first.transitions);
+        }
+        was.transitions.clone_from(&first.transitions);
+        for ((it, was), first) in tr.items.iter_mut().zip(&mut was.items).zip(&first.items) {
+            let Some(edited) = clips.get(&it.id) else { continue };
+            put_back(was, first, true);
+            put_back(it, first, !edited);
+        }
+    }
+    Some(before)
+}
+
+/// Give `it` the timing of `first`, and its Time Remapping when `speed` is set.
+fn put_back(it: &mut TrackItem, first: &TrackItem, speed: bool) {
+    (it.duration, it.source_in, it.speed, it.follows_remap) = (first.duration, first.source_in, first.speed, first.follows_remap);
+    if !speed {
+        return;
+    }
+    match (it.effect_mut("time_remap"), first.effect("time_remap")) {
+        (Some(e), Some(f)) => e.clone_from(f),
+        (None, Some(f)) => it.effects.push(f.clone()),
+        (_, None) => it.effects.retain(|e| e.effect != "time_remap"),
+    }
 }
 
 /// [`follow`] every clip of a track; `seen` gets each clip (after), the clip before the edit and
