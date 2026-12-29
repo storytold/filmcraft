@@ -91,6 +91,10 @@ the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names th
 Tests: `crates/engine/src/marker_color_commands.rs` and
 `crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
+## Shift with the Rate Stretch tool
+
+With several clips selected, holding Shift while dragging a selected clip's edge changes the speed of the whole selection. Every selected clip keeps its own start (its end when an In edge is dragged) and takes the dragged clip's factor on its own length and speed; linked sound takes its picture's speed. Pictures stay on frames. The drag stops before a clip would reach another clip on its track, so selected clips that touch can be shortened together but not lengthened. Without Shift the dragged clip and its linked partners stretch alone. `timeline.rateStretch` does the same with `clips`.
+
 ## Skipped Premiere default shortcuts
 
 | Premiere command (key, scope) | Reason |
