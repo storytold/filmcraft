@@ -4,6 +4,7 @@ use craft::behavior::{EditEvent, IconId};
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, InspectorLabelColumn, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::panels::Inspector;
@@ -311,6 +312,12 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                         FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
                             if kind == TrackKind::Video {
                                 section(app, ui, "Transform", (clip, &it), "motion", &with, |app, ui| {
+                                    if !with.is_empty() {
+                                        Text::new(tl!(
+                                            "Reset, value edits, and keyframe diamonds use the video selection. Previous and Next use the displayed clip."
+                                        ))
+                                        .show(ui);
+                                    }
                                     for (label, param, unit, step, range, decimals) in [
                                         (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
                                         (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),

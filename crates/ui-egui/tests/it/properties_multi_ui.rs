@@ -5,6 +5,7 @@
 use std::sync::mpsc::{Sender, channel};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_project::{ClipId, ParamValue};
 use filmcraft_ui_egui::FilmcraftApp;
@@ -203,6 +204,8 @@ fn adding_motion_keys_restores_missing_effects_and_undo_removes_them_together() 
 #[test]
 fn transform_reset_restores_the_selection_in_one_step() {
     let (mut d, clips) = selected_demo();
+    let scope = "Reset, value edits, and keyframe diamonds use the video selection. Previous and Next use the displayed clip.";
+    assert!(d.harness.get_by_label(scope).rect().is_positive());
     let before = d.positions(&clips);
     for &clip in &clips {
         let params = json!({"clip": clip, "effect": "motion", "param": "position", "value": [42.0, 73.0]});
@@ -214,4 +217,6 @@ fn transform_reset_restores_the_selection_in_one_step() {
     assert_eq!(d.positions(&clips), before);
     d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
     assert_eq!(d.positions(&clips), changed);
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clips[0]]}}));
+    assert!(d.harness.query_by_label(scope).is_none());
 }
