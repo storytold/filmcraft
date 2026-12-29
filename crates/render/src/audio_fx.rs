@@ -332,8 +332,8 @@ pub(crate) fn uses_reference_model(e: &EffectInstance) -> bool {
 /// A new DSP instance for the project effect `e`, made for the model the instance asks for.
 /// `warmup_s` is how long before the clip's first sample the chain's first sample lies (negative:
 /// after it, when the render starts inside the clip), so the modulation's cycle starts at the
-/// clip's first sample however the render was cut. A mixer insert has no clip: its
-/// graph passes 0, so the cycle starts where the graph starts.
+/// clip's first sample however the render was cut. Mixer inserts start with 0. For a
+/// fresh seek, the mixer then restores the reference Flanger's phase on its own grid.
 pub(crate) fn new_dsp(m: &Mapping, e: &EffectInstance, sample_rate: u32, channels: usize, warmup_s: f64) -> Option<Box<dyn AudioEffect>> {
     if !uses_reference_model(e) {
         return filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels);
