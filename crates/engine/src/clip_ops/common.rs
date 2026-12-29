@@ -38,6 +38,13 @@ impl SourceView {
         t >= self.start && t < self.end
     }
 
+    /// Where the Source playhead stops for `t`: on a frame of the monitor's span. A subclip that restricts trims keeps
+    /// the playhead inside it.
+    pub fn playhead_at(&self, t: Tick) -> Tick {
+        let last = (self.end - self.rate.frame_duration()).max(self.start);
+        self.rate.snap(t.clamp(self.start, last)).max(self.start)
+    }
+
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.
     pub fn selected_range(&self) -> TimeRange {
         if self.start.0 < 0 || self.end <= self.start {

@@ -316,37 +316,54 @@ fn a_marker_with_a_duration_is_retimed_at_both_ends() {
     assert_eq!((marker.start, marker.start + marker.duration), (f(60), f(84)));
 }
 
-/// A speed can make a clip end between two frames, and the later markers with it. The marker commands
-/// still find them on their frame.
+/// A speed can make a clip end between two frames, and the later markers with it. The marker commands still find them
+/// on their frame, in the Program and in the Source monitor.
 #[test]
 fn marker_commands_reach_a_marker_between_two_frames() {
-    let mut s = Session::default();
-    let [(picture1, _), _, _] = three_clips(&mut s);
-    rippling_markers(&mut s, &[60, 100]);
-    s.execute("clip.speedDuration", json!({"clips": [picture1.0], "speed": 130, "ripple": true})).unwrap();
-    let frames: Vec<Tick> = marker_starts(&s).into_iter().map(|m| s.sequence_rate().snap(m)).collect();
-    assert_ne!(marker_starts(&s), frames, "the markers are between two frames");
-    s.execute("playhead.set", json!({"frame": 0})).unwrap();
-    for (command, at) in [("markers.goNext", frames[0]), ("markers.goNext", frames[1]), ("markers.goPrev", frames[0])] {
-        s.execute(command, json!({})).unwrap();
-        assert_eq!(s.playhead(), at, "{command}");
+    for target in ["program", "source"] {
+        let mut s = Session::default();
+        let [(picture1, _), _, _] = three_clips(&mut s);
+        rippling_markers(&mut s, &[60, 100]);
+        s.execute("clip.speedDuration", json!({"clips": [picture1.0], "speed": 130, "ripple": true})).unwrap();
+        let rate = s.sequence_rate();
+        assert!(marker_starts(&s).iter().all(|m| rate.snap(*m) != *m), "the markers are between two frames");
+        if target == "source" {
+            let sequence = s.state.active_sequence.unwrap();
+            s.execute("source.open", json!({"item": sequence.0})).unwrap();
+        }
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        for (command, frame) in [("markers.goNext", 48), ("markers.goNext", 88), ("markers.goNext", 88), ("markers.goPrev", 48)] {
+            s.execute(command, json!({"target": target})).unwrap();
+            let at = if target == "source" { s.state.source_playhead } else { s.playhead() };
+            assert_eq!(at, rate.tick_of(frame), "{target}: {command}");
+        }
+        let second = marker_starts(&s)[1];
+        s.execute("markers.clearCurrent", json!({"target": target})).unwrap();
+        assert_eq!(marker_starts(&s), [second], "{target}");
     }
-    s.execute("markers.clearCurrent", json!({})).unwrap();
-    assert_eq!(marker_starts(&s).into_iter().map(|m| s.sequence_rate().snap(m)).collect::<Vec<_>>(), [frames[1]]);
 }
 
-/// Faster, several markers can end up on one frame: Clear Selected Marker still takes one at a time.
+/// Faster, several markers can end up on one frame, or at one time: Clear Selected Marker still takes one at a time.
 #[test]
 fn clearing_a_marker_keeps_the_others_on_its_frame() {
     let mut s = Session::default();
     let [_, (picture2, _), _] = three_clips(&mut s);
     rippling_markers(&mut s, &[72, 73, 74]);
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    let (f54, f72) = (f(54), f(72));
+    s.edit_sequence("Marker beside the first", |q, _, _| {
+        let mut beside = q.markers[0].clone();
+        (beside.id.0, beside.start) = (u64::MAX - 1, f72 + Tick(1));
+        q.markers.insert(1, beside);
+        Ok(())
+    })
+    .unwrap();
     s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 400, "ripple": true})).unwrap();
     let before = marker_starts(&s);
-    let f = |n: i64| s.sequence_rate().tick_of(n);
-    assert_eq!((before[0], before.iter().all(|m| s.sequence_rate().snap(*m) == f(54))), (f(54), true));
+    assert_eq!(before[..2], [f54, f54], "two markers at one time");
+    assert!(before.iter().all(|m| s.sequence_rate().snap(*m) == f54));
     s.execute("playhead.set", json!({"frame": 54})).unwrap();
-    for left in [&before[1..], &before[2..], &[]] {
+    for left in [&before[1..], &before[2..], &before[3..], &[]] {
         s.execute("markers.clearCurrent", json!({})).unwrap();
         assert_eq!(marker_starts(&s), left);
     }

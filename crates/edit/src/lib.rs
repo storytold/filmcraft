@@ -19,6 +19,7 @@
 
 pub mod captions;
 pub mod frame_size;
+pub mod markers;
 pub mod multicam;
 pub mod through;
 pub mod transcript;

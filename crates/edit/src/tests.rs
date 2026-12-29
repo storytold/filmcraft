@@ -1,5 +1,5 @@
 use super::*;
-use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Project, SequenceSettings, TrackKind};
+use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Marker, MarkerId, MarkerKind, Project, SequenceSettings, TrackKind};
 use filmcraft_time::FrameRate;
 use proptest::prelude::*;
 
@@ -2144,4 +2144,44 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     let before = fx.seq.clone();
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
+}
+
+/// A sequence with the clips `(video track, first frame, frames)` and one marker of `length` frames at `at`.
+fn with_marker(clips: &[(usize, i64, i64)], (at, length): (i64, i64)) -> Sequence {
+    let mut fx = Fx::new();
+    for &(track, start, frames) in clips {
+        fx.put(fx.v(track), start, frames, 0);
+    }
+    fx.seq.markers = vec![Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(1),
+        start: f(at),
+        duration: f(length),
+        name: String::new(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Green,
+    }];
+    fx.seq
+}
+
+/// The first clip runs at 200 % and the next one on its track follows; the clip on V2, on a locked track, stays.
+#[test]
+fn markers_follow_their_clip_or_stay_with_it() {
+    let (before, after) = ([(0, 0, 48), (1, 48, 48), (0, 120, 48)], [(0, 0, 24), (1, 48, 48), (0, 96, 48)]);
+    let cases = [
+        ("the retimed clip", (24, 0), (12, 0)),
+        ("the clip that stayed", (72, 0), (72, 0)),
+        ("both ends over the clip that stayed", (60, 36), (60, 36)),
+        ("empty time before the next clip", (110, 0), (86, 0)),
+        ("the next clip", (130, 12), (106, 12)),
+        ("after the last clip", (200, 0), (176, 0)),
+    ];
+    for (place, old, (start, length)) in cases {
+        let mut q = with_marker(&after, old);
+        markers::markers_follow_clips(&with_marker(&before, old), &mut q);
+        assert_eq!((q.markers[0].start, q.markers[0].duration), (f(start), f(length)), "{place}");
+    }
 }

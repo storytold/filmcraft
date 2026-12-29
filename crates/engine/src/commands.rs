@@ -2790,7 +2790,7 @@ fn build() -> Vec<CommandSpec> {
                         edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
                     }
                     if let Some(before) = before {
-                        crate::sequence_tools::markers_follow_clips(&before, q);
+                        edit::markers::markers_follow_clips(&before, q);
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound
@@ -3524,8 +3524,9 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Clear Marker", |q, _, _| {
                 // a marker between two frames is on the frame before it (`marker_frames`)
                 let rate = q.settings.frame_rate;
-                let first = q.markers.iter().map(|m| m.start).filter(|m| rate.snap(*m) == rate.snap(t)).min();
-                q.markers.retain(|m| Some(m.start) != first);
+                if let Some(first) = q.markers.iter().position(|m| rate.snap(m.start) == rate.snap(t)) {
+                    q.markers.remove(first);
+                }
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -3644,9 +3645,7 @@ fn build() -> Vec<CommandSpec> {
                 .or_else(|| p.get("frame").and_then(Value::as_i64).map(|f| rate.tick_of(f)))
                 .or_else(|| f64_p(p, "seconds").map(Tick::from_seconds_f64))
                 .unwrap_or_default();
-            // the Source monitor's span: a subclip that restricts trims keeps the playhead inside it
-            let (lo, hi) = view.map(|v| (v.start, v.end)).unwrap_or((Tick::ZERO, Tick::MAX));
-            s.state.source_playhead = rate.snap(t.clamp(lo, (hi - rate.frame_duration()).max(lo))).max(lo);
+            s.state.source_playhead = view.map_or_else(|| rate.snap(t.max(Tick::ZERO)), |v| v.playhead_at(t));
             Ok(json!({"time": s.state.source_playhead.0}))
         }),
         query!("source.inspect", "Inspect Source Monitor", "{}", |s, _| {
