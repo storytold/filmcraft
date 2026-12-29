@@ -704,6 +704,17 @@ pub fn sanitize(v: &mut Value, defaults: &Value) {
     {
         *slot = json!([]);
     }
+    // set from the Program Monitor's wrench menu, so not a field of the Settings dialog below
+    if let Some(monitor) = v.get_mut("monitor") {
+        if let Some(position) = monitor.get_mut("markerNotesPosition")
+            && serde_json::from_value::<crate::autosave::MarkerNotesPosition>(position.clone()).is_err()
+        {
+            *position = defaults["monitor"]["markerNotesPosition"].clone();
+        }
+        if serde_json::from_value::<crate::autosave::MonitorPrefs>(monitor.clone()).is_err() {
+            *monitor = defaults["monitor"].clone();
+        }
+    }
     for (_, f) in fields() {
         if let Kind::Duration { unit_key } = f.kind {
             let ptr = format!("/{}", unit_key.replace('.', "/"));

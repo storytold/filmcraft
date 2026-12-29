@@ -189,6 +189,7 @@ pub struct Preferences {
     pub trim: TrimPrefs,
     pub essential_sound: EssentialSoundPrefs,
     pub guides: GuidePrefs,
+    pub monitor: MonitorPrefs,
     /// Voice-Over Record Settings (timeline track header ▸ right-click the microphone).
     pub voice_over: crate::voiceover::VoiceOverPrefs,
     /// Project panel: view, List view columns and sort, view presets, Freeform options.
@@ -226,6 +227,7 @@ impl Default for Preferences {
             trim: Default::default(),
             essential_sound: Default::default(),
             guides: Default::default(),
+            monitor: Default::default(),
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
@@ -261,6 +263,37 @@ impl std::ops::DerefMut for Integrations {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.agents
     }
+}
+
+/// The Program Monitor's Marker Notes, set from its wrench menu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MonitorPrefs {
+    /// While the playhead is parked on a sequence marker, its name and notes are written over the picture.
+    pub marker_notes: bool,
+    /// Where over the picture they stand.
+    pub marker_notes_position: MarkerNotesPosition,
+}
+
+impl Default for MonitorPrefs {
+    fn default() -> Self {
+        Self { marker_notes: true, marker_notes_position: MarkerNotesPosition::default() }
+    }
+}
+
+/// Where over the Program Monitor's picture Marker Notes stand. Not in its middle, where they
+/// would cover what the notes are about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkerNotesPosition {
+    /// Clear of the captions at the bottom of a picture.
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
 }
 
 /// View ▸ Guide Templates: guide sets saved from the Program Monitor.

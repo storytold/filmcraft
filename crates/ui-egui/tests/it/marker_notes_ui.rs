@@ -4,6 +4,7 @@
 //! them again; a resized monitor does not.
 
 use egui_kittest::kittest::{By, NodeT, Queryable};
+use filmcraft_engine::autosave::MarkerNotesPosition;
 use serde_json::{Value, json};
 
 use crate::support::{Drive, Launch, builder, demo_session, driver};
@@ -134,11 +135,27 @@ fn the_notes_of_the_marker_under_the_parked_playhead_are_written_over_the_pictur
     assert!(d.notes_at(150).is_empty(), "a marker with no name or notes has nothing to show");
 
     // coincident markers are all shown while they fit, stacked, not drawn over each other
-    for name in ["Second note", "Third note", "Fourth note"] {
+    for name in ["Second note", "Third note"] {
         d.marker(48, 0, name, "");
     }
+    d.marker(48, 0, "Fourth note", &"a long note that has to wrap ".repeat(8));
     let shown = d.notes_at(48);
     assert_eq!(shown.len(), 4, "all four coincident markers: {shown:?}");
+    // in the picture's top left corner unless moved, stacked down from the first marker
+    let picture = d.ok("ui.elements", json!({"prefix": "program.picture"}));
+    let picture = rect(&picture.as_array().expect("elements")[0]);
+    let first = shown.iter().find(|s| s.0 == format!("program.markerNotes.{point}")).expect("the first marker's plate").2;
+    assert!(first[0] - picture[0] < picture[2] * 0.1 && first[1] - picture[1] < picture[3] * 0.1, "in the top left corner: {first:?} in {picture:?}");
+    // down the picture in marker order (markers added at one time need not keep the order they were added in)
+    let order: Vec<String> = d.harness.state().session.active_sequence().expect("a sequence").markers.iter().map(|m| m.id.0.to_string()).collect();
+    let place = |key: &str| order.iter().position(|id| key.ends_with(&format!(".{id}")));
+    for (key, _, r) in &shown {
+        for (other, _, o) in &shown {
+            assert_eq!(place(key) < place(other), r[1] < o[1], "in marker order: {key} at {r:?}, {other} at {o:?}");
+        }
+        assert!((r[0] - first[0]).abs() < 0.5, "one left edge: {r:?}, {first:?}");
+        assert!(r[2] <= picture[2] * 0.5 + 0.5, "at most half the picture wide: {r:?} in {picture:?}");
+    }
     for (i, a) in shown.iter().enumerate() {
         for b in &shown[i + 1..] {
             let (a, b) = (a.2, b.2);
@@ -161,6 +178,53 @@ fn the_wrench_menu_turns_marker_notes_off_and_on() {
 
     d.ok("ui.menu.invoke", json!({"id": "view.markerNotes", "params": {"enabled": true}}));
     assert_eq!(d.notes_at(48).len(), 1, "turned back on through automation");
+}
+
+#[test]
+fn the_wrench_menu_moves_marker_notes_and_the_place_is_kept() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let prefs = dir.path().join("preferences.json");
+    let mut session = demo_session();
+    session.prefs_path = Some(prefs.clone());
+    let mut d = Driver::open(session, builder());
+    d.marker(48, 0, "Fix caption", NOTES);
+    d.ok("ui.menu.invoke", json!({"id": "view.markerNotes", "params": {"enabled": false}}));
+    let centre = |r: [f64; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let picture = d.ok("ui.elements", json!({"prefix": "program.picture"}));
+    let middle = centre(rect(&picture.as_array().expect("elements")[0]));
+
+    d.ok("ui.click", json!({"id": "program.settings"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "program.settings.markerNotesPosition"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "program.settings.markerNotes.bottomRight"}));
+    d.frames(3);
+    let shown = d.notes_at(48);
+    assert_eq!(shown.len(), 1, "choosing a place turns the notes on");
+    let at = centre(shown[0].2);
+    assert!(at.0 > middle.0 && at.1 > middle.1, "at the bottom right: {at:?} about {middle:?}");
+
+    // more notes stack upwards from the bottom, still in marker order from the top
+    let one = shown[0].2;
+    d.marker(48, 0, "Second note", "");
+    let order: Vec<String> = d.harness.state().session.active_sequence().expect("a sequence").markers.iter().map(|m| m.id.0.to_string()).collect();
+    let mut two = d.notes_at(48);
+    two.sort_by_key(|(key, _, _)| order.iter().position(|id| key.ends_with(&format!(".{id}"))));
+    assert_eq!(two.len(), 2);
+    let (high, low) = (two[0].2, two[1].2);
+    let end = |r: [f64; 4]| r[1] + r[3];
+    assert!(end(high) <= low[1] && (end(low) - end(one)).abs() < 1.0, "the stack ends where one plate did: {two:?}, {one:?}");
+    // the next start has the place, and that the notes were turned off
+    d.ok("ui.menu.invoke", json!({"id": "view.markerNotes", "params": {"enabled": false}}));
+    let next = filmcraft_engine::autosave::Preferences::load(&prefs);
+    assert_eq!(next.monitor, filmcraft_engine::autosave::MonitorPrefs { marker_notes: false, marker_notes_position: MarkerNotesPosition::BottomRight });
+
+    d.ok("ui.menu.invoke", json!({"id": "view.markerNotes.topCenter"}));
+    // each plate is centred, whatever its width
+    for (_, _, r) in d.notes_at(48) {
+        let at = centre(r);
+        assert!((at.0 - middle.0).abs() < 1.0 && at.1 < middle.1, "at the top centre: {at:?} about {middle:?}");
+    }
 }
 
 #[test]
@@ -294,6 +358,18 @@ fn a_resized_monitor_announces_nothing_new() {
         }
     }
     let (height, n) = fewer.expect("a window height that fits some of the plates, not all");
+    let more = d.ok("ui.elements", json!({"prefix": "program.markerNotesMore"}));
+    // in whatever language the interface shows
+    let text = more[0]["label"].as_str().unwrap_or_default();
+    assert!(text.contains(&(4 - n).to_string()), "the picture says how many notes are left out: {text:?}");
+    let picture = d.ok("ui.elements", json!({"prefix": "program.picture"}));
+    let (picture, count) = (rect(&picture[0]), rect(&more[0]));
+    for side in [0, 1] {
+        assert!(count[side] >= picture[side] && count[side] + count[side + 2] <= picture[side] + picture[side + 2], "inside: {count:?} in {picture:?}");
+    }
+    for (_, _, r) in d.notes_at(48) {
+        assert!(r[1] + r[3] <= count[1], "under the plates: {count:?}, {r:?}");
+    }
     assert!((1..4).contains(&n), "{n} plates at {height} high");
     for name in names {
         assert!(!d.announced(name), "a resize announces nothing: {name}");
@@ -301,6 +377,7 @@ fn a_resized_monitor_announces_nothing_new() {
     d.harness.set_size(size);
     d.frames(5);
     assert_eq!(d.notes_at(48).len(), 4);
+    assert!(!d.has("program.markerNotesMore"), "nothing is left out any more");
     for name in names {
         assert!(!d.announced(name), "nor does the window growing back: {name}");
     }

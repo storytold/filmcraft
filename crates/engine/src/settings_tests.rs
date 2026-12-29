@@ -258,6 +258,7 @@ fn v1_preferences_migrate_and_bad_values_are_repaired() {
         "timeline": {"autoScroll": "sideways", "stillImageDuration": -4, "stillImageUnit": "fortnights", "videoTransitionDuration": 1e9},
         "appearance": {"highlightColor": "blue"},
         "memory": {"frameCacheMb": 1},
+        "monitor": {"markerNotes": false, "markerNotesPosition": "sideways"},
         "labels": {"colors": {"violet": {"name": "Purple-ish", "color": "#zzzzzz"}, "nope": {"name": "x", "color": "#000000"}}},
         "unknownCategory": {"x": 1}
     });
@@ -269,9 +270,17 @@ fn v1_preferences_migrate_and_bad_values_are_repaired() {
     assert_eq!(p.timeline.video_transition_duration, 100_000.0);
     assert_eq!(p.appearance.highlight_color, settings::DEFAULT_HIGHLIGHT);
     assert_eq!(p.memory.frame_cache_mb, 64);
+    assert_eq!(p.monitor, crate::autosave::MonitorPrefs { marker_notes: false, ..Default::default() });
     assert_eq!(p.labels.name(Label::Violet), "Purple-ish");
     assert_eq!(p.labels.rgb(Label::Violet), Label::Violet.rgb());
     assert!(!p.labels.colors.contains_key("nope"));
+    // one bad section does not take the others with it
+    for monitor in [json!(null), json!({"markerNotes": "yes"})] {
+        std::fs::write(&path, json!({"version": 2, "monitor": monitor, "memory": {"frameCacheMb": 777}}).to_string()).unwrap();
+        let p = Preferences::load(&path);
+        assert_eq!(p.memory.frame_cache_mb, 777, "kept beside {monitor}");
+        assert_eq!(p.monitor, Default::default());
+    }
     // a broken file falls back to defaults
     std::fs::write(&path, b"{not json").unwrap();
     assert_eq!(Preferences::load(&path), Preferences::default());

@@ -1,7 +1,7 @@
 # Monitor view options
 
 The View menu and each monitor's wrench menu set how the Source and Program monitors show their
-picture. It is all UI state (`MonitorView` in `crates/ui-egui/src/state.rs`, serde): agents read
+picture. Apart from Marker Notes (preferences, below) it is all UI state (`MonitorView` in `crates/ui-egui/src/state.rs`, serde): agents read
 it with `ui.inspect` (`ui.program`, `ui.source`) and set it with `ui.set {"program": {…}}`, or run
 the `view.*` UI commands. Commands act on `params.monitor` (`"program"` / `"source"`), else on the
 focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.rs`,
@@ -21,7 +21,8 @@ focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.r
 | `view.addGuide` | View ▸ Add Guide… | dialog, or `{"orientation": "vertical\|horizontal", "position": px}` |
 | `view.snapInProgramMonitor` | View ▸ Snap in Program Monitor | graphic moves snap to the frame edges / centre and the guides (6 pt) |
 | `view.transparencyGrid` | wrench menu ▸ Transparency Grid | the picture's checkerboard shows its transparent areas; off by default, each monitor keeps its own; takes `{"enabled": bool}`. The Program monitor renders on the CPU while the grid is on |
-| `view.markerNotes` | Program wrench menu ▸ Marker Notes | while the Program playhead is parked on a sequence marker (its frame, or any frame of a range marker), the marker's name and notes are written on a dark plate at the bottom of the picture, with the marker's colour at its left edge; coincident markers stack, as many as fit in the picture; markers with neither name nor notes show nothing. Not drawn while playing, in Cinema mode, or into renders and exports. Screen readers hear the notes once when the playhead lands on the markers, and again when they change or when the app shows the picture again after hiding it (Cinema, the Trim or Slip Monitor, a hidden panel). On by default; takes `{"enabled": bool}` |
+| `view.markerNotes` | Program wrench menu ▸ Marker Notes | while the Program playhead is parked on a sequence marker (its frame, or any frame of a range marker), the marker's name and notes are written on a dark plate over the picture, with the marker's colour at its left edge; coincident markers stack, as many as fit in the picture, and a last plate says how many are left out (`+2 more`); markers with neither name nor notes show nothing. Not drawn while playing, in Cinema mode, or into renders and exports. Screen readers hear the notes once when the playhead lands on the markers, and again when they change or when the app shows the picture again after hiding it (Cinema, the Trim or Slip Monitor, a hidden panel). On by default; takes `{"enabled": bool}` |
+| `view.markerNotes.<topLeft\|topCenter\|topRight\|bottomLeft\|bottomCenter\|bottomRight>` | Program wrench menu ▸ Marker Notes Position | where over the picture the notes stand (default Top Left), kept in the preferences (`monitor.markerNotesPosition`), as is whether they are on (`monitor.markerNotes`); also turns Marker Notes on |
 | `view.fullScreenProgram` | View ▸ Full Screen Program Monitor (Ctrl+`) | the Program's picture alone, full screen; the command again or Esc leaves it |
 | `view.safeMargins` | Guide Templates ▸ Safe Margins | action- and title-safe boxes |
 | `view.guideTemplates.save`, `.manage`, `.apply`, `.delete` | Guide Templates ▸ Save Guides as Template… / Manage Guides… | templates are stored in the user preferences (`guides.templates`) |
@@ -30,7 +31,8 @@ Guides are in frame pixels. Drag out of the top ruler for a horizontal guide or 
 a vertical one; drag a guide to move it (unless locked) and drop it outside the picture to remove it.
 
 Automation ids: `<monitor>.zoom`, `<monitor>.zoom.<level>`, `<monitor>.settings.<command suffix>`
-(wrench menu items, e.g. `program.settings.display.alpha`), `program.markerNotes.<marker id>`, `<monitor>.ruler.top|left`,
+(wrench menu items, e.g. `program.settings.display.alpha`), `program.markerNotes.<marker id>`, `program.markerNotesMore`,
+`program.settings.markerNotesPosition` (the submenu), `<monitor>.ruler.top|left`,
 `<monitor>.guide.<n>`, `<monitor>.picture`, `program.compare.reference|prev|next|set`, `source.waveform`, and in the
 dialogs `guides.add.vertical|horizontal|position|ok|cancel`, `guides.save.name|ok|cancel`,
 `guides.manage.row.<n>|apply|delete|close`.

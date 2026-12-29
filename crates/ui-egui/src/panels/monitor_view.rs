@@ -7,14 +7,17 @@
 //! Monitor (graphic drags snap to guides, the frame edges and center) and Transparency Grid (a
 //! checkerboard behind the picture shows its transparent areas).
 //!
-//! Everything is [`MonitorView`] state (serde: `ui.inspect`, `ui.set {"program": {…}}`) changed
+//! Marker Notes and their place are preferences (`monitor.markerNotes`,
+//! `monitor.markerNotesPosition`), kept between runs. Everything else is [`MonitorView`] state
+//! (serde: `ui.inspect`, `ui.set {"program": {…}}`), and all of it is changed
 //! through the `view.*` UI commands, which `route` handles for `menus::invoke`. Commands act on
 //! `params.monitor` ("program" / "source"), else on the focused monitor (Program by default).
 //!
 //! Automation ids: `<monitor>.zoom`, `<monitor>.zoom.<fit|10|…|1600>`,
 //! `<monitor>.settings.<command suffix>` (wrench menu, e.g. `program.settings.display.alpha`),
 //! `<monitor>.ruler.top`, `<monitor>.ruler.left`, `<monitor>.guide.<n>`,
-//! `program.compare.<prev|next|set>`, `source.waveform`, and in the dialogs `guides.add.*`,
+//! `program.markerNotes.<marker id>`, `program.markerNotesMore`,
+//! `program.settings.markerNotesPosition` (the submenu), `program.compare.<prev|next|set>`, `source.waveform`, and in the dialogs `guides.add.*`,
 //! `guides.save.*`, `guides.manage.*`, `monitorFullScreen.*`.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use filmcraft_engine::autosave::MarkerNotesPosition;
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -65,6 +69,28 @@ pub(crate) const CENTER_GRID_NAMES: [(&str, CenterGridPattern); 4] = [
     ("goldenRatio", CenterGridPattern::GoldenRatio),
     ("diagonals", CenterGridPattern::Diagonals),
 ];
+
+/// Where Marker Notes can stand, in menu order: key, position.
+pub(crate) const MARKER_NOTES_POSITIONS: [(&str, MarkerNotesPosition); 6] = [
+    ("topLeft", MarkerNotesPosition::TopLeft),
+    ("topCenter", MarkerNotesPosition::TopCenter),
+    ("topRight", MarkerNotesPosition::TopRight),
+    ("bottomLeft", MarkerNotesPosition::BottomLeft),
+    ("bottomCenter", MarkerNotesPosition::BottomCenter),
+    ("bottomRight", MarkerNotesPosition::BottomRight),
+];
+
+/// The name of a Marker Notes place in the wrench menu.
+pub(crate) fn marker_notes_place(position: MarkerNotesPosition) -> &'static str {
+    match position {
+        MarkerNotesPosition::TopLeft => tl!("Top Left"),
+        MarkerNotesPosition::TopCenter => tl!("Top Center"),
+        MarkerNotesPosition::TopRight => tl!("Top Right"),
+        MarkerNotesPosition::BottomLeft => tl!("Bottom Left"),
+        MarkerNotesPosition::BottomCenter => tl!("Bottom Center"),
+        MarkerNotesPosition::BottomRight => tl!("Bottom Right"),
+    }
+}
 
 pub fn prefix(w: Which) -> &'static str {
     if w == Which::Program { "program" } else { "source" }
@@ -160,6 +186,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         v.center_grid_pattern = *pattern;
         return Some(Ok(json!({"monitor": pfx, "centerGrid": true, "pattern": pattern.label()})));
     }
+    if let Some(position) = rest.strip_prefix("markerNotes.") {
+        let (key, position) = MARKER_NOTES_POSITIONS.iter().find(|(key, _)| *key == position)?;
+        let saved = set_marker_notes(app, true, *position);
+        return Some(saved.map(|()| json!({"monitor": "program", "markerNotes": true, "position": key})));
+    }
     let r = match rest {
         "highQualityPlayback" => {
             let v = view_mut(app, w);
@@ -177,9 +208,9 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             Ok(json!({"monitor": pfx, "transparencyGrid": v.transparency_grid}))
         }
         "markerNotes" => {
-            let v = &mut app.ui.program;
-            v.marker_notes = toggled(v.marker_notes, params);
-            Ok(json!({"monitor": "program", "markerNotes": v.marker_notes}))
+            let on = toggled(app.session.prefs.monitor.marker_notes, params);
+            let position = app.session.prefs.monitor.marker_notes_position;
+            set_marker_notes(app, on, position).map(|()| json!({"monitor": "program", "markerNotes": on}))
         }
         "showRulers" => {
             let v = view_mut(app, w);
@@ -304,6 +335,15 @@ fn set_display(app: &mut FilmcraftApp, w: Which, d: &str) -> Result<Value, Strin
         v.compare_ref = Some(ph.0);
     }
     Ok(json!({"monitor": prefix(w), "display": d}))
+}
+
+/// Turns Marker Notes on or off and places them; both are kept in the preferences.
+fn set_marker_notes(app: &mut FilmcraftApp, on: bool, position: MarkerNotesPosition) -> Result<(), String> {
+    let mut next = app.session.prefs.clone();
+    next.monitor.marker_notes = on;
+    next.monitor.marker_notes_position = position;
+    // the session takes the change before the file is written, so a failed write only forgets it
+    app.session.set_prefs(next).map_err(|e| tlf!("Marker Notes changed but could not be saved: {e}", e))
 }
 
 fn save_template(app: &mut FilmcraftApp, w: Which, name: &str) -> Result<Value, String> {
@@ -459,12 +499,16 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     if let Some(pattern) = rest.strip_prefix("centerGrid.") {
         return CENTER_GRID_NAMES.iter().find(|(key, _)| *key == pattern).map(|(_, pattern)| v.center_grid && v.center_grid_pattern == *pattern);
     }
+    if let Some(position) = rest.strip_prefix("markerNotes.") {
+        let v = &app.session.prefs.monitor;
+        return MARKER_NOTES_POSITIONS.iter().find(|(key, _)| *key == position).map(|(_, p)| v.marker_notes && v.marker_notes_position == *p);
+    }
     match rest {
         "highQualityPlayback" => Some(v.high_quality),
         "safeMargins" => Some(v.safe_margins),
         "centerGrid" => Some(v.center_grid),
         "transparencyGrid" => Some(v.transparency_grid),
-        "markerNotes" => Some(app.ui.program.marker_notes),
+        "markerNotes" => Some(app.session.prefs.monitor.marker_notes),
         "showRulers" => Some(v.show_rulers),
         "showGuides" => Some(v.show_guides),
         "showTransportControls" => Some(v.show_transport),

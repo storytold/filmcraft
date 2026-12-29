@@ -12,6 +12,7 @@ use craft_ui::contract::{Politeness, Props as _, Show as _, ShowContainer as _, 
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use egui::{Color32, Rect, Sense, pos2, vec2};
+use filmcraft_engine::autosave::MarkerNotesPosition;
 use filmcraft_project::ItemKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::json;
@@ -442,17 +443,13 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             saved.pan = [pan.x, pan.y];
         }
         let picture = painted_picture.unwrap_or_else(|| Rect::from_points(&held.view().quad(doc)).intersect(area));
-        marker_notes(app, ui, which, mv, picture);
+        marker_notes(app, ui, which, picture);
     }
     if armed {
         app.eyedropper.focus = false;
         crate::panels::eyedropper::finish(app);
     }
 }
-
-/// Coincident markers looked at for Marker Notes: every one whose plate fits is shown; the bound
-/// only limits the work for a damaged project with very many markers on one frame.
-const MARKER_NOTES_SCAN: usize = 64;
 
 /// Whether the frame `frame` is on the marker `m`: its own frame, or any frame of a range marker.
 fn on_marker(m: &filmcraft_project::Marker, frame: i64, rate: filmcraft_time::FrameRate) -> bool {
@@ -488,7 +485,7 @@ impl MarkerNote {
 }
 
 /// Marker Notes: while the Program playhead is parked on sequence markers, their names and notes
-/// are written over the bottom of the visible picture `area`, each with its marker's colour.
+/// are written over the visible picture `area` where the preferences place them, each with its marker's colour.
 /// Monitor display only: nothing is rendered into the sequence or an export. The plates appear
 /// away from keyboard focus, so landing on markers is announced politely, once. The announcement
 /// reads every note under the playhead, also one the picture has no room for, so a resized
@@ -496,12 +493,12 @@ impl MarkerNote {
 /// they change: the playhead lands on other markers, a note is edited, playback stops on them,
 /// Marker Notes is turned back on, or the picture returns after the app hid it (see
 /// [`announced_marker_notes`]).
-fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &crate::state::MonitorView, area: Rect) {
+fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, area: Rect) {
     if which != Which::Program {
         return;
     }
-    let notes = marker_notes_under_playhead(app, mv);
-    marker_note_plates(ui, area, &notes);
+    let notes = marker_notes_under_playhead(app);
+    marker_note_plates(ui, area, &notes, app.session.prefs.monitor.marker_notes_position);
     let shown: Vec<(u64, String)> = notes.iter().map(|note| (note.id, note.label())).collect();
     let ctx = ui.ctx();
     let (viewport, pass) = (ctx.viewport_id(), ctx.cumulative_pass_nr());
@@ -564,8 +561,8 @@ fn marker_notes_announcement(previous: &[(u64, String)], shown: &[(u64, String)]
 
 /// The markers under the parked Program playhead with a name or notes to show, in marker order;
 /// none while Marker Notes is off or the Program plays.
-fn marker_notes_under_playhead(app: &FilmcraftApp, mv: &crate::state::MonitorView) -> Vec<MarkerNote> {
-    if !mv.marker_notes || app.program_playing() {
+fn marker_notes_under_playhead(app: &FilmcraftApp) -> Vec<MarkerNote> {
+    if !app.session.prefs.monitor.marker_notes || app.program_playing() {
         return Vec::new();
     }
     let Some(q) = app.session.active_sequence() else { return Vec::new() };
@@ -575,7 +572,6 @@ fn marker_notes_under_playhead(app: &FilmcraftApp, mv: &crate::state::MonitorVie
     q.markers
         .iter()
         .filter(|m| on_marker(m, frame, rate) && !(m.name.trim().is_empty() && m.comment.trim().is_empty()))
-        .take(MARKER_NOTES_SCAN)
         .map(|m| {
             let c = m.custom_color.map_or_else(|| labels.rgb(m.color), |c| c.0);
             MarkerNote { id: m.id.0, name: m.name.trim().to_owned(), comment: m.comment.trim().to_owned(), colour: Color32::from_rgb(c[0], c[1], c[2]) }
@@ -583,62 +579,148 @@ fn marker_notes_under_playhead(app: &FilmcraftApp, mv: &crate::state::MonitorVie
         .collect()
 }
 
-/// Draws the plates of `notes` over the bottom of `area`, stacked in marker order with the last
-/// one lowest. The earliest notes keep their place when the room runs out; a plate too tall for
-/// the room left is left out and the shorter ones after it may still fit. Each plate is one
-/// accessibility node, a Label keyed `program.markerNotes.<marker id>`, in marker order.
-fn marker_note_plates(ui: &mut egui::Ui, area: Rect, notes: &[MarkerNote]) {
+/// Plates measured in vain for one stack before the search for a shorter one ends: it bounds the
+/// text laid out on each paint when very many markers share a frame.
+const MARKER_NOTES_MISSES: usize = 256;
+
+/// The plates that fit in `room`, by index in marker order, of `count` plates `height` tall each
+/// and `spacing` apart. When not all fit, room is kept for a line `more` tall that says how many
+/// are left out; a plate too tall for the room left is left out and a shorter one after it may
+/// still fit. `least` is a height plate `i` cannot be shorter than, known without laying its text
+/// out: a plate that cannot fit is not measured. After [`MARKER_NOTES_MISSES`] plates measured in
+/// vain the rest are left out, and counted like the others.
+fn fitting_plates(count: usize, room: f32, spacing: f32, more: f32, least: impl Fn(usize) -> f32, mut height: impl FnMut(usize) -> f32) -> Vec<usize> {
+    let mut misses = 0;
+    let mut fits = |i: usize, left: &mut f32| {
+        if misses >= MARKER_NOTES_MISSES || least(i) > *left {
+            return false;
+        }
+        let h = height(i);
+        let fits = h <= *left;
+        if fits {
+            *left -= h + spacing;
+        } else {
+            misses += 1;
+        }
+        fits
+    };
+    let mut left = room;
+    if (0..count).all(|i| fits(i, &mut left)) {
+        return (0..count).collect();
+    }
+    let mut left = room - more - spacing;
+    (0..count).filter(|i| fits(*i, &mut left)).collect()
+}
+
+/// The measures of the Marker Notes plates over a picture `area`.
+struct PlateMeasures {
+    /// The size of a name; notes are a little smaller.
+    text: f32,
+    /// Between a plate's edge and its text.
+    pad: f32,
+    /// The part of the picture the plates keep to.
+    room: Rect,
+    /// The widest a plate gets.
+    width: f32,
+}
+
+impl PlateMeasures {
+    /// From the picture's shorter side, so an upright picture gets the text a wide one of that
+    /// height does and the margins leave room in a narrow one.
+    fn new(area: Rect) -> Self {
+        let share = area.width().min(area.height()) * 0.04;
+        let text = share.clamp(11.0, 22.0);
+        let pad = (text * 0.6).round();
+        let room = area.shrink(share.max(pad));
+        // half the picture's width, so the notes keep to their side of it, but wide enough to read on a narrow one
+        let width = (area.width() * 0.5).clamp(text * 16.0, text * 40.0).min(room.width());
+        Self { text, pad, room, width }
+    }
+}
+
+/// Draws the plates of `notes` over `area` at `position`, stacked downwards in marker order. The
+/// earliest notes keep their place when the room runs out, and a last plate says how many are
+/// left out. Each plate is one accessibility node, a Label keyed `program.markerNotes.<marker id>`
+/// (`program.markerNotesMore` for the count), in the order they stand.
+fn marker_note_plates(ui: &mut egui::Ui, area: Rect, notes: &[MarkerNote], position: MarkerNotesPosition) {
     if notes.is_empty() || area.width() < 80.0 || area.height() < 60.0 {
         return;
     }
     // Over the picture, not the panel: a dark plate keeps white text readable on any frame, in every theme.
-    let size = (area.height() * 0.04).clamp(11.0, 22.0);
-    let pad = (size * 0.6).round();
-    let width = (area.width() * 0.8).min(size * 40.0);
-    let wrap = width - 2.0 * pad - 4.0;
+    let PlateMeasures { text: size, pad, room, width } = PlateMeasures::new(area);
+    // the marker's colour, at the plate's left edge
+    let bar_width = 4.0;
+    let wrap = width - 2.0 * pad - bar_width;
     let spacing = (pad * 0.5).round();
     let painter = ui.painter().clone();
-    let lowest = area.max.y - (area.height() * 0.06).max(pad);
     let galley_of = |text: &str, font: egui::FontId, rows: usize| {
         let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, Color32::WHITE, wrap);
         job.wrap.max_rows = rows;
         painter.layout_job(job)
     };
-    // the plates that fit, in marker order: the note, its title and body, the gap between them, and the plate's size
-    let mut room = lowest - area.min.y;
-    let mut fitted = Vec::new();
-    for note in notes {
-        if room <= 2.0 * pad {
-            // not even an empty plate fits
-            break;
-        }
-        let title =
-            (!note.name.is_empty()).then(|| galley_of(&note.name, egui::FontId::new(size, egui::FontFamily::Name(craft::ui::fonts::SEMIBOLD.into())), 1));
-        let body = (!note.comment.is_empty()).then(|| galley_of(&note.comment, egui::FontId::proportional(size * 0.85), 3));
+    // a plate's title and body, the gap between them, and the plate's size
+    let plate_of = |name: &str, comment: &str| {
+        let title = (!name.is_empty()).then(|| galley_of(name, egui::FontId::new(size, egui::FontFamily::Name(craft::ui::fonts::SEMIBOLD.into())), 1));
+        let body = (!comment.is_empty()).then(|| galley_of(comment, egui::FontId::proportional(size * 0.85), 5));
         let gap = if title.is_some() && body.is_some() { (size * 0.25).round() } else { 0.0 };
         let text_w = title.iter().chain(body.iter()).map(|g| g.size().x).fold(0.0, f32::max);
         let text_h = title.as_ref().map_or(0.0, |g| g.size().y) + gap + body.as_ref().map_or(0.0, |g| g.size().y);
-        let plate = vec2((text_w + 2.0 * pad + 4.0).min(width), text_h + 2.0 * pad);
-        if plate.y > room {
-            // too tall for the room left: a shorter plate after it may still fit
-            continue;
-        }
-        room -= plate.y + spacing;
-        fitted.push((note, title, body, gap, plate));
+        let plate = vec2((text_w + 2.0 * pad + bar_width).min(width), text_h + 2.0 * pad);
+        (title, body, gap, plate)
+    };
+    let more = |n: usize| tlf!("+{n} more", n);
+    // one row, whatever the count: the room kept for it is the room it takes
+    let count_plate = |text: &str| {
+        let row = galley_of(text, egui::FontId::proportional(size * 0.85), 1);
+        let plate = vec2((row.size().x + 2.0 * pad).min(width), row.size().y + 2.0 * pad);
+        (None, Some(row), 0.0, plate)
+    };
+    let more_height = count_plate(&more(notes.len())).3.y;
+    // a plate with one row of what its marker has: a name, notes or both
+    let one_row = [plate_of("0", "").3.y, plate_of("", "0").3.y, plate_of("0", "0").3.y];
+    let least = |i: usize| match (notes[i].name.is_empty(), notes[i].comment.is_empty()) {
+        (false, true) => one_row[0],
+        (true, _) => one_row[1],
+        (false, false) => one_row[2],
+    };
+    let fitting = fitting_plates(notes.len(), room.height(), spacing, more_height, least, |i| plate_of(&notes[i].name, &notes[i].comment).3.y);
+    // the plates from the top down: each one's key, spoken text, colour bar and layout
+    let mut plates: Vec<_> = fitting
+        .iter()
+        .filter_map(|i| notes.get(*i))
+        .map(|note| (format!("program.markerNotes.{}", note.id), note.label(), Some(note.colour), plate_of(&note.name, &note.comment)))
+        .collect();
+    let left_out = notes.len() - plates.len();
+    if left_out > 0 && more_height <= room.height() {
+        // with no note above it there is nothing for the count to be more than
+        let text = if plates.is_empty() { tlf!("Notes: {n}", n = left_out) } else { more(left_out) };
+        let layout = count_plate(&text);
+        plates.push(("program.markerNotesMore".to_owned(), text, None, layout));
     }
-    // stacked upwards from the lowest, the last note at the bottom
-    let mut bottom = lowest;
-    let mut rects = vec![Rect::NOTHING; fitted.len()];
-    for (rect, (_, _, _, _, plate)) in rects.iter_mut().zip(&fitted).rev() {
-        *rect = Rect::from_min_max(pos2(area.center().x - plate.x / 2.0, bottom - plate.y), pos2(area.center().x + plate.x / 2.0, bottom));
-        bottom = rect.min.y - spacing;
-    }
-    for ((note, title, body, gap, _), plate) in fitted.into_iter().zip(rects) {
+    // the share of the room left over that stands before the plates, across and down
+    let (across, down) = match position {
+        MarkerNotesPosition::TopLeft => (0.0, 0.0),
+        MarkerNotesPosition::TopCenter => (0.5, 0.0),
+        MarkerNotesPosition::TopRight => (1.0, 0.0),
+        MarkerNotesPosition::BottomLeft => (0.0, 1.0),
+        MarkerNotesPosition::BottomCenter => (0.5, 1.0),
+        MarkerNotesPosition::BottomRight => (1.0, 1.0),
+    };
+    let stack = plates.iter().map(|(_, _, _, (_, _, _, plate))| plate.y + spacing).sum::<f32>() - spacing;
+    let mut top = room.min.y + (room.height() - stack) * down;
+    for (key, label, colour, (title, body, gap, plate)) in plates {
+        let plate = Rect::from_min_size(pos2(room.min.x + (room.width() - plate.x) * across, top), plate);
+        top = plate.max.y + spacing;
         painter.rect_filled(plate, 3.0, Color32::from_black_alpha(185));
-        // the bar follows the plate's rounded left corners
-        let bar = egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 };
-        painter.rect_filled(Rect::from_min_size(plate.min, vec2(4.0, plate.height())), bar, note.colour);
-        let x = plate.min.x + 4.0 + pad;
+        // a glyph wider than the narrowest plate's text stays inside it
+        let painter = painter.with_clip_rect(plate.intersect(painter.clip_rect()));
+        let mut x = plate.min.x + pad;
+        if let Some(colour) = colour {
+            // the bar follows the plate's rounded left corners
+            let bar = egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 };
+            painter.rect_filled(Rect::from_min_size(plate.min, vec2(bar_width, plate.height())), bar, colour);
+            x += bar_width;
+        }
         let mut y = plate.min.y + pad;
         if let Some(g) = title {
             let h = g.size().y;
@@ -650,9 +732,7 @@ fn marker_note_plates(ui: &mut egui::Ui, area: Rect, notes: &[MarkerNote]) {
         }
         // One accessibility node per plate: static text, named by label and by value as AccessKit
         // reads a Label (and as egui and craft name theirs), keyed for automation.
-        let response = ui.interact(plate, ui.scope_id().with(("program-marker-notes", note.id)), Sense::hover());
-        let label = note.label();
-        let key = format!("program.markerNotes.{}", note.id);
+        let response = ui.interact(plate, ui.scope_id().with(("program-marker-notes", &key)), Sense::hover());
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Label);
             node.set_label(label.clone());
@@ -713,7 +793,6 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
         mv.safe_margins = false;
         mv.center_grid = false;
         mv.transparency_grid = false;
-        mv.marker_notes = false;
         mv.zoom = None;
         mv.show_rulers = false;
     }
@@ -1069,7 +1148,9 @@ pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnnouncedNotes, Tick, announced_marker_notes, marker_notes_announcement, marker_notes_key, on_span};
+    use super::{
+        AnnouncedNotes, PlateMeasures, Rect, Tick, announced_marker_notes, fitting_plates, marker_notes_announcement, marker_notes_key, on_span, pos2, vec2,
+    };
     use filmcraft_time::FrameRate;
 
     /// A range marker 1.5 frames long covers its first two frames; one exactly a frame long, only
@@ -1082,6 +1163,51 @@ mod tests {
         assert!(on_span(Tick::ZERO, half, 0, rate) && on_span(Tick::ZERO, half, 1, rate) && !on_span(Tick::ZERO, half, 2, rate));
         assert!(on_span(Tick::ZERO, one, 0, rate) && !on_span(Tick::ZERO, one, 1, rate));
         assert!(on_span(one, Tick::ZERO, 1, rate) && !on_span(one, Tick::ZERO, 2, rate));
+    }
+
+    /// When not every plate fits, room is kept for the line that says how many are left out.
+    #[test]
+    fn plates_left_out_leave_room_to_say_so() {
+        let fit = |heights: &[f32], room| fitting_plates(heights.len(), room, 5.0, 20.0, |_| 10.0, |i| heights[i]);
+        // all fit exactly: no room is kept for the count
+        assert_eq!(fit(&[30.0, 30.0], 65.0), [0, 1]);
+        // one point less, and the count takes the second plate's place
+        assert_eq!(fit(&[30.0, 30.0], 64.0), [0]);
+        // a plate too tall is passed over for a shorter one after it, however many come first
+        assert_eq!(fit(&[30.0, 200.0, 30.0], 100.0), [0, 2]);
+        let mut many = vec![200.0; 100];
+        many.push(30.0);
+        assert_eq!(fit(&many, 100.0), [100]);
+        assert!(fit(&[200.0], 100.0).is_empty());
+        // of very many plates, those that cannot fit are not laid out, and the search for a shorter one ends
+        // (4 points: less than the 5 left over, so only measuring tells that a plate does not fit)
+        for (least, bound) in [(30.0, 10), (4.0, 1000)] {
+            let mut measured = 0;
+            let full = fitting_plates(
+                100_000,
+                100.0,
+                5.0,
+                20.0,
+                |_| least,
+                |_| {
+                    measured += 1;
+                    30.0
+                },
+            );
+            assert!(full == [0, 1] && measured < bound, "{full:?}, measured {measured}");
+        }
+    }
+
+    /// The plates keep inside the picture and leave room for text, whatever shape of it shows: a
+    /// zoomed picture can show as a narrow strip.
+    #[test]
+    fn plates_keep_inside_a_picture_of_any_shape() {
+        for (w, h) in [(80.0, 60.0), (80.0, 1100.0), (281.0, 500.0), (960.0, 540.0), (3000.0, 60.0)] {
+            let area = Rect::from_min_size(pos2(100.0, 50.0), vec2(w, h));
+            let m = PlateMeasures::new(area);
+            assert!(area.contains_rect(m.room) && m.room.is_positive(), "{w} x {h}: {:?}", m.room);
+            assert!(m.width <= m.room.width() && m.width - 2.0 * m.pad > 2.0 * m.text, "{w} x {h}: {} wide", m.width);
+        }
     }
 
     /// Landing on markers announces their notes once; staying on them, or leaving them, does not;

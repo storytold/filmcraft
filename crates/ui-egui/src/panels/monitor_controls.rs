@@ -141,7 +141,14 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         }
         view_row(app, ui, which, "transparencyGrid", tl!("Transparency Grid"), view.transparency_grid, true);
         if which == Which::Program {
-            view_row(app, ui, which, "markerNotes", tl!("Marker Notes"), view.marker_notes, true);
+            let notes = app.session.prefs.monitor.clone();
+            view_row(app, ui, which, "markerNotes", tl!("Marker Notes"), notes.marker_notes, true);
+            Menu::submenu_row_keyed(ui, tl!("Marker Notes Position"), format!("{prefix}.settings.markerNotesPosition"), true, None, |ui, _| {
+                for (key, position) in monitor_view::MARKER_NOTES_POSITIONS {
+                    let checked = notes.marker_notes && notes.marker_notes_position == position;
+                    view_row(app, ui, which, &format!("markerNotes.{key}"), monitor_view::marker_notes_place(position), checked, false);
+                }
+            });
         }
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "safeMargins", tl!("Safe Margins"), view.safe_margins, true);

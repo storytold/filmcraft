@@ -132,6 +132,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     // the monitors' wrench menus only, as in the reference app
     uic!("view.transparencyGrid", "Transparency Grid", [], None),
     uic!("view.markerNotes", "Marker Notes", [], None),
+    uic!("view.markerNotes.topLeft", "Marker Notes: Top Left", [], None),
+    uic!("view.markerNotes.topCenter", "Marker Notes: Top Center", [], None),
+    uic!("view.markerNotes.topRight", "Marker Notes: Top Right", [], None),
+    uic!("view.markerNotes.bottomLeft", "Marker Notes: Bottom Left", [], None),
+    uic!("view.markerNotes.bottomCenter", "Marker Notes: Bottom Center", [], None),
+    uic!("view.markerNotes.bottomRight", "Marker Notes: Bottom Right", [], None),
     uic!("view.safeMargins", "Safe Margins", ["View", "Guide Templates"], None),
     uic!("view.guideTemplates.save", "Save Guides as Template…", ["View", "Guide Templates"], None),
     uic!("view.guideTemplates.manage", "Manage Guides…", ["View", "Guide Templates"], None),

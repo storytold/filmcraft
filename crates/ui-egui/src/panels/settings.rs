@@ -889,8 +889,8 @@ impl PreferencesDraft for SettingsModel<'_> {
     fn differs(&self) -> bool {
         let mut changes = Map::new();
         diff("", &self.app.session.prefs.to_value(), &self.draft.values, &mut changes);
-        // OK never writes the hidden-card flag (see `save`), so a difference in it is not a change to save.
-        changes.remove("general.hideDemoProject");
+        // OK never writes these (see `save`), so a difference in them is not a change to save.
+        changes.retain(|key, _| !set_outside_the_dialog(key));
         !changes.is_empty() || !self.draft.selection.is_empty() || self.draft.save_pending
     }
 
@@ -994,6 +994,11 @@ impl SettingsModel<'_> {
 /// The settings section of the agent settings (Settings ▸ AI Integrations).
 const AGENTS: &str = "integrations";
 
+/// Whether the preference `key` is on no page of the dialog and can change while it is open.
+fn set_outside_the_dialog(key: &str) -> bool {
+    key == "general.hideDemoProject" || key.starts_with("monitor.")
+}
+
 /// OK: the draft's changes saved, the agent settings first ([`apply_agent_settings`]). A save that
 /// fails after the session took the values (`Session::set_prefs` sets them, then writes the file) is
 /// tried again by the next OK, which would otherwise find no difference and close.
@@ -1003,7 +1008,8 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     // The saved theme selection is the theme store's, kept current while the dialog is open: the
     // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
     // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
-    changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
+    // Marker Notes are set from the Program Monitor's wrench menu, on no page either.
+    changes.retain(|key, _| !settings::is_last_suite_key(key) && !set_outside_the_dialog(key));
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {
@@ -1227,6 +1233,23 @@ mod tests {
         assert_eq!(app.session.prefs.integrations.read_root, "/agents/in");
         assert_eq!(app.session.prefs.integrations.when_app_closed.name(), "headless");
         assert_eq!(changes.keys().collect::<Vec<_>>(), ["autoSave.maxVersions"]);
+    }
+
+    /// OK keeps Marker Notes as the Program Monitor's menu set them while the dialog was open.
+    #[test]
+    fn ok_keeps_marker_notes_moved_while_the_dialog_was_open() {
+        let mut app = app();
+        open(&mut app, "autoSave").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        let moved = filmcraft_engine::autosave::MonitorPrefs {
+            marker_notes: false,
+            marker_notes_position: filmcraft_engine::autosave::MarkerNotesPosition::BottomRight,
+        };
+        app.session.prefs.monitor = moved.clone();
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        save(&mut app, &mut d).unwrap();
+        assert_eq!(app.session.prefs.auto_save.max_versions, 7);
+        assert_eq!(app.session.prefs.monitor, moved);
     }
 
     /// OK keeps the theme selection the store accepted while the dialog was open: the draft's older
