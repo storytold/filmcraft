@@ -157,6 +157,39 @@ fn transform_diamond_matches_the_shown_action_on_each_clips_own_frame() {
 }
 
 #[test]
+fn adding_motion_keys_restores_missing_effects_and_undo_removes_them_together() {
+    let (mut d, clips) = selected_demo();
+    // Simulate a project missing Motion on the displayed clip and a companion.
+    let session = &mut d.harness.state_mut().session;
+    session
+        .edit_sequence("Missing Motion", |seq, _, _| {
+            for &id in &clips[..2] {
+                let item = seq.find_item_mut(ClipId(id)).expect("clip").1;
+                item.effects.retain(|e| e.effect != "motion");
+            }
+            Ok(())
+        })
+        .expect("fixture");
+    let undo = session.history.undo.len();
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "properties.motion.position.addKeyframe"}));
+    let s = &d.harness.state().session;
+    let seq = s.active_sequence().expect("sequence");
+    for &id in &clips {
+        let item = seq.find_item(ClipId(id)).expect("clip").1;
+        let time = item.effect_time_at(item.playhead_edit_time(s.playhead(), s.sequence_rate()));
+        let p = item.effect("motion").expect("Motion applied").param("position").expect("Position");
+        assert!(p.keyframes.iter().any(|k| k.time == time), "clip {id} has its own Position key");
+    }
+    assert_eq!(s.history.undo.len(), undo + 1);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    let seq = d.harness.state().session.active_sequence().expect("sequence");
+    for &id in &clips[..2] {
+        assert!(seq.find_item(ClipId(id)).expect("clip").1.effect("motion").is_none());
+    }
+}
+
+#[test]
 fn transform_reset_restores_the_selection_in_one_step() {
     let (mut d, clips) = selected_demo();
     let before = d.positions(&clips);

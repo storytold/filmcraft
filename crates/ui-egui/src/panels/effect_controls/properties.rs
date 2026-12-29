@@ -36,6 +36,15 @@ enum TransformAction<'a> {
 /// Resolve each clip's own effect slot and key state before issuing the command. The diamond
 /// toggles, so only clips that need the action shown on the primary should receive it.
 fn edit_transform(app: &mut FilmcraftApp, clip: ClipId, with: &[u64], effect: &str, action: TransformAction<'_>) {
+    let Some(def) = filmcraft_project::find_effect(effect) else { return };
+    if !def.intrinsic || def.kind != filmcraft_project::EffectKind::Video {
+        return;
+    }
+    if let TransformAction::Keyframe { param, .. } = action
+        && !def.param(param).is_some_and(|p| p.animatable)
+    {
+        return;
+    }
     let label = match action {
         TransformAction::Reset => "Reset Effect",
         TransformAction::Keyframe { remove: true, .. } => "Delete Keyframe",
@@ -47,20 +56,30 @@ fn edit_transform(app: &mut FilmcraftApp, clip: ClipId, with: &[u64], effect: &s
         for id in std::iter::once(clip).chain(with.iter().copied().map(ClipId)) {
             let Some(seq) = session.active_sequence() else { continue };
             let Some((track, item)) = seq.find_item(id) else { continue };
-            if seq.track(track).is_none_or(|t| t.locked) {
+            if seq.track(track).is_none_or(|t| t.locked || t.kind != TrackKind::Video) {
                 continue;
             }
-            let Some((index, instance)) = item.effects.iter().enumerate().find(|(_, e)| e.effect == effect) else { continue };
             match action {
                 TransformAction::Reset => {
-                    session.execute("effects.reset", json!({"clip": id.0, "index": index}))?;
+                    if let Some(index) = item.effects.iter().position(|e| e.effect == effect) {
+                        session.execute("effects.reset", json!({"clip": id.0, "index": index}))?;
+                    }
                 }
                 TransformAction::Keyframe { param, remove } => {
-                    let Some(p) = instance.param(param) else { continue };
-                    let time = effect_time_now(item, ph, rate);
-                    if p.keyframes.iter().any(|k| k.time == time) == remove {
-                        session.execute("effects.addKeyframe", json!({"clip": id.0, "effect": index, "param": param}))?;
+                    if let Some(instance) = item.effect(effect) {
+                        let Some(p) = instance.param(param) else { continue };
+                        let time = effect_time_now(item, ph, rate);
+                        if p.keyframes.iter().any(|k| k.time == time) != remove {
+                            continue;
+                        }
+                    } else if remove {
+                        continue;
+                    } else {
+                        // Like the single-clip diamond, Add restores a missing intrinsic. Resolve
+                        // the slot by name on this clip after applying it, in the same undo step.
+                        session.execute("effects.apply", json!({"clips": [id.0], "effect": effect}))?;
                     }
+                    session.execute("effects.addKeyframe", json!({"clip": id.0, "effect": effect, "param": param}))?;
                 }
             }
         }
