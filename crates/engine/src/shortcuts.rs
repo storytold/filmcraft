@@ -190,12 +190,12 @@ fn drop_control_collisions(defs: &mut [CommandDef], platform: Platform) {
 
 /// The keys of the `bindings` that are not on the Mac Control key, as `platform` presses them, and their panels.
 fn command_keys<'a>(bindings: impl Iterator<Item = &'a Binding>, platform: Platform) -> Vec<(Option<String>, Trigger)> {
-    bindings.filter(|b| !b.trigger.chord.mods.ctrl).map(|b| (panel_of(b), b.trigger.effective(platform))).collect()
+    bindings.filter(|b| !b.trigger.mods().ctrl).map(|b| (panel_of(b), b.trigger.effective(platform))).collect()
 }
 
 /// Whether `b` is on the Mac Control key and `platform` presses it as one of `taken` ([`command_keys`]).
 fn on_command_key(b: &Binding, taken: &[(Option<String>, Trigger)], platform: Platform) -> bool {
-    b.trigger.chord.mods.ctrl && taken.iter().any(|(panel, t)| *panel == panel_of(b) && *t == b.trigger.effective(platform))
+    b.trigger.mods().ctrl && taken.iter().any(|(panel, t)| *panel == panel_of(b) && *t == b.trigger.effective(platform))
 }
 
 /// A key taken out of a saved or imported set, because off macOS it is another command's key too
@@ -735,7 +735,7 @@ impl Shortcuts {
                 let at = |b: &Binding| panel_of(b) == panel_of(key);
                 let Some(bound) = km.bindings(command).into_iter().find(|b| b.trigger == key.trigger && at(b)) else { continue };
                 let pressed = key.trigger.effective(platform);
-                let takes = |b: &Binding| at(b) && !b.trigger.chord.mods.ctrl && b.trigger.effective(platform) == pressed;
+                let takes = |b: &Binding| at(b) && !b.trigger.mods().ctrl && b.trigger.effective(platform) == pressed;
                 let runs = km.catalog().iter().map(|d| &d.command).find(|c| *c != command && km.bindings(c).iter().any(takes)).map(|c| c.id.clone());
                 // `Keymap::remove` matches by effective key, which would take a Command key of the same command along
                 let rest: Vec<Binding> = km.bindings(command).into_iter().filter(|b| *b != bound).collect();
@@ -765,7 +765,7 @@ impl Shortcuts {
         for table in [presets::premiere(), presets::FINAL_CUT.to_vec(), presets::AVID.to_vec()] {
             keys.extend(table.into_iter().filter_map(|(id, keys, panel)| Some((CommandRef::new(id), binding(keys, panel_opt(panel))?))));
         }
-        keys.retain(|(_, b)| b.trigger.chord.mods.ctrl);
+        keys.retain(|(_, b)| b.trigger.mods().ctrl);
         let mut unique: Vec<(CommandRef, Binding)> = Vec::with_capacity(keys.len());
         for key in keys {
             if !unique.contains(&key) {
@@ -1348,7 +1348,8 @@ impl Shortcuts {
         let active = panel.map_or(Active::NONE, Active::panel);
         let Lookup::Run(cmd) = km.lookup(chord, false, &active) else { return None };
         let eff = chord.effective(p);
-        let found: Vec<Option<String>> = km.bindings(&cmd).iter().filter(|b| b.trigger.chord.effective(p) == eff).map(panel_of).collect();
+        let found: Vec<Option<String>> =
+            km.bindings(&cmd).iter().filter(|b| b.trigger.single_chord().is_some_and(|chord| chord.effective(p) == eff)).map(panel_of).collect();
         let at = found.iter().find(|s| panel.is_some() && s.as_deref() == panel).or(found.first()).cloned().flatten();
         Some((cmd.id, at))
     }
@@ -1394,7 +1395,7 @@ impl Shortcuts {
         let mut v: Vec<(Binding, String)> = Vec::new();
         for def in self.keymap.catalog() {
             for b in self.keymap.bindings(&def.command) {
-                if b.trigger.chord.key == target {
+                if b.trigger.chord().is_some_and(|chord| chord.key == target) {
                     v.push((b, def.command.id.clone()));
                 }
             }

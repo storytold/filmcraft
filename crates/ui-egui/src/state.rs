@@ -130,7 +130,8 @@ impl Tool {
             vec![Tool::Ripple, Tool::Rolling, Tool::RateStretch, Tool::Remix],
             vec![Tool::Razor],
             vec![Tool::Slip, Tool::Slide],
-            vec![Tool::Pen, Tool::Rectangle, Tool::Ellipse],
+            vec![Tool::Pen],
+            vec![Tool::Rectangle, Tool::Ellipse],
             vec![Tool::Hand, Tool::Zoom],
             vec![Tool::Type, Tool::VerticalType],
         ]

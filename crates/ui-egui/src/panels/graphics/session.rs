@@ -132,17 +132,7 @@ impl GraphicsTextHost {
         self.props.text.char_indices().take_while(|(start, ch)| *start + ch.len_utf8() <= byte).count()
     }
     fn columns(&self) -> Vec<Range<usize>> {
-        let mut start = 0;
-        self.props
-            .text
-            .split('\n')
-            .map(|column| {
-                let end = start + column.strip_suffix('\r').unwrap_or(column).len();
-                let range = start..end;
-                start += column.len() + 1;
-                range
-            })
-            .collect()
+        filmcraft_text::layout::hard_paragraphs(&self.props.text).into_iter().map(|(start, column)| start..start + column.len()).collect()
     }
     fn point(&self, x: f32, y: f32) -> Point {
         let p = self.matrix.apply(Vec2::new(f64::from(x), f64::from(y)));
@@ -435,6 +425,17 @@ mod tests {
         let mut props = super::super::text_of(&spec).cloned().expect("text");
         props.box_width = 260.0;
         GraphicsTextHost { layout: text_layout(&props), props, matrix: Affine::IDENTITY, locked: false }
+    }
+
+    /// Vertical-text columns end at every mandatory line break, not only `\n`, and the break itself is in no column.
+    #[test]
+    fn vertical_columns_split_at_every_mandatory_break() {
+        let mut host = wrapped();
+        for b in ["\n", "\r\n", "\r", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            host.props.text = format!("ab{b}cd");
+            let columns: Vec<&str> = host.columns().into_iter().map(|r| &host.props.text[r]).collect();
+            assert_eq!(columns, ["ab", "cd"], "{b:?}");
+        }
     }
 
     /// Down from the end of a soft-wrapped line keeps the column of the caret drawn there (the line's end), not the

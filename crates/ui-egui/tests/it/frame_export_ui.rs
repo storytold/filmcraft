@@ -69,6 +69,39 @@ impl Driver {
 }
 
 #[test]
+fn frame_dialog_follows_the_preference_until_a_folder_is_chosen() {
+    let mut d = Driver::new();
+    let key = "general.defaultOutputFolder";
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first renders");
+    let second = root.path().join("second renders");
+    let explicit = root.path().join("chosen");
+    for dir in [&first, &second, &explicit] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let open = |d: &mut Driver| {
+        d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+        d.frames(2);
+    };
+    d.app().session.execute("prefs.set", json!({"key": key, "value": first})).unwrap();
+    open(&mut d);
+    assert_eq!(d.value_of("exportFrame.path"), first.to_string_lossy());
+    d.click("exportFrame.export");
+    assert!(first.join("Program clip.png").is_file(), "{}", d.app().ui.status);
+
+    d.app().session.execute("prefs.set", json!({"key": key, "value": second})).unwrap();
+    open(&mut d);
+    assert_eq!(d.value_of("exportFrame.path"), second.to_string_lossy(), "an exported default folder is not remembered");
+    d.folder(Some(explicit.clone()));
+    d.click("exportFrame.export");
+    assert!(explicit.join("Program clip.png").is_file(), "{}", d.app().ui.status);
+
+    d.app().session.execute("prefs.set", json!({"key": key, "value": first})).unwrap();
+    open(&mut d);
+    assert_eq!(d.value_of("exportFrame.path"), explicit.to_string_lossy(), "a chosen folder is kept");
+}
+
+#[test]
 fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     let mut d = Driver::new();
     d.app().ui.focused = PanelKind::Source;

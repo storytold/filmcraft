@@ -376,13 +376,32 @@ fn take(
     }
 }
 
+/// One mesh per visible clip. The timeline pump evicts entries unused in the previous pass.
+/// Weak identities distinguish edits, undo and regenerated peaks without retaining either source.
+pub(super) type Meshes = HashMap<(Option<ItemId>, filmcraft_project::ClipId), CachedMesh>;
+
+pub(super) struct CachedMesh {
+    project: std::sync::Weak<filmcraft_project::Project>,
+    peaks: std::sync::Weak<Vec<(f32, f32)>>,
+    style: Waveform,
+    shape: Shape,
+    pub(super) used: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Waveform {
+    body: Rect,
+    shown: Rect,
+    col: Color32,
+    dynamic: bool,
+    boost_quiet: bool,
+}
+
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
 /// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
 /// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one. Quiet sources
 /// keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
-pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, dynamic: bool, boost_quiet: bool) {
-    const SAMPLES_PER_PEAK: f64 = 256.0;
-    const SAMPLE_RATE: f64 = 48_000.0;
+pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, preview: bool) {
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
     let shown = visible.intersect(area);
@@ -391,33 +410,76 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
     }
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
-    let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
-    let volume = crate::panels::timeline_volume::waveform_gain(it);
-    let mut mesh = egui::Mesh::default();
-    let dur_px = body.width().max(1.0);
-    for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
-        let f0 = (x as f32 - body.min.x) / dur_px;
-        let f1 = (x as f32 + 1.0 - body.min.x) / dur_px;
-        let t0 = it.start + Tick((it.duration.0 as f64 * f0 as f64) as i64);
-        let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
-        let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
-        let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
-        let mut m = 0f32;
-        for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
-            m = m.max(a.abs()).max(b.abs());
-        }
-        m *= volume(t0);
-        let h = waveform_height_fraction(m * gain, dynamic) * area.height();
-        if h > 0.3 {
-            mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, area.max.y - h), pos2(x as f32 + 1.0, area.max.y)), col);
-        }
-    }
-    cx.data_shapes([Shape::from(mesh)]);
+    let style = Waveform { body, shown, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
+    // A live edit can change source timing or volume without changing the project's snapshot.
+    let shape = if preview {
+        style.draw(it, peaks)
+    } else {
+        let mut meshes = app.tl.waveforms.borrow_mut();
+        let key = (app.session.state.active_sequence, it.id);
+        style.cached(&mut meshes, key, &app.session.project, peaks, || style.draw(it, peaks))
+    };
+    cx.data_shapes([shape]);
     // channel label box
     let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
     if body.width() > 30.0 {
         cx.data_shapes([Shape::rect_filled(cb, 1.0, Color32::from_black_alpha(160))]);
         cx.painter.text(cb.center(), Align2::CENTER_CENTER, "1", FontId::proportional(7.5), cx.ink());
+    }
+}
+
+impl Waveform {
+    fn cached(
+        self,
+        meshes: &mut Meshes,
+        key: (Option<ItemId>, filmcraft_project::ClipId),
+        project: &Arc<filmcraft_project::Project>,
+        peaks: &Peaks,
+        draw: impl FnOnce() -> Shape,
+    ) -> Shape {
+        let project = Arc::downgrade(project);
+        let peaks = Arc::downgrade(&peaks.list);
+        if let Some(old) = meshes.get_mut(&key)
+            && old.style == self
+            && old.project.ptr_eq(&project)
+            && old.peaks.ptr_eq(&peaks)
+        {
+            old.used = true;
+            return old.shape.clone();
+        }
+        let shape = draw();
+        meshes.insert(key, CachedMesh { project, peaks, style: self, shape: shape.clone(), used: true });
+        shape
+    }
+
+    fn draw(self, it: &TrackItem, peaks: &Peaks) -> Shape {
+        const SAMPLES_PER_PEAK: f64 = 256.0;
+        const SAMPLE_RATE: f64 = 48_000.0;
+        let Self { body, shown, col, dynamic, boost_quiet } = self;
+        let bottom = body.max.y - 1.0;
+        let height = bottom - body.min.y;
+        let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
+        let volume = crate::panels::timeline_volume::waveform_gain(it);
+        let mut mesh = egui::Mesh::default();
+        let dur_px = body.width().max(1.0);
+        for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
+            let f0 = (x as f32 - body.min.x) / dur_px;
+            let f1 = (x as f32 + 1.0 - body.min.x) / dur_px;
+            let t0 = it.start + Tick((it.duration.0 as f64 * f0 as f64) as i64);
+            let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
+            let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
+            let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
+            let mut m = 0f32;
+            for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
+                m = m.max(a.abs()).max(b.abs());
+            }
+            m *= volume(t0);
+            let h = waveform_height_fraction(m * gain, dynamic) * height;
+            if h > 0.3 {
+                mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, bottom - h), pos2(x as f32 + 1.0, bottom)), col);
+            }
+        }
+        Shape::from(mesh)
     }
 }
 
@@ -561,6 +623,43 @@ mod tests {
     use filmcraft_media::Generator;
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+
+    #[test]
+    fn waveform_mesh_reuses_only_matching_snapshots_peaks_and_display_settings() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let clip = &session.active_sequence().unwrap().audio_tracks[0].items[0];
+        let key = (session.state.active_sequence, clip.id);
+        let mut meshes = Meshes::default();
+        let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 48.0));
+        let style = Waveform { body, shown: body.shrink(1.0), col: Color32::WHITE, dynamic: false, boost_quiet: false };
+        let source = || Peaks { list: Arc::new(vec![(-0.1, 0.2); 6000]), max: 0.2, identity: None };
+        let peaks = source();
+        let project = &session.project;
+        let first = style.cached(&mut meshes, key, project, &peaks, || style.draw(clip, &peaks));
+        assert!(matches!(&first, Shape::Mesh(mesh) if !mesh.vertices.is_empty()));
+        meshes.get_mut(&key).unwrap().used = false;
+        let again = style.cached(&mut meshes, key, project, &peaks, || panic!("unchanged waveform rebuilt"));
+        assert_eq!(first, again);
+        assert!(meshes[&key].used);
+        for changed in [
+            Waveform { shown: body.shrink(5.0), ..style },
+            Waveform { body: body.expand(3.0), ..style },
+            Waveform { dynamic: true, ..style },
+            Waveform { boost_quiet: true, ..style },
+            Waveform { col: Color32::BLACK, ..style },
+        ] {
+            let fresh = changed.draw(clip, &peaks);
+            assert_ne!(first, fresh);
+            assert_eq!(changed.cached(&mut meshes, key, project, &peaks, || changed.draw(clip, &peaks)), fresh);
+            assert_eq!(style.cached(&mut meshes, key, project, &peaks, || style.draw(clip, &peaks)), first);
+        }
+        let regenerated = source();
+        assert_eq!(style.cached(&mut meshes, key, project, &regenerated, || Shape::Noop), Shape::Noop);
+        let reopened = Arc::new(filmcraft_project::Project::default());
+        assert_eq!(style.cached(&mut meshes, key, &reopened, &regenerated, || first.clone()), first);
+        assert_eq!(meshes.len(), 1);
+    }
 
     #[test]
     fn quiet_waveform_height_uses_source_level_unless_boosted() {

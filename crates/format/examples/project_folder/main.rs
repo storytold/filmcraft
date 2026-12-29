@@ -1,5 +1,7 @@
 //! Developer-only CLI over `filmcraft_format::project_folder`. See docs/project-files.md.
-use filmcraft_format::project_folder::{checkout, clean_up, history, move_backups, pack, publish, rescue, restore_copy, save, unpack};
+use filmcraft_format::project_folder::{
+    FolderRead, FolderSnapshot, ROOT, checkout, clean_up, history, move_backups, pack, publish, rescue, restore_copy, save, unpack,
+};
 use std::{
     io::{self, Write},
     path::Path,
@@ -26,6 +28,24 @@ fn run() -> io::Result<()> {
     {
         let revision = save(Path::new(folder), expected, Path::new(source))?;
         return writeln!(io::stdout().lock(), "{revision}");
+    }
+    if let [command, folder] = args.as_slice()
+        && command == "inspect"
+    {
+        let mut out = io::stdout().lock();
+        let (revision, items, unavailable) = match FolderSnapshot::read(&Path::new(folder).join(ROOT))? {
+            FolderRead::Complete(pair) => (pair.0.revision().to_owned(), pair.1.project.items, Default::default()),
+            FolderRead::Incomplete { revision, available, unavailable, .. } => (revision, available, unavailable),
+        };
+        writeln!(out, "revision {revision}")?;
+        for (id, reason) in unavailable {
+            writeln!(out, "unavailable {} {reason:?}", id.0)?;
+        }
+        for (id, item) in items {
+            let kind = if item.as_sequence().is_some() { "sequence" } else { "item" };
+            writeln!(out, "{kind} {} {:?}", id.0, item.name)?;
+        }
+        return Ok(());
     }
     if let [command, folder] = args.as_slice()
         && command == "history"
@@ -62,7 +82,7 @@ fn run() -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: project_folder pack SOURCE.fcproj NEW_FOLDER | unpack FOLDER NEW_FILE.fcproj | checkout FOLDER NEW_FILE.fcproj | save FOLDER BASE_REVISION EDITED.fcproj | history FOLDER | move-backups FOLDER | clean-up FOLDER | restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID | rescue FOLDER REVISION SEQUENCE_ID NEW_FILE.fcproj",
+        "usage: project_folder inspect FOLDER | pack SOURCE.fcproj NEW_FOLDER | unpack FOLDER NEW_FILE.fcproj | checkout FOLDER NEW_FILE.fcproj | save FOLDER BASE_REVISION EDITED.fcproj | history FOLDER | move-backups FOLDER | clean-up FOLDER | restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID | rescue FOLDER REVISION SEQUENCE_ID NEW_FILE.fcproj",
     ))
 }
 

@@ -145,24 +145,43 @@ pub fn keep_version(folder: &Path, revision: &str, keep: bool) -> io::Result<()>
 /// moves left to recover, and what a pending move relies on
 /// ([`super::TransferSave::pending_sources`]). None of them counts towards the limits.
 pub fn clean_up(folder: &Path) -> io::Result<usize> {
-    clean_up_with(folder, |record| fs::remove_file(record))
+    match clean_up_with(folder, None, |record| fs::remove_file(record))? {
+        CleanupOutcome::Completed(n) => Ok(n),
+        CleanupOutcome::Cancelled => Err(io::ErrorKind::Interrupted.into()),
+    }
 }
 
 /// [`clean_up`], deleting each record with `delete`.
-fn clean_up_with(folder: &Path, mut delete: impl FnMut(&Path) -> io::Result<()>) -> io::Result<usize> {
+fn clean_up_with(
+    folder: &Path,
+    confirmed: Option<(&str, &std::sync::atomic::AtomicBool)>,
+    mut delete: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<CleanupOutcome> {
     let (mut deleted, mut failed) = (0, None);
     'plan: loop {
         let catalog = Catalog::read(folder)?;
         let mut plan = match Plan::new(folder, &catalog) {
             Ok(Some(plan)) => plan,
-            Ok(None) => return failed.map_or(Ok(deleted), Err),
+            Ok(None) if confirmed.is_some() && deleted == 0 => return Err(invalid("cleanup no longer due, preview again")),
+            Ok(None) => return failed.map_or(Ok(CleanupOutcome::Completed(deleted)), Err),
             // Another cleanup may have deleted what this one read.
             Err(_) if Catalog::read(folder)? != catalog => continue,
             Err(e) => return Err(e),
         };
+        if let Some((token, _)) = confirmed
+            && plan.token(&catalog)? != token
+        {
+            return Err(invalid("backup history changed, preview cleanup again"));
+        }
         let mut published = Catalog { through: Some(plan.number), retained: plan.retained.clone(), discounted: plan.discounted.clone(), ..catalog.clone() };
         {
             let _guard = revisions::writer_within(folder, PATIENCE)?;
+            if let Some((_, cancel)) = confirmed {
+                revisions::read_base(folder, &plan.head)?;
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(CleanupOutcome::Cancelled);
+                }
+            }
             if Catalog::read(folder)? != catalog || !plan.catch_up(folder)? {
                 continue;
             }
@@ -196,7 +215,7 @@ fn clean_up_with(folder: &Path, mut delete: impl FnMut(&Path) -> io::Result<()>)
                 Catalog { unfinished: false, ..published }.write(folder)?;
             }
         }
-        return Ok(deleted);
+        return Ok(CleanupOutcome::Completed(deleted));
     }
 }
 
@@ -209,11 +228,16 @@ struct Plan {
     seen: String,
     retained: BTreeSet<String>,
     discounted: BTreeMap<u64, u64>,
+    retiring: usize,
     /// The records to delete.
     garbage: BTreeSet<String>,
 }
 
 impl Plan {
+    fn token(&self, catalog: &Catalog) -> io::Result<String> {
+        Ok(digest(&serde_json::to_vec(&(&self.head, catalog, &self.garbage, &self.retained))?))
+    }
+
     /// The cleanup of a folder with the catalog `catalog`, unless nothing is due.
     fn new(folder: &Path, catalog: &Catalog) -> io::Result<Option<Self>> {
         let bytes = read_member(&folder.join(ROOT), MANIFEST_LIMIT)?;
@@ -226,6 +250,7 @@ impl Plan {
         let mut snapshots = BTreeSet::new();
         let (mut retained, mut visited) = (BTreeSet::new(), BTreeSet::new());
         let (mut used, mut unused) = (HashSet::new(), HashSet::new());
+        let mut retiring = 0;
         let mut child: Option<BTreeMap<u64, u64>> = None;
         recovery::walk_from(folder, bytes.clone(), |hash, m| {
             let revision = m.revision.as_ref();
@@ -236,6 +261,9 @@ impl Plan {
                 Some(_) if !catalog.has(m.number(), hash) => false,
                 Some(child) => chosen.take(child.iter().filter(|(bin, n)| made.get(bin) != Some(n)).map(|(bin, _)| *bin).collect()),
             };
+            if !stays && catalog.has(m.number(), hash) {
+                retiring += 1;
+            }
             if stays {
                 retained.insert(hash.to_owned());
             }
@@ -269,7 +297,7 @@ impl Plan {
         let garbage = unused.into_iter().filter(|hash| present.contains(hash) && !used.contains(hash) && !visited.contains(hash)).collect();
         let discounted = chosen.discount(&head.bin_backups);
         let hash = digest(&bytes);
-        Ok(Some(Self { seen: hash.clone(), head: hash, number: head.number, retained, discounted, garbage }))
+        Ok(Some(Self { retiring, seen: hash.clone(), head: hash, number: head.number, retained, discounted, garbage }))
     }
 
     /// Spare the records of what was saved since. `false` if this can't go on: make another plan.
@@ -388,6 +416,47 @@ pub(super) fn changed_bins(before: &Project, old: &Manifest, new: &Manifest) -> 
     bins
 }
 
+/// Count newly retired versions and unique records without changing the catalog.
+/// A confirmation covers only this exact plan.
+pub fn preview_cleanup(folder: &Path, expected: &str) -> io::Result<Option<(usize, usize, String)>> {
+    revisions::read_base(folder, expected)?;
+    let catalog = Catalog::read(folder)?;
+    let Some(plan) = Plan::new(folder, &catalog)? else { return Ok(None) };
+    if plan.head != expected {
+        return Err(invalid("project changed during preview"));
+    }
+    Ok(Some((plan.retiring, plan.garbage.len(), plan.token(&catalog)?)))
+}
+
+/// Result of running a backup cleanup successfully or stopping before publication.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CleanupOutcome {
+    /// Number of records deleted. Retiring versions can free zero records.
+    Completed(usize),
+    /// Cancellation observed before publishing the updated catalog.
+    Cancelled,
+}
+
+/// Apply a confirmed preview on a worker, refusing any changed deletion set.
+pub fn clean_up_confirmed(folder: &Path, token: &str, cancel: &std::sync::atomic::AtomicBool) -> io::Result<CleanupOutcome> {
+    clean_up_with(folder, Some((token, cancel)), |record| fs::remove_file(record))
+}
+
+/// Update the displayed policy only if neither the project nor its settings changed.
+pub fn configure_retention(folder: &Path, expected: &str, previous: RetentionPolicy, policy: RetentionPolicy) -> io::Result<()> {
+    let _guard = revisions::writer(folder)?;
+    revisions::read_base(folder, expected)?;
+    let mut catalog = Catalog::read(folder)?;
+    if catalog.policy != previous {
+        return Err(invalid("backup limits changed, reopen settings"));
+    }
+    if policy.max_bin_backups == 0 || policy.versions_per_bin == 0 {
+        return Err(invalid("keep at least one backup"));
+    }
+    catalog.policy = policy;
+    catalog.write(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{FolderSnapshot, history, pack};
@@ -467,7 +536,7 @@ mod tests {
         let policy = RetentionPolicy { enabled: true, max_bin_backups: 1, versions_per_bin: 1 };
         set_retention_policy(&folder, policy).unwrap();
         let mut tried = 0;
-        let cleaned = clean_up_with(&folder, |_| {
+        let cleaned = clean_up_with(&folder, None, |_| {
             tried += 1;
             // Before the next record it looks again, at another version of the project.
             fs::write(folder.join(ROOT), &first).unwrap();

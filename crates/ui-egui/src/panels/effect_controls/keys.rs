@@ -9,7 +9,7 @@ use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, Project, TrackItem};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::{FilmcraftApp, state::KeyframeRef};
@@ -89,8 +89,8 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
 }
 
-fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
-    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| param_disabled(it, e, &k.param, super::effect_time_now(it, ph)))
+fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate) -> bool {
+    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| param_disabled(it, e, &k.param, super::effect_time_now(it, ph, rate)))
 }
 
 // A key's time is part of its identity. Keep both sets of references for each move,
@@ -158,6 +158,7 @@ impl KeyMoves {
 pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
     app.key_moves.restore(&app.session, &mut app.ui.keyframe_selection);
     let ph = app.session.playhead();
+    let rate = app.session.sequence_rate();
     let Some(seq) = app.session.active_sequence() else {
         app.ui.keyframe_selection.clear();
         return;
@@ -167,11 +168,24 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
         .keyframe_selection
         .iter()
         .filter(|k| {
-            clips.contains(&ClipId(k.clip)) && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(it, k, ph))
+            clips.contains(&ClipId(k.clip))
+                && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(it, k, ph, rate))
         })
         .cloned()
         .collect();
     app.ui.keyframe_selection = retained;
+}
+
+/// Delete the same editable keys whether the lane or the panel received the shortcut.
+pub(crate) fn delete_selection(app: &mut FilmcraftApp) {
+    let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
+    prune(app, &clips);
+    if !app.ui.keyframe_selection.is_empty() {
+        match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
+            Ok(_) => app.ui.keyframe_selection.clear(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
 }
 
 /// Applies only the key events reported by this pass. When `copy` (Alt held for the
@@ -191,14 +205,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         }
     }
     if keys.delete {
-        let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
-        prune(app, &clips);
-        if !app.ui.keyframe_selection.is_empty() {
-            match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
-                Ok(_) => app.ui.keyframe_selection.clear(),
-                Err(error) => app.ui.status = error.to_string(),
-            }
-        }
+        delete_selection(app);
         return;
     }
     if let Some(event) = &keys.delta {
@@ -286,6 +293,9 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 
 /// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.
 pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if e.effect == "vr_color_gradients" {
+        return filmcraft_project::effect::VR_GRADIENT_POINTS[e.vr_gradient_point_count()..].iter().any(|ids| ids.contains(&param));
+    }
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }

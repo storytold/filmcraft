@@ -10,6 +10,28 @@ use craft::ui::runtime::requests::PathKind;
 use filmcraft_engine::keyboard::{FrameExportTarget, StillFormat, frame_export_target};
 use serde_json::{Value, json};
 
+fn chosen_folder_id() -> egui::Id {
+    egui::Id::unique("frame-export-folder")
+}
+
+/// Where Export Frame saves when no folder was chosen: the Default Output Folder preference, else beside the
+/// project, or in the home folder for a project that has never been saved (#2211).
+fn default_folder(app: &FilmcraftApp) -> String {
+    if cfg!(target_arch = "wasm32") {
+        "/exports".into()
+    } else if let Some(dir) = filmcraft_engine::export_tools::configured_export_dir(&app.session) {
+        dir.to_string_lossy().into_owned()
+    } else {
+        app.session
+            .path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent())
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| app.session.services.home_dir())
+            .unwrap_or_else(|| ".".into())
+    }
+}
+
 fn clean(name: &str) -> String {
     name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect()
 }
@@ -32,17 +54,10 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     } else if app.playback.playing {
         app.stop();
     }
-    let folder = if cfg!(target_arch = "wasm32") {
-        "/exports".into()
-    } else {
-        app.session
-            .path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).parent())
-            .map(|p| p.to_string_lossy().into_owned())
-            .or_else(|| app.session.services.home_dir())
-            .unwrap_or_else(|| ".".into())
-    };
+    // A folder chosen in an earlier export is reused for the session; otherwise the dialog opens at the default,
+    // which follows the Default Output Folder preference.
+    let default_folder = default_folder(app);
+    let folder = ctx.data(|m| m.get_temp::<String>(chosen_folder_id())).unwrap_or_else(|| default_folder.clone());
     let name = if target.source { std::path::Path::new(&target.name).file_stem().and_then(|s| s.to_str()).unwrap_or(&target.name) } else { &target.name };
     let name = clean(name);
     let can_browse = craft::host::Host::try_of_ctx(ctx).is_some_and(|host| {
@@ -67,7 +82,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .resets(["depth"])
             .not_remembered(),
             depth,
-            Param::new("path", tl!("Path"), ParamKind::text(folder.clone())).browse(PathKind::Folder).browse_enabled(can_browse).remembered_text(),
+            Param::new("path", tl!("Path"), ParamKind::text(folder.clone())).browse(PathKind::Folder).browse_enabled(can_browse).not_remembered(),
             Param::new("import", tl!("Import into project"), ParamKind::bool(false)).not_remembered(),
         ];
         let ready = !fields.text("name").unwrap_or(&name).trim().is_empty() && !fields.text("path").unwrap_or(&folder).trim().is_empty();
@@ -91,11 +106,13 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
         format!("Frame time: {frame_time}").into(),
     ]);
     form.set_note_key(2, "exportFrame.timecode");
-    command_forms::open(app, ctx, form, Box::new(Owner { target }))
+    command_forms::open(app, ctx, form, Box::new(Owner { target, default_folder }))
 }
 
 struct Owner {
     target: FrameExportTarget,
+    /// The folder the dialog offered when nothing was chosen; a different folder is a choice to keep.
+    default_folder: String,
 }
 
 impl Owner {
@@ -123,6 +140,15 @@ impl Owner {
             Ok(exported) => {
                 app.ui.status = format!("Exported frame to {}", exported["path"].as_str().unwrap_or_default());
                 result.remember(ctx);
+                // Only a folder the user chose is reused; the default follows the preference.
+                let folder = result.fields.text("path").unwrap_or_default();
+                ctx.data_mut(|m| {
+                    if folder == self.default_folder {
+                        m.remove_temp::<String>(chosen_folder_id());
+                    } else {
+                        m.insert_temp(chosen_folder_id(), folder.to_owned());
+                    }
+                });
                 Accepted::Close
             }
             Err(e) => {

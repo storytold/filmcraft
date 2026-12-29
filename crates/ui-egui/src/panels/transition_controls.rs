@@ -35,7 +35,7 @@ use craft::ui::popover::Popover;
 use craft::ui::style::TypeRole;
 use egui::Rect;
 use filmcraft_edit::transitions::{self as trn, Alignment};
-use filmcraft_project::{Transition, TransitionId};
+use filmcraft_project::{ParamValue, Transition, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -118,6 +118,57 @@ fn settings_form(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "effectControls.transition"));
 }
 
+fn mosaic_tiles(x: &Transition) -> bool {
+    x.effect.effect == "mosaic_transition" && matches!(x.effect.param("grid").map(|p| &p.value), Some(ParamValue::Choice(1)))
+}
+
+/// Hide inactive rows without clearing their saved settings.
+fn mosaic_row(x: &Transition, param: &str) -> bool {
+    if !mosaic_tiles(x) {
+        return matches!(param, "grid" | "block_size" | "dissolve");
+    }
+    let wipe = match x.effect.param("wipe").map(|p| &p.value) {
+        Some(ParamValue::Choice(n)) => *n,
+        _ => 0,
+    };
+    match param {
+        "block_size" => false,
+        "dissolve" => wipe == 0,
+        "direction" => wipe == 1,
+        "center" => wipe == 2,
+        "overlap" | "variation" => wipe != 0,
+        "light_angle" | "light_strength" => x.effect.f64_at("relief", Tick::ZERO) > 0.0,
+        "tint_color" | "tint_variation" => x.effect.f64_at("tint_amount", Tick::ZERO) > 0.0,
+        "outline_color" | "outline_opacity" => x.effect.f64_at("outline_width", Tick::ZERO) > 0.0,
+        _ => true,
+    }
+}
+
+fn tile_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, x: &Transition, key: &str) {
+    use std::hash::{BuildHasher, RandomState};
+    let mut set = |params| {
+        if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": x.id.0, "params": params})) {
+            app.ui.status = error.to_string();
+        }
+    };
+    if Button::new(tl!("Reset Tile Count")).automation_key(format!("{key}.resetCount")).show(ui).clicks > 0 {
+        set(json!({"tile_count": 8}));
+    }
+    if (mosaic_row(x, "tint_color") || mosaic_row(x, "outline_color"))
+        && Button::new(tl!("Randomize Colors")).automation_key(format!("{key}.randomizeColors")).show(ui).clicks > 0
+    {
+        let random = RandomState::new();
+        let mut params = json!({});
+        for name in ["tint_color", "outline_color"] {
+            if mosaic_row(x, name) {
+                let rgb = random.hash_one(name).to_le_bytes();
+                params[name] = json!([rgb[0], rgb[1], rgb[2]].map(|v| f32::from(v) / 255.0));
+            }
+        }
+        set(params);
+    }
+}
+
 fn name_of(x: &Transition) -> String {
     x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name).to_string()
 }
@@ -132,17 +183,27 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
         .least_width(LeastWidth::Popover);
     let _ = popover.show(ui, |ui, _| {
         Text::new(name_of(&x)).role(TypeRole::Title).show(ui);
-        fields(app, ui, id, "timeline.transitionSettings");
+        if mosaic_tiles(&x) {
+            Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "timeline.transitionSettings"));
+        } else {
+            fields(app, ui, id, "timeline.transitionSettings");
+        }
     });
     open
 }
 
 /// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
 fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
-    use filmcraft_project::{ParamValue::Choice, vtransition::STRETCH_CUSTOM};
+    use filmcraft_project::{
+        ParamValue::{Bool, Choice},
+        vtransition::{STRETCH_CUSTOM, cube_field, plateau_lift, plateau_step_field, repeated_roll},
+    };
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
+    let center = [f64::from(seq.settings.width) * 0.5, f64::from(seq.settings.height) * 0.5];
+    let radial = x.effect.effect == "radial_wipe";
+    let iris = radial && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
     let def = x.effect.def();
     let one_sided = x.from.is_none() || x.to.is_none();
     FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -207,15 +268,47 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             }
         });
         Divider::horizontal().show(ui);
+        let plateau = x.effect.effect == "plateau_wipe";
+        let roll = x.effect.effect == "roll_3d";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if roll && pd.id != "style" && cube_field(pd.id) == repeated_roll(&x.effect) {
+                continue;
+            }
+            if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
+                continue;
+            }
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if x.effect.effect == "mosaic_transition" && !mosaic_row(&x, pd.id) {
+                continue;
+            }
+            if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
+                continue;
+            }
             let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
+            // Match the renderer's f32 coordinates when editing one axis of a radial
+            // Mosaic. Preserve the original precision of any usable coordinate.
+            let midpoint;
+            let value = if mosaic_tiles(&x)
+                && pd.id == "center"
+                && let ParamValue::Vec2(p) = value
+            {
+                let x = if (p.x as f32).is_finite() { p.x } else { center[0] };
+                let y = if (p.y as f32).is_finite() { p.y } else { center[1] };
+                midpoint = ParamValue::Vec2(filmcraft_geom::Vec2::new(x, y));
+                &midpoint
+            } else {
+                value
+            };
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
             let mut field = Field::new(label.to_string());
-            if x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend") {
+            if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (x.effect.effect == "liquid_distortion" && pd.id == "dissolve_duration")
+                || (iris && matches!(pd.id, "center" | "roundness"))
+                || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
+            {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
                     reset = IconButton::new(IconId::new("reset"))
@@ -227,11 +320,26 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         > 0;
                 });
             }
-            field.show(ui, |ui, _| {
-                super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
-            });
-            if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {
-                app.ui.status = error.to_string();
+            let disabled = (plateau || roll) && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
+            let draw = |ui: &mut egui::Ui| {
+                field.show(ui, |ui, _| {
+                    let target = super::effect_controls::values::ParamTarget::Transition { id, key, bound_center: iris };
+                    super::effect_controls::values::show(app, ui, &target, pd, value);
+                });
+            };
+            if disabled || (iris && pd.id == "angle" && x.effect.f64_at("roundness", filmcraft_time::Tick::ZERO) >= 100.0) {
+                ui.add_enabled_ui(false, draw);
+            } else {
+                draw(ui);
+            }
+            if reset {
+                let default = if pd.id == "center" { json!(center) } else { json!(pd.default.as_f64()) };
+                if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): default}})) {
+                    app.ui.status = error.to_string();
+                }
+            }
+            if pd.id == "tile_count" && mosaic_tiles(&x) {
+                tile_actions(app, ui, &x, key);
             }
             Divider::horizontal().show(ui);
         }

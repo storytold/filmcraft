@@ -29,7 +29,7 @@ filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
 craft-audio = { workspace = true, features = ["pcm-encode"] }
 # `serde` for the Dolby Vision configuration `VideoStreamInfo` carries.
-craft-media = { workspace = true, features = ["serde"] }
+craft-media = { workspace = true, features = ["serde", "isobmff"] }
 craft-media-source = { workspace = true }
 filmcraft-dng = { workspace = true, features = ["serde"] }
 craft-dpx = { workspace = true }
@@ -37,6 +37,10 @@ rayon = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+
+# AV1 still decoding needs panic recovery, unavailable on wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-image-codecs = { workspace = true, features = ["avif-decode"] }
 
 [dev-dependencies]
 craft-zip = { workspace = true }

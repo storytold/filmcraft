@@ -362,6 +362,20 @@ fn zero_fps_is_refused() {
 }
 
 #[test]
+fn vr_point_count_accepts_a_zero_based_index_or_display_name() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"clips":[clip.0],"effect":"vr_color_gradients"})).unwrap();
+    for (value, index, count) in [(json!(3), 3, 4), (json!("3"), 2, 3), (json!(0), 0, 1), (json!("8"), 7, 8)] {
+        let reply = s.execute("effects.setParam", json!({"clip":clip.0,"effect":"vr_color_gradients","param":"point_count","value":value})).unwrap();
+        assert_eq!(reply["value"], index);
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        let effect = item.effects.iter().find(|e| e.effect == "vr_color_gradients").unwrap();
+        assert_eq!(effect.vr_gradient_point_count(), count);
+    }
+}
+
+#[test]
 fn effects_and_keyframes() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
@@ -567,10 +581,12 @@ fn add_keyframe_at_the_out_point_stays_there_and_the_replies_say_what_happened()
     let past_media = media_at(&s, past);
     delete(&mut s, past_media);
 
-    // only the playhead fallback is pinned to the clip: a playhead past the end lands on its last tick
+    // only the playhead fallback is held on the clip: a playhead past the end lands on the start of
+    // its last frame, as every other effect edit does
     s.execute("playhead.set", json!({"seconds": past.seconds()})).unwrap();
     let r = s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale"})).unwrap();
-    assert_eq!(reply(&r), (json!(true), json!(media_at(&s, end - Tick(1)).0)), "{r}");
+    let last = s.sequence_rate().snap(end - Tick(1));
+    assert_eq!(reply(&r), (json!(true), json!(media_at(&s, last).0)), "{r}");
 
     // hostile times neither panic nor leave a half-made keyframe; a delete that names no time is an error
     for t in [i64::MIN, i64::MAX] {
@@ -845,7 +861,8 @@ fn set_param_keeps_a_keyframe_outside_the_clip_at_its_time() {
     s.execute("playhead.set", json!({"time": (end + len).0})).unwrap();
     s.execute("effects.setParam", json!({"clip": c, "effect": "opacity", "param": "opacity", "value": 40.0})).unwrap();
     let (keys, it) = opacity(&s);
-    assert!(keys.contains(&(it.source_time_at(end - Tick(1)), 40.0)), "{keys:?}");
+    let last = s.sequence_rate().snap(end - Tick(1));
+    assert!(keys.contains(&(it.source_time_at(last), 40.0)), "{keys:?}");
 }
 
 /// A choice parameter takes its option name as well as its index, as transition parameters do
@@ -992,6 +1009,33 @@ fn flicker_holds_whole_frames_and_blends_independently() {
 }
 
 #[test]
+fn legacy_transition_edges_reset_and_undo_without_changing_the_cut() {
+    for (kind, direction) in [("clock_wipe_legacy", "Top Left"), ("push_legacy", "From East")] {
+        let mut s = demo();
+        let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+        s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+        let r = s.execute("sequence.applyVideoTransition", json!({"effect": kind, "frames": 30})).unwrap();
+        let id = r["transition"].as_u64().unwrap();
+        let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+        let original = read(&s);
+        let params = json!({"direction": direction, "border_width": 8, "antialias": "Medium"});
+        s.execute("sequence.setTransition", json!({"transition": id, "params": params, "reverse": true})).unwrap();
+        let edited = read(&s);
+        assert_ne!(edited.effect, original.effect);
+        assert_eq!(edited.effect.f64_at("border_width", Tick::ZERO), 8.0);
+        s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+        let reset = read(&s);
+        assert!(reset.reverse);
+        assert_eq!(reset.effect, original.effect);
+        assert_eq!((reset.start, reset.duration), (original.start, original.duration));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&s).effect, edited.effect);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(read(&s).effect, original.effect);
+    }
+}
+
+#[test]
 fn transition_seed_is_integral_on_apply_and_edit_without_rounding_amount() {
     let mut s = demo();
     let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
@@ -1011,6 +1055,28 @@ fn transition_seed_is_integral_on_apply_and_edit_without_rounding_amount() {
     assert_eq!(values(&s), (0.0, 17.25));
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(values(&s), (9999.0, 17.25));
+}
+
+#[test]
+fn legacy_radial_direction_survives_reopen_and_reset_undo() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "radial_wipe_legacy", "frames": 30, "reverse": true})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+    let initial = read(&s);
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"direction": "Bottom Right"}})).unwrap();
+    let edited = read(&s);
+    assert_ne!(edited.effect, initial.effect);
+    let reopened: filmcraft_project::Transition = serde_json::from_str(&serde_json::to_string(&edited).unwrap()).unwrap();
+    assert_eq!(reopened, edited);
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert_eq!(read(&s), initial);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&s), edited);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(read(&s), initial);
 }
 
 #[test]

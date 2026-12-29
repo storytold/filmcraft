@@ -892,27 +892,102 @@ pub fn default_matrix(width: u32, height: u32) -> Matrix {
 }
 
 /// `n`×`n` box mean of a `w`×`h` plane into `ow`×`oh` (blocks clamped at the right / bottom).
+///
+/// Draft playback runs this on every frame before the upload, so the factors it asks for (2 to
+/// 16) add each block with a fixed-size loop the compiler vectorizes and a row of sums is reused
+/// from one output row to the next. A plane up to [`BOX_PARALLEL_SAMPLES`] is filtered on the
+/// calling thread: it takes about a millisecond, and waking the rayon pool for it cost more CPU
+/// than the filter did (#6439).
 fn box_plane<T: Copy + Into<u32> + TryFrom<u32> + Send + Sync + Default>(src: &[T], w: usize, h: usize, ow: usize, oh: usize, n: usize) -> Vec<T> {
+    box_plane_on(src, w, h, ow, oh, n, w.saturating_mul(h) > BOX_PARALLEL_SAMPLES)
+}
+
+/// Source samples above which [`box_plane`] splits the work across threads: more than a 4K plane.
+const BOX_PARALLEL_SAMPLES: usize = 1 << 24;
+
+/// [`box_plane`] on the calling thread, or with the output rows shared out to rayon in bands.
+fn box_plane_on<T: Copy + Into<u32> + TryFrom<u32> + Send + Sync + Default>(
+    src: &[T],
+    w: usize,
+    h: usize,
+    ow: usize,
+    oh: usize,
+    n: usize,
+    parallel: bool,
+) -> Vec<T> {
     let mut out = vec![T::default(); ow * oh];
-    if w == 0 || h == 0 || src.len() < w * h {
+    if w == 0 || h == 0 || n == 0 || ow == 0 || src.len() < w * h {
         return out;
     }
-    out.par_chunks_mut(ow).enumerate().for_each(|(oy, row)| {
-        let mut acc = vec![0u32; ow];
-        let mut cnt = vec![0u32; ow];
-        for y in (oy * n..(oy + 1) * n).filter(|&y| y < h) {
-            let line = &src[y * w..y * w + w];
-            for ((a, c), chunk) in acc.iter_mut().zip(cnt.iter_mut()).zip(line.chunks(n)) {
-                *a += chunk.iter().map(|&v| v.into()).sum::<u32>();
-                *c += chunk.len() as u32;
+    // output columns whose block is `n` samples wide, then at most one narrower block at the edge
+    let full = ow.min(w / n);
+    let edge = if full < ow && w > full * n { w - full * n } else { 0 };
+    // `rows`: whole output rows, the first of them row `first` of the plane
+    let fill = |first: usize, rows: &mut [T]| {
+        let mut sums = vec![0u64; full];
+        for (i, row) in rows.chunks_mut(ow).enumerate() {
+            let y0 = (first + i).saturating_mul(n);
+            if y0 >= h {
+                break;
+            }
+            let lines = &src[y0 * w..y0.saturating_add(n).min(h) * w];
+            let count = (lines.len() / w) as u64;
+            sums.fill(0);
+            let mut edge_sum = 0u64;
+            for line in lines.chunks_exact(w) {
+                let (blocks, rest) = line.split_at(full * n);
+                match n {
+                    2 => add_blocks::<T, 2>(&mut sums, blocks),
+                    4 => add_blocks::<T, 4>(&mut sums, blocks),
+                    8 => add_blocks::<T, 8>(&mut sums, blocks),
+                    16 => add_blocks::<T, 16>(&mut sums, blocks),
+                    _ => {
+                        for (s, block) in sums.iter_mut().zip(blocks.chunks_exact(n)) {
+                            *s += block.iter().map(|&v| u64::from(v.into())).sum::<u64>();
+                        }
+                    }
+                }
+                edge_sum += rest[..edge].iter().map(|&v| u64::from(v.into())).sum::<u64>();
+            }
+            let sample = |v: u64| T::try_from(u32::try_from(v).unwrap_or(u32::MAX)).unwrap_or_default();
+            // the rounded mean; a full block of a power-of-two factor divides with a shift
+            let c = n as u64 * count;
+            if c.is_power_of_two() {
+                let shift = c.trailing_zeros();
+                for (o, s) in row.iter_mut().zip(&sums) {
+                    *o = sample((s + c / 2) >> shift);
+                }
+            } else {
+                for (o, s) in row.iter_mut().zip(&sums) {
+                    *o = sample((s + c / 2) / c);
+                }
+            }
+            if edge > 0 {
+                let c = edge as u64 * count;
+                row[full] = sample((edge_sum + c / 2) / c);
             }
         }
-        for ((o, a), c) in row.iter_mut().zip(&acc).zip(&cnt) {
-            let c = (*c).max(1);
-            *o = T::try_from((a + c / 2) / c).unwrap_or_default();
-        }
-    });
+    };
+    if parallel {
+        // about 64k output samples per task: enough work to be worth handing to another thread
+        let band = ((1usize << 16) / ow).max(1);
+        out.par_chunks_mut(ow * band).enumerate().for_each(|(b, rows)| fill(b * band, rows));
+    } else {
+        fill(0, &mut out);
+    }
     out
+}
+
+/// Add the sum of each `N`-sample block of `line` to `sums`. A block of at most 16 samples of at
+/// most 16 bits fits `u32` with room to spare.
+fn add_blocks<T: Copy + Into<u32>, const N: usize>(sums: &mut [u64], line: &[T]) {
+    for (s, block) in sums.iter_mut().zip(line.as_chunks::<N>().0) {
+        let mut sum = 0u32;
+        for &v in block {
+            sum += v.into();
+        }
+        *s += u64::from(sum);
+    }
 }
 
 /// The `r` part of a `w`×`h` plane of `n`-element pixels (`r` lies inside the plane). A plane too

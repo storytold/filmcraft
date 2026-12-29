@@ -8,8 +8,8 @@
 
 use std::sync::{Arc, LazyLock};
 
-use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
-use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, SuiteChoice, ThemeId, ThemePair};
+use craft::theme_store::{Accepted, Scope, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
@@ -100,8 +100,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
         ModeChoice::Dark => Mode::Dark,
         ModeChoice::System => system.appearance.mode.unwrap_or(Mode::Light),
     };
-    let slot = chosen.theme.slot(mode);
-    let theme = if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() };
+    let theme = slot_theme(&chosen.theme, mode, &defaults);
     let mut env = RootEnv::new().mode(chosen.mode).contrast(chosen.contrast).density(chosen.size).theme(theme).set(chosen.set).accent(accent(highlight));
     env.motion = chosen.motion;
     env.text_size = chosen.text_size;
@@ -118,6 +117,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
     // Production's Add Guide offered the orientation as radio buttons, Vertical first.
+    env.values.set(craft::ui::canvas_controls::GuideDragLine::GuideColor);
     env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
     // Production's safe graphics notice was a small window: its title in the body weight over the message, a little
     // more room above the buttons, and the buttons in the field's well with its edge.
@@ -326,7 +326,19 @@ pub struct FontSource {
     served: &'static [ServedFace],
     system: Option<Arc<dyn egui::FontProvider>>,
     fetcher: Option<Arc<dyn FontFetcher>>,
+    /// The Simplified Chinese face the web build fetched on demand (see [`Self::set_web_chinese`]).
+    /// It is kept here, not in the craft faces, so every language change installs it again.
+    web_chinese: Option<Arc<Vec<u8>>>,
 }
+
+/// The sample a Simplified Chinese face must draw before it is installed.
+const CHINESE_SAMPLE: &str = "简体中文界面文件编辑";
+
+/// The name the fetched Chinese face is installed under.
+const WEB_CHINESE_FACE: &str = "web-chinese";
+
+/// The largest fetched language font accepted, in bytes.
+pub const MAX_WEB_FONT_BYTES: usize = 20 * 1024 * 1024;
 
 impl Default for FontSource {
     /// The faces this build embedded, the web build's served fallback faces, and the system's own
@@ -340,6 +352,7 @@ impl Default for FontSource {
             served: &[],
             system: None,
             fetcher: None,
+            web_chinese: None,
         }
     }
 }
@@ -348,7 +361,22 @@ impl FontSource {
     /// A source of the craft faces `craft` whose system fallback faces come from `system`: a
     /// machine with other fonts installed.
     pub fn with(craft: &'static [EmbeddedFace], system: Arc<dyn egui::FontProvider>) -> Self {
-        Self { craft, served: &[], system: Some(system), fetcher: None }
+        Self { craft, served: &[], system: Some(system), fetcher: None, web_chinese: None }
+    }
+
+    /// Whether a fetched Simplified Chinese face is installed.
+    pub fn has_web_chinese(&self) -> bool {
+        self.web_chinese.is_some()
+    }
+
+    /// Keep a Simplified Chinese face the web build fetched, once it parses and draws the Chinese
+    /// sample. A face that fails the check is refused and nothing changes.
+    pub fn set_web_chinese(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        if bytes.len() > MAX_WEB_FONT_BYTES || !filmcraft_text::fonts::font_bytes_cover(&bytes, CHINESE_SAMPLE) {
+            return Err("the Chinese font is invalid or does not draw Chinese".into());
+        }
+        self.web_chinese = Some(Arc::new(bytes));
+        Ok(())
     }
 
     /// Attach a fetcher for served fallback faces (`served_faces`).
@@ -367,6 +395,11 @@ impl FontSource {
         let mut fonts = fonts_with(scripts, ui_language, self.craft);
         if !self.served.is_empty() {
             fonts = fonts.served_faces(self.served);
+        }
+        if let Some(bytes) = &self.web_chinese {
+            // Added after the app's own faces: Han draws in the text families, Inter has no Han.
+            let face = egui::FontData::from_owned(bytes.to_vec());
+            fonts = fonts.app_face(WEB_CHINESE_FACE, face, &[FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD)]);
         }
         if let Some(fetcher) = &self.fetcher {
             fonts = fonts.fetcher(Arc::clone(fetcher));
@@ -438,6 +471,25 @@ pub fn theme_for(saved: &str) -> (ThemeId, Mode) {
     }
 }
 
+/// The theme and mode FilmCraft shows for `choice`, with its own theme and mode where the choice names none; `None`
+/// while it follows the system.
+pub fn fixed_theme(choice: &SuiteChoice) -> Option<(ThemeId, Mode)> {
+    let defaults = defaults();
+    let chosen = choice.with_defaults(&defaults);
+    let mode = match chosen.mode {
+        ModeChoice::Light => Mode::Light,
+        ModeChoice::Dark => Mode::Dark,
+        ModeChoice::System => return None,
+    };
+    Some((slot_theme(&chosen.theme, mode, &defaults), mode))
+}
+
+/// The theme of `themes` for `mode`, with FilmCraft's own in place of the app-default ID.
+fn slot_theme(themes: &ThemePair, mode: Mode, defaults: &AppDefaults) -> ThemeId {
+    let slot = themes.slot(mode);
+    if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() }
+}
+
 /// The selection the app saved (`appearance.lastSuite`); `Null` or a value that is no selection
 /// reads as nothing accepted.
 fn saved_accepted(saved: &serde_json::Value) -> Accepted {
@@ -475,7 +527,7 @@ pub fn follow_mode_pref(app: &mut FilmcraftApp, ctx: &egui::Context) {
         "light" => ModeChoice::Light,
         _ => ModeChoice::Dark,
     };
-    app.theme.change(SelectionChange::mode(mode));
+    app.theme.change(Scope::Suite, SelectionChange::mode(mode));
     ctx.request_repaint();
 }
 
@@ -542,7 +594,7 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
     let unseeded = appearance.last_suite.is_null() && accepted.suite.is_empty();
     if unseeded && client.selection_read() && !client.is_pending() && client.failure().is_none() {
         let change = seed_change(appearance);
-        app.theme.change(change);
+        app.theme.change(Scope::Suite, change);
     }
 }
 
@@ -677,7 +729,7 @@ mod tests {
         fonts_with(&I18nScripts, "en", &[]).install(&without);
         assert!(!undrawn(&without, HINDI).is_empty(), "Hindi draws without an installed face");
         let ctx = egui::Context::default();
-        FontSource { craft: &[], served: &[], system: None, fetcher: None }.fonts(&I18nScripts, "en").install(&ctx);
+        FontSource { craft: &[], served: &[], system: None, fetcher: None, web_chinese: None }.fonts(&I18nScripts, "en").install(&ctx);
         let undrawn = undrawn(&ctx, HINDI);
         assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
     }
@@ -779,7 +831,8 @@ mod tests {
                 pending: Mutex::new(Vec::new()),
                 wakes: Mutex::new(Vec::new()),
             });
-            let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
+            let source =
+                FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>), web_chinese: None };
 
             let stack = source.fonts(&I18nScripts, "en").stack();
             let downloads = stack.downloads_for(&FontRef::proportional(), probe);
@@ -831,9 +884,14 @@ mod tests {
     /// look, not a dark line apart from them (row 1837).
     #[test]
     fn a_dragged_guide_takes_the_guide_colour_in_every_look() {
-        for (look, theme, mode) in [("Light", PRO, Mode::Light), ("Darkest", STUDIO, Mode::Dark), ("Dark", PRO, Mode::Dark)] {
-            let overlay = tokens(theme, mode).color.overlay;
-            assert_eq!(overlay.guide_drag, overlay.guide, "{look}'s dragged guide is drawn as its guides are");
+        use craft::ui::canvas_controls::GuideDragLine;
+        use craft::ui::runtime::env::{Env, system_appearance};
+        use craft::ui::testing::Fixture;
+        let system = system_appearance(&egui::Context::default());
+        for (theme, mode) in [(PRO, Mode::Light), (STUDIO, Mode::Dark), (PRO, Mode::Dark)] {
+            let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
+            let mut fixture = Fixture::new(|ui| assert_eq!(Env::of(ui).get::<GuideDragLine>(), GuideDragLine::GuideColor));
+            fixture.root(env).settle();
         }
     }
 

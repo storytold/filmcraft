@@ -139,8 +139,17 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
         "clip.nest" => (json!({"name": filmcraft_engine::commands::next_nested_name(s)}), Value::Null),
         "clip.rename" => (rename_target(app).unwrap_or(Value::Null), Value::Null),
         "clip.makeSubclip" => {
-            let d = filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}));
-            (json!({"name": d["name"], "startFrame": d["startFrame"], "endFrame": d["endFrame"], "restrictTrims": true}), json!({"fps": d["fps"]}))
+            let clip = s.state.selection.first().filter(|_| app.ui.focused == crate::dock::PanelKind::Timeline);
+            // A selected clip that cannot be subclipped (a nest, title or adjustment layer) leaves
+            // the dialog on the Source monitor's clip, as without a Timeline selection.
+            let timeline = clip.map(|id| json!({"clip": id.0})).and_then(|p| filmcraft_engine::clip_ops::subclip_defaults(s, &p).map(|d| (p, d)));
+            let (mut params, defaults) =
+                timeline.unwrap_or_else(|| (json!({}), filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}))));
+            params["name"] = defaults["name"].clone();
+            params["startFrame"] = defaults["startFrame"].clone();
+            params["endFrame"] = defaults["endFrame"].clone();
+            params["restrictTrims"] = json!(true);
+            (params, defaults)
         }
         "clip.editSubclip" => {
             let sub = s.state.project_selection.iter().find_map(|i| s.project.item(*i).filter(|it| matches!(it.kind, ItemKind::Subclip { .. })));
@@ -547,6 +556,22 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
     let mut p = fields.clone();
     match command {
         attributes_dialog::PASTE | attributes_dialog::REMOVE => return attributes_dialog::finish(command, fields),
+        "clip.makeSubclip" if p["clip"].is_number() => {
+            // Confirm against the media rate displayed when the dialog opened. Untouched fields
+            // keep their exact opening ticks, including ranges shorter than one media frame.
+            if let Some(fields) = p.as_object_mut() {
+                let rate = filmcraft_time::FrameRate { num: info["rateNum"].as_i64().unwrap_or(24), den: info["rateDen"].as_i64().unwrap_or(1) };
+                for (key, ticks) in [("startFrame", "start"), ("endFrame", "end")] {
+                    if let Some(value) = fields.remove(key) {
+                        if value == info[key] {
+                            fields.insert(ticks.into(), info[ticks].clone());
+                        } else if let Some(frame) = value.as_i64() {
+                            fields.insert(ticks.into(), json!(rate.tick_of(frame).0));
+                        }
+                    }
+                }
+            }
+        }
         "clip.audioChannels" => {
             if let Some(m) = p.as_object_mut() {
                 let mut channels: Vec<(usize, bool)> =
@@ -590,6 +615,20 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_subclip_confirms_exact_opening_ticks_and_interprets_edits_at_the_displayed_rate() {
+        let fields = json!({"clip": 1, "startFrame": 0, "endFrame": 0});
+        let info = json!({"startFrame": 0, "endFrame": 0, "start": 0, "end": filmcraft_time::FrameRate::FPS_60.tick_of(1).0,
+            "rateNum": 24, "rateDen": 1});
+        let untouched = finish("clip.makeSubclip", &fields, &info);
+        assert_eq!(untouched["end"], info["end"]);
+        let mut edited = fields;
+        edited["endFrame"] = json!(48);
+        let confirmed = finish("clip.makeSubclip", &edited, &info);
+        assert_eq!(confirmed["end"], filmcraft_time::FrameRate::FPS_24.tick_of(48).0);
+        assert!(!confirmed.as_object().unwrap().contains_key("endFrame"));
+    }
 
     /// Speed/Duration seeds Maintain Audio Pitch from the first selected clip; pressing OK without
     /// touching it must not overwrite the other clips' settings (#1684).

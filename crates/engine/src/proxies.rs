@@ -22,7 +22,7 @@ use filmcraft_time::{Tick, TimeRange};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 /// A proxy / transcode preset.
@@ -157,12 +157,22 @@ fn transcode_with_file(
     let by_hand = source.metadata.contains_key(crate::clip_ops::FILE_TC) && info.start_timecode != src.info().start_timecode;
     let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);
+    // The transcode's clip is described by the opened file's info, as its pictures and its
+    // timecode are: the stored info may be of a file that another has replaced since. It keeps the
+    // clip's interpretation and the start chosen above. From here on `info` is its info, so no
+    // setting below can read the stored one.
+    let mut c = clip.clone();
+    c.info = src.info().clone();
+    (c.info.start_timecode, c.info.drop_frame_timecode) = (file_start, drop_frame);
+    c.offline = false;
+    c.detach_proxy();
+    let info = &c.info;
     let mut st = SequenceSettings::default();
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
         // pixels in = pixels out: the sequence has the clip's pixel aspect, so nothing is stretched
-        st.par = clip.pixel_aspect();
+        st.par = c.pixel_aspect();
     }
     st.frame_rate = rate;
     // counted as the source counts its timecode (the export keeps drop-frame only where the rate has it)
@@ -177,13 +187,13 @@ fn transcode_with_file(
     if channels == 6 {
         st.audio_master = AudioChannels::Surround51;
     }
-    let mut p = Project::new("transcode");
-    let mut c = clip.clone();
-    c.offline = false;
-    c.detach_proxy();
-    let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let has_v = info.video.is_some();
     let has_a = info.has_audio();
+    let (format, _) = output_format(info, preset);
+    let bitrate_kbps =
+        ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0) as u32;
+    let mut p = Project::new("transcode");
+    let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let seq = p.new_sequence("transcode", st, usize::from(has_v), usize::from(has_a), None);
     // the opened source's length, not the project's stored one: a project can claim any duration
     let range = range.unwrap_or(TimeRange { start: Tick::ZERO, duration: src.info().duration });
@@ -225,15 +235,13 @@ fn transcode_with_file(
         (Some(_), Some(_)) if !filmcraft_export::timecode_track_supported(rate) => Some(format!("a timecode track can't count {} fps", rate.as_f64())),
         (Some(_), Some(_)) => None,
     };
-    let format = if has_v { preset.format } else { Format::Wav };
     let settings = ExportSettings {
         format,
         path: out.to_string(),
         scale: preset.scale,
         include_audio: has_a,
         quality: 85,
-        bitrate_kbps: ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
-            as u32,
+        bitrate_kbps,
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         audio: AudioSettings { channels, ..Default::default() },
@@ -361,6 +369,11 @@ fn proxy_base(stem: &str) -> Option<&str> {
 /// clip is left without a file, or two files of one name (`Scene_Proxy.mov` and `.mp4`) fit the
 /// same two clips.
 pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::result::Result<Vec<(ItemId, String)>, String> {
+    let files = complete_matching(originals, paths)?;
+    Ok(originals.iter().zip(files).map(|((item, _), f)| (*item, paths[f].clone())).collect())
+}
+
+fn complete_matching(originals: &[(ItemId, String)], paths: &[String]) -> std::result::Result<Vec<usize>, String> {
     if originals.len() != paths.len() {
         return Err(format!("select one proxy file for each clip: {} clips, {} files", originals.len(), paths.len()));
     }
@@ -414,12 +427,75 @@ pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::r
     if let Some(o) = chosen.iter().position(Option::is_none) {
         return Err(format!("more than one selected file matches {}", names[o]));
     }
-    originals
+    chosen.into_iter().enumerate().map(|(o, f)| f.ok_or_else(|| no_match(o))).collect()
+}
+
+/// Keep complete pairings, including names like Scene and Scene_Proxy. For an incomplete
+/// pick, never guess between clips. Prefer an unnumbered proxy to numbered copies.
+fn partial_matching(originals: &[(ItemId, String)], paths: &[String]) -> Vec<std::result::Result<usize, &'static str>> {
+    if let Ok(files) = complete_matching(originals, paths) {
+        return files.into_iter().map(Ok).collect();
+    }
+    let mut index = std::collections::HashMap::new();
+    let names: Vec<_> = originals.iter().map(|(_, path)| folded_stem(path)).collect();
+    for (i, name) in names.iter().enumerate() {
+        if let Some(name) = name {
+            index.entry(name.as_str()).and_modify(|entry| *entry = None).or_insert(Some(i));
+        }
+    }
+    let mut candidates = vec![Vec::new(); originals.len()];
+    for (f, path) in paths.iter().enumerate() {
+        let Some(stem) = folded_stem(path) else { continue };
+        let own = index.get(stem.as_str());
+        let proxy = proxy_base(&stem).and_then(|base| index.get(base));
+        match (own, proxy) {
+            (Some(Some(i)), None) => candidates[*i].push((f, false)),
+            (None, Some(Some(i))) => candidates[*i].push((f, !stem.ends_with("_proxy"))),
+            _ => {}
+        }
+    }
+    names
         .iter()
-        .zip(chosen)
-        .enumerate()
-        .map(|(o, ((item, _), f))| f.and_then(|f| paths.get(f)).map(|path| (*item, path.clone())).ok_or_else(|| no_match(o)))
+        .zip(candidates)
+        .map(|(name, files)| {
+            let name = name.as_ref().ok_or("no file name")?;
+            if index.get(name.as_str()) == Some(&None) {
+                return Err("multiple clips share this name");
+            }
+            let mut preferred = files.iter().filter(|(_, numbered)| !numbered);
+            match (preferred.next(), preferred.next()) {
+                (Some((f, _)), None) => Ok(*f),
+                (None, _) if files.len() == 1 => Ok(files[0].0),
+                (None, _) => Err(if files.is_empty() { "no unique matching file" } else { "multiple numbered proxies" }),
+                _ => Err("multiple matching files"),
+            }
+        })
         .collect()
+}
+
+fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
+    let mut pairs = Vec::new();
+    let mut skipped = Vec::new();
+    let mut used = vec![false; paths.len()];
+    for ((item, source), candidate) in originals.iter().zip(partial_matching(originals, paths)) {
+        match candidate {
+            Ok(f) => {
+                let path = &paths[f];
+                if let Err(error) = check_proxy(s, *item, path, None) {
+                    skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
+                } else {
+                    used[f] = true;
+                    pairs.push((*item, path.clone()));
+                }
+            }
+            Err(reason) => skipped.push(json!({"item":item.0, "source":source, "reason":reason})),
+        }
+    }
+    // Each accepted pair has already passed check_proxy. Commit once without probing again.
+    let mut result = if pairs.is_empty() { json!({"attached":[]}) } else { attach(s, &pairs, true)? };
+    result["skipped"] = Value::Array(skipped);
+    result["unused"] = json!(paths.iter().zip(used).filter_map(|(path, used)| (!used).then_some(path)).collect::<Vec<_>>());
+    Ok(result)
 }
 
 fn media_path(p: &Project, item: ItemId) -> Option<(MediaClip, String, String)> {
@@ -438,7 +514,28 @@ fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
+/// What a transcode of a file described by `info` writes under `preset`, and the extension its
+/// file takes: the preset's format with video, else WAV. One rule for both, so a file is named for
+/// what it holds.
+pub(crate) fn output_format(info: &filmcraft_media::MediaInfo, preset: &Preset) -> (Format, &'static str) {
+    if info.video.is_some() { (preset.format, preset.extension) } else { (Format::Wav, "wav") }
+}
+
+/// Whether the file `item` opens has no video, whatever the project stores of it: a read anew of a
+/// replaced file keeps the description of the one before. False when it can't be opened, which
+/// the job then reports.
+fn opens_without_video(s: &Session, item: ItemId) -> bool {
+    s.media.full_res_source(&s.project, item, &*s.services).is_some_and(|src| src.info().video.is_none())
+}
+
+/// Why an item gets no proxy or transcode when the file it opens has no video.
+fn no_video_in_file(name: &str) -> String {
+    format!("{name}: its file has no video")
+}
+
 /// Start a background transcode job over `work` (item, output path, preset). Returns the job id.
+/// Every output is reserved under the preset's extension, a video file's, so a copy without video
+/// gets none: its reason goes in the job's warnings, and the job goes on to the others.
 fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, &'static Preset)>, on_done: OnDone, wait: bool) -> Result<u64> {
     let mut tasks = Vec::new();
     let mut total = 0;
@@ -501,6 +598,13 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                     break;
                 }
             };
+            // a copy without video gets no output, though its item was taken: the file can have
+            // been written over since the monitors opened it. The output dropped here takes its
+            // reserved file with it
+            if src.info().video.is_none() {
+                warnings.push(no_video_in_file(&name));
+                continue;
+            }
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
@@ -557,7 +661,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         run();
         poll(s);
     } else {
-        std::thread::Builder::new().name("filmcraft-proxies".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        crate::export_tools::spawn_job(s, id, "filmcraft-proxies", run)?;
     }
     Ok(id)
 }
@@ -757,6 +861,11 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
         };
+        // a proxy is made of the file the item opens
+        if opens_without_video(s, i) {
+            skipped.push(json!({"item": i.0, "reason": no_video_in_file(&name)}));
+            continue;
+        }
         let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         let output = reserve_unique_path(&proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
         let out = output.path().to_string_lossy().into_owned();
@@ -783,7 +892,7 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     let mut input = std::fs::File::open(source).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     let mut number = 1u64;
-    let (out, mut output) = loop {
+    let (out, output) = loop {
         let mut next = if number == 1 { name.to_os_string() } else { source.file_stem().unwrap_or(name).to_os_string() };
         if number != 1 {
             next.push(format!(" {number}"));
@@ -801,8 +910,11 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
             Err(e) => return Err(EngineError::Other(format!("{}: {e}", out.display()))),
         }
     };
-    let copied = std::io::copy(&mut input, &mut output).and_then(|_| output.set_permissions(input.metadata()?.permissions()));
-    drop(output);
+    // The copy is moved into this block so it is closed before its identity is read.
+    let copied = {
+        let mut output = output;
+        std::io::copy(&mut input, &mut output).and_then(|_| output.set_permissions(input.metadata()?.permissions()))
+    };
     let out_s = out.to_string_lossy().into_owned();
     let linked = copied.map_err(|e| EngineError::Other(format!("copying {path}: {e}"))).and_then(|_| {
         let a = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -872,7 +984,8 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
             let mut taken = Vec::new();
             for &i in items {
                 let Some((clip, path, name)) = media_path(&s.project, i) else { continue };
-                if clip.info.video.is_none() {
+                // a transcode is made of the file the item opens
+                if clip.info.video.is_none() || opens_without_video(s, i) {
                     continue;
                 }
                 let dir = match &destination {
@@ -913,49 +1026,57 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Attach Proxies…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str],"byName":bool=false},"force":bool=false"#,
+            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str],"byName":bool=false,"partial":bool=false},"force":bool=false"#,
             enabled: has_file_media,
             run: |s, p| {
-                let pairs: Vec<(ItemId, String)> = if p.get("items").is_some() || p.get("paths").is_some() {
+                let partial = bool_p(p, "partial").unwrap_or(false);
+                let by_name = bool_p(p, "byName").unwrap_or(false);
+                let force = bool_p(p, "force").unwrap_or(false);
+                if partial && (!by_name || force || p.get("items").is_none()) {
+                    return Err(bad("media.attachProxies", "partial requires a byName batch without force"));
+                }
+                let (items, paths) = if p.get("items").is_some() || p.get("paths").is_some() {
                     let items = p.get("items").and_then(Value::as_array).ok_or_else(|| bad("media.attachProxies", "`items` must be an array"))?;
                     let paths = p.get("paths").and_then(Value::as_array).ok_or_else(|| bad("media.attachProxies", "`paths` must be an array"))?;
-                    if items.is_empty() || items.len() != paths.len() {
-                        return Err(bad("media.attachProxies", "`items` and `paths` must have the same non-zero length"));
+                    if items.is_empty() || paths.is_empty() || (!partial && items.len() != paths.len()) {
+                        return Err(bad("media.attachProxies", "select clips and proxy files in equal numbers unless using partial matching"));
                     }
-                    items
+                    let items = items
                         .iter()
-                        .zip(paths)
-                        .map(|(item, path)| {
-                            let item = item.as_u64().ok_or_else(|| bad("media.attachProxies", "each item must be an id"))?;
-                            let path = path
-                                .as_str()
-                                .filter(|path| !path.is_empty())
-                                .ok_or_else(|| bad("media.attachProxies", "each path must be a non-empty string"))?;
-                            Ok((ItemId(item), path.to_string()))
+                        .map(|item| item.as_u64().map(ItemId).ok_or_else(|| bad("media.attachProxies", "each item must be an id")))
+                        .collect::<Result<Vec<_>>>()?;
+                    let paths = paths
+                        .iter()
+                        .map(|path| {
+                            path.as_str()
+                                .filter(|p| !p.is_empty())
+                                .map(str::to_owned)
+                                .ok_or_else(|| bad("media.attachProxies", "each path must be a non-empty string"))
                         })
-                        .collect::<Result<Vec<_>>>()?
+                        .collect::<Result<Vec<_>>>()?;
+                    (items, paths)
                 } else {
-                    vec![(
-                        u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.attachProxies", "need `item`"))?,
-                        str_p(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad("media.attachProxies", "need non-empty `path`"))?.to_string(),
-                    )]
+                    let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.attachProxies", "need `item`"))?;
+                    let path = str_p(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad("media.attachProxies", "need non-empty `path`"))?;
+                    (vec![item], vec![path.to_string()])
                 };
-                // `byName`: the paths come in any order (a multi-file pick) and pair with the items by name.
-                let pairs = if bool_p(p, "byName").unwrap_or(false) {
-                    let originals = pairs
-                        .iter()
-                        .map(|(item, _)| {
-                            media_path(&s.project, *item)
-                                .map(|(_, path, _)| (*item, path))
+                let pairs = if by_name {
+                    let originals = items
+                        .into_iter()
+                        .map(|item| {
+                            media_path(&s.project, item)
+                                .map(|(_, path, _)| (item, path))
                                 .ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    let paths: Vec<String> = pairs.into_iter().map(|(_, path)| path).collect();
+                    if partial {
+                        return attach_partial(s, &originals, &paths);
+                    }
                     match_by_name(&originals, &paths).map_err(|e| bad("media.attachProxies", e))?
                 } else {
-                    pairs
+                    items.into_iter().zip(paths).collect()
                 };
-                attach(s, &pairs, bool_p(p, "force").unwrap_or(false))
+                attach(s, &pairs, force)
             },
             journal: true,
             named: crate::commands::NamedKeys::NONE,
@@ -968,7 +1089,7 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"items":[id]?}"#,
             enabled: has_file_media,
             run: |s, p| {
-                let items = items_param(s, p);
+                let items = target_items_p(p, "media.detachProxies")?.unwrap_or_else(|| s.state.project_selection.clone());
                 let n = s.edit("Detach Proxies", |proj, _| {
                     let mut n = 0;
                     for i in &items {

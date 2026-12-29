@@ -105,6 +105,54 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
     assert!(!play_pressed(&d), "and Play-Stop is released");
 }
 
+/// Playback status belongs beside the timecode even when the monitor changes size.
+#[test]
+fn program_playback_status_stays_below_the_picture() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    for width in [2200.0, 960.0] {
+        d.harness.set_size(egui::vec2(width, 900.0));
+        for (dropped, status) in [(0, "Playing in time"), (1, "Dropping frames")] {
+            d.harness.state_mut().playback.meter.dropped = dropped;
+            d.frames(3);
+            let [_, y, _, h] = d.element("program.picture").unwrap();
+            let [x, _, w, _] = d.element("panel.Program").unwrap();
+            let [left, top, field_width, height] = d.element("program.timecode").unwrap();
+            let badge = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(status))).expect(status);
+            let badge = badge.rect();
+            assert!(badge.top() >= y + h, "{status} at {badge:?} covers the picture ending at {}", y + h);
+            assert!((top..=top + height).contains(&badge.center().y));
+            assert!(badge.left() >= left + field_width && badge.right() <= x + w);
+        }
+    }
+}
+
+/// The status slot is as wide as the status words need, whatever the time field's width: a short display format
+/// (frames) leaves the slot as wide as the default one does, so the words are not cut.
+#[test]
+fn program_playback_status_slot_does_not_follow_the_time_field() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.harness.set_size(egui::vec2(2200.0, 900.0));
+    d.harness.state_mut().playback.meter.dropped = 1;
+    let mut widths = Vec::new();
+    for display in ["timecode", "frames"] {
+        d.exec("sequence.settings", json!({"videoDisplay": display}));
+        d.frames(3);
+        let badge = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Dropping frames"))).expect(display);
+        widths.push(badge.rect().width());
+    }
+    assert!((widths[0] - widths[1]).abs() < 0.5, "the slot follows the time field: {widths:?}");
+}
+
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {

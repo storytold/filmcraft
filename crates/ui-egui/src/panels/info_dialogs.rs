@@ -31,6 +31,10 @@ impl FormOwner for ReadOnly {
 
 fn open_read_only(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, rows: Vec<Param>) {
     let Some((title, key, ok)): Option<(&'static str, &'static str, &'static str)> = super::menu_dialogs::meta(command) else { return };
+    show_report(app, ctx, title, key, ok, rows);
+}
+
+fn show_report(app: &mut FilmcraftApp, ctx: &egui::Context, title: &'static str, key: &'static str, ok: &'static str, rows: Vec<Param>) {
     let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
         ParamDialog::new(key, title, rows.clone())
             .read_only(true)
@@ -45,6 +49,38 @@ fn open_read_only(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, ro
 
 fn string(value: &Value) -> String {
     value.as_str().map(str::to_owned).unwrap_or_else(|| if value.is_null() { String::new() } else { value.to_string() })
+}
+
+/// Report every skipped source and unused file in the same scrollable form as Properties.
+pub(crate) fn proxy_results(app: &mut FilmcraftApp, ctx: &egui::Context, total: usize, result: Result<Value, String>) {
+    let mut rows = Vec::new();
+    let summary = match result {
+        Ok(report) => {
+            let count = report["attached"].as_array().map_or(0, Vec::len);
+            for (i, entry) in report["skipped"].as_array().into_iter().flatten().enumerate() {
+                let source = string(&entry["source"]);
+                let reason = string(&entry["reason"]);
+                let line = tlf!("Unchanged: {source} — {reason}", source, reason);
+                rows.push(Param::content_line(format!("source.{i}"), line).full_width());
+            }
+            for (i, path) in report["unused"].as_array().into_iter().flatten().enumerate() {
+                let line = tlf!("Unused proxy: {path}", path = string(path));
+                rows.push(Param::content_line(format!("unused.{i}"), line).full_width());
+            }
+            tlf!("Attached proxies to {count} of {total} clips", count, total)
+        }
+        Err(error) => {
+            rows.push(Param::content_line("error", error).full_width());
+            tl!("No proxies attached").to_string()
+        }
+    };
+    app.ui.status.clone_from(&summary);
+    announce(ctx, summary.clone(), Politeness::Polite);
+    if !rows.is_empty() {
+        rows.insert(0, Param::content_line("count", summary).full_width());
+        // The picker already ran the command. This report only displays its results.
+        show_report(app, ctx, tl!("Attach Proxies"), "proxyResults", tl!("Close"), rows);
+    }
 }
 
 /// Open the Properties dialog for `info`.
@@ -175,6 +211,7 @@ fn compose(head: &str, os: &str, rest: &str) -> String {
 }
 
 /// What the report says when the native details are missing.
+#[cfg(not(target_arch = "wasm32"))]
 fn without_details(fallback: &str) -> String {
     format!("{fallback}\nOS details: could not be collected")
 }

@@ -295,6 +295,72 @@ fn metadata_get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": id.0, "name": it.name, "fields": fields, "metadata": it.metadata}))
 }
 
+/// A single edit for Project log fields. Validate the entire selection before changing any item.
+fn edit_log(s: &mut Session, p: &Value) -> Result<Value> {
+    let invalid = |why| bad("clip.editMetadata", why);
+    let fields = p.get("fields").and_then(Value::as_object).filter(|m| !m.is_empty()).ok_or_else(|| invalid("enter or clear at least one field"))?;
+    let mut changes = Vec::new();
+    for (name, value) in fields {
+        if !LOG_FIELDS.contains(&name.as_str()) {
+            return Err(invalid("only clip log fields can be edited together"));
+        }
+        changes.push((name.as_str(), value.as_str().ok_or_else(|| invalid("log values must be text"))?));
+    }
+    let mut ids = match p.get("items") {
+        None => s.state.project_selection.clone(),
+        Some(Value::Array(items)) => items.iter().map(|id| id.as_u64().map(ItemId).ok_or_else(|| invalid("expected clip ids"))).collect::<Result<Vec<_>>>()?,
+        _ => return Err(invalid("items must be an array")),
+    };
+    if ids.is_empty() {
+        return Err(invalid("select clips in the Project panel"));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut changed = Vec::new();
+    let mut bytes = 0usize;
+    for id in ids {
+        let item = s
+            .project
+            .item(id)
+            .filter(|it| matches!(it.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }))
+            .ok_or_else(|| invalid("select only media clips or subclips"))?;
+        let mut differs = false;
+        for &(key, value) in &changes {
+            if item.metadata.get(key).map(String::as_str) != (!value.is_empty()).then_some(value) {
+                differs = true;
+                bytes = bytes.saturating_add(value.len());
+            }
+        }
+        if differs {
+            changed.push(id);
+        }
+    }
+    // A pasted string can fan out to every selected clip.
+    if bytes > 16 * 1024 * 1024 {
+        return Err(invalid("more than 16 MiB of new metadata. Select fewer clips"));
+    }
+    if !changed.is_empty() {
+        s.edit("Edit Metadata", |project, _| {
+            for &id in &changed {
+                let it = project.item_mut(id).ok_or_else(|| invalid("no such clip"))?;
+                for &(key, value) in &changes {
+                    set_log_field(&mut it.metadata, key, value);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"changed":changed.len()}))
+}
+
+fn set_log_field(metadata: &mut BTreeMap<String, String>, key: &str, value: &str) {
+    if value.is_empty() {
+        metadata.remove(key);
+    } else if metadata.get(key).is_none_or(|old| old != value) {
+        metadata.insert(key.to_owned(), value.to_owned());
+    }
+}
+
 /// `metadata.set {item?, field, value}` or `{item?, fields: {name: value}}`: one undo step.
 /// Name renames the item, Label sets its label, every other name is a log field (an empty value
 /// removes it). An explicit `metadata:<exact key>` edits only stored metadata and preserves
@@ -370,12 +436,7 @@ fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                         it.custom_label_color = filmcraft_project::HexColor::parse(v);
                     }
-                    _ if v.is_empty() => {
-                        it.metadata.remove(k);
-                    }
-                    _ => {
-                        it.metadata.insert(k.clone(), v.clone());
-                    }
+                    _ => set_log_field(&mut it.metadata, k, v),
                 }
             }
             Ok(())
@@ -445,6 +506,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 s.log.clear();
                 Ok(json!({"cleared": n}))
             },
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "clip.editMetadata",
+            label: "Edit Metadata…",
+            menu: &["Clip"],
+            shortcut: None,
+            params: r#"{"items":[id]?,"fields":{name:str}?}"#,
+            enabled: |s| if s.state.project_selection.is_empty() { Err("select clips in the Project panel".into()) } else { Ok(()) },
+            run: edit_log,
             journal: true,
             named: crate::commands::NamedKeys::NONE,
         },

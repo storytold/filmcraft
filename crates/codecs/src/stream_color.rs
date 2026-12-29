@@ -297,11 +297,7 @@ pub fn stated_by_stream(
     if !in_band || !wanted || first_sample_size > MAX_SAMPLE_BYTES {
         return Ok(config);
     }
-    match first_sample() {
-        Ok(sample) => Ok(from_first_sample(codec, &sample).unwrap_or(config)),
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(crate::CodecError::Container(e.to_string())),
-        Err(_) => Ok(config),
-    }
+    Ok(crate::unless_fetching(first_sample())?.and_then(|sample| from_first_sample(codec, &sample)).unwrap_or(config))
 }
 
 /// The colour of the SPS that the picture of an H.264 or HEVC sample decodes with, which can be the
