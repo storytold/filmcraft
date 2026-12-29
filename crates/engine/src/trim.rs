@@ -214,9 +214,7 @@ pub fn toggle_type(s: &mut Session) -> Result<Value> {
 
 /// Trim every selected edit point by `delta` (edit point movement; positive = later).
 fn trim_all(s: &mut Session, delta: Tick) -> Result<Value> {
-    let n0 = s.history.undo.len();
-    let applied = trim_all_raw(s, &|_, _| Some(delta))?;
-    crate::clip_ops::collapse_history(s, n0, "Trim by Frames");
+    let applied = s.one_undo_step("Trim by Frames", |s| trim_all_raw(s, &|_, _| Some(delta)))?;
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
@@ -288,9 +286,7 @@ pub fn nudge(s: &mut Session, p: &Value) -> Result<Value> {
 /// `trim.extendToPlayhead`: move each selected edit point to the playhead.
 pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
     let ph = s.playhead();
-    let n0 = s.history.undo.len();
-    let applied = trim_all_raw(s, &|seq, e| edit_time(seq, e).map(|t| ph - t))?;
-    crate::clip_ops::collapse_history(s, n0, "Extend Edit to Playhead");
+    let applied = s.one_undo_step("Extend Edit to Playhead", |s| trim_all_raw(s, &|seq, e| edit_time(seq, e).map(|t| ph - t)))?;
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
@@ -299,6 +295,15 @@ pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
 /// `trim.toPlayhead {side: "previous"|"next", ripple}` (Q/W, ⌥Q/⌥W): remove the material between
 /// the playhead and the previous (Q) or next (W) edit point on the targeted tracks. Ripple variants
 /// extract the range (later material moves left, sync locks respected); the others lift it.
+///
+/// On empty space the ripple variants close the part of the gap on that side of the playhead: Q
+/// from the previous edit, or from the sequence start when the first clip is still to come; W up to
+/// the next edit, and after the last one there is nothing to pull in, so W reports no edit point (as
+/// both do in an empty sequence). Nothing is cut, so they refuse with "no empty space on that side of
+/// the playhead to close", changing nothing, if a clip or caption on a track that would move lies
+/// inside that range. That includes a playhead on a clip's edge, where the nearest edit on the clip's
+/// side is its far end: Q at a clip's end or W at its start would delete it. The lift variants
+/// (⌥Q/⌥W) have nothing to lift on empty space and still need a clip under the playhead.
 pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let next = p.get("side").and_then(Value::as_str) == Some("next");
     let ripple = p.get("ripple").and_then(Value::as_bool).unwrap_or(true);
@@ -310,30 +315,58 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = crate::commands::with_links(s, &s.state.selection);
     let selected: Vec<TrackId> =
         seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| !t.locked && under(t, &|c| sel.contains(&c))).map(|t| t.id).collect();
-    let tracks = if selected.is_empty() {
+    let mut tracks: Vec<TrackId> = if selected.is_empty() {
         let targeted = s.targeting().targeted;
         seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| targeted.contains(&t.id) && !t.locked && under(t, &|_| true)).map(|t| t.id).collect()
     } else {
         selected
     };
-    if tracks.is_empty() {
-        return Err(EngineError::Other("no clip under the playhead on the targeted tracks".into()));
+    let in_gap = tracks.is_empty();
+    if in_gap {
+        if ripple {
+            let targeted = s.targeting().targeted;
+            tracks = seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| targeted.contains(&t.id) && !t.locked).map(|t| t.id).collect();
+        }
+        if tracks.is_empty() {
+            return Err(EngineError::Other("no clip under the playhead on the targeted tracks".into()));
+        }
     }
     // nearest edit point on those tracks
-    let edits =
-        seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| tracks.contains(&t.id)).flat_map(|t| t.items.iter().flat_map(|i| [i.start, i.end()]));
-    let edge = if next { edits.filter(|e| *e > ph).min() } else { edits.filter(|e| *e < ph).max() };
+    let edits: Vec<Tick> = seq
+        .video_tracks
+        .iter()
+        .chain(seq.audio_tracks.iter())
+        .filter(|t| tracks.contains(&t.id))
+        .flat_map(|t| t.items.iter().flat_map(|i| [i.start, i.end()]))
+        .collect();
+    let edge = if next { edits.iter().filter(|e| **e > ph).min() } else { edits.iter().filter(|e| **e < ph).max() }.copied();
+    // a gap before the first clip reaches back to the start of the sequence
+    let before_first = in_gap && !next && edge.is_none() && ph > Tick::ZERO && !edits.is_empty();
+    let edge = if before_first { Some(Tick::ZERO) } else { edge };
     let edge = edge.ok_or_else(|| EngineError::Other("no edit point".into()))?;
     let range = if next { TimeRange::from_bounds(ph, edge) } else { TimeRange::from_bounds(edge, ph) };
+    if in_gap {
+        let overlaps = |start: Tick, end: Tick| start < range.end() && range.start < end;
+        let moving = |t: &&filmcraft_project::Track| !t.locked && (tracks.contains(&t.id) || t.sync_lock);
+        let clip_inside = seq.all_tracks().filter(moving).any(|t| t.items.iter().any(|i| overlaps(i.start, i.end())));
+        let caption_inside = seq.caption_tracks.iter().filter(|c| !c.locked && c.sync_lock).any(|c| c.captions.iter().any(|i| overlaps(i.start, i.end())));
+        if clip_inside || caption_inside {
+            return Err(EngineError::Other("no empty space on that side of the playhead to close".into()));
+        }
+    }
     let label = match (next, ripple) {
         (true, true) => "Ripple Trim Next Edit to Playhead",
         (false, true) => "Ripple Trim Previous Edit to Playhead",
         (true, false) => "Trim Next Edit to Playhead",
         (false, false) => "Trim Previous Edit to Playhead",
     };
-    s.edit_sequence(label, |q, ctx, _| {
+    s.edit_sequence(label, |q, ctx, st| {
         if ripple {
             filmcraft_edit::extract(q, &tracks, range, ctx);
+            // as Extract does: later markers move back, markers in the removed range go
+            if st.ripple_sequence_markers {
+                crate::sequence_tools::ripple_markers(&mut q.markers, range.end(), Tick::ZERO - range.duration);
+            }
         } else {
             filmcraft_edit::lift(q, &tracks, range, ctx);
         }
@@ -349,7 +382,7 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
 // ------------------------------------------------------------------ Trim Monitor
 
 /// One side of the Trim Monitor: the clip and the frame shown for it.
-fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: bool) -> Option<Value> {
+pub(crate) fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: bool) -> Option<Value> {
     let (tid, it) = seq.find_item(clip)?;
     let rate = seq.settings.frame_rate;
     let fd = rate.frame_duration();
@@ -359,7 +392,8 @@ fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: bool) -> Optio
     let tracks = seq.tracks(track.kind);
     let idx = tracks.iter().position(|x| x.id == tid).unwrap_or(0) + 1;
     let track_name = format!("{}{idx}", if track.kind == TrackKind::Video { "V" } else { "A" });
-    let item_rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(rate);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let item_rate = s.project.item_rate(it.item);
     Some(json!({
         "clip": it.id.0, "item": it.item.0, "name": it.name, "track": track_name, "video": track.kind == TrackKind::Video,
         "time": t.0, "mediaTime": media_time.0, "mediaFrame": item_rate.frame_at(media_time),
@@ -402,8 +436,11 @@ pub fn monitor_info(s: &Session) -> Value {
 /// `trim.applyDefaultTransition` (Apply Default Transitions to Selection, Trim Monitor button): the
 /// default video/audio transition at every selected edit point.
 pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
+    s.one_undo_step("Apply Default Transitions", apply_transitions)
+}
+
+fn apply_transitions(s: &mut Session) -> Result<Value> {
     let pts = s.state.edit_points.clone();
-    let n0 = s.history.undo.len();
     let mut ids = Vec::new();
     for ep in &pts {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -417,7 +454,6 @@ pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no transition could be applied at the selected edit points".into()));
     }
-    crate::clip_ops::collapse_history(s, n0, "Apply Default Transitions");
     Ok(json!({"transitions": ids}))
 }
 
@@ -622,7 +658,7 @@ pub fn commit(s: &mut Session) -> Value {
         TrimKind::Trim => "Dynamic Trim",
     };
     // the step records the trim kind's id, whichever command commits it
-    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string())));
+    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string()), None));
     if s.history.undo.len() > s.history.limit {
         s.history.undo.remove(0);
     }
