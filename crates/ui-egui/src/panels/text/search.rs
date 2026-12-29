@@ -12,7 +12,7 @@ use std::sync::{Arc, Weak, mpsc};
 
 use craft::behavior::{SelectionChange, keyed};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::contract::{Bind, CollectionEvent, LeadSource, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{LeadColumn, List, ListRow};
@@ -287,11 +287,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             });
         });
         let Some(out) = shown else { return };
-        for event in out.events {
+        for event in crate::panels::without_key_moves(ui.ctx(), &out.shown, out.events) {
             // A click, a double click or Enter opens a result; arrow keys only move through the list,
             // so reading the results by keyboard leaves the Source monitor alone.
             let index = match event {
-                CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } => keys.last().copied(),
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
                 CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(key),
                 _ => None,
             };
