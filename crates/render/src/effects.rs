@@ -355,6 +355,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
             });
         }
+        "color_key" if b(e, "fringe") => crate::edge_key::color_key(img, e, cx),
         "ultra_key" | "color_key" => key(img, e, cx),
         "luma_key" => {
             let th = f(e, "threshold", cx) / 100.0;
@@ -1015,7 +1016,7 @@ pub(crate) fn mosaic(img: &mut Image, bx: usize, by: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::median_radius;
 
     /// A project file's Median radius stays within the parameter's 0–100 range (scaled to the
@@ -1034,7 +1035,7 @@ mod tests {
     use super::*;
     use filmcraft_project::find_effect;
 
-    fn cx() -> FxCtx<'static> {
+    pub(crate) fn cx() -> FxCtx<'static> {
         FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,

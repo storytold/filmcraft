@@ -29,6 +29,10 @@ type Lane = (u64, usize, Option<usize>, String);
 fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Result<&'a mut Param> {
     let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(command, "clip does not exist"))?;
     let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
+    // Color Key's edge settings do nothing while Remove Fringe is on: their keys can only be deleted
+    if command != "effects.deleteKeyframes" && lane.2.is_none() && effect.effect == "color_key" && !effect.param_applies(&lane.3) {
+        return Err(bad(command, crate::commands::why_ignored(effect, &lane.3)));
+    }
     match lane.2 {
         Some(mask) => effect.masks.get_mut(mask).and_then(|m| m.param_mut(&lane.3)),
         None => effect.params.get_mut(&lane.3),

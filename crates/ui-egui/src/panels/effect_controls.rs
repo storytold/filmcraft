@@ -139,6 +139,10 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
             }
         }
     }
+    // A Color Key saved before Remove Fringe shows the switch, off, in the same way.
+    for e in selected.effects.iter_mut().filter(|e| e.effect == "color_key") {
+        e.params.entry("fringe".to_owned()).or_insert_with(|| filmcraft_project::Param::new(ParamValue::Bool(false)));
+    }
     let mut out = vec![(clip, selected, kind)];
     if kind == TrackKind::Video {
         let linked = picked.iter().find(|p| p.2 == TrackKind::Audio && p.1.link.is_some() && p.1.link == it.link).copied().or_else(|| {

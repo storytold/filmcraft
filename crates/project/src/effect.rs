@@ -268,8 +268,12 @@ impl EffectInstance {
         matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
     }
     /// Whether parameter `id` does anything on this instance. Lens Distortion's Fill Alpha and Fill
-    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
+    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them. Color Key's
+    /// Remove Fringe solves the edge itself, so Edge Thin and Edge Feather do nothing while it is on.
     pub fn param_applies(&self, id: &str) -> bool {
+        if self.effect == "color_key" && matches!(id, "thin" | "feather") {
+            return self.param("fringe").and_then(|p| p.value.as_bool()) != Some(true);
+        }
         !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
     }
     /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
@@ -989,6 +993,7 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("tolerance", "Color Tolerance", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
                 fs("thin", "Edge Thin", 0.0, (-5.0, 5.0), (-5.0, 5.0), "", 0),
                 fs("feather", "Edge Feather", 0.0, (0.0, 50.0), (0.0, 50.0), "", 1),
+                b("fringe", "Remove Fringe", false),
             ],
         ),
         video(
