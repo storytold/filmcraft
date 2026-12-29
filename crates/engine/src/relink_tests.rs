@@ -125,6 +125,60 @@ fn relink_rescales_source_points_and_masks_and_undo_restores_them() {
 }
 
 #[test]
+fn relink_after_undo_keeps_effect_points_when_only_the_placeholder_size_is_known() {
+    let root = tmp_dir("relink-placeholder-read");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("original.mov");
+    let mut s = Session::default();
+    let r = s.execute("file.newOfflineFile", json!({"fileName": "original.mov", "width": W, "height": H, "audio": false})).unwrap();
+    let item = ItemId(r["item"].as_u64().unwrap());
+    // An interchange placeholder can carry a codec label while its dimensions still come from the document.
+    let media = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+    media.info.video.as_mut().unwrap().codec = "h264".into();
+    media.offline = false;
+    s.execute("file.newSequenceFromClip", json!({"items": [item.0]})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let clip = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+    let mut spherize = find_effect("spherize").unwrap().instance();
+    let center = ParamValue::Vec2(Vec2::new(50.0, 25.0));
+    spherize.param_mut("center").unwrap().value = center.clone();
+    spherize.masks.push(Mask::new("mask", MaskPath::rect(10.0, 20.0, 40.0, 60.0)));
+    clip.effects.push(spherize);
+
+    // Opening resolves the offline name beside the project before the movie arrives.
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    let mut s = open(&path);
+    let media = s.project.item(item).unwrap().as_media().unwrap();
+    assert_eq!(media.media, filmcraft_project::MediaRef::File { path: file.to_string_lossy().into_owned() });
+    assert!(media.last_read.is_none());
+    assert_eq!(media.info.video.as_ref().unwrap().codec, "h264");
+
+    make_movie(&file, DemoScene::Aurora, W * 2, H * 2, 12);
+    let link = json!({"item": item.0, "path": file.to_string_lossy(), "force": true, "relinkOthers": false});
+    s.execute("media.relink", link).unwrap();
+    let linked = s.project.item(item).unwrap().as_media().unwrap();
+    let read = linked.last_read.clone().unwrap();
+    assert_eq!(linked.identity, read.identity);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.source_size(item), Some((W, H)));
+    let restored = s.project.item(item).unwrap().as_media().unwrap();
+    assert!(restored.identity.is_none());
+    assert!(!restored.offline);
+    assert_eq!(restored.info.video.as_ref().unwrap().codec, "h264");
+    assert_eq!(restored.last_read.as_ref(), Some(&read));
+    // The relink candidate differs from the last recorded movie, so the old path must be probed.
+    let replacement = root.join("replacement.mov");
+    make_movie(&replacement, DemoScene::Aurora, W * 3, H * 3, 12);
+    s.execute("media.relink", json!({"item": item.0, "path": replacement.to_string_lossy(), "force": true, "relinkOthers": false})).unwrap();
+    assert_eq!(s.project.source_size(item), Some((W * 3, H * 3)));
+    let effect = s.project.sequence(seq).unwrap().video_tracks[0].items[0].effect("spherize").unwrap();
+    assert_eq!(effect.param("center").unwrap().value, center);
+    assert_eq!(effect.masks[0].path.value, ParamValue::Path(MaskPath::rect(30.0, 60.0, 120.0, 180.0)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn moved_media_opens_offline_and_relinks_others_by_folder() {
     let root = tmp_dir("relink-moved");
     let (path, items) = saved_project(&root);

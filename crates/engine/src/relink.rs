@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamKind, ParamValue, Project};
+use filmcraft_project::{ClipId, EffectInstance, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamKind, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -393,10 +393,17 @@ fn rescale_mask(mask: &mut Mask, sx: f64, sy: f64) {
     }
 }
 
+fn standard_point_parameters(effect: &EffectInstance) -> impl Iterator<Item = &'static str> + use<> {
+    effect
+        .def()
+        .filter(|def| !def.intrinsic && !matches!(effect.effect.as_str(), "motion" | "transform") && !filmcraft_project::graphic::is_layer(effect))
+        .into_iter()
+        .flat_map(|def| def.params.iter().filter(|p| matches!(p.kind, ParamKind::Point)).map(|p| p.id))
+}
+
 /// Keep source-space effect geometry in the same relative place and size when media item `item`
 /// changes dimensions. Motion Anchor and Transform's Position and Anchor scale per axis. Other
-/// standard-effect point values scale only when the old source has positive read history, avoiding
-/// reinterpretation of interchange placeholders and legacy sources with unknown provenance. Motion
+/// standard-effect points scale only when a probe of the old source confirms its dimensions. Motion
 /// Position is sequence-space and Scale is relative, so neither changes. Mask
 /// path geometry scales per axis.
 /// Scalar mask feather/expansion follow the renderer's width-derived clip-pixel scale. Static
@@ -418,23 +425,16 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
             }
             for effect in &mut clip.effects {
                 // The standard Transform effect's Position and Anchor follow the source-sized
-                // layer interaction. Other standard-effect points scale only with positive prior
-                // read history for the old source.
+                // layer interaction.
                 if effect.effect == "transform" {
                     for id in ["position", "anchor"] {
                         if let Some(param) = effect.param_mut(id) {
                             rescale_point_param(param, tw / fw, th / fh);
                         }
                     }
-                } else if scale_read_effect_points && effect.effect != "motion" && !filmcraft_project::graphic::is_layer(effect) {
-                    let point_ids: Vec<String> = effect
-                        .def()
-                        .filter(|def| !def.intrinsic)
-                        .into_iter()
-                        .flat_map(|def| def.params.iter().filter(|p| matches!(p.kind, ParamKind::Point)).map(|p| p.id.to_string()))
-                        .collect();
-                    for id in point_ids {
-                        if let Some(param) = effect.param_mut(&id) {
+                } else if scale_read_effect_points {
+                    for id in standard_point_parameters(effect) {
+                        if let Some(param) = effect.param_mut(id) {
                             rescale_point_param(param, tw / fw, th / fh);
                         }
                     }
@@ -445,6 +445,31 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
             }
         }
     }
+}
+
+/// Confirm the stored geometry before scaling standard effect points. Undo can restore
+/// document-supplied geometry while retaining a newer file record for the same path.
+fn confirmed_original_size(s: &Session, plan: &Plan) -> Option<(u32, u32)> {
+    let media = s.project.item(plan.item)?.as_media()?;
+    let MediaRef::File { path } = &media.media else { return None };
+    if media.offline {
+        return None;
+    }
+    let previous = media.last_read.as_ref()?;
+    let old = media.info.video.as_ref()?;
+    let new = plan.cand.info.as_ref()?.video.as_ref()?;
+    let size = (old.width, old.height);
+    if size == (new.width, new.height) || size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    // When the replacement is the same read, its already-probed size disagrees with the stored size.
+    if plan.cand.record.as_ref().is_some_and(|record| previous.describes(record)) {
+        return None;
+    }
+    let path = s.media.follow(path).ok()?;
+    let (source, observed) = s.media.probe_file_recorded(&path, &*s.services).ok()?;
+    let video = source.info().video.as_ref()?;
+    (previous.describes(&observed) && size == (video.width, video.height)).then_some(size)
 }
 
 fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
@@ -511,11 +536,24 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     // that belongs to the old footage.
     let changed: BTreeSet<ItemId> = plans.iter().map(|p| p.item).collect();
     let stabilizers = stabilizer_clips(s, &changed);
+    let point_media: BTreeSet<_> = s
+        .project
+        .sequences()
+        .filter_map(|item| item.as_sequence())
+        .flat_map(|seq| &seq.video_tracks)
+        .flat_map(|track| &track.items)
+        .filter(|clip| clip.effects.iter().any(|e| standard_point_parameters(e).any(|id| e.param(id).is_some())))
+        .filter_map(|clip| s.project.resolve_media(clip.item).map(|(item, _, _)| item))
+        .collect();
+    let confirmed_sizes: BTreeMap<_, _> = plans
+        .iter()
+        .filter(|plan| point_media.contains(&plan.item))
+        .filter_map(|plan| confirmed_original_size(s, plan).map(|size| (plan.item, size)))
+        .collect();
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let old_size = proj.source_size(p.item);
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
-            let prior_media_read = m.last_read.is_some();
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
@@ -561,7 +599,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 // frame are not touched: one still "auto" in a saved project renders where it
                 // always did, which resolving it with today's default would move.
                 if let (Some(from), Some(to)) = (old_size, proj.source_size(p.item)) {
-                    rescale_anchors(proj, p.item, from, to, prior_media_read);
+                    rescale_anchors(proj, p.item, from, to, confirmed_sizes.get(&p.item) == Some(&from));
                 }
                 proj.resolve_placed_anchors(|source| source.id == p.item);
             }
