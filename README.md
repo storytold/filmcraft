@@ -273,7 +273,9 @@ git clone https://github.com/storytold/craft-fonts ../craft-fonts
 CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p filmcraft
 ```
 
-**Installed FilmCraft?** Use the [MCP setup for your release](docs/agents.md#from-an-installed-release). In [v0.21.1](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/agents.md), plain `filmcraft-cli mcp` runs its own session. To drive the desktop, start `filmcraft --control 9886` and register `filmcraft-cli mcp --bridge 127.0.0.1:9886` with your client. Both processes need the same `FILMCRAFT_CONTROL_TOKEN` in their launch environments.
+**Installed FilmCraft?** Use the [MCP setup for your release](docs/agents.md#from-an-installed-release). In [v0.21.1](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/agents.md), plain `filmcraft-cli mcp` runs its own session. On macOS, extract `filmcraft-cli-0.21.1-macos-universal.zip` from the release and register the extracted CLI by absolute path.
+
+The v0.21.1 bridge cannot attach to an already open window. Save your work, quit FilmCraft, start `filmcraft --control 9886`, then reopen your project there. Register `filmcraft-cli mcp --bridge 127.0.0.1:9886` with your client. Both processes need the same `FILMCRAFT_CONTROL_TOKEN` in their launch environments.
 
 **Building from this checkout?** Install the CLI with `cargo install --path apps/filmcraft-cli --locked` from the checkout's root and register it by absolute path with your MCP client. Enable Settings › AI Integrations › Let AI agents use this window for `filmcraft-cli mcp` to drive the open window. Use `mcp --headless` for a separate session without a window (no folder confinement yet). See [MCP client setup](docs/agents.md#setting-up-an-mcp-client) and the [control protocol](docs/control-protocol.md). Stuck, or want to show what you made? Ask in [Discord](https://discord.gg/artcraft).
 

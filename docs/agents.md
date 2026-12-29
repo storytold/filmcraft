@@ -157,7 +157,7 @@ new keys start as linear. Use `effects.setInterpolation` with `interpolation` to
 
 ### From an installed release
 
-The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
+Use the CLI for your release. The table reflects packaging in the current checkout:
 
 | Install | CLI |
 |---|---|
@@ -165,15 +165,21 @@ The release packages ship `filmcraft-cli` alongside the desktop app, so no build
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
 | macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
 
-**v0.21.1.** Use the CLI path above as your client's command. Choose one set of arguments:
+**v0.21.1.** On macOS, download `filmcraft-cli-0.21.1-macos-universal.zip` from the
+[v0.21.1 release](https://github.com/storytold/filmcraft/releases/tag/v0.21.1) and unzip it.
+Use the absolute path to the extracted `filmcraft-cli` as your client's command. On Windows and Linux,
+use the installed CLI path above. Choose one set of arguments:
 
 - **Without a window**, use `["mcp"]`. The CLI runs the engine in process. Opening FilmCraft later
   leaves that session separate.
-- **To drive the desktop**, follow the [v0.21.1 control setup](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/control-protocol.md#desktop-control-channel)
+- **To drive the desktop**, save your work and quit FilmCraft first. The bridge cannot attach to
+  an already open window. Follow the [v0.21.1 control setup](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/control-protocol.md#desktop-control-channel)
   to generate a fresh `FILMCRAFT_CONTROL_TOKEN` for each session. Launch FilmCraft and the MCP server
-  with the same token in their environments. Keep it out of command arguments and shared files. Start the matching desktop executable with `--control 9886` (on Windows,
-  `filmcraft.exe` beside `filmcraft-cli.exe`), then use `["mcp", "--bridge", "127.0.0.1:9886"]`
-  in the client. For the Claude examples below, append `--bridge 127.0.0.1:9886` after `mcp` for this setup.
+  with the same token in their environments. Keep it out of command arguments and shared files.
+  Start the matching desktop executable with `--control 9886` (on Windows,
+  `filmcraft.exe` beside `filmcraft-cli.exe`). Reopen the project in that instance, then use
+  `["mcp", "--bridge", "127.0.0.1:9886"]`
+  in the client.
 
 For other releases, check the matching tag's `docs/agents.md` before choosing arguments.
 The examples below register plain `mcp`. With the **current checkout**, follow
