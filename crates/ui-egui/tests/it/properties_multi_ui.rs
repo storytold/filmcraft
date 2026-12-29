@@ -78,8 +78,7 @@ impl Driver {
     }
 }
 
-#[test]
-fn a_position_drag_in_properties_moves_every_selected_clip() {
+fn selected_demo() -> (Driver, Vec<u64>) {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     let (tx, rx) = channel();
@@ -101,6 +100,12 @@ fn a_position_drag_in_properties_moves_every_selected_clip() {
     d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": clips}}));
     d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(4);
+    (d, clips)
+}
+
+#[test]
+fn a_position_drag_in_properties_moves_every_selected_clip() {
+    let (mut d, clips) = selected_demo();
     let before = d.positions(&clips);
     let undo = d.harness.state().session.history.undo.len();
     // Position X: the first value in the Position row
@@ -117,4 +122,52 @@ fn a_position_drag_in_properties_moves_every_selected_clip() {
     assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "the drag is one undo step");
     d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
     assert_eq!(d.positions(&clips), before, "one undo puts every clip back");
+}
+
+#[test]
+fn transform_diamond_matches_the_shown_action_on_each_clips_own_frame() {
+    let (mut d, clips) = selected_demo();
+    let diamond = "properties.motion.position.addKeyframe";
+    let keyed = |d: &Driver| {
+        let s = &d.harness.state().session;
+        let seq = s.active_sequence().expect("sequence");
+        clips
+            .iter()
+            .map(|id| {
+                let item = seq.find_item(ClipId(*id)).expect("clip").1;
+                let time = item.effect_time_at(item.playhead_edit_time(s.playhead(), s.sequence_rate()));
+                let p = item.effect("motion").unwrap().param("position").unwrap();
+                p.keyframes.iter().any(|k| k.time == time)
+            })
+            .collect::<Vec<_>>()
+    };
+    // The primary has no key but the second clip already does. Adding must keep that key.
+    let params = json!({"clip": clips[1], "effect": "motion", "param": "position"});
+    d.ok("engine.execute", json!({"command": "effects.addKeyframe", "params": params}));
+    let mixed = keyed(&d);
+    assert!(!mixed[0] && mixed[1]);
+    d.ok("ui.click", json!({"id": diamond}));
+    assert!(keyed(&d).iter().all(|k| *k));
+    d.ok("ui.click", json!({"id": diamond}));
+    assert!(keyed(&d).iter().all(|k| !*k));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert!(keyed(&d).iter().all(|k| *k));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(keyed(&d), mixed);
+}
+
+#[test]
+fn transform_reset_restores_the_selection_in_one_step() {
+    let (mut d, clips) = selected_demo();
+    let before = d.positions(&clips);
+    for &clip in &clips {
+        let params = json!({"clip": clip, "effect": "motion", "param": "position", "value": [42.0, 73.0]});
+        d.ok("engine.execute", json!({"command": "effects.setParam", "params": params}));
+    }
+    let changed = d.positions(&clips);
+    assert_ne!(changed, before);
+    d.ok("ui.click", json!({"id": "properties.motion.reset"}));
+    assert_eq!(d.positions(&clips), before);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(d.positions(&clips), changed);
 }
