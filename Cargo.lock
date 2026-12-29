@@ -1570,6 +1570,7 @@ dependencies = [
 [[package]]
 name = "craft-ai"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -1614,6 +1615,7 @@ dependencies = [
 [[package]]
 name = "craft-asr"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -1630,9 +1632,10 @@ dependencies = [
 [[package]]
 name = "craft-atomic"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
  "craft-owner-only",
- "craft-win32 0.1.0",
+ "craft-win32 0.1.0 (git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript)",
  "rustix 1.1.6",
  "sha2 0.10.9",
  "winapi-util",
@@ -2201,6 +2204,7 @@ dependencies = [
 [[package]]
 name = "craft-http-log"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
  "log",
 ]
@@ -2445,8 +2449,9 @@ dependencies = [
 [[package]]
 name = "craft-owner-only"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
- "craft-win32 0.1.0",
+ "craft-win32 0.1.0 (git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript)",
  "exacl",
  "rustix 1.1.6",
 ]
@@ -2855,6 +2860,7 @@ dependencies = [
 [[package]]
 name = "craft-time"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3145,6 +3151,7 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
+source = "git+https://github.com/Rich-McGrath/craft-libs?branch=feature%2Flocal-ai-transcript#4e754514fd1609a7d30d5365130f8e37f49be091"
 dependencies = [
  "windows-sys 0.61.2",
  "winsafe 0.0.29",

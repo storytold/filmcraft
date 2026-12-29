@@ -228,7 +228,7 @@ set_env = { RUST_MIN_STACK = "8388608" }
 # END port-kit framework patch
 
 [patch."https://github.com/storytold/craft-libs"]
-craft-asr = { path = "../craft-libs/crates/asr" }
-craft-ai = { path = "../craft-libs/crates/ai" }
-craft-time = { path = "../craft-libs/crates/time" }
-craft-atomic = { path = "../craft-libs/crates/atomic" }
+craft-asr = { git = "https://github.com/Rich-McGrath/craft-libs", branch = "feature/local-ai-transcript" }
+craft-ai = { git = "https://github.com/Rich-McGrath/craft-libs", branch = "feature/local-ai-transcript" }
+craft-time = { git = "https://github.com/Rich-McGrath/craft-libs", branch = "feature/local-ai-transcript" }
+craft-atomic = { git = "https://github.com/Rich-McGrath/craft-libs", branch = "feature/local-ai-transcript" }
