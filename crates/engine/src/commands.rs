@@ -468,12 +468,25 @@ fn shifted_param(old: &ParamValue, new: &ParamValue, other: &ParamValue) -> Opti
 /// The `nth` instance of effect `effect_id` on `it`. Matching companions by `(effect_id, nth)`
 /// keeps an indexed `effects.setParam` on the same effect across clips, even when clips hold
 /// different effects at the same slot index (#4817).
-fn nth_effect<'a>(it: &'a filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<&'a filmcraft_project::EffectInstance> {
-    it.effects.iter().filter(|e| e.effect == effect_id).nth(nth)
+fn nth_effect_index(it: &filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<usize> {
+    it.effects.iter().enumerate().filter(|(_, e)| e.effect == effect_id).nth(nth).map(|(idx, _)| idx)
 }
 
-fn nth_effect_mut<'a>(it: &'a mut filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<&'a mut filmcraft_project::EffectInstance> {
-    it.effects.iter_mut().filter(|e| e.effect == effect_id).nth(nth)
+fn stabilizer_ready(it: &filmcraft_project::TrackItem, idx: usize, fps: f64) -> bool {
+    let Some(e) = it.effects.get(idx) else { return false };
+    let (method, detailed) = crate::stabilizer::method_of_effect(e);
+    e.analysis
+        .as_ref()
+        .is_some_and(|a| filmcraft_render::vfx::analysis_usable(a, filmcraft_render::vfx::clip_key(it), method, detailed, fps, it.duration.seconds()))
+}
+
+/// Another setting invalidates the stored analysis. Cancel the running job only after commit.
+fn invalidate_stabilizer(e: &mut filmcraft_project::EffectInstance) {
+    if let Some(sp) = e.param_mut("stabilize") {
+        sp.value = ParamValue::Bool(false);
+        sp.keyframes.clear();
+    }
+    e.analysis = None;
 }
 
 /// The value `pid` of the `nth` instance of `effect_id` on clip `c` in `seq` has at `at` (or the
@@ -507,7 +520,7 @@ fn effect_param_value_in(
     ph: Tick,
 ) -> Option<ParamValue> {
     let mt = it.effect_time_at(at.unwrap_or_else(|| it.playhead_edit_time(ph, rate)));
-    let e = nth_effect(it, effect_id, nth)?;
+    let e = it.effects.get(nth_effect_index(it, effect_id, nth)?)?;
     e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
 }
 
@@ -565,6 +578,7 @@ pub(crate) fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tai
 
 /// What `effects.setParam` does to each clip in `with` (#4603).
 struct CompanionEdit<'a> {
+    fps: f64,
     effect_id: &'a str,
     nth: usize,
     pid: &'a str,
@@ -578,15 +592,19 @@ struct CompanionEdit<'a> {
 impl CompanionEdit<'_> {
     /// Move `it`'s parameter by the edit's change at `omt`, the value `baseline` it had before the
     /// drag when known. Nothing is touched unless the whole edit can be made, so a clip that
-    /// can't take it keeps its effect switched off too; `Err` says why it was left alone.
+    /// can't take it keeps its effect switched off too. Return the actual slot for job cancellation.
     fn apply(
         &self,
         it: &mut filmcraft_project::TrackItem,
         omt: Tick,
         tail: Option<Tick>,
         baseline: Option<ParamValue>,
-    ) -> std::result::Result<(), &'static str> {
-        let oe = nth_effect_mut(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
+    ) -> std::result::Result<usize, &'static str> {
+        let idx = nth_effect_index(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
+        let oe = it.effects.get(idx).ok_or("it has no such effect")?;
+        if !oe.param_applies(self.pid) {
+            return Err("the parameter applies to new Lens Distortion instances only");
+        }
         let odef = oe.def().and_then(|d| d.param(self.pid)).cloned();
         if self.keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
             return Err("the parameter cannot be animated");
@@ -600,6 +618,10 @@ impl CompanionEdit<'_> {
             (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) if min <= max => ParamValue::Float(x.clamp(*min, *max)),
             (_, ov) => ov,
         };
+        if self.effect_id == "warp_stabilizer" && self.pid == "stabilize" && ov == ParamValue::Bool(true) && !stabilizer_ready(it, idx, self.fps) {
+            return Err("Warp Stabilizer has no usable analysis for this clip and its settings: run effects.stabilize");
+        }
+        let oe = it.effects.get_mut(idx).ok_or("it has no such effect")?;
         if matches!(self.effect_id, "opacity" | "motion") {
             oe.enabled = true;
         }
@@ -617,7 +639,10 @@ impl CompanionEdit<'_> {
             prm.set_at(omt, ov);
         }
         apply_ultra_key_setting(oe, self.pid, self.new);
-        Ok(())
+        if self.effect_id == "warp_stabilizer" && self.pid != "stabilize" {
+            invalidate_stabilizer(oe);
+        }
+        Ok(idx)
     }
 }
 
@@ -4209,17 +4234,11 @@ fn build() -> Vec<CommandSpec> {
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
                 let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
+                let mut cancel_companions = Vec::new();
                 let (keyframes, value, skipped) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let rate = q.settings.frame_rate;
                     let fps = rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                    let ready = |it: &filmcraft_project::TrackItem, idx: usize| {
-                        let e = &it.effects[idx];
-                        let (method, detailed) = crate::stabilizer::method_of_effect(e);
-                        e.analysis.as_ref().is_some_and(|a| {
-                            filmcraft_render::vfx::analysis_usable(a, filmcraft_render::vfx::clip_key(it), method, detailed, fps, it.duration.seconds())
-                        })
-                    };
                     if stabilize_on {
                         let at_idx = match &eff {
                             Value::Number(n) => n.as_u64().map(|n| n as usize),
@@ -4227,7 +4246,7 @@ fn build() -> Vec<CommandSpec> {
                             _ => None,
                         };
                         if let Some(i) = at_idx.filter(|i| it.effects.get(*i).is_some_and(|e| e.effect == "warp_stabilizer"))
-                            && !ready(it, i)
+                            && !stabilizer_ready(it, i, fps)
                         {
                             return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
                         }
@@ -4253,16 +4272,8 @@ fn build() -> Vec<CommandSpec> {
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
-                    if e.effect == "warp_stabilizer"
-                        && pid != "stabilize"
-                        && mask_arg.is_none()
-                        && let Some(sp) = e.param_mut("stabilize")
-                    {
-                        sp.value = filmcraft_project::ParamValue::Bool(false);
-                        sp.keyframes.clear();
-                        // the old analysis belongs to the parameters that were stabilised; a new
-                        // Stabilize press analyses again
-                        e.analysis = None;
+                    if e.effect == "warp_stabilizer" && stops_stabilizer {
+                        invalidate_stabilizer(e);
                     }
                     // the parameter's definition (a mask's own parameters have none)
                     let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
@@ -4335,7 +4346,7 @@ fn build() -> Vec<CommandSpec> {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
+                        let edit = CompanionEdit { fps, effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
                         for t in q.all_tracks_mut() {
                             let locked = t.locked;
                             for oit in t.items.iter_mut().filter(|i| with_set.contains(&i.id)) {
@@ -4347,8 +4358,10 @@ fn build() -> Vec<CommandSpec> {
                                 let o_edit = at.unwrap_or_else(|| oit.playhead_edit_time(ph, rate));
                                 let omt = oit.effect_time_at(o_edit);
                                 let otail = tail_end_time(oit, at, o_edit, rate);
-                                if let Err(why) = edit.apply(oit, omt, otail, baselines.get(&oc).cloned()) {
-                                    skipped.push((oc, why));
+                                match edit.apply(oit, omt, otail, baselines.get(&oc).cloned()) {
+                                    Ok(slot) if eff_id == "warp_stabilizer" && (stabilize_off || stops_stabilizer) => cancel_companions.push((oc, slot)),
+                                    Ok(_) => {}
+                                    Err(why) => skipped.push((oc, why)),
                                 }
                             }
                         }
@@ -4362,6 +4375,9 @@ fn build() -> Vec<CommandSpec> {
                     && let Some(idx) = effect_at
                 {
                     crate::stabilizer::cancel(s, c, idx);
+                }
+                for (clip, slot) in cancel_companions {
+                    crate::stabilizer::cancel(s, clip, slot);
                 }
                 // 0 keyframes: the value is static (`time` was not used)
                 let mut result = json!({"keyframes": keyframes, "param": pid, "value": value});

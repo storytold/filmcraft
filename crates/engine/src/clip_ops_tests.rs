@@ -187,6 +187,29 @@ fn set_param_refuses_a_malformed_with_or_an_unknown_clip() {
     s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 130.0, "with": null})).unwrap();
 }
 
+#[test]
+fn set_param_with_skips_legacy_lens_distortion_before_inserting_fill() {
+    let mut s = demo();
+    let clips = v1(&s);
+    let (a, b) = (clips[0].id, clips[1].id);
+    s.execute("effects.apply", json!({"clips": [a.0, b.0], "effect": "lens_distortion"})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    let seq = std::sync::Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap();
+    let legacy = seq.find_item_mut(b).unwrap().1.effect_mut("lens_distortion").unwrap();
+    legacy.params.remove(filmcraft_project::effect::REFERENCE_SIGN);
+    legacy.params.remove("fill_alpha");
+    let before = legacy.clone();
+    let result =
+        s.execute("effects.setParam", json!({"clip": a.0, "effect": "lens_distortion", "param": "fill_alpha", "value": false, "with": [b.0]})).unwrap();
+    assert_eq!(result["skipped"][0]["clip"], b.0);
+    assert!(result["skipped"][0]["reason"].as_str().unwrap().contains("Lens Distortion"));
+    assert_eq!(clip(&s, b.0).effect("lens_distortion"), Some(&before));
+    let fill = |s: &Session| clip(s, a.0).effect("lens_distortion").unwrap().param("fill_alpha").unwrap().value.clone();
+    assert_eq!(fill(&s), filmcraft_project::ParamValue::Bool(false));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(fill(&s), filmcraft_project::ParamValue::Bool(true));
+}
+
 /// #4603: a clip in `with` that can't take the change is left alone and listed in the result.
 #[test]
 fn set_param_with_lists_the_clips_it_leaves_alone() {
