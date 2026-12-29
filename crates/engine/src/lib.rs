@@ -691,6 +691,8 @@ pub struct Session {
     /// File access is limited to chosen folders (`filmcraft-cli mcp --automation-read-root`): work
     /// that picks its own folder and bypasses [`Self::services`] (ingest) is skipped.
     pub files_confined: bool,
+    /// Canonical read/write root pair that confined this session, to reject incompatible reconfiguration.
+    pub files_confined_roots: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
     pub events: Vec<Event>,
     /// Commands executed (for macros/debugging): (id, params).
     pub journal: Vec<(String, Value)>,
@@ -902,6 +904,7 @@ impl Session {
             media: Arc::new(MediaPool::default()),
             services,
             files_confined: false,
+            files_confined_roots: None,
             events: Vec::new(),
             journal: Vec::new(),
             jobs: Vec::new(),

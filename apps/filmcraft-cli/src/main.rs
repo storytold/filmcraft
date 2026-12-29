@@ -402,10 +402,35 @@ fn absolute(path: &str) -> String {
 /// such a name can be another existing folder, and a root is a security boundary: refuse it rather than confine that one.
 fn non_text_root(args: &[std::ffi::OsString]) -> Option<&'static str> {
     const FLAGS: [&str; 2] = ["--automation-read-root", "--automation-write-root"];
-    args.iter().enumerate().filter(|(_, arg)| arg.to_str().is_none()).find_map(|(i, arg)| {
-        let lossy = arg.to_string_lossy();
-        FLAGS.into_iter().find(|f| lossy.starts_with(&format!("{f}=")) || (i > 0 && args[i - 1].to_str() == Some(*f)))
-    })
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg.to_str() == Some("--") {
+            break;
+        }
+        if arg.to_str().is_none() {
+            let lossy = arg.to_string_lossy();
+            if let Some(flag) = FLAGS.into_iter().find(|f| lossy.starts_with(&format!("{f}="))) {
+                return Some(flag);
+            }
+            i += 1;
+            continue;
+        }
+        let text = arg.to_str().unwrap_or_default();
+        if let Some(flag) = FLAGS.into_iter().find(|f| text == *f) {
+            if args.get(i + 1).is_some_and(|next| next.to_str().is_none()) {
+                return Some(flag);
+            }
+            i += 2;
+            continue;
+        }
+        if args::VALUED.contains(&text) {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    None
 }
 
 #[tokio::main]
@@ -707,16 +732,9 @@ async fn cli_render(a: &Args) {
 /// `mcp`: serve MCP on stdio, headless or over the bridge, inside the automation roots when given.
 async fn cli_mcp(a: &Args) {
     use filmcraft_automation::live;
-    if let Some(opt) = a.unknown_opt(&[
-        "--bridge",
-        "--project",
-        "--demo",
-        "--data-dir",
-        "--headless",
-        "--when-closed",
-        "--automation-read-root",
-        "--automation-write-root",
-    ]) {
+    if let Some(opt) =
+        a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed", "--automation-read-root", "--automation-write-root"])
+    {
         usage(format!("unknown mcp option `{opt}`"));
     }
     let roots = mcp_roots(a).unwrap_or_else(|e| usage(e));

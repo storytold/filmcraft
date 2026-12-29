@@ -249,7 +249,11 @@ impl FilmcraftMcp {
     /// queued exports are already active.
     fn confine_session(s: &Arc<Mutex<Session>>, roots: &Arc<AutomationRoots>) -> Result<(), AutomationError> {
         let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let pair = roots.resolved_pair();
         if g.files_confined {
+            if g.files_confined_roots.as_ref() != Some(&pair) {
+                return Err(AutomationError::BadRequest("session is already confined to different automation roots".into()));
+            }
             return Ok(());
         }
         if g.jobs.iter().any(|j| j.result.lock().unwrap_or_else(PoisonError::into_inner).is_none()) {
@@ -267,6 +271,7 @@ impl FilmcraftMcp {
         // Sources opened so far (`--project`) read through the old services: open them again.
         g.media.clear();
         g.files_confined = true;
+        g.files_confined_roots = Some(pair);
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 const MAX_PARAM_NESTING: usize = 64;
 
 /// Options that take a value (`--project p`); every other `--x` is a flag.
-const VALUED: &[&str] = &[
+pub(crate) const VALUED: &[&str] = &[
     "--project",
     "--save-as",
     "--bridge",

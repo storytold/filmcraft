@@ -103,6 +103,10 @@ impl Root {
 }
 
 impl AutomationRoots {
+    /// Canonical `(read, write)` root folders, used to verify repeated confinement requests match.
+    pub(crate) fn resolved_pair(&self) -> (Option<PathBuf>, Option<PathBuf>) {
+        (self.read.as_ref().map(|r| r.resolved.clone()), self.write.as_ref().map(|r| r.resolved.clone()))
+    }
     /// The roots `read` and `write`, which must be existing folders; `None` when neither is given
     /// (nothing is confined then).
     pub fn new(read: Option<&str>, write: Option<&str>) -> Result<Option<Self>, String> {

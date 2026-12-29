@@ -819,6 +819,18 @@ fn confining_a_session_that_autosaves_its_open_project_is_refused() {
     FilmcraftMcp::headless(Session::default()).with_roots(Some(roots)).unwrap();
 }
 
+/// Re-confining a session succeeds for the same roots and is rejected for different ones.
+#[test]
+fn reconfining_a_session_with_different_roots_is_refused() {
+    let (base_a, roots_a) = roots_base("reconfine-a");
+    let (_base_b, roots_b) = roots_base("reconfine-b");
+    let same_a = Arc::new(AutomationRoots::new(Some(&base_a.join("in").to_string_lossy()), Some(&base_a.join("out").to_string_lossy())).unwrap().unwrap());
+    let m = FilmcraftMcp::headless(Session::default()).with_roots(Some(roots_a)).unwrap();
+    let m = m.with_roots(Some(same_a)).unwrap();
+    let e = m.with_roots(Some(roots_b)).err();
+    assert!(matches!(e, Some(AutomationError::BadRequest(ref msg)) if msg.contains("different automation roots")), "{e:?}");
+}
+
 /// The app's Auto Save writes beside the open project, or over it, wherever it lives: a confined bridge goes ahead
 /// only when the app says both settings are off, and asks before every command, since they can be turned on.
 #[tokio::test]
