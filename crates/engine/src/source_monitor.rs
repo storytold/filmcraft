@@ -227,8 +227,8 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                 let list = marker_list(pr, view.media)?;
                 if id.ends_with("All") {
                     list.clear();
-                } else if let Some(first) = list.iter().position(|m| view.contains(m.start) && view.playhead_at(m.start) == cursor) {
-                    list.remove(first);
+                } else if let Some(shown) = view.marker_at(cursor) {
+                    list.retain(|m| m.id != shown);
                 }
                 Ok(())
             })?;

@@ -45,6 +45,11 @@ impl SourceView {
         self.rate.snap(t.clamp(self.start, last)).max(self.start)
     }
 
+    /// The first marker shown on the frame at `playhead`. One between two frames is on the frame before it.
+    pub fn marker_at(&self, playhead: Tick) -> Option<filmcraft_project::MarkerId> {
+        self.markers.iter().find(|m| self.rate.snap(m.start).max(self.start) == playhead).map(|m| m.id)
+    }
+
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.
     pub fn selected_range(&self) -> TimeRange {
         if self.start.0 < 0 || self.end <= self.start {

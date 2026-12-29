@@ -2167,21 +2167,67 @@ fn with_marker(clips: &[(usize, i64, i64)], (at, length): (i64, i64)) -> Sequenc
     fx.seq
 }
 
-/// The first clip runs at 200 % and the next one on its track follows; the clip on V2, on a locked track, stays.
+/// Clips as `(video track, first frame, frames)`, before and after a speed change.
+type Clips = &'static [(usize, i64, i64)];
+
+/// The sequence with the clips `after` and its marker, once it followed the clips from `before`.
+fn followed(before: &[(usize, i64, i64)], after: &[(usize, i64, i64)], marker: (i64, i64)) -> (Tick, Tick) {
+    let mut q = with_marker(after, marker);
+    markers::markers_follow_clips(&with_marker(before, marker), &mut q);
+    (q.markers[0].start, q.markers[0].duration)
+}
+
 #[test]
 fn markers_follow_their_clip_or_stay_with_it() {
-    let (before, after) = ([(0, 0, 48), (1, 48, 48), (0, 120, 48)], [(0, 0, 24), (1, 48, 48), (0, 96, 48)]);
+    // the first clip runs at 200 % and the next one on its track follows; the clip on V2, on a locked track, stays
+    let locked: (Clips, Clips) = (&[(0, 0, 48), (1, 48, 48), (0, 120, 48)], &[(0, 0, 24), (1, 48, 48), (0, 96, 48)]);
+    // the same with the locked clip over the gap between the two
+    let over_gap: (Clips, Clips) = (&[(0, 0, 48), (0, 60, 48), (1, 40, 30)], &[(0, 0, 24), (0, 36, 48), (1, 40, 30)]);
+    // a title over both clips
+    let title: (Clips, Clips) = (&[(0, 0, 48), (0, 48, 48), (1, 0, 96)], &[(0, 0, 24), (0, 24, 48), (1, 0, 96)]);
+    // two clips at one time at 400 %: the later clip moves by both
+    let stacked: (Clips, Clips) = (&[(0, 0, 48), (1, 0, 48), (0, 96, 48)], &[(0, 0, 12), (1, 0, 12), (0, 24, 48)]);
     let cases = [
-        ("the retimed clip", (24, 0), (12, 0)),
-        ("the clip that stayed", (72, 0), (72, 0)),
-        ("both ends over the clip that stayed", (60, 36), (60, 36)),
-        ("empty time before the next clip", (110, 0), (86, 0)),
-        ("the next clip", (130, 12), (106, 12)),
-        ("after the last clip", (200, 0), (176, 0)),
+        ("the retimed clip", locked, (24, 0), (12, 0)),
+        ("the clip that stayed", locked, (72, 0), (72, 0)),
+        ("both ends over the clip that stayed", locked, (60, 36), (60, 36)),
+        ("empty time before the next clip", locked, (110, 0), (86, 0)),
+        ("the next clip", locked, (130, 12), (106, 12)),
+        ("after the last clip", locked, (200, 0), (176, 0)),
+        ("from the clip that stayed to the next clip", over_gap, (50, 11), (50, 11)),
+        ("from the retimed clip to the next clip, under one that stayed", over_gap, (44, 26), (22, 24)),
+        ("under a title", title, (60, 12), (36, 12)),
+        ("a gap that closes", stacked, (60, 0), (12, 0)),
     ];
-    for (place, old, (start, length)) in cases {
-        let mut q = with_marker(&after, old);
-        markers::markers_follow_clips(&with_marker(&before, old), &mut q);
-        assert_eq!((q.markers[0].start, q.markers[0].duration), (f(start), f(length)), "{place}");
+    for (place, (before, after), marker, (start, length)) in cases {
+        assert_eq!(followed(before, after, marker), (f(start), f(length)), "{place}");
+    }
+}
+
+/// Clips on two tracks as `(track, gap before, frames, new gap before, new frames)`, turned into both sets of clips.
+fn both_layouts(clips: &[(usize, i64, i64, i64, i64)]) -> [Vec<(usize, i64, i64)>; 2] {
+    let (mut old, mut new) = ([0; 2], [0; 2]);
+    let place = |ends: &mut [i64; 2], track: usize, gap: i64, frames: i64| {
+        let start = ends[track] + gap;
+        ends[track] = start + frames;
+        (track, start, frames)
+    };
+    let (before, after) = clips
+        .iter()
+        .map(|&(track, gap, frames, new_gap, new_frames)| (place(&mut old, track, gap, frames), place(&mut new, track, new_gap, new_frames)))
+        .unzip();
+    [before, after]
+}
+
+proptest! {
+    /// However the clips moved, a marker never starts before the sequence or ends before it starts.
+    #[test]
+    fn a_marker_that_follows_clips_keeps_its_ends_in_order(
+        clips in proptest::collection::vec((0..2usize, 0..30i64, 1..60i64, 0..30i64, 1..60i64), 1..8),
+        marker in (0..300i64, 0..120i64),
+    ) {
+        let [before, after] = both_layouts(&clips);
+        let (start, duration) = followed(&before, &after, marker);
+        prop_assert!(start >= Tick::ZERO && duration >= Tick::ZERO, "{start:?} {duration:?}");
     }
 }

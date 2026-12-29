@@ -368,3 +368,32 @@ fn clearing_a_marker_keeps_the_others_on_its_frame() {
         assert_eq!(marker_starts(&s), left);
     }
 }
+
+/// A subclip that doesn't restrict trims shows its parent's whole media, but only the parent's markers in its range.
+#[test]
+fn clearing_a_source_marker_leaves_the_ones_the_monitor_does_not_show() {
+    // (restricted, last tick of the subclip after frame 100, marker, playhead, cleared)
+    let quarter = |s: &Session| Tick(s.sequence_rate().frame_duration().0 / 4);
+    let cases = [
+        ("outside the subclip's range", false, 20.5, 20, false),
+        ("inside it, between two frames", false, 40.5, 40, true),
+        ("on the part of a frame the subclip ends with", true, 100.0, 99, false),
+        ("on its last whole frame", true, 99.5, 99, true),
+    ];
+    for (place, restrict, marker, playhead, cleared) in cases {
+        let mut s = Session::default();
+        three_clips(&mut s);
+        let rate = s.sequence_rate();
+        let at = |frame: f64| rate.tick_of(frame as i64) + Tick((rate.frame_duration().0 as f64 * frame.fract()) as i64);
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        s.execute("markers.add", json!({"target": "source", "time": at(marker).0})).unwrap();
+        let end = rate.tick_of(100) + quarter(&s);
+        let made = s.execute("clip.makeSubclip", json!({"item": item.0, "start": at(30.0).0, "end": end.0, "restrictTrims": restrict})).unwrap();
+        s.execute("source.open", json!({"item": made["item"]})).unwrap();
+        s.execute("source.setPlayhead", json!({"frame": playhead})).unwrap();
+        s.execute("markers.clearCurrent", json!({"target": "source"})).unwrap();
+        let left = s.project.item(item).unwrap().as_media().unwrap().markers.len();
+        assert_eq!(left, usize::from(!cleared), "{place}");
+    }
+}
