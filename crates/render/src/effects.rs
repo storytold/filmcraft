@@ -5,7 +5,7 @@
 //! (so ½/¼ playback resolution renders the same look). Colour-grading math runs on display-encoded
 //! straight colour where artists expect it (contrast, levels, posterize), linear light elsewhere.
 
-use filmcraft_color::{GradeSpace, hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl, srgb_to_linear};
+use filmcraft_color::{ColorPipeline, Gamut, GradeSpace, hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl, srgb_to_linear};
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_time::Tick;
@@ -39,6 +39,12 @@ pub struct FxCtx<'a> {
     /// The sequence's working colour space: Color Grading grades HDR (PQ / HLG) working spaces in their
     /// own signal, normalised to HDR White ([`filmcraft_color::GradeSpace`]).
     pub working: filmcraft_color::WorkingSpace,
+}
+
+impl FxCtx<'_> {
+    pub(crate) fn default_gamut(&self) -> Gamut {
+        ColorPipeline { working: self.working, ..ColorPipeline::REC709 }.working_gamut()
+    }
 }
 
 pub(crate) fn f(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
@@ -118,6 +124,11 @@ fn median_radius(radius: f32, px_scale: f32, longest_side: usize) -> isize {
 }
 
 pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    apply_in_gamut(img, e, cx, cx.default_gamut());
+}
+
+/// Apply the effect in the enclosing sequence's actual linear compositing gamut.
+pub(crate) fn apply_in_gamut(img: &mut Image, e: &EffectInstance, cx: &FxCtx, gamut: Gamut) {
     if !e.enabled || img.w == 0 || img.h == 0 {
         return;
     }
@@ -131,7 +142,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
     match e.effect.as_str() {
         "lumetri" => lumetri(img, e, cx),
-        "screen_moire" => moire::reduce(img, e, cx),
+        "screen_moire" => moire::reduce(img, e, cx, gamut),
         "median" => {
             let r = median_radius(f(e, "radius", cx), cx.px_scale, img.w.max(img.h));
             if r > 0 {
@@ -1153,6 +1164,38 @@ mod tests {
         for (p, q) in img.px.as_chunks::<4>().0.iter().zip(before.px.as_chunks::<4>().0) {
             assert!(p.iter().all(|v| *v >= 0.0));
             assert!((luma709(p[0], p[1], p[2]) - luma709(q[0], q[1], q[2])).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn screen_moire_keeps_equal_luminance_colors_at_equal_luminance_in_bt2020() {
+        let [r, g, b] = Gamut::Bt2020.luma().map(|weight| weight as f32);
+        let luminance = |p: &[f32; 4]| r * p[0] + g * p[1] + b * p[2];
+        let mut stripes = Image::new(12, 5);
+        for (i, p) in stripes.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let d = if (i % stripes.w).is_multiple_of(2) { 0.3 } else { -0.3 };
+            *p = [0.4 + d, 0.4 - d * r / g, 0.4, 1.0];
+        }
+        let luma_only = screen_moire(&[("period", 2.0), ("luma", 100.0), ("chroma", 0.0)]);
+        let chroma_only = screen_moire(&[("luma", 0.0), ("chroma", 100.0)]);
+        for color in [
+            ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 },
+            ColorPipeline { working: filmcraft_color::WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 },
+        ] {
+            let cx = FxCtx { working: color.working, ..cx() };
+            let gamut = color.working_gamut();
+            let mut luma = stripes.clone();
+            crate::mask::apply_effect_in_gamut(&mut luma, &luma_only, &cx, gamut);
+            assert!(luma.px.iter().zip(&stripes.px).all(|(p, q)| (p - q).abs() < 1e-5));
+
+            let mut chroma = stripes.clone();
+            crate::mask::apply_effect_in_gamut(&mut chroma, &chroma_only, &cx, gamut);
+            let contrast = |img: &Image| (img.get(4, 2)[0] - img.get(5, 2)[0]).abs();
+            assert!(contrast(&chroma) < contrast(&stripes) * 0.5);
+            for (p, q) in chroma.px.as_chunks::<4>().0.iter().zip(stripes.px.as_chunks::<4>().0) {
+                assert_eq!(p[3], q[3]);
+                assert!((luminance(p) - luminance(q)).abs() < 1e-5);
+            }
         }
     }
 

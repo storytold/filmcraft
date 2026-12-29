@@ -136,12 +136,13 @@ impl FxEnv for ItemEnv<'_> {
             frame_rate: self.seq.settings.frame_rate.as_f64(),
             working: self.seq.settings.color.working,
         };
+        let gamut = self.seq.settings.color.working_gamut();
         for e in &self.item.effects {
             if std::ptr::eq(e, upto) {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                crate::mask::apply_effect_in_gamut(&mut img, e, &cx, gamut);
             }
         }
         Some(img)

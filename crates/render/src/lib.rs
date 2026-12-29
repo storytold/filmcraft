@@ -370,15 +370,16 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         working: seq.settings.color.working,
     };
     let ss = &seq.settings;
+    let gamut = ss.color.working_gamut();
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
         // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
         // the `timecode` string
         match vfx::film_time_format(e) {
             Some(display) => {
                 let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
-                mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
+                mask::apply_effect_in_gamut(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx }, gamut);
             }
-            None => mask::apply_effect(&mut adj, e, &cx),
+            None => mask::apply_effect_in_gamut(&mut adj, e, &cx, gamut),
         }
     }
     let (op, bl) = opacity_blend(item, mt);
@@ -672,11 +673,12 @@ pub(crate) fn item_layer_ex(
             frame_rate: seq.settings.frame_rate.as_f64(),
             working: seq.settings.color.working,
         };
+        let gamut = seq.settings.color.working_gamut();
         for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
             if filmcraft_media::cancel::cancelled() {
                 return None;
             }
-            mask::apply_effect(&mut layer, e, &cx);
+            mask::apply_effect_in_gamut(&mut layer, e, &cx, gamut);
         }
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
