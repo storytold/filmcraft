@@ -8,7 +8,15 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 ## 1. MCP server
 
 `filmcraft-cli mcp` serves MCP on stdio. You don't run it yourself: your MCP client starts it as a
-command, so you register the command and its arguments with the client once. It has these modes:
+command, so you register the command and its arguments with the client once.
+
+**Choose the setup that matches your binaries.** For an [installed release](#from-an-installed-release),
+use the app and CLI from the same release and read the guide at its Git tag. For example,
+[v0.21.1](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/agents.md) runs plain `mcp` in its
+own engine session without a window. It needs an explicit bridge to drive the desktop. If you built from
+source, check which checkout supplied the CLI your client launches and the app you open.
+
+These modes apply to the **current checkout**:
 
 | Mode | Command | What it drives |
 |---|---|---|
@@ -156,6 +164,20 @@ The release packages ship `filmcraft-cli` alongside the desktop app, so no build
 | Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
 | macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
+
+**v0.21.1.** Use the CLI path above as your client's command. Choose one set of arguments:
+
+- **Without a window**, use `["mcp"]`. The CLI runs the engine in process. Opening FilmCraft later
+  leaves that session separate.
+- **To drive the desktop**, follow the [v0.21.1 control setup](https://github.com/storytold/filmcraft/blob/v0.21.1/docs/control-protocol.md#desktop-control-channel)
+  to generate a fresh `FILMCRAFT_CONTROL_TOKEN` for each session. Launch FilmCraft and the MCP server
+  with the same token in their environments. Keep it out of command arguments and shared files. Start the matching desktop executable with `--control 9886` (on Windows,
+  `filmcraft.exe` beside `filmcraft-cli.exe`), then use `["mcp", "--bridge", "127.0.0.1:9886"]`
+  in the client. For the Claude examples below, append `--bridge 127.0.0.1:9886` after `mcp` for this setup.
+
+For other releases, check the matching tag's `docs/agents.md` before choosing arguments.
+The examples below register plain `mcp`. With the **current checkout**, follow
+[Setting up an MCP client](#setting-up-an-mcp-client) to enable access to the open window.
 
 ```sh
 # Windows (PowerShell), default install folder
