@@ -359,6 +359,55 @@ fn align_with_clips_aligns_every_listed_graphic_in_one_undo_step() {
     }
 }
 
+/// #7088: with the playhead on the last frame, an edit of several clips replaces the key each one has on its last
+/// tick (#4817), and a `null` coordinate stays where that frame shows it.
+#[test]
+fn an_edit_of_several_clips_on_the_last_frame_replaces_each_last_key() {
+    let mut s = demo();
+    let clips = two_placed_titles(&mut s);
+    let range = |s: &Session, clip| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        (it.start, it.end())
+    };
+    let keys = |s: &Session, clip| -> Vec<(Tick, f64, f64)> {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        let text = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap();
+        text.param("position").unwrap().keyframes.iter().filter_map(|k| Some((k.time, k.value.as_vec2()?))).map(|(t, v)| (t, v.x, v.y)).collect()
+    };
+    let (start, end) = range(&s, clips[0]);
+    assert_eq!(range(&s, clips[1]), (start, end));
+    let last_tick = end - Tick(1);
+    for (time, at) in [(start, [100, 100]), (last_tick, [400, 300])] {
+        s.execute("graphics.set", json!({"clips": clips, "layer": 0, "props": {"position": at}, "keyframe": true, "time": time.0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": last_tick.0})).unwrap();
+    let before = clips.map(|clip| keys(&s, clip));
+    let last_frame = s.sequence_rate().snap(last_tick);
+    let shown = clips.map(|clip| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        let text = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap();
+        text.vec2_at("position", it.source_time_at(last_frame))
+    });
+    for (command, params) in [
+        ("graphics.align", json!({"clips": clips, "layers": [0], "align": "left"})),
+        ("graphics.set", json!({"clips": clips, "layer": 0, "props": {"position": [null, 500]}})),
+    ] {
+        s.execute(command, params).unwrap();
+        for ((clip, before), shown) in clips.into_iter().zip(&before).zip(shown) {
+            let after = keys(&s, clip);
+            assert_eq!(after.len(), 2, "{command}: {after:?}");
+            assert_eq!(after[0], before[0], "{command}");
+            assert_ne!(after[1], before[1], "{command}");
+            if command == "graphics.set" {
+                assert!((after[1].1 - shown.x).abs() < 1e-6, "{after:?}, shown {shown:?}");
+                assert_eq!(after[1].2, 500.0);
+            }
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(clips.map(|clip| keys(&s, clip)), before, "{command}");
+    }
+}
+
 #[test]
 fn align_and_distribute_layers() {
     let mut s = demo();
@@ -938,6 +987,63 @@ mod set_with_keyframes {
         assert!(e.is_err(), "a font cannot be keyframed");
         let e = s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "keyframe": true, "props": {"nope": 1}}));
         assert!(e.is_err());
+    }
+
+    /// #4817: with the playhead on or past the clip's out point, the stopwatch and a value typed
+    /// after it key the same time (the start of the last frame), so there is one keyframe.
+    #[test]
+    fn a_value_set_after_the_stopwatch_at_the_out_point_replaces_its_key() {
+        let (mut s, clip) = ellipse();
+        let rate = s.sequence_rate();
+        let end = Tick::from_seconds_f64(2.0);
+        let effect = s.execute("graphics.list", json!({"clip": clip.0})).unwrap()["layers"][0]["effectIndex"].clone();
+        for ph in [end, end + rate.tick_of(9)] {
+            s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+            s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": "position"})).unwrap();
+            s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "props": {"position": [100, 100]}})).unwrap();
+            let (keys, _) = position(&s, clip);
+            assert_eq!(keys.len(), 1, "the edit replaces the stopwatch's key: {keys:?}");
+            assert_eq!(keys[0].1, 100.0, "{keys:?}");
+            s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": "position"})).unwrap();
+        }
+    }
+
+    /// #4817: a key saved on the clip's last tick, inside its last frame, is replaced by an edit
+    /// with the playhead on or past the out point, whichever command makes it, not joined by a
+    /// second key at the frame's start. An explicit `time` keeps its place.
+    #[test]
+    fn an_edit_at_the_out_point_replaces_a_key_saved_on_the_last_tick() {
+        let (mut s, clip) = ellipse();
+        let rate = s.sequence_rate();
+        let end = Tick::from_seconds_f64(2.0);
+        let last_tick = end - Tick(1);
+        let last = rate.snap(last_tick);
+        assert!(last < last_tick);
+        let effect = s.execute("graphics.list", json!({"clip": clip.0})).unwrap()["layers"][0]["effectIndex"].clone();
+        let key = |s: &mut Session, t: Tick| {
+            s.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": "position", "time": t.0})).unwrap();
+        };
+        key(&mut s, Tick::ZERO);
+        key(&mut s, last_tick);
+        s.state.selection = vec![clip];
+        s.execute("graphics.selectLayer", json!({"clip": clip.0, "layers": [0]})).unwrap();
+        s.execute("playhead.set", json!({"time": end.0})).unwrap();
+        let undo = s.history.undo.len();
+        for (command, params) in [
+            ("graphics.set", json!({"clip": clip.0, "layer": 0, "props": {"position": [100, 100]}})),
+            ("graphics.moveLayers", json!({"clip": clip.0, "delta": [10, 0]})),
+            ("graphics.alignFrame.left", json!({"clip": clip.0})),
+            ("graphics.nudgeRight", json!({})),
+        ] {
+            assert_eq!(s.history.undo.len(), undo);
+            s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+            let times: Vec<i64> = position(&s, clip).0.iter().map(|k| k.0).collect();
+            assert_eq!(times, vec![0, last.0], "{command}");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "time": last_tick.0, "props": {"position": [100, 100]}})).unwrap();
+        let times: Vec<i64> = position(&s, clip).0.iter().map(|k| k.0).collect();
+        assert_eq!(times, vec![0, last_tick.0], "an explicit time keeps its place");
     }
 }
 

@@ -134,7 +134,7 @@ fn play(s: &Session, seq: ItemId, mode: &str, seconds: f64) -> Run {
             let mut r = device(&mut *fill, seconds);
             r.ring_underruns = stats.underruns.load(Ordering::Relaxed);
             let min = stats.min_lead_frames.load(Ordering::Relaxed);
-            r.min_lead_ms = (min != u64::MAX).then(|| min as f64 * 1e3 / SR as f64);
+            r.min_lead_ms = (min != u64::MAX).then_some(min as f64 * 1e3 / SR as f64);
             r
         }
     }
