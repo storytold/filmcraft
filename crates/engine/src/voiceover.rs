@@ -352,7 +352,9 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
     let vo = s.prefs.voice_over.clone();
     let punch = mark_in.is_some() && mark_out.is_some_and(|o| Some(o) > mark_in);
-    let record_start = if punch { mark_in.unwrap_or_default() } else { time_p(s, p, "").unwrap_or(s.playhead()) };
+    // read even when the In mark is the start: a time in the wrong form is an error either way
+    let time = time_p(s, p, "")?;
+    let record_start = if punch { mark_in.unwrap_or_default() } else { time.unwrap_or(s.playhead()) };
     if record_start < Tick::ZERO {
         return Err(bad("audio.voiceover.start", "the record point cannot be negative"));
     }
@@ -387,7 +389,7 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.rec.is_none() {
         return Err(bad("audio.voiceover.sync", "no voice-over is recording"));
     }
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = time_p(s, p, "")?.unwrap_or(s.playhead());
     s.voiceover.input().discard();
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
@@ -439,6 +441,9 @@ pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<Stri
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let rec = s.voiceover.rec.clone().ok_or_else(|| bad("audio.voiceover.stop", "no voice-over is recording"))?;
+    // read even when the take is discarded or a retry after a failed save keeps its end: a time in
+    // the wrong form is an error either way, and the take stays
+    let time = time_p(s, p, "")?;
     if bool_p(p, "discard").unwrap_or(false) {
         s.voiceover.input().stop();
         s.voiceover.rec = None;
@@ -454,7 +459,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
     }
-    let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
+    let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time.unwrap_or(s.playhead()));
     let sr = rec.format.sample_rate.max(1) as i64;
     let c0 = rec.capture_start.to_units_floor(sr);
     let r0 = rec.record_start.to_units_floor(sr);
