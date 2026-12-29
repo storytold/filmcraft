@@ -118,7 +118,7 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         return None;
     }
     let scale = h as f32 / 1080.0;
-    let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0, h as f32);
+    let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0f32.min(h as f32), h as f32);
     let max_w = w as f32 * 0.9;
     let ts = caption_style(&style.font, &style.font_style, px);
     let mut lines: Vec<String> = Vec::new();
@@ -164,13 +164,18 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     let by1 = (top + block_h + grow).ceil();
     // Text can be wider than the frame (an unbroken imported WebVTT word, for example). Raster
     // only the visible intersection; `draw` receives the original coordinates and clips into it.
-    let (left, top) = (bx0.clamp(0.0, w as f32), by0.clamp(0.0, h as f32));
-    let (right, bottom) = (bx1.clamp(0.0, w as f32), by1.clamp(0.0, h as f32));
-    if right <= left || bottom <= top {
+    // The overlay's edges keep their own names: they used to shadow `left`/`top` above, and the
+    // lines were then laid out from `top - grow`, which raised the text and the box by the outline
+    // grow and left the bottom margin short by that much (#3363).
+    let ov_left = bx0.clamp(0.0, w as f32);
+    let ov_top = by0.clamp(0.0, h as f32);
+    let ov_right = bx1.clamp(0.0, w as f32);
+    let ov_bottom = by1.clamp(0.0, h as f32);
+    if ov_right <= ov_left || ov_bottom <= ov_top {
         return None;
     }
-    let (ox, oy) = (left as i32, top as i32);
-    let (ow, oh) = ((right - left) as usize, (bottom - top) as usize);
+    let (ox, oy) = (ov_left as i32, ov_top as i32);
+    let (ow, oh) = ((ov_right - ov_left) as usize, (ov_bottom - ov_top) as usize);
     if ow.checked_mul(oh).is_none_or(|pixels| pixels > MAX_OVERLAY_PIXELS) {
         return None;
     }
@@ -218,8 +223,13 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     Some(Overlay { x: ox, y: oy, w: ow, h: oh, px: out })
 }
 
-/// Max-filter a coverage mask with a disc of radius `r`.
-fn dilate(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+/// Upper bound on outline work for one caption: covered source pixels times disc offsets.
+/// Typical captions stay far below it (1080p text with a 3 px outline is a few million); a
+/// huge outline over a frame-sized block of text gets a thinner outline instead of stalling.
+const MAX_OUTLINE_WORK: usize = 1 << 28;
+
+/// The disc of radius `r`: `(dx, dy, weight)` with anti-aliased weights at the rim.
+fn disc(r: f32) -> Vec<(i32, i32, f32)> {
     let ri = r.ceil() as i32;
     let mut offs = Vec::new();
     for dy in -ri..=ri {
@@ -230,17 +240,36 @@ fn dilate(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
             }
         }
     }
+    offs
+}
+
+/// Max-filter a coverage mask with a disc of radius `r`.
+///
+/// Only covered pixels contribute (the disc is symmetric, so spreading each covered pixel over
+/// it gives the same maximum as gathering it at every output pixel), and the radius shrinks
+/// until covered pixels times disc offsets fit [`MAX_OUTLINE_WORK`].
+fn dilate(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+    let covered = m.iter().filter(|&&v| v > 0.0).count();
+    let mut r = r;
+    let mut offs = disc(r);
+    while r > 0.0 && covered.saturating_mul(offs.len()) > MAX_OUTLINE_WORK {
+        r = (r - 1.0).max(0.0);
+        offs = disc(r);
+    }
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let mut v = 0.0f32;
+    for sy in 0..h as i32 {
+        for sx in 0..w as i32 {
+            let v = m[sy as usize * w + sx as usize];
+            if v <= 0.0 {
+                continue;
+            }
             for &(dx, dy, wgt) in &offs {
-                let (sx, sy) = (x + dx, y + dy);
-                if sx >= 0 && sy >= 0 && sx < w as i32 && sy < h as i32 {
-                    v = v.max(m[sy as usize * w + sx as usize] * wgt);
+                let (x, y) = (sx + dx, sy + dy);
+                if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                    let o = &mut out[y as usize * w + x as usize];
+                    *o = o.max(v * wgt);
                 }
             }
-            out[y as usize * w + x as usize] = v;
         }
     }
     out
@@ -326,6 +355,46 @@ mod tests {
         }
     }
 
+    /// #3363: the box sits on the margin whatever the outline. The overlay's clipped edge used to
+    /// shadow the computed `top`, so the lines were laid out from `top - grow` and both the text and
+    /// the box rose by the outline grow. Both the text and the outline colour are transparent here,
+    /// so the box is the only thing that paints and the lowest painted row is its bottom edge.
+    #[test]
+    fn the_box_sits_on_the_margin_whatever_the_outline() {
+        for outline in [0.0f32, 2.0, 6.0] {
+            let st = CaptionStyle {
+                anchor: CaptionAnchor::Bottom,
+                margin: 0.08,
+                size: 54.0,
+                outline,
+                color: [255, 255, 255, 0],
+                outline_color: [0, 0, 0, 0],
+                background: true,
+                background_color: [0, 0, 0, 255],
+                ..Default::default()
+            };
+            let o = render_caption(&cap("Hello box"), &st, 960, 540).unwrap();
+            let last = (0..o.h).rev().find(|&row| (0..o.w).any(|col| o.px[(row * o.w + col) * 4 + 3] > 0.0)).expect("the box is painted");
+            let bottom = (o.y + last as i32) as f32 + 1.0;
+            let want = 540.0 - 0.08 * 540.0;
+            assert!((bottom - want).abs() <= 0.5, "outline {outline}: the box ends at {bottom}, the margin says {want}");
+        }
+    }
+
+    #[test]
+    fn a_frame_shorter_than_four_pixels_does_not_panic() {
+        // The shared output-size contract allows heights from one pixel, but the font-size clamp
+        // below used to take 4.0 and the frame height as its bounds and panic from one to three.
+        for h in [1usize, 2, 3] {
+            let o = render_caption(&cap("Short"), &CaptionStyle::default(), 1080, h);
+            if let Some(o) = o {
+                assert!(o.w <= 1080 && o.h <= h, "h {h}: {}x{}", o.w, o.h);
+            }
+        }
+        // Four pixels is the shortest frame that keeps the four-pixel minimum, and it still renders.
+        assert!(render_caption(&cap("Short"), &CaptionStyle::default(), 1080, 4).is_some());
+    }
+
     #[test]
     fn wraps_and_composites() {
         let long = "word ".repeat(60);
@@ -349,6 +418,61 @@ mod tests {
         let st = CaptionStyle { outline: 1_000_000.0, ..Default::default() };
         let o = render_caption(&cap("Safe"), &st, 640, 360).unwrap();
         assert!(o.w <= 640 && o.h <= 360, "{}x{}", o.w, o.h);
+    }
+
+    /// The disc max-filter `dilate` used to be: every output pixel gathers every disc offset.
+    fn reference_dilate(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+        let offs = disc(r);
+        let mut out = vec![0.0f32; w * h];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let mut v = 0.0f32;
+                for &(dx, dy, wgt) in &offs {
+                    let (sx, sy) = (x + dx, y + dy);
+                    if sx >= 0 && sy >= 0 && sx < w as i32 && sy < h as i32 {
+                        v = v.max(m[sy as usize * w + sx as usize] * wgt);
+                    }
+                }
+                out[y as usize * w + x as usize] = v;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn dilate_matches_the_gathering_max_filter() {
+        let (w, h) = (37, 23);
+        let m: Vec<f32> = (0..w * h).map(|i| if (i * 7919) % 11 < 3 { ((i % 5) as f32 + 1.0) / 5.0 } else { 0.0 }).collect();
+        for r in [0.5, 1.0, 2.3, 4.0, 9.7] {
+            assert_eq!(dilate(&m, w, h, r), reference_dilate(&m, w, h, r), "radius {r}");
+        }
+    }
+
+    #[test]
+    fn outline_work_is_bounded() {
+        // A fully covered 4K-sized mask with the largest radius would be ~10^11 disc visits.
+        let (w, h) = (3840, 2160);
+        let m = vec![1.0f32; w * h];
+        let started = std::time::Instant::now();
+        let out = dilate(&m, w, h, MAX_OUTLINE_RADIUS);
+        assert!(out.iter().all(|&v| v == 1.0));
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn outline_work_reduces_radius_for_a_mixed_mask() {
+        // 55,536 covered pixels times the r=64 disc exceeds the work cap, so the radius shrinks
+        // to roughly 39: the hole's center (50 px from its edge) stays clear, its rim does not.
+        let (w, h) = (256, 256);
+        let mut m = vec![1.0f32; w * h];
+        for y in 78..178 {
+            for x in 78..178 {
+                m[y * w + x] = 0.0;
+            }
+        }
+        let out = dilate(&m, w, h, MAX_OUTLINE_RADIUS);
+        assert_eq!(out[128 * w + 128], 0.0);
+        assert!(out[128 * w + 108] > 0.0);
     }
 
     #[test]
@@ -379,16 +503,18 @@ mod tests {
         }
     }
 
-    /// `render_caption` as it was before the caption box settings (#3354-#3358), kept verbatim
-    /// (with the SemiBold face inlined) so every new style field can prove its default leaves
-    /// existing projects pixel-identical.
+    /// A second copy of `render_caption` with the SemiBold face inlined, so an edit to the real one
+    /// that nobody mirrors breaks the identity test and has to be explained. It is not a stored
+    /// golden: both copies are code, so a defect they share is invisible here, which is how #3363
+    /// survived 240 cases. Mirrored for the caption box settings (#3354-#3358) and for the margin fix
+    /// (#3363), each time with a note saying that the difference is intended.
     #[allow(clippy::needless_range_loop)]
     fn reference_render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> Option<Overlay> {
         if w == 0 || h == 0 {
             return None;
         }
         let scale = h as f32 / 1080.0;
-        let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0, h as f32);
+        let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0f32.min(h as f32), h as f32);
         let max_w = w as f32 * 0.9;
         let family = if style.font.trim().is_empty() { filmcraft_text::fonts::DEFAULT_FAMILY } else { style.font.trim() };
         let ts = TextStyle { family: family.into(), style: "SemiBold".into(), size: px, ..Default::default() };
@@ -435,13 +561,18 @@ mod tests {
         let by1 = (top + block_h + grow).ceil();
         // Text can be wider than the frame (an unbroken imported WebVTT word, for example). Raster
         // only the visible intersection; `draw` receives the original coordinates and clips into it.
-        let (left, top) = (bx0.clamp(0.0, w as f32), by0.clamp(0.0, h as f32));
-        let (right, bottom) = (bx1.clamp(0.0, w as f32), by1.clamp(0.0, h as f32));
-        if right <= left || bottom <= top {
+        // Mirrored at #3363: the lines used to be laid out from this shadowed `top`, which raised
+        // the text and the box by the outline grow. That shift is the intended change of that fix,
+        // and this copy is here so the next edit to `render_caption` has to say so out loud.
+        let ov_left = bx0.clamp(0.0, w as f32);
+        let ov_top = by0.clamp(0.0, h as f32);
+        let ov_right = bx1.clamp(0.0, w as f32);
+        let ov_bottom = by1.clamp(0.0, h as f32);
+        if ov_right <= ov_left || ov_bottom <= ov_top {
             return None;
         }
-        let (ox, oy) = (left as i32, top as i32);
-        let (ow, oh) = ((right - left) as usize, (bottom - top) as usize);
+        let (ox, oy) = (ov_left as i32, ov_top as i32);
+        let (ow, oh) = ((ov_right - ov_left) as usize, (ov_bottom - ov_top) as usize);
         if ow.checked_mul(oh).is_none_or(|pixels| pixels > MAX_OVERLAY_PIXELS) {
             return None;
         }

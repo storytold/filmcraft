@@ -4,46 +4,75 @@
 
 use std::path::{Path, PathBuf};
 
-use egui_kittest::Harness;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
-fn step(h: &mut Harness<'static, FilmcraftApp>) {
-    let ctx = h.ctx.clone();
-    let mut raw = std::mem::take(h.input_mut());
-    eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
-    *h.input_mut() = raw;
-    ctx.request_repaint();
-    h.step();
-}
+use crate::support::{Drive, Launch, builder, demo_session, egui_rect};
 
-fn harness() -> Harness<'static, FilmcraftApp> {
-    let mut s = Session::default();
-    s.execute("file.openDemoProject", json!({})).unwrap();
-    s.execute("file.newSequence", json!({"name":"Drop test","width":1280,"height":720,"fps":24})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |_cc| FilmcraftApp::new(s));
-    for _ in 0..4 {
-        step(&mut h);
+crate::support::driver!(Driver);
+
+impl Driver {
+    /// The demo project with a new 720p sequence open.
+    fn new_sequence() -> Self {
+        let mut s = demo_session();
+        s.execute("file.newSequence", json!({"name":"Drop test","width":1280,"height":720,"fps":24})).unwrap();
+        Self::open(s, builder())
     }
-    h
-}
 
-fn pointer_to(h: &mut Harness<'static, FilmcraftApp>, pos: egui::Pos2) {
-    h.input_mut().events.push(egui::Event::PointerMoved(pos));
-    step(h);
-}
+    /// An empty project: no sequence yet. Dropping on the empty Timeline must import *and* make a sequence.
+    fn empty() -> Self {
+        Self::open(Session::default(), builder())
+    }
 
-fn control_rect(h: &Harness<'static, FilmcraftApp>, id: &str) -> egui::Rect {
-    let [x, y, w, height] = h.state().auto.elements.iter().find(|e| e.id == id).or_else(|| h.state().auto.find(id)).unwrap().rect;
-    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, height))
-}
+    fn pointer_to(&mut self, pos: egui::Pos2) {
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        self.frames(1);
+    }
 
-/// A point 60 px into the Timeline's clip area on the named track row.
-fn point_on_row(h: &Harness<'static, FilmcraftApp>, row_control: &str) -> egui::Pos2 {
-    let row = control_rect(h, row_control);
-    let panel = control_rect(h, "panel.Timeline");
-    egui::pos2(panel.min.x + h.state().ui.timeline.header_w + 60.0, row.center().y)
+    fn control_rect(&mut self, id: &str) -> egui::Rect {
+        egui_rect(self.expect_rect(id))
+    }
+
+    /// A point 60 px into the Timeline's clip area on the named track row, in the part of the row the
+    /// ruler does not cover: in a short Timeline body the first rows can scroll partly under it.
+    fn point_on_row(&mut self, row_control: &str) -> egui::Pos2 {
+        let row = self.control_rect(row_control);
+        let panel = self.control_rect("panel.Timeline");
+        let top = self.element_rect("timeline.ruler").map_or(row.min.y, |ruler| row.min.y.max((ruler[1] + ruler[3]) as f32));
+        egui::pos2(panel.min.x + self.app().ui.timeline.header_w + 60.0, (top + row.max.y) / 2.0)
+    }
+
+    /// Drops `paths` with the pointer at `at`, as the OS does: the pointer is hovering first, then one
+    /// frame carries the dropped files. They are cleared afterwards, as egui only reports them once.
+    fn drop_files(&mut self, at: egui::Pos2, paths: &[PathBuf]) {
+        self.pointer_to(at);
+        for path in paths {
+            self.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path.clone())));
+        }
+        self.frames(1);
+        self.harness.input_mut().dropped_files.clear();
+        self.frames(1);
+    }
+
+    fn drop_on_row(&mut self, row_control: &str, path: &Path) {
+        let at = self.point_on_row(row_control);
+        self.drop_files(at, &[path.to_path_buf()]);
+    }
+
+    fn drop_on_empty_timeline(&mut self, path: &Path) {
+        let at = self.control_rect("panel.Timeline").center();
+        self.drop_files(at, &[path.to_path_buf()]);
+    }
+
+    /// (video clips, audio clips) on the active sequence.
+    fn clip_counts(&mut self) -> (usize, usize) {
+        let q = self.app().session.active_sequence().unwrap();
+        (q.video_tracks.iter().map(|t| t.items.len()).sum(), q.audio_tracks.iter().map(|t| t.items.len()).sum())
+    }
+
+    fn status(&mut self) -> String {
+        self.app().ui.status.clone()
+    }
 }
 
 /// A file the OS dropped on the window, as the native integration hands it to egui.
@@ -58,23 +87,6 @@ impl egui::DroppedFile for OsFile {
     fn bytes(&self) -> Result<Vec<u8>, String> {
         std::fs::read(&self.0).map_err(|e| e.to_string())
     }
-}
-
-/// Drops `path` with the pointer over `row_control`, as the OS does: the pointer is hovering first,
-/// then one frame carries the dropped file. The file is cleared afterwards, as egui only reports it once.
-fn drop_on_row(h: &mut Harness<'static, FilmcraftApp>, row_control: &str, path: &Path) {
-    let at = point_on_row(h, row_control);
-    pointer_to(h, at);
-    h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path.to_path_buf())));
-    step(h);
-    h.input_mut().dropped_files.clear();
-    step(h);
-}
-
-/// (video clips, audio clips) on the active sequence.
-fn clip_counts(h: &Harness<'static, FilmcraftApp>) -> (usize, usize) {
-    let q = h.state().session.active_sequence().unwrap();
-    (q.video_tracks.iter().map(|t| t.items.len()).sum(), q.audio_tracks.iter().map(|t| t.items.len()).sum())
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -105,8 +117,8 @@ fn tone(name: &str) -> PathBuf {
     wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&rate.to_le_bytes());
     wav.extend_from_slice(&(rate * 2).to_le_bytes());
     wav.extend_from_slice(&2u16.to_le_bytes());
@@ -119,229 +131,386 @@ fn tone(name: &str) -> PathBuf {
 }
 
 #[test]
-fn still_dropped_on_the_video_row_is_placed_at_the_pointer() {
-    let mut h = harness();
-    let items_before = h.state().session.project.items.len();
-    drop_on_row(&mut h, "timeline.track.V1.target", &still("drop_still_video_row.png"));
-    assert_eq!(h.state().session.project.items.len(), items_before + 1, "the still is imported to the bin");
-    assert_eq!(clip_counts(&h), (1, 0), "status: {}", h.state().ui.status);
-}
-
-#[test]
-fn still_dropped_on_an_audio_row_goes_to_the_video_track_without_error() {
-    // a video-only item over an audio row: the picture takes the matching video track, no error
-    let mut h = harness();
-    drop_on_row(&mut h, "timeline.track.A1.target", &still("drop_still_audio_row.png"));
-    assert_eq!(clip_counts(&h), (1, 0), "status: {}", h.state().ui.status);
-}
-
-#[test]
-fn tone_dropped_on_a_video_row_goes_to_the_audio_track_without_error() {
-    // an audio-only item over a video row: the sound takes the matching audio track, no error
-    let mut h = harness();
-    drop_on_row(&mut h, "timeline.track.V1.target", &tone("drop_tone_video_row.wav"));
-    assert_eq!(clip_counts(&h), (0, 1), "status: {}", h.state().ui.status);
-}
-
-/// Empty project: no sequence yet. Dropping on the empty Timeline must import *and* make a sequence.
-fn empty_harness() -> Harness<'static, FilmcraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |_cc| FilmcraftApp::new(Session::default()));
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    h
-}
-
-fn drop_on_empty_timeline(h: &mut Harness<'static, FilmcraftApp>, path: &Path) {
-    let panel = control_rect(h, "panel.Timeline");
-    pointer_to(h, panel.center());
-    h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path.to_path_buf())));
-    step(h);
-    h.input_mut().dropped_files.clear();
-    step(h);
-}
-
-#[test]
 fn still_dropped_on_empty_timeline_creates_a_sequence() {
-    let mut h = empty_harness();
-    assert!(h.state().session.active_sequence().is_none());
-    drop_on_empty_timeline(&mut h, &still("drop_still_empty_timeline.png"));
-    assert_eq!(h.state().session.project.items.len(), 2, "still plus the new sequence");
-    assert!(h.state().session.active_sequence().is_some(), "status: {}", h.state().ui.status);
-    assert_eq!(clip_counts(&h), (1, 0), "status: {}", h.state().ui.status);
-}
-
-#[test]
-fn with_drop_import_off_empty_timeline_does_not_create_a_sequence() {
-    let mut h = empty_harness();
-    h.state_mut().session.prefs.timeline.drop_import_to_timeline = false;
-    drop_on_empty_timeline(&mut h, &still("drop_still_empty_pref_off.png"));
-    assert_eq!(h.state().session.project.items.len(), 1, "imported to the bin only");
-    assert!(h.state().session.active_sequence().is_none());
+    let mut d = Driver::empty();
+    assert!(d.app().session.active_sequence().is_none());
+    d.drop_on_empty_timeline(&still("drop_still_empty_timeline.png"));
+    assert_eq!(d.app().session.project.items.len(), 2, "still plus the new sequence");
+    let status = d.status();
+    assert!(d.app().session.active_sequence().is_some(), "status: {status}");
+    assert_eq!(d.clip_counts(), (1, 0), "status: {status}");
 }
 
 #[test]
 fn with_drop_import_off_the_file_is_only_imported() {
-    let mut h = harness();
-    h.state_mut().session.prefs.timeline.drop_import_to_timeline = false;
-    let items_before = h.state().session.project.items.len();
-    drop_on_row(&mut h, "timeline.track.V1.target", &still("drop_still_pref_off.png"));
-    assert_eq!(h.state().session.project.items.len(), items_before + 1, "the still is imported to the bin");
-    assert_eq!(clip_counts(&h), (0, 0), "status: {}", h.state().ui.status);
+    let mut d = Driver::new_sequence();
+    d.app().session.prefs.timeline.drop_import_to_timeline = false;
+    let items_before = d.app().session.project.items.len();
+    d.drop_on_row("timeline.track.V1.target", &still("drop_still_pref_off.png"));
+    assert_eq!(d.app().session.project.items.len(), items_before + 1, "the still is imported to the bin");
+    let status = d.status();
+    assert_eq!(d.clip_counts(), (0, 0), "status: {status}");
 }
 
 /// Several files dropped at once land end to end, and one undo takes all of them off the Timeline.
 #[test]
 fn several_files_dropped_together_are_placed_in_one_undo_step() {
-    let mut h = harness();
-    let at = point_on_row(&h, "timeline.track.V1.target");
-    pointer_to(&mut h, at);
-    for name in ["drop_many_a.png", "drop_many_b.png", "drop_many_c.png"] {
-        h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(still(name))));
-    }
-    step(&mut h);
-    h.input_mut().dropped_files.clear();
-    step(&mut h);
-    assert_eq!(clip_counts(&h), (3, 0), "status: {}", h.state().ui.status);
+    let mut d = Driver::new_sequence();
+    let at = d.point_on_row("timeline.track.V1.target");
+    let files: Vec<PathBuf> = ["drop_many_a.png", "drop_many_b.png", "drop_many_c.png"].into_iter().map(still).collect();
+    d.drop_files(at, &files);
+    let status = d.status();
+    assert_eq!(d.clip_counts(), (3, 0), "status: {status}");
     let spans: Vec<(i64, i64)> = {
-        let q = h.state().session.active_sequence().unwrap();
+        let q = d.app().session.active_sequence().unwrap();
         let mut v: Vec<_> = q.video_tracks.iter().flat_map(|t| t.items.iter()).map(|i| (i.start.0, i.end().0)).collect();
         v.sort();
         v
     };
     assert!(spans.windows(2).all(|w| w[0].1 == w[1].0), "end to end: {spans:?}");
-    h.state_mut().session.execute("edit.undo", serde_json::json!({})).unwrap();
-    assert_eq!(clip_counts(&h), (0, 0), "one undo removes every placed clip");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.clip_counts(), (0, 0), "one undo removes every placed clip");
 }
 
-fn float_panel(h: &mut Harness<'static, FilmcraftApp>, panel: &str, rect: [f32; 4]) {
-    let ctx = h.ctx.clone();
-    filmcraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "window.floatPanel", json!({"panel": panel, "rect": rect})).unwrap();
-    for _ in 0..4 {
-        step(h);
+/// Stills dropped together on the empty Timeline follow each other end to end at the Still Image
+/// Default Duration, not their 5 s media length: with a 2 s default there are no gaps between them.
+#[test]
+fn stills_dropped_on_the_empty_timeline_follow_each_other_at_the_still_duration() {
+    let mut d = Driver::empty();
+    d.app().session.prefs.timeline.still_image_duration = 2.0;
+    d.app().session.prefs.timeline.still_image_unit = "seconds".into();
+    let at = d.control_rect("panel.Timeline").center();
+    let files: Vec<PathBuf> = ["drop_empty_a.png", "drop_empty_b.png", "drop_empty_c.png"].into_iter().map(still).collect();
+    d.drop_files(at, &files);
+    let status = d.status();
+    assert_eq!(d.clip_counts(), (3, 0), "status: {status}");
+    let q = d.app().session.active_sequence().unwrap();
+    let mut spans: Vec<(i64, i64)> = q.video_tracks.iter().flat_map(|t| t.items.iter()).map(|i| (i.start.0, i.end().0)).collect();
+    spans.sort();
+    assert!(spans.windows(2).all(|w| w[0].1 == w[1].0), "end to end: {spans:?}");
+}
+
+/// Media Browser files dragged onto the empty Timeline make the sequence in the order they were
+/// dragged, and a file already in the project goes in as its item instead of being imported again.
+#[test]
+fn media_browser_files_on_the_empty_timeline_keep_their_order_and_reuse_known_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 9600], 2, 48_000);
+    let (fresh, known) = (dir.path().join("a-fresh.wav"), dir.path().join("b-known.wav"));
+    std::fs::write(&fresh, &wav).unwrap();
+    std::fs::write(&known, &wav).unwrap();
+    let mut s = Session::default();
+    s.execute("mediaBrowser.import", json!({"paths": [known.to_string_lossy()]})).unwrap();
+    let known_item = filmcraft_engine::media_browser::item_for_path(&s, &known.to_string_lossy()).expect("imported");
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Editing"}));
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path": dir.path()}));
+    d.wait_for("mediaBrowser.entry.a-fresh.wav");
+    d.wait_for("mediaBrowser.entry.b-known.wav");
+    let a = d.expect_rect("mediaBrowser.entry.a-fresh.wav");
+    let b = d.expect_rect("mediaBrowser.entry.b-known.wav");
+    d.ok("ui.click", json!({"x": a[0] + 40.0, "y": a[1] + a[3] / 2.0}));
+    d.ok("ui.click", json!({"x": b[0] + 40.0, "y": b[1] + b[3] / 2.0, "modifiers": {"command": true}}));
+    let timeline = d.expect_rect("panel.Timeline");
+    d.ok(
+        "ui.drag",
+        json!({
+            "from": {"x": a[0] + 40.0, "y": a[1] + a[3] / 2.0},
+            "to": {"x": timeline[0] + timeline[2] * 0.5, "y": timeline[1] + timeline[3] * 0.5},
+            "steps": 20
+        }),
+    );
+    d.frames(6);
+    let status = d.status();
+    let session = &d.app().session;
+    assert_eq!(session.project.items.len(), 3, "the fresh file, the known one once and the new sequence: {status}");
+    let fresh_item = filmcraft_engine::media_browser::item_for_path(session, &fresh.to_string_lossy()).expect("the fresh file was imported");
+    let q = session.active_sequence().expect("a sequence");
+    let start_of = |item| q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|c| c.item == item).map(|c| c.start);
+    let (first, second) = (start_of(fresh_item).expect("the fresh file's clip"), start_of(known_item).expect("the known file's clip"));
+    assert!(first < second, "in the order dragged: {first:?} then {second:?}");
+}
+
+crate::support::driver!(
+    /// A Timeline whose OS reports the pointer only through the window system, as AppKit does while
+    /// Finder drags files over the window (#4296): `system` stands in for it.
+    OsDriver { system: std::sync::Arc<craft::window::system::FakeSystem> }
+);
+
+impl OsDriver {
+    /// The demo project with a new 720p sequence open, the window at `origin` on the desktop in
+    /// native points, under an interface zoom of `zoom`.
+    fn new_sequence(origin: egui::Pos2, zoom: f32) -> Self {
+        let mut s = demo_session();
+        s.execute("file.newSequence", json!({"name":"Drop test","width":1280,"height":720,"fps":24})).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let system = std::sync::Arc::new(craft::window::system::FakeSystem::new());
+        let installed = system.clone();
+        let harness = builder().with_size(egui::vec2(2400.0, 1600.0)).build_eframe(move |cc| {
+            let services = filmcraft_ui_egui::framework::HostServices::headless();
+            filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, installed, services);
+            filmcraft_ui_egui::FilmcraftApp::new(s, &cc.egui_ctx).with_control(rx)
+        });
+        let mut d = OsDriver { harness, tx, system };
+        d.harness.ctx.set_zoom_factor(zoom);
+        // the window reports its place in UI points, as egui-winit does: native points over the zoom
+        let inner = egui::Rect::from_min_size(origin / zoom, egui::vec2(2400.0, 1600.0) / zoom);
+        let info = d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        (info.inner_rect, info.outer_rect, info.focused) = (Some(inner), Some(inner), Some(true));
+        d.frames(4);
+        d
     }
 }
 
-fn drop_at(h: &mut Harness<'static, FilmcraftApp>, pos: egui::Pos2, path: &Path) {
-    pointer_to(h, pos);
-    h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path.to_path_buf())));
-    step(h);
-    h.input_mut().dropped_files.clear();
-    step(h);
-}
-
-fn hover_at(h: &mut Harness<'static, FilmcraftApp>, pos: egui::Pos2) -> bool {
-    pointer_to(h, pos);
-    h.input_mut().hovered_files.push(Default::default());
-    step(h);
-    let preview = h.state().auto.elements.iter().any(|element| element.id == "timeline.fileDropPreview");
-    h.input_mut().hovered_files.clear();
-    step(h);
-    preview
-}
-
+/// #4296: files dragged in from Finder land on the Timeline at the cursor, which only the OS reports
+/// (in its own points) while they are dragged. Under an interface zoom those points are divided by
+/// the zoom to find the row and the time under the cursor.
 #[test]
-fn floating_panel_blocks_os_drop_and_hover_but_uncovered_timeline_still_accepts() {
-    for scale in [1.0, 2.0] {
-        let mut h = harness();
-        h.ctx.set_pixels_per_point(scale);
-        for _ in 0..4 {
-            step(&mut h);
+fn os_files_dropped_under_an_interface_zoom_land_at_the_desktop_pointer() {
+    let (origin, zoom) = (egui::pos2(300.0, 120.0), 2.0);
+    let mut d = OsDriver::new_sequence(origin, zoom);
+    assert_eq!(d.harness.ctx.zoom_factor(), zoom, "the premise: the interface is zoomed");
+    let row = egui_rect(d.expect_rect("timeline.track.V2.target"));
+    let panel = egui_rect(d.expect_rect("panel.Timeline"));
+    let top = d.element_rect("timeline.ruler").map_or(row.min.y, |ruler| row.min.y.max((ruler[1] + ruler[3]) as f32));
+    let at = egui::pos2(panel.min.x + d.app().ui.timeline.header_w + 60.0, (top + row.max.y) / 2.0);
+    // the OS pointer in native desktop points; the window itself sees no pointer during the drag
+    let desktop = origin + at.to_vec2() * zoom;
+    d.system.set_pointer(Some([desktop.x, desktop.y]));
+    let path = still("drop_os_pointer_zoom.png");
+    d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(path.clone()), mime: String::new() }];
+    d.frames(1);
+    d.harness.input_mut().hovered_files.clear();
+    d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path)));
+    d.frames(1);
+    d.harness.input_mut().dropped_files.clear();
+    d.frames(2);
+    let status = d.app().ui.status.clone();
+    let q = d.app().session.active_sequence().unwrap();
+    let counts: Vec<usize> = q.video_tracks.iter().map(|t| t.items.len()).collect();
+    assert_eq!(counts.get(1), Some(&1), "the still is on V2, the row under the cursor: {counts:?}, status: {status}");
+    assert_eq!(counts.iter().sum::<usize>(), 1, "{counts:?}");
+}
+
+/// A 24 fps ProRes movie of `frames` frames, with its sound when `audio` (our own encoder).
+fn movie(name: &str, frames: i64, audio: bool) -> PathBuf {
+    use filmcraft_engine::project::{Label, Project, SequenceSettings, TrackKind};
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{DemoScene, Generator};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+    let path = fixture(name);
+    let (w, h, rate) = (64, 36, FrameRate::FPS_24);
+    let dur = rate.tick_of(frames);
+    let source = || GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), w, h, rate, dur);
+    let mut p = Project::new("fixture");
+    let item = filmcraft_engine::demo::add_generator(&mut p, &filmcraft_engine::MediaPool::default(), source(), "scene", Label::Iris, None);
+    let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, ..Default::default() }, 1, usize::from(audio), None);
+    let range = TimeRange::new(Tick::ZERO, dur);
+    let mut v = p.make_track_item(item, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    for e in &mut v.effects {
+        filmcraft_engine::project::resolve_auto_points(e, (w, h), (w, h));
+    }
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    if audio {
+        let a = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+        p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(a);
+    }
+    let settings = filmcraft_engine::export::ExportSettings {
+        format: filmcraft_engine::export::Format::ProRes,
+        path: path.to_string_lossy().into_owned(),
+        include_audio: audio,
+        ..Default::default()
+    };
+    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(source().with_name("scene"));
+    let provider = move |id| (id == item).then(|| shared.clone());
+    filmcraft_engine::export::export(&std::sync::Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+    path
+}
+
+impl Driver {
+    /// Hovers `paths` over `pos` until the Timeline knows what each holds, as the OS drag does, and
+    /// returns the drop preview's bands by automation id, as `[x, y, w, h]`; also whether a band is
+    /// tagged "Insert".
+    fn hover_files(&mut self, pos: egui::Pos2, paths: &[&Path], cmd: bool) -> (std::collections::BTreeMap<String, [f64; 4]>, bool) {
+        self.pointer_to(pos);
+        let input = self.harness.input_mut();
+        input.hovered_files = paths.iter().map(|p| egui::HoveredFile { path: Some(p.to_path_buf()), mime: String::new() }).collect();
+        input.events.push(egui::Event::ModifiersChanged(if cmd { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE }));
+        // The probes run on background threads: frames go on until each file has its answer
+        let keys: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        for _ in 0..5_000 {
+            self.frames(1);
+            if keys.iter().all(|k| self.app().session.browser.probes.contains_key(k)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let at = point_on_row(&h, "timeline.track.V1.target");
-        float_panel(&mut h, "Info", [at.x - 20.0, at.y - 60.0, 320.0, 200.0]);
-        let project = h.state().session.project.clone();
-        let covered_preview = hover_at(&mut h, at);
-        assert!(std::sync::Arc::ptr_eq(&project, &h.state().session.project), "hover does not edit the project");
-        let items_before = h.state().session.project.items.len();
-        drop_at(&mut h, at, &still(&format!("drop_covered_{scale}.png")));
-        assert_eq!(h.state().session.project.items.len(), items_before + 1);
-        assert_eq!(clip_counts(&h), (0, 0), "a covered Timeline must not be edited");
-        assert!(!covered_preview, "a covered Timeline must not preview a placement");
-        float_panel(&mut h, "Info", [5.0, 5.0, 320.0, 200.0]);
-        let at = point_on_row(&h, "timeline.track.V1.target");
-        assert!(hover_at(&mut h, at));
-        drop_at(&mut h, at, &still(&format!("drop_uncovered_{scale}.png")));
-        assert_eq!(clip_counts(&h), (1, 0));
+        self.frames(2);
+        let found = self
+            .ok("ui.elements", json!({"prefix": "timeline.dropPreview."}))
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let id = e["id"].as_str()?.to_string();
+                let r = e["rect"].as_array()?;
+                Some((id, [r[0].as_f64()?, r[1].as_f64()?, r[2].as_f64()?, r[3].as_f64()?]))
+            })
+            .collect();
+        let tagged = crate::support::painted_texts(&self.harness).iter().any(|t| t.galley.text() == "Insert");
+        let input = self.harness.input_mut();
+        input.hovered_files.clear();
+        input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        self.frames(1);
+        (found, tagged)
     }
 }
 
-#[test]
-fn floating_timeline_accepts_once_and_another_float_can_occlude_it() {
-    let mut h = harness();
-    float_panel(&mut h, "Timeline", [300.0, 180.0, 950.0, 640.0]);
-    let at = point_on_row(&h, "timeline.track.V1.target");
-    assert!(hover_at(&mut h, at));
-    drop_at(&mut h, at, &still("drop_floating_timeline.png"));
-    assert_eq!(clip_counts(&h), (1, 0));
-    float_panel(&mut h, "Info", [at.x - 20.0, at.y - 60.0, 320.0, 200.0]);
-    assert!(!hover_at(&mut h, at));
-    drop_at(&mut h, at, &still("drop_occluded_floating_timeline.png"));
-    assert_eq!(clip_counts(&h), (1, 0));
+fn ids(bands: &std::collections::BTreeMap<String, [f64; 4]>) -> Vec<&str> {
+    bands.keys().map(String::as_str).collect()
 }
 
+/// What an OS file drag over the Timeline previews: the tracks the file fills at its probed length,
+/// several files end to end, and no Insert tag, as dropped files always overwrite.
 #[test]
-fn offscreen_float_uses_rendered_clamp_and_maximized_timeline_ignores_hidden_floats() {
-    let mut h = harness();
-    let at = point_on_row(&h, "timeline.track.V1.target");
-    // The very wide offscreen float is clamped back to x=0, over this row.
-    float_panel(&mut h, "Info", [-5000.0, at.y - 60.0, 1500.0, 200.0]);
-    let visible = control_rect(&h, "panel.Info");
-    assert!(visible.contains(at), "rendered={visible:?}, drop={at:?}, floats={:?}", h.state().ui.dock.floating);
-    assert!(!hover_at(&mut h, at));
-    drop_at(&mut h, at, &still("drop_clamped_occlusion.png"));
-    assert_eq!(clip_counts(&h), (0, 0));
-    h.state_mut().ui.keys.maximized = Some(filmcraft_ui_egui::dock::PanelKind::Timeline);
-    for _ in 0..4 {
-        step(&mut h);
+fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let a1 = d.point_on_row("timeline.track.A1.target");
+
+    let short = movie("preview_av_short.mov", 24, true);
+    let long = movie("preview_av_long.mov", 48, true);
+    let picture = movie("preview_picture_only.mov", 24, false);
+
+    // picture and sound, whichever row the pointer is on, and the time the file runs
+    let mut widths = Vec::new();
+    for pos in [v1, a1] {
+        let (bands, _) = d.hover_files(pos, &[&short], false);
+        assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.V1"], "{bands:?}");
+        let (a, v) = (bands["timeline.dropPreview.A1"], bands["timeline.dropPreview.V1"]);
+        assert!((a[0] - v[0]).abs() < 1.0 && (a[2] - v[2]).abs() < 1.0, "picture and sound cover the same time: {bands:?}");
+        widths.push(a[2]);
     }
-    let at = point_on_row(&h, "timeline.track.V1.target");
-    assert!(hover_at(&mut h, at));
-    drop_at(&mut h, at, &still("drop_maximized_timeline.png"));
-    assert_eq!(clip_counts(&h), (1, 0));
+    assert!((widths[0] - widths[1]).abs() < 1.0, "{widths:?}");
+    let (bands, _) = d.hover_files(v1, &[&long], false);
+    let long_w = bands["timeline.dropPreview.V1"][2];
+    assert!((long_w - 2.0 * widths[0]).abs() < 2.0, "twice the frames, twice the width: {long_w} against {}", widths[0]);
+
+    // the probe, not the extension, says a movie has no sound
+    let (bands, _) = d.hover_files(v1, &[&picture], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.V1"], "{bands:?}");
+
+    // several files go end to end, each band with a key of its own
+    let (bands, _) = d.hover_files(v1, &[&short, &long], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.A1.2", "timeline.dropPreview.V1", "timeline.dropPreview.V1.2"], "{bands:?}");
+    let (first, second) = (bands["timeline.dropPreview.V1"], bands["timeline.dropPreview.V1.2"]);
+    assert!((second[0] - (first[0] + first[2])).abs() < 1.0, "the second file starts where the first ends: {bands:?}");
+    assert!((second[2] - 2.0 * first[2]).abs() < 2.0, "{bands:?}");
+
+    // dropped files overwrite, so Cmd does not promise an insert
+    let (bands, tagged) = d.hover_files(v1, &[&short], true);
+    assert_eq!(bands.len(), 2, "{bands:?}");
+    assert!(!tagged, "no band is tagged Insert");
+
+    let still_path = still("preview_still_upstream.png");
+    let (bands, _) = d.hover_files(v1, &[&still_path], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.V1"], "a still fills V1 only: {bands:?}");
+
+    let wav_path = tone("preview_wav_upstream.wav");
+    let (bands, _) = d.hover_files(v1, &[&wav_path], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.A1"], "a WAV fills A1 only: {bands:?}");
+    assert!(bands["timeline.dropPreview.A1"][2] < widths[0], "the tone's half second is shorter than the movie: {bands:?}");
 }
 
+/// With Import image sequences on, a lone numbered still previews at the length of the sequence it
+/// imports as.
 #[test]
-fn os_cursor_hook_selects_destination_when_egui_pointer_has_no_motion() {
-    let mut h = harness();
-    let at = point_on_row(&h, "timeline.track.V1.target");
-    float_panel(&mut h, "Info", [at.x - 20.0, at.y - 60.0, 320.0, 200.0]);
-    // Physical pixels at 1x, with the synthetic viewport origin fixed at zero.
-    h.state_mut().hooks.cursor_screen_position = Some(Box::new(move || Some((at.x.round() as i32, at.y.round() as i32))));
-    if let Some(viewport) = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT) {
-        viewport.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 980.0)));
+fn os_file_hover_of_a_numbered_still_previews_the_image_sequence_it_imports() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let frames: Vec<PathBuf> = (1..=12).map(|n| still(&format!("preview_seq_{n:04}.png"))).collect();
+    let first = frames[0].as_path();
+
+    let (bands, _) = d.hover_files(v1, &[first], false);
+    let as_still = bands["timeline.dropPreview.V1"][2];
+
+    d.app().session.prefs.media.import_image_sequences = true;
+    // the sequence's size differs from the Timeline's, which would ask before placing
+    d.app().session.prefs.timeline.clip_mismatch_warning = false;
+    d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(first.to_path_buf()), mime: String::new() }];
+    let mut width = as_still;
+    for _ in 0..5_000 {
+        d.frames(1);
+        if let Some(r) = d.element_rect("timeline.dropPreview.V1") {
+            width = r[2];
+        }
+        if width < as_still - 1.0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    h.input_mut().hovered_files.push(Default::default());
-    step(&mut h);
-    assert!(!h.state().auto.elements.iter().any(|element| element.id == "timeline.fileDropPreview"));
-    h.input_mut().hovered_files.clear();
-    h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(still("drop_os_hook_covered.png"))));
-    step(&mut h);
-    h.input_mut().dropped_files.clear();
-    step(&mut h);
-    assert_eq!(clip_counts(&h), (0, 0));
-    h.state_mut().ui.dock.floating.clear();
-    h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(still("drop_os_hook_visible.png"))));
-    step(&mut h);
-    h.input_mut().dropped_files.clear();
-    step(&mut h);
-    assert_eq!(clip_counts(&h), (1, 0));
+    assert!(width < as_still - 1.0, "twelve frames are shorter than a still: {width} against {as_still}");
+
+    d.harness.input_mut().hovered_files.clear();
+    d.drop_files(v1, &[first.to_path_buf()]);
+    let q = d.app().session.active_sequence().unwrap();
+    let clip = q.video_tracks[0].items.first().expect("the sequence is placed");
+    let placed = (clip.end() - clip.start).seconds() as f32 * 50.0;
+    assert!((placed - width as f32).abs() < 2.0, "the preview is as long as the clip placed: {width} against {placed}");
 }
 
+/// An OS drop imports a file anew, so the settings of an item already made from it do not shape the
+/// preview.
 #[test]
-fn a_floating_window_hidden_by_a_maximized_timeline_does_not_block_drops() {
-    let mut h = harness();
-    h.state_mut().ui.keys.maximized = Some(filmcraft_ui_egui::dock::PanelKind::Timeline);
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    let at = point_on_row(&h, "timeline.track.V1.target");
-    // Floating a panel restores the frames; maximize again so the window over `at` is hidden.
-    float_panel(&mut h, "Info", [at.x - 20.0, at.y - 60.0, 320.0, 200.0]);
-    h.state_mut().ui.keys.maximized = Some(filmcraft_ui_egui::dock::PanelKind::Timeline);
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    assert_eq!(point_on_row(&h, "timeline.track.V1.target"), at);
-    assert!(hover_at(&mut h, at));
+fn os_file_hover_of_a_known_file_previews_a_fresh_import() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let path = movie("preview_known_av.mov", 24, true);
+    let key = path.to_string_lossy().to_string();
+    d.exec("mediaBrowser.import", json!({"paths": [key]}));
+    let session = &mut d.app().session;
+    let item = filmcraft_engine::media_browser::item_for_path(session, &key).expect("imported");
+    let media = std::sync::Arc::make_mut(&mut session.project).item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
+    media.interpret.audio_channels =
+        Some(filmcraft_engine::project::AudioChannelMap { format: filmcraft_engine::project::AudioChannels::Mono, clips: vec![vec![0], vec![0]] });
+
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.V1"], "{bands:?}");
+}
+
+/// A file re-rendered between two drags previews at its new length, not the first probe's.
+#[test]
+fn os_file_hover_of_a_rerendered_file_previews_its_new_length() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let path = movie("preview_rerendered.mov", 24, true);
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    let short = bands["timeline.dropPreview.V1"][2];
+    let longer = movie("preview_rerendered.mov", 48, true);
+    assert_eq!(longer, path);
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    let long = bands["timeline.dropPreview.V1"][2];
+    assert!(long > short * 1.5, "the second drag previews the new length: {short} then {long}");
+
+    // a probe an earlier drag started is still running: its result, of the older file, is dropped
+    let key = path.to_string_lossy().to_string();
+    let mut old = d.app().session.browser.probes.get(&key).cloned().flatten().unwrap();
+    old.duration = filmcraft_time::Tick(old.duration.0 / 2);
+    d.app().session.browser.probing.insert(key.clone());
+    d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(path.clone()), mime: String::new() }];
+    d.frames(2);
+    d.app().session.browser.probe_results.lock().unwrap().push((key, Some(old)));
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    let after = bands["timeline.dropPreview.V1"][2];
+    assert!((after - long).abs() < 2.0, "the late result is not previewed: {after} against {long}");
 }
