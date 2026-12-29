@@ -404,7 +404,7 @@ fn grading_keeps_its_interchange_name() {
 /// #6495: FCP7 XML and FCPXML carry Color Grading's tone values, which the reference grades with
 /// its own curves: a Color Grading read from them takes those curves (`reference_tone`), and
 /// exporting one with the older curves (saved before, or from a built-in look) and a tone control
-/// in use says that it will look different. A new instance, a disabled one, one whose section is
+/// in use warns about the change. A new SDR instance, a disabled one, one whose section is
 /// switched off and one whose tone controls are all 0 export without that warning.
 #[test]
 fn color_grading_tone_curves_through_xml() {
@@ -470,6 +470,37 @@ fn color_grading_tone_curves_through_xml() {
         for format in [Format::Fcp7Xml, Format::Fcpxml] {
             let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
             assert_eq!(warns(&rep), enabled, "{format:?}: nested placement enabled {enabled}: {rep}");
+        }
+    }
+}
+
+/// #6495: HDR uses the older curves even on new grades. XML imports them in SDR.
+#[test]
+fn xml_warns_for_new_tone_controls_in_their_own_hdr_sequence() {
+    use filmcraft_color::WorkingSpace::{Rec709, Rec2100Hlg, Rec2100Pq};
+
+    let (mut p, root) = rich_project();
+    let placement = &mut p.sequence_mut(root).unwrap().video_tracks[1].items[0];
+    placement.enabled = true;
+    let nested = placement.item;
+    let mut grade = filmcraft_project::find_effect("lumetri").unwrap().instance();
+    grade.params.insert("exposure".into(), Param::new(ParamValue::Float(1.0)));
+    p.sequence_mut(nested).unwrap().video_tracks[0].items[0].effects.push(grade);
+    let warns = |rep: &filmcraft_interchange::Report| rep.warnings().any(|w| w.message.contains("older tone curves"));
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        for working in [Rec2100Pq, Rec2100Hlg] {
+            p.sequence_mut(nested).unwrap().settings.color.working = working;
+            let (bytes, rep) = export(&p, nested, format, &ExportOptions::default()).unwrap();
+            assert!(warns(&rep), "{format:?} exported {working:?} silently");
+            let (imp, _) = import(&bytes, format, None).unwrap();
+            assert_eq!(imp.project.sequence(only_seq(&imp)).unwrap().settings.color.working, Rec709);
+            p.sequence_mut(root).unwrap().settings.color.working = Rec709;
+            let (_, rep) = export(&p, root, format, &ExportOptions::default()).unwrap();
+            assert!(warns(&rep), "{format:?} missed nested {working:?}");
+            p.sequence_mut(root).unwrap().settings.color.working = working;
+            p.sequence_mut(nested).unwrap().settings.color.working = Rec709;
+            let (_, rep) = export(&p, root, format, &ExportOptions::default()).unwrap();
+            assert!(!warns(&rep), "{format:?} warned for an SDR grade in an HDR parent");
         }
     }
 }

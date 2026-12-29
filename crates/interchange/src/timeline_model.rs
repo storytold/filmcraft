@@ -1011,9 +1011,9 @@ fn export_shared(
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
+    warn_older_tone_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
-    warn_older_tone_curves(&project, shared::ItemId(seq.0), report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1102,34 +1102,30 @@ fn read_reference_tones(project: &mut film::Project) {
     }
 }
 
-/// The values FCP7 XML and FCPXML carry are read with the reference's tone curves, by other
-/// applications and by FilmCraft (see [`read_reference_tones`]). A Color Grading instance without
-/// `REFERENCE_TONE` (saved before FilmCraft took those curves, or made from a built-in look, which
-/// keeps the curves it was designed with) that is on and has a tone control in use therefore looks
-/// different there; the values can't be converted, so say so. Disabled instances, switched-off
-/// Basic Correction and Creative sections and controls that are 0 throughout don't count, and
-/// neither does a nested sequence that no enabled clip of the picture under `root` shows.
-fn warn_older_tone_curves(project: &shared::Project, root: shared::ItemId, report: &mut crate::Report) {
-    let section_on = |e: &shared::EffectInstance, id: &str| !matches!(e.params.get(id).map(|p| &p.value), Some(shared::ParamValue::Bool(false)));
-    let in_use = |e: &shared::EffectInstance, id: &str| {
+/// XML carries the control values but loses the curve choice. Check the original sequence
+/// before conversion to the shared model, which lacks the working space. In PQ and HLG the
+/// renderer uses the older curves even with `REFERENCE_TONE`. On import the sequence is SDR
+/// and [`read_reference_tones`] enables the new curves. Follow only visible nested placements.
+fn warn_older_tone_curves(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
+    let section_on = |e: &film::EffectInstance, id: &str| !matches!(e.params.get(id).map(|p| &p.value), Some(film::ParamValue::Bool(false)));
+    let in_use = |e: &film::EffectInstance, id: &str| {
         e.params.get(id).is_some_and(|p| {
             if p.keyframes.is_empty() {
-                matches!(p.value, shared::ParamValue::Float(v) if v != 0.0)
+                matches!(p.value, film::ParamValue::Float(v) if v != 0.0)
             } else {
-                p.keyframes.iter().any(|k| !matches!(k.value, shared::ParamValue::Float(v) if v == 0.0))
+                p.keyframes.iter().any(|k| !matches!(k.value, film::ParamValue::Float(v) if v == 0.0))
             }
         })
     };
-    let older_grade = |e: &shared::EffectInstance| {
+    let older_grade = |e: &film::EffectInstance, hdr: bool| {
         e.enabled
             && film::effect::has_reference_tone(&e.effect)
-            && !matches!(e.params.get(film::effect::REFERENCE_TONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)))
+            && (hdr || e.param(film::effect::REFERENCE_TONE).and_then(|p| p.value.as_bool()) != Some(true))
             && film::effect::TONE_PARAMS.iter().any(|id| {
                 let section = if *id == "faded_film" { "creative_on" } else { "basic_on" };
                 section_on(e, section) && in_use(e, id)
             })
     };
-    let mut older = false;
     let mut pending = vec![root];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(id) = pending.pop() {
@@ -1137,20 +1133,21 @@ fn warn_older_tone_curves(project: &shared::Project, root: shared::ItemId, repor
             continue;
         }
         match project.items.get(&id).map(|item| &item.kind) {
-            Some(shared::ItemKind::Sequence(seq)) => {
+            Some(film::ItemKind::Sequence(seq)) => {
+                let hdr = seq.settings.color.working.is_hdr();
                 for clip in seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.items).filter(|it| it.enabled) {
-                    older |= clip.effects.iter().any(older_grade);
+                    if clip.effects.iter().any(|e| older_grade(e, hdr)) {
+                        report.warn(
+                            "Color Grading uses older tone curves in HDR sequences, some saved projects and some built-in looks. This format keeps only the values, so these clips may look different when opened in SDR.",
+                        );
+                        return;
+                    }
                     pending.push(clip.item);
                 }
             }
-            Some(shared::ItemKind::Subclip { parent, .. }) => pending.push(*parent),
+            Some(film::ItemKind::Subclip { parent, .. }) => pending.push(*parent),
             _ => {}
         }
-    }
-    if older {
-        report.warn(
-            "Color Grading with the older tone curves (from a project saved before FilmCraft changed them, or from a built-in look) renders Exposure, Contrast, Highlights, Shadows, Whites, Blacks and Faded Film with those curves. This format keeps only the values, so those clips look different when the file is opened, in FilmCraft or in other applications.",
-        );
     }
 }
 
