@@ -103,6 +103,7 @@ mod tools_panel_ui;
 mod track_color_ui;
 mod track_select_drag_ui;
 mod transcribe_background_ui;
+mod transcript_ai_ui;
 mod transcript_export_ui;
 mod transcript_ui;
 mod transform_handles_ui;

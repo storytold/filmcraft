@@ -768,6 +768,10 @@ pub struct UiState {
     /// Text panel ▸ Search: the project-wide source transcript query.
     #[serde(default)]
     pub project_transcript_query: String,
+    /// Text panel ▸ Transcript & Search: transient local AI review drawers, inline speaker rename,
+    /// and semantic search state.
+    #[serde(skip)]
+    pub transcript_ai: TranscriptAiUi,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -949,6 +953,7 @@ impl Default for UiState {
             graphics_search: String::new(),
             transcript_search: String::new(),
             project_transcript_query: String::new(),
+            transcript_ai: TranscriptAiUi::default(),
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),
@@ -1362,4 +1367,40 @@ impl Default for TranscriptExportChoice {
     fn default() -> Self {
         Self { format: None, timecodes: false, speakers: true }
     }
+}
+
+/// Which local AI review drawer is open inside Text ▸ Transcript.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranscriptAiDrawer {
+    #[default]
+    None,
+    Retakes,
+    RoughCut,
+    Chapters,
+}
+
+/// Transient UI state for local AI Text-Based Editing drawers, inline speaker rename, and
+/// semantic transcript search.
+#[derive(Clone, Debug, Default)]
+pub struct TranscriptAiUi {
+    pub drawer: TranscriptAiDrawer,
+    pub speaker_rename: Option<(String, String)>,
+    pub retake_groups: Vec<filmcraft_edit::transcript_ai::RetakeGroup>,
+    pub retake_saved_secs: f64,
+    pub retake_backend: String,
+    pub rough_cut_prompt: String,
+    pub rough_cut_target_secs: String,
+    pub rough_cut_name: String,
+    pub rough_cut_spans: Vec<filmcraft_edit::transcript_ai::RoughCutSpan>,
+    pub rough_cut_snippets: Vec<(String, f64)>,
+    pub rough_cut_total_secs: f64,
+    pub chapters: Vec<filmcraft_edit::transcript_ai::ChapterProposal>,
+    pub summary_headline: String,
+    pub summary_text: String,
+    pub summary_bullets: Vec<String>,
+    pub semantic_search_enabled: bool,
+    pub semantic_last_query: String,
+    pub semantic_embedder: String,
+    pub semantic_hits: Vec<filmcraft_engine::transcript_ai::SemanticHit>,
+    pub last_message: String,
 }

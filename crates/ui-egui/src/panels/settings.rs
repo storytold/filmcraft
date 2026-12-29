@@ -676,48 +676,83 @@ impl<'a> SettingsModel<'a> {
         false
     }
 
-    /// The chosen speech model on this computer, with a way to remove it (G19).
+    /// Local AI & Speech Model Manager (G19): shows active hardware acceleration (GPU/CPU),
+    /// selected ASR model details, optional auxiliary speech models (VAD, forced aligner, neural
+    /// diarizer), and local LLM/embedding status with one-click download/remove controls.
     fn speech_model_info(&mut self, ui: &mut Ui) -> bool {
         let id = choice_text(get(&self.draft.values, "mediaAnalysis.whisperModel"));
         let busy = filmcraft_engine::transcript::downloading(&id);
         let generation = filmcraft_engine::transcript::models_generation();
         let info = &mut self.draft.speech_model_info;
-        // look again when the choice changes, a download of it starts, or the models on disk changed (a download ended or
-        // a model was removed, here or by automation)
         if info["model"].as_str() != Some(id.as_str()) || info["busy"].as_bool() != Some(busy) || info["generation"].as_u64() != Some(generation) {
             *info = match (filmcraft_engine::transcript::model_status(&id), filmcraft_engine::transcript::model_leftovers(&id)) {
                 (Some((m, _, complete)), Some((bytes, any))) => {
-                    json!({"model": id, "name": m.name, "bytes": bytes, "any": any, "complete": complete, "busy": busy, "generation": generation})
+                    json!({
+                        "model": id,
+                        "name": m.name,
+                        "bytes": bytes,
+                        "totalBytes": m.size(),
+                        "ramMb": m.resources.ram_mb,
+                        "vramMb": m.resources.vram_mb,
+                        "speed": m.resources.speed_hint,
+                        "license": m.spdx_license,
+                        "any": any,
+                        "complete": complete,
+                        "busy": busy,
+                        "generation": generation,
+                    })
                 }
                 _ => json!({"model": id, "busy": busy, "generation": generation}),
             };
         }
+        // Hardware acceleration badge (CUDA / Metal / CPU fallback).
+        let compute = filmcraft_engine::transcript::compute_probe();
+        text_line(ui, &format!("Hardware acceleration: {} ({})", compute.active.label(), compute.device_label));
+
         let Some(name) = info["name"].as_str().map(str::to_string) else { return false };
-        // everything Remove would delete, partial downloads included
         let bytes = info["bytes"].as_u64().unwrap_or(0);
+        let total_bytes = info["totalBytes"].as_u64().unwrap_or(0);
+        let ram_mb = info["ramMb"].as_u64().unwrap_or(0);
+        let vram_mb = info["vramMb"].as_u64().unwrap_or(0);
+        let speed = info["speed"].as_str().unwrap_or("");
+        let license = info["license"].as_str().unwrap_or("");
         let any = info["any"].as_bool() == Some(true);
-        let text = match (any, info["complete"].as_bool() == Some(true)) {
-            (false, _) => tlf!("{model} is not downloaded. Transcribe asks before downloading it.", model = name),
-            (true, true) => tlf!("{model} is downloaded ({size}).", model = name, size = mb(bytes)),
-            (true, false) => tlf!("Part of {model} is downloaded ({size}).", model = name, size = mb(bytes)),
+        let complete = info["complete"].as_bool() == Some(true);
+        let text = match (any, complete) {
+            (false, _) => format!("{name} — Not downloaded ({} download · ~{ram_mb} MB RAM / {vram_mb} MB VRAM · {speed} · {license})", mb(total_bytes)),
+            (true, true) => format!("{name} — Installed ({} · ~{ram_mb} MB RAM / {vram_mb} MB VRAM · {speed} · {license})", mb(bytes)),
+            (true, false) => format!("Part of {name} is downloaded ({} of {}).", mb(bytes), mb(total_bytes)),
         };
         text_line(ui, &text);
-        if !any {
-            return false;
-        }
-        // two steps: the files take a new download to get back
+
         let confirming = info["confirm"].as_bool() == Some(true);
-        let (mut remove, mut keep) = (false, false);
+        let can_dl = filmcraft_engine::transcript::download_available();
+        let (mut download, mut remove, mut keep) = (false, false, false);
         craft::ui::form::Field::new(UiLabel::from(tl!("Downloaded speech model").to_string())).show(ui, |ui, _| {
             craft::ui::layout_components::Row::new().show(ui, |ui, _| {
-                let label = if confirming { tlf!("Remove {model}, {size}", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
-                remove = Button::new(UiLabel::from(label)).enabled(!busy).automation_key("settings.mediaAnalysis.removeSpeechModel").show(ui).clicked();
-                if confirming {
-                    keep = Button::new(UiLabel::from(tl!("Keep").to_string())).automation_key("settings.mediaAnalysis.keepSpeechModel").show(ui).clicked();
+                if !complete {
+                    download = Button::new(UiLabel::from(if busy { "Downloading…".to_string() } else { format!("Download ({})", mb(total_bytes)) }))
+                        .enabled(!busy && can_dl)
+                        .automation_key("settings.mediaAnalysis.downloadSpeechModel")
+                        .show(ui)
+                        .clicked();
+                }
+                if any {
+                    let label = if confirming { tlf!("Remove {model}, {size}", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
+                    remove = Button::new(UiLabel::from(label)).enabled(!busy).automation_key("settings.mediaAnalysis.removeSpeechModel").show(ui).clicked();
+                    if confirming {
+                        keep = Button::new(UiLabel::from(tl!("Keep").to_string())).automation_key("settings.mediaAnalysis.keepSpeechModel").show(ui).clicked();
+                    }
                 }
             });
         });
-        if remove && !confirming {
+        if download {
+            self.draft.message = match self.app.session.execute("transcript.downloadModel", json!({"model": id, "wait": false})) {
+                Ok(_) => format!("Started downloading {name}."),
+                Err(e) => e.to_string(),
+            };
+            self.draft.speech_model_info = Value::Null;
+        } else if remove && !confirming {
             self.draft.speech_model_info["confirm"] = json!(true);
         } else if remove {
             self.draft.message = match self.app.session.execute("transcript.removeModel", json!({"model": id})) {
@@ -728,6 +763,75 @@ impl<'a> SettingsModel<'a> {
         } else if keep {
             self.draft.speech_model_info["confirm"] = json!(false);
         }
+
+        // Auxiliary speech models (Silero VAD v5, Qwen3-ForcedAligner, ECAPA-TDNN Diarizer).
+        let mut aux_download: Option<&'static str> = None;
+        let mut aux_remove: Option<&'static str> = None;
+        for aux in filmcraft_engine::transcript::auxiliary_models() {
+            let aux_busy = filmcraft_engine::transcript::downloading(aux.id);
+            let installed = filmcraft_engine::transcript::model_status(aux.id).is_some_and(|(_, _, c)| c);
+            let status_str = if installed { "Installed" } else if aux_busy { "Downloading…" } else { "Not downloaded" };
+            let summary = format!("{} ({} · {} · {})", aux.name, mb(aux.size()), aux.spdx_license, status_str);
+            craft::ui::form::Field::new(UiLabel::from(summary)).show(ui, |ui, _| {
+                craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+                    if !installed {
+                        if Button::new(UiLabel::from("Download".to_string()))
+                            .enabled(!aux_busy && can_dl)
+                            .automation_key(format!("settings.mediaAnalysis.download.{}", aux.id))
+                            .show(ui)
+                            .clicked()
+                        {
+                            aux_download = Some(aux.id);
+                        }
+                    } else if Button::new(UiLabel::from("Remove".to_string()))
+                        .enabled(!aux_busy)
+                        .automation_key(format!("settings.mediaAnalysis.remove.{}", aux.id))
+                        .show(ui)
+                        .clicked()
+                    {
+                        aux_remove = Some(aux.id);
+                    }
+                });
+            });
+        }
+        if let Some(aux_id) = aux_download {
+            self.draft.message = match self.app.session.execute("transcript.downloadModel", json!({"model": aux_id, "wait": false})) {
+                Ok(_) => format!("Started downloading {aux_id}."),
+                Err(e) => e.to_string(),
+            };
+        }
+        if let Some(aux_id) = aux_remove {
+            self.draft.message = match self.app.session.execute("transcript.removeModel", json!({"model": aux_id})) {
+                Ok(_) => format!("Removed {aux_id}."),
+                Err(e) => e.to_string(),
+            };
+        }
+
+        // Local AI LLM & Embedding summary + loopback check.
+        let llm_id = choice_text(get(&self.draft.values, "mediaAnalysis.aiLlmModel"));
+        if let Some(m) = filmcraft_engine::transcript_ai::llm_model(&llm_id) {
+            let installed = filmcraft_engine::transcript_ai::ai_models_dir().is_some_and(|d| d.join(m.file).is_file());
+            let state = if installed { "Installed" } else { "Not downloaded (using instant local heuristic fallback)" };
+            text_line(ui, &format!("Local LLM: {} ({} MiB · >={:.0} GB RAM · {} · {state})", m.name, m.size_mb, m.min_ram_gb, m.license));
+        }
+        let emb_id = choice_text(get(&self.draft.values, "mediaAnalysis.aiEmbeddingModel"));
+        if let Some(e) = filmcraft_engine::transcript_ai::embedding_model(&emb_id) {
+            let installed = filmcraft_engine::transcript_ai::ai_models_dir()
+                .is_some_and(|d| e.files.iter().all(|f| d.join(e.id).join(f.name).is_file()));
+            let state = if installed { "Installed" } else { "Not downloaded (using zero-download n-gram embedder)" };
+            text_line(ui, &format!("Semantic embeddings: {} ({} MiB · {} · {state})", e.name, e.size_mb, e.license));
+        }
+        if get(&self.draft.values, "mediaAnalysis.aiLocalhostEnabled").as_bool() == Some(true) {
+            let url = get(&self.draft.values, "mediaAnalysis.aiLocalhostUrl").as_str().unwrap_or("");
+            let valid = filmcraft_engine::transcript_ai::is_loopback_url(url);
+            let msg = if valid {
+                format!("Localhost AI endpoint verified loopback-only ({url}).")
+            } else {
+                format!("Blocked: `{url}` is not a loopback address (only 127.0.0.1, ::1, or localhost allowed).")
+            };
+            text_line(ui, &msg);
+        }
+
         if !self.draft.message.is_empty() {
             let message = self.draft.message.clone();
             text_line(ui, &message);

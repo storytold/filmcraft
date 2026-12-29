@@ -229,18 +229,88 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("text-search"));
     clamp_query(&mut app.ui.project_transcript_query);
     let mut open: Option<Value> = None;
+    let mut semantic_jump: Option<(i64, usize, usize)> = None;
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Search"), BarKind::Tool).show(ui, |ui, _| {
             // Select Find Box focuses the shown tab's search field by the Text panel's find key.
             let mut field = TextField::search(tl!("Search all source transcripts"), Bind::bound(&mut app.ui.project_transcript_query))
-                .placeholder(tl!("Search"))
+                .placeholder(if app.ui.transcript_ai.semantic_search_enabled { "Search by meaning / concept…" } else { tl!("Search") })
                 .automation_key("text.search.query");
             if let Some(key) = crate::panels::keyboard::find_key(PanelKind::Text) {
                 field = field.doc_key(key);
             }
             field.show(ui);
+            craft::ui::choice::Checkbox::new(Bind::bound(&mut app.ui.transcript_ai.semantic_search_enabled))
+                .label("Semantic (AI)")
+                .automation_key("text.search.semantic")
+                .show(ui);
         });
         clamp_query(&mut app.ui.project_transcript_query);
+
+        if app.ui.transcript_ai.semantic_search_enabled {
+            let query = app.ui.project_transcript_query.trim().to_string();
+            if query != app.ui.transcript_ai.semantic_last_query {
+                app.ui.transcript_ai.semantic_last_query = query.clone();
+                if query.is_empty() {
+                    app.ui.transcript_ai.semantic_hits.clear();
+                    app.ui.transcript_ai.semantic_embedder.clear();
+                } else if let Ok(v) = app.session.execute("transcript.semanticSearch", json!({"query": query, "limit": 25})) {
+                    app.ui.transcript_ai.semantic_embedder = v["embedder"].as_str().unwrap_or("local").to_string();
+                    app.ui.transcript_ai.semantic_hits = serde_json::from_value(v["hits"].clone()).unwrap_or_default();
+                }
+            }
+            let status_line = if query.is_empty() {
+                "Search the active sequence transcript by topic or meaning (100% local).".to_string()
+            } else {
+                format!(
+                    "{} semantic match(es) · embedder: {}",
+                    app.ui.transcript_ai.semantic_hits.len(),
+                    if app.ui.transcript_ai.semantic_embedder.is_empty() { "local" } else { &app.ui.transcript_ai.semantic_embedder }
+                )
+            };
+            Bar::new(tl!("Search status"), BarKind::Status).show(ui, |ui, _| {
+                Text::new(status_line.clone()).show(ui);
+            });
+            let rate = app.session.sequence_rate();
+            let df = app.session.active_sequence().is_some_and(|seq| seq.settings.drop_frame);
+            let hits = app.ui.transcript_ai.semantic_hits.clone();
+            let indices: Vec<usize> = (0..hits.len()).collect();
+            let source = keyed(&indices, |index| *index);
+            let mut shown = None;
+            Stack::new().fill().pad(Pad::Control).show(ui, |ui, _| {
+                Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
+                    shown = Some(List::new("Semantic search results").select(SelectMode::Single).striped(true).empty("No matching topics.").show_items(
+                        ui,
+                        &source,
+                        &mut |index, icx| {
+                            let Some(hit) = hits.get(*index) else { return ListRow::spacer() };
+                            let tc = |t| format_time(filmcraft_time::Tick(t), rate, df, TimeDisplay::Timecode, 48_000);
+                            let pct = (hit.score * 100.0).round() as u32;
+                            let sp = hit.speaker.as_deref().unwrap_or("Speaker");
+                            ListRow::new(hit.snippet.clone())
+                                .accessible_name(format!("{}% · {} · {} · {}", pct, sp, tc(hit.start_tick), hit.snippet))
+                                .automation_key(format!("text.search.semanticResult.{index}"))
+                                .striped(icx.row.striped)
+                                .lead_column(LeadColumn::new("00:00:00:00").time(tc(hit.start_tick)).text(format!("{pct}% · {sp}")))
+                        },
+                    ));
+                });
+            });
+            if let Some(out) = shown {
+                for event in crate::panels::without_key_moves(ui.ctx(), &out.shown, out.events) {
+                    let index = match event {
+                        CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+                        CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(key),
+                        _ => None,
+                    };
+                    if let Some(hit) = index.and_then(|i| hits.get(i)) {
+                        semantic_jump = Some((hit.start_tick, hit.start_word, hit.end_word));
+                    }
+                }
+            }
+            return;
+        }
+
         let busy = app.media_search.update(&app.session.project, &app.ui.project_transcript_query);
         if busy {
             if app.media_search.stepping() {
@@ -300,6 +370,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             }
         }
     });
+    if let Some((tick, from_w, to_w)) = semantic_jump {
+        app.session.set_playhead(filmcraft_time::Tick(tick));
+        app.ui.transcript_sel = Some((from_w, to_w));
+        let _ = app.session.execute("transcript.select", json!({"from": from_w, "to": to_w}));
+    }
     if let Some(params) = open {
         match app.session.execute("transcript.openSearchResult", params) {
             Ok(_) => app.show_panel(PanelKind::Source),
