@@ -448,7 +448,7 @@ mod tests {
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
         let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
-        item.effects = vec![new_text_layer("one", Default::default(), 100.0), new_text_layer("two", Default::default(), 100.0)];
+        item.effects = vec![new_text_layer("one", Default::default(), 100.0), new_text_layer("two", Default::default(), 100.0)].into();
         assert!(item.effects.iter().all(|e| filmcraft_project::gtemplate::layer_uid(e) == 0));
         p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
         let loaded = decode(&encode(&p, false)).expect("an old project still opens");

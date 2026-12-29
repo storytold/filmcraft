@@ -657,7 +657,7 @@ mod tests {
             enabled: true,
             link: None,
             group: None,
-            effects: Vec::new(),
+            effects: Default::default(),
             markers: Vec::new(),
             gain_db: 0.0,
             frame_hold: None,
@@ -719,7 +719,7 @@ mod tests {
             let mut it = clip(1.0, false);
             it.id = ClipId(10_000 + n);
             it.start = Tick(n as i64 * 4000);
-            it.effects = filmcraft_project::effect::intrinsic_audio();
+            it.effects = filmcraft_project::effect::intrinsic_audio().into();
             track.items.push(it);
         }
         let mut app = FilmcraftApp::new(s, &egui::Context::default());

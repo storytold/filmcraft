@@ -781,7 +781,7 @@ mod tests {
             enabled: true,
             link: None,
             group: None,
-            effects: intrinsic_audio(),
+            effects: intrinsic_audio().into(),
             markers: vec![],
             gain_db: 0.0,
             frame_hold: None,

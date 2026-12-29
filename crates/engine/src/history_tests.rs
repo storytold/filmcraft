@@ -182,3 +182,48 @@ fn history_commands_ignore_unexpected_parameters() {
         assert_eq!(s.execute("history.list", json!({})).unwrap(), json!({"undo": [], "redo": []}), "{p}");
     }
 }
+
+/// Every undo step keeps the project from before its edit. In a long sequence the clips' effects
+/// are nearly all of it, so a step must share those of the clips the edit left alone: copies of
+/// all of them took more than a gigabyte after 200 edits of 1,500 clips.
+#[test]
+fn an_undo_step_shares_the_effects_of_the_clips_it_left_alone() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    let lists = |p: &filmcraft_project::Project| -> std::collections::BTreeMap<u64, *const filmcraft_project::EffectInstance> {
+        p.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| q.all_tracks()).flat_map(|t| t.items.iter()).map(|i| (i.id.0, i.effects.as_ptr())).collect()
+    };
+    for (id, params) in [
+        ("effects.setParam", json!({"clip": clip.0, "effect": "motion", "param": "scale", "value": 80.0})),
+        ("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "position"})),
+        ("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})),
+        ("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "deltaFrames": -3})),
+        ("timeline.slip", json!({"clip": clip.0, "deltaFrames": 1})),
+        ("captions.newTrack", json!({"format": "Subtitle"})),
+        ("captions.add", json!({"text": "Hello", "seconds": 1.0})),
+        ("graphics.newText", json!({"text": "Title", "seconds": 1.0})),
+        ("timeline.delete", json!({"clips": [clip.0], "ripple": false})),
+    ] {
+        let steps = s.history.undo.len();
+        s.execute(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(s.history.undo.len(), steps + 1, "{id}");
+        let (before, now) = (lists(&s.history.undo[steps].1), lists(&s.project));
+        assert!(before.len() > 5, "{id}: {}", before.len());
+        for (c, list) in &before {
+            if *c != clip.0
+                && let Some(kept) = now.get(c)
+            {
+                assert_eq!(list, kept, "{id} copied the effects of clip {c}");
+            }
+        }
+    }
+    // a changed clip has a list of its own: undo brings the old one back
+    let changed = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let of = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items[0].effects.clone();
+    let old = of(&s);
+    s.execute("effects.setParam", json!({"clip": changed.0, "effect": "motion", "param": "scale", "value": 33.0})).unwrap();
+    assert_ne!(of(&s), old);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(of(&s), old);
+}

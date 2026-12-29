@@ -1102,7 +1102,7 @@ pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
                         for (k, l) in new.layers.iter().enumerate() {
                             fx.insert(at + k, l.clone());
                         }
-                        t.effects = fx;
+                        t.effects = fx.into();
                         t.graphic = new.meta.clone().map(Box::new);
                     }
                 }

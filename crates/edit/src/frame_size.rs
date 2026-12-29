@@ -102,7 +102,7 @@ mod tests {
             enabled: true,
             link: None,
             group: None,
-            effects: vec![motion],
+            effects: vec![motion].into(),
             markers: vec![],
             gain_db: 0.0,
             frame_hold: None,

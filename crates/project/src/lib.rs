@@ -60,6 +60,7 @@ macro_rules! id_type {
     };
 }
 
+mod clip_effects;
 mod item;
 mod label;
 mod sequence;
@@ -68,6 +69,7 @@ mod source;
 mod track;
 mod view;
 
+pub use clip_effects::ClipEffects;
 pub use item::{
     AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, FileRecord, FileStamp, Interpretation, ItemKind, MediaClip, MediaContent, MediaIdentity, MediaRef,
     ProjectItem,
@@ -537,7 +539,7 @@ impl Project {
             enabled: true,
             link: None,
             group: None,
-            effects,
+            effects: effects.into(),
             markers: Vec::new(),
             gain_db: 0.0,
             frame_hold: None,
