@@ -222,8 +222,13 @@ fn both_modes_keep_the_selected_range_and_language() {
         assert_eq!(calls.iter().map(|(_, samples)| samples).sum::<usize>(), expected, "{mode} reads the selected 25 minutes once: {calls:?}");
         let words = &d.app().session.project.transcripts[&item].words;
         assert_eq!(words.len(), parts, "{mode}");
-        let first = words[0].start.seconds();
-        assert!((first - RANGE_MINUTES.0 * 60.0).abs() < 0.01, "{mode} starts where the range starts: {first}");
+        // each part's word belongs where that part's audio starts: after the range's start and the parts read before it
+        let mut want = RANGE_MINUTES.0 * 60.0;
+        for (part, (word, (_, samples))) in words.iter().zip(&calls).enumerate() {
+            let start = word.start.seconds();
+            assert!((start - want).abs() < 0.01, "{mode}: the word of part {part} starts at {start}, not {want}: {calls:?}");
+            want += *samples as f64 / RATE as f64;
+        }
         assert!(words.iter().all(|word| word.end.seconds() <= RANGE_MINUTES.1 * 60.0), "{mode} stays inside the range");
     }
 }
