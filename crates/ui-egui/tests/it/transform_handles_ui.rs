@@ -780,6 +780,69 @@ fn double_click_picks_the_top_picture_after_corner_pin() {
     }
 }
 
+/// A graphic's picture is its visible layers (#7364): a double click on the empty rest of its frame selects the Motion
+/// of the clip below, or nothing, and one on a shape selects the graphic's own Motion, also after Corner Pin moved it.
+#[test]
+fn a_double_click_beside_a_graphics_layers_goes_through_it() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    let shape = json!({"shape": "rectangle", "position": [480, 270], "size": [240, 160], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape)["clip"].as_u64().unwrap();
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    // Which of the two a double click leaves selected, with nothing selected before.
+    let double_click = |d: &mut Driver, x: f64, y: f64| {
+        d.exec("timeline.select", json!({"clips": []}));
+        d.exec("effects.select", json!({"none": true}));
+        d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
+        d.frames(30);
+        d.harness.state().session.state.selection.iter().map(|clip| clip.0).filter(|clip| [graphic, video].contains(clip)).collect::<Vec<_>>()
+    };
+    assert_eq!(double_click(&mut d, 0.22, 0.22), [graphic], "on the shape");
+    assert_eq!(double_click(&mut d, 0.75, 0.75), [video], "beside it");
+    assert_eq!(d.selected_effect(), json!({"clip": video, "effect": "motion", "instance": 0}));
+
+    let set = |d: &mut Driver, effect: &str, param: &str, value: Value| {
+        d.exec("effects.setParam", json!({"clip": graphic, "effect": effect, "param": param, "value": value}));
+        d.frames(3);
+    };
+    assert_eq!(double_click(&mut d, 0.35, 0.22), [video], "72 px right of the shape");
+    set(&mut d, "graphic_shape", "background_size", json!(100.0));
+    set(&mut d, "graphic_shape", "background", json!(true));
+    assert_eq!(double_click(&mut d, 0.35, 0.22), [graphic], "on the shape's background");
+    set(&mut d, "graphic_shape", "background", json!(false));
+
+    d.exec("graphics.setRoll", json!({"clip": graphic, "mode": "roll", "startOffScreen": true}));
+    let start = d.harness.state().session.playhead().0;
+    d.exec("playhead.set", json!({"time": start + filmcraft_time::TICKS_PER_SECOND / 2}));
+    d.frames(3);
+    let rolling = [0.45, 0.55, 0.65, 0.75, 0.85, 0.95].map(|y| double_click(&mut d, 0.22, y));
+    assert!(rolling.contains(&vec![graphic]) && rolling.contains(&vec![video]), "on the shape halfway its roll, and beside it: {rolling:?}");
+    d.exec("graphics.setRoll", json!({"clip": graphic, "mode": "off"}));
+    d.exec("playhead.set", json!({"time": start}));
+
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "gaussian_blur"}));
+    d.frames(3);
+    assert_eq!(double_click(&mut d, 0.75, 0.75), [video], "beside a blurred shape");
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "horizontal_flip"}));
+    d.frames(3);
+    assert_eq!(double_click(&mut d, 0.78, 0.22), [graphic], "on the flipped shape");
+    d.exec("edit.undo", json!({}));
+
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "corner_pin"}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_left", "value": [960.0, 540.0]}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_right", "value": [1920.0, 540.0]}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "lower_left", "value": [960.0, 1080.0]}));
+    d.frames(3);
+    assert_eq!(double_click(&mut d, 0.62, 0.62), [graphic], "on the shape in its pinned place");
+    assert_eq!(double_click(&mut d, 0.9, 0.9), [video], "beside it in the pinned frame");
+
+    d.exec("timeline.select", json!({"clips": [video]}));
+    d.exec("clip.enable", json!({"clips": [video]}));
+    d.frames(3);
+    assert_eq!(double_click(&mut d, 0.9, 0.9), Vec::<u64>::new(), "with no picture below");
+}
+
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the
 /// picture; dragging one moves only that corner, and dragging inside the outline moves all four,
 /// each drag in one undo step (#776).
