@@ -38,6 +38,17 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Logo Cutout in older projects
+
+Logo Cutout has a Keep Logo Colors switch, off in a new effect, which works together with Remove
+Fringe and without Invert. With it on, the parts the matte leaves solid keep their own colours and
+partly transparent pixels lose only their share of the background. An edge pixel that the matte
+leaves solid keeps the background mixed into it, so a narrow edge can show a rim of the old
+background.
+
+An effect saved before the switch has no such setting and counts as off, so its picture does not
+change. Effect Controls shows the switch turned off. The project schema is unchanged.
+
 ### Light Leaks in older projects
 
 New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.

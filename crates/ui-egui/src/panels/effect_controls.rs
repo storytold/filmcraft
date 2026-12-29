@@ -126,10 +126,10 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
     let mut selected = it.clone();
-    // Show the new controls on old gradients without rewriting the saved clip. The
+    // Show the new controls on old gradients and Logo Cutouts without rewriting the saved clip. The
     // first edit stores the parameter through effects.setParam or toggleAnimation.
     for e in &mut selected.effects {
-        if e.effect == "vr_color_gradients"
+        if matches!(e.effect.as_str(), "vr_color_gradients" | "logo_cutout")
             && let Some(def) = e.def()
         {
             for pd in &def.params {
