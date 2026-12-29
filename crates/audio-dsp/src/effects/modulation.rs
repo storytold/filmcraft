@@ -376,32 +376,15 @@ impl AnalogDelay {
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch],
             lp: vec![OnePole::default(); ch],
-            // Placeholders, replaced by `seed()` below (time keeps its 100 ms ramp).
-            time: Smoothed::with_ms(0.0, sample_rate, 100.0),
-            dry: sm(0.0),
+            time: Smoothed::with_ms(1.0, sample_rate, 100.0),
+            dry: sm(1.0),
             wet: sm(0.0),
             fb: sm(0.0),
             drive: sm(1.0),
             spread: sm(0.0),
         };
-        s.seed();
-        // Set the new targets without snapping: the smoothers stay at the old
-        // seeds and configured() ramps from them to the instance's values.
-        s.apply_params(false);
+        s.apply_params(true);
         s
-    }
-
-    /// Restart the smoothers from the pre-#6342 defaults (dry 100, wet 40, delay 250 ms,
-    /// feedback 40, trash 0), as on main, keeping the current targets. `reset()` calls
-    /// this so a reset instance ramps exactly as a freshly constructed one, instead of
-    /// snapping to the new targets.
-    fn seed(&mut self) {
-        self.time.reseed(250.0 * 0.001 * self.sr);
-        self.dry.reseed(1.0);
-        self.wet.reseed(0.4);
-        self.fb.reseed(0.4);
-        self.drive.reseed(1.0);
-        self.spread.reseed(0.0);
     }
 
     fn apply_params(&mut self, snap: bool) {
@@ -424,10 +407,9 @@ impl AudioEffect for AnalogDelay {
     fn reset(&mut self) {
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.lp.iter_mut().for_each(OnePole::reset);
-        // Restore the initial state: restart from the old seeds and ramp to the
-        // current targets, exactly as a fresh instance does.
-        self.seed();
-        self.apply_params(false);
+        for s in [&mut self.time, &mut self.dry, &mut self.wet, &mut self.fb, &mut self.drive, &mut self.spread] {
+            s.snap();
+        }
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
@@ -505,32 +487,13 @@ impl MultitapDelay {
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch * TAPS],
-            // Placeholders, replaced by `seed()` below.
             time: [tm(), tm(), tm(), tm()],
             fb: [sm(0.0), sm(0.0), sm(0.0), sm(0.0)],
             level: [sm(0.0), sm(0.0), sm(0.0), sm(0.0)],
             mix: sm(0.0),
         };
-        s.seed();
-        // Set the new targets without snapping: the smoothers stay at the old
-        // seeds and configured() ramps from them to the instance's values.
-        s.apply_params(false);
+        s.apply_params(true);
         s
-    }
-
-    /// Restart the smoothers from the pre-#6342 defaults (delays 250/500/750/1000 ms,
-    /// levels -6/-9/-12/-15 dB, mix 50%), as on main, keeping the current targets.
-    /// `reset()` calls this so a reset instance ramps exactly as a freshly
-    /// constructed one, instead of snapping to the new targets.
-    fn seed(&mut self) {
-        for (k, ms) in [250.0, 500.0, 750.0, 1000.0].into_iter().enumerate() {
-            self.time[k].reseed(ms * 0.001 * self.sr);
-        }
-        for (k, db) in [-6.0, -9.0, -12.0, -15.0].into_iter().enumerate() {
-            self.fb[k].reseed(0.0);
-            self.level[k].reseed(db_to_gain(db));
-        }
-        self.mix.reseed(0.5);
     }
 
     fn apply_params(&mut self, snap: bool) {
@@ -560,10 +523,7 @@ impl AudioEffect for MultitapDelay {
     param_plumbing!("multitap_delay");
     fn reset(&mut self) {
         self.lines.iter_mut().for_each(DelayLine::reset);
-        // Restore the initial state: restart from the old seeds and ramp to the
-        // current targets, exactly as a fresh instance does.
-        self.seed();
-        self.apply_params(false);
+        self.snap();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);

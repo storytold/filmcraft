@@ -1867,19 +1867,26 @@ fn sparse_saved_analog_delay_keeps_its_old_look_through_commands_and_reset() {
     let mut s = demo();
     let seq = s.state.active_sequence.unwrap();
     let sparse_analog_delay = |s: &mut Session, c: ClipId| {
-        s.execute("effects.apply", json!({"clips": [c.0], "effect": "analog_delay"})).unwrap();
+        let result = s.execute("effects.apply", json!({"clips": [c.0], "effect": "analog_delay"})).unwrap();
+        let applied = result["applied"].as_array().unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0]["clip"], c.0);
+        assert_eq!(applied[0]["effect"], "analog_delay");
+        let index = applied[0]["index"].as_u64().unwrap() as usize;
         let p = std::sync::Arc::make_mut(&mut s.project);
         let q = p.sequence_mut(seq).unwrap();
         let (_, it) = q.find_item_mut(c).unwrap();
-        let e = it.effects.iter_mut().find(|e| e.effect == "analog_delay").unwrap();
+        let e = &mut it.effects[index];
+        assert_eq!(e.f64_at("delay", Tick::ZERO), 200.0, "fresh effect");
         // dry was saved explicitly by the user; the rest were left alone, as an instance saved
         // before #6342 carries them
         e.params.insert("dry".to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(80.0)));
         for f in ["wet", "delay", "feedback", "trash"] {
             e.params.remove(f);
         }
+        index
     };
-    let first = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let first = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
     sparse_analog_delay(&mut s, first);
     // reload the project the way a save and open does
     let reopened: filmcraft_project::Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
@@ -1900,11 +1907,11 @@ fn sparse_saved_analog_delay_keeps_its_old_look_through_commands_and_reset() {
     // an explicitly saved field seeds its own value
     s.execute("effects.toggleAnimation", json!({"clip": first.0, "effect": "analog_delay", "param": "dry"})).unwrap();
     let dry = s.active_sequence().unwrap().find_item(first).unwrap().1.effect("analog_delay").unwrap().param("dry").unwrap().clone();
+    assert!(dry.is_animated());
     assert!(dry.keyframes.iter().all(|k| k.value.as_f64() == Some(80.0)), "the saved 80 survives the toggle: {:?}", dry.keyframes);
     // Reset on an untouched sparse instance leaves the omitted fields at the old look
-    let second = s.active_sequence().unwrap().video_tracks[0].items[1].id;
-    sparse_analog_delay(&mut s, second);
-    let idx = s.active_sequence().unwrap().find_item(second).unwrap().1.effects.iter().position(|e| e.effect == "analog_delay").unwrap();
+    let second = s.active_sequence().unwrap().audio_tracks[0].items[1].id;
+    let idx = sparse_analog_delay(&mut s, second);
     s.execute("effects.reset", json!({"clip": second.0, "index": idx})).unwrap();
     let e = s.active_sequence().unwrap().find_item(second).unwrap().1.effect("analog_delay").unwrap().clone();
     assert_eq!(e.f64_at("delay", Tick::ZERO), 250.0, "an omitted field keeps its old look on Reset");

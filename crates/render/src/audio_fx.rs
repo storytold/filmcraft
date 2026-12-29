@@ -26,6 +26,25 @@ pub(crate) struct Mapping {
     pub(crate) apply: fn(&mut dyn AudioEffect, &EffectInstance, Tick),
 }
 
+impl Mapping {
+    /// Start a fresh clip or mixer chain at the same delay settings as before #6342.
+    /// Pre-roll can read real audio on a seek, so even the ramp to a saved target
+    /// matters. Keep that compatibility policy here. A DSP reset still takes effect
+    /// immediately, including when a caller sets its parameters before the first block.
+    pub(crate) fn create(&self, effect: &EffectInstance, sr: u32, width: usize) -> Option<Box<dyn AudioEffect>> {
+        let mut dsp = filmcraft_audio_dsp::create_effect(self.dsp, sr as f32, width)?;
+        if matches!(self.dsp, "analog_delay" | "multitap_delay") {
+            for p in &effect.def()?.params {
+                if let Some(value) = effect.missing_value(p).as_f64() {
+                    set_if_changed(dsp.as_mut(), p.id, value as f32);
+                }
+            }
+            dsp.reset();
+        }
+        Some(dsp)
+    }
+}
+
 fn ignore(_: bool) {}
 
 fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
@@ -295,7 +314,7 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
     let m = mapping(&e.effect)?;
-    let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
+    let mut d = m.create(e, sample_rate, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
 }
@@ -436,8 +455,8 @@ pub(crate) fn process_for_source(
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
             let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
+            for (e, m) in &act {
+                if let Some(d) = m.create(e, sr, width) {
                     fx.push(d);
                 }
             }
@@ -795,13 +814,19 @@ mod tests {
             let new = filmcraft_project::find_effect(id).unwrap().instance();
             let mut saved = new.clone();
             let mut explicit = new.clone();
-            for (k, v) in fields {
+            for &(k, v) in &fields {
                 saved.params.remove(k);
                 explicit.params.insert(k.into(), Param::new(Float(v)));
             }
+            if id != "bandpass" {
+                let dsp = configured(&saved, Tick::ZERO, 48000).unwrap();
+                for (key, value) in fields {
+                    assert_eq!(dsp.param(key), Some(value as f32), "{id}.{key}");
+                }
+            }
             let kept = render(&saved);
             if id == "analog_delay" {
-                // First block: the constructor seeds the old dry 100%, so the first sample is
+                // First block: the renderer seeds the old dry 100%, so the first sample is
                 // the dry input before the ramp toward the saved value. Past the 100 ms ramp
                 // and before the first echo: only the dry signal.
                 assert_eq!(kept[0], 0.5, "the first sample starts from the old dry setting");
