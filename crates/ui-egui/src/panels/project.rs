@@ -736,15 +736,18 @@ fn zoom_slider(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, x: f32, sw:
 /// Ends a Zoom drag that [`zoom_slider`] is not drawn for, because the footer has no room for the
 /// slider (#4586): the size the drag reached is saved as a release does, or with Escape the drag
 /// keeps the size it started from. A drag still under the pointer (the slider drags with any
-/// button) is left alone until it ends. Only a drag seen on the last frame or the one before
-/// counts: a starting size left from a drag that ended while this footer was not drawn is dropped,
-/// not put back into the panel.
+/// button) is left alone until it ends, which egui does at the first button release even while
+/// another button is held, as it does for the slider. Only a drag seen on the last frame or the
+/// one before counts: a starting size left from a drag that ended while this footer was not drawn
+/// is dropped, not put back into the panel.
 fn end_zoom_drag(app: &mut FilmcraftApp, ui: &egui::Ui, v: &View, actions: &mut Actions) {
     let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let orig_id = egui::Id::unique((&v.prefix, "icon-size-before-drag"));
     let frame = ui.ctx().cumulative_frame_nr();
     let live = ui.data(|d| d.get_temp::<(f32, u64)>(orig_id)).filter(|(_, seen)| frame.saturating_sub(*seen) <= 1);
-    if ui.input(|i| i.pointer.any_down()) && !escaped {
+    // egui ends a drag at the release of any button, so a button still held does not keep it going
+    let released = ui.input(|i| i.pointer.any_released());
+    if ui.input(|i| i.pointer.any_down()) && !escaped && !released {
         if let Some((before, _)) = live {
             ui.data_mut(|d| d.insert_temp(orig_id, (before, frame)));
         } else {

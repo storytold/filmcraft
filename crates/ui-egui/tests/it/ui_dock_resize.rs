@@ -418,6 +418,69 @@ fn a_leftover_zoom_start_size_is_not_restored_by_a_later_escape() {
     assert!((size(&h) - dragged).abs() < 0.5, "Escape put the tab's size back to {} from {dragged}", size(&h));
 }
 
+/// #4586: a hidden Zoom drag ends at the first button release, as the slider's own does, even
+/// while another button is still held: a later Escape does not put the starting size back.
+#[test]
+fn a_hidden_zoom_drag_ends_at_the_first_release_while_another_button_is_held() {
+    for bin_tab in [false, true] {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("project.view.set", json!({"view": "icon"})).unwrap();
+        let mut app = FilmcraftApp::new(session);
+        if bin_tab {
+            let bin = app.session.project.root.id.0;
+            app.ui.project_panel.tabs.push(BinTab { bin, view: ViewMode::Icon, icon_size: 110.0, ..Default::default() });
+            app.ui.project_panel.active_tab = Some(0);
+        }
+        let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(10_000).build_eframe(move |_| app);
+        frames(&mut h, 4);
+        let pre = if bin_tab { "projectBin.0" } else { "project" };
+        let size = |h: &Harness<'_, FilmcraftApp>| match bin_tab {
+            false => h.state().session.prefs.project_panel.view.icon_size,
+            true => h.state().ui.project_panel.tabs[0].icon_size,
+        };
+        let start = size(&h);
+        let slider = format!("{pre}.iconSize");
+        let r = h.state().auto.find(&slider).expect("the Zoom slider").rect;
+        let from = pos2(r[0] + r[2] * 0.3, r[1] + r[3] * 0.5);
+        let to = pos2(r[0] + r[2] * 0.9, r[1] + r[3] * 0.5);
+        h.event(Event::PointerMoved(from));
+        step(&mut h);
+        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        step(&mut h);
+        for fraction in [0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
+            h.event(Event::PointerMoved(from.lerp(to, fraction)));
+            step(&mut h);
+        }
+        let dragged = if bin_tab { size(&h) } else { h.state().ui.project_panel.icon_size_drag.expect("the Zoom drag did not start") };
+        assert_ne!(dragged, start, "bin tab {bin_tab}: the drag did not change the thumbnail size");
+        // the panel narrows under the pointer, so the footer has no room for the slider
+        h.state_mut().ui.dock = craft_ui::docking::Layout {
+            root: Some(craft_ui::docking::Node::Split {
+                axis: craft_ui::layout::SplitAxis::Horizontal,
+                size: craft_ui::layout::SplitSize::FixedFirst(160.0),
+                first: Box::new(craft_ui::docking::Node::Tabs { panels: vec![PanelKind::Project], active: 0 }),
+                second: Box::new(craft_ui::docking::Node::Tabs { panels: vec![PanelKind::Timeline], active: 0 }),
+            }),
+            floating: vec![],
+        };
+        frames(&mut h, 3);
+        assert!(h.state().auto.find(&slider).is_none(), "bin tab {bin_tab}: the footer still draws the Zoom slider");
+        // a second button goes down, then the one that began the drag is released
+        h.event(Event::PointerButton { pos: to, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        step(&mut h);
+        h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        frames(&mut h, 3);
+        press(&mut h, Key::Escape);
+        h.event(Event::PointerButton { pos: to, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        frames(&mut h, 3);
+        if !bin_tab {
+            assert!(h.state().ui.project_panel.icon_size_drag.is_none(), "the drag is still previewed");
+        }
+        assert!((size(&h) - dragged).abs() < 0.5, "bin tab {bin_tab}: Escape after the release made the size {} not {dragged}", size(&h));
+    }
+}
+
 fn drag_with(h: &mut Harness<'_, FilmcraftApp>, button: PointerButton, from: egui::Pos2, to: egui::Pos2) {
     h.event(Event::PointerMoved(from));
     step(h);
