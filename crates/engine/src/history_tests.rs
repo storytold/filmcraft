@@ -49,6 +49,44 @@ fn failed_batch_restores_the_live_playback_project() {
     assert!(std::sync::Arc::ptr_eq(&playback, &s.project));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn batch_recovery_writes_only_the_committed_or_restored_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(dir.path())).unwrap();
+    s.execute("file.newBin", json!({ "name": "Already committed" })).unwrap();
+    let before = s.project.clone();
+    let before_revision = s.revision;
+    let flush = |s: &Session| s.persistence.as_ref().unwrap().flush().unwrap();
+    assert_eq!(flush(&s), Some(before_revision));
+
+    let failed: crate::Result<()> = s.edit_batch("Failed batch", |s| {
+        s.execute("file.newBin", json!({ "name": "Rolled back" }))?;
+        assert_eq!(flush(s), Some(before_revision), "the worker still sees the preceding edit");
+        Err(crate::EngineError::NoSequence)
+    });
+    assert!(matches!(failed, Err(crate::EngineError::NoSequence)));
+    assert_eq!(*s.project, *before);
+    let restored_revision = s.revision;
+    assert_eq!(flush(&s), Some(restored_revision));
+
+    s.edit_batch("Successful batch", |s| {
+        s.edit_batch("Inner batch", |s| {
+            s.execute("file.newBin", json!({ "name": "First" }))?;
+            Ok(())
+        })?;
+        assert_eq!(flush(s), Some(restored_revision), "an inner batch still belongs to the outer one");
+        s.execute("file.newBin", json!({ "name": "Second" }))?;
+        assert_eq!(flush(s), Some(restored_revision), "even the last step is tentative inside the batch");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.project.root.children.len(), before.root.children.len() + 2);
+    assert_eq!(flush(&s), Some(s.revision));
+    s.shutdown();
+}
+
 /// The demo project with three labeled edits, then two of them undone.
 fn three_edits_two_undone() -> Session {
     let mut s = Session::default();
