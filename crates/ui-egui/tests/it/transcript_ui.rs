@@ -7,6 +7,7 @@
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use craft::ui::runtime::windows::WindowHost;
 use egui_kittest::kittest::Queryable as _;
+use filmcraft_engine::time::Tick;
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -306,7 +307,8 @@ fn right_clicking_a_word_replaces_a_stale_transcript_range() {
 #[test]
 fn transcript_empty_state_and_word_run_have_accessible_names_and_roles() {
     let mut empty = Driver::demo();
-    empty.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    // held off: a workspace build has speech-to-text, and the notice then reads differently
+    empty.ok("ui.set", json!({"workspace": "Captions and Graphics", "speechAvailable": false}));
     empty.frames(2);
     empty.ok("ui.click", json!({"id": "text.tab.Transcript"}));
     empty.frames(3);
@@ -355,16 +357,25 @@ fn transcript_words_take_keyboard_focus_and_select_all_by_keyboard() {
     assert!(copied, "Copy then copies every selected word");
 }
 
-/// The right-click area over the transcript stays off the empty state: a pointer click on its Transcribe button runs
-/// Transcribe as clicking the button by id does (in this build without speech-to-text, the status says why it can't).
+/// The right-click area over the transcript stays off the empty state: a pointer click on its Transcribe button
+/// transcribes, as clicking the button by id does. The test brings its own transcriber, so it runs the same with and
+/// without speech-to-text in the build, and never asks for a model.
 #[test]
 fn empty_state_transcribe_takes_a_pointer_click() {
-    let status_after = |by_pointer: bool| {
+    let transcribes = |by_pointer: bool| {
         let mut d = Driver::demo();
-        d.ok("ui.set", json!({"workspace": "Captions and Graphics", "speechAvailable": true}));
+        let spoken = filmcraft_engine::project::Transcript {
+            language: "en".into(),
+            words: vec![filmcraft_engine::project::Word::new("word", Tick::ZERO, Tick::from_seconds_f64(0.5))],
+            ..Default::default()
+        };
+        d.app().session.transcriber =
+            Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: filmcraft_engine::transcript::to_asr(spoken), id: "fixed".into() }));
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
         d.frames(2);
         d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
         d.frames(3);
+        assert!(d.app().session.project.transcripts.is_empty(), "nothing is transcribed before the click");
         if by_pointer {
             let els = d.ok("ui.elements", json!({"prefix": "text.transcript.generate"}));
             let button = els.as_array().unwrap().iter().find(|e| e["id"] == "text.transcript.generate").expect("the Transcribe button").clone();
@@ -379,12 +390,18 @@ fn empty_state_transcribe_takes_a_pointer_click() {
         } else {
             d.ok("ui.click", json!({"id": "text.transcript.generate"}));
         }
-        d.frames(3);
-        d.app().ui.status.clone()
+        // Transcribe runs in the background
+        for _ in 0..400 {
+            d.frames(1);
+            if !d.app().session.project.transcripts.is_empty() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
     };
-    let by_id = status_after(false);
-    assert!(by_id.contains("transcript.generate"), "Transcribe by id runs the command: {by_id:?}");
-    assert_eq!(status_after(true), by_id, "a pointer click on Transcribe runs it as the click by id does");
+    assert!(transcribes(false), "clicking Transcribe by id transcribes");
+    assert!(transcribes(true), "a pointer click on Transcribe transcribes, as the click by id does");
 }
 
 /// An agent's `engine.execute` without a `path` gets the engine's error; the menu opens the dialog.
