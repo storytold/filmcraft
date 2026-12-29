@@ -621,6 +621,7 @@ impl CompanionEdit<'_> {
         if self.effect_id == "warp_stabilizer" && self.pid == "stabilize" && ov == ParamValue::Bool(true) && !stabilizer_ready(it, idx, self.fps) {
             return Err("Warp Stabilizer has no usable analysis for this clip and its settings: run effects.stabilize");
         }
+        let stop_stabilizer = self.effect_id == "warp_stabilizer" && self.pid == "stabilize" && ov == ParamValue::Bool(false);
         let oe = it.effects.get_mut(idx).ok_or("it has no such effect")?;
         if matches!(self.effect_id, "opacity" | "motion") {
             oe.enabled = true;
@@ -641,6 +642,8 @@ impl CompanionEdit<'_> {
         apply_ultra_key_setting(oe, self.pid, self.new);
         if self.effect_id == "warp_stabilizer" && self.pid != "stabilize" {
             invalidate_stabilizer(oe);
+        } else if stop_stabilizer {
+            oe.stabilizer_press = None;
         }
         Ok(idx)
     }
@@ -4275,6 +4278,8 @@ fn build() -> Vec<CommandSpec> {
                     // Stabilize button again, as Premiere does.
                     if e.effect == "warp_stabilizer" && stops_stabilizer {
                         invalidate_stabilizer(e);
+                    } else if e.effect == "warp_stabilizer" && stabilize_off {
+                        e.stabilizer_press = None;
                     }
                     if !pending.is_empty() {
                         accepted.insert((c, idx));

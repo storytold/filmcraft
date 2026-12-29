@@ -112,6 +112,7 @@ impl EffectDef {
             essential: false,
             layer: None,
             analysis: None,
+            stabilizer_press: None,
         }
     }
 }
@@ -178,6 +179,9 @@ pub struct EffectInstance {
     /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<StabilizerAnalysis>,
+    /// Runtime identity of the press that started analysis. History clones retain it.
+    #[serde(skip)]
+    pub stabilizer_press: Option<std::sync::Arc<()>>,
 }
 
 /// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).

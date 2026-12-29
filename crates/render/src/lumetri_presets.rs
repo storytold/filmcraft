@@ -40,6 +40,7 @@ impl LumetriPreset {
                 essential: false,
                 layer: None,
                 analysis: None,
+                stabilizer_press: None,
             },
         };
         for (k, v) in &self.params {

@@ -43,6 +43,8 @@ pub struct PendingStabilizer {
     identity: EffectInstance,
     /// The edit already cleared the flag, so this job no longer owns an effect.
     invalidated: bool,
+    /// Shared only by snapshots of the effect that started this job.
+    press: Arc<()>,
     /// Cooperative cancellation for the analysis threads (the job's own flag as well, so
     /// `jobs.cancel` reaches both).
     stop: Arc<AtomicBool>,
@@ -68,6 +70,7 @@ fn write_status(status: &Mutex<String>, settled: &AtomicBool, text: impl FnOnce(
 fn effect_identity(e: &EffectInstance) -> EffectInstance {
     let mut c = e.clone();
     c.analysis = None;
+    c.stabilizer_press = None;
     // The flag is what the job sets, not part of the effect's identity: a sparse instance has no
     // parameter before `set_flag` inserts it, and both must still match the same effect.
     c.params.remove("stabilize");
@@ -129,25 +132,17 @@ fn flag_on(e: &EffectInstance) -> bool {
     e.effect == "warp_stabilizer" && matches!(e.params.get("stabilize").map(|p| &p.value), Some(ParamValue::Bool(true)))
 }
 
-/// Where the effect of the pending analysis `pj` is on its clip now. Effects before it may have
-/// been added or removed since the button was pressed, so its remembered index can be stale: the
-/// effect there if it is a Warp Stabilizer with the flag on, else the one such effect on the clip
-/// that no other pending analysis sits at. `None` when the effect is gone or no longer stabilizing.
+fn owns_press(effect: &EffectInstance, press: &Arc<()>) -> bool {
+    effect.stabilizer_press.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, press))
+}
+
+/// The press follows its original effect even if a different instance with identical settings moves into the old slot.
 fn resolve(s: &Session, pj: &PendingStabilizer) -> Option<usize> {
     if pj.invalidated || pj.epoch != s.document_epoch {
         return None;
     }
     let (_, it) = s.project.sequence(pj.seq)?.find_item(pj.clip)?;
-    // An effect that only moved (or one that moved into the old index) is found by its settings,
-    // not by the remembered stack position.
-    let matches = |e: &EffectInstance| flag_on(e) && effect_identity(e) == pj.identity;
-    if it.effects.get(pj.effect).is_some_and(matches) {
-        return Some(pj.effect);
-    }
-    let taken = |i: usize| s.stabilizer_jobs.iter().any(|o| !o.invalidated && o.job != pj.job && o.clip == pj.clip && o.seq == pj.seq && o.effect == i);
-    let mut free = it.effects.iter().enumerate().filter(|(i, e)| matches(e) && !taken(*i)).map(|(i, _)| i);
-    let first = free.next()?;
-    free.next().is_none().then_some(first)
+    it.effects.iter().position(|e| owns_press(e, &pj.press) && flag_on(e) && effect_identity(e) == pj.identity)
 }
 
 /// Snapshot the job's slot before a parameter edit clears its flag. Afterwards an identical
@@ -220,6 +215,7 @@ pub(crate) fn clear_analysis(e: &mut EffectInstance) {
         return;
     }
     e.analysis = None;
+    e.stabilizer_press = None;
     if let Some(p) = e.param_mut("stabilize") {
         p.value = ParamValue::Bool(false);
         p.keyframes.clear();
@@ -237,7 +233,7 @@ fn merge_key(clip: ClipId, effect: usize) -> String {
 }
 
 /// Set the effect's `stabilize` parameter; turning it off also drops any stored analysis.
-fn set_flag(s: &mut Session, clip: ClipId, effect: usize, on: bool) -> Result<()> {
+fn set_flag(s: &mut Session, clip: ClipId, effect: usize, on: bool, press: Option<Arc<()>>) -> Result<()> {
     let key = merge_key(clip, effect);
     s.edit_sequence_as(if on { "Stabilize Clip" } else { "Stop Stabilizing" }, Some(&key), |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
@@ -253,6 +249,7 @@ fn set_flag(s: &mut Session, clip: ClipId, effect: usize, on: bool) -> Result<()
             p.value = ParamValue::Bool(on);
             p.keyframes.clear();
         }
+        e.stabilizer_press = press;
         if !on {
             e.analysis = None;
         }
@@ -318,7 +315,8 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     // every check that can refuse the press is above: a refused press leaves no flag and no undo
     // entry. The flag is on while the analysis runs and stays on afterwards, so the renderer uses
     // the stored path; touching another parameter clears it (and stops the job)
-    set_flag(s, clip, idx, true)?;
+    let press = Arc::new(());
+    set_flag(s, clip, idx, true, Some(press.clone()))?;
     // the same cap as the analysis itself
     // The analysis samples at the sequence rate, but never below 1 fps (a 0.5 fps sequence is
     // analysed at 1 fps), so the job's total matches the frames the renderer decodes.
@@ -392,6 +390,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
         epoch: s.document_epoch,
         identity,
         invalidated: false,
+        press: press.clone(),
         stop,
         analysis: analysis_slot,
         outcome,
@@ -411,7 +410,8 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
         // back the analysis a previous press had stored instead of losing it
         s.jobs.retain(|j| j.id != id);
         s.stabilizer_jobs.retain(|pj| pj.job != id);
-        set_flag(s, clip, idx, false)?;
+        remember_invalidated(s, seq_id, clip, &press);
+        set_flag(s, clip, idx, false, None)?;
         if let Some(old) = previous.and_then(|e| e.analysis)
             && let Some(seq) = s.state.active_sequence
         {
@@ -435,7 +435,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let idx = effect_index(s, clip, p)?;
     check(s, clip, idx)?;
     cancel(s, clip, idx);
-    set_flag(s, clip, idx, false)?;
+    set_flag(s, clip, idx, false, None)?;
     Ok(json!({"stopped": true, "clip": clip.0, "effect": idx}))
 }
 
@@ -448,9 +448,9 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn poll(s: &mut Session) {
     let mut i = 0;
     while i < s.stabilizer_jobs.len() {
-        let (job_id, seq, clip, epoch, identity) = {
+        let (job_id, seq, clip, epoch, identity, press, invalidated) = {
             let pj = &s.stabilizer_jobs[i];
-            (pj.job, pj.seq, pj.clip, pj.epoch, pj.identity.clone())
+            (pj.job, pj.seq, pj.clip, pj.epoch, pj.identity.clone(), pj.press.clone(), pj.invalidated)
         };
         // The job belongs to the project that started it: a saved copy opened meanwhile may hold
         // the same ids, and must not receive this analysis.
@@ -505,7 +505,7 @@ pub fn poll(s: &mut Session) {
             && (worker.is_none() || matches!(worker.as_ref(), Some(Ok(_))))
             && let (Some(a), Some(at)) = (analysis, resolved)
         {
-            stored = store_analysis(s, seq, clip, at, &identity, a);
+            stored = store_analysis(s, seq, clip, at, &identity, &press, a);
         }
         if !stored && let Some(at) = resolved {
             // the press set the flag for this job: unless another job runs for the effect or it
@@ -519,8 +519,11 @@ pub fn poll(s: &mut Session) {
                 .any(|o| o.clip == clip && resolve(s, o) == Some(at) && (unfinished(s, o) || o.analysis.lock().unwrap_or_else(|e| e.into_inner()).is_some()));
             let usable = s.project.sequence(seq).and_then(|q| q.find_item(clip).map(|(_, it)| analysis_ready(q, it, at))).unwrap_or(false);
             if !others && !usable {
-                clear_flag(s, seq, clip, at, &identity);
+                clear_flag(s, seq, clip, at, &press);
             }
+        }
+        if !invalidated && Arc::strong_count(&press) > 1 {
+            remember_invalidated(s, seq, clip, &press);
         }
         // Publish the final result only now: an analysis that was discarded must not read as a
         // successful job.
@@ -588,51 +591,30 @@ fn background_edit(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, f:
     true
 }
 
-/// Run `f` on the effect at `effect` of `clip` in the history snapshots (undo and redo) of the
-/// sequence where `needs` says it should change, so undoing or redoing past the press keeps the
-/// state the current project has.
+/// Update history snapshots of the same press, including snapshots where it was at a different slot.
 fn patch_history(
     s: &mut Session,
     seq: ItemId,
     clip: ClipId,
-    effect: usize,
-    identity: &EffectInstance,
+    press: &Arc<()>,
     needs: impl Fn(&TrackItem, &EffectInstance, f64) -> bool,
     f: impl Fn(&mut EffectInstance),
 ) {
-    // The effect may sit at another index in an older snapshot (a stack edit ran while the job
-    // was live): find it by its settings there, not by the current index.
-    let at = |it: &TrackItem| -> Option<usize> {
-        if it.effects.get(effect).is_some_and(|e| effect_identity(e) == *identity) {
-            return Some(effect);
-        }
-        it.effects.iter().position(|e| effect_identity(e) == *identity)
-    };
-    let patch = |snap: &mut Arc<filmcraft_project::Project>| {
-        if let Some(q) = Arc::make_mut(snap).sequence_mut(seq) {
-            // A snapshot can have its own frame rate; the same usability check the live sequence
-            // gets must run against it, or undo/redo restores a path the renderer rejects.
-            let fps = q.settings.frame_rate.as_f64();
-            if let Some((_, it)) = q.find_item_mut(clip)
-                && let Some(at) = at(it)
-                && it.effects.get(at).is_some_and(|e| needs(it, e, fps))
-                && let Some(e) = it.effects.get_mut(at)
-            {
-                f(e);
-            }
-        }
-    };
     for (_, snap, _, display_peer) in s.history.undo.iter_mut().chain(s.history.redo.iter_mut()) {
-        // A patched snapshot may now differ from its peer by more than the time display.
+        let Some(q) = snap.sequence(seq) else { continue };
+        let Some((_, it)) = q.find_item(clip) else { continue };
+        let fps = q.settings.frame_rate.as_f64();
+        let Some(at) = it.effects.iter().position(|e| owns_press(e, press) && needs(it, e, fps)) else { continue };
+        let Some((_, it)) = Arc::make_mut(snap).sequence_mut(seq).and_then(|q| q.find_item_mut(clip)) else { continue };
+        f(&mut it.effects[at]);
         *display_peer = None;
-        patch(snap);
     }
 }
 
 /// Clear the flag (and analysis) of the effect a job set it on, see [`poll`]. Like a stored
 /// analysis, it also reaches the history snapshots that show the effect stabilizing without an
 /// analysis, so no undo or redo brings the flag back on with nothing behind it.
-fn clear_flag(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, identity: &EffectInstance) {
+fn clear_flag(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, press: &Arc<()>) {
     background_edit(s, seq, clip, effect, |e| {
         if !flag_on(e) {
             return false;
@@ -643,7 +625,7 @@ fn clear_flag(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, identit
     // Even when the current project is already before the press (it was undone), the history
     // snapshots that still show the flag with nothing behind it are settled, so a redo does not
     // bring back a Stabilize state with no job and no path.
-    patch_history(s, seq, clip, effect, identity, |_, e, _| flag_on(e) && e.analysis.is_none(), clear_analysis);
+    patch_history(s, seq, clip, press, |_, e, _| flag_on(e) && e.analysis.is_none(), clear_analysis);
 }
 
 /// Save a finished analysis into the effect, unless the clip changed while it ran (its key no
@@ -653,12 +635,12 @@ fn clear_flag(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, identit
 /// another edit the analysis is applied to the current project without a history entry (so redo
 /// stays) and also to the history snapshots of the sequence where that clip's effect is stabilizing
 /// without an analysis, so undoing and redoing the press keeps a consistent state.
-fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, identity: &EffectInstance, a: StabilizerAnalysis) -> bool {
+fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, identity: &EffectInstance, press: &Arc<()>, a: StabilizerAnalysis) -> bool {
     let Some(q) = s.project.sequence(seq) else { return false };
     let Some(current) = q.find_item(clip).map(|(_, it)| it.clone()) else { return false };
     // the effect the job resolved to must still be the one that was analysed (not another
     // Warp Stabilizer of the clip with other settings)
-    if !current.effects.get(effect).is_some_and(|e| flag_on(e) && effect_identity(e) == *identity) {
+    if !current.effects.get(effect).is_some_and(|e| owns_press(e, press) && flag_on(e) && effect_identity(e) == *identity) {
         return false;
     }
     // Run the same usability check the renderer uses against the sequence as it is now: a rate or
@@ -675,6 +657,7 @@ fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, ide
     }
     let put = |e: &mut EffectInstance| {
         e.analysis = Some(a.clone());
+        e.stabilizer_press = None;
         true
     };
     if !background_edit(s, seq, clip, effect, put) {
@@ -685,15 +668,18 @@ fn store_analysis(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, ide
         s,
         seq,
         clip,
-        effect,
-        identity,
+        press,
         |it, e, fps| {
             flag_on(e)
+                && effect_identity(e) == *identity
                 && e.analysis.is_none()
                 && filmcraft_render::vfx::clip_key(it) == key
                 && filmcraft_render::vfx::analysis_usable(&a, key, a.method, a.detailed, fps, it.duration.seconds())
         },
-        |e| e.analysis = Some(a.clone()),
+        |e| {
+            e.analysis = Some(a.clone());
+            e.stabilizer_press = None;
+        },
     );
     true
 }
@@ -709,9 +695,45 @@ pub fn cancel_job(s: &mut Session, id: u64) {
 /// Stop analysis after a committed edit has removed its target's stabilization flag.
 pub(crate) fn invalidate_job(s: &mut Session, id: u64) {
     if let Some(index) = s.stabilizer_jobs.iter().position(|j| j.job == id) {
-        s.stabilizer_jobs[index].invalidated = true;
+        let job = &mut s.stabilizer_jobs[index];
+        job.invalidated = true;
+        let (seq, clip, press) = (job.seq, job.clip, job.press.clone());
         stop_pending(s, &s.stabilizer_jobs[index]);
+        remember_invalidated(s, seq, clip, &press);
     }
+}
+
+/// A canceled press can still appear in an undo, redo or transaction snapshot.
+pub(crate) struct InvalidatedStabilizer {
+    seq: ItemId,
+    clip: ClipId,
+    press: std::sync::Weak<()>,
+}
+
+fn remember_invalidated(s: &mut Session, seq: ItemId, clip: ClipId, press: &Arc<()>) {
+    s.invalidated_stabilizers.retain(|old| old.press.strong_count() > 0);
+    s.invalidated_stabilizers.push(InvalidatedStabilizer { seq, clip, press: Arc::downgrade(press) });
+}
+
+/// Clean the restored project, leaving still-unvisited snapshots and their UndoMark identities intact.
+pub(crate) fn restore_invalidated(s: &mut Session) {
+    let project = &mut s.project;
+    s.invalidated_stabilizers.retain(|canceled| {
+        let Some(press) = canceled.press.upgrade() else { return false };
+        let at =
+            project.sequence(canceled.seq).and_then(|q| q.find_item(canceled.clip)).and_then(|(_, it)| it.effects.iter().position(|e| owns_press(e, &press)));
+        if let Some(at) = at
+            && let Some((_, it)) = Arc::make_mut(project).sequence_mut(canceled.seq).and_then(|q| q.find_item_mut(canceled.clip))
+        {
+            let effect = &mut it.effects[at];
+            if effect.analysis.is_none() {
+                clear_analysis(effect);
+            } else {
+                effect.stabilizer_press = None;
+            }
+        }
+        true
+    });
 }
 
 /// A pending analysis the tests drive by hand (no worker thread): `finished` jobs carry `result`
@@ -731,6 +753,10 @@ pub(crate) fn pending_for_test(
     *job.result.lock().unwrap_or_else(|e| e.into_inner()) = result;
     s.jobs.push(job);
     let seq = s.state.active_sequence.expect("a sequence");
+    let press = Arc::new(());
+    if let Some(e) = Arc::make_mut(&mut s.project).sequence_mut(seq).and_then(|q| q.find_item_mut(clip)).and_then(|(_, it)| it.effects.get_mut(effect)) {
+        e.stabilizer_press = Some(press.clone());
+    }
     let identity =
         s.project.sequence(seq).and_then(|q| q.find_item(clip)).and_then(|(_, it)| it.effects.get(effect)).map(effect_identity).unwrap_or_else(|| {
             EffectInstance {
@@ -742,6 +768,7 @@ pub(crate) fn pending_for_test(
                 essential: false,
                 layer: None,
                 analysis: None,
+                stabilizer_press: None,
             }
         });
     s.stabilizer_jobs.push(PendingStabilizer {
@@ -752,6 +779,7 @@ pub(crate) fn pending_for_test(
         epoch: s.document_epoch,
         identity,
         invalidated: false,
+        press,
         stop: Arc::new(AtomicBool::new(false)),
         analysis: Arc::new(Mutex::new(analysis)),
         outcome: Arc::new(Mutex::new(None)),

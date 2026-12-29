@@ -316,6 +316,9 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
             for e in src.effects.iter().filter(|e| is_attribute_effect(e) && wants_effect(&sel, e)) {
                 let mut e = e.clone();
                 retime_effect(&mut e, src, &before, scale);
+                if e.stabilizer_press.take().is_some() && e.analysis.is_none() {
+                    crate::stabilizer::clear_analysis(&mut e);
+                }
                 dst.effects.push(e);
             }
             if sel.label {

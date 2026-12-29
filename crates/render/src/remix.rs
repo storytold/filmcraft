@@ -95,6 +95,7 @@ impl Remix {
             essential: false,
             layer: None,
             analysis: None,
+            stabilizer_press: None,
         }
     }
 

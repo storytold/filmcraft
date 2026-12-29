@@ -58,7 +58,7 @@ fn fake_analysis(s: &Session, clip: ClipId) -> StabilizerAnalysis {
 }
 /// Turn the flag on by hand, as the press does (without analysing).
 fn flag_by_hand(s: &mut Session, clip: ClipId, idx: usize) {
-    set_flag(s, clip, idx, true).unwrap();
+    set_flag(s, clip, idx, true, None).unwrap();
 }
 fn failed() -> Option<std::result::Result<filmcraft_export::Report, String>> {
     Some(Err("could not analyse".into()))
@@ -139,11 +139,83 @@ fn clamped_companion_edit_cancels_the_job_before_it_can_match_an_identical_neigh
     assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
     poll(&mut s);
     assert!(!running(&s, b, bi + 1));
+    // Undo while its worker is still stopping. The original and the neighbor had identical settings.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!flag(&s, b, bi));
+    assert_eq!(effect_identity(&effect(&s, b, bi).unwrap()), effect_identity(neighbour.as_ref().unwrap()));
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
+
     s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
     poll(&mut s);
-    assert_eq!(effect(&s, b, bi + 1), neighbour);
+    s.execute("edit.redo", json!({})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(effect(&s, b, bi), neighbour);
+    assert!(!flag(&s, b, bi));
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
+}
+
+#[test]
+fn invalidated_press_clears_older_undo_snapshot_after_removing_equal_neighbour() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    let sid = s.state.active_sequence.unwrap();
+    let effects = &mut Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.effects;
+    effects.insert(idx + 1, effects[idx].clone());
+    let neighbour = effect(&s, clip, idx);
+    let job = pending_for_test(&mut s, clip, idx + 1, false, None, None);
+
+    // The original effect is now in the slot occupied by its neighbor in the older snapshot.
+    s.execute("effects.remove", json!({"clip": clip.0, "index": idx})).unwrap();
+    assert!(running(&s, clip, idx));
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "smoothness", "value": 75.0})).unwrap();
+    assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
+    poll(&mut s);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!flag(&s, clip, idx));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effect(&s, clip, idx), neighbour);
+    assert!(!flag(&s, clip, idx + 1));
+    assert_eq!(effect_identity(&effect(&s, clip, idx + 1).unwrap()), effect_identity(neighbour.as_ref().unwrap()));
+}
+
+#[test]
+fn finished_press_skips_history_with_different_effect_settings() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    let result = fake_analysis(&s, clip);
+    let job = pending_for_test(&mut s, clip, idx, false, Some(result), None);
+    s.edit_sequence("Disable effect", |seq, _, _| {
+        seq.find_item_mut(clip).unwrap().1.effects[idx].enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.undo().as_deref(), Some("Disable effect"));
+
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
+    poll(&mut s);
+    assert!(analysis(&s, clip, idx).is_some());
+    assert_eq!(s.redo().as_deref(), Some("Disable effect"));
+    assert!(!effect(&s, clip, idx).unwrap().enabled);
+    assert!(analysis(&s, clip, idx).is_none());
+    assert!(!flag(&s, clip, idx));
+}
+
+#[test]
+fn rolled_back_stabilizer_parameter_group_does_not_restore_a_cancelled_press() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    pending_for_test(&mut s, clip, idx, false, None, None);
+    let original = effect_identity(&effect(&s, clip, idx).unwrap());
+
+    let result: crate::Result<()> = s.edit_group("Parameter group", |s| {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "smoothness", "value": 75.0}))?;
+        Err(EngineError::NoSequence)
+    });
+    assert!(matches!(result, Err(EngineError::NoSequence)));
+    assert_eq!(effect_identity(&effect(&s, clip, idx).unwrap()), original);
+    assert!(!flag(&s, clip, idx));
+    assert!(!running(&s, clip, idx));
 }
 
 #[test]
