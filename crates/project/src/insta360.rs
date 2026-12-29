@@ -77,6 +77,20 @@ impl StitchType {
             Self::AiStitch => "aiStitch",
         }
     }
+
+    /// The seam treatment the live reproject mirrors the type with — the display-side half
+    /// of the same choice the bake asks of the SDK's stitcher, so switching the type
+    /// changes the monitor's picture at once and the bake's at the next bake
+    /// ([`filmcraft_media::insta360::SeamMode`]).
+    pub fn seam_mode(self) -> filmcraft_media::insta360::SeamMode {
+        use filmcraft_media::insta360::SeamMode;
+        match self {
+            Self::Template => SeamMode::Template,
+            Self::OptFlow => SeamMode::OptFlow,
+            Self::DynamicStitch => SeamMode::DynamicStitch,
+            Self::AiStitch => SeamMode::AiStitch,
+        }
+    }
 }
 
 /// The limits a Flat view's field of view and pitch obey, degrees: the warp's own reach.
@@ -306,6 +320,9 @@ impl Insta360Interpret {
             // the source's layout is the media's (a baked master is an equirect picture
             // whatever the clip's view asks of it); the renderer inherits it onto the pose
             src_equirect: false,
+            // the clip's stitch type dissolves the live seam too — the display answers the
+            // Bake panel's type switch at once, as the bake answers it at the next bake
+            seam: self.bake.stitch_type.seam_mode(),
         }
     }
 
@@ -536,7 +553,9 @@ mod tests {
     #[test]
     fn a_default_interpret_is_the_default_view() {
         let v = Insta360Interpret::default();
-        assert_eq!(v.pose_at(Tick::ZERO), ViewPose::default());
+        // the default interpretation carries the SDK's own default stitch, so its pose
+        // dissolves the seam as optical flow does — the default view plus that seam
+        assert_eq!(v.pose_at(Tick::ZERO), ViewPose { seam: filmcraft_media::insta360::SeamMode::OptFlow, ..Default::default() });
         assert!(!v.is_animated());
     }
 
@@ -717,6 +736,25 @@ mod tests {
         bare.as_object_mut().unwrap().remove("bake");
         let back: Insta360Interpret = serde_json::from_value(bare).unwrap();
         assert_eq!(back.bake, BakeSettings::default(), "a project saved before the field loads the default bake");
+    }
+
+    /// The clip's stitch type rides onto the pose's seam treatment: the live view answers
+    /// the Bake panel's type switch at once, the same choice the bake asks of the SDK.
+    #[test]
+    fn the_stitch_type_rides_onto_the_pose_seam() {
+        use filmcraft_media::insta360::SeamMode;
+        for (stitch, seam) in [
+            (StitchType::Template, SeamMode::Template),
+            (StitchType::OptFlow, SeamMode::OptFlow),
+            (StitchType::DynamicStitch, SeamMode::DynamicStitch),
+            (StitchType::AiStitch, SeamMode::AiStitch),
+        ] {
+            let v = Insta360Interpret { bake: BakeSettings { stitch_type: stitch, ..Default::default() }, ..Default::default() };
+            assert_eq!(v.pose_at(Tick(0)).seam, seam, "{}", stitch.name());
+        }
+        // the default interpretation — the SDK's own default stitch — dissolves further
+        // than the template's own overlap
+        assert_eq!(Insta360Interpret::default().pose_at(Tick(0)).seam, SeamMode::OptFlow);
     }
 
     #[test]

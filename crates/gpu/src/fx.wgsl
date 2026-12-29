@@ -659,10 +659,11 @@ const DEG: f32 = 0.017453292519943295;
 // p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
 // degrees (the distortion control), clamped as the CPU's; p1.y = 1 when the source is an
 // equirect panorama (a baked master) rather than the fused dual-fisheye working image;
-// p1.z = the stabilization zoom (1.0 — no crop); p2 = the stabilization correction
-// quaternion (w, x, y, z), all-zero for none. The circles live in the working image's
-// own pixels and the source draw maps the source frame onto the working image, so the
-// canvas may be any size.
+// p1.z = the stabilization zoom (1.0 — no crop); p1.w = the seam band's width multiplier
+// — the clip's stitch type's dissolve (`SeamMode::band`, 1.0 for the template);
+// p2 = the stabilization correction quaternion (w, x, y, z), all-zero for none. The
+// circles live in the working image's own pixels and the source draw maps the source
+// frame onto the working image, so the canvas may be any size.
 fn view_dir(pc: vec2<f32>) -> vec3<f32> {
     let s = size();
     let w = f32(s.x);
@@ -740,9 +741,11 @@ fn lens_uv(dir: vec3<f32>, front: bool, h: f32, max: f32) -> vec2<f32> {
 // weight. The two 190° lenses overlap at the seam and Insta360 Studio feathers the switch
 // across the whole overlap instead of cutting at z = 0: 1 where the front lens alone sees
 // the ray, 0 where the rear alone does, a smoothstep between (the same curve WGSL's
-// `smoothstep` is, so the two seams match).
-fn seam_weight(z: f32, max: f32) -> f32 {
-    let e0 = cos(max);
+// `smoothstep` is, so the two seams match). The band's width is the clip's stitch type's
+// (`k` = p1.w, `SeamMode::band`): the template the calibration overlap itself, each
+// better stitch a wider dissolve.
+fn seam_weight(z: f32, max: f32, k: f32) -> f32 {
+    let e0 = cos(max) * k;
     let t = clamp((z - e0) / (-2.0 * e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
 }
@@ -773,8 +776,9 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             // the lens that sees it, equidistant into its circle — and the seam's feather:
             // across the lenses' overlap the pixel mixes both lenses' own samples instead
             // of cutting at z = 0 (the CPU's `sample_reprojected` mirrors this)
+            let band = max(u.p1.w, 0.01);
             let max = clamp(u.p1.x, 50.0, 120.0) * DEG;
-            let t = seam_weight(dir.z, max);
+            let t = seam_weight(dir.z, max, band);
             if t >= 0.999 {
                 let a = lens_uv(dir, true, h2, max);
                 return sample_clamped(a.x, a.y);

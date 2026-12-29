@@ -108,6 +108,45 @@ impl ViewMode {
     }
 }
 
+/// The seam treatment a clip's stitch type asks of the live reproject — the display-side
+/// mirror of the SDK's stitch algorithms: the SDK orders them template (fastest, the fixed
+/// calibration match) through optical flow, dynamic stitching and AI stitching (best,
+/// slowest), and the live warp mirrors that order by how wide the two lenses' overlap band
+/// dissolves — the template the calibration overlap itself, each better stitch a wider,
+/// softer dissolve of the seam ([`SeamMode::band`]). The serde names are the commands' and
+/// the CLI's spellings, as the project crate's own stitch type's are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeamMode {
+    /// Template stitching: the fixed calibration match — the overlap band is the
+    /// calibration overlap itself.
+    #[default]
+    Template,
+    /// Optical flow stitching.
+    OptFlow,
+    /// Dynamic stitching.
+    DynamicStitch,
+    /// AI stitching — the SDK's best, so the widest dissolve here.
+    AiStitch,
+}
+
+impl SeamMode {
+    /// How many times the calibration overlap the seam's feather band is: the smoothstep
+    /// runs over `[k·cos(max), −k·cos(max)]` of the ray's z, `k` this. The ladder is the
+    /// SDK's own quality order (template fastest, AI best) read as the dissolve's width —
+    /// a better stitch dissolves the seam further, never cuts it. The numbers are this
+    /// port's proxy for the SDK's seam work, tunable here alone as the stabilization
+    /// windows are.
+    pub fn band(self) -> f32 {
+        match self {
+            Self::Template => 1.0,
+            Self::OptFlow => 1.5,
+            Self::DynamicStitch => 2.5,
+            Self::AiStitch => 4.0,
+        }
+    }
+}
+
 /// One frame's view: a mode plus the camera pose aiming it. Angles are degrees: yaw turns the
 /// camera right, pitch looks up, roll turns the horizon; `fov_deg` is the vertical field of
 /// view of a Flat view, the planet views' centre-to-rim span (Equirect fills the sphere and
@@ -152,6 +191,12 @@ pub struct ViewPose {
     /// through it.
     #[serde(default)]
     pub src_equirect: bool,
+    /// The seam treatment the clip's stitch type asks of the live reproject ([`SeamMode`]):
+    /// how wide the two lenses' overlap band dissolves. A stored pose never carries one
+    /// beyond its default — the clip's bake settings answer through the interpretation's
+    /// [`pose_at`](filmcraft_project::Insta360Interpret::pose_at).
+    #[serde(default)]
+    pub seam: SeamMode,
 }
 
 fn default_max_angle() -> f32 {
@@ -239,6 +284,7 @@ impl Default for ViewPose {
             stab: None,
             zoom: 1.0,
             src_equirect: false,
+            seam: SeamMode::default(),
         }
     }
 }
@@ -404,6 +450,11 @@ pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
 /// picture on its own. An equirect source has no seam to feather: both pixels are the one
 /// the ray names and the weight is 1. Pure: the caller does the sampling (mix the two
 /// pixels by the weight, taking one alone at the weight's ends).
+///
+/// The band's width is the clip's stitch type's ([`SeamMode::band`]): the template the
+/// calibration overlap itself, each better stitch a wider dissolve of the seam — the
+/// display mirrors the choice the bake asks of the SDK's stitcher, so switching the type
+/// changes the picture the monitor shows at once.
 pub fn fused_uv_blend(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> ((f32, f32), (f32, f32), f32) {
     let dir = pixel_ray(u, v, w, h, pose);
     if pose.src_equirect {
@@ -415,8 +466,10 @@ pub fn fused_uv_blend(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> ((f32,
     // the overlap band, symmetric about the seam plane: the front lens alone at
     // `z >= −cos(max)`, the rear alone at `z <= cos(max)`, a smoothstep between — the
     // same curve WGSL's `smoothstep` is, so the GPU's seam matches this byte for byte.
+    // The stitch type widens or narrows that band ([`SeamMode::band`]).
     let max = pose.max_angle_deg.clamp(MAX_ANGLE_DEG_MIN, MAX_ANGLE_DEG_MAX).to_radians();
-    let (e0, e1) = (max.cos(), -max.cos());
+    let e0 = max.cos() * pose.seam.band();
+    let e1 = -e0;
     let t = ((dir[2] - e0) / (e1 - e0)).clamp(0.0, 1.0);
     (front, rear, t * t * (3.0 - 2.0 * t))
 }
@@ -775,6 +828,60 @@ mod tests {
         }
         let mid = weight_at(90.0);
         assert!((0.3..0.7).contains(&mid), "the seam's own weight: {mid}");
+    }
+
+    /// The stitch type widens the seam's dissolve: a ray the template leaves to one lens
+    /// alone gains the other lens's picture as the stitch gets better — toward an even
+    /// mix, never past it, on either side of the seam plane. The live picture answers the
+    /// type's switch at once, as the bake answers it.
+    #[test]
+    fn the_stitch_type_widens_the_seams_dissolve() {
+        let weight_at = |yaw: f32, seam: SeamMode| {
+            let pose = ViewPose { yaw, seam, ..Default::default() };
+            fused_uv_blend(0.5, 0.5, 64.0, 32.0, &pose).2
+        };
+        let ladder = [SeamMode::Template, SeamMode::OptFlow, SeamMode::DynamicStitch, SeamMode::AiStitch];
+        // the frame centre's own rays at 85°/95°: the central ray's z is cos(yaw), so
+        // these sit on either side of the template band's edges (±5° at the 95° default
+        // calibration) — rays the template itself leaves to one lens alone.
+        let front_side = |seam: SeamMode| weight_at(85.0, seam);
+        let rear_side = |seam: SeamMode| weight_at(95.0, seam);
+        assert!(front_side(SeamMode::Template) > 0.999, "the template's own edge: {}", front_side(SeamMode::Template));
+        assert!(rear_side(SeamMode::Template) < 0.001, "the template's own edge: {}", rear_side(SeamMode::Template));
+        // the template itself is the edge the assertions above pin; the better stitches
+        // dissolve strictly further, each one, on both sides
+        let better = [SeamMode::OptFlow, SeamMode::DynamicStitch, SeamMode::AiStitch];
+        let mut prev = front_side(SeamMode::Template);
+        for seam in better {
+            let w = front_side(seam);
+            assert!(w < prev - 1e-3 && w >= 0.5 - 1e-6, "{seam:?}: {w}");
+            prev = w;
+        }
+        let mut prev = rear_side(SeamMode::Template);
+        for seam in better {
+            let w = rear_side(seam);
+            assert!(w > prev + 1e-3 && w <= 0.5 + 1e-6, "{seam:?}: {w}");
+            prev = w;
+        }
+        // past every band the weight is the lens's own whatever the type
+        for seam in ladder {
+            assert!(weight_at(0.0, seam) > 0.999, "front pole, {seam:?}");
+            assert!(weight_at(180.0, seam) < 0.001, "rear pole, {seam:?}");
+        }
+    }
+
+    /// A stored pose's seam survives a round trip; a pose stored before the field keeps the
+    /// template — the feather the calibration overlap gives it anyway.
+    #[test]
+    fn the_seam_mode_round_trips_and_defaults() {
+        let pose = ViewPose { seam: SeamMode::AiStitch, ..Default::default() };
+        let wire = serde_json::to_string(&pose).unwrap();
+        assert!(wire.contains("\"aiStitch\""), "{wire}");
+        let back: ViewPose = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back.seam, SeamMode::AiStitch);
+        let bare = wire.replace(",\"seam\":\"aiStitch\"", "");
+        let old: ViewPose = serde_json::from_str(&bare).unwrap();
+        assert_eq!(old.seam, SeamMode::Template);
     }
 
     /// An equirect source has no seam to feather: both pixels are the one the ray names —

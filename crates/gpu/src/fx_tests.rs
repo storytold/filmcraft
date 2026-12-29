@@ -868,6 +868,7 @@ fn gpu_reproject_matches_cpu_on_both_sources() {
                 stab: None,
                 zoom: 1.0,
                 src_equirect,
+                seam: filmcraft_media::insta360::SeamMode::default(),
             };
             let plan = FramePlan::Layers {
                 width: w,
@@ -930,6 +931,7 @@ fn the_seam_feathers_between_the_lenses() {
         stab: None,
         zoom: 1.0,
         src_equirect: false,
+        seam: filmcraft_media::insta360::SeamMode::Template,
     };
     let plan = FramePlan::Layers {
         width: w,
@@ -955,6 +957,78 @@ fn the_seam_feathers_between_the_lenses() {
         // no red at all, and the band's ends would give the full 255 of one lens.
         assert!(p[0] > 60 && p[0] < 200 && p[1] < 30 && p[2] > 180, "{side}: {p:?}, want the purple mix");
     }
+}
+
+/// The clip's stitch type changes the live seam: the same picture under a better stitch
+/// dissolves further — the front lens's red reaching further into the seam pixel — on the
+/// CPU and the GPU alike. This is the display answering the Bake panel's type switch.
+#[test]
+fn the_stitch_type_changes_the_seams_mix() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (64usize, 32usize);
+    // the split picture: the front circle (x < w/2) red, the rear one (x >= w/2) blue
+    let mut px = Vec::with_capacity(w * h * 4);
+    for _y in 0..h {
+        for x in 0..w {
+            let rgba = if x < w / 2 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
+            px.extend_from_slice(&rgba.map(half));
+        }
+    }
+    let frame = Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px));
+    let centre = (h / 2) * w * 4 + (w / 2) * 4;
+    let plan_with = |seam: filmcraft_media::insta360::SeamMode| {
+        let op = FxOp::Reproject {
+            mode: filmcraft_media::insta360::ViewMode::Flat,
+            yaw: 90.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_deg: 90.0,
+            max_angle_deg: 94.0,
+            out_w: 0,
+            out_h: 0,
+            stab: None,
+            zoom: 1.0,
+            src_equirect: false,
+            seam,
+        };
+        FramePlan::Layers {
+            width: w,
+            height: h,
+            layers: vec![PlanLayer {
+                frame: frame.clone(),
+                matrix: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: Blend::Normal,
+                fx: Some(Arc::new(LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] })),
+                input: None,
+            }],
+        }
+    };
+    let mut reds = [0u8; 2];
+    for (i, seam) in [filmcraft_media::insta360::SeamMode::Template, filmcraft_media::insta360::SeamMode::AiStitch].into_iter().enumerate() {
+        let plan = plan_with(seam);
+        let cpu = execute_cpu(&plan).over_black_rgba8();
+        c.composite(&plan);
+        let (_, _, gpu) = c.read_output().expect("readback");
+        for (side, out) in [(0usize, &cpu), (1, &gpu)] {
+            let p = &out[centre..centre + 3];
+            // the CPU and the GPU's own answer for this seam agree within the readback's
+            // tolerance — the shader mirrors the CPU's band operation by operation
+            let twin = if side == 0 { &gpu[centre..centre + 3] } else { &cpu[centre..centre + 3] };
+            for ch in 0..3 {
+                assert!((p[ch] as i32 - twin[ch] as i32).abs() <= 8, "{seam:?} side {side}: {p:?} vs {twin:?}");
+            }
+            if side == 0 {
+                reds[i] = p[0];
+            }
+        }
+    }
+    // the AI stitch's wider band carries the front lens further into the seam pixel
+    assert!(reds[1] > reds[0] + 20, "template red {}, ai red {}", reds[0], reds[1]);
 }
 
 /// The stabilization quaternion reaches the shader: with a real correction in `stab`, the GPU
@@ -998,6 +1072,7 @@ fn gpu_reproject_applies_the_stabilization_quaternion() {
             stab,
             zoom: 1.0,
             src_equirect: false,
+            seam: filmcraft_media::insta360::SeamMode::default(),
         };
         FramePlan::Layers {
             width: w,
@@ -1074,6 +1149,7 @@ fn gpu_reproject_applies_the_stabilization_zoom() {
             stab: None,
             zoom,
             src_equirect: false,
+            seam: filmcraft_media::insta360::SeamMode::default(),
         };
         FramePlan::Layers {
             width: w,

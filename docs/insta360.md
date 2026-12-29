@@ -275,6 +275,16 @@ X3's 94° calibration); the render (`gpufx.rs`'s `sample_reprojected`) and the s
 lenses' own bilinear samples by that weight, taking one alone at the weight's ends. An equirect
 source has no seam to feather — both pixels are the one the ray names.
 
+The band's width is the clip's **stitch type** (the Bake panel's combo, `BakeSettings::stitch_type`):
+`SeamMode::band` reads the SDK's own quality order as a dissolve width — template ×1 (the
+calibration overlap itself, `k` = 1), optFlow ×1.5, dynamicStitch ×2.5, aiStitch ×4 — and both
+edges of the band scale by it (`cos(max)·k`…`−cos(max)·k` of the ray's z), the smoothstep between
+unchanged, so a better stitch dissolves the seam further without moving where it ends. The type
+rides the live view (`Insta360Interpret::pose_at` sets `ViewPose::seam`, and the band's width goes
+to the shader as the uniform's `p1.w`) — switching it changes the monitor's picture at once, while
+the bake answers it at the next bake through the SDK's own stitcher. Stored poses carry the
+default (template, ×1); only the interpretation answers, so an old project keeps its seam.
+
 ## The export
 
 Exporting renders the timeline through the same plan the monitor shows, so a 360 clip exports

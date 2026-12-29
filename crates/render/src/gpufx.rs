@@ -247,6 +247,9 @@ pub enum FxOp {
         /// The source is an equirect panorama (a baked master) rather than the fused
         /// dual-fisheye working image: the warp samples it by longitude and latitude.
         src_equirect: bool,
+        /// The seam treatment the clip's stitch type asks of the live reproject: how wide
+        /// the two lenses' overlap band dissolves.
+        seam: insta360::SeamMode,
     },
 }
 
@@ -1155,7 +1158,7 @@ impl FxOp {
                     dec(v)
                 });
             }
-            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab, zoom, src_equirect } => {
+            FxOp::Reproject { mode, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h, stab, zoom, src_equirect, seam } => {
                 let pose = insta360::ViewPose {
                     mode: *mode,
                     yaw: *yaw,
@@ -1168,6 +1171,7 @@ impl FxOp {
                     stab: *stab,
                     zoom: *zoom,
                     src_equirect: *src_equirect,
+                    seam: *seam,
                 };
                 let (ow, oh) = (*out_w as usize, *out_h as usize);
                 if !matches!(mode, insta360::ViewMode::Equirect) && ow > 0 && oh > 0 && (img.w, img.h) != (ow, oh) {
