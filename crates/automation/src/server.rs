@@ -781,8 +781,8 @@ fn headless_folders(f: &craft::control::agents::HeadlessFolders) -> craft::contr
 /// are set, or the configured folders with `"confined": false` when unconfined.
 fn folders_reply(mut folders: Value, roots: Option<&AutomationRoots>) -> Value {
     if let Some(roots) = roots {
-        folders["read_folder"] = json!(roots.read_root().map(|p| p.display().to_string()));
-        folders["write_folder"] = json!(roots.write_root().map(|p| p.display().to_string()));
+        folders["read_folder"] = json!(roots.read_root().and_then(std::path::Path::to_str));
+        folders["write_folder"] = json!(roots.write_root().and_then(std::path::Path::to_str));
         folders["confined"] = json!(true);
         folders["note"] = json!(format!("FilmCraft enforces these automation roots: {}.", roots.describe()));
     } else {

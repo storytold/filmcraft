@@ -98,7 +98,11 @@ impl Root {
         let resolved = std::fs::canonicalize(path)
             .and_then(|p| if p.is_dir() { Ok(p) } else { Err(std::io::ErrorKind::NotADirectory.into()) })
             .map_err(|e| format!("cannot open the automation {kind} root `{path}`: {e}"))?;
-        Ok(Self { shown: plain(resolved.clone()), resolved })
+        let shown = plain(resolved.clone());
+        if shown.to_str().is_none() {
+            return Err(format!("cannot open the automation {kind} root `{path}`: resolved path is not valid UTF-8"));
+        }
+        Ok(Self { shown, resolved })
     }
 }
 
@@ -1030,6 +1034,27 @@ mod tests {
         assert_eq!(roots.scan_write_target(&target, 3), Ok(()));
         let e = roots.scan_write_target(&target, 2).unwrap_err();
         assert!(e.contains("write to a smaller folder"), "{e}");
+    }
+
+    /// A UTF-8 symlink pointing to a non-UTF-8 directory is refused instead of reporting a lossy path.
+    #[cfg(unix)]
+    #[test]
+    fn utf8_link_to_non_utf8_root_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(std::ffi::OsStr::from_bytes(b"non-utf8-\xff"));
+        // macOS file systems refuse such names: nothing to test there.
+        if std::fs::create_dir(&target).is_err() {
+            eprintln!("skipped: this file system refuses such names");
+            return;
+        }
+        let link = dir.path().join("utf8-root-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let link_str = link.to_str().unwrap();
+        let err_read = AutomationRoots::new(Some(link_str), None).unwrap_err();
+        assert!(err_read.contains("not valid UTF-8"), "{err_read}");
+        let err_write = AutomationRoots::new(None, Some(link_str)).unwrap_err();
+        assert!(err_write.contains("not valid UTF-8"), "{err_write}");
     }
 
     /// A link whose name can't be written as text can't be checked, so it refuses the write.
