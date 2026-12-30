@@ -168,9 +168,21 @@ fn point(ctx: &egui::Context, p: &Value) -> Result<egui::Pos2, String> {
 
 /// `ui.drag`: a press at `from` held through `steps` moves that end at `to`, the release there,
 /// and then the drag's modifiers let go. Every step is validated before any is queued, so a
-/// refused drag leaves nothing half-queued; the window host hands the steps to the following
-/// passes one each, as a real drag arrives.
-fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
+/// refused drag leaves nothing half-queued.
+///
+/// The steps are not queued all at once: a scrub that holds the pointer (craft-ui
+/// `pointer_hold`) puts the system pointer back at the press point after each frame on
+/// Windows and X11, and locks it on macOS and Wayland, so absolute positions queued ahead
+/// would be read from the press point again each step and overshoot, or be swallowed while
+/// locked. Instead [`ControlDrag`] queues one step at a time and, before the next, obeys
+/// the viewport's `CursorPosition`/`CursorGrab` commands as a desktop would: the hand moves
+/// by each step's increment from wherever the system pointer was put, and while it is locked
+/// the step is raw `MouseMoved` motion. The app advances the drag in its control step
+/// (`drain_control`) and holds later requests and the reply until it finishes.
+fn drag(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    if app.control_drag.is_some() {
+        return Err("a ui.drag is already running".into());
+    }
     let (Some(from), Some(to)) = (p.get("from"), p.get("to")) else { return Err("need `from` and `to`".into()) };
     let (a, b) = (point(ctx, from)?, point(ctx, to)?);
     let steps = bounded_repetitions(p, "steps", 12, 2, MAX_DRAG_STEPS)?;
@@ -185,35 +197,353 @@ fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
         Value::Object(fields)
     };
     let press = Click::from_params(&at(a, &[("hold", json!(true))]))?;
-    let moves = (1..=steps)
-        .map(|i| {
-            // The last step lands on `to` exactly, not where the interpolation rounds to.
-            let pos = if i == steps { b } else { a + (b - a) * (i as f32 / steps as f32) };
-            Move::from_params(&at(pos, &[]))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // Validate every move, the release and the modifiers' let-go before queueing the press,
+    // as the queued-ahead drag did; the moves themselves are built again as each is queued,
+    // from wherever the system pointer then is.
+    for i in 1..=steps {
+        let pos = if i == steps { b } else { a + (b - a) * (i as f32 / steps as f32) };
+        Move::from_params(&at(pos, &[]))?;
+    }
     // `hold: true` leaves the press down at `to`, mid-drag (a drop target's preview); `ui.release` ends it.
     let hold = match p.get("hold") {
         None => false,
         Some(v) => v.as_bool().ok_or("`hold` must be a boolean")?,
     };
-    let release = Release::from_params(&json!({"button": "left", "x": b.x, "y": b.y}))?;
-    // A move with no modifiers is how injected input lets held modifiers go while it keeps any
-    // key another request holds; a drag without modifiers needs none.
-    let let_go = if press.mods.is_none() { None } else { Some(Move::from_params(&json!({"x": b.x, "y": b.y}))?) };
+    Release::from_params(&json!({"button": "left", "x": b.x, "y": b.y}))?;
+    if !press.mods.is_none() {
+        Move::from_params(&json!({"x": b.x, "y": b.y}))?;
+    }
+    ensure_drag_observer(ctx);
+    take_drag_commands(ctx);
     let host = WindowHost::of(ctx);
     press.inject(&host, ViewportId::ROOT, &no_document)?;
-    for step in &moves {
-        step.inject(&host, ViewportId::ROOT, &no_document)?;
-    }
-    if hold {
-        return Ok(());
-    }
-    release.inject(&host, ViewportId::ROOT, &no_document)?;
-    if let Some(step) = let_go {
-        step.inject(&host, ViewportId::ROOT, &no_document)?;
-    }
+    app.control_drag = Some(ControlDrag {
+        from: a,
+        to: b,
+        steps,
+        done: 0,
+        mods,
+        egui_mods: modifiers(p),
+        press_mods_none: press.mods.is_none(),
+        hold,
+        system_pos: a,
+        locked: false,
+        arrival: None,
+        withdrawn: false,
+        cancelled: false,
+        phase: DragPhase::Press,
+        queued_frame: ctx.cumulative_frame_nr(),
+    });
     Ok(())
+}
+
+/// Where a [`ControlDrag`] is: the step last queued, whose frame must run before the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragPhase {
+    /// The press is queued.
+    Press,
+    /// A move (injected, or raw motion while locked) is queued.
+    Move,
+    /// The put-back's arrival move is queued, ahead of the next move.
+    Arrival,
+    /// The raw release is queued while locked; the injected cleanup still follows.
+    ReleaseRaw,
+    /// The injected release is queued.
+    ReleaseInjected,
+    /// The injected release that clears the framework's held button after a raw release.
+    ReleaseCleanup,
+    /// The modifiers' let-go move is queued.
+    LetGo,
+}
+
+/// A running `ui.drag`: the hand and the system pointer it moves, obeying the pointer-hold
+/// commands each frame issues before queueing the next step (see [`drag`]).
+pub(crate) struct ControlDrag {
+    from: egui::Pos2,
+    to: egui::Pos2,
+    steps: u64,
+    /// Moves queued so far.
+    done: u64,
+    /// The request's modifier fields, carried by every injected move.
+    mods: Map<String, Value>,
+    /// The same modifiers as egui reports them, for a raw release while locked.
+    egui_mods: egui::Modifiers,
+    press_mods_none: bool,
+    hold: bool,
+    /// Where the system pointer is: the press point, moved by the hand, put back or locked
+    /// by the hold's commands.
+    system_pos: egui::Pos2,
+    locked: bool,
+    /// A `CursorPosition` the system pointer was moved to, whose arrival move the next
+    /// frame must carry before the hand moves again.
+    arrival: Option<egui::Pos2>,
+    /// A queued step was withdrawn: the drag ends with its cleanup, and its reply
+    /// reports the withdrawal rather than success.
+    pub(crate) withdrawn: bool,
+    /// The control channel went away mid-drag: only the cleanup still runs, and its
+    /// reply was already answered with the cancellation.
+    cancelled: bool,
+    phase: DragPhase,
+    /// The frame the current step was queued in; it runs in the next frame and its
+    /// commands are known in the one after, so the drag advances two frames on.
+    queued_frame: u64,
+}
+
+impl ControlDrag {
+    /// The point the hand has reached after `done` moves: `to` exactly on the last.
+    fn reached(&self, done: u64) -> egui::Pos2 {
+        if done >= self.steps { self.to } else { self.from + (self.to - self.from) * (done as f32 / self.steps as f32) }
+    }
+
+    /// Obey one frame's pointer commands: a grab locks or frees the system pointer, and a
+    /// `CursorPosition` moves it, to be reported as its arrival before the next move.
+    fn obey(&mut self, commands: &[egui::ViewportCommand]) {
+        for command in commands {
+            match command {
+                egui::ViewportCommand::CursorGrab(grab) => self.locked = *grab == egui::CursorGrab::Locked,
+                egui::ViewportCommand::CursorPosition(to) => {
+                    self.system_pos = *to;
+                    self.arrival = Some(*to);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn move_params(&self, pos: egui::Pos2) -> Value {
+        let mut fields = self.mods.clone();
+        fields.insert("x".into(), json!(pos.x));
+        fields.insert("y".into(), json!(pos.y));
+        Value::Object(fields)
+    }
+
+    /// Queue the next step once the current one's frame has run and its commands are in;
+    /// `true` while the drag still runs, `false` once it has finished (or was withdrawn).
+    pub(crate) fn advance(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.cumulative_frame_nr() < self.queued_frame + 2 {
+            return true;
+        }
+        let host = WindowHost::of(ctx);
+        self.obey(&take_drag_commands(ctx));
+        self.queued_frame = ctx.cumulative_frame_nr();
+        if host.take_injected_withdrawn() {
+            // The target changed under the queued step: end the drag where it is,
+            // letting the button up so no press stays down. The withdrawal is kept
+            // for the reply (`control_after_pass`), since consuming the host's flag
+            // here would leave `poll_input` reporting success.
+            if self.cancelled || self.withdrawn {
+                // A second withdrawal during cleanup dropped the queued cleanup
+                // step itself: queue it again, or the press (and modifiers) it
+                // was letting go stays held with nothing left to release it.
+                return match self.phase {
+                    DragPhase::ReleaseInjected | DragPhase::ReleaseCleanup => {
+                        self.queue_release(&host);
+                        true
+                    }
+                    DragPhase::ReleaseRaw => {
+                        self.phase = DragPhase::ReleaseCleanup;
+                        self.queue_release(&host);
+                        true
+                    }
+                    DragPhase::LetGo => self.queue_let_go(&host),
+                    DragPhase::Press | DragPhase::Move | DragPhase::Arrival => false,
+                };
+            }
+            self.withdrawn = true;
+            if self.hold {
+                return false;
+            }
+            if self.phase != DragPhase::ReleaseRaw {
+                self.phase = DragPhase::ReleaseInjected;
+                self.queue_release(&host);
+            }
+            return true;
+        }
+        match self.phase {
+            DragPhase::Press | DragPhase::Move | DragPhase::Arrival => self.queue_move(ctx, &host),
+            DragPhase::ReleaseRaw => {
+                // The raw release already lifted the button where the endless pointer
+                // is; the injected one only clears the framework's held button. The
+                // cleanup follows the queued release, not the current lock state,
+                // which may have changed since the raw release was queued.
+                self.phase = DragPhase::ReleaseCleanup;
+                self.queue_release(&host);
+                true
+            }
+            DragPhase::ReleaseInjected | DragPhase::ReleaseCleanup => self.queue_let_go(&host),
+            DragPhase::LetGo => false,
+        }
+    }
+
+    /// The control channel went away mid-drag (the agent link stopped or was
+    /// replaced): queue the release and modifier cleanup a finished drag would,
+    /// instead of discarding the gesture with its press still down, and keep the
+    /// drag running until that cleanup has run so the replacement channel's
+    /// requests wait for it. An intentional `hold` keeps its press. `true` while
+    /// the cleanup still runs.
+    pub(crate) fn cancel(&mut self, ctx: &egui::Context) -> bool {
+        if self.hold {
+            return false;
+        }
+        self.cancelled = true;
+        if matches!(self.phase, DragPhase::Press | DragPhase::Move | DragPhase::Arrival) {
+            self.phase = DragPhase::ReleaseInjected;
+            self.queued_frame = ctx.cumulative_frame_nr();
+            self.queue_release(&WindowHost::of(ctx));
+        }
+        true
+    }
+
+    /// Queue the next move, the release once every move is queued, or finish a `hold` drag.
+    fn queue_move(&mut self, ctx: &egui::Context, host: &WindowHost) -> bool {
+        if self.done >= self.steps {
+            if self.hold {
+                return false;
+            }
+            if self.locked {
+                self.phase = DragPhase::ReleaseRaw;
+                // An injected release would be read at the press point, where the hold
+                // keeps the endless pointer's origin; lift the button where the hand
+                // reached, as the system reports a locked pointer's release.
+                queue_raw_drag_events(
+                    ctx,
+                    vec![egui::Event::PointerButton { pos: self.to, button: egui::PointerButton::Primary, pressed: false, modifiers: self.egui_mods }],
+                );
+            } else {
+                self.phase = DragPhase::ReleaseInjected;
+                self.queue_release(host);
+            }
+            return true;
+        }
+        if let Some(arrival) = self.arrival.take()
+            && !self.locked
+        {
+            // The put-back arriving, through the injected lane so the hold's rewrite can
+            // tell it from the hand's motion; the move itself follows next cycle.
+            self.phase = DragPhase::Arrival;
+            if let Ok(step) = Move::from_params(&self.move_params(arrival)) {
+                let _ = step.inject(host, ViewportId::ROOT, &no_document);
+            }
+            return true;
+        }
+        self.arrival = None;
+        let increment = self.reached(self.done + 1) - self.reached(self.done);
+        self.done += 1;
+        self.phase = DragPhase::Move;
+        if self.locked {
+            // A locked pointer reports raw motion only; the endless pointer's place is
+            // the hand's, as the hold's rewrite reports it for a real mouse.
+            let zoom = ctx.zoom_factor().max(f32::EPSILON);
+            queue_raw_drag_events(ctx, vec![egui::Event::MouseMoved(increment * zoom), egui::Event::PointerMoved(self.reached(self.done))]);
+        } else {
+            self.system_pos += increment;
+            if let Ok(step) = Move::from_params(&self.move_params(self.system_pos)) {
+                let _ = step.inject(host, ViewportId::ROOT, &no_document);
+            }
+        }
+        true
+    }
+
+    /// Queue the button's release where the system pointer is: under a hold the release is
+    /// read where the endless pointer reached, and without one that is `to`.
+    fn queue_release(&mut self, host: &WindowHost) {
+        if let Ok(release) = Release::from_params(&json!({"button": "left", "x": self.system_pos.x, "y": self.system_pos.y})) {
+            let _ = release.inject(host, ViewportId::ROOT, &no_document);
+        }
+    }
+
+    /// Queue the modifiers' let-go, or finish when the drag held none.
+    fn queue_let_go(&mut self, host: &WindowHost) -> bool {
+        if self.press_mods_none {
+            return false;
+        }
+        self.phase = DragPhase::LetGo;
+        if let Ok(step) = Move::from_params(&json!({"x": self.system_pos.x, "y": self.system_pos.y})) {
+            let _ = step.inject(host, ViewportId::ROOT, &no_document);
+        }
+        true
+    }
+}
+
+/// The context-data id of the pointer commands [`DragObserver`] recorded.
+fn drag_commands_id() -> egui::Id {
+    egui::Id::unique("filmcraft.control_drag.commands")
+}
+
+/// The context-data id of the raw events a locked drag step delivers next frame.
+fn drag_raw_id() -> egui::Id {
+    egui::Id::unique("filmcraft.control_drag.raw")
+}
+
+/// Take the pointer commands recorded since the last take.
+fn take_drag_commands(ctx: &egui::Context) -> Vec<egui::ViewportCommand> {
+    ctx.data_mut(|data| data.remove_temp::<Vec<egui::ViewportCommand>>(drag_commands_id()).unwrap_or_default())
+}
+
+/// Leave `events` for [`DragObserver`]'s input hook to add to the next frame's input, after
+/// the runtime's hook has dropped the window system's input and rewritten the hold's: a
+/// locked pointer's raw motion and release, which no injected step can carry.
+fn queue_raw_drag_events(ctx: &egui::Context, events: Vec<egui::Event>) {
+    ctx.data_mut(|data| data.insert_temp(drag_raw_id(), events));
+}
+
+/// Records each frame's `CursorPosition`/`CursorGrab` commands for a running drag, and
+/// delivers its locked steps. Registered after the runtime, so its output hook sees the
+/// commands the frame's pointer hold issued and its input hook runs after the hold's
+/// rewrite, which a locked step's endless-pointer place already accounts for.
+#[derive(Default)]
+struct DragObserver;
+
+impl egui::Plugin for DragObserver {
+    fn debug_name(&self) -> &'static str {
+        "filmcraft.control_drag"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != ViewportId::ROOT {
+            return;
+        }
+        let events = ctx.data_mut(|data| data.remove_temp::<Vec<egui::Event>>(drag_raw_id()).unwrap_or_default());
+        input.events.extend(events);
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if ctx.will_discard() {
+            return;
+        }
+        let commands: Vec<egui::ViewportCommand> = output
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .map(|viewport| {
+                viewport
+                    .commands
+                    .iter()
+                    .filter(|command| matches!(command, egui::ViewportCommand::CursorPosition(_) | egui::ViewportCommand::CursorGrab(_)))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if commands.is_empty() {
+            return;
+        }
+        ctx.data_mut(|data| {
+            let recorded = data.get_temp_mut_or_default::<Vec<egui::ViewportCommand>>(drag_commands_id());
+            recorded.extend(commands);
+            // A drag takes the commands every other frame; without one they are dropped
+            // in the control step. Cap the record so a window that never runs it again
+            // does not grow it without bound.
+            if recorded.len() > 128 {
+                recorded.drain(..recorded.len() - 128);
+            }
+        });
+    }
+}
+
+/// Register [`DragObserver`] on `ctx` once, after the runtime it must follow.
+fn ensure_drag_observer(ctx: &egui::Context) {
+    if ctx.plugin_opt::<DragObserver>().is_none() {
+        ctx.add_plugin(DragObserver);
+    }
 }
 
 /// `ui.scroll`: `ui.wheel` at the point `{id}` or `{x, y}` names, with `dx`, `dy` and the
@@ -684,7 +1014,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
             ok(Value::Null)
         }
-        "ui.drag" => match drag(ctx, p) {
+        "ui.drag" => match drag(app, ctx, p) {
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
         },
@@ -841,5 +1171,56 @@ mod listener_tests {
         assert_eq!(inspect(&app, &ctx)["control"], json!({"port": 9886, "listening": true, "error": null}));
         app.control_status = Some(ControlStatus { port: 9886, error: Some("port in use".into()) });
         assert_eq!(inspect(&app, &ctx)["control"], json!({"port": 9886, "listening": false, "error": "port in use"}));
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    fn drag() -> ControlDrag {
+        ControlDrag {
+            from: egui::pos2(100.0, 50.0),
+            to: egui::pos2(220.0, 50.0),
+            steps: 12,
+            done: 0,
+            mods: Map::new(),
+            egui_mods: egui::Modifiers::NONE,
+            press_mods_none: true,
+            hold: false,
+            system_pos: egui::pos2(100.0, 50.0),
+            locked: false,
+            arrival: None,
+            withdrawn: false,
+            cancelled: false,
+            phase: DragPhase::Press,
+            queued_frame: 0,
+        }
+    }
+
+    #[test]
+    fn a_drag_reaches_its_target_in_even_steps() {
+        let drag = drag();
+        assert_eq!(drag.reached(0), drag.from);
+        assert_eq!(drag.reached(6), egui::pos2(160.0, 50.0));
+        assert_eq!(drag.reached(12), drag.to);
+        // Each step's increment is the same, so a hold that reads moves from the press
+        // point accumulates the whole drag and no more, whatever the step count.
+        let increments: f32 = (0..12).map(|done| (drag.reached(done + 1) - drag.reached(done)).x).sum();
+        assert_eq!(increments, 120.0);
+    }
+
+    #[test]
+    fn pointer_commands_move_and_lock_the_system_pointer() {
+        let mut drag = drag();
+        drag.system_pos = egui::pos2(110.0, 50.0);
+        drag.obey(&[egui::ViewportCommand::CursorPosition(egui::pos2(100.0, 50.0))]);
+        assert_eq!(drag.system_pos, egui::pos2(100.0, 50.0));
+        assert_eq!(drag.arrival, Some(egui::pos2(100.0, 50.0)));
+        assert!(!drag.locked);
+        drag.obey(&[egui::ViewportCommand::CursorGrab(egui::CursorGrab::Locked)]);
+        assert!(drag.locked);
+        drag.obey(&[egui::ViewportCommand::CursorGrab(egui::CursorGrab::None)]);
+        assert!(!drag.locked);
     }
 }
