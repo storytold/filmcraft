@@ -29,6 +29,9 @@ pub const EASINGS: &[&str] = &["Linear", "Ease In", "Ease Out", "Ease In and Out
 pub const ECHO_OPERATORS: &[&str] = &["Add", "Maximum", "Minimum", "Screen", "Composite In Back", "Composite In Front", "Blend"];
 pub const SIMPLE_BLEND: &[&str] = &["Normal", "Add", "Screen", "Multiply", "Overlay"];
 
+/// Position, colour and opacity of the two optional interior stops in Generate > Gradient.
+pub const GRADIENT_STOPS: [[&str; 3]; 2] = [["stop1_position", "stop1_color", "stop1_opacity"], ["stop2_position", "stop2_color", "stop2_opacity"]];
+
 /// Color, longitude and latitude IDs in point order. Inactive points retain their keys.
 pub const VR_GRADIENT_POINTS: [[&str; 3]; 8] = [
     ["c1", "p1_lon", "p1_lat"],
@@ -42,6 +45,14 @@ pub const VR_GRADIENT_POINTS: [[&str; 3]; 8] = [
 ];
 
 impl super::EffectInstance {
+    /// Stops beyond this count keep their values and keys for when they are enabled again.
+    pub fn extra_gradient_stops(&self) -> usize {
+        match self.param("extra_stops").map(|p| &p.value) {
+            Some(ParamValue::Choice(count)) => (*count as usize).min(GRADIENT_STOPS.len()),
+            _ => 0,
+        }
+    }
+
     /// The count selector is zero-based. Projects made before it had three active points.
     pub fn vr_gradient_point_count(&self) -> usize {
         match self.param("point_count").map(|p| &p.value) {
@@ -442,8 +453,18 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 pt("start", "Gradient Start", f64::NAN, f64::NAN),
                 col("start_color", "Start Color", [0.0, 0.0, 0.0, 1.0]),
+                pct("start_opacity", "Start Opacity", 100.0),
                 pt("end", "Gradient End", f64::NAN, f64::NAN),
                 col("end_color", "End Color", [1.0, 1.0, 1.0, 1.0]),
+                pct("end_opacity", "End Opacity", 100.0),
+                b("overlay", "Overlay on Original", false),
+                ch("extra_stops", "Extra Stops", &["0", "1", "2"], 0),
+                pct("stop1_position", "Stop 1 Position", 33.0),
+                col("stop1_color", "Stop 1 Color", [0.33, 0.33, 0.33, 1.0]),
+                pct("stop1_opacity", "Stop 1 Opacity", 100.0),
+                pct("stop2_position", "Stop 2 Position", 67.0),
+                col("stop2_color", "Stop 2 Color", [0.67, 0.67, 0.67, 1.0]),
+                pct("stop2_opacity", "Stop 2 Opacity", 100.0),
                 ch("shape", "Gradient Shape", &["Linear", "Radial", "Reflected", "Diamond"], 0),
                 pct("scatter", "Gradient Scatter", 0.0),
                 pct("midpoint", "Midpoint", 50.0),

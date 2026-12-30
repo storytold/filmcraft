@@ -313,8 +313,21 @@ pub fn stroke(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 pub fn gradient(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let s = pv(e, "start", cx, img);
     let en = pv(e, "end", cx, img);
-    let sc = cv(e, "start_color", cx);
-    let ec = cv(e, "end_color", cx);
+    let color = |id, opacity| {
+        let mut c = cv(e, id, cx);
+        c[3] *= (fv(e, opacity, cx) / 100.0).clamp(0.0, 1.0);
+        c
+    };
+    let sc = color("start_color", "start_opacity");
+    let ec = color("end_color", "end_opacity");
+    let overlay = bv(e, "overlay");
+    // Sort once per frame. Animated stops can cross, and equal positions retain their order.
+    let mut stops: Vec<_> = filmcraft_project::effect::GRADIENT_STOPS
+        .iter()
+        .take(e.extra_gradient_stops())
+        .map(|&[pos, rgb, opacity]| ((fv(e, pos, cx) / 100.0).clamp(0.0, 1.0), color(rgb, opacity)))
+        .collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     let shape = chv(e, "shape");
     let scatter = fv(e, "scatter", cx) / 100.0;
     let mid = (fv(e, "midpoint", cx) / 100.0).clamp(0.01, 0.99);
@@ -337,9 +350,24 @@ pub fn gradient(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             t += (hash01(x as i64, y as i64, 0, 13) - 0.5) * scatter * 0.1;
         }
         let t = t.clamp(0.0, 1.0).powf(gamma);
-        let c = dec(lerp3([sc[0], sc[1], sc[2]], [ec[0], ec[1], ec[2]], t));
-        let a = sc[3] + (ec[3] - sc[3]) * t;
-        let g = [c[0] * a, c[1] * a, c[2] * a, a];
+        let (mut left, mut right) = ((0.0, sc), (1.0, ec));
+        for &stop in &stops {
+            if t < stop.0 {
+                right = stop;
+                break;
+            }
+            left = stop;
+        }
+        let u = if right.0 > left.0 { (t - left.0) / (right.0 - left.0) } else { 1.0 };
+        let (a, b) = (left.1, right.1);
+        let c = dec(lerp3([a[0], a[1], a[2]], [b[0], b[1], b[2]], u));
+        let alpha = a[3] + (b[3] - a[3]) * u;
+        let mut g = [c[0] * alpha, c[1] * alpha, c[2] * alpha, alpha];
+        if overlay {
+            let mut composite = p;
+            over(&mut composite, g);
+            g = composite;
+        }
         [0, 1, 2, 3].map(|k| g[k] + (p[k] - g[k]) * blend)
     });
 }

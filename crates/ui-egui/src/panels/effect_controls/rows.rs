@@ -354,6 +354,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_gradients_offer_extra_stops_without_changing_the_project_until_edit() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let item = &mut std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        let clip = item.id;
+        let mut old = filmcraft_project::find_effect("gradient").unwrap().instance();
+        old.params.remove("extra_stops");
+        old.params.remove("stop1_opacity");
+        item.effects = vec![old];
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let enabled = |app: &FilmcraftApp, id: &str| {
+            let (_, item, _) = super::super::selected_clips(app).remove(0);
+            let e = &item.effects[0];
+            e.param(id).is_some() && !super::super::keys::param_disabled(&item, e, id, Tick::ZERO)
+        };
+        assert!(enabled(&app, "extra_stops"));
+        assert!(!enabled(&app, "stop1_opacity"));
+        assert!(app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[0].param("extra_stops").is_none());
+        app.session.execute("effects.setParam", json!({"clip":clip.0,"effect":0,"param":"extra_stops","value":1})).unwrap();
+        assert!(enabled(&app, "stop1_opacity"));
+        assert!(!enabled(&app, "stop2_position"));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert!(!enabled(&app, "stop1_opacity"));
+    }
+
+    #[test]
     fn old_vr_gradients_keep_inactive_points_visible_and_protect_their_keys() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();

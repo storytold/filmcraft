@@ -147,6 +147,19 @@ An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` i
 key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
+### Fade a gradient over a clip
+
+Apply Generate › Gradient (`gradient`) and turn on **Overlay on Original**. For a black fade
+at the bottom, set both colours to black and **Start Opacity** to 0%. Leave **End Opacity**
+at 100%. With the overlay off, a clear stop reveals the tracks underneath the clip.
+
+Use `effects.setParam` with `overlay`, `start_opacity` and `end_opacity` for the same controls.
+Set `extra_stops` to 0, 1 or 2. Each extra stop has a position along the ramp, a colour and
+an opacity, for example `stop1_position`, `stop1_color` and `stop1_opacity`. Positions and
+opacities are percentages. Opacity multiplies the colour's alpha. Positions follow the
+midpoint adjustment. Stops can cross and the second stop wins a tie between the two.
+Reducing the count keeps the inactive stops' values and keyframes.
+
 ### From an installed release
 
 The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:

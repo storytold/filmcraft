@@ -935,6 +935,40 @@ fn long_shadow_and_stroke_geometry() {
 }
 
 #[test]
+fn gradient_overlay_shows_the_picture_through_clear_stops_and_preserves_old_ramps() {
+    let source = solid(8, 101, [0.0, 1.0, 0.0]);
+    let mut e = inst("gradient");
+    set(&mut e, "start", ParamValue::Vec2(Vec2::new(0.0, 0.5)));
+    set(&mut e, "end", ParamValue::Vec2(Vec2::new(0.0, 100.5)));
+    set(&mut e, "end_color", ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    let render = |e: &EffectInstance| run("gradient", e, &source, &cx());
+    let mut saved = e.clone();
+    saved.params.retain(|id, _| matches!(id.as_str(), "start" | "end" | "start_color" | "end_color" | "midpoint" | "scatter" | "shape" | "blend"));
+    assert_eq!(max_diff(&render(&saved), &render(&e)), 0.0);
+    setf(&mut e, "start_opacity", 0.0);
+    let ramp = render(&e);
+    assert!(ramp.get(3, 0)[3] < ramp.get(3, 100)[3]);
+    set(&mut e, "overlay", ParamValue::Bool(true));
+    let fade = render(&e);
+    assert_eq!(fade.get(3, 0), source.get(3, 0));
+    assert!(fade.get(3, 0)[1] > fade.get(3, 50)[1] && fade.get(3, 50)[1] > fade.get(3, 100)[1]);
+    assert_eq!(fade.get(3, 50)[3], source.get(3, 50)[3]);
+    set(&mut e, "stop1_color", ParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    setf(&mut e, "stop1_position", 75.0);
+    setf(&mut e, "stop2_position", 25.0);
+    setf(&mut e, "stop2_opacity", 0.0);
+    assert_eq!(max_diff(&render(&e), &fade), 0.0, "inactive stops do not affect the ramp");
+    set(&mut e, "extra_stops", ParamValue::Choice(2));
+    let crossed = render(&e);
+    assert_eq!(crossed.get(3, 25), source.get(3, 25));
+    assert!(crossed.get(3, 75)[0] > crossed.get(3, 75)[1], "the red stop follows its position");
+    setf(&mut e, "stop2_position", 75.0);
+    let coincident = render(&e);
+    assert!(coincident.px.iter().all(|v| v.is_finite()));
+    assert_eq!(coincident.get(3, 75), source.get(3, 75), "the later stop wins a tie");
+}
+
+#[test]
 fn generators_known_values() {
     let img = solid(40, 20, [0.5, 0.5, 0.5]);
     // Gradient: black at the top centre, white at the bottom centre
