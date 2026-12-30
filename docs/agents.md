@@ -140,6 +140,11 @@ is, to find it again. An explicit `time` keeps its place, outside the clip too, 
 only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
+For Gaussian Blur (Legacy) (`gaussian_blur_legacy`), use `effects.setParam` with
+`"param": "dimensions"`, `"keyframe": true` and a value of `"Horizontal and Vertical"`,
+`"Horizontal"` or `"Vertical"`. The direction changes on the keyed frame and holds until
+the next direction key. Blurriness interpolates independently.
+
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts
 `linear`, `bezier`, `autoBezier`, `continuousBezier`, `hold`, `easeIn`, and `easeOut`, ignoring case.

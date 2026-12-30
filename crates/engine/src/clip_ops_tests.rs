@@ -2436,3 +2436,37 @@ fn volumes_of_several_clips_are_one_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }
+
+#[test]
+fn legacy_blur_reset_keys_the_axis_and_strength_together() {
+    let mut s = demo();
+    let a = v1(&s)[0].clone();
+    let applied = s.execute("effects.apply", json!({"clips":[a.id], "effect":"gaussian_blur_legacy"})).unwrap();
+    let index = applied["applied"][0]["index"].as_u64().unwrap() as usize;
+    let rate = s.sequence_rate();
+    for (frame, axis, strength) in [(0, "Horizontal", 25), (60, "Vertical", 100)] {
+        for (param, value) in [("dimensions", json!(axis)), ("blurriness", json!(strength))] {
+            s.execute(
+                "effects.setParam",
+                json!({
+                    "clip":a.id, "effect":index, "param":param, "value":value, "time":(a.start + rate.tick_of(frame)).0, "keyframe":true
+                }),
+            )
+            .unwrap();
+        }
+    }
+    let before = clip(&s, a.id.0).effects[index].clone();
+    s.execute("playhead.set", json!({"time":(a.start + rate.tick_of(30)).0})).unwrap();
+    let t = a.source_time_at(s.playhead());
+    s.execute("effects.reset", json!({"clip":a.id,"index":index})).unwrap();
+    let after = clip(&s, a.id.0).effects[index].clone();
+    for id in ["dimensions", "blurriness"] {
+        let p = after.param(id).unwrap();
+        let old = before.param(id).unwrap();
+        assert_ne!(p.value_at(t), old.value_at(t));
+        assert_eq!(p.value_at(t), before.def().unwrap().param(id).unwrap().default);
+        assert!(p.keyframes.ends_with(&old.keyframes[1..]));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(clip(&s, a.id.0).effects[index], before);
+}

@@ -2460,3 +2460,29 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
 }
+
+#[test]
+fn legacy_blur_holds_the_axis_while_strength_interpolates() {
+    let id = "gaussian_blur_legacy";
+    let mut effect = inst(id);
+    let rate = filmcraft_time::FrameRate::FPS_29_97;
+    for (frame, axis) in [(0, 0), (60, 1), (120, 2)] {
+        effect.param_mut("dimensions").unwrap().put_keyframe(rate.tick_of(frame), ParamValue::Choice(axis));
+    }
+    let strength = effect.param_mut("blurriness").unwrap();
+    strength.put_keyframe(Tick::ZERO, ParamValue::Float(4.0));
+    strength.put_keyframe(rate.tick_of(60), ParamValue::Float(16.0));
+    let img = picture(64, 40);
+    for (frame, axis) in [(30, 0), (59, 0), (60, 1), (119, 1), (120, 2), (149, 2)] {
+        let ctx = FxCtx { t: rate.tick_of(frame), ..cx() };
+        let mut control = inst(id);
+        set(&mut control, "dimensions", ParamValue::Choice(axis));
+        setf(&mut control, "blurriness", 4.0 + frame.min(60) as f64 / 5.0);
+        let expected = run(id, &control, &img, &ctx);
+        let actual = run(id, &effect, &img, &ctx);
+        assert!(max_diff(&expected, &actual) < 1e-6, "frame {frame}");
+        let mut planned = img.clone();
+        crate::gpufx::FxOp::eval(&effect, &ctx, img.w, img.h).unwrap().apply(&mut planned);
+        assert!(max_diff(&expected, &planned) < 1e-6, "GPU plan at frame {frame}");
+    }
+}
