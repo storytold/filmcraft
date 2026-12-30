@@ -17,6 +17,24 @@ fn dir(e: &EffectInstance) -> u32 {
     }
 }
 
+pub(super) fn zoom_flash(e: &EffectInstance) -> bool {
+    e.effect == "cross_zoom_legacy" && e.param("flash").and_then(|p| p.value.as_bool()) == Some(true)
+}
+
+/// Give the two pictures equal weight, wash out most of the colour and
+/// lift towards premultiplied white without filling transparent areas.
+fn bright_mix(a: &Image, b: &Image) -> Image {
+    paint(a.w, a.h, |x, y| {
+        let mut c = super::mix(a.get(x as usize, y as usize), b.get(x as usize, y as usize), 0.5);
+        let neutral = super::luma(c);
+        let white = c[3];
+        for channel in &mut c[..3] {
+            *channel = 0.7 * (0.8 * neutral + 0.2 * *channel) + 0.3 * white;
+        }
+        c
+    })
+}
+
 /// Mask-based mix: out = A·(1-m) + B·m with m = f(x, y) ∈ [0,1].
 fn masked(a: &Image, b: &Image, m: impl Fn(f32, f32) -> f32 + Sync) -> Image {
     let (w, h) = (a.w, a.h);
@@ -274,7 +292,8 @@ fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
         }
         "cross_zoom" => {
             let z = 1.0 + 3.0 * (if pd < 0.5 { pd * 2.0 } else { (1.0 - pd) * 2.0 });
-            let src = if pd < 0.5 { a } else { b };
+            let flash = (pd == 0.5 && zoom_flash(e)).then(|| bright_mix(a, b));
+            let src = flash.as_ref().unwrap_or(if pd < 0.5 { a } else { b });
             let m = Affine::translate(w / 2.0, h / 2.0).then_apply(&Affine::scale(z, z)).then_apply(&Affine::translate(-w / 2.0, -h / 2.0));
             let mut out = src.transformed(a.w, a.h, &m);
             let blur = (z as f32 - 1.0) * 6.0 * (a.w as f32 / 1920.0);
