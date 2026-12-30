@@ -128,6 +128,9 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let rot_deg = t.num("rotation");
             let order = t.choice("order");
             let st = WipeStyle { feather: t.px("softness"), border: 0.0, border_color: [0.0; 4], aa: 1.0 };
+            if t.choice("grid") == 1 {
+                return Some(shape_tiles(t, st));
+            }
             let (cols, rows) = ((w / size).ceil().max(1.0), (h / size).ceil().max(1.0));
             let diag = ((cols / 2.0).powi(2) + (rows / 2.0).powi(2)).sqrt().max(1.0);
             field_wipe(t, st, move |x, y| {
@@ -201,5 +204,51 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         _ => return None,
+    })
+}
+
+/// Count-based Shape Dissolve. Distances are in tile pitches until the final wipe.
+fn shape_tiles(t: &Tx, st: WipeStyle) -> Image {
+    let shape = t.choice("shape");
+    let hex = shape == 6;
+    let cols = t.num("tile_count").round().clamp(1.0, 100.0);
+    let pitch = t.wf / cols;
+    let radius = 0.5 * t.wf.hypot(t.hf) / pitch;
+    let order = t.choice("order");
+    let seed = t.seed();
+    let angle = t.num("rotation");
+    let distance = |x, y| {
+        let (u, v) = rot(x, y, angle);
+        // The staggered grid has vertical sides, so turn the hexagon a quarter turn.
+        if hex { shape_dist(shape, v, u) } else { shape_dist(shape, u, v) }
+    };
+    // A regular sampling grid over the frame can repeatedly hit the same spot in each tile.
+    // Instead find the last point reached on one tile's perimeter. For a convex hexagon
+    // the maximum is always at a vertex. Stars and hearts need samples along all four sides.
+    let reach = if hex {
+        let r = 1.0 / 3.0_f32.sqrt();
+        distance(0., r).max(distance(0.5, r * 0.5)).max(distance(0.5, -r * 0.5))
+    } else {
+        (0..=64)
+            .map(|i| {
+                let v = i as f32 / 64.0 - 0.5;
+                distance(v, -0.5).max(distance(v, 0.5)).max(distance(-0.5, v)).max(distance(0.5, v))
+            })
+            .fold(0.0, f32::max)
+    };
+    let stagger = 0.75;
+    super::wipe::sweep(t, st, (0.0, (reach + stagger) * pitch), |x, y| {
+        let (gx, gy) = ((x - t.wf * 0.5) / pitch, (y - t.hf * 0.5) / pitch);
+        let (cx, cy) = super::mosaic::centred_cell(gx, gy, hex);
+        let delay = match order {
+            1 => cx / cols + 0.5,
+            2 => cx.hypot(cy) / radius,
+            // Staggered rows can be half a pitch apart. Keep distinct hash inputs.
+            _ => hash((2. * cx).round() as i32, (2. * cy).round() as i32, seed),
+        };
+        // Sweep by revealed area. A linear increase in radius would leave most
+        // of a hexagon covered until the second half of its reveal.
+        let d = distance(gx - cx, gy - cy);
+        (d * d / reach + delay.clamp(0., 1.) * stagger) * pitch
     })
 }

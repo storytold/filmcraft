@@ -943,6 +943,15 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.browse`,
 `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+## Shape Dissolve transitions
+
+Shape Dissolve starts with hexagons growing from the centre. **Grid Sizing** defaults
+to **Tile Count** with 20 tiles across. The count stays the same at different frame
+sizes. Choose **Pixels** to set **Shape Size** instead. A saved transition without
+`grid` uses its original pixel grid. To reproduce the earlier defaults, pass
+`{"grid":"Pixels","size":120,"shape":"Circle","order":"Random"}` in `params` to `sequence.setTransition`.
+Random Seed affects only the Random order.
+
 ## Effect presets
 
 Effect presets (Effects panel ▸ Presets; Effect Controls ▸ right-click an effect ▸ Save Preset…) are

@@ -5592,7 +5592,7 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
     for (k, v) in obj {
         let pd = def.param(k).ok_or_else(|| bad(cmd, format!("`{}` has no param `{k}`", def.name)))?;
         let val = match (&pd.kind, v) {
-            (K::Float { .. }, Value::Number(n)) if k == "tile_count" && e.effect == "mosaic_transition" => {
+            (K::Float { .. }, Value::Number(n)) if k == "tile_count" && matches!(e.effect.as_str(), "mosaic_transition" | "shape_dissolve") => {
                 V::Float(n.as_f64().ok_or_else(|| bad(cmd, "invalid tile count"))?.round())
             }
             (K::Choice(opts), Value::String(sv)) => {

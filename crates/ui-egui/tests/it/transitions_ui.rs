@@ -150,6 +150,29 @@ fn mosaic_radial_edit_uses_the_rendered_center_on_the_other_axis() {
 }
 
 #[test]
+fn shape_dissolve_keeps_the_tile_count_when_switching_to_pixels_and_back() {
+    let mut d = Driver::demo();
+    let cut = d.crossing();
+    let clip = d.transition(cut.id).unwrap()["from"].clone();
+    let applied = d.exec("sequence.applyVideoTransition", json!({"effect":"Shape Dissolve", "clip":clip, "edge":"out"}));
+    let id = applied["transition"].as_u64().unwrap();
+    d.frames(4);
+    d.click(&format!("timeline.transition.{id}"));
+    let field = |name| format!("effectControls.transition.param.{name}");
+    assert!(d.find(&field("tile_count")).is_some());
+    assert!(d.find(&field("size")).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"tile_count":12.7}}));
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"grid":"Pixels","order":"Random"}}));
+    d.frames(4);
+    assert!(d.find(&field("size")).is_some());
+    assert!(d.find(&field("tile_count")).is_none());
+    d.exec("edit.undo", json!({}));
+    d.frames(4);
+    assert!(d.find(&field("tile_count")).is_some());
+    assert_eq!(d.transition(id).unwrap()["params"]["tile_count"], json!({"Float":13.0}));
+}
+
+#[test]
 fn mosaic_transition_keeps_inactive_values_and_resets_density_alone() {
     let mut d = Driver::demo();
     let cut = d.crossing();

@@ -280,6 +280,13 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if x.effect.effect == "shape_dissolve" {
+                let tiles = matches!(x.effect.param("grid").map(|p| &p.value), Some(Choice(1)));
+                let random = matches!(x.effect.param("order").map(|p| &p.value), None | Some(Choice(0)));
+                if (pd.id == "size" && tiles) || (pd.id == "tile_count" && !tiles) || (pd.id == "seed" && !random) {
+                    continue;
+                }
+            }
             if x.effect.effect == "mosaic_transition" && !mosaic_row(&x, pd.id) {
                 continue;
             }
