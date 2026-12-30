@@ -1,10 +1,10 @@
-use filmcraft_project::graphic::{StrokeStyle, is_layer};
-use filmcraft_project::{Project, find_effect};
+use filmcraft_project::graphic::StrokeStyle;
 use filmcraft_render::graphic_clip::item_layer_specs;
+use filmcraft_render::{RenderOptions, render_clip};
 
 use super::{
-    Affine, ClipId, EffectInstance, FilmcraftApp, ItemKind, LayerSpec, LayerView, Pos2, Rect, Tick, TrackItem, Vec2, eval_layer, layer_indices,
-    layer_local_bounds, layer_matrix, pos2, selected_graphic,
+    Affine, ClipId, FilmcraftApp, ItemKind, LayerSpec, LayerView, Pos2, Rect, TrackItem, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix,
+    pos2, selected_graphic,
 };
 
 pub(super) fn sp(a: &Affine, x: f32, y: f32) -> Pos2 {
@@ -54,91 +54,43 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
     out
 }
 
-/// Whether clip `it` has a picture at `at` (its own pixels) at media time `mt`: a graphic only where its visible layers
-/// and their shadows are drawn, any other clip everywhere.
-pub(crate) fn shows_at(project: &Project, it: &TrackItem, mt: Tick, at: Vec2) -> bool {
-    let Some(ItemKind::Graphic { width, height, .. }) = project.item(it.item).map(|item| &item.kind) else { return true };
-    let Some(copies) = layer_copies(it, mt) else { return true };
-    let layers = item_layer_specs(it, mt, (*width, *height));
-    copies.iter().any(|copy| layers.iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at - copy.offset, copy.blur)))
-}
-
-/// Where the effects of a graphic draw its layers.
-#[derive(Clone, Copy, Default)]
-struct LayerCopy {
-    /// From the layers' own place.
-    offset: Vec2,
-    /// How far soft edges still reach clearly past the layers.
-    blur: f64,
-}
-
-/// The layers of a graphic and their Drop Shadows. `None` when an effect draws anywhere else. Corner Pin counts as keeping
-/// the layers in place, as the callers trace it back, but a shadow of the pinned picture does not.
-fn layer_copies(it: &TrackItem, mt: Tick) -> Option<Vec<LayerCopy>> {
-    const MAX_COPIES: usize = 64;
-    let mut copies = vec![LayerCopy::default()];
-    let mut pinned = false;
-    for effect in it.effects.iter().filter(|effect| effect.enabled) {
-        pinned |= effect.effect == "corner_pin";
-        if effect.effect == "drop_shadow" && !pinned {
-            cast_shadow(&mut copies, effect, mt);
-        } else if !keeps_layers_in_place(effect, mt) {
-            return None;
-        }
-        if copies.len() > MAX_COPIES {
-            return None;
-        }
+/// Whether clip `it` has a picture at the document point `p`, which is `at` in its own pixels: a graphic only where its
+/// layers are seen, any other clip everywhere.
+pub(crate) fn shows_at(app: &FilmcraftApp, it: &TrackItem, at: Vec2, p: Vec2) -> bool {
+    let Some(ItemKind::Graphic { width, height, .. }) = app.session.project.item(it.item).map(|item| &item.kind) else { return true };
+    if it.has_standard_effects() {
+        return rendered_near(app, it, p);
     }
-    Some(copies)
+    let layers = item_layer_specs(it, it.effect_time_at(app.session.playhead()), (*width, *height));
+    layers.iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at))
 }
 
-/// Adds the Drop Shadow of each copy. Shadow Only leaves the shadows alone, except outside a mask of the effect.
-fn cast_shadow(copies: &mut Vec<LayerCopy>, effect: &EffectInstance, mt: Tick) {
-    let (sin, cos) = effect.f64_at("direction", mt).to_radians().sin_cos();
-    let offset = Vec2::new(sin, -cos) * effect.f64_at("distance", mt);
-    // The renderer's sigma: past it, less than a sixth of the shadow is left.
-    let blur = effect.f64_at("softness", mt) / 2.0;
-    let visible = effect.f64_at("opacity", mt) > 0.0;
-    let shadows: Vec<_> = copies.iter().filter(|_| visible).map(|copy| LayerCopy { offset: copy.offset + offset, blur: copy.blur + blur }).collect();
-    if is_on(effect, "only", mt) && effect.masks.is_empty() {
-        copies.clear();
-    }
-    copies.extend(shadows);
+/// Whether clip `it`, rendered with its effects, shows something at the document point `p` or close to it. Effects can move
+/// the layers, repeat them or fill the frame, so only the picture tells.
+fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
+    const RENDER_HEIGHT: f32 = 540.0;
+    // Wide enough for the gaps in and between letters.
+    const REACH: f64 = 9.0;
+    const VISIBLE_ALPHA: f32 = 0.1;
+    let (Some(seq), Some(seq_id)) = (app.session.active_sequence(), app.session.state.active_sequence) else { return false };
+    let scale = (RENDER_HEIGHT / seq.settings.height.max(1) as f32).min(1.0);
+    let sources = app.session.media.provider(app.session.project.clone(), app.session.services.clone());
+    let options = RenderOptions { scale, ..Default::default() };
+    let Some(picture) = render_clip(&app.session.project, seq_id, it.id, app.session.playhead(), options, &sources) else { return false };
+    let center = p * f64::from(scale);
+    let pixels = |middle: f64, len: usize| (middle - REACH).max(0.0) as usize..((middle + REACH).max(0.0) as usize).min(len);
+    pixels(center.y, picture.h).any(|y| pixels(center.x, picture.w).any(|x| picture.get(x, y)[3] > VISIBLE_ALPHA))
 }
 
-fn is_on(effect: &EffectInstance, param: &str, mt: Tick) -> bool {
-    effect.param(param).and_then(|p| p.value_at(mt).as_bool()).unwrap_or(false)
-}
-
-/// Whether `effect`, with its settings at `mt`, draws nothing away from a graphic's layers. An effect that moves the
-/// picture, fills the frame or is not known does not.
-fn keeps_layers_in_place(effect: &EffectInstance, mt: Tick) -> bool {
-    const FOLDERS: [&str; 6] = ["Adjust", "Blur & Sharpen", "Color Correction", "Image Control", "Keying", "Noise & Grain"];
-    const ALPHA_CHANNEL: f64 = 4.0;
-    match effect.effect.as_str() {
-        // Outside a mask of its own, Corner Pin leaves the picture where it was.
-        "corner_pin" => effect.masks.is_empty(),
-        "edge_feather" => true,
-        "crop" => !is_on(effect, "zoom", mt),
-        "focus_blur" => !is_on(effect, "show", mt),
-        "invert" => effect.param("channel").is_none_or(|p| p.value_at(mt).as_f64() != Some(ALPHA_CHANNEL)),
-        "alpha_adjust" => !["ignore", "invert", "mask_only"].iter().any(|param| is_on(effect, param, mt)),
-        "rounded_crop" => effect.f64_at("border", mt) <= 0.0,
-        id => is_layer(effect) || find_effect(id).is_some_and(|def| def.intrinsic || matches!(def.category, [_, folder] if FOLDERS.contains(folder))),
-    }
-}
-
-/// Whether the text or shape box of a layer, with its background and strokes, or its shadow covers `at`, or
-/// comes as close as `reach` (both in graphic pixels).
-fn layer_drawn_at(spec: &LayerSpec, at: Vec2, reach: f64) -> bool {
-    let matrix = layer_matrix(spec);
-    let margin = drawn_margin(spec) + reach as f32 / screen_scale(&matrix).max(f32::EPSILON);
+/// Whether the text or shape box of a layer, with its background and strokes, or its shadow covers `at` (graphic pixels).
+fn layer_drawn_at(spec: &LayerSpec, at: Vec2) -> bool {
+    let margin = drawn_margin(spec);
     let [left, top, right, bottom] = layer_local_bounds(spec).map(f64::from);
     let covers = |p: Vec2, margin: f32| {
         let margin = f64::from(margin);
         (left - margin..=right + margin).contains(&p.x) && (top - margin..=bottom + margin).contains(&p.y)
     };
-    matrix.inverse().is_some_and(|m| {
+    layer_matrix(spec).inverse().is_some_and(|m| {
         let p = m.apply(at);
         // The outer half of a shadow's blur is too faint to click.
         let on_shadow = spec.appearance.shadow.as_ref().filter(|shadow| shadow.color[3] > 0.0).is_some_and(|shadow| {
@@ -189,6 +141,3 @@ pub(super) fn to_canvas(m: &Affine, p: Pos2) -> Vec2 {
 pub(crate) fn unscale(m: &Affine, off: egui::Vec2) -> Vec2 {
     Affine { e: 0.0, f: 0.0, ..*m }.inverse().map(|i| i.apply(Vec2::new(off.x as f64, off.y as f64))).unwrap_or_default()
 }
-
-#[cfg(test)]
-mod layer_copies_tests;

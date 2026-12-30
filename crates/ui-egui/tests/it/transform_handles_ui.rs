@@ -795,7 +795,7 @@ fn a_double_click_beside_a_graphics_layers_goes_through_it() {
         d.exec("timeline.select", json!({"clips": []}));
         d.exec("effects.select", json!({"none": true}));
         d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
-        d.frames(30);
+        d.frames(20);
         d.harness.state().session.state.selection.iter().map(|clip| clip.0).filter(|clip| [graphic, video].contains(clip)).collect::<Vec<_>>()
     };
     assert_eq!(double_click(&mut d, 0.22, 0.22), [graphic], "on the shape");
@@ -821,31 +821,13 @@ fn a_double_click_beside_a_graphics_layers_goes_through_it() {
     d.exec("graphics.setRoll", json!({"clip": graphic, "mode": "off"}));
     d.exec("playhead.set", json!({"time": start}));
 
-    d.exec("effects.apply", json!({"clips": [graphic], "effect": "gaussian_blur"}));
-    d.frames(3);
-    assert_eq!(double_click(&mut d, 0.75, 0.75), [video], "beside a blurred shape");
-    d.exec("effects.apply", json!({"clips": [graphic], "effect": "horizontal_flip"}));
-    d.frames(3);
-    assert_eq!(double_click(&mut d, 0.78, 0.22), [graphic], "on the flipped shape");
-    d.exec("edit.undo", json!({}));
-
-    d.exec("effects.apply", json!({"clips": [graphic], "effect": "drop_shadow"}));
-    for (param, value) in [("direction", 90.0), ("distance", 960.0), ("softness", 0.0)] {
-        set(&mut d, "drop_shadow", param, json!(value));
+    for (param, value) in [("shadow_angle", 90.0), ("shadow_distance", 960.0), ("shadow_blur", 0.0), ("shadow_opacity", 100.0)] {
+        set(&mut d, "graphic_shape", param, json!(value));
     }
-    assert_eq!(double_click(&mut d, 0.75, 0.22), [graphic], "on its shadow");
-    assert_eq!(double_click(&mut d, 0.5, 0.22), [video], "between the shape and its shadow");
-    set(&mut d, "drop_shadow", "only", json!(true));
-    assert_eq!(double_click(&mut d, 0.22, 0.22), [video], "where Shadow Only leaves the shape out");
-    let index = d
-        .harness
-        .state()
-        .session
-        .active_sequence()
-        .and_then(|sequence| sequence.find_item(ClipId(graphic)))
-        .and_then(|(_, clip)| clip.effects.iter().position(|effect| effect.effect == "drop_shadow"));
-    d.exec("effects.remove", json!({"clip": graphic, "index": index}));
-    d.frames(3);
+    set(&mut d, "graphic_shape", "shadow", json!(true));
+    assert_eq!(double_click(&mut d, 0.75, 0.22), [graphic], "on the shape's own shadow");
+    assert_eq!(double_click(&mut d, 0.5, 0.22), [video], "between the shape and its own shadow");
+    set(&mut d, "graphic_shape", "shadow", json!(false));
 
     d.exec("effects.apply", json!({"clips": [graphic], "effect": "corner_pin"}));
     d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_left", "value": [960.0, 540.0]}));
@@ -859,6 +841,50 @@ fn a_double_click_beside_a_graphics_layers_goes_through_it() {
     d.exec("clip.enable", json!({"clips": [video]}));
     d.frames(3);
     assert_eq!(double_click(&mut d, 0.9, 0.9), Vec::<u64>::new(), "with no picture below");
+}
+
+/// With effects, what the renderer draws counts, wherever that is.
+#[test]
+fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    let shape = json!({"shape": "rectangle", "position": [480, 270], "size": [240, 160], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape)["clip"].as_u64().unwrap();
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    let shadow = |softness: f64, only: bool| json!({"direction": 90.0, "distance": 960.0, "softness": softness, "opacity": 100.0, "only": only});
+    let (on_shape, near_it, right, middle, corner) = ([0.25, 0.25], [0.335, 0.25], [0.75, 0.25], [0.5, 0.25], [0.9, 0.9]);
+    let flip = ("horizontal_flip", json!({}));
+    for (effects, on, beside) in [
+        (vec![("gaussian_blur", json!({"blurriness": 100.0}))], near_it, right),
+        (vec![flip.clone()], right, on_shape),
+        (vec![("crop", json!({"right": 50.0, "zoom": true}))], middle, corner),
+        (vec![("invert", json!({"channel": 4}))], right, on_shape),
+        (vec![("drop_shadow", shadow(0.0, false))], right, middle),
+        (vec![("drop_shadow", shadow(40.0, true))], right, on_shape),
+        (vec![("drop_shadow", shadow(0.0, true)), flip], on_shape, right),
+        (vec![("drop_shadow", json!({"distance": 960.0, "direction": 90.0, "opacity": 0.0}))], on_shape, right),
+    ] {
+        for (effect, params) in &effects {
+            d.exec("effects.apply", json!({"clips": [graphic], "effect": effect}));
+            for (param, value) in params.as_object().unwrap() {
+                d.exec("effects.setParam", json!({"clip": graphic, "effect": effect, "param": param, "value": value}));
+            }
+        }
+        d.frames(3);
+        for ([x, y], expected) in [(on, graphic), (beside, video)] {
+            d.exec("timeline.select", json!({"clips": []}));
+            d.exec("effects.select", json!({"none": true}));
+            d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
+            d.frames(20);
+            let selected = &d.app().session.state.selection;
+            assert!(selected.contains(&ClipId(expected)), "{effects:?} at {x}, {y}: {selected:?}, not {expected}");
+        }
+        for (effect, _) in &effects {
+            let index = d.app().session.active_sequence().unwrap().find_item(ClipId(graphic)).unwrap().1.effects.iter().position(|e| e.effect == *effect);
+            d.exec("effects.remove", json!({"clip": graphic, "index": index}));
+        }
+    }
 }
 
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the

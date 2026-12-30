@@ -520,15 +520,13 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
         if !(0.0..=f64::from(size.0)).contains(&at.x) || !(0.0..=f64::from(size.1)).contains(&at.y) {
             return None;
         }
-        let source = pin_source_at(&it.effects, mt, size, at)?;
-        crate::panels::graphics::shows_at(project, it, mt, source).then_some(it.id)
+        (pin_picture_at(&it.effects, mt, size, at) && crate::panels::graphics::shows_at(app, it, at, p)).then_some(it.id)
     })
 }
 
-/// The point of the clip's own picture that shows at `at` (clip pixels) after the enabled Corner Pin `effects`, traced
-/// back from the last one; `None` where they leave no picture. Where a mask blends the pinned picture with the one
-/// before it, the one that shows more counts.
-fn pin_source_at(effects: &[EffectInstance], mt: Tick, size: (u32, u32), mut at: Vec2) -> Option<Vec2> {
+/// Whether the picture shows at `at` (clip pixels) after the enabled Corner Pin `effects`, traced back from the last
+/// one. Where a mask blends the pinned picture with the one before it, the one that shows more counts.
+fn pin_picture_at(effects: &[EffectInstance], mt: Tick, size: (u32, u32), mut at: Vec2) -> bool {
     use filmcraft_render::mask::{coverage_at, prepare};
 
     for effect in effects.iter().rev().filter(|effect| effect.enabled && effect.effect == "corner_pin") {
@@ -536,9 +534,9 @@ fn pin_source_at(effects: &[EffectInstance], mt: Tick, size: (u32, u32), mut at:
         if coverage < 0.5 {
             continue;
         }
-        let source = filmcraft_render::vfx::corner_pin_source(pin_points(effect, mt, size), size, at)?;
+        let Some(source) = filmcraft_render::vfx::corner_pin_source(pin_points(effect, mt, size), size, at) else { return false };
         // A sample just beyond an edge still draws from the edge pixel.
         at = Vec2::new(source.x.clamp(0.5, f64::from(size.0) - 0.5), source.y.clamp(0.5, f64::from(size.1) - 0.5));
     }
-    Some(at)
+    true
 }
