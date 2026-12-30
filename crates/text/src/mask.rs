@@ -148,8 +148,8 @@ fn box_pass(src: &[f32], dst: &mut [f32], lines: Lines, r: usize) {
         let base = l * lane_stride;
         let at = |i: isize| -> f32 { if i < 0 || i as usize >= count { 0.0 } else { src[base + i as usize * stride] } };
         let mut acc = 0.0f32;
-        for i in -(r as isize)..=(r as isize) {
-            acc += at(i);
+        for i in 0..count.min(r.saturating_add(1)) {
+            acc += src[base + i * stride];
         }
         for i in 0..count {
             dst[base + i * stride] = acc * norm;
@@ -209,6 +209,13 @@ mod tests {
         assert!(inner.get(12, 20) > 0.99 && inner.get(7, 20) < 0.01 && inner.get(20, 20) < 0.01);
         let centre = stroke(&m, 4.0, StrokeKind::Center);
         assert!(centre.get(9, 20) > 0.99 && centre.get(11, 20) > 0.99 && centre.get(20, 20) < 0.01 && centre.get(5, 20) < 0.01);
+    }
+
+    #[test]
+    fn a_short_line_uses_the_full_filter_width() {
+        let mut dst = [0.0; 2];
+        box_pass(&[1.0, 0.0], &mut dst, Lines { stride: 1, count: 2, lanes: 1, lane_stride: 2 }, 2);
+        assert_eq!(dst, [0.2; 2]);
     }
 
     #[test]
