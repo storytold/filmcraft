@@ -204,6 +204,8 @@ pub enum Startup {
     /// A new, empty project in the editor (`--empty`, Start with an Empty Project, or media files
     /// to import with no project).
     Empty,
+    /// An untitled project based on the saved Startup Template.
+    Template,
     /// The Home page with no project open.
     Home,
 }
@@ -226,6 +228,7 @@ pub fn startup(project: Option<&str>, media: bool, demo: bool, startup_flag: boo
     match (at_startup, recent) {
         ("openMostRecent", Some(p)) => Startup::Open(p.to_string()),
         ("emptyProject", _) => Startup::Empty,
+        ("fromTemplate", _) => Startup::Template,
         _ => Startup::Home,
     }
 }
@@ -288,6 +291,16 @@ mod tests {
         assert_eq!(startup(None, true, true, "showHome", None), Startup::Demo, "--demo");
         assert_eq!(startup(None, false, true, "openMostRecent", Some("a.fcproj")), Startup::Empty, "--empty");
         assert_eq!(startup(Some("b.fcproj"), true, false, "showHome", None), Startup::Open("b.fcproj".into()));
+    }
+
+    #[test]
+    fn startup_template_yields_to_explicit_launch_requests() {
+        let start = |project, media, demo, flag| startup(project, media, demo, flag, "fromTemplate", Some("recent.fcproj"));
+        assert_eq!(start(None, false, false, false), Startup::Template);
+        assert_eq!(start(Some("cut.fcproj"), false, false, false), Startup::Open("cut.fcproj".into()));
+        assert_eq!(start(None, true, false, false), Startup::Empty);
+        assert_eq!(start(None, false, false, true), Startup::Empty);
+        assert_eq!(start(None, false, true, true), Startup::Demo);
     }
 
     /// Media files given with no project go into a new project in the editor, not behind Home.

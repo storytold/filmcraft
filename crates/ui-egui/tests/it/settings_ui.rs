@@ -59,6 +59,42 @@ impl Driver {
     }
 }
 
+#[test]
+fn startup_template_requires_a_selection_and_saves_the_chosen_name() {
+    let mut d = Driver::demo();
+    // General shows the language names in their native scripts.
+    if !filmcraft_text::fonts::CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Jpan")) {
+        d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    let dir = std::env::temp_dir().join(format!("filmcraft-startup-template-ui-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    d.app().session.prefs_path = Some(dir.join("preferences.json"));
+    d.menu("app.settings.general");
+    d.edit(json!({"general.atStartup":"fromTemplate"}));
+    d.click("settings.ok");
+    assert!(!d.draft()["message"].as_str().unwrap_or_default().is_empty());
+    assert_eq!(d.pref("general.atStartup"), "showHome");
+    d.click("settings.cancel");
+
+    d.exec("file.saveAsTemplate", json!({"name":"Intro"}));
+    d.exec("file.saveAsTemplate", json!({"name":"Titles"}));
+    d.menu("app.settings.general");
+    d.edit(json!({"general.atStartup":"fromTemplate"}));
+    let picker = egui::accesskit::Role::ComboBox;
+    d.harness.get_by_role_and_label(picker, "Startup Template").focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(picker, "Startup Template").is_focused());
+    d.ok("ui.key", json!({"key":"End"}));
+    d.frames(3);
+    assert_eq!(d.harness.get_by_role_and_label(picker, "Startup Template").value().as_deref(), Some("Titles"));
+    d.shot("startup-template");
+    assert_eq!(d.draft()["values"]["general"]["startupTemplate"], "Titles");
+    d.click("settings.ok");
+    assert_eq!(d.pref("general.atStartup"), "fromTemplate");
+    assert_eq!(d.pref("general.startupTemplate"), "Titles");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// One table for edits: they reach the draft, apply on OK and not on Cancel; Reset Section resets only its page
 /// and keeps the recent-projects list; the settings that act at once follow OK.
 #[test]
