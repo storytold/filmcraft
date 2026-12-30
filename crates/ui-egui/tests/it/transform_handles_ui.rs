@@ -897,6 +897,26 @@ fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
     assert!(double_click_at(&mut d, pic, right).contains(&graphic), "on a faint shape");
 }
 
+/// The top of a slanted last letter leans out of the text's box, and it can be clicked too.
+#[test]
+fn a_double_click_on_the_overhang_of_a_slanted_letter_selects_the_title() {
+    let mut d = Driver::demo();
+    let title = d.exec("graphics.newText", json!({"text": "l", "position": [600, 900], "size": 800, "seconds": 1}))["clip"].as_u64().unwrap();
+    d.exec("effects.setParam", json!({"clip": title, "effect": "graphic_text", "param": "faux_italic", "value": true}));
+    d.frames(3);
+    let app = d.app();
+    let session = &app.session;
+    let sources = session.media.provider(session.project.clone(), session.services.clone());
+    let sequence = session.state.active_sequence.unwrap();
+    let options = filmcraft_render::RenderOptions::default();
+    let picture = filmcraft_render::render_clip(&session.project, sequence, ClipId(title), session.playhead(), options, &sources).unwrap();
+    let ink = (0..picture.h).flat_map(|y| (0..picture.w).map(move |x| (x, y))).filter(|(x, y)| picture.get(*x, *y)[3] > 0.9);
+    let (x, y) = ink.max_by_key(|(x, _)| *x).unwrap();
+    let at = [x as f64 / picture.w as f64, y as f64 / picture.h as f64];
+    let pic = d.rect("program.picture");
+    assert!(double_click_at(&mut d, pic, at).contains(&title), "at {at:?}");
+}
+
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the
 /// picture; dragging one moves only that corner, and dragging inside the outline moves all four,
 /// each drag in one undo step (#776).

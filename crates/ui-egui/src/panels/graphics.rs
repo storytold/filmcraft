@@ -46,7 +46,7 @@ mod tools;
 
 pub use canvas::visible_layers;
 
-pub(crate) use canvas::{layers_drawn_at, rendered_near, unscale};
+pub(crate) use canvas::{layer_box_at, rendered_near, unscale};
 use canvas::{screen_scale, sp};
 pub(crate) use overlay::{canvas_controls, deselect_on_monitor};
 pub use properties::properties;

@@ -1,10 +1,9 @@
-use filmcraft_project::graphic::StrokeStyle;
 use filmcraft_render::graphic_clip::item_layer_specs;
 use filmcraft_render::{RenderOptions, render_clip};
 
 use super::{
-    Affine, ClipId, FilmcraftApp, ItemKind, LayerSpec, LayerView, Pos2, Rect, TrackItem, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix,
-    pos2, selected_graphic,
+    Affine, ClipId, FilmcraftApp, ItemKind, LayerView, Pos2, Rect, TrackItem, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix, pos2,
+    selected_graphic,
 };
 
 pub(super) fn sp(a: &Affine, x: f32, y: f32) -> Pos2 {
@@ -54,63 +53,34 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
     out
 }
 
-/// Whether a visible layer of the graphic clip `it` is drawn at `at` (graphic pixels).
-pub(crate) fn layers_drawn_at(app: &FilmcraftApp, it: &TrackItem, size: (u32, u32), at: Vec2) -> bool {
-    item_layer_specs(it, it.effect_time_at(app.session.playhead()), size).iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at))
+/// Whether `at` (graphic pixels) is in the text or shape box of a visible layer of the graphic clip `it`, gaps included.
+pub(crate) fn layer_box_at(app: &FilmcraftApp, it: &TrackItem, size: (u32, u32), at: Vec2) -> bool {
+    let layers = item_layer_specs(it, it.effect_time_at(app.session.playhead()), size);
+    layers.iter().filter(|(_, spec)| spec.enabled).any(|(_, spec)| {
+        let [left, top, right, bottom] = layer_local_bounds(spec).map(f64::from);
+        let inside = |p: Vec2| (left..=right).contains(&p.x) && (top..=bottom).contains(&p.y);
+        layer_matrix(spec).inverse().is_some_and(|m| inside(m.apply(at)))
+    })
 }
 
-/// Whether clip `it`, rendered with its effects, shows something at the document point `p` or close to it. Effects can move
-/// the layers, repeat them or fill the frame, so only the picture tells.
+/// Whether the rendered clip `it` shows something at the document point `p` or close to it. Strokes, shadows, slanted
+/// letters and effects reach out of a layer's box, move it or fill the frame, so only the picture tells.
 pub(crate) fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
-    // Small, because Echo holds up to 31 pictures at once.
-    const RENDER_HEIGHT: f32 = 180.0;
-    // Wide enough for the gaps in and between letters.
-    const REACH: f64 = 3.0;
     // One step of an 8-bit alpha: a faint layer still shows.
     const VISIBLE_ALPHA: f32 = 1.0 / 255.0;
     let (Some(seq), Some(seq_id)) = (app.session.active_sequence(), app.session.state.active_sequence) else { return false };
-    let scale = (RENDER_HEIGHT / seq.settings.height.max(1) as f32).min(1.0);
+    // Echo holds up to 31 pictures at once.
+    let has_echo = it.effects.iter().any(|effect| effect.enabled && effect.effect == "echo");
+    let height = if has_echo { 180.0 } else { 540.0 };
+    // Wide enough for the gaps in and between letters.
+    let reach = f64::from(height) / 60.0;
+    let scale = (height / seq.settings.height.max(1) as f32).min(1.0);
     let sources = app.session.media.provider(app.session.project.clone(), app.session.services.clone());
     let options = RenderOptions { scale, ..Default::default() };
     let Some(picture) = render_clip(&app.session.project, seq_id, it.id, app.session.playhead(), options, &sources) else { return false };
     let center = p * f64::from(scale);
-    let pixels = |middle: f64, len: usize| (middle - REACH).max(0.0) as usize..((middle + REACH).max(0.0) as usize).min(len);
+    let pixels = |middle: f64, len: usize| (middle - reach).max(0.0) as usize..((middle + reach).max(0.0) as usize).min(len);
     pixels(center.y, picture.h).any(|y| pixels(center.x, picture.w).any(|x| picture.get(x, y)[3] >= VISIBLE_ALPHA))
-}
-
-/// Whether the text or shape box of a layer, with its background and strokes, or its shadow covers `at` (graphic pixels).
-fn layer_drawn_at(spec: &LayerSpec, at: Vec2) -> bool {
-    let margin = drawn_margin(spec);
-    let [left, top, right, bottom] = layer_local_bounds(spec).map(f64::from);
-    let covers = |p: Vec2, margin: f32| {
-        let margin = f64::from(margin);
-        (left - margin..=right + margin).contains(&p.x) && (top - margin..=bottom + margin).contains(&p.y)
-    };
-    layer_matrix(spec).inverse().is_some_and(|m| {
-        let p = m.apply(at);
-        // The outer half of a shadow's blur is too faint to click.
-        let on_shadow = spec.appearance.shadow.as_ref().filter(|shadow| shadow.color[3] > 0.0).is_some_and(|shadow| {
-            let offset = Vec2::new(f64::from(shadow.offset.0), f64::from(shadow.offset.1));
-            covers(p - offset, margin + shadow.size + shadow.blur / 2.0)
-        });
-        covers(p, margin) || on_shadow
-    })
-}
-
-/// How far a layer's background or its widest stroke reaches past its box, in layer pixels.
-fn drawn_margin(spec: &LayerSpec) -> f32 {
-    let background = spec.appearance.background.map_or(0.0, |(_, padding, _)| padding);
-    let styles = spec.appearance.strokes.iter().flat_map(|stroke| std::iter::once(&stroke.style).chain(&stroke.runs));
-    styles.filter(|style| style.active()).map(stroke_reach).fold(background.max(0.0), f32::max)
-}
-
-/// How far a stroke reaches outside the outline: a centre one by half its width, an inner one not at all.
-fn stroke_reach(style: &StrokeStyle) -> f32 {
-    match style.kind {
-        1 => style.width / 2.0,
-        2 => 0.0,
-        _ => style.width,
-    }
 }
 
 /// Screen → graphic-canvas mapping for new layers: the selected graphic clip under the playhead

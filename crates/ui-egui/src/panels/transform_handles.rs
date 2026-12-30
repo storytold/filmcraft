@@ -30,7 +30,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::panels::graphics::{layers_drawn_at, rendered_near, unscale};
+use crate::panels::graphics::{layer_box_at, rendered_near, unscale};
 use crate::state::Tool;
 
 /// The `merge` key of a drag's changes: one undo step, whichever parameters the drag changes.
@@ -514,8 +514,12 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     let project = &app.session.project;
     seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
         let graphic = project.item(it.item).is_some_and(|item| matches!(item.kind, ItemKind::Graphic { .. }));
+        if graphic && rendered_near(app, it, p) {
+            return Some(it.id);
+        }
+        // The effects can have moved the layers away from their boxes.
         if graphic && it.has_standard_effects() {
-            return rendered_near(app, it, p).then_some(it.id);
+            return None;
         }
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
         let mt = it.effect_time_at(t);
@@ -524,7 +528,7 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
         if !(0.0..=f64::from(size.0)).contains(&at.x) || !(0.0..=f64::from(size.1)).contains(&at.y) {
             return None;
         }
-        let shows = if graphic { layers_drawn_at(app, it, size, at) } else { pin_picture_at(&it.effects, mt, size, at) };
+        let shows = if graphic { layer_box_at(app, it, size, at) } else { pin_picture_at(&it.effects, mt, size, at) };
         shows.then_some(it.id)
     })
 }
