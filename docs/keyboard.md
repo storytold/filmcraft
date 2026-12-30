@@ -80,6 +80,19 @@ Show/Hide Tracks… and Meter Input(s) Only are the commands `mixer.showHideTrac
 FilmCraft Default keeps its own keys where they differ (Shift+E is Clip ▸ Enable there, so Export
 Frame has no default key; the Premiere preset moves Shift+E to Export Frame and Enable to ⇧⌘E).
 
+## Apply an effect or preset by name
+
+Select timeline clips and choose **Clip ▸ Apply Effect or Preset…**. To open it from the keyboard,
+assign a key to `effects.quickApply` in Edit ▸ Keyboard Shortcuts. It starts unbound.
+
+Type an effect or preset name in **Search**. An effect name also finds presets containing that
+effect. Press Enter to apply the displayed match, or Tab to **Match** to choose another.
+**Show** limits results to effects, saved presets or built-in presets. Type part of a name in
+**Preset Name** to narrow the results to matching presets. Escape cancels the search.
+The form exposes `quickApply.query`, `quickApply.result`, `quickApply.source` and `quickApply.preset`.
+Headless clients can apply the chosen item directly with `effects.apply`, `presets.apply` or
+`lumetri.applyPreset`.
+
 ## One key per marker color
 
 Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors

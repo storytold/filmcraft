@@ -68,6 +68,7 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("window.toggleMonitorFocus", "Toggle Source/Program Monitor Focus", [], None),
     uic!("window.openSearch", "Open Search", [], Some("Cmd+Shift+F")),
     uic!("panel.selectFindBox", "Select Find Box", [], Some("Shift+F")),
+    uic!("effects.quickApply", "Apply Effect or Preset…", ["Clip"], None),
     uic!("window.workspace.learning", "Learning", ["Window", "Workspaces"], Some("Alt+Shift+7")),
     uic!("window.workspace.review", "Review", ["Window", "Workspaces"], Some("Alt+Shift+8")),
     uic!("view.programZoom100", "Zoom Program Monitor to 100%", [], Some("Cmd+Shift+1")),
@@ -196,6 +197,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Ok(focus_find_box(ctx, app.ui.mode, PanelKind::Project))
         }
         "panel.selectFindBox" => Ok(focus_find_box(ctx, app.ui.mode, app.ui.focused)),
+        "effects.quickApply" => super::effects::quick_apply::open(app, ctx),
         "window.workspace.learning" | "window.workspace.review" => {
             let name = if id.ends_with("learning") { "Learning" } else { "Review" };
             app.set_workspace(name);
