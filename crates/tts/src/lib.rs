@@ -9,7 +9,11 @@
 //!
 //! Everything is deterministic: the same script and settings give the same samples.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 pub mod catalog;
+#[cfg(feature = "download")]
+pub mod download;
 pub mod formant;
 #[cfg(feature = "kokoro")]
 pub mod kokoro;
