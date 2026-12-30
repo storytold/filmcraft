@@ -195,6 +195,11 @@ On a long sequence, read one stretch at a time: `command_run` `sequence.inspect`
 (ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
 and markers that touch that window; every track is still listed.
 
+For VHS Damage, use `sequence.setTransition {"transition":12,"params":{"static_cut":true}}`
+to enable **Cut Through Static**. In the forward direction, tracking lines widen into noise bands
+as the picture switches at halfway. The final quarter is clean. Set Amount to zero for a plain cut.
+With the option off or absent, the transition keeps its original crossfade.
+
 ### Conventions
 
 The server follows a few conventions that make it predictable for agents. They are not
