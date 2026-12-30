@@ -155,7 +155,18 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
     vec![
         // ---- Animation ----
         tr("block_motion", "Block Motion", ANIMATION, m, vec![direction(), range("blocks", "Blocks", 6.0, 2.0, 32.0, ""), motion_blur()]),
-        tr("flip_motion", "Flip Motion", ANIMATION, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%"), motion_blur()]),
+        tr(
+            "flip_motion",
+            "Flip Motion",
+            ANIMATION,
+            m,
+            vec![
+                direction(),
+                num("perspective", "Perspective", 50.0, 100.0, "%"),
+                range("flip_duration", "Flip Duration", 55.0, 10.0, 100.0, "%"),
+                motion_blur(),
+            ],
+        ),
         tr("fold_motion", "Fold Motion", ANIMATION, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%")]),
         tr("pop_motion", "Pop Motion", ANIMATION, m, vec![range("overshoot", "Overshoot", 20.0, 0.0, 100.0, "%"), motion_blur()]),
         tr("pull_motion", "Pull Motion", ANIMATION, m, vec![direction(), motion_blur()]),
