@@ -380,6 +380,12 @@ Notes:
   nothing do not count. `command_list` / `engine.commands` keep reporting the selection's state.
 - Element ids come from the previous frame. If an element is missing right after a layout change,
   the app retries on later frames before giving up.
+- In Clip → Speed/Duration, clear Link Speed and Duration to trim the Out point and keep
+  each clip's speed and direction. The equivalent command is
+  `clip.speedDuration {"trimDuration":{"frame":48},"ripple":true}`. Use ticks or a time object.
+  Only the clip targets and `ripple` accompany `trimDuration`. Each linked group moves its Out
+  points by the same amount, preserving split edits relative to the first selected member.
+  If a media boundary or another clip prevents the trim, the entire edit is refused.
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.

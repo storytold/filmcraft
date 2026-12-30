@@ -1159,6 +1159,36 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
     Ok(edit::clamp_trim_group(q, clips, edge, mode, delta, ctx)?)
 }
 
+/// Unlinked Speed/Duration moves the Out edge like a timeline trim. A split edit keeps the
+/// offset between the picture and sound. Refuse a partial trim so the whole edit rolls back.
+fn trim_to_duration(q: &mut filmcraft_project::Sequence, group: &[ClipId], duration: Tick, ripple: bool, markers: bool, ctx: &mut edit::EditCtx) -> Result<()> {
+    let blocked = || bad("clip.speedDuration", "the requested duration exceeds the available media or timeline space");
+    let first = group.first().and_then(|id| q.find_item(*id)).ok_or_else(blocked)?.1;
+    let delta = duration - first.duration;
+    let end = first.end();
+    if delta == Tick::ZERO {
+        return Ok(());
+    }
+    if group.iter().any(|id| q.find_item(*id).is_none_or(|(_, it)| it.end().0.checked_add(delta.0).is_none())) {
+        return Err(blocked());
+    }
+    if ripple {
+        if edit::ripple_trim_group(q, group, Edge::Out, delta, ctx)? != delta {
+            return Err(blocked());
+        }
+        if markers {
+            crate::sequence_tools::ripple_markers(&mut q.markers, end, delta);
+        }
+    } else {
+        for &id in group {
+            if edit::trim(q, id, Edge::Out, TrimMode::Regular, delta, ctx)? != delta {
+                return Err(blocked());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's
 /// trim drag shows this, so the edge stops at the end of the media or the neighbouring clip
 /// instead of following the pointer past it (#653).
@@ -2747,9 +2777,21 @@ fn build() -> Vec<CommandSpec> {
             "Speed/Duration…",
             ["Clip"],
             Some("Cmd+R"),
-            r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
+            r#"{"clips":[id]?,"speed":percent=100,"trimDuration":time? (trim at current speed, optional ripple),"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
+                let trim = if p.get("trimDuration").is_some() {
+                    if ["speed", "reverse", "interpolation", "maintainPitch"].iter().any(|key| p.get(key).is_some()) {
+                        return Err(bad("clip.speedDuration", "`trimDuration` cannot be combined with speed, reverse, interpolation or maintainPitch"));
+                    }
+                    let df = s.active_sequence().is_some_and(|q| q.settings.drop_frame);
+                    let duration = tick_or_time_p(p, "trimDuration", s.sequence_rate(), df, "clip.speedDuration")?
+                        .filter(|t| *t > Tick::ZERO)
+                        .ok_or_else(|| bad("clip.speedDuration", "`trimDuration` must be positive"))?;
+                    Some(duration)
+                } else {
+                    None
+                };
                 // a `speed` that is present but not a number is an error, not "100 %"
                 let speed = match p.get("speed") {
                     None | Some(Value::Null) => 100.0,
@@ -2763,7 +2805,7 @@ fn build() -> Vec<CommandSpec> {
                     None => None,
                 };
                 let sel = with_links(s, &clips_p(s, p));
-                s.edit_sequence("Speed/Duration", |q, ctx, _| {
+                s.edit_sequence("Speed/Duration", |q, ctx, st| {
                     // a clip and its linked partners on other tracks change as one edit, so a ripple
                     // moves the later clips once
                     let place = |q: &filmcraft_project::Sequence, c: ClipId| q.find_item(c).map(|(t, i)| (t, i.link));
@@ -2786,7 +2828,11 @@ fn build() -> Vec<CommandSpec> {
                         if unlocked.is_empty() {
                             return Err(edit::EditError::Locked.into());
                         }
-                        edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        if let Some(duration) = trim {
+                            trim_to_duration(q, &unlocked, duration, ripple, st.ripple_sequence_markers, ctx)?;
+                        } else {
+                            edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        }
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound

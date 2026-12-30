@@ -213,7 +213,7 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let duration = it.as_ref().map_or(0, |i| i.duration.0);
             let duration_text = filmcraft_time::format_timecode_frames(rate.frame_at(filmcraft_time::Tick(duration)).max(1), rate, false);
             (
-                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
+                json!({"linkSpeed": true, "speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
                 // the setting the checkbox starts at: sent on OK only when changed, so a selection whose
                 // clips differ keeps each clip's own setting unless the checkbox is used
                 json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch}),
@@ -454,7 +454,10 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
             ));
         }
         "clip.speedDuration" => {
-            p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));
+            p.push(bool_row("linkSpeed", tl!("Link Speed and Duration")));
+            p.push(
+                Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent).enabled_when("linkSpeed", true),
+            );
             p.push(text_row("duration", tl!("Duration:")));
             // Production wrote why a duration is refused on one line under its row, across the dialog.
             if fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty()) {
@@ -466,16 +469,17 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
                     .full_width(),
                 );
             }
-            for (k, l) in
-                [("reverse", tl!("Reverse Speed")), ("maintainPitch", tl!("Maintain Audio Pitch")), ("ripple", tl!("Ripple Edit, Shifting Trailing Clips"))]
-            {
-                p.push(bool_row(k, l));
-            }
-            p.push(radio(
-                "interpolation",
-                tl!("Time Interpolation"),
-                filmcraft_project::TimeInterpolation::ALL.into_iter().map(|m| (m.name().to_owned(), crate::i18n::t(m.label()).to_string())),
-            ));
+            p.push(bool_row("reverse", tl!("Reverse Speed")).enabled_when("linkSpeed", true));
+            p.push(bool_row("maintainPitch", tl!("Maintain Audio Pitch")).enabled_when("linkSpeed", true));
+            p.push(bool_row("ripple", tl!("Ripple Edit, Shifting Trailing Clips")));
+            p.push(
+                radio(
+                    "interpolation",
+                    tl!("Time Interpolation"),
+                    filmcraft_project::TimeInterpolation::ALL.into_iter().map(|m| (m.name().to_owned(), crate::i18n::t(m.label()).to_string())),
+                )
+                .enabled_when("linkSpeed", true),
+            );
         }
         _ => {}
     }
@@ -486,6 +490,10 @@ struct Owner {
     command: String,
     info: Value,
 }
+fn duration_frames(text: &str, rate: filmcraft_time::FrameRate) -> Option<i64> {
+    filmcraft_time::parse_timecode(text, rate, false, 0).ok().filter(|f| *f > 0)
+}
+
 impl FormOwner for Owner {
     fn edited(&mut self, _app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
         if self.command == "clip.audioChannels" && self.info["items"].as_bool().unwrap_or(false) {
@@ -510,15 +518,19 @@ impl FormOwner for Owner {
             let fps = self.info["fps"].as_f64().unwrap_or(24.0);
             let rate = filmcraft_time::FrameRate::from_f64(if fps.is_finite() && fps > 0.0 { fps } else { 24.0 });
             let span = self.info["duration"].as_i64().unwrap_or(0) as f64 * self.info["speed"].as_f64().unwrap_or(1.0);
-            if keys.iter().any(|k| k == "speed") {
+            if form.fields().bool("linkSpeed") == Some(false) {
+                // In trim mode each clip keeps its own speed, even after a linked draft edit.
+                let valid = duration_frames(form.fields().text("duration").unwrap_or_default(), rate).is_some();
+                let original = self.info["speed"].as_f64().unwrap_or(1.0);
+                form.set_field("speed", FieldValue::Number((original * 10000.0).round() / 100.0));
+                form.set_field(DURATION_ERROR, FieldValue::Text(if valid { String::new() } else { tl!("Enter a positive duration.").into() }));
+            } else if keys.iter().any(|k| k == "speed") {
                 let speed = form.fields().number("speed").unwrap_or(100.0) / 100.0;
                 let ticks = filmcraft_time::Tick((span / speed).round() as i64);
                 form.set_field("duration", FieldValue::Text(filmcraft_time::format_timecode_frames(rate.frame_at(ticks).max(1), rate, false)));
                 form.set_field(DURATION_ERROR, FieldValue::Text(String::new()));
-            } else if keys.iter().any(|k| k == "duration") {
-                let speed = filmcraft_time::parse_timecode(form.fields().text("duration").unwrap_or_default(), rate, false, 0)
-                    .ok()
-                    .filter(|f| *f > 0)
+            } else if keys.iter().any(|k| k == "duration" || k == "linkSpeed") {
+                let speed = duration_frames(form.fields().text("duration").unwrap_or_default(), rate)
                     .map(|f| rate.tick_of(f))
                     .filter(|t| t.0 > 0)
                     .map(|t| span * 100.0 / t.0 as f64);
@@ -588,6 +600,11 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
         }
         "clip.speedDuration" => {
             if let Some(m) = p.as_object_mut() {
+                if m.remove("linkSpeed") == Some(Value::Bool(false)) {
+                    let rate = filmcraft_time::FrameRate::from_f64(info["fps"].as_f64().unwrap_or(24.0));
+                    let frames = duration_frames(fields["duration"].as_str().unwrap_or_default(), rate);
+                    return json!({"trimDuration":{"frame":frames}, "ripple":fields["ripple"]});
+                }
                 m.remove("duration");
                 m.remove(DURATION_ERROR);
                 // Maintain Audio Pitch is sent only when the checkbox changed: left out, every
