@@ -112,9 +112,11 @@ fn auto_relink_by_prefix_and_by_folder_search() {
 #[test]
 fn a_candidate_checked_for_several_items_is_read_once() {
     let root = tmp_dir("relink-memo");
-    let (path, items) = saved_project(&root);
-    let s = open(&path);
-    let candidate = root.join("Media").join("a.mov").to_string_lossy().into_owned();
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    // two items of one file: a search for all missing media checks a candidate for each of them
+    let (s, items, _) = session_with(&[&a, &a]);
+    let candidate = a.to_string_lossy().into_owned();
     let o = crate::relink::MatchOptions::default();
     let mut memo = crate::relink::RecordMemo::new();
     let first = crate::relink::check_candidate_memo(&s, items[0], &candidate, &o, &mut memo).unwrap();
@@ -122,7 +124,8 @@ fn a_candidate_checked_for_several_items_is_read_once() {
     let again = crate::relink::check_candidate_memo(&s, items[1], &candidate, &o, &mut memo).unwrap();
     assert_eq!(memo.len(), 1, "a second item takes it from there");
     assert_eq!(first.record, again.record);
-    assert!(first.record.is_some() && first.info.is_some() && again.record.is_some(), "and still reads the media");
+    assert!(first.ok && again.ok, "{:?} {:?}", first.problems, again.problems);
+    assert!(first.record.is_some() && first.info.is_some() && again.info.is_some(), "and the second check still reads the media");
     let _ = std::fs::remove_dir_all(&root);
 }
 
