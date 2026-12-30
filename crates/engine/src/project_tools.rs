@@ -739,8 +739,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     if s.path.take().is_some() {
         s.previews.reset_temp();
     }
-    s.media.clear();
-    s.media.clear_stored();
+    s.renew_media_pool();
     s.media.add_stored(&s.project, Some(path.as_str()));
     s.revision += 1;
     s.saved_revision = s.revision;
