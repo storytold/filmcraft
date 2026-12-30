@@ -610,7 +610,11 @@ impl Session {
                 (m.last_read.as_ref() == Some(record)).then(|| (it.id, read.clone()))
             })
             .collect();
+        let ids: Vec<ItemId> = newer.iter().map(|(id, _)| *id).collect();
         self.take_records(newer);
+        // a revert or roll-back can skip every step that holds these, so keep what they read now
+        let items: Vec<ProjectItem> = ids.iter().filter_map(|id| self.project.item(*id).cloned()).collect();
+        self.keep_found(&items);
         self.bump_view();
     }
 
@@ -821,10 +825,10 @@ impl Session {
         for m in items.into_iter().filter_map(|it| it.as_media()) {
             let MediaRef::File { path } = &m.media else { continue };
             let Some(seen) = self.media_stamps.get_mut(path) else { continue };
-            let Some(read) = seen.read.clone() else { continue };
-            if read.identity.is_none() || m.identity != read.identity || m.last_read.as_ref() != Some(&read) {
+            let Some(read) = seen.read.as_ref().filter(|r| r.identity.is_some() && m.identity == r.identity && m.last_read.as_ref() == Some(*r)).cloned()
+            else {
                 continue;
-            }
+            };
             seen.found.retain(|(at, info)| *at == read && !reads_alike(info, &m.info));
             seen.found.push((read, m.info.clone()));
         }
