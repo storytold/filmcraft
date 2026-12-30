@@ -8,7 +8,27 @@ use std::ffi::{CStr, c_void};
 use std::sync::OnceLock;
 
 use super::device::Device;
-use super::ffi::*;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod gpu_input;
+use super::ffi::{
+    AV1_CHROMA_FORMAT_MASK, AV1_CHROMA_FORMAT_SHIFT, AV1_DISABLE_SEQ_HDR, AV1_INPUT_DEPTH_MASK, AV1_INPUT_DEPTH_SHIFT, AV1_OUTPUT_ANNEX_B,
+    AV1_OUTPUT_DEPTH_MASK, AV1_OUTPUT_DEPTH_SHIFT, AV1_REPEAT_SEQ_HDR, CreateInstanceFn, Guid, H264_OUTPUT_AUD, H264_REPEAT_SPSPPS, HEVC_CHROMA_FORMAT_MASK,
+    HEVC_CHROMA_FORMAT_SHIFT, HEVC_DISABLE_SPSPPS, HEVC_ENABLE_INTRA_REFRESH, HEVC_OUTPUT_AUD, HEVC_PIXEL_BIT_DEPTH_MASK, HEVC_PIXEL_BIT_DEPTH_SHIFT,
+    HEVC_REPEAT_SPSPPS, Handle, MaxSupportedVersionFn, NV_ENC_AV1_PROFILE_MAIN_GUID, NV_ENC_BUFFER_FORMAT_ABGR, NV_ENC_BUFFER_FORMAT_NV12,
+    NV_ENC_BUFFER_FORMAT_YUV420_10BIT, NV_ENC_CAPS_HEIGHT_MAX, NV_ENC_CAPS_HEIGHT_MIN, NV_ENC_CAPS_NUM_MAX_BFRAMES, NV_ENC_CAPS_PARAM, NV_ENC_CAPS_PARAM_VER,
+    NV_ENC_CAPS_SUPPORT_10BIT_ENCODE, NV_ENC_CAPS_SUPPORT_LOOKAHEAD, NV_ENC_CAPS_WIDTH_MAX, NV_ENC_CAPS_WIDTH_MIN, NV_ENC_CODEC_AV1_GUID,
+    NV_ENC_CODEC_H264_GUID, NV_ENC_CODEC_HEVC_GUID, NV_ENC_CONFIG, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER, NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
+    NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER, NV_ENC_ERR_NEED_MORE_INPUT, NV_ENC_H264_ENTROPY_CODING_MODE_CABAC,
+    NV_ENC_H264_PROFILE_BASELINE_GUID, NV_ENC_H264_PROFILE_HIGH_GUID, NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_CUSIZE_AUTOSELECT,
+    NV_ENC_HEVC_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_MAIN10_GUID, NV_ENC_INITIALIZE_PARAMS, NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_LEVEL_AUTOSELECT,
+    NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_BITSTREAM_VER, NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_MEMORY_HEAP_SYSMEM_CACHED,
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, NV_ENC_PARAMS_RC_CBR, NV_ENC_PARAMS_RC_CONSTQP, NV_ENC_PARAMS_RC_VBR,
+    NV_ENC_PIC_FLAG_EOS, NV_ENC_PIC_PARAMS, NV_ENC_PIC_PARAMS_VER, NV_ENC_PIC_STRUCT_FRAME, NV_ENC_PRESET_CONFIG, NV_ENC_PRESET_CONFIG_VER,
+    NV_ENC_PRESET_P5_GUID, NV_ENC_QP, NV_ENC_RC_PARAMS_VER, NV_ENC_SEI_PAYLOAD, NV_ENC_SEQUENCE_PARAM_PAYLOAD, NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER,
+    NV_ENC_SUCCESS, NV_ENC_TIER_HEVC_MAIN, NV_ENC_TUNING_INFO_HIGH_QUALITY, NV_ENC_VUI_COLOR_PRIMARIES_BT709, NV_ENC_VUI_MATRIX_COEFFS_BT709,
+    NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709, NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED, NV_ENCODE_API_FUNCTION_LIST, NV_ENCODE_API_FUNCTION_LIST_VER,
+    NVENCAPI_VERSION, NvStatus, RC_ENABLE_AQ, RC_ENABLE_LOOKAHEAD,
+};
 
 /// The driver's entry points (loaded once).
 struct Api {
@@ -63,6 +83,8 @@ fn load() -> Result<Api, String> {
 
 #[cfg(target_os = "linux")]
 fn load() -> Result<Api, String> {
+    // NVIDIA's drivers start in one order per process (crate::driver_order)
+    crate::driver_order::ready()?;
     // SAFETY: runtime-load NVIDIA's driver and use the signatures from nvEncodeAPI.h.
     // The library lives alongside the immutable function table, for the process lifetime.
     unsafe {
@@ -91,6 +113,7 @@ fn load() -> Result<Api, String> {
 pub enum Codec {
     H264,
     Hevc,
+    Av1,
 }
 
 impl Codec {
@@ -98,6 +121,7 @@ impl Codec {
         match self {
             Codec::H264 => NV_ENC_CODEC_H264_GUID,
             Codec::Hevc => NV_ENC_CODEC_HEVC_GUID,
+            Codec::Av1 => NV_ENC_CODEC_AV1_GUID,
         }
     }
 }
@@ -130,6 +154,8 @@ impl Default for Signal {
 pub struct Caps {
     /// 10-bit encoding (Main 10) is supported.
     pub ten_bit: bool,
+    /// Rate-control lookahead is supported.
+    pub lookahead: bool,
     pub max_bframes: u32,
     pub min_size: (u32, u32),
     pub max_size: (u32, u32),
@@ -145,6 +171,11 @@ pub struct Params {
     pub bitrate: u32,
     pub max_bitrate: u32,
     pub cbr: bool,
+    pub cqp: bool,
+    pub qp: u32,
+    pub multipass: bool,
+    pub spatial_aq: bool,
+    pub lookahead: Option<u32>,
     pub gop: u32,
     /// H.264 only: 0 baseline, 1 main, 2 high (HEVC is Main, or Main 10 with `ten_bit`).
     pub profile: u8,
@@ -189,6 +220,8 @@ pub enum Submitted {
 struct Slot {
     input: *mut c_void,
     output: *mut c_void,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu: Option<gpu_input::GpuSlot>,
 }
 
 /// An initialised encoder with its buffers.
@@ -198,6 +231,8 @@ pub struct Session {
     // Keeps the Direct3D device / retained CUDA context alive through session destruction.
     _device: Device,
     slots: Vec<Slot>,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu_transfer: Option<super::gpu::Transfer>,
     size: (u32, u32),
     out_size: u32,
     /// `NV_ENC_BUFFER_FORMAT_*` of the input buffers and pictures, and its bytes per sample.
@@ -215,6 +250,10 @@ pub struct Session {
 
 // SAFETY: an encoder session and its buffers are driver objects used from one thread at a time (the
 // session is `&mut`-driven); Direct3D is free-threaded, and NVENC takes an explicit CUDA context.
+// The GPU transfer (Linux) holds raw CUDA and Vulkan pointers, a `Cell` for its unsettled state and
+// wgpu objects; it is only reached through `&mut self`, so one thread at a time, and every call
+// into the CUDA driver first makes the transfer's context current on the calling thread, so the
+// thread that last used the session does not matter.
 unsafe impl Send for Session {}
 
 /// A readable form of a driver status.
@@ -271,6 +310,8 @@ impl Session {
             enc,
             _device: device,
             slots: Vec::new(),
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            gpu_transfer: None,
             size: (0, 0),
             out_size: 0,
             fmt: NV_ENC_BUFFER_FORMAT_NV12,
@@ -300,8 +341,9 @@ impl Session {
             }
         };
         Ok(Caps {
-            // a failing query means no 10-bit encoder
+            // a failing query means no 10-bit / lookahead support
             ten_bit: get(NV_ENC_CAPS_SUPPORT_10BIT_ENCODE).unwrap_or(0) != 0,
+            lookahead: get(NV_ENC_CAPS_SUPPORT_LOOKAHEAD).unwrap_or(0) != 0,
             max_bframes: get(NV_ENC_CAPS_NUM_MAX_BFRAMES)?,
             min_size: (get(NV_ENC_CAPS_WIDTH_MIN)?, get(NV_ENC_CAPS_HEIGHT_MIN)?),
             max_size: (get(NV_ENC_CAPS_WIDTH_MAX)?, get(NV_ENC_CAPS_HEIGHT_MAX)?),
@@ -311,8 +353,8 @@ impl Session {
     /// Configure the encoder (preset P5, high quality tuning, the settings' rate control) and
     /// create `ring` pairs of input / output buffers.
     pub fn initialize(&mut self, p: &Params, ring: usize) -> Result<(), String> {
-        if p.ten_bit && p.codec != Codec::Hevc {
-            return Err("10-bit encoding is HEVC Main 10 here".into());
+        if p.ten_bit && (p.codec != Codec::Hevc && p.codec != Codec::Av1) {
+            return Err("10-bit encoding is HEVC Main 10 or AV1 Main 10 here".into());
         }
         if !p.signal.sei.is_empty() && p.codec != Codec::Hevc {
             return Err("SEI messages are written for HEVC only".into());
@@ -350,6 +392,7 @@ impl Session {
             let mut cfg: Box<NV_ENC_CONFIG> = Box::new(preset.presetCfg);
             cfg.version = NV_ENC_CONFIG_VER;
             cfg.profileGUID = match (p.codec, p.profile) {
+                (Codec::Av1, _) => NV_ENC_AV1_PROFILE_MAIN_GUID,
                 (Codec::Hevc, _) if p.ten_bit => NV_ENC_HEVC_PROFILE_MAIN10_GUID,
                 (Codec::Hevc, _) => NV_ENC_HEVC_PROFILE_MAIN_GUID,
                 (Codec::H264, 0) => NV_ENC_H264_PROFILE_BASELINE_GUID,
@@ -360,12 +403,31 @@ impl Session {
             cfg.frameIntervalP = 1 + p.bframes as i32;
             let rc = &mut cfg.rcParams;
             rc.version = NV_ENC_RC_PARAMS_VER;
-            rc.rateControlMode = if p.cbr { NV_ENC_PARAMS_RC_CBR } else { NV_ENC_PARAMS_RC_VBR };
-            rc.averageBitRate = p.bitrate.saturating_mul(1000);
-            rc.maxBitRate = if p.cbr { rc.averageBitRate } else { p.max_bitrate.max(p.bitrate).saturating_mul(1000) };
-            // a one-second buffer, the usual for streaming-style rate control
-            rc.vbvBufferSize = rc.maxBitRate;
-            rc.vbvInitialDelay = rc.vbvBufferSize;
+            if p.cqp {
+                rc.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
+                let qp = p.qp.min(51);
+                rc.constQP = NV_ENC_QP { qpInterP: qp, qpInterB: qp, qpIntra: qp };
+            } else {
+                rc.rateControlMode = if p.cbr { NV_ENC_PARAMS_RC_CBR } else { NV_ENC_PARAMS_RC_VBR };
+                rc.averageBitRate = p.bitrate.saturating_mul(1000);
+                rc.maxBitRate = if p.cbr { rc.averageBitRate } else { p.max_bitrate.max(p.bitrate).saturating_mul(1000) };
+                // a one-second buffer, the usual for streaming-style rate control
+                rc.vbvBufferSize = rc.maxBitRate;
+                rc.vbvInitialDelay = rc.vbvBufferSize;
+            }
+            if !p.cqp {
+                if p.spatial_aq {
+                    rc.flags |= RC_ENABLE_AQ;
+                }
+                if let Some(la) = p.lookahead {
+                    let max_la = 31u32.saturating_sub(p.bframes);
+                    rc.flags |= RC_ENABLE_LOOKAHEAD;
+                    rc.lookaheadDepth = la.clamp(1, max_la) as u16;
+                }
+                if p.multipass {
+                    rc.multiPass = 2;
+                }
+            }
             match p.codec {
                 Codec::H264 => {
                     let h = &mut cfg.encodeCodecConfig.h264Config;
@@ -421,6 +483,19 @@ impl Session {
                     vui.timingInfoPresentFlag = 0;
                     vui.numUnitInTicks = 0;
                     vui.timeScale = 0;
+                }
+                Codec::Av1 => {
+                    let a = &mut cfg.encodeCodecConfig.av1Config;
+                    a.flags &= !(AV1_OUTPUT_ANNEX_B | AV1_DISABLE_SEQ_HDR | AV1_CHROMA_FORMAT_MASK | AV1_INPUT_DEPTH_MASK | AV1_OUTPUT_DEPTH_MASK);
+                    a.flags |= AV1_REPEAT_SEQ_HDR | (1 << AV1_CHROMA_FORMAT_SHIFT);
+                    if p.ten_bit {
+                        a.flags |= (2 << AV1_INPUT_DEPTH_SHIFT) | (2 << AV1_OUTPUT_DEPTH_SHIFT);
+                    }
+                    a.idrPeriod = p.gop.max(1);
+                    a.colorPrimaries = u32::from(p.signal.primaries);
+                    a.transferCharacteristics = u32::from(p.signal.transfer);
+                    a.matrixCoefficients = u32::from(p.signal.matrix);
+                    a.colorRange = 0;
                 }
             }
 
@@ -481,7 +556,12 @@ impl Session {
                 }
                 return Err(status("creating an output buffer", s, self.enc, self.api));
             }
-            self.slots.push(Slot { input: i.inputBuffer, output: o.bitstreamBuffer });
+            self.slots.push(Slot {
+                input: i.inputBuffer,
+                output: o.bitstreamBuffer,
+                #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+                gpu: None,
+            });
         }
         Ok(())
     }
@@ -518,11 +598,8 @@ impl Session {
     pub fn submit(&mut self, slot: usize, pts: u64, fill: impl FnOnce(Locked<'_>)) -> Result<Submitted, String> {
         let s = self.slots.get(slot).ok_or("no such buffer slot")?;
         let (input, output) = (s.input, s.output);
-        let (lock, unlock, encode) = (
-            self.api.list.nvEncLockInputBuffer.ok_or("no nvEncLockInputBuffer")?,
-            self.api.list.nvEncUnlockInputBuffer.ok_or("no nvEncUnlockInputBuffer")?,
-            self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?,
-        );
+        let (lock, unlock) =
+            (self.api.list.nvEncLockInputBuffer.ok_or("no nvEncLockInputBuffer")?, self.api.list.nvEncUnlockInputBuffer.ok_or("no nvEncUnlockInputBuffer")?);
         let (w, h) = self.size;
         // SAFETY: the buffer handle is one this session created. `LockInputBuffer` returns a
         // writable block of `pitch * h * 3 / 2` bytes (NV12 or P010: luma rows then chroma rows, the pitch
@@ -551,6 +628,12 @@ impl Session {
             }
             l.pitch
         };
+        self.submit_input(input, output, pitch, self.fmt, pts)
+    }
+
+    fn submit_input(&mut self, input: *mut c_void, output: *mut c_void, pitch: u32, format: u32, pts: u64) -> Result<Submitted, String> {
+        let encode = self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?;
+        let (w, h) = self.size;
         // IDR pictures (every `gop` pictures from the first, in submission = display order) carry the SEI messages
         let idr = !self.sei_array.is_empty() && self.submitted.is_multiple_of(self.gop);
         self.submitted = self.submitted.saturating_add(1);
@@ -571,7 +654,7 @@ impl Session {
             e.inputPitch = pitch;
             e.inputBuffer = input;
             e.outputBitstream = output;
-            e.bufferFmt = self.fmt;
+            e.bufferFmt = format;
             e.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
             e.inputTimeStamp = pts;
             e.inputDuration = 1;
@@ -608,7 +691,7 @@ impl Session {
         // SAFETY: a zeroed parameter block with its version and a buffer of this session; after a
         // successful lock `bitstreamBufferPtr` addresses `bitstreamSizeInBytes` readable bytes until
         // `UnlockBitstream`, and they are copied before it.
-        unsafe {
+        let picture = unsafe {
             let mut l: NV_ENC_LOCK_BITSTREAM = std::mem::zeroed();
             l.version = NV_ENC_LOCK_BITSTREAM_VER;
             l.outputBitstream = output;
@@ -624,15 +707,20 @@ impl Session {
             if st != NV_ENC_SUCCESS {
                 return Err(status("releasing a bitstream", st, self.enc, self.api));
             }
-            Ok(out)
-        }
+            out
+        };
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        self.unmap_gpu(slot)?;
+        Ok(picture)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let allocations = self.unregister_gpu_inputs();
         // SAFETY: every handle was created by this session and is destroyed once, buffers first.
-        unsafe {
+        let destroyed = unsafe {
             for s in self.slots.drain(..) {
                 if let Some(d) = self.api.list.nvEncDestroyInputBuffer {
                     d(self.enc, s.input);
@@ -641,9 +729,15 @@ impl Drop for Session {
                     d(self.enc, s.output);
                 }
             }
-            if let Some(d) = self.api.list.nvEncDestroyEncoder {
-                d(self.enc);
-            }
-        }
+            self.api.list.nvEncDestroyEncoder.is_some_and(|d| d(self.enc) == NV_ENC_SUCCESS)
+        };
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        Self::free_gpu_inputs(allocations, destroyed, |address| {
+            // SAFETY: this context owns the allocation, its copy has settled,
+            // and NVENC no longer owns it.
+            unsafe { self._device.free(address) };
+        });
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let _ = destroyed;
     }
 }

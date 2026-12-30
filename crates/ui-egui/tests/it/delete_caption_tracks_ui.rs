@@ -2,63 +2,12 @@
 //! (Delete Caption Track / Delete Empty Caption Tracks) and the Caption Tracks section of
 //! Sequence ▸ Delete Tracks….
 
-use std::sync::mpsc::{Sender, channel};
+use crate::support::{Drive, Launch, driver};
+use serde_json::json;
 
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
-
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+driver!(Driver);
 
 impl Driver {
-    fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn ids(&mut self, prefix: &str) -> Vec<String> {
-        let v = self.ok("ui.elements", json!({"prefix": prefix}));
-        v.as_array().unwrap().iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect()
-    }
-
-    fn exec(&mut self, cmd: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": cmd, "params": params}))
-    }
-
     /// Caption track names top first, with their caption counts.
     fn caption_tracks(&mut self) -> Vec<(String, usize)> {
         let r = self.exec("captions.list", json!({}));
@@ -110,12 +59,9 @@ fn delete_tracks_dialog_has_a_caption_section() {
     let mut d = setup();
     d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions"}));
-    d.frames(2);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions", "value": true}));
     // one specific track: C3 (E2)
-    d.ok("ui.click", json!({"id": "deleteTracks.captions.target"}));
-    d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions.option.C3"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions.target", "value": "C3"}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
     d.frames(3);
@@ -123,9 +69,38 @@ fn delete_tracks_dialog_has_a_caption_section() {
     // All Empty Tracks (the default choice)
     d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "deleteTracks.captions"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "captions", "value": true}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
     d.frames(3);
     assert_eq!(d.caption_tracks(), [("Keep".into(), 1)]);
+    d.exec("captions.deleteTrack", json!({"track": "C1"}));
+    d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
+    d.frames(3);
+    assert!(d.ids("deleteTracks.captions").is_empty(), "no caption section without caption tracks");
+}
+
+/// Delete Tracks deletes from the sequence whose tracks it lists: with another sequence made active
+/// while it is open, OK deletes nothing in either and says why.
+#[test]
+fn delete_tracks_refuses_after_the_active_sequence_changed() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"command": "sequence.deleteTracks", "params": {}}));
+    d.frames(3);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "video", "value": true}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "video.target", "value": "V1"}));
+    d.frames(2);
+    let first = d.app().session.state.active_sequence;
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    d.frames(2);
+    assert_ne!(d.app().session.state.active_sequence, first);
+    let tracks = |d: &mut Driver| {
+        let p = &d.app().session.project;
+        p.sequences().filter_map(|i| p.sequence(i.id)).map(|q| q.video_tracks.len()).collect::<Vec<_>>()
+    };
+    let before = tracks(&mut d);
+    d.ok("ui.click", json!({"id": "deleteTracks.ok"}));
+    d.frames(3);
+    assert_eq!(tracks(&mut d), before, "no sequence lost a track");
+    assert!(!d.ids("deleteTracks.ok").is_empty(), "the form stays open with the reason");
 }
