@@ -4,6 +4,7 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab, SharedRows};
 use craft::ui::runtime::{env::UnitKind, requests::PathKind};
+use filmcraft_engine::proxies;
 use filmcraft_time::TimeDisplay;
 use serde_json::{Value, json};
 
@@ -62,6 +63,10 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
     }
     fields.set("ingest.enabled", ingest["enabled"].as_bool().unwrap_or(false));
     fields.set("ingest.action", ingest["action"].as_str().unwrap_or_default());
+    // The engine stores one preset for both actions. A saved proxy size must not become
+    // the transcode size just because the user switches Action.
+    let transcode = if ingest["action"] == "transcode" { settings.ingest.preset } else { String::new() };
+    fields.set("ingest.transcodePreset", transcode.as_str());
     fields.set("ingest.destination", ingest["destination"].as_str().unwrap_or_default());
 
     let (title, key, ok): (&'static str, &'static str, &'static str) =
@@ -143,6 +148,9 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             let path = scratch[disk]["path"].as_str().unwrap_or_default();
             scratch_rows.push(Param::read_only_text(format!("scratch.{disk}.path"), "", tlf!("Path: {path}", path)).full_width());
         }
+        let mut presets = vec![(String::new(), tl!("Default (ProRes 422 LT)").into())];
+        // Keep a reduced-size preset explicitly saved by automation selectable on reopen.
+        presets.extend(proxies::PRESETS.iter().filter(|p| !p.proxy || transcode == p.id).map(|p| (p.id.to_owned(), crate::i18n::t(p.label).into())));
         let ingest_rows = vec![
             Param::new("ingest.enabled", tl!("Ingest"), ParamKind::bool(ingest["enabled"].as_bool().unwrap_or(false))),
             choice(
@@ -156,6 +164,9 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
                 ],
                 &ingest["action"],
             ),
+            Param::new("ingest.transcodePreset", tl!("Transcode Preset"), ParamKind::choice(presets, Some(transcode.clone())))
+                .visible_when("ingest.action", "transcode"),
+            Param::content_line("ingest.progress", tl!("Follow transcodes in Window > Progress.")).visible_when("ingest.action", "transcode"),
             Param::new("ingest.destination", tl!("Destination"), ParamKind::text(ingest["destination"].as_str().unwrap_or_default()))
                 .hint(tl!("Next to the media")),
         ];
@@ -204,6 +215,12 @@ impl FormOwner for ProjectSettingsForm {
         let mut ingest = self.ingest.clone();
         ingest["enabled"] = json!(fields.bool("ingest.enabled").unwrap_or(false));
         ingest["action"] = json!(text("ingest.action"));
+        if ingest["action"] == "transcode" {
+            ingest["preset"] = json!(text("ingest.transcodePreset"));
+        } else if self.ingest["action"] == "transcode" {
+            // Leaving Transcode should restore the other action's default, not create full-size proxies.
+            ingest["preset"] = json!("");
+        }
         let destination = text("ingest.destination");
         if destination != self.ingest["destination"].as_str().unwrap_or_default() {
             ingest["destination"] = json!(path("ingest.destination"));
