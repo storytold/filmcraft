@@ -3645,9 +3645,7 @@ fn build() -> Vec<CommandSpec> {
                 .or_else(|| p.get("frame").and_then(Value::as_i64).map(|f| rate.tick_of(f)))
                 .or_else(|| f64_p(p, "seconds").map(Tick::from_seconds_f64))
                 .unwrap_or_default();
-            // the Source monitor's span: a subclip that restricts trims keeps the playhead inside it
-            let (lo, hi) = view.map(|v| (v.start, v.end)).unwrap_or((Tick::ZERO, Tick::MAX));
-            s.state.source_playhead = rate.snap(t.clamp(lo, (hi - rate.frame_duration()).max(lo))).max(lo);
+            s.state.source_playhead = view.map_or_else(|| rate.snap(t.max(Tick::ZERO)), |v| v.playhead_at(t));
             Ok(json!({"time": s.state.source_playhead.0}))
         }),
         query!("source.inspect", "Inspect Source Monitor", "{}", |s, _| {

@@ -416,3 +416,20 @@ fn source_marker_commands_use_the_frame_match_frame_left() {
     s.execute("markers.clearCurrent", json!({"target": "source"})).unwrap();
     assert_eq!(count(&s), 0);
 }
+
+/// A speed can leave the sequence's last marker on the part of a frame it ends with, past the Source playhead's last stop.
+#[test]
+fn source_marker_commands_stop_on_the_last_whole_frame() {
+    let mut s = Session::default();
+    let [(picture1, _), _, _] = three_clips(&mut s);
+    rippling_markers(&mut s, &[60, 144]);
+    s.execute("clip.speedDuration", json!({"clips": [picture1.0], "speed": 130, "ripple": true})).unwrap();
+    let (rate, sequence) = (s.sequence_rate(), s.state.active_sequence.unwrap());
+    s.execute("source.open", json!({"item": sequence.0})).unwrap();
+    assert_eq!(rate.snap(marker_starts(&s)[1]), rate.tick_of(132), "the sequence ends on a part of frame 132");
+    let stops = ["markers.goNext", "markers.goNext", "markers.goNext", "markers.goPrev"].map(|command| {
+        s.execute(command, json!({"target": "source"})).unwrap();
+        s.state.source_playhead
+    });
+    assert_eq!(stops, [48, 131, 131, 48].map(|n| rate.tick_of(n)));
+}
