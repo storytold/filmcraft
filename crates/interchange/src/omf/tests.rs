@@ -87,7 +87,7 @@ fn written_files_have_the_required_structure() {
     // label
     let l = &bytes[bytes.len() - bento::LABEL_SIZE..];
     assert_eq!(&l[..8], &bento::MAGIC);
-    assert_eq!(u16::from_be_bytes([l[12], l[13]]), 1, "Bento major version");
+    assert_eq!(u16::from_be_bytes([l[12], l[13]]), 2, "Bento major version");
     let c = Container::open(&bytes).unwrap();
     let class = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").map(|v| String::from_utf8_lossy(&v).to_string());
     let mut by_class: HashMap<String, Vec<u32>> = HashMap::new();
@@ -117,7 +117,7 @@ fn written_files_have_the_required_structure() {
         ("DDEF", &["OMFI:DDEF:DataKindID"]),
         ("TCCP", &["OMFI:CPNT:DataKind", "OMFI:CPNT:Length", "OMFI:TCCP:Start", "OMFI:TCCP:FPS", "OMFI:TCCP:Drop"]),
         ("WAVD", &["OMFI:MDFL:IsOMFI", "OMFI:MDFL:SampleRate", "OMFI:MDFL:Length", "OMFI:WAVD:Summary"]),
-        ("WAVE", &["OMFI:MDAT:MobID", "OMFI:WAVE:Data"]),
+        ("WAVE", &["OMFI:MDAT:MobID", "OMFI:WAVE:AudioData"]),
         ("IDNT", &["OMFI:IDNT:CompanyName", "OMFI:IDNT:ProductName"]),
     ];
     for (k, props) in required {
@@ -140,9 +140,9 @@ fn written_files_have_the_required_structure() {
     let refs = |o: u32, p: &str| -> Vec<u32> {
         let v = c.get(o, p).unwrap();
         let n = u16::from_be_bytes([v[0], v[1]]) as usize;
-        v[2..].as_chunks::<4>().0.iter().take(n).map(|k| c.resolve(o, u32::from_be_bytes([k[0], k[1], k[2], k[3]]))).collect()
+        v[2..].as_chunks::<4>().0.iter().take(n).map(|&k| c.resolver(o, p)(k).unwrap()).collect()
     };
-    let one = |o: u32, p: &str| -> u32 { c.resolve(o, u32::from_be_bytes(c.get(o, p).unwrap()[..4].try_into().unwrap())) };
+    let one = |o: u32, p: &str| -> u32 { c.resolver(o, p)(c.get(o, p).unwrap()[..4].try_into().unwrap()).unwrap() };
     for m in refs(head, "OMFI:HEAD:Mobs") {
         assert!(matches!(class(m).as_deref(), Some("CMOB" | "MMOB" | "SMOB")));
         for s in refs(m, "OMFI:MOBJ:Slots") {
@@ -152,7 +152,7 @@ fn written_files_have_the_required_structure() {
     }
     // embedded media: WAVE data is a WAVE file of the file mob it names
     for w in &by_class["WAVE"] {
-        let data = c.get(*w, "OMFI:WAVE:Data").unwrap();
+        let data = c.get(*w, "OMFI:WAVE:AudioData").unwrap();
         let (pcm, ch, sr, bits) = crate::wav::parse_wav(&data).unwrap();
         assert_eq!((pcm.len(), ch, sr, bits), (480 * 4, 2, 48_000, 16));
         let id = c.get(*w, "OMFI:MDAT:MobID").unwrap();
@@ -183,13 +183,13 @@ fn bento_values_round_trip() {
     w.set(a, "Test:Small", "test:Bytes", &[1, 2]);
     w.set(a, "Test:Empty", "test:Bytes", &[]);
     w.set(b, "Test:Big", "test:Bytes", &vec![9; 100_000]);
-    w.set_references(a, &[b]);
+    w.set_with_references(a, "Test:Link", "test:Reference", &b.to_be_bytes(), &[b]);
     let bytes = w.finish();
     let c = Container::open(&bytes).unwrap();
     assert_eq!(c.get(a, "Test:Small"), Some(vec![1, 2]));
     assert_eq!(c.get(a, "Test:Empty"), Some(vec![]));
     assert_eq!(c.get(b, "Test:Big").map(|v| v.len()), Some(100_000));
-    assert_eq!(c.resolve(a, b), b);
+    assert_eq!(c.resolver(a, "Test:Link")(b.to_be_bytes()), Some(b));
     assert_eq!(c.name_of(c.id_of("Test:Big").unwrap()), Some("Test:Big"));
     assert!(Container::open(&bytes[..bytes.len() - 1]).is_err());
 }
