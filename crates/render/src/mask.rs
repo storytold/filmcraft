@@ -120,21 +120,38 @@ fn mask_row(m: &FlatMask, y: usize, out: &mut [f32]) {
     let mut ci = 0;
     let mut wind = 0;
     let b2 = b * b;
-    for (x, o) in out.iter_mut().enumerate() {
+    let mut x = 0;
+    while x < out.len() {
         let px = x as f32 + 0.5;
         while ci < cross.len() && cross[ci].0 < px {
             wind += cross[ci].1;
             ci += 1;
         }
         let inside = wind != 0;
+        // Away from all edge bands the distance is saturated. Winding and coverage
+        // stay constant until the next crossing or the start of another band.
+        let mut next = cross.get(ci).map_or(f32::INFINITY, |edge| edge.0);
         let mut d2 = b2;
         for (a, c, x0, x1) in &near {
             if px >= *x0 && px <= *x1 {
                 d2 = d2.min(seg_dist2(px, py, *a, *c));
+                next = px;
+            } else if px < *x0 {
+                next = next.min(*x0);
             }
         }
         let d = d2.sqrt();
-        *o = value(if inside { d } else { -d });
+        let coverage = value(if inside { d } else { -d });
+        // Round down to leave the pixel containing the boundary for the next iteration.
+        let end = (next as usize).clamp(x + 1, out.len());
+        if end == x + 1 || (end - 1) as f32 + 0.5 >= next {
+            // Also covers very wide rows where f32 cannot distinguish adjacent centers.
+            out[x] = coverage;
+            x += 1;
+        } else {
+            out[x..end].fill(coverage);
+            x = end;
+        }
     }
 }
 
@@ -303,6 +320,23 @@ mod tests {
         let c = effect_coverage(&[big, hole], Tick(0), 1.0, 30, 30).unwrap();
         assert_eq!(c[15 * 30 + 15], 0.0);
         assert_eq!(c[5 * 30 + 5], 1.0);
+    }
+
+    #[test]
+    fn rectangle_spans_match_point_coverage() {
+        for (left, right, feather, expansion) in [(8.5, 65.75, 0.0, 0.0), (-4.2, 60.5, 5.0, -1.5), (12.25, 92.0, 3.5, 2.0), (20.2, 22.5, 7.0, 1.0)] {
+            let mut rect = mask(MaskPath::rect(left, 4.5, right, 30.75), feather);
+            rect.inverted = true;
+            rect.opacity.value = filmcraft_project::ParamValue::Float(65.0);
+            rect.expansion.value = filmcraft_project::ParamValue::Float(expansion);
+            let flat = prepare(&[rect], Tick(0), 1.0);
+            let c = coverage(&flat, 80, 40).unwrap();
+            for (i, &v) in c.iter().enumerate() {
+                let (x, y) = (i % 80, i / 80);
+                let reference = coverage_at(&flat, x as f32 + 0.5, y as f32 + 0.5).unwrap();
+                assert!((v - reference).abs() < 1e-5, "({x},{y}) {reference} vs {v}");
+            }
+        }
     }
 
     #[test]
