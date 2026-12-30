@@ -985,3 +985,47 @@ fn effect_source_integer_decimation_preserves_cpu_box_oracle() {
         }
     }
 }
+
+/// Animated Transform with `shutter_override` runs all shutter samples on the GPU (`OP_RESAMPLE_BLUR`)
+/// and matches the CPU reference (`FxOp::ResampleBlur`).
+#[test]
+fn transform_shutter_blur_matches_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    assert!(c.fx.is_some(), "effect stage must build with OP_RESAMPLE_BLUR");
+    let (w, h) = (96u32, 54u32);
+    let frame = VideoFrame::rgba_f32(w, h, picture(w, h));
+    let mut e = find_effect("transform").expect("transform effect").instance();
+    e.params.get_mut("shutter_override").expect("shutter_override").value = ParamValue::Bool(true);
+    e.params.get_mut("shutter_angle").expect("shutter_angle").value = ParamValue::Float(360.0);
+    e.params.get_mut("scale_height").expect("scale_height").keyframes = vec![
+        filmcraft_project::Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)),
+        filmcraft_project::Keyframe::new(Tick::from_seconds_f64(0.5), ParamValue::Float(150.0)),
+    ];
+    e.params.get_mut("position").expect("position").keyframes =
+        vec![filmcraft_project::Keyframe::new(Tick::ZERO, pt(48.0, 27.0)), filmcraft_project::Keyframe::new(Tick::from_seconds_f64(0.5), pt(72.0, 18.0))];
+    let cx = FxCtx {
+        t: Tick::from_seconds_f64(0.25),
+        px_scale: 1.0,
+        mask_scale: 1.0,
+        seconds: 0.25,
+        timecode: "",
+        clip_name: "",
+        project: None,
+        env: None,
+        frame_rate: 24.0,
+        working: filmcraft_color::WorkingSpace::Rec709,
+    };
+    let op = FxOp::eval(&e, &cx, w as usize, h as usize).expect("transform op");
+    assert!(matches!(op, FxOp::ResampleBlur { .. }), "animated shutter override uses ResampleBlur");
+    assert!(op.gpu_ok(), "non-minifying blur runs on GPU");
+    let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+    let cpu = filmcraft_render::plan::effect_image(&frame, &fx);
+    let (gw, gh, gpu) = c.effect_image(&frame, &fx).expect("gpu effect_image");
+    assert_eq!((gw as usize, gh as usize, gpu.len()), (cpu.w, cpu.h, cpu.px.len()));
+    let (worst, flips) = compare(&cpu.px, &gpu);
+    assert!(worst <= 1e-4 && flips == 0.0, "transform shutter blur parity: worst={worst}, flips={flips}");
+}

@@ -57,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_RESAMPLE_BLUR: u32 = 37;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -105,6 +106,8 @@ struct Step {
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// Optional RGBA32F aux texture `(width, height, floats)` (used by `OP_RESAMPLE_BLUR`).
+    aux_tex: Option<(u32, u32, Vec<f32>)>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -112,7 +115,30 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), aux_tex: None }
+}
+
+/// Upload a small `width`×`height` `Rgba32Float` aux texture for a compute pass.
+fn aux_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, width: u32, height: u32, texels: &[f32]) -> wgpu::TextureView {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let bytes: Vec<u8> = texels.iter().flat_map(|v| v.to_le_bytes()).collect();
+    queue.write_texture(
+        t.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(height) },
+        size,
+    );
+    t.create_view(&Default::default())
 }
 
 /// Texels a row of a kernel texture holds.
@@ -126,25 +152,7 @@ fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i3
     for (t, &(dx, dy, wt)) in texels.as_chunks_mut::<4>().0.iter_mut().zip(kernel) {
         *t = [dx as f32, dy as f32, wt, 0.0];
     }
-    let size = wgpu::Extent3d { width: KERNEL_ROW as u32, height: rows as u32, depth_or_array_layers: 1 };
-    let t = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("filmcraft-fx-kernel"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba32Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let bytes: Vec<u8> = texels.iter().flat_map(|v| v.to_le_bytes()).collect();
-    queue.write_texture(
-        t.as_image_copy(),
-        &bytes,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((KERNEL_ROW * 16) as u32), rows_per_image: Some(rows as u32) },
-        size,
-    );
-    t.create_view(&Default::default())
+    aux_texture(device, queue, "filmcraft-fx-kernel", KERNEL_ROW as u32, rows as u32, &texels)
 }
 
 /// Box passes along x (vertical = false) or y for the radii (radius 0 is a no-op on the CPU).
@@ -235,6 +243,25 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             match &r.inv {
                 Some(m) => out.push(step(OP_RESAMPLE, r.rect, &[m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32, op, 1.0])),
                 None => out.push(step(OP_RESAMPLE, [0; 4], &[0.0; 8])),
+            }
+        }
+        FxOp::ResampleBlur { samples } => {
+            if !samples.is_empty() {
+                let mut texels = Vec::with_capacity(samples.len() * 12);
+                for r in samples {
+                    let op = if (r.opacity - 1.0).abs() < 1e-6 { 1.0 } else { r.opacity };
+                    match &r.inv {
+                        Some(m) => {
+                            texels.extend_from_slice(&[m.a as f32, m.b as f32, m.c as f32, m.d as f32]);
+                            texels.extend_from_slice(&[m.e as f32, m.f as f32, op, 1.0]);
+                            texels.extend_from_slice(&[r.rect[0] as f32, r.rect[1] as f32, r.rect[2] as f32, r.rect[3] as f32]);
+                        }
+                        None => texels.extend_from_slice(&[0.0; 12]),
+                    }
+                }
+                let mut s = step(OP_RESAMPLE_BLUR, [samples.len() as u32, 0, 0, 0], &[]);
+                s.aux_tex = Some((3, samples.len() as u32, texels));
+                out.push(s);
             }
         }
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
@@ -493,9 +520,11 @@ impl FxStage {
             let keep = if s.unsharp_blur || s.combine { orig } else { None };
             let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
             let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
-            let aux = match (s.combine, orig, &kernel) {
-                (true, Some(o), _) => views.get(o)?,
-                (_, _, Some(k)) => k,
+            let extra = s.aux_tex.as_ref().map(|(aw, ah, data)| aux_texture(device, queue, "filmcraft-fx-aux", *aw, *ah, data));
+            let aux = match (s.combine, orig, &kernel, &extra) {
+                (true, Some(o), _, _) => views.get(o)?,
+                (_, _, Some(k), _) => k,
+                (_, _, _, Some(x)) => x,
                 _ => dummy,
             };
             let mut bytes = Vec::with_capacity(128);

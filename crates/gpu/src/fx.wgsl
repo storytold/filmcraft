@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_RESAMPLE_BLUR: u32 = 37u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -741,6 +742,29 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
                 return vec4(0.0);
             }
             return sample_bilinear(uu, vv) * m1.z;
+        }
+        case OP_RESAMPLE_BLUR: {
+            // aux holds 3 RGBA32F texels per sample: (a b c d), (e f opacity valid), (x0 x1 y0 y1)
+            let count = u.i1.x;
+            if count == 0u {
+                return vec4(0.0);
+            }
+            var acc = vec4(0.0);
+            for (var k = 0u; k < count; k++) {
+                let m0 = textureLoad(aux, vec2(0, i32(k)), 0);
+                let m1 = textureLoad(aux, vec2(1, i32(k)), 0);
+                let r = textureLoad(aux, vec2(2, i32(k)), 0);
+                if m1.w == 0.0 || u32(p.x) < u32(r.x) || u32(p.x) >= u32(r.y) || u32(p.y) < u32(r.z) || u32(p.y) >= u32(r.w) {
+                    continue;
+                }
+                let uu = m0.x * pc.x + m0.z * pc.y + m1.x;
+                let vv = m0.y * pc.x + m0.w * pc.y + m1.y;
+                if uu < -1.0 || vv < -1.0 || uu > f32(s.x) + 1.0 || vv > f32(s.y) + 1.0 {
+                    continue;
+                }
+                acc += sample_bilinear(uu, vv) * m1.z;
+            }
+            return acc / f32(count);
         }
         case OP_HFLIP: {
             return ld(vec2(s.x - 1 - p.x, p.y));
