@@ -1360,11 +1360,11 @@ fn a_given_creation_time_is_in_the_movie_and_every_track() {
             (file.read_creation_time(bytes).unwrap(), tracks)
         };
         let (dated, undated) = (write(Some(MADE)), write(None));
-        let made = Some(MADE + filmcraft_isobmff::SECONDS_FROM_1904_TO_1970);
+        let made = MADE + filmcraft_isobmff::SECONDS_FROM_1904_TO_1970;
         let (movie, tracks) = times(&dated);
-        assert_eq!(movie, made, "{name}");
-        assert!(tracks.iter().all(|t| *t == made), "{name}: {tracks:?}");
-        assert_eq!(media_creation_times(&dated), vec![made.unwrap(); tracks.len()], "{name}");
+        assert_eq!(movie, Some(made), "{name}");
+        assert!(tracks.iter().all(|t| *t == Some(made)), "{name}: {tracks:?}");
+        assert_eq!(media_creation_times(&dated), vec![made; tracks.len()], "{name}");
         let (movie, tracks) = times(&undated);
         assert_eq!(movie, None, "{name}");
         assert!(tracks.iter().all(Option::is_none), "{name}: {tracks:?}");
