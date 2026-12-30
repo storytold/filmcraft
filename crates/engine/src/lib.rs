@@ -1359,12 +1359,22 @@ impl Session {
         }
     }
 
+    /// A pool of its own for another project document. An export still running keeps the pool it started with, so the
+    /// paths refused there stay refused.
+    pub(crate) fn renew_media_pool(&mut self) {
+        let proxies = self.media.use_proxies();
+        self.media = Arc::new(MediaPool::default());
+        self.media.set_use_proxies(proxies);
+    }
+
     /// A fresh editor state for another project document. The clipboards belong to the app, not the document:
     /// they stay, so clips copied in one project paste into the next one opened ([`paste_across`]).
     pub(crate) fn reset_state_for_new_document(&mut self) {
         let old = std::mem::replace(&mut self.state, Session::default().state);
         self.state.clipboard = old.clipboard;
         self.state.clipboard_source = old.clipboard_source;
+        self.state.clipboard_copies = old.clipboard_copies;
+        self.state.attribute_choice = old.attribute_choice;
         self.state.clipboard_markers = old.clipboard_markers;
         self.state.clipboard_transitions = old.clipboard_transitions;
         self.state.caption_clipboard = old.caption_clipboard;

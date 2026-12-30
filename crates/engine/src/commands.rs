@@ -2005,13 +2005,13 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
+            s.renew_media_pool();
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
             s.begin_document();
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
-            s.media.clear_stored();
             s.reset_state_for_new_document();
             s.state.active_sequence = Some(seq);
             s.state.open_sequences = vec![seq];
@@ -5328,11 +5328,14 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
                 Ok(out)
             })?;
             // Commit pool cache cleanup, refused-path guards, and reuse map only after paste succeeds.
-            for id in added_media {
-                s.media.remove(id);
+            for id in &added_media {
+                s.media.remove(*id);
             }
             s.media.add_stored_entries(refused_guards);
-            s.clipboard_brought = Some(crate::paste_across::BroughtClipboard { dst_instance: s.project_instance.clone(), items: brought_map });
+            // As opening a project does: a proxy is read only once a read proves it was made from the file as it is now.
+            s.note_saved_reads(&added_media);
+            s.read_anew(&added_media);
+            s.clipboard_brought = Some(crate::paste_across::BroughtClipboard::new(s.project_instance.clone(), brought_map, &s.project));
             Ok(res)
         }
         _ => {
@@ -5359,7 +5362,7 @@ fn bring_in_clipboard(
     let media = s.media.clone();
     let resolve_src = |p: &str| src.follow(p).ok();
     let resolve_dst = |p: &str| media.follow(p).ok();
-    let reuse = s.clipboard_brought.as_ref().filter(|b| std::sync::Arc::ptr_eq(&b.dst_instance, &s.project_instance)).map(|b| b.items.clone());
+    let reuse = s.clipboard_brought.as_ref().filter(|b| std::sync::Arc::ptr_eq(&b.dst_instance, &s.project_instance)).cloned();
     let project_before = s.project.clone();
     let undo_projects: Vec<_> = s.history.undo.iter().map(|(_, before, _, _)| before.clone()).collect();
     let dst_uses_path = |target: &str| {
@@ -5401,6 +5404,41 @@ fn bring_in_clipboard(
     Ok((clips, brought.map, refused_guards, added_media))
 }
 
+/// The track each source track (kind, index) of `clips` pastes onto: the one at its index, or the last one where the
+/// sequence has fewer. Where that would put two clips at the same time on one track, the later would erase the earlier,
+/// so a track is added after the last instead, as it is where the sequence has none of the kind.
+fn paste_tracks(
+    q: &mut filmcraft_project::Sequence,
+    ctx: &mut edit::EditCtx,
+    clips: &[(TrackKind, usize, filmcraft_project::TrackItem)],
+) -> Vec<(TrackKind, usize, TrackId)> {
+    let mut out: Vec<(TrackKind, usize, TrackId)> = Vec::new();
+    for (kind, word) in [(TrackKind::Video, "Video"), (TrackKind::Audio, "Audio")] {
+        let on = |ti: usize| clips.iter().filter(move |c| c.0 == kind && c.1 == ti).map(|c| &c.2);
+        let indices: std::collections::BTreeSet<usize> = clips.iter().filter(|c| c.0 == kind).map(|c| c.1).collect();
+        for ti in indices {
+            let tracks = q.tracks(kind);
+            let shares = |track: TrackId| out.iter().filter(move |(k, _, t)| *k == kind && *t == track).flat_map(|(_, i, _)| on(*i));
+            let free = |track: TrackId| !on(ti).any(|a| shares(track).any(|b| a.start < b.end() && b.start < a.end()));
+            let track = match tracks.get(ti).or(tracks.last()).map(|t| t.id).filter(|t| free(*t)) {
+                Some(track) => track,
+                None => {
+                    let track = filmcraft_project::Track::new(TrackId(ctx.alloc()), kind, format!("{word} {}", tracks.len() + 1));
+                    let id = track.id;
+                    if kind == TrackKind::Video {
+                        q.video_tracks.push(track)
+                    } else {
+                        q.audio_tracks.push(track)
+                    }
+                    id
+                }
+            };
+            out.push((kind, ti, track));
+        }
+    }
+    out
+}
+
 /// [`paste`] of clips whose items are in this project.
 fn paste_clips(s: &mut Session, insert: bool, label: &str, clip: &[(TrackKind, usize, filmcraft_project::TrackItem)]) -> Result<Value> {
     let at = s.playhead();
@@ -5408,6 +5446,7 @@ fn paste_clips(s: &mut Session, insert: bool, label: &str, clip: &[(TrackKind, u
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
     let end = s.edit_sequence(label, |q, ctx, st| {
+        let targets = paste_tracks(q, ctx, &clip);
         let mut placements = Vec::new();
         let mut links = std::collections::HashMap::new();
         // pasted clips get groups of their own, as their links: sharing the originals' group
@@ -5415,8 +5454,7 @@ fn paste_clips(s: &mut Session, insert: bool, label: &str, clip: &[(TrackKind, u
         let mut groups = std::collections::HashMap::new();
         let mut new_ids = std::collections::HashMap::new();
         for (kind, ti, item) in clip {
-            let tracks = q.tracks(kind);
-            let Some(t) = tracks.get(ti).or(tracks.last()) else { continue };
+            let Some((.., track)) = targets.iter().find(|(k, i, _)| (*k, *i) == (kind, ti)) else { continue };
             let mut it = item.clone();
             it.id = ClipId(ctx.alloc());
             new_ids.insert(item.id, it.id);
@@ -5427,7 +5465,7 @@ fn paste_clips(s: &mut Session, insert: bool, label: &str, clip: &[(TrackKind, u
             if let Some(g) = it.group {
                 it.group = Some(*groups.entry(g).or_insert_with(|| ctx.alloc()));
             }
-            placements.push((t.id, it));
+            placements.push((*track, it));
         }
         let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
         let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
@@ -6313,7 +6351,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         s.begin_document();
         s.history = Default::default();
         s.history.limit = 200;
-        s.media.clear_stored();
+        s.renew_media_pool();
         s.reset_state_for_new_document();
         if s.path.take().is_some() {
             s.previews.reset_temp();
@@ -6342,9 +6380,7 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
-    let proxies = s.media.use_proxies();
-    s.media = std::sync::Arc::new(crate::MediaPool::default());
-    s.media.set_use_proxies(proxies);
+    s.renew_media_pool();
     s.offline = Default::default();
     let first = proj.sequences().next().map(|i| i.id);
     s.media.add_stored(&proj, path.as_deref());

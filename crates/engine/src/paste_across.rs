@@ -41,12 +41,23 @@ impl ClipboardSource {
 }
 
 /// Items already brought into a destination project from the current clipboard, so repeated pastes
-/// without an intervening history change reuse non-media items (nested sequences, subclips, adjustment
-/// layers, graphics) without mutating the original clipboard.
+/// reuse the items (nested sequences, subclips, adjustment layers, graphics) that are still as they
+/// were pasted, without mutating the original clipboard.
 #[derive(Clone, Debug)]
-pub(crate) struct BroughtClipboard {
-    pub dst_instance: Arc<()>,
-    pub items: BTreeMap<ItemId, ItemId>,
+pub struct BroughtClipboard {
+    pub(crate) dst_instance: Arc<()>,
+    /// `src -> dst`.
+    items: BTreeMap<ItemId, ItemId>,
+    /// The destination's items other than media as the paste left them. Media is compared with the source instead: its
+    /// record of the file changes on its own as the file is read.
+    pasted: BTreeMap<ItemId, ItemKind>,
+}
+
+impl BroughtClipboard {
+    pub(crate) fn new(dst_instance: Arc<()>, items: BTreeMap<ItemId, ItemId>, dst: &Project) -> Self {
+        let pasted = items.values().filter_map(|id| dst.item(*id)).filter(|i| i.as_media().is_none()).map(|i| (i.id, i.kind.clone())).collect();
+        Self { dst_instance, items, pasted }
+    }
 }
 
 /// Outcome of [`bring_in`]: newly added items `(src_id, dst_id)` and the full `src_id -> dst_id` map.
@@ -62,15 +73,18 @@ pub const MAX_ITEMS: usize = 100_000;
 
 /// Bring the items the `clips` use from `src` into `dst`, rewriting `clips` to the ids they have in
 /// `dst`. `resolve_src` returns `Some(path)` when the source pool allows opening `path`, or `None`
-/// when refused; `resolve_dst` does the same for `dst`. `reuse` carries previously brought-in
-/// `src -> dst` mappings that are still valid for this destination project.
+/// when refused; `resolve_dst` does the same for `dst`. `reuse` is what earlier pastes brought into
+/// this destination project; what changed since is brought in again.
+///
+/// An item or LUT the source itself is missing stays missing: it gets an id nothing in `dst` has, as
+/// the source's own id could name something unrelated here.
 pub fn bring_in(
     dst: &mut Project,
     src: &Project,
     clips: &mut [(TrackKind, usize, TrackItem)],
     resolve_src: &dyn Fn(&str) -> Option<String>,
     resolve_dst: &dyn Fn(&str) -> Option<String>,
-    reuse: Option<&BTreeMap<ItemId, ItemId>>,
+    reuse: Option<&BroughtClipboard>,
 ) -> Result<BringInResult> {
     // Every item the clips need, nested sequences' contents included (a seen-set bounds cycles).
     let mut needed: Vec<ItemId> = Vec::new();
@@ -80,12 +94,11 @@ pub fn bring_in(
         if !seen.insert(id) {
             continue;
         }
-        let Some(it) = src.item(id) else { continue };
         if needed.len() >= MAX_ITEMS {
             return Err(EngineError::Other(format!("paste references more than {MAX_ITEMS} project items")));
         }
         needed.push(id);
-        todo.extend(dependencies(it));
+        todo.extend(src.item(id).map(dependencies).unwrap_or_default());
     }
     // Media `dst` already has with matching source, proxy, metadata, interpretation, and sidecars is reused.
     let mut existing: BTreeMap<String, ItemId> = BTreeMap::new();
@@ -96,14 +109,16 @@ pub fn bring_in(
             existing.entry(key).or_insert(i.id);
         }
     }
+    let reusable = reuse.map(|r| reusable_items(r, src, dst, &needed, resolve_src, resolve_dst)).unwrap_or_default();
     let mut map: BTreeMap<ItemId, ItemId> = BTreeMap::new();
     let mut added: Vec<(ItemId, ItemId)> = Vec::new();
     for id in &needed {
-        let Some(it) = src.item(*id) else { continue };
-        let reused = reuse
-            .and_then(|r| r.get(id).copied())
-            .filter(|prev| dst.item(*prev).is_some_and(|d| reuse_matches(src, *id, it, dst, *prev, d, resolve_src, resolve_dst)))
-            .or_else(|| it.as_media().and_then(|m| media_identity(src, *id, m, resolve_src)).and_then(|k| existing.get(&k).copied()));
+        let Some(it) = src.item(*id) else {
+            map.insert(*id, ItemId(fresh_id(dst)?));
+            continue;
+        };
+        let reused =
+            reusable.get(id).copied().or_else(|| it.as_media().and_then(|m| media_identity(src, *id, m, resolve_src)).and_then(|k| existing.get(&k).copied()));
         let new = match reused {
             Some(prev) => prev,
             None => {
@@ -214,12 +229,19 @@ fn resolved_media_ref(r: &MediaRef, resolve: &dyn Fn(&str) -> Option<String>) ->
 }
 
 /// Serialized comparison key for a media item given already-resolved (or raw) media and proxy refs.
-fn media_metadata_key(project: &Project, id: ItemId, media: &MediaClip, media_ref: &MediaRef, proxy_ref: Option<&MediaRef>) -> Option<String> {
+fn media_metadata_key(
+    project: &Project,
+    id: ItemId,
+    media: &MediaClip,
+    media_ref: &MediaRef,
+    proxy_ref: Option<&MediaRef>,
+    proxy_state: bool,
+) -> Option<String> {
     serde_json::to_string(&(
         media_ref,
         proxy_ref,
         &media.proxy_made_from,
-        media.proxy_is_stale(),
+        proxy_state && media.proxy_is_stale(),
         media.info.kind,
         media.info.duration,
         &media.info.video,
@@ -246,40 +268,71 @@ fn media_identity(project: &Project, id: ItemId, media: &MediaClip, resolve: &dy
         Some(p) => Some(resolved_media_ref(p, resolve)?),
         None => None,
     };
-    media_metadata_key(project, id, media, &resolved_media, resolved_proxy.as_ref())
+    media_metadata_key(project, id, media, &resolved_media, resolved_proxy.as_ref(), true)
 }
 
-/// Whether a previously brought-in destination item is still a valid reuse target for `src_item`.
-#[allow(clippy::too_many_arguments)]
-fn reuse_matches(
+/// The next id of `dst`, refused where the project could not be opened again with it.
+fn fresh_id(dst: &mut Project) -> Result<u64> {
+    if dst.next_id >= Project::MAX_NEXT_ID {
+        return Err(EngineError::Other("project ID space exhausted".into()));
+    }
+    Ok(dst.alloc_id())
+}
+
+/// Which of the `needed` items an earlier paste brought in can be used again, `src -> dst`: those that are as that paste
+/// left them, and whose own dependencies are too (a nest holding media the user has since changed is not).
+fn reusable_items(
+    reuse: &BroughtClipboard,
     src: &Project,
-    src_id: ItemId,
-    src_item: &ProjectItem,
     dst: &Project,
-    dst_id: ItemId,
-    dst_item: &ProjectItem,
+    needed: &[ItemId],
     resolve_src: &dyn Fn(&str) -> Option<String>,
     resolve_dst: &dyn Fn(&str) -> Option<String>,
-) -> bool {
-    if std::mem::discriminant(&dst_item.kind) != std::mem::discriminant(&src_item.kind) {
-        return false;
-    }
-    let (Some(src_m), Some(dst_m)) = (src_item.as_media(), dst_item.as_media()) else {
-        return true;
+) -> BTreeMap<ItemId, ItemId> {
+    let unchanged = |src_id: ItemId, dst_id: ItemId| -> Option<bool> {
+        let (from, to) = (src.item(src_id)?, dst.item(dst_id)?);
+        Some(match (from.as_media(), to.as_media()) {
+            (Some(a), Some(b)) => pasted_media_key(src, src_id, a, resolve_src).is_some_and(|k| pasted_media_key(dst, dst_id, b, resolve_dst) == Some(k)),
+            _ => reuse.pasted.get(&dst_id) == Some(&to.kind),
+        })
     };
-    match (media_identity(src, src_id, src_m, resolve_src), media_identity(dst, dst_id, dst_m, resolve_dst)) {
-        (Some(a), Some(b)) => a == b,
-        (None, None) => {
-            // Both refused to resolve at least one path (e.g. an unsaved relative path brought in with its guard):
-            // reuse only if every resolvable path, raw refused path, metadata, and sidecar still match.
-            let key = |p: &Project, id: ItemId, m: &MediaClip, resolve: &dyn Fn(&str) -> Option<String>| {
-                let media_ref = resolved_media_ref(&m.media, resolve).unwrap_or_else(|| m.media.clone());
-                let proxy_ref = m.proxy.as_ref().map(|pr| resolved_media_ref(pr, resolve).unwrap_or_else(|| pr.clone()));
-                media_metadata_key(p, id, m, &media_ref, proxy_ref.as_ref())
-            };
-            key(src, src_id, src_m, resolve_src).is_some_and(|a| key(dst, dst_id, dst_m, resolve_dst).as_deref() == Some(a.as_str()))
+    let mut out: BTreeMap<ItemId, ItemId> =
+        needed.iter().filter_map(|id| reuse.items.get(id).map(|new| (*id, *new))).filter(|(old, new)| unchanged(*old, *new).unwrap_or(false)).collect();
+    // Dropping one item can drop those that use it, so go on until none is left to drop. A dependency the source is
+    // missing is missing in the paste as well.
+    loop {
+        let stale: Vec<ItemId> = out
+            .keys()
+            .filter(|id| src.item(**id).is_some_and(|it| dependencies(it).iter().any(|d| src.item(*d).is_some() && !out.contains_key(d))))
+            .copied()
+            .collect();
+        if stale.is_empty() {
+            return out;
         }
-        _ => false,
+        stale.iter().for_each(|id| {
+            out.remove(id);
+        });
+    }
+}
+
+/// What tells whether the media a paste brought in is still the source's: as [`media_identity`], with a path its project
+/// refuses compared as written, and without the state of the proxy, which follows from reads of the files.
+fn pasted_media_key(project: &Project, id: ItemId, media: &MediaClip, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let mut media = media.clone();
+    settle_refused(&mut media, resolve);
+    let key = |r: &MediaRef| resolved_media_ref(r, resolve).unwrap_or_else(|| r.clone());
+    media_metadata_key(project, id, &media, &key(&media.media), media.proxy.as_ref().map(key).as_ref(), false)
+}
+
+/// Media whose file its project refuses to open comes along as offline, and a refused proxy is left behind: the project
+/// it is pasted into would take a relative path as naming a file beside itself once it is saved.
+fn settle_refused(media: &mut MediaClip, resolve: &dyn Fn(&str) -> Option<String>) {
+    let refused = |r: &MediaRef| matches!(r, MediaRef::File { path } if resolve(path).is_none());
+    if refused(&media.media) {
+        media.offline = true;
+    }
+    if media.proxy.as_ref().is_some_and(refused) {
+        media.detach_proxy();
     }
 }
 
@@ -293,6 +346,7 @@ fn remap_kind(kind: &mut ItemKind, map: &BTreeMap<ItemId, ItemId>, resolve_src: 
     };
     match kind {
         ItemKind::Media(media) => {
+            settle_refused(media, resolve_src);
             for r in std::iter::once(&mut media.media).chain(media.proxy.as_mut()) {
                 if let MediaRef::File { path } = r
                     && let Some(resolved) = resolve_src(path)
@@ -322,14 +376,14 @@ fn remap_kind(kind: &mut ItemKind, map: &BTreeMap<ItemId, ItemId>, resolve_src: 
 /// a LUT `dst` already has (the same text) is reused, any other is added under a fresh id.
 fn lut_map(dst: &mut Project, src: &Project, used: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
+    for id in used.iter().filter(|id| !src.luts.iter().any(|l| l.id == **id)) {
+        out.insert(id.clone(), format!("lut{}", fresh_id(dst)?));
+    }
     for lut in src.luts.iter().filter(|l| used.contains(&l.id)) {
         let id = match dst.luts.iter().find(|l| l.text == lut.text) {
             Some(same) => same.id.clone(),
             None => {
-                if dst.next_id >= Project::MAX_NEXT_ID {
-                    return Err(EngineError::Other("project ID space exhausted".into()));
-                }
-                let id = format!("lut{}", dst.alloc_id());
+                let id = format!("lut{}", fresh_id(dst)?);
                 dst.luts.push(ProjectLut { id: id.clone(), ..lut.clone() });
                 id
             }

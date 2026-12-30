@@ -363,7 +363,11 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             })?;
-            apply(s, src_v.as_ref(), src_a.as_ref())
+            let n = apply(s, src_v.as_ref(), src_a.as_ref())?;
+            if s.project.next_id > filmcraft_project::Project::MAX_NEXT_ID {
+                return Err(EngineError::Other("project ID space exhausted".into()));
+            }
+            Ok(n)
         })?
     } else {
         apply(s, src_v.as_ref(), src_a.as_ref())?

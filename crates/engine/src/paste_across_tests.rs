@@ -692,3 +692,215 @@ fn repeated_paste_does_not_reuse_brought_in_media_after_it_is_modified() {
     assert_eq!(s.project.item(first_item).unwrap().as_media().unwrap().interpret.frame_rate, Some(dst_rate));
     assert!(!s.project.transcripts.contains_key(&first_item));
 }
+
+/// Copies the demo's first video clip after `change` edited the project it is in.
+fn copy_first_clip(s: &mut Session, change: impl FnOnce(&mut Project, &TrackItem)) -> TrackItem {
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    s.edit("Set up", |p, _| {
+        change(p, &clip);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("timeline.select", json!({"clips": [clip.id.0], "linked": false})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    clip
+}
+
+#[test]
+fn a_clip_whose_source_item_is_missing_stays_missing() {
+    let mut s = demo();
+    let clip = copy_first_clip(&mut s, |p, clip| {
+        p.items.remove(&clip.item);
+    });
+    new_project(&mut s);
+    // something unrelated under the id the clip names
+    let matte = s.execute("file.newColorMatte", json!({"color": "#aa3366", "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+    s.edit("Move the matte", |p, _| {
+        let mut it = p.items.remove(&ItemId(matte)).unwrap();
+        it.id = clip.item;
+        p.items.insert(clip.item, it);
+        p.next_id = p.next_id.max(clip.item.0 + 1);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let pasted = clips(&s);
+    assert_eq!(pasted.len(), 1);
+    assert!(s.project.item(pasted[0].item).is_none(), "the clip must not turn into the matte");
+}
+
+#[test]
+fn a_lut_missing_from_the_source_does_not_become_another_one() {
+    let lut =
+        |id: &str, text: &str| filmcraft_project::ProjectLut { id: id.into(), name: id.into(), source_path: None, format: "cube".into(), text: text.into() };
+    let mut effects = vec![filmcraft_project::find_effect("lumetri").unwrap().instance()];
+    effects[0].param_mut("look_lut").unwrap().value = ParamValue::Text("lib:lut7".into());
+    let src = Project::new("Src");
+    let mut dst = Project::new("Dst");
+    dst.luts.push(lut("lut7", "another look"));
+    crate::paste_across::bring_in_luts(&mut dst, &src, &mut effects).unwrap();
+    let ParamValue::Text(reference) = &effects[0].param("look_lut").unwrap().value else { panic!("a LUT reference") };
+    let id = reference.strip_prefix("lib:").unwrap();
+    assert!(!dst.luts.iter().any(|l| l.id == id), "{reference} names a LUT of the destination");
+}
+
+#[test]
+fn layers_keep_a_track_each_where_the_sequence_has_fewer() {
+    let mut s = demo();
+    let q = s.active_sequence().unwrap().clone();
+    let under = q.video_tracks[0].items[0].clone();
+    // the same clip again, at the same time, on V2
+    let seq = s.state.active_sequence.unwrap();
+    s.edit("Layer", |p, _| {
+        let id = p.alloc_id();
+        let q = p.sequence_mut(seq).unwrap();
+        q.video_tracks[1].items = vec![TrackItem { id: filmcraft_project::ClipId(id), name: "over".into(), link: None, ..under.clone() }];
+        Ok(())
+    })
+    .unwrap();
+    let over = s.active_sequence().unwrap().video_tracks[1].items[0].id;
+    s.execute("timeline.select", json!({"clips": [under.id.0, over.0], "linked": false})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    for (tracks, want) in [(1, 2), (0, 2)] {
+        new_project(&mut s);
+        let seq = s.state.active_sequence.unwrap();
+        s.edit("Fewer tracks", |p, _| {
+            p.sequence_mut(seq).unwrap().video_tracks.truncate(tracks);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.video_tracks.len(), want);
+        assert_eq!(q.video_tracks.iter().map(|t| t.items.len()).collect::<Vec<_>>(), [1, 1], "both layers, from {tracks} track(s)");
+        assert_eq!(q.video_tracks[1].items[0].name, "over");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().video_tracks.len(), tracks, "one undo step takes the tracks away too");
+    }
+    // clips that follow each other still share the only track
+    let mut s = demo();
+    let row = s.active_sequence().unwrap().video_tracks[0].items[..2].iter().map(|c| c.id.0).collect::<Vec<_>>();
+    s.execute("timeline.select", json!({"clips": row, "linked": false})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    new_project(&mut s);
+    let seq = s.state.active_sequence.unwrap();
+    s.edit("One track", |p, _| {
+        p.sequence_mut(seq).unwrap().video_tracks.truncate(1);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks.len(), 1);
+}
+
+#[test]
+fn a_nest_changed_since_the_last_paste_is_brought_in_again() {
+    let mut s = demo();
+    let first: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items[..2].iter().map(|c| c.id.0).collect();
+    s.execute("timeline.select", json!({"clips": first, "linked": false})).unwrap();
+    s.execute("clip.nest", json!({"name": "Nest"})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    new_project(&mut s);
+    let target = s.state.active_sequence.unwrap();
+    let nests = |s: &Session| s.project.sequence(target).unwrap().video_tracks[0].items.iter().map(|c| c.item).collect::<Vec<_>>();
+    s.execute("edit.paste", json!({})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let before = nests(&s);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0], before[1], "an untouched nest is reused");
+    let inside = |s: &Session, id: ItemId| s.project.sequence(id).unwrap().video_tracks[0].items.len();
+    let whole = inside(&s, before[0]);
+    s.edit("Change the nest", |p, _| {
+        p.sequence_mut(before[0]).unwrap().video_tracks[0].items.pop();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let after = nests(&s);
+    assert_ne!(after[2], before[0], "the changed nest is not what was copied");
+    assert_eq!((inside(&s, before[0]), inside(&s, after[2])), (whole - 1, whole));
+}
+
+#[test]
+fn a_refused_relative_path_stays_offline_after_a_save() {
+    let mut s = demo();
+    copy_first_clip(&mut s, |p, clip| {
+        p.item_mut(clip.item).and_then(|i| i.as_media_mut()).unwrap().media = MediaRef::File { path: "relative/a.mov".into() };
+    });
+    // the source holds the path as a document without a file does
+    let source = s.state.clipboard_source.as_mut().unwrap();
+    source.stored_paths.insert("relative/a.mov".into(), None);
+    let dir = unique_temp_dir("refused-save");
+    std::fs::create_dir_all(dir.join("relative")).unwrap();
+    std::fs::write(dir.join("relative/a.mov"), b"another file").unwrap();
+    new_project(&mut s);
+    s.execute("edit.paste", json!({})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let items: BTreeSet<ItemId> = clips(&s).iter().map(|c| c.item).collect();
+    assert_eq!(items.len(), 1, "the second paste reuses the item");
+    let file = dir.join("b.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": file})).unwrap();
+    s.execute("file.open", json!({"path": file})).unwrap();
+    let item = clips(&s)[0].item;
+    assert!(s.project.item(item).unwrap().as_media().unwrap().offline, "it does not become the file beside the saved project");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_running_export_keeps_the_refusals_of_the_project_it_started_in() {
+    for command in ["file.closeProject", "file.newProject", "file.openDemoProject"] {
+        let mut s = demo();
+        s.media.add_stored_paths(["relative/a.mov".to_string()], None);
+        let exporting = s.media.clone();
+        s.execute(command, json!({"force": true})).unwrap();
+        assert!(exporting.follow("relative/a.mov").is_err(), "{command}: the export's pool");
+        assert!(!s.media.has_stored_path("relative/a.mov"), "{command}: the new document's pool");
+    }
+}
+
+#[test]
+fn paste_attributes_refuses_to_run_past_the_last_id() {
+    let mut s = demo();
+    copy_first_clip(&mut s, |p, clip| {
+        let marker = filmcraft_project::Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
+            id: filmcraft_project::MarkerId(p.alloc_id()),
+            start: filmcraft_time::Tick::ZERO,
+            duration: filmcraft_time::Tick::ZERO,
+            name: String::new(),
+            comment: String::new(),
+            kind: filmcraft_project::MarkerKind::Comment,
+            color: filmcraft_project::Label::Green,
+        };
+        for q in p.items.values_mut().filter_map(|i| i.as_sequence_mut()) {
+            if let Some((_, it)) = q.find_item_mut(clip.id) {
+                it.markers = vec![marker.clone(), filmcraft_project::Marker { name: "two".into(), ..marker.clone() }];
+            }
+        }
+    });
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    let target = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.edit("Few ids left", |p, _| {
+        p.next_id = Project::MAX_NEXT_ID - 1;
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    assert!(s.execute("edit.pasteAttributes", json!({"clips": [target.0], "markers": true})).is_err());
+    assert_eq!(*s.project, *before, "nothing changed");
+}
+
+#[test]
+fn the_paste_attributes_choice_stays_with_the_clipboard() {
+    let mut s = demo();
+    copy_all(&mut s);
+    s.state.attribute_choice = Some(json!({"motion": true}));
+    let copies = s.state.clipboard_copies;
+    new_project(&mut s);
+    assert_eq!((s.state.attribute_choice.clone(), s.state.clipboard_copies), (Some(json!({"motion": true})), copies));
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    copy_all(&mut s);
+    assert_eq!(s.state.attribute_choice, None, "until the next copy");
+}
