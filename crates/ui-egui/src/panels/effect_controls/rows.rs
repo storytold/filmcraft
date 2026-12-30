@@ -302,7 +302,7 @@ pub(crate) fn handle_events(
     effect_menu(app, ui, clips, clip, it, out, build);
     let visual_rows = super::visual_effect_order(clips);
     let selected_rows = super::selected_effect_items(app, clips);
-    let mt = super::effect_time_now(it, app.session.playhead());
+    let mt = super::effect_time_now(it, app.session.playhead(), app.session.sequence_rate());
     for event in &out.items.events {
         let CollectionEvent::Item(key, event) = event else { continue };
         let Some(pos) = build.infos.iter().position(|row| row.key == *key) else { continue };

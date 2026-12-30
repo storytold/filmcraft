@@ -27,7 +27,7 @@ pub mod transitions;
 use std::collections::{HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
@@ -761,6 +761,68 @@ fn src_of(dur: Tick, speed: f64) -> Tick {
     Tick((dur.0 as f64 * speed.abs()).round() as i64)
 }
 
+/// Whether a clip whose duration grows by `ext` from the end it plays towards (the Out edge, or a
+/// reversed clip's In edge) still stays inside `media`. The source Out is rounded from the whole
+/// duration, so an extension the media reaches can still land the source Out a tick past it (#4812).
+fn out_growth_fits(it: &TrackItem, ext: Tick, speed: f64, media: Tick) -> bool {
+    it.duration.0.checked_add(ext.0).and_then(|d| it.source_in.0.checked_add(src_of(Tick(d), speed).0)).is_some_and(|out| out <= media.0)
+}
+
+/// Largest exact-tick extension near `ext` (from `avail / speed`) that satisfies `fits`.
+/// Keeps sample-accurate handles for audio trims while enforcing the rounded source-duration
+/// check and recovering a 1-tick float-division undershoot.
+fn exact_media_limit(ext: Tick, avail: Tick, speed: f64, fits: impl Fn(Tick) -> bool) -> Tick {
+    if ext <= Tick::ZERO {
+        return ext;
+    }
+    if fits(ext) {
+        let next = Tick(ext.0.saturating_add(1));
+        if next > ext && (next.0 as f64 * speed) <= avail.0 as f64 && fits(next) { next } else { ext }
+    } else if !fits(Tick::ZERO) {
+        Tick::ZERO
+    } else {
+        let (mut lo, mut hi) = (0i64, ext.0);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if fits(Tick(mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Tick(lo)
+    }
+}
+
+/// The frame boundary one frame before `t`, which must be one.
+fn frame_before(rate: FrameRate, t: Tick) -> Tick {
+    rate.tick_of(rate.frame_at(t).saturating_sub(1))
+}
+
+/// The frame boundary one frame after `t`, which must be one.
+fn frame_after(rate: FrameRate, t: Tick) -> Tick {
+    rate.tick_of(rate.frame_at(t).saturating_add(1))
+}
+
+/// Largest extension from `end` in the positive direction that lands on a frame boundary reached
+/// by the media (#4704, #4812). Used for Out trims and for Ripple In trims, where `start` stays
+/// fixed and the clip's end moves forward.
+fn frame_media_limit_from_end(rate: FrameRate, end: Tick, ext: Tick, fits_ext: impl Fn(Tick) -> bool) -> Tick {
+    let fits = |t: Tick| fits_ext(Tick(t.0.saturating_sub(end.0)));
+    let mut last = rate.snap(Tick(end.0.saturating_add(ext.0)));
+    if last >= end && !fits(last) {
+        last = frame_before(rate, last);
+    } else {
+        // the division can land a tick short of a whole frame, so a boundary the media
+        // still reaches is kept instead of being rounded away (#4812)
+        let after = frame_after(rate, last);
+        if fits(after) {
+            last = after;
+        }
+    }
+    Tick(last.0.saturating_sub(end.0)).max(Tick::ZERO)
+}
+
 /// Neighbours on the same track: (previous end, next start).
 fn neighbours(track: &Track, id: ClipId) -> (Tick, Tick) {
     let idx = track.items.iter().position(|i| i.id == id).unwrap_or(0);
@@ -769,15 +831,15 @@ fn neighbours(track: &Track, id: ClipId) -> (Tick, Tick) {
     (prev_end, next_start)
 }
 
-/// Compute the clamped delta a trim may apply (for UI feedback while dragging).
-pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+/// Compute the `(lo, hi)` delta bounds a trim may apply for a single clip.
+fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &EditCtx) -> Result<(Tick, Tick)> {
     let tid = unlocked_track(seq, clip)?;
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
+    let frame_grid = tr.kind == TrackKind::Video;
     let (prev_end, next_start) = neighbours(tr, clip);
     let media = media_len(ctx, it);
     let speed = it.speed.abs().max(1e-9);
-    let mut d = delta;
     match edge {
         Edge::In => {
             // extending left (d<0) needs media before source_in; shortening needs min duration
@@ -787,7 +849,40 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (true, None) => Tick::MAX,
                 (false, _) => head(ctx, it),
             };
-            let max_ext = if handle == Tick::MAX { Tick::MAX } else { Tick((handle.0 as f64 / speed).floor() as i64) };
+            let max_ext = if handle == Tick::MAX {
+                Tick::MAX
+            } else {
+                let ext = Tick((handle.0 as f64 / speed).floor() as i64);
+                // a reversed clip's In edge consumes media after its source Out, which is rounded
+                // from the whole duration rather than from the extension alone (#4812)
+                let fits_ext = |ext: Tick| match (it.reverse, media) {
+                    (true, Some(m)) => out_growth_fits(it, ext, speed, m),
+                    _ => src_of(ext, speed) <= handle,
+                };
+                if ext <= Tick::ZERO {
+                    ext
+                } else if !frame_grid {
+                    exact_media_limit(ext, handle, speed, fits_ext)
+                } else if mode == TrimMode::Ripple {
+                    frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
+                } else {
+                    // stop at the first frame boundary the media reaches, so the In edge stays on a frame
+                    // when the clip's speed is not 100% (#4704)
+                    let rate = seq.settings.frame_rate;
+                    let limit = Tick(it.start.0.saturating_sub(ext.0));
+                    let fits = |t: Tick| fits_ext(Tick(it.start.0.saturating_sub(t.0)));
+                    // the division can land a tick past a whole frame, so a boundary the media still
+                    // reaches is kept instead of being rounded away (#4812)
+                    let mut first = rate.snap(limit);
+                    let before = frame_before(rate, first);
+                    if fits(before) {
+                        first = before;
+                    } else if !fits(first) {
+                        first = frame_after(rate, first);
+                    }
+                    Tick(it.start.0.saturating_sub(first.0)).max(Tick::ZERO)
+                }
+            };
             let lo = if mode == TrimMode::Regular { (-(it.start - prev_end)).max(-max_ext) } else { -max_ext };
             let hi = it.duration - ctx.min_duration;
             // a frame hold needs no source head, but a Regular trim still stops at the previous clip
@@ -796,20 +891,119 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (true, _) => Tick::MIN,
                 (false, _) => lo,
             };
-            d = d.clamp(lo, hi);
+            Ok((lo, hi.max(lo)))
         }
         Edge::Out => {
             let lo = -(it.duration - ctx.min_duration);
             let mut hi = if mode == TrimMode::Regular { next_start - it.end() } else { Tick::MAX };
-            if it.reverse && it.frame_hold.is_none() {
+            let remain = if it.reverse && it.frame_hold.is_none() {
                 // a reversed clip's Out edge consumes media before source_in
-                hi = hi.min(Tick((head(ctx, it).0 as f64 / speed).floor() as i64));
-            } else if let Some(m) = media {
-                let remain = Tick(((m - it.source_out()).0 as f64 / speed).floor() as i64);
-                hi = hi.min(remain);
+                Some(head(ctx, it))
+            } else {
+                media.map(|m| m - it.source_out())
+            };
+            if let Some(remain) = remain.filter(|r| *r != Tick::MAX) {
+                let ext = Tick((remain.0 as f64 / speed).floor() as i64);
+                // the source Out is rounded from the whole duration, so ask where the clip's
+                // source Out actually lands rather than how much the extension costs alone (#4812)
+                let fits_ext = |ext: Tick| match (it.reverse, media) {
+                    // a reversed clip's Out edge consumes media before source_in, which `head` measures
+                    (true, _) => src_of(ext, speed) <= remain,
+                    (false, Some(m)) => out_growth_fits(it, ext, speed, m),
+                    (false, None) => true,
+                };
+                let limit = if ext <= Tick::ZERO {
+                    ext
+                } else if !frame_grid {
+                    exact_media_limit(ext, remain, speed, fits_ext)
+                } else {
+                    frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
+                };
+                hi = hi.min(limit);
             }
-            d = d.clamp(lo, hi.max(lo));
+            Ok((lo, hi.max(lo)))
         }
+    }
+}
+
+/// Compute the clamped delta a trim may apply (for UI feedback while dragging).
+pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    let (lo, hi) = trim_bounds(seq, clip, edge, mode, ctx)?;
+    Ok(delta.clamp(lo, hi))
+}
+
+fn align_delta_to_video_frame(video: &TrackItem, rate: FrameRate, edge: Edge, mode: TrimMode, delta: Tick) -> Tick {
+    let invert = edge == Edge::In && mode == TrimMode::Ripple;
+    let (base, m) = match (edge, mode) {
+        (Edge::In, TrimMode::Ripple) => (video.end(), -delta),
+        (Edge::In, TrimMode::Regular) => (video.start, delta),
+        (Edge::Out, _) => (video.end(), delta),
+    };
+    let target = Tick(base.0.saturating_add(m.0));
+    let aligned = if m > Tick::ZERO {
+        Tick(rate.snap(target).0.saturating_sub(base.0)).max(Tick::ZERO)
+    } else {
+        let mut snapped = rate.snap(target);
+        if snapped < target {
+            snapped = frame_after(rate, snapped);
+        }
+        -Tick(base.0.saturating_sub(snapped.0)).max(Tick::ZERO)
+    };
+    if invert { -aligned } else { aligned }
+}
+
+/// Compute the clamped delta a multi-clip trim may apply across `clips`. When the group includes an
+/// unlocked video clip and a non-video partner, any finite group boundary in `delta`'s direction is
+/// aligned onto the video clip's frame grid even when `delta` lands exactly on that boundary.
+pub fn clamp_trim_group(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    let mut d = delta;
+    let mut any = false;
+    let mut video: Option<&TrackItem> = None;
+    let mut has_non_video = false;
+    let mut group_lo = Tick::MIN;
+    let mut group_hi = Tick::MAX;
+    for c in clips {
+        match trim_bounds(seq, *c, edge, mode, ctx) {
+            Err(EditError::Locked) => continue,
+            Err(e) => return Err(e),
+            Ok((lo, hi)) => {
+                any = true;
+                if let Some((tid, it)) = seq.find_item(*c)
+                    && let Some(tr) = seq.track(tid)
+                {
+                    if tr.kind == TrackKind::Video {
+                        if video.is_none() {
+                            video = Some(it);
+                        }
+                    } else {
+                        has_non_video = true;
+                    }
+                }
+                group_lo = group_lo.max(lo);
+                group_hi = group_hi.min(hi);
+                let x = d.clamp(lo, hi);
+                if x.0.unsigned_abs() < d.0.unsigned_abs() {
+                    d = x;
+                }
+            }
+        }
+    }
+    if !any {
+        return Err(EditError::Locked);
+    }
+    if d == Tick::ZERO || d.0.signum() != delta.0.signum() || !has_non_video {
+        return Ok(d);
+    }
+    let Some(video) = video else {
+        return Ok(d);
+    };
+    let rate = seq.settings.frame_rate;
+    if delta > Tick::ZERO && group_hi > Tick::ZERO && group_hi < Tick::MAX {
+        let aligned = align_delta_to_video_frame(video, rate, edge, mode, group_hi);
+        d = d.min(aligned);
+    } else if delta < Tick::ZERO && group_lo < Tick::ZERO && group_lo > -Tick::MAX {
+        let aligned = align_delta_to_video_frame(video, rate, edge, mode, group_lo);
+        d = d.max(aligned);
     }
     Ok(d)
 }
@@ -967,13 +1161,7 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     for c in clips {
         unlocked_track(seq, *c)?;
     }
-    let mut d = delta;
-    for c in clips {
-        let x = clamp_trim(seq, *c, edge, TrimMode::Ripple, d, ctx)?;
-        if x.abs() < d.abs() {
-            d = x;
-        }
-    }
+    let d = clamp_trim_group(seq, clips, edge, TrimMode::Ripple, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
