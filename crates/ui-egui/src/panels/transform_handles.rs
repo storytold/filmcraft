@@ -13,15 +13,17 @@
 //!
 //! Corner Pin gets a distort box over its four corners while it is the selected effect (#776):
 //! dragging a corner moves that corner, and dragging inside moves all four, through
-//! `effects.setParam` in the same way.
+//! `effects.setParam` in the same way. A double click inside either box selects the Motion of the
+//! clip under the pointer.
 //!
 //! Automation keys: the boxes' parts under `program.transform` and `program.cornerPin`.
 
-use craft::behavior::EditEvent;
-use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, Homography, ScaleOrigin, TransformMode};
+use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleOrigin, TransformMode};
 use craft::behavior::kurbo::{Point, Rect as DocRect};
+use craft::behavior::{Anchor9, EditEvent, PointerButton, PointerEvent};
 use craft::draw::ui::transform::{ApplyBy, HandlePlacement, RotateZone, TransformBox};
 use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::runtime::pointer::with_pass_pointer;
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::{ClipId, EffectDef, EffectInstance, TrackItem};
 use filmcraft_time::Tick;
@@ -184,8 +186,10 @@ pub(crate) fn selected_placement(app: &FilmcraftApp, frame: (u32, u32)) -> Optio
 /// tool is on and neither the mask pen nor the eyedropper holds the canvas.
 pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, frame: (u32, u32)) {
     if app.ui.tool != Tool::Selection || app.mask_pen.is_some() || crate::panels::eyedropper::tool(app).is_some() {
+        app.second_press = None;
         return;
     }
+    second_click(app, ui);
     let room = ui.max_rect();
     if let Some((sel, def, pl)) = selected_placement(app, frame) {
         motion_box(app, ui, room, sel, def, pl);
@@ -227,20 +231,104 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
     match out.apply {
         Some(ApplyBy::ClickOutside { .. }) => {
             execute(app, "effects.select", json!({"none": true}));
+            // The box can take the second press in the same frame as the first release.
+            if let Some((second, next_event)) = second_press_in_pass(ui) {
+                finish_second_press(app, ui, second, next_event);
+            }
             // The box drew this pass before it let go: the pass runs again without it, so a press in the next frame (the
             // second click of a double click) reaches the picture under it, not the box's last shapes.
             ui.ctx().request_discard("the transform box let go");
         }
         Some(ApplyBy::DoubleClick) => {
-            if app.ui.gfx_edit.is_none()
-                && let Some((_, at)) = out.clicked
-                && let Some(to_pixels) = canvas_square(app).inverse()
-            {
-                // the click is in document units; the clips are found in sequence pixels
-                select_clip_at(app, to_pixels.apply(Vec2::new(at.x, at.y)));
+            if let Some((_, at)) = out.clicked {
+                select_under(app, at);
             }
         }
         _ => {}
+    }
+}
+
+/// The second press of a double click on the Program picture, held by the transform box that the first click let go of.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SecondPress {
+    /// Where the second press came down, in document units.
+    at: Point,
+    /// Where the press came down on the screen.
+    pressed: egui::Pos2,
+    /// When the press began, in egui input time.
+    time: f64,
+    /// The last frame in which the canvas saw this press.
+    frame: u64,
+}
+
+/// Finds the second press and the index of the next event, where tracking that press should begin.
+fn second_press_in_pass(ui: &egui::Ui) -> Option<(SecondPress, usize)> {
+    let (pressed, time, next_event) = with_pass_pointer(ui.ctx(), |pass| {
+        let mut events = pass.events.iter().enumerate();
+        events.find(|(_, event)| matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. }))?;
+        events.find_map(|(index, event)| match *event {
+            PointerEvent::Pressed { button: PointerButton::Primary, pos, time, clicks: 2, .. } => Some((pos, time, index + 1)),
+            _ => None,
+        })
+    })?;
+    let space = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view())?;
+    let at = space.view.to_doc(pressed);
+    let frame = ui.ctx().cumulative_frame_nr();
+    Some((SecondPress { at, pressed, time, frame }, next_event))
+}
+
+/// Whether this pass ends a held press without a click: the window lost the focus, a second finger landed or Escape
+/// was pressed.
+fn press_canceled(ui: &egui::Ui) -> bool {
+    !ui.input(|input| input.focused)
+        || with_pass_pointer(ui.ctx(), |pointer| pointer.focus_lost || pointer.gesture)
+        || crate::framework::escape_arrived(ui.ctx())
+}
+
+/// Resumes a second press that the transform box took in the frame it let go.
+fn second_click(app: &mut FilmcraftApp, ui: &egui::Ui) {
+    if let Some(second) = app.second_press.take() {
+        finish_second_press(app, ui, second, 0);
+    }
+}
+
+/// Tracks the second press from `next_event` until its own release, a drag, or a cancellation.
+fn finish_second_press(app: &mut FilmcraftApp, ui: &egui::Ui, mut second: SecondPress, next_event: usize) {
+    let frame = ui.ctx().cumulative_frame_nr();
+    if frame.saturating_sub(second.frame) > 1 || press_canceled(ui) {
+        return;
+    }
+    let (max_dist, max_duration) = ui.ctx().options(|options| (options.input_options.max_click_dist, options.input_options.max_click_duration));
+    if ui.input(|input| input.time) - second.time > max_duration {
+        return;
+    }
+    let (clicked, held) = with_pass_pointer(ui.ctx(), |pass| {
+        for event in pass.events.iter().skip(next_event) {
+            match *event {
+                PointerEvent::Moved { at, .. } if second.pressed.distance(at) > max_dist => return (false, false),
+                PointerEvent::Gone | PointerEvent::Pressed { button: PointerButton::Primary, .. } => return (false, false),
+                PointerEvent::Released { button: PointerButton::Primary, pos, .. } => return (second.pressed.distance(pos) <= max_dist, false),
+                _ => {}
+            }
+        }
+        (false, pass.primary_down)
+    });
+    if clicked {
+        select_under(app, second.at);
+    } else if held {
+        second.frame = frame;
+        app.second_press = Some(second);
+    }
+}
+
+/// Selects the topmost clip whose picture is under `at` (Program canvas document units) and its Motion, unless a text
+/// layer is being edited.
+fn select_under(app: &mut FilmcraftApp, at: Point) {
+    if app.ui.gfx_edit.is_none()
+        && let Some(to_pixels) = canvas_square(app).inverse()
+    {
+        // the clips are found in sequence pixels
+        select_clip_at(app, to_pixels.apply(Vec2::new(at.x, at.y)));
     }
 }
 
@@ -343,25 +431,30 @@ fn selected_pins(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, Pins)
     let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
     // Corner Pin warps the clip's own pixels before Motion places them (`filmcraft_render::vfx::corner_pin`)
     let to_doc = canvas_square(app).then_apply(&filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), mt));
-    let (w, h) = (f64::from(size.0), f64::from(size.1));
-    let points = PIN_CORNERS.map(|id| {
-        let v = e.param(id).map_or(Vec2::new(f64::NAN, f64::NAN), |p| p.vec2_at(mt));
-        // "auto" points (NaN) are the clip's corners, where the render puts them
-        let (fx, fy) = filmcraft_project::effect::auto_point("corner_pin", id).unwrap_or((0.5, 0.5));
-        Vec2::new(if v.x.is_nan() { w * fx } else { v.x }, if v.y.is_nan() { h * fy } else { v.y })
-    });
+    let points = pin_points(e, mt, size);
     let at = points.map(|p| to_doc.apply(p));
     at.iter().all(|p| p.x.is_finite() && p.y.is_finite()).then_some((sel, Pins { to_doc, size, points, at }))
 }
 
-/// Corner Pin's distort box: a corner moves its pin, the inside moves all four. Outside the box the
-/// canvas's tool keeps the pointer.
+/// The corners of the Corner Pin `e` at media time `mt` in clip pixels, in the order of [`PIN_CORNERS`], for a clip
+/// `size` pixels big.
+fn pin_points(e: &EffectInstance, mt: Tick, size: (u32, u32)) -> [Vec2; 4] {
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    PIN_CORNERS.map(|id| {
+        let v = e.param(id).map_or(Vec2::new(f64::NAN, f64::NAN), |p| p.vec2_at(mt));
+        // Use the clip's own corner for each automatic coordinate.
+        let (fx, fy) = filmcraft_project::effect::auto_point("corner_pin", id).unwrap_or((0.5, 0.5));
+        Vec2::new(if v.x.is_nan() { w * fx } else { v.x }, if v.y.is_nan() { h * fy } else { v.y })
+    })
+}
+
+/// Corner Pin's distort box: a corner moves its pin, the inside moves all four, and a double click inside selects the
+/// Motion of the clip under the pointer. Outside the box the canvas's tool keeps the pointer.
 fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Target, pins: Pins) {
     let quad = pins.at.map(doc_point);
-    // The reference point is where the clip's centre lands, as the box carries it while a corner distorts the box.
-    // The corners' mean drifts from it, and a given state other than the one the box emitted cancels its drag.
-    let mean = Point::new(quad.iter().map(|p| p.x).sum::<f64>() / 4.0, quad.iter().map(|p| p.y).sum::<f64>() / 4.0);
-    let centre = Homography::unit_to_quad(quad).map(|h| h.apply(Point::new(0.5, 0.5))).filter(|p| p.is_finite()).unwrap_or(mean);
+    // The reference point is the box's own centre, as the box carries it while a corner distorts the box: a given state
+    // other than the one the box emitted cancels its drag.
+    let centre = BoxState::new(quad, quad[0]).point_at(Anchor9::Centre);
     let state = BoxState::new(quad, centre);
     let rules = BoxRules::in_mode(TransformMode::Distort).with_handles(BoxHandles::Corners);
     let out = TransformBox::new(tl!("Corner Pin"), Bind::given(state), clip_rect(pins.size), 0.0)
@@ -385,6 +478,11 @@ fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Tar
         let now = event.value().copied().unwrap_or(start);
         let changes = pin_changes(&from, part, &start, &now);
         run_changes(app, event.map(|_| ()), &target, changes, PIN_MERGE);
+    }
+    if out.apply == Some(ApplyBy::DoubleClick)
+        && let Some((_, at)) = out.clicked
+    {
+        select_under(app, at);
     }
 }
 
@@ -415,8 +513,29 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     let project = &app.session.project;
     seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
-        let m = filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), it.effect_time_at(t));
+        let mt = it.effect_time_at(t);
+        let m = filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), mt);
         let at = m.inverse()?.apply(p);
-        (at.x >= 0.0 && at.y >= 0.0 && at.x <= f64::from(size.0) && at.y <= f64::from(size.1)).then_some(it.id)
+        if !(0.0..=f64::from(size.0)).contains(&at.x) || !(0.0..=f64::from(size.1)).contains(&at.y) {
+            return None;
+        }
+        pin_picture_at(&it.effects, mt, size, at).then_some(it.id)
     })
+}
+
+/// Whether the picture shows at `at` (clip pixels) after the enabled Corner Pin `effects`, traced back from the last
+/// one. Where a mask blends the pinned picture with the one before it, the one that shows more counts.
+fn pin_picture_at(effects: &[EffectInstance], mt: Tick, size: (u32, u32), mut at: Vec2) -> bool {
+    use filmcraft_render::mask::{coverage_at, prepare};
+
+    for effect in effects.iter().rev().filter(|effect| effect.enabled && effect.effect == "corner_pin") {
+        let coverage = coverage_at(&prepare(&effect.masks, mt, 1.0), at.x as f32, at.y as f32).unwrap_or(1.0);
+        if coverage < 0.5 {
+            continue;
+        }
+        let Some(source) = filmcraft_render::vfx::corner_pin_source(pin_points(effect, mt, size), size, at) else { return false };
+        // A sample just beyond an edge still draws from the edge pixel.
+        at = Vec2::new(source.x.clamp(0.5, f64::from(size.0) - 0.5), source.y.clamp(0.5, f64::from(size.1) - 0.5));
+    }
+    true
 }

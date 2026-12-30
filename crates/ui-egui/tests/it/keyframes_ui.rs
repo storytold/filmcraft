@@ -122,7 +122,7 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     check(&d, 100.0);
     for (text, expected) in [("3001", 3001.0), ("9999", 9999.0), ("-1", 0.0)] {
         d.click(field);
-        d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+        d.ok("ui.key", json!({"key": "A", "command": true}));
         d.frames(2);
         d.ok("ui.type", json!({"text": text}));
         d.frames(2);
@@ -152,7 +152,7 @@ fn cycle_length_follows_cycle_evolution_without_losing_keys() {
     d.reveal(length);
     let edit = |d: &mut Driver| {
         d.click(length);
-        d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+        d.ok("ui.key", json!({"key": "A", "command": true}));
         d.frames(2);
         d.ok("ui.type", json!({"text": "3"}));
         d.frames(2);
@@ -180,7 +180,7 @@ fn cycle_length_follows_cycle_evolution_without_losing_keys() {
     assert_eq!(state(&d), (Some(3.0), 1));
     assert_eq!(d.undo_len(), after_reset);
 
-    d.ok("ui.key", json!({"key": "Z", "ctrl": true}));
+    d.ok("ui.key", json!({"key": "Z", "command": true}));
     d.frames(3);
     assert_eq!(d.parameter(&clip, effect, "cycle").value.as_bool(), Some(true));
     assert_eq!(state(&d), (Some(3.0), 1));
