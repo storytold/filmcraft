@@ -21,7 +21,7 @@ fn main() {
         };
         let Some(entry) = file.tracks[t].entries.first() else { continue };
         let Some(info) = filmcraft_platform::media_foundation::stream_info(entry) else {
-            println!("{path}: not an avcC / hvcC / vpcC / av1C stream this backend reads");
+            println!("{path}: not an avcC / hvcC / vp08 / vpcC / av1C stream this backend reads");
             continue;
         };
         let mut d = match filmcraft_platform::media_foundation::MfDecoder::new(info) {

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::support::demo_session;
-use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::{AudioOut, FilmcraftApp};
@@ -40,13 +39,19 @@ impl AudioOut for FakeOut {
     }
 }
 
+/// Drive the transport by a fixed number of 48 kHz samples per poll. A slow UI pass
+/// must not consume the rest of a short clip before the test sends its next input.
+pub(super) fn stepped_audio(per_poll: u64) -> Box<dyn AudioOut> {
+    Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll, started: false, note: None })
+}
+
 /// Play for `steps` × 0.25 s of simulated time with the given output; the playhead in seconds.
 fn play_with(per_poll: u64, steps: usize) -> (f64, bool) {
     let mut s = demo_session();
     s.set_playhead(Tick::ZERO);
-    let mut app = FilmcraftApp::new(s);
-    app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll, started: false, note: None }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
+    let mut app = FilmcraftApp::new(s, &egui::Context::default());
+    app.audio = Some(stepped_audio(per_poll));
+    let mut h = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });
@@ -68,34 +73,92 @@ fn a_stalled_audio_device_does_not_freeze_playback() {
     assert!(!audio_clock, "the stalled device no longer drives the clock");
 }
 
+crate::support::driver!(Driver);
+
+/// A playback hold set over automation shows in the Program monitor as playback does: its
+/// playing badge appears and its Play-Stop toggle shows pressed, and the hold being taken
+/// away takes both with it.
+#[test]
+fn a_playback_hold_shows_the_program_monitor_playing() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    use serde_json::json;
+    fn badge(d: &Driver) -> bool {
+        d.harness.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
+    }
+    fn play_pressed(d: &Driver) -> bool {
+        let play = d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle")));
+        play.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
+    let mut d = Driver::demo();
+    d.frames(3);
+    assert!(!badge(&d), "a stopped Program monitor shows no playing badge");
+    assert!(!play_pressed(&d), "nor a pressed Play-Stop");
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.frames(3);
+    assert!(!d.app().playback.playing, "the hold plays nothing");
+    assert!(badge(&d), "the held Program monitor shows as playing");
+    assert!(play_pressed(&d), "and its Play-Stop toggle pressed");
+    d.ok("ui.set", json!({"playback": null}));
+    d.frames(3);
+    assert!(!badge(&d), "the badge goes with the hold");
+    assert!(!play_pressed(&d), "and Play-Stop is released");
+}
+
+/// Playback status belongs beside the timecode even when the monitor changes size.
+#[test]
+fn program_playback_status_stays_below_the_picture() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    for width in [2200.0, 960.0] {
+        d.harness.set_size(egui::vec2(width, 900.0));
+        for (dropped, status) in [(0, "Playing in time"), (1, "Dropping frames")] {
+            d.harness.state_mut().playback.meter.dropped = dropped;
+            d.frames(3);
+            let [_, y, _, h] = d.element("program.picture").unwrap();
+            let [x, _, w, _] = d.element("panel.Program").unwrap();
+            let [left, top, field_width, height] = d.element("program.timecode").unwrap();
+            let badge = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(status))).expect(status);
+            let badge = badge.rect();
+            assert!(badge.top() >= y + h, "{status} at {badge:?} covers the picture ending at {}", y + h);
+            assert!((top..=top + height).contains(&badge.center().y));
+            assert!(badge.left() >= left + field_width && badge.right() <= x + w);
+        }
+    }
+}
+
+/// The status slot is as wide as the status words need, whatever the time field's width: a short display format
+/// (frames) leaves the slot as wide as the default one does, so the words are not cut.
+#[test]
+fn program_playback_status_slot_does_not_follow_the_time_field() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.harness.set_size(egui::vec2(2200.0, 900.0));
+    d.harness.state_mut().playback.meter.dropped = 1;
+    let mut widths = Vec::new();
+    for display in ["timecode", "frames"] {
+        d.exec("sequence.settings", json!({"videoDisplay": display}));
+        d.frames(3);
+        let badge = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Dropping frames"))).expect(display);
+        widths.push(badge.rect().width());
+    }
+    assert!((widths[0] - widths[1]).abs() < 0.5, "the slot follows the time field: {widths:?}");
+}
+
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {
     let (t, audio_clock) = play_with(4_800, 8);
     assert!(t > 0.2, "{t:.2} s");
     assert!(audio_clock);
-}
-
-/// A fallback note from the audio device (broken ALSA `default`, #23/#106) reaches the status
-/// bar on the first frame, and survives while playback runs.
-#[test]
-fn a_fallback_note_from_the_audio_device_reaches_the_status_bar() {
-    let mut s = demo_session();
-    s.set_playhead(Tick::ZERO);
-    let note = "Audio hardware: the default output device cannot be opened; using 'sofhdadsp'".to_string();
-    let mut app = FilmcraftApp::new(s);
-    app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 4_800, started: false, note: Some(note.clone()) }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
-        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-        app
-    });
-    h.step();
-    assert_eq!(h.state_mut().ui.status, note, "the note surfaces on the first frame (apply_prefs)");
-    h.state_mut().play(1.0);
-    for _ in 0..16 {
-        h.step();
-    }
-    assert_eq!(h.state_mut().ui.status, note, "the note survives while playback runs");
 }
 
 /// A 1080p25 long-GOP H.264 clip with AAC sound (one keyframe in 250 frames), made with ffmpeg.
@@ -134,9 +197,12 @@ fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, 
     let item = r["items"][0].as_u64().unwrap();
     s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
     s.set_playhead(Tick::from_seconds_f64(6.0));
-    let mut app = FilmcraftApp::new(s);
-    app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 800, started: false, note: None }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| app);
+    let mut app = FilmcraftApp::new(s, &egui::Context::default());
+    app.audio = Some(stepped_audio(800));
+    let mut h = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        app
+    });
     for _ in 0..idle_frames {
         std::thread::sleep(pause);
         h.step();

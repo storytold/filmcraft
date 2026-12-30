@@ -1,278 +1,458 @@
-//! Home (the header's Home button, and the window at startup with Settings ▸ General ▸ At Startup ▸
-//! Show Home): New Project and Open, the recent projects, new sequences at common frame sizes and
-//! the Community links. Opening or creating a project leaves Home for Edit.
+//! Home page, behind the header's house: starting a project, opening one from a file (Open Project…, as File ▸ Open
+//! Project… does), the demo or a recent project, and the community links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
+//! project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes back
+//! into it, and the Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
+//! it as File ▸ Close Project does. The Demo project card's trash can, beside it in that corner, hides the card for
+//! good; the demo stays in File ▸ New.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+mod demo_poster;
+mod project_thumbs;
+mod recent;
+
+use craft::behavior::{IconId, keyed};
+use craft::theme::variant::Tone;
+use craft::theme::{ControlSize, Variant};
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, PadEdges, Politeness, Props as _, RowAlign, Show as _, ShowCollection as _,
+    ShowContainer as _, announce, lead_position,
+};
+use craft::ui::display::{Picture, Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::menu::Menu;
+use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+use craft::ui::primitives::{CheckerArea, IconSpec, paint_icon, paint_surround};
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::open::{OpenRequest, request_open};
+use craft::ui::shell::{RecentRows, RecentSort, RecentView, StartLayout, StartPlace, StartScreen};
+use craft::ui::style::{DataColor, Ink, SurroundLook, TypeRole, UiTokens};
+use craft::ui::tile_grid::{BadgeKind, BadgeSlot, CardText, GridZoom, Tile, TileBadge, TileGrid};
 use serde_json::json;
 
 use crate::FilmcraftApp;
-use crate::state::Mode;
-use crate::theme::Tokens;
+use recent::RecentAction;
 
-/// Recent projects listed on Home, as in File ▸ Open Recent.
-const RECENT_ROWS: usize = 6;
-const RECENT_ROW_H: f32 = 48.0;
-/// The thumbnail frame in a Recent Projects row (16:9).
-const THUMB: egui::Vec2 = vec2(64.0, 36.0);
-/// The widest the Home column gets; wider windows centre it.
-const COLUMN_W: f32 = 820.0;
-const CARD: egui::Vec2 = vec2(124.0, 128.0);
-const CARD_GAP: f32 = 14.0;
+/// A source card's picture is this many glyphs (the large thumbnail step) wide: production's cards were about 260
+/// points wide, the picture the card's roomy padding in from each side.
+const SOURCE_CARD_GLYPHS: f32 = 4.75;
 
-/// The frame sizes Start a New Sequence offers: (kind, tag, width, height). Horizontal and vertical
-/// HD and UHD, vertical 4:5 (1080 × 1350) and square, the usual sizes for video sites and social posts.
-const SIZES: [(&str, &str, u32, u32); 6] = [
-    ("Horizontal", "1080p", 1920, 1080),
-    ("Horizontal", "4K", 3840, 2160),
-    ("Vertical", "1080p", 1080, 1920),
-    ("Vertical", "4K", 2160, 3840),
-    ("Vertical", "4:5", 1080, 1350),
-    ("Square", "", 1080, 1080),
-];
+/// A card's picture is a 16:9 frame, the shape of the Demo project's poster, so the poster fills it; the other cards
+/// stand their glyph at the frame's top.
+const SOURCE_CARD_ASPECT: f32 = 16.0 / 9.0;
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    ui.painter().rect_filled(rect, t.radius, t.panel_bg);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home"));
-    child.set_clip_rect(rect);
-    egui::ScrollArea::vertical().id_salt("home-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
-        let avail = ui.available_width();
-        let w = (avail - 48.0).clamp(1.0, COLUMN_W);
-        let recent = existing_recent(app);
-        let columns = (((w + CARD_GAP) / (CARD.x + CARD_GAP)).floor() as usize).max(1);
-        let card_rows = SIZES.len().div_ceil(columns);
-        // Section tops, from the top of the content.
-        let recent_y = 184.0;
-        let sizes_y = if recent.is_empty() { recent_y } else { recent_y + 16.0 + recent.len() as f32 * RECENT_ROW_H + 36.0 };
-        let community_y = sizes_y + 16.0 + card_rows as f32 * (CARD.y + CARD_GAP) + 28.0;
-        let (content, _) = ui.allocate_exact_size(vec2(avail, community_y + 80.0), Sense::hover());
-        let origin = pos2(content.min.x + ((avail - w) / 2.0).max(0.0), content.min.y);
-        welcome(app, ui, origin);
-        if !recent.is_empty() {
-            recent_projects(app, ui, origin + vec2(0.0, recent_y), w, &recent);
-        }
-        sizes(app, ui, origin + vec2(0.0, sizes_y), columns);
-        crate::panels::import_mode::community(app, ui, origin + vec2(0.0, community_y), "home");
+/// A glyph card's glyph is this share of its picture's height, so it stands near the Demo project's poster in size.
+const SOURCE_GLYPH_SHARE: f32 = 0.7;
+
+/// The community footer: the ArtCraft wordmark, the Discord call to action and the other links on one centred line.
+/// Where the line does not fit at its links' gap it keeps one line at the tight gap rather than wrapping. Returns the
+/// link clicked.
+fn footer(ui: &mut egui::Ui, wordmark: &'static [u8], wide_id: egui::Id) -> Option<&'static str> {
+    let mut clicked = None;
+    // The line's width at the links' gap, from the last pass that drew it there.
+    let wide = ui.ctx().data(|d| d.get_temp::<f32>(wide_id));
+    let tight = wide.is_some_and(|w| ui.available_width() < w);
+    let gap = if tight { Gap::Tight } else { Gap::PageLink };
+    Stack::new().fill_width().pad(Pad::Roomy).pad_edges(PadEdges::Block).show(ui, |ui, _| {
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            let line = Row::new().gap(gap).show(ui, |ui, _| {
+                Picture::svg("ArtCraft", wordmark).show(ui);
+                Text::new(tl!("Community")).shade(Shade::Muted).show(ui);
+                for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
+                    let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
+                    let icon = ["chat", "globe", "globe", "code"][i];
+                    // The Discord call to action filled with the accent, the other links plain text with glyphs.
+                    let variant = if i == 0 { Variant::PRIMARY } else { Variant::GHOST };
+                    let button = Button::new(text)
+                        .icon(IconSpec::svg(IconId::new(icon)))
+                        .variant(variant)
+                        .size(ControlSize::Sm)
+                        .tooltip(*url)
+                        .automation_key(format!("home.link.{}", id.trim_start_matches("help.")));
+                    if button.show(ui).clicked() {
+                        clicked = Some(*url);
+                    }
+                }
+            });
+            if !tight {
+                let width = line.rect.width();
+                ui.ctx().data_mut(|d| d.insert_temp(wide_id, width));
+            }
+        });
     });
+    clicked
 }
 
-/// The recent projects still on disk, at most `RECENT_ROWS`, so one beyond the first rows shows
-/// when newer ones are gone (At Startup ▸ Show Home chooses Home when any recent project exists).
-/// The disk is checked when Home is shown and when the list changes, not every frame: a missing
-/// network volume can take seconds to answer.
-fn existing_recent(app: &mut FilmcraftApp) -> Vec<String> {
-    let all = &app.session.prefs.general.recent_projects;
-    if let Some((checked, existing)) = &app.home_recent
-        && checked == all
-    {
-        return existing.clone();
-    }
-    let existing: Vec<String> = all.iter().filter(|p| std::path::Path::new(p).exists()).take(RECENT_ROWS).cloned().collect();
-    app.home_recent = Some((all.clone(), existing.clone()));
-    existing
-}
+/// The card that starts the demo project.
+const DEMO: &str = "file.openDemoProject";
 
-/// Runs a Home action that replaces the open project (`file.open`, `file.newProject`). With
-/// unsaved changes it asks Save / Don't Save / Cancel first, as File ▸ Close Project does, and runs
-/// the action after Save or Don't Save. The editor replaces Home once the new project is open
-/// (`Event::ProjectOpened`).
-fn replace_project(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, params: serde_json::Value) {
-    // `file.open` asks by itself once it has a path (`clip_dialogs::ask_before_open`), keeping
-    // the current project if the chosen one fails to open
-    if cmd != "file.open" && crate::panels::clip_dialogs::ask_to_save_before(app, cmd, &params) {
+/// The card that opens a project file through the Open dialog.
+const OPEN: &str = "file.open";
+
+/// The Open Project… card's wait: the `document_epoch` at the card's click, and the pass Home last showed it.
+const OPEN_WAIT: &str = "filmcraft.home.openProject";
+
+/// After Open Project…, the editor shows the project the dialog opened. Kept from the card's click (holding the
+/// `document_epoch` then) until a project opens or Home stops showing. The pick's answer alone doesn't end it: in the
+/// browser the picked file is read after the dialog closes, and only then opens.
+fn follow_open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique(OPEN_WAIT);
+    let Some((epoch, seen)) = ctx.data(|d| d.get_temp::<(u64, u64)>(id)) else { return };
+    let pass = ctx.cumulative_pass_nr();
+    // Home was away for a pass: a project opened since was not this card's.
+    if seen + 1 < pass {
+        ctx.data_mut(|d| d.remove::<(u64, u64)>(id));
         return;
     }
-    if let Err(e) = crate::menus::invoke(app, ctx, cmd, params) {
-        app.ui.status = e;
+    if app.session.document_epoch != epoch && app.project_open() {
+        app.ui.mode = crate::state::Mode::Edit;
+        ctx.data_mut(|d| d.remove::<(u64, u64)>(id));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(id, (epoch, pass)));
     }
 }
 
-/// Registers an automation id for the part of `r` that is on screen (Home scrolls), so `ui.click`
-/// never aims at a point outside the window.
-pub(crate) fn register(app: &mut FilmcraftApp, ui: &egui::Ui, id: &str, r: Rect, label: &str) {
-    let visible = r.intersect(ui.clip_rect());
-    if visible.is_positive() {
-        app.auto.add(id, visible, label);
+/// Opens the Open dialog for the Open Project… card; [`follow_open`] shows the project it opens.
+fn open_project(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let epoch = app.session.document_epoch;
+    match crate::menus::invoke(app, ctx, OPEN, json!({})) {
+        Ok(_) => {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OPEN_WAIT), (epoch, pass)));
+        }
+        Err(e) => app.status(e),
     }
 }
 
-/// The title, a line about FilmCraft, and the New Project and Open buttons.
-fn welcome(app: &mut FilmcraftApp, ui: &mut egui::Ui, origin: egui::Pos2) {
-    let t = app.tokens;
-    ui.painter().text(origin + vec2(0.0, 60.0), Align2::LEFT_CENTER, tl!("Welcome to FilmCraft"), Tokens::semibold(26.0), t.text);
-    ui.painter().text(origin + vec2(0.0, 92.0), Align2::LEFT_CENTER, tl!("Video editing — fast, open, scriptable."), Tokens::ui(14.0), t.text_dim);
-    let ctx = ui.ctx().clone();
-    let mut x = origin.x;
-    for (id, label, cmd, primary) in [("home.new", tl!("New Project"), "file.newProject", true), ("home.open", tl!("Open"), "file.open", false)] {
-        let g = ui.painter().layout_no_wrap(label.to_string(), Tokens::semibold(13.0), t.text);
-        let r = Rect::from_min_size(pos2(x, origin.y + 120.0), vec2(g.size().x + 32.0, 32.0));
-        let resp = ui.interact(r, egui::Id::unique(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        register(app, ui, id, r, label);
-        let (bg, fg) = if primary {
-            (if resp.hovered() { t.accent_hover } else { t.accent }, Color32::WHITE)
-        } else {
-            (if resp.hovered() { t.hover } else { t.tl_header_bg }, t.text)
+/// Closes the open project as File ▸ Close Project does: the same command, so unsaved changes ask first, and Home
+/// shows no project once it closes.
+fn close(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if let Err(e) = crate::menus::invoke(app, ctx, "file.closeProject", json!({})) {
+        app.status(e);
+    }
+}
+
+/// The demo card's boxes: Close while the demo is open, and the trash can that hides the card.
+const CLOSE_DEMO: &str = "home.close";
+const HIDE_DEMO: &str = "home.hideDemoProject";
+
+/// The egui id a corner box stands under, by its automation key.
+fn corner_id(key: &str) -> egui::Id {
+    egui::Id::unique(("filmcraft.home.corner", key))
+}
+
+/// Whether the corner boxes `keys` of the card or row `item` show: while the pointer is over it, or it or one of the
+/// boxes has keyboard focus, so Tab reaches them from the card and goes between them. `list` is the grid or table
+/// `item` is in (its id, and which place of its order `item` has): the keyboard's focus is on the list, whose lead is
+/// the card the keys are at.
+fn corner_shows(ui: &egui::Ui, item: (egui::Rect, egui::Id), list: (egui::Id, usize), keys: &[&str]) -> bool {
+    let ctx = ui.ctx();
+    if ui.rect_contains_pointer(item.0) || focus::has(ctx, item.1) {
+        return true;
+    }
+    if focus::has(ctx, list.0) && lead_position(ctx, list.0) == Some(list.1) {
+        return true;
+    }
+    keys.iter().any(|key| corner_focused(ctx, key))
+}
+
+/// Where a corner box stands.
+#[derive(Clone, Copy)]
+pub(super) enum Corner {
+    /// In the top end corner of a picture, with this many boxes after it.
+    Picture(egui::Rect, u8),
+    /// At the end of a table's row.
+    Row(egui::Rect),
+}
+
+impl Corner {
+    /// The box's square, set in from the edges.
+    fn rect(self, tokens: &UiTokens) -> egui::Rect {
+        let (side, tight) = (tokens.size.control.md, tokens.space.gap.tight);
+        let (corner, gap, after) = match self {
+            Self::Picture(picture, after) => (picture.right_top(), tight, f32::from(after)),
+            Self::Row(row) => (row.right_top(), (row.height() - side) / 2.0, 0.0),
         };
-        ui.painter().rect_filled(r, 6.0, bg);
-        if !primary {
-            // outlined, since the plain button's fill can match the page
-            ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);
-        }
-        ui.painter().galley(r.center() - g.size() / 2.0, g, fg);
-        if resp.clicked() {
-            // Open shows the file dialog
-            replace_project(app, &ctx, cmd, json!({}));
-        }
-        x = r.max.x + 10.0;
+        egui::Rect::from_min_size(corner + egui::vec2(-gap - side - after * (side + tight), gap), egui::Vec2::splat(side))
     }
 }
 
-/// The recent projects, newest first: each row the project's thumbnail (or a sequence icon when
-/// it has none), its file name and the folder under it, the whole row one target with a hover
-/// background; a click opens the project.
-fn recent_projects(app: &mut FilmcraftApp, ui: &mut egui::Ui, origin: egui::Pos2, width: f32, paths: &[String]) {
-    let t = app.tokens;
-    ui.painter().text(origin, Align2::LEFT_CENTER, tl!("Recent Projects"), Tokens::semibold(15.0), t.text);
-    let mut open = None;
-    for (i, path) in paths.iter().enumerate() {
-        let row = Rect::from_min_size(origin + vec2(-8.0, 16.0 + i as f32 * RECENT_ROW_H), vec2(width + 16.0, RECENT_ROW_H));
-        let name = crate::menus::recent_name(path);
-        let resp =
-            ui.interact(row, egui::Id::unique(("home-recent", i)), Sense::click()).on_hover_text(path.as_str()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        register(app, ui, &format!("home.recent.{i}"), row, &name);
-        if resp.hovered() {
-            ui.painter().rect_filled(row, 4.0, t.hover);
-        }
-        let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
-        let frame = Rect::from_min_size(pos2(row.min.x + 8.0, row.center().y - THUMB.y / 2.0), THUMB);
-        p.rect_filled(frame, 3.0, t.tl_header_bg);
-        if let Some(tex) = thumbnail(app, ui.ctx(), path) {
-            // fitted inside the 16:9 frame, so vertical and square projects keep their shape
-            let size = tex.size_vec2();
-            let scale = (THUMB.x / size.x.max(1.0)).min(THUMB.y / size.y.max(1.0));
-            let r = Rect::from_center_size(frame.center(), size * scale);
-            p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            register(app, ui, &format!("home.thumbnail.{i}"), r, &name);
-        } else {
-            crate::icons::paint(&p, Rect::from_center_size(frame.center(), vec2(16.0, 16.0)), crate::icons::Icon::Sequence, t.text_dim);
-        }
-        p.rect_stroke(frame, 3.0, Stroke::new(1.0, t.text_dim.gamma_multiply(0.4)), StrokeKind::Inside);
-        let x = frame.max.x + 12.0;
-        p.text(pos2(x, row.center().y - 8.0), Align2::LEFT_CENTER, &name, Tokens::ui(13.0), t.text);
-        if let Some(folder) = std::path::Path::new(path).parent() {
-            p.text(pos2(x, row.center().y + 9.0), Align2::LEFT_CENTER, folder.to_string_lossy(), Tokens::ui(11.5), t.text_dim);
-        }
-        if resp.clicked() {
-            open = Some(path.clone());
-        }
-    }
-    if let Some(path) = open {
-        let ctx = ui.ctx().clone();
-        replace_project(app, &ctx, "file.open", json!({"path": path}));
-    }
+/// The box that closes the open project `name`, drawn while [`corner_shows`]. Returns whether it was pressed.
+pub(super) fn close_box(ui: &mut egui::Ui, corner: Corner, name: &str, key: &str) -> bool {
+    corner_box(ui, corner, "close", (tlf!("Close {name}", name), tl!("Close")), key)
 }
 
-/// A recent project's thumbnail, as it is known so far.
-enum Thumb {
-    /// Being read from the file on a background thread.
-    Loading,
-    /// The file has no thumbnail that can be read (or cannot be read at all).
-    Missing,
-    /// Read, waiting to become a texture on the UI thread.
-    Image(filmcraft_format::ThumbnailImage),
-    Texture(egui::TextureHandle),
+/// The minus sign at the end of a recent project's `row`, which takes the project `name` off the list: not a trash
+/// can, as the project's file stays. Returns whether it was pressed.
+pub(super) fn remove_box(ui: &mut egui::Ui, row: egui::Rect, name: &str, key: &str) -> bool {
+    let label = tlf!("Remove {name} from Recent Files", name);
+    corner_box(ui, Corner::Row(row), "minus", (label, tl!("Remove from Recent Files")), key)
 }
 
-/// Thumbnails by project path, kept in the context's memory. `stamp` is the open project's
-/// thumbnail it was made from (`None`: read from the file), so a save shows the new one at once.
-#[derive(Clone, Default)]
-struct Thumbs(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, Thumb)>>>);
-
-/// The thumbnail of the recent project at `path`, or `None` while it loads or when it has none.
-/// The open project's comes from the session (what its last save stored); any other's is read from
-/// the start of its file off the UI thread, once (`filmcraft_format::read_thumbnail`).
-fn thumbnail(app: &FilmcraftApp, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
-    let thumbs = ctx.data_mut(|d| d.get_temp_mut_or_default::<Thumbs>(egui::Id::unique("home-thumbnails")).clone());
-    let mut map = thumbs.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let open = app.session.thumbnail.as_ref().filter(|_| app.session.path.as_deref() == Some(path));
-    let stamp = open.map(|t| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        t.data.hash(&mut h);
-        h.finish()
-    });
-    let fresh = match map.get(path) {
-        None => true,
-        // the open project was saved with a new thumbnail since this one was made
-        Some((had, _)) => stamp.is_some() && *had != stamp,
-    };
-    if fresh {
-        if let Some(t) = open {
-            let thumb = t.decode_rgba().map_or(Thumb::Missing, Thumb::Image);
-            map.insert(path.to_string(), (stamp, thumb));
-        } else {
-            map.insert(path.to_string(), (None, Thumb::Loading));
-            let (thumbs, path, ctx) = (thumbs.clone(), path.to_string(), ctx.clone());
-            let run = move || {
-                // a panic in the decoder must not take the app down, nor leave the row loading for good
-                let read = std::panic::catch_unwind(|| filmcraft_format::read_thumbnail(std::path::Path::new(&path)).ok().flatten());
-                let thumb = read.ok().flatten().map_or(Thumb::Missing, Thumb::Image);
-                thumbs.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path, (None, thumb));
-                ctx.request_repaint();
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            std::thread::spawn(run);
-            #[cfg(target_arch = "wasm32")]
-            run();
-        }
-    }
-    let slot = map.get_mut(path)?;
-    if let Thumb::Image(img) = &slot.1 {
-        let size = [img.width as usize, img.height as usize];
-        // egui asserts the pixel count; a mismatch is a missing thumbnail, never a crash
-        slot.1 = if size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4)) == Some(img.rgba.len()) {
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba);
-            Thumb::Texture(ctx.load_texture(format!("home-thumbnail-{path}"), image, egui::TextureOptions::LINEAR))
-        } else {
-            Thumb::Missing
-        };
-    }
-    match &slot.1 {
-        Thumb::Texture(tex) => Some(tex.clone()),
-        _ => None,
-    }
+/// Whether the corner box `key` has keyboard focus.
+pub(super) fn corner_focused(ctx: &egui::Context, key: &str) -> bool {
+    ctx.data(|d| d.get_temp(corner_id(key))).is_some_and(|id| focus::has(ctx, id))
 }
 
-/// Start a New Sequence: a card per frame size (`SIZES`), each a shape of that aspect over its
-/// name and size. A click adds a sequence of that size to the project and opens it in Edit.
-fn sizes(app: &mut FilmcraftApp, ui: &mut egui::Ui, origin: egui::Pos2, columns: usize) {
-    let t = app.tokens;
-    ui.painter().text(origin, Align2::LEFT_CENTER, tl!("Start a New Sequence"), Tokens::semibold(15.0), t.text);
+/// The trash can that hides the Demo project card, in the corner of its thumbnail `picture`, before the Close box
+/// while the demo is open (`beside_close`). Returns whether it was pressed.
+fn hide_demo_box(ui: &mut egui::Ui, picture: egui::Rect, beside_close: bool) -> bool {
+    let label = tl!("Hide Demo Project");
+    corner_box(ui, Corner::Picture(picture, u8::from(beside_close)), "trash", (label.to_string(), label), HIDE_DEMO)
+}
+
+/// A small button over the corner of a thumbnail or the end of a row. At rest it is a quiet grey icon: on a row with
+/// no face of its own, on a picture over a see-through one in the panel's colour, so it reads on any picture. Under
+/// the pointer (or with focus) its face lifts to a lighter grey (a darker one in a light theme) and its icon takes the
+/// text's ink. Not red: it deletes nothing. Returns whether it was pressed.
+fn corner_box(ui: &mut egui::Ui, corner: Corner, icon: &'static str, (label, tooltip): (String, &str), key: &str) -> bool {
+    let id = corner_id(key);
     let ctx = ui.ctx().clone();
-    for (i, (kind, tag, w, h)) in SIZES.iter().enumerate() {
-        let (col, row) = (i % columns, i / columns);
-        let r = Rect::from_min_size(origin + vec2(col as f32 * (CARD.x + CARD_GAP) - 8.0, 16.0 + row as f32 * (CARD.y + CARD_GAP)), CARD);
-        let name = format!("{} {tag}", crate::i18n::t(kind)).trim_end().to_string();
-        let id = format!("home.sequence.{w}x{h}");
-        let resp = ui.interact(r, egui::Id::unique(&id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        register(app, ui, &id, r, &name);
-        if resp.hovered() {
-            ui.painter().rect_filled(r, 8.0, t.hover);
-        }
-        // The frame's shape, fitted into a 64 pt square above the label.
-        let side = 64.0;
-        let (fw, fh) = (*w as f32, *h as f32);
-        let scale = side / fw.max(fh);
-        let frame = Rect::from_center_size(pos2(r.center().x, r.min.y + 14.0 + side / 2.0), vec2(fw * scale, fh * scale));
-        ui.painter().rect_filled(frame, 3.0, t.tl_header_bg);
-        ui.painter().rect_stroke(frame, 3.0, Stroke::new(1.5, if resp.hovered() { t.accent } else { t.text_dim }), StrokeKind::Inside);
-        ui.painter().text(pos2(r.center().x, r.min.y + 98.0), Align2::CENTER_CENTER, &name, Tokens::semibold(12.5), t.text);
-        ui.painter().text(pos2(r.center().x, r.min.y + 115.0), Align2::CENTER_CENTER, format!("{w} × {h}"), Tokens::ui(11.5), t.text_dim);
-        if resp.clicked() {
-            let made = crate::menus::invoke(app, &ctx, "file.newSequence", json!({"name": name, "width": w, "height": h}));
-            if made.is_ok() {
-                app.ui.mode = Mode::Edit;
+    let env = Env::of(ui);
+    let at = corner.rect(&env.tokens);
+    // The button gives the box its role, name, focus, key and automation id, drawn fully transparent: the face is
+    // painted below, over the picture or the row's text.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(id));
+    child.set_opacity(0.0);
+    let button = IconButton::new(IconId::new(icon))
+        .label(label)
+        .tooltip(tooltip.to_string())
+        .variant(Variant::GHOST)
+        .size(ControlSize::Md)
+        .automation_key(key)
+        .show(&mut child);
+    // Read before taking the context's data lock: `has_focus` reads the context too.
+    let (focused, button_id) = (button.response.has_focus(), button.response.id);
+    ctx.data_mut(|d| d.insert_temp(id, button_id));
+    let sx = craft::ui::style::StyleCx::of_env(&ctx, &env);
+    let tokens = sx.tokens;
+    let color = |rgba| sx.color(rgba).egui();
+    let (panel, text) = (color(tokens.color.surface.panel), color(tokens.color.text.normal));
+    let rounding = UiTokens::corner(tokens.shape.radius.control);
+    let painter = ui.painter();
+    let ink = if button.response.hovered() || focused {
+        painter.rect_filled(at, rounding, panel.lerp_to_gamma(text, 0.2));
+        text
+    } else {
+        match corner {
+            Corner::Picture(..) => {
+                painter.rect_filled(at, rounding, panel.gamma_multiply(0.75));
+            }
+            // The row's own colour under the pointer, over the text the icon would stand on.
+            Corner::Row(_) => {
+                painter.rect_filled(at, rounding, panel);
+                painter.rect_filled(at, rounding, color(tokens.color.state.hover));
             }
         }
+        color(tokens.color.text.muted)
+    };
+    let glyph = IconSpec::svg(IconId::new(icon)).data_color(DataColor::new(ink));
+    paint_icon(painter, &env.tokens, env.direction, egui::Rect::from_center_size(at.center(), egui::Vec2::splat(tokens.size.icon.sm)), &glyph);
+    if focused {
+        let ring = egui::Stroke::new(tokens.stroke.focus, color(tokens.color.line.focus));
+        painter.rect_stroke(at, rounding, ring, egui::StrokeKind::Inside);
+    }
+    // A press can put another box or row under the pointer, so the rest of a double-click is not a press of that one.
+    let again = ctx.input(|i| {
+        let primary = egui::PointerButton::Primary;
+        i.pointer.button_double_clicked(primary) || i.pointer.button_triple_clicked(primary)
+    });
+    craft::ui::contract::clicked(&button) && !again
+}
+
+/// Shows the Home page: the starting points, the recent projects and the community links.
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    follow_open(app, &ctx);
+    // The open project's card: the demo's, or its file's row in Recent Projects (the list holds the paths as
+    // `Session::path` gives them).
+    let open = app.project_open();
+    let demo_open = open && app.session.demo_open();
+    let open_path = if open { app.session.path.clone() } else { None };
+    let (mut close_action, mut hide_action) = (false, false);
+    let saved = app.session.thumbnail.as_ref().filter(|_| open_path.is_some()).map(project_thumbs::OpenThumb::new);
+    let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &app.session.services);
+    // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
+    // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
+    let mut cards = vec![("file.newProject", tl!("New Project"), "new_file"), (OPEN, tl!("Open Project…"), "folder")];
+    if !app.session.prefs.general.hide_demo_project {
+        cards.push((DEMO, tl!("Demo project"), "sequence"));
+    }
+    let thumbnails = Thumbnails::<demo_poster::DemoPoster>::in_context(&ctx, "filmcraft.home.demoPoster", ThumbnailOptions::new());
+    let poster = demo_poster::PosterSource;
+    let mark = super::about::wordmark();
+    let svg = if app.ui.dark { mark.dark.unwrap_or(mark.svg) } else { mark.svg };
+    let mut card_action = None;
+    let mut recent_action = None;
+    let mut link_action = None;
+    // The community links stand in a footer under the page, centred and quieter than the cards: the page scrolls above
+    // them, they never cover it, and they come last in Tab order.
+    let wide_id = egui::Id::unique("filmcraft.home.footerWidth");
+    // The footer stands on the page's own surround, which the start page paints only behind itself.
+    let env = Env::of(ui);
+    let look = SurroundLook::of(&env.tokens).shown(env.canvas_pattern);
+    paint_surround(ui.painter(), CheckerArea::Rect(ui.available_rect_before_wrap(), egui::CornerRadius::ZERO), &look);
+    Stack::new()
+        .fill()
+        .gap(Gap::None)
+        .footer(|ui, _| {
+            if let Some(url) = footer(ui, svg, wide_id) {
+                link_action = Some(url);
+            }
+        })
+        .footer_gap(Gap::None)
+        .show(ui, |ui, _| {
+            // Each section applies only the events in its own pass; a measuring pass does not replay input.
+            let _ = StartScreen::new(Bind::given(RecentView::List), Bind::given(RecentSort::Opened), &[])
+                .layout(StartLayout::Greeting)
+                .recent_rows(RecentRows::Inline)
+                .offers_new(false)
+                .offers_open(false)
+                // The recent projects are the page's own table, with their details in columns.
+                .max_recent(0)
+                // One column: the starting points and the recent projects, a page section's gap apart.
+                .section(StartPlace::BeforeRecent, |ui, _| {
+                    Stack::new().gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
+                        Stack::new().gap(Gap::CardRow).fill_width().show(ui, |ui, _| {
+                            // Production's page title, larger than a section heading (q842), and the cards a card row's gap under it.
+                            Text::new(tl!("Home")).role(TypeRole::PageTitle).show(ui);
+                            let source = keyed(&cards, |card| card.0);
+                            // The start page scrolls; the grid takes its full height inside it.
+                            // Production's source cards: flat, the glyph large in the accent at the top start, a glyph and a half of
+                            // picture and under five glyphs wide inside the card's roomy padding (q842's start page, rows 1652 and 1777).
+                            let grid = TileGrid::new(tl!("Start a project"))
+                                .card()
+                                .card_text(CardText::Source)
+                                .thumb_size(ThumbSize::Large)
+                                .zoom(GridZoom::Fixed(f64::from(SOURCE_CARD_GLYPHS)))
+                                .aspect(SOURCE_CARD_ASPECT)
+                                .activate(ActivateOn::Click)
+                                .natural_height(true);
+                            let result = grid.show_items(ui, &source, &mut |key, _| {
+                                let card = cards.iter().find(|card| card.0 == *key);
+                                let Some((cmd, title, icon)) = card else { return Tile::new("") };
+                                let mut tile = Tile::new(*title).automation_key(format!("home.{cmd}"));
+                                if *cmd == DEMO && demo_open {
+                                    // In words, not only a look: the badge's tip is part of the card's name.
+                                    let mut badge = TileBadge::new(
+                                        BadgeSlot::StartTop,
+                                        BadgeKind::Text(tl!("Open").into()),
+                                        Tone::Accent,
+                                        Some(tl!("This project is open").into()),
+                                    );
+                                    badge.part = Some("open".into());
+                                    tile = tile.badge(badge);
+                                }
+                                if *cmd == DEMO {
+                                    // The demo's opening frame, rendered off the UI thread; the placeholder shows until it lands.
+                                    let picture = Picture::rendered(*title, demo_poster::DemoPoster, &thumbnails, &poster);
+                                    tile.picture(ThumbAspect::new(16, 9), picture)
+                                } else {
+                                    // The glyph in the accent, centred in its 16:9 frame as the poster fills its own.
+                                    let glyph = IconSpec::svg(IconId::new(icon)).ink(Ink::Accent);
+                                    tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| {
+                                        let side = rect.height() * SOURCE_GLYPH_SHARE;
+                                        cx.icon(egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(side)), &glyph);
+                                    })
+                                }
+                            });
+                            // The demo card's boxes, in its thumbnail's top end corner, which stands the card's roomy padding
+                            // in from the card's: the trash can, and the Close box while the demo is open.
+                            let list = result.response.response.id;
+                            if let Some(row) = result.response.shown.iter().find(|row| row.key == DEMO) {
+                                let at = cards.iter().position(|card| card.0 == DEMO).unwrap_or_default();
+                                let tokens = &Env::of(ui).tokens;
+                                let pad = tokens.space.pad.roomy;
+                                let thumb = egui::Rect::from_min_max(row.rect.min + egui::vec2(pad, pad), row.rect.max - egui::vec2(pad, pad));
+                                if corner_shows(ui, (row.rect, row.id), (list, at), &[HIDE_DEMO, CLOSE_DEMO]) {
+                                    if hide_demo_box(ui, thumb, demo_open) {
+                                        hide_action = true;
+                                        // The trash can goes with the card: the keyboard's place stays with the cards.
+                                        focus::request(&ctx, FocusTarget::Id(list));
+                                    }
+                                    if demo_open && close_box(ui, Corner::Picture(thumb, 0), tl!("Demo project"), CLOSE_DEMO) {
+                                        close_action = true;
+                                    }
+                                }
+                            }
+                            // Only the open project's card has a menu: Close.
+                            if result.response.menu.as_ref().is_some_and(|request| request.key == DEMO && demo_open) {
+                                let choices = [MenuEntry::new("close", tl!("Close")).full_key("home.cardMenu.close")];
+                                if Menu::context(tl!("Start a project"), &result.response.response).pick(ui, &choices).picked == Some("close") {
+                                    close_action = true;
+                                }
+                            }
+                            for event in result.response.events {
+                                // A press on a corner box is not the card's.
+                                if let CollectionEvent::Activate(key) = event
+                                    && !close_action
+                                    && !hide_action
+                                {
+                                    card_action = Some(key);
+                                }
+                            }
+                        });
+                        if let Some(action) = recent::show(ui, &rows, open_path.as_deref(), saved.as_ref()) {
+                            recent_action = Some(action);
+                        }
+                    });
+                })
+                .show(ui);
+        });
+    if close_action {
+        close(app, &ctx);
+    }
+    if hide_action {
+        match crate::menus::invoke(app, &ctx, HIDE_DEMO, json!({})) {
+            // Without a preferences file the choice lasts for this session only.
+            Ok(reply) if reply.get("saved").and_then(serde_json::Value::as_bool) == Some(false) => {
+                announce(&ctx, tl!("Demo project hidden for this session only"), Politeness::Polite)
+            }
+            Ok(_) => announce(&ctx, tl!("Demo project hidden"), Politeness::Polite),
+            Err(e) => app.status(e),
+        }
+    }
+    if card_action == Some(OPEN) {
+        open_project(app, &ctx);
+    } else if let Some(cmd) = card_action {
+        // The open demo's card goes back into it, as it stands; the other cards start their project.
+        let started = if cmd == DEMO && demo_open { Ok(serde_json::Value::Null) } else { crate::menus::invoke(app, &ctx, cmd, json!({})) };
+        match started {
+            // A prompt answers first; the page stays until a project opens.
+            Ok(reply) if reply.get("dialog").is_some() => {}
+            Ok(_) => app.ui.mode = crate::state::Mode::Edit,
+            Err(e) => app.status(e),
+        }
+    }
+    if let Some(url) = link_action {
+        crate::links::open(app, &ctx, url);
+    }
+    match recent_action {
+        // The open project's row goes back into it, as it stands, not as its file last saved it.
+        Some(RecentAction::Open(path)) if open_path.as_deref() == Some(path.as_str()) => app.ui.mode = crate::state::Mode::Edit,
+        Some(RecentAction::Close) => close(app, &ctx),
+        Some(RecentAction::Open(path)) => {
+            if super::save_prompts::ask_before_open(app, &ctx, &path, true, Vec::new()).is_none() {
+                match crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})) {
+                    Ok(_) => app.ui.mode = crate::state::Mode::Edit,
+                    Err(e) => app.status(e),
+                }
+            }
+        }
+        Some(RecentAction::Remove(path)) => {
+            let name = rows.iter().find(|row| row.path == path).map_or(path.as_str(), |row| row.name.as_str());
+            match crate::menus::invoke(app, &ctx, "file.removeRecent", json!({"path": path})) {
+                Ok(_) => announce(&ctx, tlf!("{name} removed from Recent Files", name), Politeness::Polite),
+                Err(e) => app.status(e),
+            }
+        }
+        Some(RecentAction::Clear) => {
+            if let Err(e) = crate::menus::invoke(app, &ctx, "file.clearRecent", json!({})) {
+                app.status(e);
+            }
+        }
+        Some(RecentAction::Reveal(path)) => request_open(&ctx, OpenRequest::Reveal(path.into())),
+        None => {}
     }
 }

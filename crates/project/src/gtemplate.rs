@@ -388,14 +388,22 @@ pub fn base64_encode(data: &[u8]) -> String {
 }
 
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    // Strict standard base64: four characters per group, padding only at the very end (one or
+    // two `=`), and no data after it. A stray `=` used to stop the decoder early and return a
+    // truncated payload, which for a packed analysis reads as a valid shorter path.
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 || clean[..clean.len() - pad].contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0;
-    for b in s.bytes().filter(|b| !b.is_ascii_whitespace()) {
-        if b == b'=' {
-            break;
-        }
-        let v = B64.iter().position(|&x| x == b)? as u32;
+    for b in &clean[..clean.len() - pad] {
+        let v = B64.iter().position(|&x| x == *b)? as u32;
         acc = acc << 6 | v;
         bits += 6;
         if bits >= 8 {

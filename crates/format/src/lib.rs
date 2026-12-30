@@ -13,8 +13,6 @@
 //! - **Atomic saves.** [`atomic_write`] writes a temp file in the destination directory, fsyncs it,
 //!   renames it over the target and fsyncs the directory: a crash or power cut during a save leaves
 //!   either the old file or the new one, never a torn mix.
-//! - **Thumbnail.** An optional small picture of the project ([`thumbnail`]) is stored beside the
-//!   project, like the `view`, outside the schema's promises.
 //! - **Auto-save naming/rotation** lives in [`autosave`] (`<name>-YYYY-MM-DD_HH-MM-SS.fcproj` in an
 //!   `Auto-Save` folder next to the project, oldest pruned beyond the version limit).
 //!
@@ -48,21 +46,25 @@
 //!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
 //! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
 //!   (#2726), defined in storytold/craft-libs.
+//! - **v20**: mask colour ranges, defined in storytold/craft-libs. This build keeps a mask's range as read
+//!   (`Mask::color`) and writes it back unchanged; it does not apply it yet.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod atomic;
 pub mod autosave;
-pub mod thumbnail;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_folder;
 
 use filmcraft_project::{Project, ProjectView};
 #[cfg(test)]
 use serde_json::Value;
 
-pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
-pub use thumbnail::{Thumbnail, ThumbnailError, ThumbnailFormat, ThumbnailImage, read_thumbnail, scan_thumbnail};
+pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow, atomic_write_with};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
+/// The project's picture on the Home page: its place in the file, its limits and its reader are craft-fcproj-format's.
+pub use craft_fcproj_format::{THUMBNAIL_SIDE, Thumbnail, ThumbnailError, ThumbnailFormat, ThumbnailImage, read_thumbnail, scan_thumbnail};
 
 /// Largest project file this build will read (256 MiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
@@ -79,7 +81,7 @@ pub struct Loaded {
     /// What was open when the file was saved (sequence tabs and how each was shown), when the
     /// file records it and it can be read.
     pub view: Option<ProjectView>,
-    /// The project's thumbnail, when the file has one that can be read (it is not decoded).
+    /// The picture saved with the project, when the file has one that can be read.
     pub thumbnail: Option<Thumbnail>,
 }
 
@@ -95,25 +97,9 @@ pub fn generator() -> String {
     format!("FilmCraft {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The shared envelope ([`craft_fcproj_format::EnvelopeOut`]) with the thumbnail added. Only
-/// files that have a thumbnail are written through it; the keys it shares are in the same order.
-#[derive(serde::Serialize)]
-struct EnvelopeWithThumbnail<'a> {
-    format: &'static str,
-    schema_version: u32,
-    generator: String,
-    /// Before `project`, so [`read_thumbnail`] finds it without reading the project.
-    thumbnail: thumbnail::ThumbnailJson,
-    project: &'a Project,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    view: Option<&'a ProjectView>,
-}
-
-/// `bytes` is the file as read: the thumbnail is outside the schema, so it is taken from there,
-/// not from the migrated document. One that cannot be read is dropped, like the view.
-fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32, bytes: &[u8]) -> Loaded {
+fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32) -> Loaded {
     let view = env.view.and_then(|v| serde_json::from_value(v).ok());
-    Loaded { project: env.project, schema_version, generator: env.generator, view, thumbnail: thumbnail::find_thumbnail(bytes) }
+    Loaded { project: env.project, schema_version, generator: env.generator, view, thumbnail: env.thumbnail }
 }
 
 /// Serialize a project in the current schema. `pretty` = indented (human-diffable; used for the
@@ -129,17 +115,10 @@ pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: b
     encode_with_view_and_thumbnail(project, view, None, pretty)
 }
 
-/// [`encode_with_view`], with the project's thumbnail stored beside it too (outside the schema,
-/// like the view; written before the project so [`read_thumbnail`] stays cheap).
+/// [`encode_with_view`], with the project's `thumbnail` stored before the project, where [`read_thumbnail`] finds it
+/// without reading the rest of the file. Like the view it is outside the schema's promises.
 pub fn encode_with_view_and_thumbnail(project: &Project, view: Option<&ProjectView>, thumbnail: Option<&Thumbnail>, pretty: bool) -> Vec<u8> {
-    let Some(thumbnail) = thumbnail else {
-        return craft_fcproj_format::encode(project, view, generator(), pretty);
-    };
-    let env =
-        EnvelopeWithThumbnail { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: generator(), thumbnail: thumbnail.to_json(), project, view };
-    let r = if pretty { serde_json::to_vec_pretty(&env) } else { serde_json::to_vec(&env) };
-    // Serializing plain data (string keys, finite numbers or null) cannot fail.
-    r.unwrap_or_default()
+    craft_fcproj_format::encode_with_thumbnail(project, view, thumbnail, generator(), pretty)
 }
 
 /// Read a project file (any supported schema).
@@ -148,7 +127,25 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
         return Err(FormatError::Corrupt(format!("project file is {} bytes, over the {MAX_PROJECT_BYTES} byte limit", bytes.len())));
     }
     let (env, found) = craft_fcproj_format::decode::<Project>(bytes)?;
-    validate_loaded(loaded(env, found, bytes))
+    validate_loaded(loaded(env, found))
+}
+
+/// Refuse an item that can't be opened.
+fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> {
+    let name = &item.name;
+    match &item.kind {
+        filmcraft_project::ItemKind::Media(media) => match &media.info.video {
+            Some(video) if (video.width, video.height) != (0, 0) => {
+                filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
+            }
+            _ => Ok(()),
+        },
+        filmcraft_project::ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Script(doc) => doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Subclip { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::AdjustmentLayer { .. } => {
+            Ok(())
+        }
+    }
 }
 
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
@@ -176,11 +173,6 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         let name = item.name.clone();
         match &mut item.kind {
             filmcraft_project::ItemKind::Media(m) => {
-                if let Some(video) = &m.info.video
-                    && (video.width, video.height) != (0, 0)
-                {
-                    filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))?;
-                }
                 if m.info.audio_streams.len() > max {
                     log::warn!("media `{name}`: {} audio streams, keeping the first {max}", m.info.audio_streams.len());
                     m.info.audio_streams.truncate(max);
@@ -188,6 +180,14 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
             filmcraft_project::ItemKind::Sequence(sequence) => {
                 let sequence = std::sync::Arc::make_mut(sequence);
+                // Old Hard Limiters always shared gain. Materialize the switch so it can also be edited.
+                let tracks = sequence.audio_tracks.iter_mut().chain(&mut sequence.submix_tracks);
+                let effects = tracks.flat_map(|track| track.effects.iter_mut().chain(track.items.iter_mut().flat_map(|clip| &mut clip.effects)));
+                for fx in effects.chain(&mut sequence.master_effects) {
+                    if fx.effect == "hard_limiter" && !fx.params.contains_key("link") {
+                        fx.params.insert("link".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+                    }
+                }
                 for clip in sequence.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
                     if clip.audio_stream >= max {
                         log::warn!("sequence `{name}`: clip `{}` uses audio stream {}, reset to 0", clip.name, clip.audio_stream);
@@ -198,16 +198,7 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             _ => {}
         }
     }
-    for item in loaded.project.sequences() {
-        if let filmcraft_project::ItemKind::Sequence(sequence) = &item.kind {
-            sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{}`: {e}", item.name)))?;
-        }
-    }
-    for item in loaded.project.items.values() {
-        if let filmcraft_project::ItemKind::Script(doc) = &item.kind {
-            doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{}`: {e}", item.name)))?;
-        }
-    }
+    loaded.project.items.values().try_for_each(check_item)?;
     // A missing linked clip must not make an otherwise sound project impossible to open.
     let valid_take_sources: std::collections::HashSet<_> = loaded
         .project
@@ -234,28 +225,58 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
         }
     }
-    // Every new id is `next_id`, read from the file as is. One that lags behind the ids in it (an
-    // older build, a hand edit) would hand out an id in use, and the new item replace the old (#2809).
-    let project = &mut loaded.project;
-    let max = project.max_id();
-    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
-    if project.next_id < past {
-        log::warn!("next id {} is not past the largest id in the project, raised to {past}", project.next_id);
-        project.next_id = past;
-    }
-    if project.next_id > Project::MAX_NEXT_ID {
-        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {})", project.next_id)));
+    let next_id = next_id(&loaded.project)?;
+    if next_id > loaded.project.next_id {
+        log::warn!("next id {} is not past the largest id in the project, raised to {next_id}", loaded.project.next_id);
+        loaded.project.next_id = next_id;
     }
     Ok(loaded)
+}
+
+/// The id `project` should hand out next. Every new id is `next_id`, read from the file as is. One
+/// that lags behind the ids in it (an older build, a hand edit) would hand out an id in use, and
+/// the new item replace the old (#2809).
+fn next_id(project: &Project) -> Result<u64, FormatError> {
+    let max = project.max_id();
+    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
+    let next_id = project.next_id.max(past);
+    if next_id > Project::MAX_NEXT_ID {
+        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {next_id})")));
+    }
+    Ok(next_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The schema this build writes is the last row of the schema history in docs/project-files.md, whose rows run
+    /// 1, 2, … without a gap: a schema bump (here or in craft-fcproj-format) fails until the table records it, with
+    /// one migration step for each row after the first. The format example shows the same version.
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 19);
+        let doc = include_str!("../../../docs/project-files.md");
+        let history = doc.split("### Schema history").nth(1).expect("the schema history section");
+        let table = history.split("\n### ").next().unwrap_or(history);
+        let versions: Vec<u32> = table.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next()?.trim().parse().ok()).collect();
+        let expected: Vec<u32> = (1..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected, "the schema history lists every version up to the one this build writes");
+        assert_eq!(MIGRATIONS.len() + 1, versions.len(), "one migration step per row after the first");
+        assert!(doc.contains(&format!("\"schema_version\": {SCHEMA_VERSION},")), "the format example shows the written schema");
+    }
+
+    /// Schema 22 allows a discrete 7.1 master, which this build cannot hold yet: such a file is refused, not opened
+    /// with the layout dropped (a save would then lose it).
+    #[test]
+    fn a_7_1_audio_master_is_refused_rather_than_dropped() {
+        let mut p = Project::new("Surround");
+        let id = p.new_sequence("Mix", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let mut file: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_ok());
+        let settings = &mut file["project"]["items"][id.0.to_string()]["kind"]["Sequence"]["settings"];
+        assert!(settings.get("audio_master").is_some(), "the master layout is in the sequence settings: {settings}");
+        settings["audio_master"] = Value::from("Surround71");
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
     }
 
     #[test]
@@ -297,6 +318,133 @@ mod tests {
         assert_eq!(loaded.project.sequence(seq).unwrap().video_tracks[0].items.len(), 3);
     }
 
+    #[test]
+    fn legacy_limiter_link_is_editable_on_every_mixer_strip_after_reopen() {
+        use filmcraft_project::{ParamValue, SequenceSettings, Track, TrackId, TrackKind};
+
+        let mut p = Project::new("Limiter inserts");
+        let seq = p.new_sequence("Mix", SequenceSettings::default(), 1, 1, None);
+        let submix = Track::new(TrackId(p.alloc_id()), TrackKind::Audio, "Submix".into());
+        let mix = p.sequence_mut(seq).unwrap();
+        mix.submix_tracks.push(submix);
+        let mut legacy = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        legacy.params.remove("link");
+        for id in mix.strip_ids() {
+            mix.with_strip_mut(id, |track| track.effects.push(legacy.clone())).unwrap();
+        }
+
+        let mut reopened = decode(&encode(&p, false)).unwrap().project;
+        let mix = reopened.sequence_mut(seq).unwrap();
+        for id in mix.strip_ids() {
+            mix.with_strip_mut(id, |track| {
+                let link = track.effects[0].param_mut("link").expect("editable Link Channels");
+                assert_eq!(link.value, ParamValue::Bool(true));
+                link.value = ParamValue::Bool(false);
+            })
+            .unwrap();
+        }
+        let saved = decode(&encode(&reopened, false)).unwrap();
+        let mix = saved.project.sequence(seq).unwrap();
+        for id in mix.strip_ids() {
+            assert_eq!(mix.strip(id).unwrap().effects[0].param("link").unwrap().value, ParamValue::Bool(false));
+        }
+    }
+
+    #[test]
+    fn limiter_link_is_per_clip_and_legacy_clips_open_linked() {
+        use filmcraft_project::{ParamValue, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+        let mut p = Project::new("Limiter");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Mix", SequenceSettings::default(), 1, 1, None);
+        for i in 0..3 {
+            let mut clip = p.make_track_item(source, TrackKind::Audio, rate.tick_of(i * 25), TimeRange::new(Tick::ZERO, rate.tick_of(25)), rate).unwrap();
+            let mut fx = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+            if i == 0 {
+                fx.params.remove("link");
+            } else if i == 1 {
+                fx.param_mut("link").unwrap().value = ParamValue::Bool(false);
+            }
+            clip.effects.push(fx);
+            p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(clip);
+        }
+        let loaded = decode(&encode(&p, false)).unwrap();
+        let clips = &loaded.project.sequence(seq).unwrap().audio_tracks[0].items;
+        for (i, clip) in clips.iter().enumerate() {
+            assert_eq!(clip.effect("hard_limiter").unwrap().param("link").unwrap().value, ParamValue::Bool(i != 1));
+        }
+    }
+
+    /// #6340: open → save → reopen keeps each VR Projection's Pan direction. An instance from a
+    /// project saved before the change (no `reference_sign` flag) comes back without the flag and
+    /// with its keyframes; a new instance keeps the flag.
+    #[test]
+    fn vr_projection_pan_direction_survives_save_and_reopen() {
+        use filmcraft_project::{Keyframe, ParamValue, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        // the flag's name as files store it (`filmcraft_project::effect::REFERENCE_SIGN`)
+        const REFERENCE_SIGN: &str = "reference_sign";
+
+        let mut p = Project::new("VR");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let mut clip = p.make_track_item(source, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(50)), rate).unwrap();
+        let mut new = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+        new.param_mut("pan").unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(rate.tick_of(25), ParamValue::Float(90.0))];
+        let mut old = new.clone();
+        old.params.remove(REFERENCE_SIGN);
+        clip.effects.extend([old, new]);
+        let effects = clip.effects.clone();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+
+        let opened = decode(&encode(&p, true)).unwrap().project;
+        let reopened = decode(&encode(&opened, true)).unwrap().project;
+        let item = &reopened.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert_eq!(item.effects, effects);
+        let fx: Vec<_> = item.effects.iter().filter(|e| e.effect == "vr_projection").collect();
+        assert!(fx[0].param(REFERENCE_SIGN).is_none(), "the saved instance keeps the old direction");
+        assert_eq!(fx[1].param(REFERENCE_SIGN).map(|p| &p.value), Some(&ParamValue::Bool(true)), "the new instance keeps the reference direction");
+    }
+
+    /// #6331: open → save → reopen keeps each 3D Rotate's X and Y tilt. An instance from a project
+    /// saved before the change (no `reference_sign` flag) comes back without the flag and with its
+    /// keyframes; a new instance keeps the flag.
+    #[test]
+    fn rotate_3d_tilt_survives_save_and_reopen() {
+        use filmcraft_project::{Keyframe, ParamValue, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        // the flag's name as files store it (`filmcraft_project::effect::REFERENCE_SIGN`)
+        const REFERENCE_SIGN: &str = "reference_sign";
+
+        let mut p = Project::new("3D Rotate");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let mut clip = p.make_track_item(source, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(50)), rate).unwrap();
+        let mut new = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+        for axis in ["rot_x", "rot_y"] {
+            new.param_mut(axis).unwrap().keyframes =
+                vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(rate.tick_of(25), ParamValue::Float(30.0))];
+        }
+        let mut old = new.clone();
+        old.params.remove(REFERENCE_SIGN);
+        clip.effects.extend([old, new]);
+        let effects = clip.effects.clone();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+
+        let opened = decode(&encode(&p, true)).unwrap().project;
+        let reopened = decode(&encode(&opened, true)).unwrap().project;
+        let item = &reopened.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert_eq!(item.effects, effects);
+        let fx: Vec<_> = item.effects.iter().filter(|e| e.effect == "rotate_3d").collect();
+        assert!(fx[0].param(REFERENCE_SIGN).is_none(), "the saved instance keeps the old tilt");
+        assert_eq!(fx[1].param(REFERENCE_SIGN).map(|p| &p.value), Some(&ParamValue::Bool(true)), "the new instance keeps the reference tilt");
+    }
+
     /// Opening a project written before graphic layers had uids assigns stable, unique identities
     /// without a schema upgrade. The old file still opens, and its two byte-identical layers (same
     /// geometry, different text) can no longer be confused after a reorder.
@@ -321,6 +469,59 @@ mod tests {
         assert_ne!(uids[0], uids[1], "identical geometry and different text still get distinct identities");
         let again = decode(&encode(&loaded.project, false)).expect("the upgraded project round-trips");
         assert_eq!(again.project, loaded.project, "assigned uids are stable across saves");
+    }
+
+    /// A Warp Stabilizer analysis saved with its effect opens again unchanged, at the shared schema
+    /// version (the optional field needs no schema step of its own), and a file without it still opens.
+    #[test]
+    fn warp_stabilizer_analysis_round_trips_without_a_schema_step() {
+        use filmcraft_project::TrackMethod;
+        use filmcraft_project::effect::{StabilizerAnalysis, pack_steps};
+        use filmcraft_project::{ItemKind, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        let mut p = Project::new("Stabilized");
+        let rate = FrameRate::FPS_25;
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
+        let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
+        let mut fx = filmcraft_project::find_effect("warp_stabilizer").expect("Warp Stabilizer is a built-in effect").instance();
+        let steps = pack_steps(&[[1.0, -2.0, 0.01, 0.0], [0.5, 0.25, -0.02, 0.001]]);
+        let analysis = StabilizerAnalysis {
+            clip: 42,
+            fps: 25.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
+        };
+        fx.analysis = Some(analysis.clone());
+        item.effects.push(fx);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let bytes = encode(&p, false);
+        let loaded = decode(&bytes).expect("a project with an analysis opens");
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert!(!loaded.migrated());
+        let fx = loaded.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert_eq!(fx.analysis.as_ref(), Some(&analysis));
+        // a file written without the field (an older build) opens with no analysis
+        let mut doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(serde_json::to_string(&doc).unwrap().contains("\"analysis\""), "the analysis is written with the effect");
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(o) => {
+                    o.remove("analysis");
+                    o.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut doc);
+        let older = decode(&serde_json::to_vec(&doc).unwrap()).expect("a file without analyses opens");
+        let fx = older.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert!(fx.analysis.is_none());
     }
 
     #[test]
@@ -441,57 +642,6 @@ mod tests {
         // unknown ids are not this crate's business (the editor checks them against the project)
         doc["view"] = serde_json::json!({"open_sequences": [424242]});
         assert_eq!(decode(&serde_json::to_vec(&doc).unwrap()).unwrap().view.unwrap().open_sequences, [ItemId(424242)]);
-    }
-
-    /// The thumbnail is stored beside the project, before it, and round-trips. A file without one
-    /// opens with none; one that cannot be read (junk, damaged, oversized) is dropped and the
-    /// project still opens; and the project is the same bytes either way.
-    #[test]
-    fn the_thumbnail_is_kept_beside_the_project_and_never_stops_a_file_from_opening() {
-        let p = Project::new("Thumb");
-        let px: Vec<u8> = (0..640 * 360).flat_map(|i| [(i % 251) as u8, 40, 200, 255]).collect();
-        let thumb = Thumbnail::from_rgba8(640, 360, &px).unwrap();
-        for pretty in [true, false] {
-            let bytes = encode_with_view_and_thumbnail(&p, None, Some(&thumb), pretty);
-            let l = decode(&bytes).unwrap();
-            assert_eq!((l.thumbnail.as_ref(), &l.project), (Some(&thumb), &p));
-            // the cheap reader finds it from the start of the file alone
-            let text = String::from_utf8(bytes.clone()).unwrap();
-            let cut = text.find("\"project\"").unwrap();
-            assert_eq!(scan_thumbnail(&bytes[..cut + 12]).as_ref(), Some(&thumb));
-            assert_eq!(decode(&encode(&p, pretty)).unwrap().thumbnail, None);
-            assert_eq!(scan_thumbnail(&encode(&p, pretty)), None);
-        }
-        let mut doc: Value = serde_json::from_slice(&encode_with_view_and_thumbnail(&p, None, Some(&thumb), false)).unwrap();
-        assert_eq!(doc["project"], serde_json::from_slice::<Value>(&encode(&p, false)).unwrap()["project"]);
-        let data = doc["thumbnail"]["data"].clone();
-        let huge = "A".repeat(4 * 1024 * 1024);
-        for junk in [
-            serde_json::json!(7),
-            Value::Null,
-            serde_json::json!([1, 2, 3]),
-            serde_json::json!({"format": "jpeg", "width": 320, "height": 180, "data": "%%%"}),
-            serde_json::json!({"format": "jpeg", "width": -1, "height": 180, "data": data}),
-            serde_json::json!({"format": "jpeg", "width": 99999, "height": 99999, "data": data}),
-            serde_json::json!({"format": "jpeg", "width": 320, "height": 180, "data": huge}),
-            serde_json::json!({"format": "webp", "width": 320, "height": 180, "data": data}),
-        ] {
-            doc["thumbnail"] = junk.clone();
-            let bytes = serde_json::to_vec(&doc).unwrap();
-            let l = decode(&bytes).unwrap_or_else(|e| panic!("{junk}: a bad thumbnail stopped the project from opening: {e}"));
-            assert_eq!((l.thumbnail, &l.project), (None, &p), "{junk}");
-            assert_eq!(scan_thumbnail(&bytes), None);
-        }
-        // valid base64 of an image that is not what it claims: kept (it is only decoded on demand), decode fails cleanly
-        doc["thumbnail"] = serde_json::json!({"format": "jpeg", "width": 320, "height": 180, "data": "/9j/AAAA"});
-        let l = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
-        assert!(l.thumbnail.unwrap().decode_rgba().is_err());
-        // an older schema with a thumbnail beside it (written by a newer build's experiment) migrates and keeps it
-        doc["thumbnail"] = serde_json::to_value(thumb.to_json()).unwrap();
-        doc["schema_version"] = Value::from(SCHEMA_VERSION - 1);
-        let l = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
-        assert!(l.migrated());
-        assert_eq!(l.thumbnail, Some(thumb));
     }
 
     /// A clip with unresolved "auto" points (NaN) is written with `null` coordinates. Such a file

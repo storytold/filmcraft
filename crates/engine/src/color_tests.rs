@@ -207,6 +207,98 @@ fn interpret_footage_and_sequence_colour_settings() {
     assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Ootf);
 }
 
+/// Interpret Footage on a subclip goes to the media its chain of subclips ends in: a subclip of
+/// a subclip reaches it as the movie itself and a direct subclip do.
+#[test]
+fn interpret_footage_through_a_subclip_of_a_subclip_reaches_its_media() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    for item in [direct, nested] {
+        let r = s.execute("clip.interpretFootage", json!({"items": [item.0], "pixelAspect": [2, 1]})).unwrap();
+        assert_eq!(r["items"], json!([media.0]), "{item:?} stands for the media its chain ends in");
+        assert_eq!(r["pixelAspect"], json!([2, 1]));
+    }
+}
+
+/// An MXF of `pipeline`'s working space exported by us: a 6-frame 320x180 DNxHR colour matte.
+fn export_mxf(path: &std::path::Path, pipeline: filmcraft_color::ColorPipeline) {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{Generator, MediaSource};
+    use filmcraft_project::{ItemId, ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    let rate = FrameRate::FPS_25;
+    let dur = rate.tick_of(6);
+    let matte = Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] };
+    let src = GeneratorSource::new(matte.clone(), 320, 180, rate, dur);
+    let clip = MediaClip {
+        media: MediaRef::Generator(matte),
+        info: src.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    };
+    let mut p = Project::new("fixture");
+    let item = p.add_item("matte", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let settings = SequenceSettings { width: 320, height: 180, frame_rate: rate, color: pipeline, ..Default::default() };
+    let seq = p.new_sequence("s", settings, 1, 0, None);
+    let v = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, dur), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::MxfOp1a,
+        path: path.to_string_lossy().into_owned(),
+        include_audio: false,
+        ..Default::default()
+    };
+    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(src);
+    let provider = move |id: ItemId| (id == item).then(|| shared.clone());
+    filmcraft_export::export(&std::sync::Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+}
+
+/// An MXF says its colour with the picture descriptor's labels. HLG and PQ MXFs we export read
+/// back as HLG and PQ, not Rec. 709, and so does an ffmpeg-made HLG MXF when ffmpeg is installed.
+#[test]
+fn mxf_colour_labels_are_read() {
+    use filmcraft_color::{ColorPipeline, WorkingSpace};
+    let dir = crate::media_test_util::tmp_dir("mxf-colour");
+    let mut files = Vec::new();
+    for (working, want) in [(WorkingSpace::Rec2100Hlg, "rec2100-hlg"), (WorkingSpace::Rec2100Pq, "rec2100-pq"), (WorkingSpace::Rec709, "rec709")] {
+        let path = dir.join(format!("{want}.mxf"));
+        export_mxf(&path, ColorPipeline { working, ..ColorPipeline::REC709 });
+        files.push((path, want));
+    }
+    if let Some(ff) = filmcraft_testkit::oracle::ffmpeg_or_skip("mxf colour labels") {
+        if filmcraft_testkit::oracle::ffmpeg_has_encoder(&ff, "dnxhd") {
+            let path = dir.join("ffmpeg-hlg.mxf");
+            let out = std::process::Command::new(&ff)
+                .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=0.2"])
+                // newer ffmpeg labels the file with its frames' colour, not the options below
+                .args(["-vf", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"])
+                .args(["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"])
+                .args(["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "ffmpeg HLG DNxHR MXF: {}", String::from_utf8_lossy(&out.stderr));
+            files.push((path, "rec2100-hlg"));
+        } else {
+            filmcraft_testkit::oracle::skip("mxf colour labels", "this ffmpeg has no dnxhd encoder");
+        }
+    }
+    for (path, want) in files {
+        let mut s = Session::default();
+        let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+        let info = s.execute("media.colorInfo", json!({"item": r["items"][0]})).unwrap();
+        assert_eq!(info["detected"], want, "{}: {info}", path.display());
+        assert_eq!(info["hdr"], want != "rec709", "{}: {info}", path.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn lumetri_presets_list_apply_and_thumbnails() {
     let mut s = demo();
@@ -298,6 +390,21 @@ fn preset_thumbnails_are_written_through_the_host_and_no_wider_than_the_presets(
     assert_eq!(r["width"].as_u64(), Some((n * (16 + 4) + 4) as u64));
 }
 
+/// Output options that put BT.709 in the H.264 SPS (VUI) and the MP4 `colr` box. `setparams` only
+/// retags frames, and FFmpeg 4.1's libx264 then writes no VUI colour description at all.
+const TAGGED_BT709: [&str; 10] = [
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+    "-colorspace",
+    "bt709",
+    "-x264-params",
+    "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    "-movflags",
+    "+write_colr",
+];
+
 /// `media.colorInfo` says which `metadata` values no tag in the file gave. An untagged ffmpeg H.264
 /// file and one tagged BT.709 give the same `metadata`; `assumed` tells them apart.
 #[test]
@@ -315,8 +422,9 @@ fn color_info_says_which_values_no_tag_gave() {
                 .is_ok_and(|s| s.success())
         })
     };
-    let Some(untagged) = make("untagged.mp4", &[]) else { return };
-    let Some(tagged) = make("tagged.mp4", &["-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"]) else { return };
+    let skip = |name: &str| filmcraft_testkit::oracle::skip("color_info_assumed", &format!("ffmpeg could not write {name}"));
+    let Some(untagged) = make("untagged.mp4", &[]) else { return skip("untagged.mp4") };
+    let Some(tagged) = make("tagged-vui.mp4", &TAGGED_BT709) else { return skip("tagged-vui.mp4") };
     let mut s = Session::default();
     let mut info = |path: &std::path::Path| {
         let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();

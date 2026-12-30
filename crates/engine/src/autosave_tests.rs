@@ -376,64 +376,6 @@ fn auto_save_ring_rotates_and_can_save_the_project() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// "Auto Save also saves the current project" keeps the project file's thumbnail (Home ▸ Recent
-/// Projects); the auto-save copies themselves stay without one.
-#[test]
-fn saving_the_current_project_on_auto_save_keeps_its_thumbnail() {
-    let d = temp_dir("autosave-thumb");
-    let proj = d.join("film.fcproj").to_string_lossy().to_string();
-    let mut s = demo();
-    start(&mut s, &d);
-    s.execute("file.saveAs", json!({"path": proj})).unwrap();
-    let thumb = s.thumbnail.clone().expect("the save made a thumbnail");
-    s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
-    s.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
-    let copy = s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap().to_string();
-    wait_for("project saved", || {
-        s.poll_persistence();
-        !s.is_dirty()
-    });
-    let img = filmcraft_format::read_thumbnail(std::path::Path::new(&proj)).unwrap().expect("the project file keeps its thumbnail");
-    assert_eq!((img.width, img.height), (thumb.width, thumb.height));
-    let mut o = Session::default();
-    o.execute("file.open", json!({"path": proj})).unwrap();
-    assert_eq!(o.thumbnail.as_ref(), Some(&thumb));
-    assert_eq!(*o.project, *s.project, "the edit was saved");
-    assert_eq!(filmcraft_format::read_thumbnail(std::path::Path::new(&copy)).unwrap(), None, "auto-save copies have no thumbnail");
-    s.shutdown();
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-/// Recovering unsaved changes to a saved project keeps the thumbnail in its file (the recovery
-/// snapshot has none), so an auto-save of the current project doesn't write it away.
-#[test]
-fn recovering_a_saved_project_keeps_its_thumbnail() {
-    let d = temp_dir("recover-thumb");
-    let proj = d.join("film.fcproj").to_string_lossy().to_string();
-    let mut a = demo();
-    start(&mut a, &d);
-    a.execute("file.saveAs", json!({"path": proj})).unwrap();
-    let thumb = a.thumbnail.clone().expect("the save made a thumbnail");
-    a.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
-    let rev = a.revision;
-    wait_for("journal", || journaled(&mut a) == rev);
-    a.persistence.take().unwrap().simulate_crash();
-    let mut c = Session::default();
-    start(&mut c, &d);
-    c.execute("file.recover", json!({})).unwrap();
-    assert_eq!(c.thumbnail.as_ref(), Some(&thumb), "the project file's thumbnail");
-    c.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
-    c.execute("file.autoSaveNow", json!({})).unwrap();
-    wait_for("project saved", || {
-        c.poll_persistence();
-        !c.is_dirty()
-    });
-    let img = filmcraft_format::read_thumbnail(std::path::Path::new(&proj)).unwrap().expect("the project file keeps its thumbnail");
-    assert_eq!((img.width, img.height), (thumb.width, thumb.height));
-    c.shutdown();
-    let _ = std::fs::remove_dir_all(&d);
-}
-
 #[test]
 fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     // #894: a stale session with a snapshot must not be deleted because session.json is missing
@@ -453,6 +395,26 @@ fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     let found = autosave::scan_candidates(&d, None);
     assert_eq!(found.len(), 1, "missing metadata still lists the snapshot");
     assert!(sess.join("snapshot.fcproj").is_file());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The recovery journal holds unsaved projects: on Unix the folders it makes are owner-only, and a
+/// data folder that already exists keeps its mode.
+#[cfg(unix)]
+#[test]
+fn recovery_folders_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let d = temp_dir("recovery-modes");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = mode(&d);
+    let mut s = demo();
+    start(&mut s, &d);
+    let session_dir = s.persistence.as_ref().unwrap().session_dir.clone();
+    assert_eq!(mode(&autosave::recovery_root(&d)) & 0o077, 0, "the Recovery folder has group or other bits");
+    assert_eq!(mode(&session_dir) & 0o077, 0, "the session folder has group or other bits");
+    assert_eq!(mode(&d), before, "an existing data folder keeps its mode");
+    s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -581,5 +543,91 @@ fn project_captured_folder_outside_the_project_is_not_used() {
     .unwrap();
     assert_eq!(crate::voiceover::media_dir(&s, &serde_json::Value::Null, "Captured").unwrap(), inner);
     assert!(s.execute("file.projectSettings.scratchDisks", json!({"captured": "file://192.0.2.1/s/cap"})).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #3621: the snapshot taken before a project is replaced (on the command's thread) and the auto-save
+/// worker can write versions of the same project name in the same second; each keeps its own file.
+#[test]
+fn concurrent_writers_of_one_name_each_keep_their_version() {
+    let dir = temp_dir("publish-concurrent");
+    let now = 1_790_000_000;
+    let threads: Vec<_> = (0..8)
+        .map(|n| {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let data = vec![n as u8; 64 * 1024];
+                let path = filmcraft_format::autosave::write_auto_save(&dir, "Same", now, 0, &data, 100).unwrap();
+                (path, data)
+            })
+        })
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for t in threads {
+        let (path, data) = t.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), data, "{path:?} holds its writer's bytes");
+        assert!(seen.insert(path), "every writer got its own file");
+    }
+    assert_eq!(filmcraft_format::autosave::list_auto_saves(&dir, "Same").len(), 8);
+    let stray: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| !e.file_name().to_string_lossy().ends_with(".fcproj")).collect();
+    assert!(stray.is_empty(), "no staging files left: {stray:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Auto Save also saves the current project" keeps the project file's thumbnail (Home ▸ Recent
+/// Projects); the auto-save copies themselves stay without one.
+#[test]
+fn saving_the_current_project_on_auto_save_keeps_its_thumbnail() {
+    let d = temp_dir("autosave-thumb");
+    let proj = d.join("film.fcproj").to_string_lossy().to_string();
+    let mut s = demo();
+    start(&mut s, &d);
+    s.execute("file.saveAs", json!({"path": proj})).unwrap();
+    let thumb = s.thumbnail.clone().expect("the save made a thumbnail");
+    s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
+    let copy = s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap().to_string();
+    wait_for("project saved", || {
+        s.poll_persistence();
+        !s.is_dirty()
+    });
+    let img = filmcraft_format::read_thumbnail(std::path::Path::new(&proj)).unwrap().expect("the project file keeps its thumbnail");
+    assert_eq!((img.width, img.height), (thumb.width, thumb.height));
+    let mut o = Session::default();
+    o.execute("file.open", json!({"path": proj})).unwrap();
+    assert_eq!(o.thumbnail.as_ref(), Some(&thumb));
+    assert_eq!(*o.project, *s.project, "the edit was saved");
+    assert_eq!(filmcraft_format::read_thumbnail(std::path::Path::new(&copy)).unwrap(), None, "auto-save copies have no thumbnail");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Recovering unsaved changes to a saved project keeps the thumbnail in its file (the recovery
+/// snapshot has none), so an auto-save of the current project doesn't write it away.
+#[test]
+fn recovering_a_saved_project_keeps_its_thumbnail() {
+    let d = temp_dir("recover-thumb");
+    let proj = d.join("film.fcproj").to_string_lossy().to_string();
+    let mut a = demo();
+    start(&mut a, &d);
+    a.execute("file.saveAs", json!({"path": proj})).unwrap();
+    let thumb = a.thumbnail.clone().expect("the save made a thumbnail");
+    a.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
+    let rev = a.revision;
+    wait_for("journal", || journaled(&mut a) == rev);
+    a.persistence.take().unwrap().simulate_crash();
+    let mut c = Session::default();
+    start(&mut c, &d);
+    c.execute("file.recover", json!({})).unwrap();
+    assert_eq!(c.thumbnail.as_ref(), Some(&thumb), "the project file's thumbnail");
+    c.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    c.execute("file.autoSaveNow", json!({})).unwrap();
+    wait_for("project saved", || {
+        c.poll_persistence();
+        !c.is_dirty()
+    });
+    let img = filmcraft_format::read_thumbnail(std::path::Path::new(&proj)).unwrap().expect("the project file keeps its thumbnail");
+    assert_eq!((img.width, img.height), (thumb.width, thumb.height));
+    c.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }

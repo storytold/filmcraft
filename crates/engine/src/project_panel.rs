@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, MediaRef, Project, ProjectItem, TrackKind};
+use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, MediaRef, Project, ProjectItem, TrackKind, marked_end};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -133,6 +133,13 @@ impl Default for ViewSettings {
     }
 }
 
+/// The smallest Icon and Freeform thumbnail width `project.view.set {iconSize}` keeps (points).
+pub const ICON_SIZE_MIN: f32 = 48.0;
+/// The largest Icon and Freeform thumbnail width `project.view.set {iconSize}` keeps (points).
+pub const ICON_SIZE_MAX: f32 = 400.0;
+/// The thumbnail width change of one zoom key press, as a share of the default width.
+pub const ICON_SIZE_KEY_STEP: f32 = 0.25;
+
 /// A saved view preset (Restore View Preset ▸ Project View Preset N).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +161,11 @@ pub struct FreeformOptions {
     /// Size of cards that have no Clip Size of their own (points).
     pub card_size: f32,
 }
+
+/// The finest Freeform grid spacing `project.freeform.options {grid}` keeps (points).
+pub const FREEFORM_GRID_MIN: f32 = 4.0;
+/// The coarsest Freeform grid spacing `project.freeform.options {grid}` keeps (points).
+pub const FREEFORM_GRID_MAX: f32 = 200.0;
 
 impl Default for FreeformOptions {
     fn default() -> Self {
@@ -318,12 +330,10 @@ pub enum SortKey {
     Text(String),
 }
 
-fn media_of<'a>(p: &'a Project, it: &'a ProjectItem) -> Option<&'a filmcraft_project::MediaClip> {
-    match &it.kind {
-        ItemKind::Media(m) => Some(m),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    }
+/// The media an item shows: a media item its own, a subclip the media its chain of subclips ends
+/// in, as the Info and Metadata panels read it; other items have none.
+fn media_of<'a>(p: &'a Project, it: &ProjectItem) -> Option<&'a filmcraft_project::MediaClip> {
+    p.resolve_media(it.id).map(|(_, m, _)| m)
 }
 
 /// How often an item is used in the project's sequences: (video uses, audio uses).
@@ -341,6 +351,11 @@ pub fn usage(p: &Project, id: ItemId) -> (usize, usize) {
     (v, a)
 }
 
+/// The Proxy column's words for a media item with no proxy, with one, and with a stale one
+/// ([`filmcraft_project::MediaClip::proxy_is_stale`]), in English: the Project panel translates
+/// them, and its proxy badge shows the stale words too, so the column and the badge agree.
+pub const PROXY_WORDS: [&str; 3] = ["None", "Attached", "Out of date"];
+
 /// The text and sort key of one List view cell.
 pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
     if let Some(key) = filmcraft_project::find::metadata_key(column) {
@@ -349,16 +364,15 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         return (value, sort);
     }
     let media = media_of(p, it);
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
-    let tc = |t: Tick| format_time(t, rate, false, TimeDisplay::Timecode, 48000);
+    let rate = p.item_rate(it.id);
+    // media timecode in the file's own count: drop-frame when it is
+    let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+    let tc = |t: Tick| format_time(t, rate, df, TimeDisplay::Timecode, 48000);
     let time = |t: Option<Tick>| match t {
         Some(t) => (tc(t), SortKey::Num(t.0 as f64)),
         None => (String::new(), SortKey::Num(f64::MIN)),
     };
-    let start = media.and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO);
+    let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
     let (offset, dur) = match &it.kind {
         ItemKind::Subclip { range, .. } => (range.start, range.duration),
         _ => (Tick::ZERO, it.duration()),
@@ -370,7 +384,7 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         ItemKind::Sequence(q) => (q.mark_in, q.mark_out),
         _ => (None, None),
     };
-    let (mi, mo) = (marks.0.unwrap_or(Tick::ZERO), marks.1.map(|o| o + fd).unwrap_or(dur).min(dur.max(fd)));
+    let (mi, mo) = (marks.0.unwrap_or(Tick::ZERO), marked_end(marks.1, rate).unwrap_or(dur).min(dur.max(fd)));
     let has_v = it.has_video();
     let has_a = it.has_audio();
     let text = |s: String| {
@@ -437,11 +451,15 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
             Some(_) => "Online".into(),
             None => String::new(),
         }),
-        "Proxy" => text(match media {
-            Some(m) if m.proxy.is_some() => "Attached".into(),
-            Some(_) => "None".into(),
-            None => String::new(),
-        }),
+        "Proxy" => {
+            let [none, attached, out_of_date] = PROXY_WORDS;
+            text(match media {
+                Some(m) if m.proxy_is_stale() => out_of_date.into(),
+                Some(m) if m.proxy.is_some() => attached.into(),
+                Some(_) => none.into(),
+                None => String::new(),
+            })
+        }
         "File Path" => text(match media.map(|m| &m.media) {
             Some(MediaRef::File { path }) => path.clone(),
             _ => String::new(),
@@ -801,18 +819,15 @@ fn freeform_stack(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
             let step = opts.card_size + 24.0;
             let positions: serde_json::Map<String, Value> =
                 all.iter().enumerate().map(|(k, i)| (i.0.to_string(), json!([base.0 + k as f32 * step, base.1]))).collect();
-            // part of the same gesture: fold into the unstack undo step
-            let before = s.history.undo.len();
+            // part of the same gesture, and the same undo step
             freeform_move(s, &json!({"positions": positions, "snap": false, "width": width}))?;
-            if s.history.undo.len() > before {
-                s.history.undo.pop();
-            }
         }
     }
     Ok(layout_json(s, bin, width))
 }
 
-fn arrangement_names(p: &Project, bin: Option<BinId>) -> Vec<String> {
+/// The names of the arrangements saved for the cards of `bin` (`None`: the root), sorted.
+pub fn arrangement_names(p: &Project, bin: Option<BinId>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for i in freeform_items(p, bin) {
         if let Some(it) = p.item(i) {
@@ -892,7 +907,7 @@ fn freeform_options(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs.clone();
     let o = &mut prefs.project_panel.freeform;
     if let Some(v) = f64_p(p, "grid") {
-        o.grid = (v as f32).clamp(4.0, 200.0);
+        o.grid = (v as f32).clamp(FREEFORM_GRID_MIN, FREEFORM_GRID_MAX);
     }
     if let Some(v) = bool_p(p, "snap") {
         o.snap = v;
@@ -942,7 +957,7 @@ fn view_set(s: &mut Session, p: &Value) -> Result<Value> {
         pp.view.mode = ViewMode::from_name(v).ok_or_else(|| bad("project.view.set", format!("unknown view `{v}` (list, icon, freeform)")))?;
     }
     if let Some(v) = f64_p(p, "iconSize") {
-        pp.view.icon_size = (v as f32).clamp(48.0, 400.0);
+        pp.view.icon_size = (v as f32).clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
     }
     if let Some(v) = str_p(p, "fontSize") {
         pp.view.font_size = FontSize::from_name(v).ok_or_else(|| bad("project.view.set", format!("unknown font size `{v}`")))?;
@@ -1306,7 +1321,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?,"width":f32?}"#, always, freeform_align),
         c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?}"#, always, freeform_reset),
         c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
-        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, false)),
+        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| {
+            s.one_undo_step("Unstack Clips", |s| freeform_stack(s, p, false))
+        }),
         c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_save),
         c("project.freeform.restoreArrangement", "Restore Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_restore),
         c("project.freeform.deleteArrangement", "Delete Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_delete),

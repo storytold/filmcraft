@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use filmcraft_engine::Services;
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Chunk size of Blob range reads.
@@ -54,7 +53,6 @@ struct Fs {
 
 thread_local! {
     static FS: RefCell<Fs> = RefCell::new(Fs::default());
-    static DOWNLOADS: RefCell<crate::download_pacing::Pacer> = RefCell::new(crate::download_pacing::Pacer::default());
 }
 
 /// Wake-up hook for arriving data.
@@ -67,29 +65,20 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+/// The diagnostic for a failed browser call: `op` and the JS error's bounded name
+/// ([`crate::diag::js_failure`]), never its message, which can repeat a file name or path.
+pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
+    let name = js_sys::Reflect::get(e, &"name".into()).ok().and_then(|n| n.as_string());
+    crate::diag::js_failure(op, name.as_deref())
 }
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     let size = blob.size() as u64;
-    let clean: String = name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        let (stem, ext) = match clean.rfind('.') {
-            Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
-            _ => (clean.clone(), String::new()),
-        };
-        let mut n = 1;
-        let path = loop {
-            let p = if n == 1 { format!("/files/{clean}") } else { format!("/files/{stem} ({n}){ext}") };
-            if !fs.entries.contains_key(&p) {
-                break p;
-            }
-            n += 1;
-        };
+        let path = crate::names::virtual_path(name, |p| fs.entries.contains_key(p));
         let id = fs.next_id;
         fs.next_id += 1;
         fs.blobs.insert(id, blob);
@@ -137,7 +126,13 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
         let fs = fs.borrow();
         match fs.entries.get(path)? {
             Entry::Blob { id, .. } => fs.blobs.get(id).cloned(),
-            Entry::Mem(b) => bytes_to_blob(b, "application/octet-stream").ok(),
+            Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
+                Ok(blob) => Some(blob),
+                Err(e) => {
+                    log::warn!("{}", js_failure("creating a blob from memory", &e));
+                    None
+                }
+            },
         }
     })
 }
@@ -265,6 +260,15 @@ pub struct BlobReader {
     size: u64,
 }
 
+/// Bytes of blob `id` held in the chunk cache now: what a deferred read can serve.
+fn cached_bytes(id: u32, size: u64) -> u64 {
+    FS.with(|fs| {
+        let fs = fs.borrow();
+        let cached: u64 = fs.chunks.iter().filter(|((i, _), _)| *i == id).map(|(_, (d, _))| d.len() as u64).sum();
+        cached.min(size)
+    })
+}
+
 impl ByteReader for BlobReader {
     fn len(&self) -> u64 {
         self.size
@@ -290,7 +294,7 @@ impl ByteReader for BlobReader {
             for c in missing.iter().copied().chain(c1 + 1..=(c1 + READ_AHEAD).min(last)) {
                 request(self.id, c);
             }
-            return Err(filmcraft_media::pending::would_block());
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing[0]));
         }
         let complete = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
@@ -309,7 +313,8 @@ impl ByteReader for BlobReader {
             true
         });
         if !complete {
-            return Err(filmcraft_media::pending::would_block());
+            let missing = FS.with(|fs| (c0..=c1).find(|c| !fs.borrow().chunks.contains_key(&(self.id, *c)))).unwrap_or(c0);
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing));
         }
         // read-ahead for sequential access
         for c in c1 + 1..=(c1 + READ_AHEAD).min(last) {
@@ -374,22 +379,59 @@ impl Services for WebServices {
         Ok(())
     }
 
+    fn exclusive_writes(&self, dir: &str) -> bool {
+        dir != "/opfs" && !dir.starts_with("/opfs/")
+    }
+
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.stage_export_sidecar(path, data)?;
+        self.publish_export_sidecar(path);
+        Ok(())
+    }
+
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> io::Result<()> {
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
         }
-        let hook = FS.with(|fs| {
+        FS.with(|fs| {
             let mut fs = fs.borrow_mut();
             if fs.entries.contains_key(path) {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
             fs.entries.insert(path.to_owned(), Entry::Mem(Arc::from(data)));
-            Ok(fs.on_write.clone())
-        })?;
-        if let Some(h) = hook {
-            h(path, data);
+            Ok(())
+        })
+    }
+
+    fn publish_export_sidecar(&self, path: &str) {
+        let written = FS.with(|fs| {
+            let fs = fs.borrow();
+            let Entry::Mem(bytes) = fs.entries.get(path)? else { return None };
+            Some((fs.on_write.clone()?, bytes.clone()))
+        });
+        if let Some((hook, bytes)) = written {
+            hook(path, &bytes);
         }
-        Ok(())
+    }
+
+    /// Drop a file the app wrote into the virtual table, so a retry can take its name again. A file
+    /// handed to the browser as a download (or to a host) earlier cannot be called back; imported
+    /// files and `/opfs` entries are not the app's exports and stay.
+    fn remove_file(&self, path: &str) -> io::Result<()> {
+        if path.starts_with("/opfs/") {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "OPFS files are not removed here"));
+        }
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            match fs.entries.get(path) {
+                Some(Entry::Mem(_)) => {
+                    fs.entries.remove(path);
+                    Ok(())
+                }
+                Some(Entry::Blob { .. }) => Err(io::Error::new(io::ErrorKind::PermissionDenied, "imported files are not removed")),
+                None => Err(not_found(path)),
+            }
+        })
     }
 
     fn file_size(&self, path: &str) -> io::Result<u64> {
@@ -446,41 +488,6 @@ impl Services for WebServices {
     }
 }
 
-thread_local! {
-    static DOWNLOAD_CLOCK: web_time::Instant = web_time::Instant::now();
-}
-
-/// Offer bytes as a browser download named `name`. Downloads are clicked at least
-/// [`crate::download_pacing::GAP_MS`] apart: Chrome drops a burst of them (#378).
-pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
-    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let blob = bytes_to_blob(data, "application/octet-stream")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-    let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
-    a.set_href(&url);
-    a.set_download(file_name(name));
-    a.style().set_property("display", "none")?;
-    let now_ms = DOWNLOAD_CLOCK.with(|clock| clock.elapsed().as_secs_f64() * 1000.0);
-    let delay = DOWNLOADS.with(|d| d.borrow_mut().reserve(now_ms));
-    let name = name.to_owned();
-    wasm_bindgen_futures::spawn_local(async move {
-        if delay > 0.0 {
-            sleep(delay as i32).await;
-        }
-        let clicked = match doc.body() {
-            Some(body) => body.append_child(&a).map(|_| a.click()),
-            None => Err("no body".into()),
-        };
-        a.remove();
-        if let Err(e) = clicked {
-            log::warn!("download {name}: {e:?}");
-        }
-        sleep(60_000).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
-    Ok(())
-}
-
 #[cfg(test)]
 mod exclusive_write_tests {
     use super::*;
@@ -506,6 +513,54 @@ mod exclusive_write_tests {
             let mut fs = fs.borrow_mut();
             fs.entries.remove(existing);
             fs.entries.remove(fresh);
+        });
+    }
+
+    #[test]
+    fn an_exclusive_caption_sidecar_is_offered_only_when_published() {
+        let host = WebServices;
+        let path = "/exports/staged-caption-test.srt";
+        let downloads = Rc::new(RefCell::new(Vec::new()));
+        let received = downloads.clone();
+        set_on_write(move |path, bytes| received.borrow_mut().push((path.to_owned(), bytes.to_vec())));
+        host.stage_export_sidecar(path, b"caption").unwrap();
+        assert_eq!(host.write_file_new(path, b"collision").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(downloads.borrow().is_empty());
+        host.remove_file(path).unwrap();
+        host.publish_export_sidecar(path);
+        assert!(downloads.borrow().is_empty());
+
+        host.stage_export_sidecar(path, b"retry").unwrap();
+        host.publish_export_sidecar(path);
+        assert_eq!(*downloads.borrow(), [(path.to_owned(), b"retry".to_vec())]);
+        host.remove_file(path).unwrap();
+        FS.with(|fs| fs.borrow_mut().on_write = None);
+    }
+
+    #[test]
+    fn removing_a_written_file_frees_its_name_and_keeps_imported_and_opfs_files() {
+        let host = WebServices;
+        let written = "/exports/remove-test.srt";
+        let imported = "/files/remove-test-imported.mp4";
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.entries.remove(written);
+            fs.entries.insert(imported.into(), Entry::Blob { id: 0, size: 1 });
+        });
+        host.write_file_new(written, b"caption").unwrap();
+        host.remove_file(written).unwrap();
+        assert_eq!(host.read_file(written).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(host.remove_file(written).unwrap_err().kind(), io::ErrorKind::NotFound);
+        // the name is free again for a retry
+        host.write_file_new(written, b"caption").unwrap();
+        assert_eq!(host.remove_file(imported).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(FS.with(|fs| fs.borrow().entries.contains_key(imported)));
+        assert_eq!(host.remove_file("/opfs/media/x.wav").unwrap_err().kind(), io::ErrorKind::Unsupported);
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.entries.remove(written);
+            fs.entries.remove(imported);
         });
     }
 }

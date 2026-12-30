@@ -9,11 +9,11 @@
 //! ([`crate::MediaPool::follow`]): it records the paths of each document it loads, with that
 //! document, and forgets a path once the user picks it again.
 //!
-//! The other direction is [`store_with_absolute`], used when a document is written: a path is resolved against
+//! The other direction is `store_with_absolute`, used when a document is written: a path is resolved against
 //! the document it came from, then stored relative to the new document's folder when that
 //! round-trips, so a project and the media beside it survive moving to another folder, drive,
 //! share or machine (#3067). The file also keeps the absolute path of each file it stores
-//! relative ([`Project::saved_media_paths`]), and opening falls back to it ([`absolutize`]), so a
+//! relative ([`Project::saved_media_paths`]), and opening falls back to it (`absolutize`), so a
 //! project file copied away from its media still finds it (#5568).
 
 use std::fmt;
@@ -84,6 +84,37 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
+/// `file`, a path the media pool opens, in the spelling a record of a read keeps
+/// ([`filmcraft_project::FileRecord::file`]): the path to the file it reaches now, symbolic links
+/// resolved (`std::fs::canonicalize`), so `link/..` names the file the open reaches, not the one a
+/// fold of its text gives. A path that reaches no file now, and one on a host without that
+/// spelling (the web host's virtual paths), is kept as given.
+pub(crate) fn spelled_out(file: &str) -> String {
+    if cfg!(target_arch = "wasm32") {
+        return file.to_string();
+    }
+    std::fs::canonicalize(file).ok().and_then(|p| p.into_os_string().into_string().ok()).map(ordinary_spelling).unwrap_or_else(|| file.to_string())
+}
+
+/// A path `canonicalize` gives in Windows' verbatim form (`\\?\C:\…`, `\\?\UNC\host\share\…`) in
+/// its ordinary spelling (`C:\…`, `\\host\share\…`), the one stored paths, the media pool and the
+/// file services use; std adds the long-path prefix itself where an open needs it. A path whose
+/// ordinary spelling reads as something else (a reserved device name, a name of dots) keeps the
+/// verbatim form.
+fn ordinary_spelling(path: String) -> String {
+    let ordinary = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\").filter(|rest| matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())) {
+        rest.to_string()
+    } else {
+        return path;
+    };
+    match craft_docpath::classify(&ordinary) {
+        craft_docpath::PathKind::Local | craft_docpath::PathKind::Network => ordinary,
+        _ => path,
+    }
+}
+
 /// Whether an unresolved `craft_docpath::resolve` result starts with a drive (`C:`) or a share
 /// root (`\\`) outside Windows. Such a path names no file here, and no document folder makes it one.
 fn foreign_root(path: &Path) -> bool {
@@ -95,7 +126,7 @@ fn foreign_root(path: &Path) -> bool {
 }
 
 /// `p` with every media and proxy `File` path in its stored form for a document written to
-/// `document` (see [`store_with_absolute`]): paths beside the document are stored relative to its folder, so a
+/// `document` (see `store_with_absolute`): paths beside the document are stored relative to its folder, so a
 /// project and its media move together between drives, shares and machines. `document` = None (a
 /// document without a file) keeps the paths as they are.
 pub(crate) fn project_for_document<'p>(
@@ -166,7 +197,7 @@ pub(crate) fn absolutize(p: &mut Project, document: Option<&str>, find: FindMedi
 }
 
 /// The file to open for media `stored` in the document at `document`, with `saved`, the absolute
-/// path the document kept for it, as the other choice ([`absolutize`]). Both go through
+/// path the document kept for it, as the other choice (`absolutize`). Both go through
 /// [`resolve`], so the fallback follows the same rules as any stored path. None: `stored` cannot
 /// be followed and nothing else names a file.
 fn open_path(stored: &str, saved: Option<&str>, document: Option<&Path>, find: FindMedia, exists: impl Fn(&str) -> bool) -> Option<String> {
@@ -203,7 +234,7 @@ fn rewrite_paths(p: &Project, f: impl Fn(&str) -> String) -> Project {
     out
 }
 
-/// The stored form alone ([`store_with_absolute`]).
+/// The stored form alone (`store_with_absolute`).
 #[cfg(test)]
 fn store(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> String {
     store_with_absolute(path, document, follow).0
@@ -218,7 +249,7 @@ fn store(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, No
 /// stored as it was. With it comes the absolute path of the file when the stored form is
 /// relative: the document keeps it as the fallback for a copy of the file that lands away from
 /// its media (#5568).
-fn store_with_absolute(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> (String, Option<String>) {
+pub(crate) fn store_with_absolute(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> (String, Option<String>) {
     let Ok(file) = follow(path) else { return (path.to_string(), None) };
     if !Path::new(&file).is_absolute() {
         return (path.to_string(), None);
@@ -275,6 +306,19 @@ fn same_root_comp(a: &Component, b: &Component) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A canonical Windows path comes back in the spelling the rest of FilmCraft uses, unless that
+    /// spelling would name a device or another file.
+    #[test]
+    fn a_verbatim_path_is_read_in_its_ordinary_spelling() {
+        for ordinary in [r"C:\Media\a.mov", r"d:\x"] {
+            assert_eq!(ordinary_spelling(format!(r"\\?\{ordinary}")), ordinary);
+        }
+        assert_eq!(ordinary_spelling(r"\\?\UNC\host\share\a.mov".into()), r"\\host\share\a.mov");
+        for kept in [r"\\?\C:\Media\CON.mov", r"\\?\C:\Media\...\a.mov", r"\\?\GLOBALROOT\Device\a", "/Users/a.mov"] {
+            assert_eq!(ordinary_spelling(kept.into()), kept);
+        }
+    }
 
     #[test]
     fn relative_paths_are_taken_from_the_document_folder() {
@@ -394,6 +438,7 @@ mod tests {
                     audio_streams: vec![],
                     container: String::new(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: None,
                 },
                 interpret: Default::default(),
@@ -402,7 +447,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -438,6 +485,7 @@ mod tests {
             audio_streams: vec![],
             container: String::new(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let id = p.add_item(
@@ -452,7 +500,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: Some(MediaRef::File { path: dir.join("a.proxy.mp4").to_string_lossy().into_owned() }),
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
