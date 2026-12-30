@@ -224,10 +224,7 @@ const LLM_MODELS: &[(&str, &str)] = &[
     ("qwen3-8b-q4km", "Qwen3 8B Q4_K_M (high accuracy / RTX GPU, 5.0 GB)"),
 ];
 
-const EMBEDDING_MODELS: &[(&str, &str)] = &[
-    ("bge-small-en-v1-5", "BGE Small EN v1.5 (fast English, 133 MB)"),
-    ("snowflake-arctic-embed-m-v2-0", "Snowflake Arctic Embed M v2.0 (multilingual, 1.2 GB)"),
-];
+const EMBEDDING_MODELS: &[(&str, &str)] = &[("bge-small-en-v1-5", "BGE Small EN v1.5 (fast English, 133 MB)")];
 
 const AUTO_SCROLL: &[(&str, &str)] = &[("noScroll", "No Scroll"), ("pageScroll", "Page Scroll"), ("smoothScroll", "Smooth Scroll")];
 

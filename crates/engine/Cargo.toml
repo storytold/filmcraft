@@ -13,10 +13,12 @@ workspace = true
 default = []
 # Speech-to-text with Whisper (candle, CPU). Off by default and in wasm builds.
 whisper = ["craft-asr/candle"]
-# Optional NVIDIA CUDA GPU acceleration for Whisper, neural VAD/aligner/diarizer, and local LLMs.
-gpu-cuda = ["whisper", "craft-asr/cuda", "craft-ai/cuda"]
-# Optional Apple Silicon Metal GPU acceleration.
-gpu-metal = ["whisper", "craft-asr/metal", "craft-ai/metal"]
+# Optional NVIDIA CUDA GPU acceleration for Whisper, neural VAD/aligner/diarizer, and local LLMs
+# via Cargo feature unification on `candle-core`/`candle-nn`/`candle-transformers`.
+gpu-cuda = ["whisper", "dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+# Optional Apple Silicon Metal GPU acceleration (activated on macOS via target-specific deps so
+# `--all-features` builds on Linux/Windows never pull `objc2`).
+gpu-metal = ["whisper", "dep:candle-core-metal", "dep:candle-nn-metal", "dep:candle-transformers-metal"]
 # Speech-model downloads over HTTPS.
 speech-download = ["craft-asr/download"]
 # In-process local GGUF LLM & text-embedding inference on candle.
@@ -63,6 +65,14 @@ image = { version = "0.25", default-features = false, features = ["png", "gif"] 
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs = "7"
+candle-core = { version = "0.11.1", optional = true }
+candle-nn = { version = "0.11.1", optional = true }
+candle-transformers = { version = "0.11.1", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+candle-core-metal = { package = "candle-core", version = "0.11.1", features = ["metal"], optional = true }
+candle-nn-metal = { package = "candle-nn", version = "0.11.1", features = ["metal"], optional = true }
+candle-transformers-metal = { package = "candle-transformers", version = "0.11.1", features = ["metal"], optional = true }
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
