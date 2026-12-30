@@ -238,6 +238,18 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
         dispatch(app, ui.ctx(), which, &format!("playbackRes.{key}"));
     }
     settings(app, ui, which);
+    if which == Which::Program {
+        let button = IconButton::new(IconId::new("maximize_2"))
+            .label(tl!("Full Screen Program Monitor"))
+            .tooltip(tl!("Full Screen Program Monitor (Esc to exit)"))
+            .automation_key("program.fullScreen")
+            .show(ui);
+        if button.clicks > 0
+            && let Err(error) = crate::menus::invoke(app, ui.ctx(), "view.fullScreenProgram", json!({}))
+        {
+            app.ui.status = error;
+        }
+    }
 }
 
 fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) -> egui::Vec2 {

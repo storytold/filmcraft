@@ -153,7 +153,11 @@ impl FilmcraftApp {
                 app.window_files.extend(dropped);
             })
             .show(ui, self);
-        self.ui.fullscreen_program = shown.screen_mode == ScreenMode::FullScreen;
+        // The Program monitor can enter cinema mode while the shell draws its body.
+        // An unchanged shell mode still describes the start of the frame.
+        if shown.screen_mode != screen {
+            self.ui.fullscreen_program = shown.screen_mode == ScreenMode::FullScreen;
+        }
         panels::keyboard::apply_pending_monitor_fullscreen(self, &ctx);
 
         let notices = NoticeCenter::new().show(ui);
