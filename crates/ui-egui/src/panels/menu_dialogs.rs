@@ -617,16 +617,15 @@ fn clear_matte_pick(app: &mut FilmcraftApp, command: &str) -> bool {
     true
 }
 
-/// The Color Matte form's turn each pass: ends a pick that can no longer sample the Program picture (announcing why) or
-/// that Escape ended, takes the color a pick sampled, and tells the picker row what to show.
+/// Handles this form's dismissals and sample outcomes, stops picking when the Program picture becomes unavailable,
+/// and announces a handoff to another picker while leaving focus with that picker.
 fn matte_pass(app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog, command: &str, view: &Mutex<MatteView>) {
     use craft_ui::contract::{Politeness, announce};
 
-    let was_armed = view.lock().is_ok_and(|v| v.armed);
     if let Some(sampled) = view.lock().ok().and_then(|mut v| v.sampled.take()) {
         announce(ctx, sampled, Politeness::Polite);
     }
-    let mut focus = false;
+    let mut focus = super::eyedropper::take_matte_dismissal(app, command);
     if form.take_sampling_ended() && clear_matte_pick(app, command) {
         focus = true;
     }
@@ -660,9 +659,12 @@ fn matte_pass(app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedPara
         focus = true;
     }
     let armed = armed_matte(app) == Some(command);
+    let picking = super::eyedropper::is_armed(app);
     if let Ok(mut view) = view.lock() {
-        // a pick that ended some other way (Escape in the Program monitor) hands the focus back too
-        view.focus |= focus || (was_armed && !armed);
+        if view.armed && !armed && picking {
+            announce(ctx, tl!("Color picking stopped."), Politeness::Polite);
+        }
+        view.focus = !picking && (view.focus || focus);
         view.armed = armed;
         view.unavailable = matte_picture_unavailable(app);
     }
@@ -670,7 +672,8 @@ fn matte_pass(app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedPara
 
 /// Arms or ends this form's Eyedropper, revealing the Program picture a panel or a maximized frame hides.
 fn toggle_matte_pick(app: &mut FilmcraftApp, command: &str) {
-    if clear_matte_pick(app, command) {
+    if armed_matte(app) == Some(command) {
+        super::eyedropper::dismiss(app);
         return;
     }
     if matte_picture_unavailable(app).is_some() {

@@ -29,6 +29,8 @@ pub struct EyedropperSession {
     /// The armed clip's effects when the tool was armed: a pick writes only while they are the same, so an effect
     /// that moved into the armed slot is not the one that gets the colour.
     effects: Option<Vec<String>>,
+    /// A matte pick the user dismissed, for the owning form to take once.
+    dismissed_matte: Option<MatteEyedropper>,
     pub(crate) focus: bool,
 }
 
@@ -278,13 +280,26 @@ pub fn disarm(app: &mut FilmcraftApp) {
     app.eyedropper = EyedropperSession::default();
 }
 
+/// Dismiss the armed pick and give its form the dismissal if it was a matte pick.
+pub(crate) fn dismiss(app: &mut FilmcraftApp) {
+    let matte = app.ui.matte_eyedropper.take();
+    disarm(app);
+    app.eyedropper.dismissed_matte = matte;
+}
+
+/// Whether this form's pick was dismissed, once.
+pub(crate) fn take_matte_dismissal(app: &mut FilmcraftApp, command: &str) -> bool {
+    let document_epoch = app.session.document_epoch;
+    app.eyedropper.dismissed_matte.take_if(|matte| matte.command == command && matte.document_epoch == document_epoch).is_some()
+}
+
 /// Clear the armed state and the slot after a pick or a dismissal.
 pub fn finish(app: &mut FilmcraftApp) {
     let Some(tool) = app.eyedropper.tool.as_mut() else { return };
     let cancelled = tool.cancelled();
     let pick = tool.take();
     if cancelled {
-        disarm(app);
+        dismiss(app);
     } else if let Some(pick) = pick {
         if let Some(armed) = destination(app) {
             app.ui.eyedropper = None;

@@ -7,7 +7,7 @@
 use std::sync::mpsc::channel;
 use std::{cell::RefCell, rc::Rc};
 
-use crate::support::{Drive, Launch, build, builder, demo_session, disclosure_click, driver, start};
+use crate::support::{Drive, Launch, build, builder, demo_session, disclosure_click, driver, reveal_in_effect_controls, start};
 use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::autosave::Preferences;
@@ -562,9 +562,11 @@ fn editing_a_color_matte_can_cancel_the_pick_and_discard_a_sample() {
     d.exec("project.select", json!({"items": [item]}));
     d.menu("project.matteColor");
     d.click("matteColor.eyedropper");
+    d.ok("ui.focus", json!({"id": "matteColor.pickCenter"}));
     d.ok("ui.key", json!({"key": "Escape"}));
     assert!(d.dialog_open(), "Escape first ends sampling and keeps the editor open");
     assert!(!d.has("matteColor.pickCenter"));
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
     let original = matte_color(&mut d, item);
     d.click("matteColor.eyedropper");
     d.ok("ui.focus", json!({"id": "matteColor.pickCenter"}));
@@ -575,6 +577,69 @@ fn editing_a_color_matte_can_cancel_the_pick_and_discard_a_sample() {
     assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
     d.click("matteColor.cancel");
     assert_eq!(matte_color(&mut d, item), original, "Cancel discards the sampled draft");
+}
+
+#[test]
+fn replacing_a_color_matte_pick_keeps_focus_in_the_other_matte_form() {
+    let mut d = Driver::new();
+    let item = program_matte(&mut d);
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.menu("project.matteColor");
+    d.ok("ui.focus", json!({"id": "matteColor.eyedropper"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    let announced = (0..4).any(|_| {
+        let node = d.harness.query_by_role_and_label(Role::Status, "Color picking stopped.");
+        let polite = node.is_some_and(|node| node.accesskit_node().live() == Live::Polite);
+        if !polite {
+            d.frames(1);
+        }
+        polite
+    });
+    d.frames(3);
+    assert!(d.has("matteColor.pickCenter"));
+    assert!(!d.has("colorMatte.pickCenter"));
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!(["matteColor.eyedropper"]));
+    assert!(announced, "the replaced pick is announced politely");
+}
+
+#[test]
+fn an_effect_pick_replacing_a_matte_pick_keeps_program_keyboard_focus() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"effect": "Color Key"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    let effect = "effectControls.color_key.color.eyedropper";
+    reveal_in_effect_controls(&mut d, effect, Drive::expect_rect);
+
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+    d.ok("ui.focus", json!({"id": effect}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.harness.state().ui.eyedropper.is_some());
+    assert!(!d.has("colorMatte.pickCenter"));
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["label"], "Picture", "the Program canvas keeps keyboard focus");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert!(d.harness.state().ui.eyedropper.is_none());
+
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+    d.ok("ui.focus", json!({"id": focus["widgetId"]}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert!(!d.has("colorMatte.pickCenter"));
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused(), "a matte pick dismissed from Program returns focus");
 }
 
 #[test]
