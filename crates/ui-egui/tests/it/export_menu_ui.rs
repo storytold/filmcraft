@@ -73,13 +73,14 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 /// Every File ▸ Export entry whose command needs a path, and the extension it saves.
-const SAVED: [(&str, &str); 6] = [
+const SAVED: [(&str, &str); 7] = [
     ("file.exportEdl", "edl"),
     ("file.exportFcp7Xml", "xml"),
     ("file.exportFcpxml", "fcpxml"),
     ("file.exportOtio", "otio"),
     ("file.exportAle", "ale"),
     ("file.exportSelectionProject", "fcproj"),
+    ("file.exportPremiereProject", "prproj"),
 ];
 
 #[test]

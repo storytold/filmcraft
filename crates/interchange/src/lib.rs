@@ -7,7 +7,9 @@
 //! - **FCPXML** 1.9–1.11 (`fcpxml`);
 //! - **OpenTimelineIO** JSON (`.otio`) (`otio`);
 //! - **AAF** (`.aaf`, Edit Protocol, structured storage) ([`aaf`]);
-//! - **OMF Interchange 2.0** (`.omf`, Bento) for audio post ([`omf`]).
+//! - **OMF Interchange 2.0** (`.omf`, Bento) for audio post ([`omf`]);
+//! - **Premiere Pro projects** (`.prproj`, gzip-compressed XML): imported through `craft-prproj`
+//!   and written by [`prproj`].
 //!
 //! AAF and OMF can embed or consolidate audio: [`essence::audio_needs`] lists what the caller
 //! (the engine) has to render, and [`essence::MediaOptions`] passes the result back in.
@@ -33,6 +35,9 @@ pub mod essence;
 #[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
 mod fcpxml;
 pub mod omf;
+pub mod prproj;
+mod prproj_extra;
+mod prproj_text;
 
 mod common;
 mod comp;
@@ -106,14 +111,14 @@ pub enum Format {
     Aaf,
     /// OMF Interchange 2.0 (Bento container).
     Omf,
-    /// Premiere Pro project (`.prproj`: gzip-compressed XML), read through `craft-prproj`. Found by
-    /// its extension. Import only: it is not in [`Format::ALL`], and [`export`] refuses it.
+    /// Premiere Pro project (`.prproj`: gzip-compressed XML), read through `craft-prproj` and
+    /// written by [`prproj`]. Found by its extension.
     Prproj,
 }
 
 impl Format {
-    /// The formats FilmCraft both imports and exports. [`Format::Prproj`] is import only.
-    pub const ALL: [Format; 6] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf];
+    /// The formats FilmCraft both imports and exports.
+    pub const ALL: [Format; 7] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf, Format::Prproj];
 
     pub fn name(self) -> &'static str {
         match self {

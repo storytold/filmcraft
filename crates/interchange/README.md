@@ -2,8 +2,33 @@
 
 Timeline interchange for FilmCraft: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML,
 OpenTimelineIO, AAF and OMF import and export, plus Avid ALE, and Premiere Pro project (`.prproj`)
-import through craft-libs' `craft-prproj`. Layer L2: no file I/O; media references are strings and
-audio essence is supplied by the caller (the engine).
+import through craft-libs' `craft-prproj` and export through `prproj`. Layer L2: no file I/O;
+media references are strings and audio essence is supplied by the caller (the engine).
+
+## Premiere Pro projects (`.prproj`)
+
+`prproj::export_project` writes the whole project and `prproj::export_sequence` one sequence and
+the items it uses, as gzip-compressed `PremiereData` XML. The writer is clean-room from
+`craft-prproj`'s format notes, its synthetic test fixtures and the effect/parameter ids already
+mapped by the repository's `.prfpset` reader; it covers the project panel (bins, media, subclips,
+sequences, adjustment layers and graphic clips), video and audio tracks, clips with source ranges,
+speed, links and labels, transitions, sequence and media markers, captions, Motion, Opacity and
+blend modes, intrinsic audio levels, scalar Lumetri controls, text layers and the common built-in
+effects listed in `prproj_extra` (Transform, Crop, Gaussian Blur, Directional Blur, Tint, Basic 3D,
+Drop Shadow, Mirror, Lens Distortion, Wave Warp, Mosaic, Posterize Time, Linear Wipe, Circle, Ultra
+Key and Black & White). Text layers write the `AE.ADBE Text` component: `prproj_text` builds the
+Source Text payload (font, font style, size, colours and alpha, fill/gradient, strokes, background,
+shadow, alignment, tracking, baseline shift, caps, underline, strikethrough, box layout, vertical
+text and per-character style ranges) and the writer carries Position, Scale, Horizontal Scale,
+Uniform Scale, Rotation, Opacity and Anchor Point with keyframes. Gradient fill, second stroke,
+colour alpha, font style and the base style of character ranges travel in extra Source Text fields
+Premiere ignores. `prproj_extra` also reads those text components, Opacity and the supported
+effects from XML because `craft-prproj`'s shared mapping does not; `timeline_model` carries captions
+from its `Document` and restores the graphic clips' text layers. What has no Premiere equivalent or
+is not written (shape layers, effects outside that list, masks, responsive pins, reversed speed,
+clip markers, custom label colours, search bins, scripts, transcripts and compositing documents) is
+named in the export `Report`; animated Source Text or styling is exported as its first value, with
+a report note. `tests/it/prproj.rs` checks round trips through `craft-prproj` and the report.
 
 ## Specifications
 

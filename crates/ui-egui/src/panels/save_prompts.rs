@@ -266,7 +266,10 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 retry(app, ctx, prompt, Some(tl!("A file dialog is already open").into()));
                 return;
             }
-            let request = PickRequest::save("project").file_name(format!("{}.fcproj", app.session.project.name)).filter(tl!("FilmCraft Project"), &["fcproj"]);
+            let request = PickRequest::save("project")
+                .file_name(format!("{}.fcproj", app.session.project.name))
+                .filter(tl!("FilmCraft Project"), &["fcproj"])
+                .filter(tl!("Premiere Pro Project"), &["prproj"]);
             let context = ctx.clone();
             app.save_prompt = Some(prompt);
             // In a browser, which picks no save path, this saves at once, as File ▸ Save As does.

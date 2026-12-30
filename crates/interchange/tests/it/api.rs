@@ -24,11 +24,15 @@ fn detect_by_content_and_extension() {
 }
 
 #[test]
-fn premiere_projects_are_read_not_written() {
-    assert!(!Format::ALL.contains(&Format::Prproj), "export menus list Format::ALL");
+fn premiere_projects_are_read_and_written() {
+    assert!(Format::ALL.contains(&Format::Prproj), "export menus list Format::ALL");
     let mut p = Project::new("p");
     let s = sequence(&mut p, "S", FrameRate::FPS_25, false);
-    assert!(export(&p, s, Format::Prproj, &ExportOptions::default()).is_err());
+    let (bytes, _) = export(&p, s, Format::Prproj, &ExportOptions::default()).unwrap();
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b], "a .prproj is gzip-compressed XML");
+    let (imported, _) = import(&bytes, Format::Prproj, None).unwrap();
+    assert_eq!(imported.sequences.len(), 1);
+    assert_eq!(imported.project.item(imported.sequences[0]).unwrap().name, "S");
 }
 
 #[test]

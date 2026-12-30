@@ -150,8 +150,12 @@ impl FilmcraftApp {
                 let suggested =
                     if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
                 let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
-                let request =
-                    PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
+                let request = PickRequest::save("project")
+                    .filter(tl!("FilmCraft Project"), &["fcproj"])
+                    .filter(tl!("Premiere Pro Project"), &["prproj"])
+                    .file_name(suggested)
+                    .suggested_extension("fcproj")
+                    .save_as(true);
                 self.pick_save(ctx, request, "/projects", move |app, picked| {
                     let Some(path) = picked_paths(&picked).into_iter().next() else { return };
                     let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
@@ -165,7 +169,11 @@ impl FilmcraftApp {
             "file.open" => {
                 // where the system's type database lacks `.fcproj`, "All files" keeps saved projects reachable
                 // By reference: a browser answers with the file's handle, which opens like a dropped project.
-                let request = PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]).filter(tl!("All files"), &["*"]).by_reference();
+                let request = PickRequest::open("project")
+                    .filter(tl!("FilmCraft Project"), &["fcproj"])
+                    .filter(tl!("Premiere Pro Project"), &["prproj"])
+                    .filter(tl!("All files"), &["*"])
+                    .by_reference();
                 let ctx = ctx.clone();
                 self.pick_by_reference(
                     request,
@@ -175,6 +183,12 @@ impl FilmcraftApp {
                             Some(asked) => asked,
                             None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
                         };
+                        if let Ok(v) = &r
+                            && let Some(notes) = v.get("report").and_then(Value::as_array).filter(|a| !a.is_empty())
+                        {
+                            let notes: Vec<&str> = notes.iter().filter_map(Value::as_str).collect();
+                            app.ui.status = tlf!("Opened Premiere Pro project; not everything was imported: {notes}", notes = notes.join("; "));
+                        }
                         report(app, r);
                     },
                     // a picked project opens: its handles are not in `pending_import`, so the intake opens it
@@ -214,7 +228,7 @@ impl FilmcraftApp {
         let sequence = self.session.state.active_sequence.and_then(|s| self.session.project.item(s)).map(|i| i.name.clone());
         let stem = match id {
             "file.exportAle" => self.session.project.name.clone(),
-            "file.exportSelectionProject" => format!("{} selection", self.session.project.name),
+            "file.exportSelectionProject" | "file.exportPremiereProject" => format!("{} selection", self.session.project.name),
             _ => sequence.unwrap_or_else(|| self.session.project.name.clone()),
         };
         let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();

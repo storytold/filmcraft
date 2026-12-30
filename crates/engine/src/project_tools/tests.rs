@@ -54,7 +54,10 @@ fn file_edit_clip_menu_order_and_shortcuts_match_premiere() {
             "file.projectManager",
         ],
     );
-    assert_order(&menu_ids(&["File", "Export"]), &["file.exportEdl", "file.exportSelectionProject", "file.exportAle", "file.exportOtio", "file.exportFcp7Xml"]);
+    assert_order(
+        &menu_ids(&["File", "Export"]),
+        &["file.exportEdl", "file.exportSelectionProject", "file.exportPremiereProject", "file.exportAle", "file.exportOtio", "file.exportFcp7Xml"],
+    );
     assert_eq!(menu_ids(&["File", "Get Media File Properties for"]), vec!["file.mediaPropertiesFile", "file.mediaProperties"]);
     assert_eq!(menu_ids(&["File", "Project Settings"]), vec!["file.projectSettings.general", "file.projectSettings.scratchDisks", "project.ingestSettings"]);
     assert_order(&menu_ids(&["Edit"]), &["edit.deselectAll", "edit.find", "edit.findNext", "edit.consolidateDuplicates", "edit.editOriginal"]);
@@ -79,6 +82,7 @@ fn file_edit_clip_menu_order_and_shortcuts_match_premiere() {
         ("file.importFromMediaBrowser", "Import from Media Browser", Some("Cmd+Alt+I")),
         ("file.mediaProperties", "Selection…", Some("Cmd+Shift+H")),
         ("file.exportSelectionProject", "Selection as FilmCraft Project…", None),
+        ("file.exportPremiereProject", "Selection as Premiere Project…", None),
         ("file.exportAle", "Avid Log Exchange…", None),
         ("edit.find", "Find…", Some("Cmd+F")),
         ("edit.editOriginal", "Edit Original", Some("Cmd+E")),

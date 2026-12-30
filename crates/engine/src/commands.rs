@@ -1343,7 +1343,7 @@ fn import_paths(
 
 /// The optional `bin` of a `file.new…` command: the bin the new item lands in (the project's root
 /// when absent or null). A bin that does not exist is an error, not a silent fall back to the root.
-fn bin_p(s: &Session, p: &Value, cmd: &str) -> Result<Option<filmcraft_project::BinId>> {
+pub(crate) fn bin_p(s: &Session, p: &Value, cmd: &str) -> Result<Option<filmcraft_project::BinId>> {
     let Some(v) = p.get("bin").filter(|v| !v.is_null()) else { return Ok(None) };
     let id = v.as_u64().map(filmcraft_project::BinId).ok_or_else(|| bad(cmd, "`bin` must be a bin id"))?;
     if s.project.root.find_bin(id).is_none() {
@@ -5063,51 +5063,62 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     let clip = s.state.clipboard.clone();
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
-    let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {
-        let mut placements = Vec::new();
-        let mut links = std::collections::HashMap::new();
-        // pasted clips get groups of their own, as their links: sharing the originals' group
-        // would select (and so drag or delete) the originals with them
-        let mut groups = std::collections::HashMap::new();
-        let mut new_ids = std::collections::HashMap::new();
-        for (kind, ti, item) in clip {
-            let tracks = q.tracks(kind);
-            let Some(t) = tracks.get(ti).or(tracks.last()) else { continue };
-            let mut it = item.clone();
-            it.id = ClipId(ctx.alloc());
-            new_ids.insert(item.id, it.id);
-            it.start += at;
-            if let Some(l) = it.link {
-                it.link = Some(*links.entry(l).or_insert_with(|| ctx.alloc()));
+    let docs = s.state.clipboard_compositing.clone();
+    let end = s.edit_sequence_project(if insert { "Paste Insert" } else { "Paste" }, |p, seq_id, ctx, st| {
+        let (end, new_ids) = {
+            let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+            let mut placements = Vec::new();
+            let mut links = std::collections::HashMap::new();
+            // pasted clips get groups of their own, as their links: sharing the originals' group
+            // would select (and so drag or delete) the originals with them
+            let mut groups = std::collections::HashMap::new();
+            let mut new_ids = std::collections::HashMap::new();
+            for (kind, ti, item) in clip {
+                let tracks = q.tracks(kind);
+                let Some(t) = tracks.get(ti).or(tracks.last()) else { continue };
+                let mut it = item.clone();
+                it.id = ClipId(ctx.alloc());
+                new_ids.insert(item.id, it.id);
+                it.start += at;
+                if let Some(l) = it.link {
+                    it.link = Some(*links.entry(l).or_insert_with(|| ctx.alloc()));
+                }
+                if let Some(g) = it.group {
+                    it.group = Some(*groups.entry(g).or_insert_with(|| ctx.alloc()));
+                }
+                placements.push((t.id, it));
             }
-            if let Some(g) = it.group {
-                it.group = Some(*groups.entry(g).or_insert_with(|| ctx.alloc()));
+            let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
+            let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
+            // the copied transitions go onto the pasted clips, on the track those clips landed on
+            for (_, _, x) in &transitions {
+                let from = x.from.and_then(|c| new_ids.get(&c).copied());
+                let to = x.to.and_then(|c| new_ids.get(&c).copied());
+                let tracks: Vec<TrackId> = [from, to].into_iter().flatten().filter_map(|c| q.find_item(c).map(|(t, _)| t)).collect();
+                let Some(&track) = tracks.first() else { continue };
+                if tracks.len() != [x.from, x.to].into_iter().flatten().count() || tracks.iter().any(|t| *t != track) {
+                    continue;
+                }
+                let Some(t) = q.track_mut(track) else { continue };
+                t.transitions.push(Transition { id: TransitionId(ctx.alloc()), start: x.start + at, from, to, ..x.clone() });
+                t.sort();
             }
-            placements.push((t.id, it));
-        }
-        let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
-        let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
-        // the copied transitions go onto the pasted clips, on the track those clips landed on
-        for (_, _, x) in &transitions {
-            let from = x.from.and_then(|c| new_ids.get(&c).copied());
-            let to = x.to.and_then(|c| new_ids.get(&c).copied());
-            let tracks: Vec<TrackId> = [from, to].into_iter().flatten().filter_map(|c| q.find_item(c).map(|(t, _)| t)).collect();
-            let Some(&track) = tracks.first() else { continue };
-            if tracks.len() != [x.from, x.to].into_iter().flatten().count() || tracks.iter().any(|t| *t != track) {
-                continue;
+            if insert && st.ripple_sequence_markers {
+                crate::sequence_tools::ripple_markers(&mut q.markers, at, end - at);
             }
-            let Some(t) = q.track_mut(track) else { continue };
-            t.transitions.push(Transition { id: TransitionId(ctx.alloc()), start: x.start + at, from, to, ..x.clone() });
-            t.sort();
+            for m in &markers {
+                q.markers.push(Marker { id: MarkerId(ctx.alloc()), start: m.start + at, ..m.clone() });
+            }
+            q.markers.sort_by_key(|m| m.start);
+            st.selection = ids;
+            (end, new_ids)
+        };
+        // the pasted clips keep the copied clip's layer composition under their new clip id
+        for (old, new) in new_ids {
+            if let Some(doc) = docs.get(&old) {
+                p.compositing.insert(new, doc.clone());
+            }
         }
-        if insert && st.ripple_sequence_markers {
-            crate::sequence_tools::ripple_markers(&mut q.markers, at, end - at);
-        }
-        for m in &markers {
-            q.markers.push(Marker { id: MarkerId(ctx.alloc()), start: m.start + at, ..m.clone() });
-        }
-        q.markers.sort_by_key(|m| m.start);
-        st.selection = ids;
         Ok(end)
     })?;
     s.set_playhead(end);
@@ -5860,8 +5871,9 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
+    let prproj = crate::interchange::is_premiere_project(path);
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::folder_edit::is_manifest(path) {
+    if !prproj && crate::folder_edit::is_manifest(path) {
         if adopt && s.path.as_deref() == Some(path) {
             return s.save_folder(path);
         }
@@ -5877,15 +5889,21 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         renamed_from = Some((p.name.clone(), p.root.name.clone()));
         name_project(p, name);
     }
-    // what is open (sequence tabs, how each is shown) goes into the file beside the project
-    let view = s.project_view();
-    // media paths are stored relative to the file when they can be (#3067): the session's project
-    // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
-    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
+    // A `.prproj` path writes a Premiere project; every other path writes the native format.
+    let (bytes, report) = if prproj {
+        let (bytes, report) = crate::interchange::encode_premiere_project(&s.project, path, |p| s.media.follow(p))?;
+        (bytes, report)
+    } else {
+        // what is open (sequence tabs, how each is shown) goes into the file beside the project
+        let view = s.project_view();
+        // media paths are stored relative to the file when they can be (#3067): the session's project
+        // keeps its own paths
+        let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+        (filmcraft_format::encode_with_view(&stored, Some(&view), false), Vec::new())
+    };
     let mut backup = None;
     let written = (|| -> Result<()> {
-        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
+        if !prproj && adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
             let b = schema_backup_path(path, s.loaded_schema);
             if s.services.read_file(&b).is_err()
                 && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
@@ -5916,7 +5934,12 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    let mut out = json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup});
+    if prproj {
+        out["format"] = json!("Premiere Pro project");
+        out["report"] = json!(report);
+    }
+    Ok(out)
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.

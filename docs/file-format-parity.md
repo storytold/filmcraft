@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-09 · **Change:** minor (uncompressed / PackBits YCbCr TIFF stills apply their Orientation tag) · **Target:** Adobe Premiere Pro 2026 (26.5.2) and Media Encoder 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-30 · **Change:** minor (Premiere `.prproj` opens, saves in place or as `.prproj`, and exports a selection; common sequences, bins, media, clips, transitions, markers, Motion, audio levels and scalar Color Grading controls round-trip; captions, text graphics with their styles, character ranges and transform keyframes, Opacity, blend modes and common built-in effects round-trip; shape layers, masks and other effects are left) · **Target:** Adobe Premiere Pro 2026 (26.5.2) and Media Encoder 2026
 
 Containers, stills, audio files, project and interchange files, captions and presets. Codecs inside
 the containers are in [codec-parity.md](codec-parity.md). Our import list is
@@ -13,7 +13,7 @@ only). "Tested" names the evidence.
 
 | Format | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
-| **Premiere project `.prproj`** | native | import only (sequences, bins, media, clips, transitions, markers, Motion, audio levels, basic Color Grading) | **no** | unit tests | not measured ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) |
+| **Premiere project `.prproj`** | native | yes (sequences, bins, media, subclips, clips, transitions, markers, Motion, Opacity/blend modes, audio levels, scalar Color Grading, adjustment layers, captions, text graphics with styles, per-character ranges, transforms and keyframes, and common built-in effects via the supplementary XML reader) | yes (common project data, captions, text graphics with styles, per-character ranges, transforms and keyframes, Opacity/blend modes and common built-in effects; shape layers, masks and other effects left, with a report) | round-trip through craft-prproj and `prproj_extra`; not opened in Premiere yet ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) | not measured |
 | Our project `.fcproj` | — | yes, schema migrations | yes, atomic, auto-save, recovery journal | migration tests | — |
 | FCP7 XML (`xmeml`) | read + write | yes | yes | round-trip tests; Premiere-exported XML slow (#461) | 75% |
 | FCPXML | read (via XtoCC) | yes | yes | round-trip tests | 80% |
@@ -78,7 +78,8 @@ For EffectCraft, see its [image sequence import guide](https://github.com/storyt
 | WebP | — | yes, EXIF Orientation applied (#1583) | no | ahead |
 | AVIF | — | desktop stills and numbered sequences, including alpha (#4740) | no | animated AVIF and web import unsupported |
 | **PSD** (layers as sequence) | read (layered) | the flattened composite (Merge All Layers): Grayscale / RGB, 8 / 16-bit (kept at 8), raw or PackBits, merged transparency (unblended from white); files saved without Maximize Compatibility refused; no layers, PSB, CMYK, Lab, indexed, 32-bit or ZIP | — | 30% |
-| **PhotoCraft** (`.pcraft`) | — | ZIP projects with a saved full-size composite import as one flattened sRGB still. For projects without a full-size composite, export a PNG from PhotoCraft. | — | — |
+| **PhotoCraft** (`.pcraft`) | — | ZIP projects with a saved full-size composite import as one flattened sRGB still. For projects without a full-size composite, export a PNG from PhotoCraft. A later save in PhotoCraft is reopened by the file watcher (`media.refreshChanged` / Automatically refresh growing files) and updates the media item without re-importing. | — | — |
+| **VectorCraft** (`.vectorcraft`, `.drawcraft`) | — | Plain or gzip JSON documents (preview image only): the embedded first-artboard preview imports as a flattened sRGB still, and a later save is reopened by the same file watcher. Documents without an embedded preview are refused with a message to save with Preview enabled or export a PNG; the embedded PDF is not rasterized yet and layers are not editable. | — | — |
 | **OpenEXR** | read + write | stills and sequences: scan-line, none / RLE / ZIPS / ZIP / PXR24, half / float / uint, RGB(A) or Y, kept as linear float (#828); no PIZ, B44, DWA, tiled, multi-part or deep | sequences (half float, linear RGB / premultiplied RGBA; uncompressed, RLE, ZIPS or ZIP; #806, #874) | 70% |
 | **DPX** | read + write | yes: luma / RGB / RGBA, 8–16-bit, filled 10/12-bit, either byte order (#821); packed 10/12-bit, Y'CbCr 4:2:2 / 4:4:4 with or without alpha (#841); no RLE | sequences (10-bit RGB, BT.709; #779) | 90% |
 | Targa | read + write | yes: every image type, RLE, colour maps, 15–32-bit (#821) | sequences (24-bit, 32-bit with alpha; #779) | 95% |

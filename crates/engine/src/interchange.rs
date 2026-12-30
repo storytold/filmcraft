@@ -22,12 +22,105 @@ pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
     filmcraft_interchange::detect(bytes, ext.as_deref())
 }
 
-fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
+pub(crate) fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
     matches!(&item.kind, ItemKind::Media(m) if matches!(m.media, MediaRef::File { .. }))
+}
+
+/// Whether `path` names a Premiere Pro project by extension.
+pub(crate) fn is_premiere_project(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("prproj"))
+}
+
+/// Read a Premiere Pro project as a standalone FilmCraft project: its media files are probed and
+/// linked through a pool bound to the document, and the returned info carries the import report
+/// and linked/offline media counts. The caller installs the project in the session.
+pub(crate) fn read_premiere_project(s: &Session, path: &str) -> Result<(filmcraft_project::Project, Value)> {
+    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let p = std::path::Path::new(path);
+    let document = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let opts = ImportOptions {
+        base_dir: document.parent().map(|d| d.to_string_lossy().to_string()),
+        name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
+        ..Default::default()
+    };
+    let (fragment, report) = filmcraft_interchange::import_with(&bytes, Format::Prproj, &opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let mut project = fragment.project;
+    for item in project.items.values() {
+        if let ItemKind::Sequence(sequence) = &item.kind {
+            sequence.settings.validate().map_err(|e| EngineError::Other(format!("{path}: invalid imported sequence settings: {e}")))?;
+        }
+    }
+    crate::doc_path::absolutize(&mut project, Some(path), crate::doc_path::FindMedia::of(s));
+    // Probe each file-backed media item through a pool bound to this document, as an interchange
+    // import does: the document states only the path and the source kind.
+    let pool = crate::MediaPool::default();
+    let files: Vec<(ItemId, String)> = project
+        .items
+        .values()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Media(m) => match &m.media {
+                MediaRef::File { path } => Some((i.id, path.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    pool.add_stored_paths(files.iter().map(|(_, p)| p.clone()), Some(path));
+    let mut linked = std::collections::BTreeMap::new();
+    let mut offline = Vec::new();
+    for (id, mpath) in files {
+        let file = match pool.follow(&mpath) {
+            Ok(file) => file,
+            Err(why) => {
+                log::warn!("{mpath} is not opened: {why}");
+                offline.push(mpath);
+                continue;
+            }
+        };
+        let Ok((src, record)) = pool.open_file_recorded(&file, &*s.services, crate::media_pool::Identify::IfReadable) else {
+            offline.push(mpath);
+            continue;
+        };
+        let info = src.info().clone();
+        if let Some(m) = project.item_mut(id).and_then(|i| i.as_media_mut()) {
+            m.info = info;
+            m.offline = false;
+            m.identity = record.identity;
+            m.last_read = Some(record);
+        }
+        linked.insert(id, mpath);
+    }
+    project.resolve_placed_auto_points(|_| true, |source| !is_file_media(source) || linked.contains_key(&source.id));
+    let linked_count = linked.len();
+    let info = json!({
+        "format": "Premiere Pro project",
+        "linkedMedia": linked_count,
+        "offlineMedia": offline,
+        "report": report_json(&report),
+    });
+    Ok((project, info))
+}
+
+/// Encode `project` as a Premiere Pro project (`.prproj`) for `path`, resolving media paths for
+/// the file and returning the export report.
+pub(crate) fn encode_premiere_project(
+    project: &filmcraft_project::Project,
+    path: &str,
+    follow: impl Fn(&str) -> std::result::Result<String, crate::doc_path::NotFollowed>,
+) -> Result<(Vec<u8>, Vec<String>)> {
+    let resolved = crate::doc_path::resolved_project(project, follow);
+    let opts = filmcraft_interchange::ExportOptions {
+        relative_to: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().to_string()),
+        name: Some(project.name.clone()),
+        ..Default::default()
+    };
+    let mut report = filmcraft_interchange::Report::default();
+    let bytes = filmcraft_interchange::prproj::export_project(&resolved, &opts, &mut report).map_err(|e| EngineError::Other(e.to_string()))?;
+    Ok((bytes, report_json(&report)))
 }
 
 /// Write embedded audio without replacing an occupied path; return the path used. A numbered

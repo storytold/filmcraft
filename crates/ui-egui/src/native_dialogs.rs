@@ -194,7 +194,7 @@ fn suggest_save_name(request: PickRequest, name: &str) -> PickRequest {
 
 /// Export entries that run from the menus through the save panel: command, filter label,
 /// extension.
-pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
+pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 8] = [
     ("markers.exportCsv", "Marker report (CSV)", "csv"),
     ("file.exportEdl", "EDL", "edl"),
     ("file.exportFcp7Xml", "Final Cut Pro XML", "xml"),
@@ -202,6 +202,7 @@ pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
     ("file.exportOtio", "OpenTimelineIO", "otio"),
     ("file.exportAle", "Avid Log Exchange", "ale"),
     ("file.exportSelectionProject", "FilmCraft Project", "fcproj"),
+    ("file.exportPremiereProject", "Premiere Pro Project", "prproj"),
 ];
 
 /// A native file dialog. Filters are a name and extensions without dots.
@@ -278,10 +279,16 @@ impl FileDialog {
                 if exts.iter().any(|ext| ext == "fcproj") { request.filter(tl!("All files"), &["*"]) } else { request }
             }
             Self::OpenFile { filter, exts } => with_filter(PickRequest::open("import"), &filter, &exts),
-            Self::OpenProject => PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]),
-            Self::SaveProject { name } => {
-                suggest_save_name(PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]), &name).suggested_extension("fcproj").save_as(true)
-            }
+            Self::OpenProject => PickRequest::open("project")
+                .filter(tl!("FilmCraft Project"), &["fcproj"])
+                .filter(tl!("Premiere Pro Project"), &["prproj"])
+                .filter(tl!("All files"), &["*"]),
+            Self::SaveProject { name } => suggest_save_name(
+                PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).filter(tl!("Premiere Pro Project"), &["prproj"]),
+                &name,
+            )
+            .suggested_extension("fcproj")
+            .save_as(true),
             Self::SaveAs { filter, exts, name, adds_ext } => {
                 let first = exts.iter().find(|e| !e.is_empty() && e.as_str() != "*").cloned();
                 let request = suggest_save_name(with_filter(PickRequest::save("export"), &filter, &exts), &name);

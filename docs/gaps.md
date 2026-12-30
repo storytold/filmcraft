@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-11 · **Change:** minor (G5: VP8 hardware decode on Windows listed; G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; G10: the export image overlay applies its EXIF Orientation; previously minor: G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-30 · **Change:** minor (G2: Premiere projects open through File ▸ Open, save in place or as `.prproj`, and export a selection; captions, text graphics with styles, character ranges and transform keyframes, Opacity and blend modes, and common built-in effects round-trip; shape layers, masks, effects outside the supported list and measurement remain left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -17,7 +17,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | # | Gap | Kind | Blocks beta | Estimate |
 |---|---|---|---|---|
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
-| G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
+| G2 | Premiere `.prproj` round trip has limits | file format | **yes** | 60–120 h |
 | G3 | Interlaced and 4:4:4 camera media needs hardware | codec | yes | not estimated yet |
 | G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
@@ -56,18 +56,37 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 - **Have:** import through File ▸ Import, the Media Browser and `file.import`, on craft-libs'
   `craft-prproj`: sequences, bins, media, subclips, clips with speed and links, nested sequences,
-  transitions, markers with their colours, Motion, audio levels and basic Color Grading. What an
-  import leaves out, it reports.
-  A folder import leaves Premiere projects out, so a job's auto-saves don't all import.
-- **Missing:** File ▸ Open; captions, graphics' layers, Opacity and blend modes, and effects
-  `craft-prproj` doesn't read; saving a `.prproj` ("Selection as Premiere Project"); measurement
-  against real projects (G6).
+  transitions, markers with their colours, Motion, audio levels and basic Color Grading. File ▸
+  Open opens a `.prproj` as a FilmCraft project with its media probed and linked; Save / Save As /
+  Save a Copy write `.prproj` when the path ends in `.prproj`; File ▸ Export ▸ Selection as Premiere
+  Project and `file.exportInterchange {format: "prproj"}` write Premiere projects. Caption tracks
+  are carried from `craft-prproj`'s document, text layers become graphic clips with their layers
+  and keep their Source Text styling (font, font style, size, colours with alpha, fills and
+  gradients, strokes, background, shadow, alignment, tracking, baseline shift, caps, underline,
+  strikethrough, box layout and vertical text), per-character style ranges, and their Position,
+  Scale, Horizontal Scale, Uniform Scale, Rotation, Opacity and Anchor Point parameters with
+  keyframes. Source Text and the 22-parameter `AE.ADBE Text` table live in `prproj_text`/`prproj`
+  and are read back by `prproj_extra`. Opacity and blend modes plus the common built-in effects
+  (Transform, Crop, Gaussian Blur, Directional Blur, Tint, Basic 3D, Drop Shadow, Mirror, Lens
+  Distortion, Wave Warp, Mosaic, Posterize Time, Linear Wipe, Circle, Ultra Key, Black & White)
+  are read and written by the supplementary `prproj_extra` XML reader/writer using the ids known
+  from `.prfpset` presets. The writer is clean-room from the reader's format notes; what it cannot
+  carry is named in the export report. A folder import leaves Premiere projects out, so a job's
+  auto-saves don't all import.
+- **Missing:** shape layers, effects outside the supported list, masks, custom label colours, clip
+  markers and reversed speed; animated Source Text is exported as its first text and animated
+  styling as its first value (transform keyframes are carried); text gradient fills, the second
+  stroke and colour alpha and font style travel in extra Source Text fields Premiere ignores, and
+  responsive pins are not exported. Measurement against real projects in Premiere (G6) and
+  confirmation that Premiere reads the supplementary components (only Opacity's Normal blend
+  value is observed in existing presets; the other blend-mode numbers, point normalisation and
+  the text transform parameter table are inferred).
 - **Impact:** the beta bar requires opening the target's main format; every switching editor's
   existing work is behind this.
-- **Approach:** `.prproj` is gzip-compressed XML. Clean-room from projects we author ourselves in
-  Premiere (the owner has `plan/premiere/fixtures/filmcraft_ref.prproj`): sequences, tracks, clips,
-  in/out, speed, transitions, markers, bins, labels, then the common effect parameters (Motion,
-  Opacity, Color Grading basic, Volume). Report what was not imported. Export later. **60–120 h.**
+- **Approach:** `.prproj` is gzip-compressed XML. Keep extending the clean-room reader/writer from
+  projects we author ourselves in Premiere (the owner has
+  `plan/premiere/fixtures/filmcraft_ref.prproj`): add captions, graphics, Opacity, blend modes and
+  the remaining common effects, then measure round trips against real projects. **60–120 h.**
   Doc: [file-format-parity.md](file-format-parity.md).
 
 ## G3. Interlaced and 4:4:4 camera media needs hardware
@@ -411,6 +430,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | minor | G2: `.prproj` opens, saves and exports a selection; captions, text graphics with their styles, character ranges and transform keyframes, Opacity/blend modes and common built-in effects round-trip; shape layers, masks and other effects remain left |
 | 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |

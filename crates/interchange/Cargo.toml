@@ -1,6 +1,6 @@
 [package]
 name = "filmcraft-interchange"
-description = "FilmCraft interchange: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML and OpenTimelineIO import/export, Premiere Pro project import"
+description = "FilmCraft interchange: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML and OpenTimelineIO import/export, Premiere Pro project import and export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,5 +24,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 roxmltree = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+base64 = "0.23"
 [dev-dependencies]
 proptest = { workspace = true }

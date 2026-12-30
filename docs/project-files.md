@@ -96,6 +96,22 @@ The result lists new timeline IDs in `sequences`. Each native-project entry unde
 | 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
 | 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as stereo, with a warning in the import report; no-op step |
 
+### Layer compositing documents
+
+`project.compositing` maps a timeline clip id to its layer-compositing document (a small
+EffectCraft project JSON; see [compositing.md](compositing.md)). It is an optional field with no
+schema step: files without it open with none, and older builds ignore it when saving (their
+files would drop the documents). Undo snapshots, autosave and project folder mode keep it.
+
+A standalone **composition item** is a sequence item whose optional `composition` field holds
+`{document, background, duration, linked?}` (`Sequence::composition`; `linked` is the optional
+EffectCraft `.ecproj` path, file stamp and relative-path map for a linked composition, see
+[compositing.md](compositing.md)). It uses the same EffectCraft document format as
+`project.compositing`, is optional and skipped when absent, and needs no schema step: older builds
+read the item as a plain sequence and ignore its layers; newer builds keep it through save/open,
+undo and project import. FCPXML/OTIO/EDL interchange does not carry the document (only the
+sequence's tracks).
+
 ### Releases
 
 Which released FilmCraft reads which schema. A release refuses a project written in a newer schema

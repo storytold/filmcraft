@@ -9,6 +9,7 @@
 //! | `file.saveAsTemplate` | File ▸ Save as Template… (`file.templates`, `file.newProjectFromTemplate`) |
 //! | `file.importFromMediaBrowser` | File ▸ Import from Media Browser (⌥⌘I) |
 //! | `file.exportSelectionProject` | File ▸ Export ▸ Selection as FilmCraft Project… |
+//! | `file.exportPremiereProject` | File ▸ Export ▸ Selection as Premiere Project… |
 //! | `file.exportAle` | File ▸ Export ▸ Avid Log Exchange… |
 //! | `file.mediaPropertiesFile` / `file.mediaProperties` | File ▸ Get Media File Properties for ▸ File… / Selection… (⇧⌘H) |
 //! | `file.projectSettings.general` / `.scratchDisks` | File ▸ Project Settings ▸ General… / Scratch Disks… (a video `videoDisplay` in General also sets the active sequence's display, in the same undo step) |
@@ -133,6 +134,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"path":str,"items":[id]?}"#,
             has_project_selection,
             export_selection,
+        ),
+        spec(
+            "file.exportPremiereProject",
+            "Selection as Premiere Project…",
+            &["File", "Export"],
+            None,
+            r#"{"path":str,"items":[id]?}"#,
+            has_project_selection,
+            export_selection_premiere,
         ),
         spec("file.exportAle", "Avid Log Exchange…", &["File", "Export"], None, r#"{"path":str,"items":[id]?}"#, has_loggable, export_ale),
         query("file.mediaPropertiesFile", "File…", &["File", "Get Media File Properties for"], None, r#"{"path":str}"#, always, media_properties_file),
@@ -844,6 +854,16 @@ pub fn project_subset(p: &Project, keep: &BTreeSet<ItemId>) -> Project {
     out.narrations.retain(|id, _| keep.contains(id));
     // a source graphic holds its item's text and metadata: it leaves with that item only
     out.source_graphics.retain(|id, _| keep.contains(id));
+    let clips: std::collections::BTreeSet<filmcraft_project::ClipId> = out
+        .items
+        .values()
+        .filter_map(|it| match &it.kind {
+            filmcraft_project::ItemKind::Sequence(seq) => Some(seq.as_ref()),
+            _ => None,
+        })
+        .flat_map(filmcraft_project::Project::sequence_clip_ids)
+        .collect();
+    out.compositing.retain(|clip, _| clips.contains(clip));
     out.search_bins.clear();
     out
 }

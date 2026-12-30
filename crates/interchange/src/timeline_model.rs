@@ -314,6 +314,12 @@ fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mu
     out.link = item.link;
     out.group = item.group;
     out.effects = item.effects.iter().map(from_effect).collect::<Result<_, _>>()?;
+    if let Some(meta) = legacy_or_ext(&item.ext)
+        && let Some(text) = meta.pointer("/prproj/text").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
+        && !out.effects.iter().any(|e| e.effect == film::graphic::TEXT_LAYER)
+    {
+        out.effects.push(film::graphic::new_text_layer(text, filmcraft_geom::Vec2::new(f64::NAN, f64::NAN), 100.0));
+    }
     out.markers = item.markers.iter().map(from_marker).collect::<Result<_, _>>()?;
     out.gain_db = item.gain_db;
     out.frame_hold = item.frame_hold;
@@ -377,6 +383,30 @@ fn from_sequence(seq: &shared::Sequence, ext: &shared::Ext, builder: &mut crate:
     out.audio_tracks = seq.audio_tracks.iter().map(|t| from_track(t, builder)).collect::<Result<_, _>>()?;
     out.markers = seq.markers.iter().map(from_marker).collect::<Result<_, _>>()?;
     out.start_timecode = seq.start_timecode;
+    // A Premiere text layer's position is not read; place it at the frame centre, where its
+    // "auto" point resolves when a graphic clip is placed.
+    let centre = filmcraft_geom::Vec2::new(f64::from(out.settings.width.max(1)) / 2.0, f64::from(out.settings.height.max(1)) / 2.0);
+    for clip in out.video_tracks.iter_mut().chain(out.audio_tracks.iter_mut()).flat_map(|t| t.items.iter_mut()) {
+        for e in &mut clip.effects {
+            if e.effect != film::graphic::TEXT_LAYER {
+                continue;
+            }
+            if let Some(p) = e.params.get_mut("position") {
+                if let film::ParamValue::Vec2(v) = &mut p.value
+                    && (v.x.is_nan() || v.y.is_nan())
+                {
+                    *v = centre;
+                }
+                for k in &mut p.keyframes {
+                    if let film::ParamValue::Vec2(v) = &mut k.value
+                        && (v.x.is_nan() || v.y.is_nan())
+                    {
+                        *v = centre;
+                    }
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -598,8 +628,12 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
             shared::ItemKind::Media(m) => film::ItemKind::Media(Box::new(from_media(m, &item.ext)?)),
             shared::ItemKind::Sequence(seq) => film::ItemKind::Sequence(std::sync::Arc::new(from_sequence(seq, &item.ext, &mut builder)?)),
             shared::ItemKind::Subclip { parent, range } => film::ItemKind::Subclip { parent: film::ItemId(parent.0), range: *range, restrict_trims: false },
-            shared::ItemKind::Uncarried { width, height, rate, duration, .. } => {
-                film::ItemKind::AdjustmentLayer { width: *width, height: *height, rate: *rate, duration: *duration }
+            shared::ItemKind::Uncarried { what, width, height, rate, duration } => {
+                if what.eq_ignore_ascii_case("graphic") || what.eq_ignore_ascii_case("graphic clip") {
+                    film::ItemKind::Graphic { width: *width, height: *height, rate: *rate }
+                } else {
+                    film::ItemKind::AdjustmentLayer { width: *width, height: *height, rate: *rate, duration: *duration }
+                }
             }
         };
         let mut out_item = film::ProjectItem {
@@ -988,13 +1022,176 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
     let shared_opts =
         craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog: &catalog, namespace: "filmcraft" };
     let mut shared_report = craft_timeline::Report::default();
-    let result = craft_prproj::import_with_report_limit(bytes, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
+    let document = craft_prproj::read(bytes, opts.base_dir.as_deref(), &mut shared_report).map_err(|e| match e {
+        craft_prproj::Error::Parse { format, message } => crate::Error::Parse { format, message },
+        craft_prproj::Error::Empty => crate::Error::Empty,
+    })?;
+    let result = craft_prproj::import_document(&document, &shared_opts, &mut shared_report);
+    // The shared mapping reports the components and graphics it does not carry; the
+    // supplementary reader below carries text graphics and the supported standard effects and
+    // Opacity, so drop their placeholder notices and keep the rest.
+    shared_report.entries.retain(|entry| {
+        let message = &entry.message;
+        if message.contains("graphic clips are carried as placeholders")
+            || (message.starts_with("caption track ") && message.contains("is not carried; read it from the document"))
+        {
+            return false;
+        }
+        if let Some(rest) = message.strip_prefix("effect ")
+            && let Some((_, identifier)) = rest.rsplit_once("; identifier ")
+        {
+            return !crate::prproj_extra::handles_identifier(identifier.trim_end_matches(')').trim());
+        }
+        true
+    });
     merge_report(report, shared_report);
     let imported = result.map_err(|e| match e {
         craft_prproj::Error::Parse { format, message } => crate::Error::Parse { format, message },
         craft_prproj::Error::Empty => crate::Error::Empty,
     })?;
-    into_film(imported, report)
+    let mut imported = into_film(imported, report)?;
+    let extras = crate::prproj_extra::parse_extras(bytes);
+    apply_prproj_document(&mut imported, &document, report);
+    apply_prproj_extras(&mut imported, &document, &extras, report);
+    Ok(imported)
+}
+
+/// Apply the supplementary XML controls (Opacity/blend and supported standard effects) to the
+/// clips `craft-prproj` created, matching each document timeline item to its FilmCraft clip by
+/// sequence, track, timing and label.
+fn apply_prproj_extras(imported: &mut crate::Imported, document: &craft_prproj::Document, extras: &crate::prproj_extra::Extras, report: &mut crate::Report) {
+    if extras.clips.is_empty() {
+        return;
+    }
+    let mut seq_items: Vec<film::ItemId> = imported.project.items.values().filter(|i| i.as_sequence().is_some()).map(|i| i.id).collect();
+    seq_items.sort_by_key(|id| id.0);
+    let mut warned_shape = false;
+    for (doc_seq, seq_id) in document.sequences.iter().zip(seq_items) {
+        let mut updates: Vec<(film::ClipId, &crate::prproj_extra::ClipExtra)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        {
+            let Some(seq) = imported.project.sequence(seq_id) else { continue };
+            for track in &doc_seq.tracks {
+                let kind = match track.kind.as_str() {
+                    "video" => film::TrackKind::Video,
+                    "audio" => film::TrackKind::Audio,
+                    _ => continue,
+                };
+                let tracks = if kind == film::TrackKind::Video { &seq.video_tracks } else { &seq.audio_tracks };
+                for item in &track.items {
+                    let Some(extra) = extras.clips.get(&item.object_id) else { continue };
+                    let duration = Tick((item.end.0 - item.start.0).max(0));
+                    let found = tracks
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(ti, t)| {
+                            let preferred = ti == track.index;
+                            t.items.iter().find(|c| c.start == item.start && c.duration == duration && c.name == item.label).map(|c| (preferred, c.id))
+                        })
+                        .min_by_key(|(preferred, _)| !*preferred)
+                        .map(|(_, id)| id);
+                    if let Some(id) = found
+                        && seen.insert(id)
+                    {
+                        updates.push((id, extra));
+                    }
+                }
+            }
+        }
+        if updates.is_empty() {
+            continue;
+        }
+        if let Some(seq) = imported.project.sequence_mut(seq_id) {
+            for (clip_id, extra) in updates {
+                if extra.shape && !warned_shape {
+                    report.warn("shape layers in graphic clips are not imported");
+                    warned_shape = true;
+                }
+                let Some((_, clip)) = seq.find_item_mut(clip_id) else { continue };
+                if let Some(op) = &extra.opacity {
+                    let existing = clip.effects.iter_mut().find(|e| e.effect == "opacity");
+                    if let Some(e) = existing {
+                        e.enabled = op.enabled;
+                        if let Some(p) = &op.opacity {
+                            e.params.insert("opacity".into(), p.clone());
+                        }
+                        if let Some(p) = &op.blend {
+                            e.params.insert("blend".into(), p.clone());
+                        }
+                    } else if let Some(def) = film::find_effect("opacity") {
+                        let mut e = def.instance();
+                        e.enabled = op.enabled;
+                        if let Some(p) = &op.opacity {
+                            e.params.insert("opacity".into(), p.clone());
+                        }
+                        if let Some(p) = &op.blend {
+                            e.params.insert("blend".into(), p.clone());
+                        }
+                        clip.effects.push(e);
+                    }
+                }
+                if !extra.text_layers.is_empty() {
+                    // Text layers replace the shared reader's plain-text placeholder; the
+                    // supplementary reader has every `AE.ADBE Text` component in paint order.
+                    let first_layer = clip.effects.iter().position(|e| e.effect == film::graphic::TEXT_LAYER);
+                    clip.effects.retain(|e| e.effect != film::graphic::TEXT_LAYER);
+                    let at = first_layer.unwrap_or(0).min(clip.effects.len());
+                    for (offset, layer) in extra.text_layers.iter().cloned().enumerate() {
+                        clip.effects.insert(at + offset, layer);
+                    }
+                    film::graphic::ensure_layer_uids(&mut clip.effects);
+                }
+                clip.effects.extend(extra.effects.iter().cloned());
+            }
+        }
+    }
+}
+
+/// Carry what `craft-prproj`'s shared mapping leaves out but its [`craft_prproj::Document`]
+/// still holds: caption tracks with their text and timing, and the caption tracks' names, mute
+/// and lock state. Graphics' text layers and standard effects are restored from the shared ext
+/// fields and XML extras elsewhere.
+fn apply_prproj_document(imported: &mut crate::Imported, document: &craft_prproj::Document, report: &mut crate::Report) {
+    let mut seq_items: Vec<film::ItemId> = imported.project.items.values().filter(|i| i.as_sequence().is_some()).map(|i| i.id).collect();
+    seq_items.sort_by_key(|id| id.0);
+    for (doc_seq, seq_id) in document.sequences.iter().zip(seq_items) {
+        let caption_tracks: Vec<&craft_prproj::Track> = doc_seq.tracks.iter().filter(|t| t.kind == "caption").collect();
+        if caption_tracks.is_empty() {
+            continue;
+        }
+        let mut tracks = Vec::new();
+        for (index, track) in caption_tracks.into_iter().enumerate() {
+            let track_id = film::TrackId(imported.project.alloc_id());
+            let name = track.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Captions {}", index + 1));
+            let mut out = film::CaptionTrack::new(track_id, name, film::CaptionFormat::Subtitle);
+            out.enabled = !track.muted;
+            out.locked = track.locked;
+            let mut items: Vec<(Tick, Tick, String)> = track
+                .items
+                .iter()
+                .filter_map(|it| {
+                    let text = it.text.as_ref()?.clone();
+                    let duration = Tick((it.end.0 - it.start.0).max(0));
+                    (duration.0 > 0).then_some((it.start, duration, text))
+                })
+                .collect();
+            items.sort_by_key(|(start, _, _)| *start);
+            let mut last_end = Tick::MIN;
+            for (start, duration, text) in items {
+                if start < last_end {
+                    report.warn(format!("sequence \"{}\": overlapping caption at tick {} skipped", doc_seq.name, start.0));
+                    continue;
+                }
+                let id = film::ClipId(imported.project.alloc_id());
+                out.captions.push(film::Caption { id, start, duration, text, speaker: None, cue_id: None, settings: String::new() });
+                last_end = start + duration;
+            }
+            tracks.push(out);
+        }
+        if let Some(seq) = imported.project.sequence_mut(seq_id) {
+            seq.caption_tracks = tracks;
+        }
+    }
 }
 
 /// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
