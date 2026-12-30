@@ -1225,6 +1225,21 @@ mod tests {
     use filmcraft_time::Tick;
 
     #[test]
+    fn colour_effects_agree_on_opaque_and_translucent_versions_of_one_colour() {
+        let hidden = [0.2, 0.1, 0.0, 0.0];
+        let pixels = [[0.5, 0.25, 0.125, 1.0], [0.25, 0.125, 0.0625, 0.5], hidden];
+        for op in [FxOp::BlackWhite, FxOp::Tint { black: [0.1, 0.3, 0.2], white: [0.9, 0.6, 0.8], amount: 0.75 }] {
+            let mut img = Image { w: 3, h: 1, px: pixels.concat() };
+            op.apply(&mut img);
+            let opaque = img.get(0, 0);
+            assert_ne!(opaque, pixels[0]);
+            assert_eq!(opaque[3], 1.0);
+            assert_eq!(img.get(1, 0), opaque.map(|v| v * 0.5));
+            assert_eq!(img.get(2, 0), hidden);
+        }
+    }
+
+    #[test]
     fn extract_zero_softness_has_no_fractional_edge() {
         let cx = FxCtx {
             t: Tick::ZERO,

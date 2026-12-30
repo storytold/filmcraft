@@ -199,16 +199,15 @@ impl Image {
         }
         let w = self.w;
         self.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-            for x in 0..w {
-                let p = &mut row[x * 4..x * 4 + 4];
+            for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let a = p[3];
                 if a <= 1e-6 {
                     continue;
                 }
-                let c = f([p[0] / a, p[1] / a, p[2] / a], x, y);
-                p[0] = c[0] * a;
-                p[1] = c[1] * a;
-                p[2] = c[2] * a;
+                // Opaque footage is already straight. Keep one call site for large effects.
+                let rgb = if a == 1.0 { [p[0], p[1], p[2]] } else { [p[0] / a, p[1] / a, p[2] / a] };
+                let [r, g, b] = f(rgb, x, y);
+                *p = if a == 1.0 { [r, g, b, a] } else { [r * a, g * a, b * a, a] };
             }
         });
     }
