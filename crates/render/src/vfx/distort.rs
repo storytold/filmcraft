@@ -563,6 +563,58 @@ pub fn auto_align(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     affine_warp(img, &Affine::translate(dx.round(), dy.round()));
 }
 
+/// Style the sampled tile in premultiplied space. Both the light and the outline
+/// keep the coverage of the underlying tile, including at transparent edges.
+struct TileStyle {
+    light: (f32, f32),
+    roundness: f32,
+    width: f32,
+    color: [f32; 3],
+    opacity: f32,
+}
+
+impl TileStyle {
+    fn new(e: &EffectInstance, cx: &FxCtx) -> Option<Self> {
+        if e.effect != "mosaic" {
+            return None;
+        }
+        let fraction = |id| (fv(e, id, cx) / 100.0).clamp(0.0, 1.0);
+        let lighting = fraction("lighting");
+        let width = fraction("outline_width").min(0.5);
+        if lighting == 0.0 && width == 0.0 {
+            return None;
+        }
+        let (sin, cos) = (e.f64_at("light_angle", cx.t).rem_euclid(360.0) as f32).to_radians().sin_cos();
+        let strength = lighting * fraction("height");
+        let color = cv(e, "outline_color", cx);
+        Some(Self {
+            light: (cos * strength, sin * strength),
+            roundness: fraction("roundness"),
+            width,
+            color: lin(color),
+            opacity: if width > 0.0 { fraction("outline_opacity") * color[3] } else { 0.0 },
+        })
+    }
+
+    fn shade(&self, mut p: [f32; 4], (x, y): (f32, f32), (w, h): (f32, f32)) -> [f32; 4] {
+        let a = p[3];
+        let (dx, dy) = (2.0 * x / w - 1.0, 2.0 * y / h - 1.0);
+        let (lx, ly) = self.light;
+        // A flat face points at its closest side. Roundness blends the four
+        // faces into a continuous slope across the tile.
+        let face = if dx.abs() > dy.abs() { dx.signum() * lx } else { dy.signum() * ly };
+        let light = face + self.roundness * (dx * lx + dy * ly - face);
+        let target = if light > 0.0 { a } else { 0.0 };
+        let distance = x.min(w - x).min(y.min(h - y));
+        let border = self.opacity * (self.width * w.min(h) - distance + 0.5).clamp(0.0, 1.0);
+        for (v, color) in p[..3].iter_mut().zip(self.color) {
+            *v += (target - *v) * light.abs().min(1.0);
+            *v += (color * a - *v) * border;
+        }
+        p
+    }
+}
+
 /// Mosaic (and Mosaic (Legacy)): solid blocks, each the average of its pixels' sRGB-encoded
 /// colours, or with Sharp Colors the colour at the block's centre; Softness blends towards a
 /// smooth interpolation of the block colours.
@@ -632,6 +684,13 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             }
         });
     }
+    let style = TileStyle::new(e, cx);
+    // The grid assigns integer pixel indices to tiles. Use the same rounded
+    // boundaries for lighting and borders, even for a fractional tile pitch.
+    let local = |i: usize, pitch: f32, pixel: usize| {
+        let start = (i as f32 * pitch).ceil();
+        (pixel as f32 + 0.5 - start, (((i + 1) as f32 * pitch).ceil() - start).max(1.0))
+    };
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let (u, v) = ((x as f32 + 0.5) / bw, (y as f32 + 0.5) / bh);
@@ -641,6 +700,13 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 [0, 1, 2, 3].map(|k| tile[k] + (sm[k] - tile[k]) * soft)
             } else {
                 tile
+            };
+            let p = if let Some(style) = &style {
+                let (dx, width) = local(tile_x(x), bw, x);
+                let (dy, height) = local(tile_y(y), bh, y);
+                style.shade(p, (dx, dy), (width, height))
+            } else {
+                p
             };
             row[x * 4..x * 4 + 4].copy_from_slice(&p);
         }

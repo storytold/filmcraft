@@ -344,6 +344,42 @@ fn channel_mix_swaps_channels() {
     assert!(close(p[0], 0.1, 2e-3) && close(p[1], 0.4, 2e-3) && close(p[2], 0.8, 2e-3), "{p:?}");
 }
 
+#[test]
+fn mosaic_lights_both_tiles_and_keeps_their_outlines_independent() {
+    let mut e = inst("mosaic");
+    setf(&mut e, "horizontal", 2.0);
+    setf(&mut e, "vertical", 1.0);
+    let mut img = Image::filled(40, 20, [0.2, 0.1, 0.0, 0.5]);
+    for row in img.px.chunks_exact_mut(40 * 4) {
+        for p in row[20 * 4..].chunks_exact_mut(4) {
+            p.copy_from_slice(&[0.0, 0.1, 0.2, 1.0]);
+        }
+    }
+    let render = |e: &EffectInstance| run("mosaic", e, &img, &cx());
+    let plain = render(&e);
+    setf(&mut e, "lighting", 50.0);
+    setf(&mut e, "light_angle", 0.0);
+    let right = render(&e);
+    setf(&mut e, "light_angle", 180.0);
+    let left = render(&e);
+    setf(&mut e, "outline_width", 10.0);
+    let edged = render(&e);
+    setf(&mut e, "lighting", 0.0);
+    let border = render(&e);
+    for start in [0, 20] {
+        let green = |im: &Image, x| im.get(start + x, 10)[1];
+        assert!(green(&right, 4) < green(&left, 4));
+        assert!(green(&right, 15) > green(&left, 15));
+        assert!(green(&edged, 0) < green(&left, 0));
+        assert_eq!(green(&edged, 4), green(&left, 4));
+        assert!(green(&border, 0) < green(&plain, 0));
+        assert_eq!(green(&border, 4), green(&plain, 4));
+        assert_eq!(edged.get(start, 10)[3], plain.get(start, 10)[3]);
+    }
+    setf(&mut e, "outline_opacity", 0.0);
+    assert_eq!(render(&e).px, plain.px);
+}
+
 /// Mosaic fills a block with the average of its pixels' sRGB-encoded colours, so a thin line away
 /// from the block's centre still tints it; Sharp Colors takes the centre colour instead (#6264).
 #[test]
