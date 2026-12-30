@@ -1,4 +1,4 @@
-use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, builtin_presets, is_export_busy, json, preset_key};
+use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, QuickFolder, builtin_presets, is_export_busy, json, preset_key};
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::host::PickRequest;
@@ -33,17 +33,21 @@ fn quick_presets(app: &FilmcraftApp) -> Vec<String> {
     v
 }
 
-/// Resolve the Quick Export path and whether its folder follows the default. Keep the file name
+/// Resolve the Quick Export path and where its folder comes from. Keep the file name
 /// across folder and preset changes, swapping extensions that belong to another export format.
-fn quick_file(app: &FilmcraftApp, default_dir: std::path::PathBuf, seq_name: &str, ext: &str) -> (Option<String>, bool) {
+fn quick_file(app: &FilmcraftApp, default_dir: std::path::PathBuf, seq_name: &str, ext: &str) -> (Option<String>, QuickFolder) {
     let path = &app.ui.export.quick_path;
     let p = std::path::Path::new(path);
     let folder = path.ends_with(['/', '\\']);
-    let dir = if app.ui.export.quick_folder_uses_default { None } else { (if folder { Some(p) } else { p.parent() }).filter(|d| !d.as_os_str().is_empty()) };
+    let dir = if app.ui.export.quick_folder != QuickFolder::Chosen {
+        None
+    } else {
+        (if folder { Some(p) } else { p.parent() }).filter(|d| !d.as_os_str().is_empty())
+    };
     let name = if folder { None } else { p.file_name().and_then(std::ffi::OsStr::to_str) }.filter(|n| !n.trim().is_empty());
     let cur = name.and_then(|n| std::path::Path::new(n).extension()).and_then(std::ffi::OsStr::to_str).unwrap_or("");
     if dir.is_some() && name.is_some() && cur.eq_ignore_ascii_case(ext) {
-        return (None, false);
+        return (None, QuickFolder::Chosen);
     }
     let file = match name {
         // Sequence names come from the project, not from this Quick Export interaction. Keep
@@ -55,14 +59,14 @@ fn quick_file(app: &FilmcraftApp, default_dir: std::path::PathBuf, seq_name: &st
         }
         Some(n) => format!("{n}.{ext}"),
     };
-    let (dir, uses_default) = match dir {
-        Some(dir) => (dir.to_path_buf(), false),
+    let (dir, from) = match dir {
+        Some(dir) => (dir.to_path_buf(), QuickFolder::Chosen),
         None if super::usable_folder(&app.session.prefs.export.location) => {
-            (filmcraft_engine::export_tools::expand_home(app.session.prefs.export.location.trim()).into(), false)
+            (filmcraft_engine::export_tools::expand_home(app.session.prefs.export.location.trim()).into(), QuickFolder::Remembered)
         }
-        None => (default_dir, true),
+        None => (default_dir, QuickFolder::Default),
     };
-    (Some(dir.join(file).to_string_lossy().into_owned()), uses_default)
+    (Some(dir.join(file).to_string_lossy().into_owned()), from)
 }
 
 struct Rows<'a>(&'a [String]);
@@ -100,11 +104,11 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     let format = preset.as_ref().map(|p| p.settings.format.label()).unwrap_or("MP4");
     let seq_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
     let default_dir = super::default_dir(app);
-    let (path, uses_default) = quick_file(app, default_dir, &seq_name, ext);
+    let (path, from) = quick_file(app, default_dir, &seq_name, ext);
     if let Some(path) = path {
         app.ui.export.quick_path = path;
     }
-    app.ui.export.quick_folder_uses_default = uses_default;
+    app.ui.export.quick_folder = from;
     let path = std::path::Path::new(&app.ui.export.quick_path);
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let folder = path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
@@ -194,7 +198,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.ui.export.quick_path = if has_path { name } else { std::path::Path::new(&folder).join(name.trim()).to_string_lossy().to_string() };
         // a typed or pasted path replaces the default folder; a file name alone keeps following it
         if has_path {
-            app.ui.export.quick_folder_uses_default = false;
+            app.ui.export.quick_folder = QuickFolder::Chosen;
         }
     }
     if let Some(name) = chosen
@@ -212,7 +216,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.pick_ui(request, |app, picked| {
             if let Some(path) = picked.first_path() {
                 app.ui.export.quick_path = path.to_string_lossy().to_string();
-                app.ui.export.quick_folder_uses_default = false;
+                app.ui.export.quick_folder = QuickFolder::Chosen;
             }
         });
     }

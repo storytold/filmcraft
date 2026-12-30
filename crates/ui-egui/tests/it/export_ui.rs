@@ -1021,5 +1021,13 @@ fn quick_export_shares_the_folder_but_not_the_range() {
     d.app().session.prefs.export.location = folder.to_string_lossy().to_string();
     d.frames(2);
     assert_eq!(Path::new(&d.app().ui.export.quick_path).parent().unwrap(), folder);
+    // and it goes on following: Export mode remembering another folder moves it again
+    d.app().session.prefs.export.location = other.to_string_lossy().to_string();
+    d.frames(2);
+    assert_eq!(Path::new(&d.app().ui.export.quick_path).parent().unwrap(), other);
+    // a folder chosen for Quick Export stays
+    d.ok("ui.set", json!({"export": {"quickPath": folder.join("mine.wav").to_string_lossy()}}));
+    d.frames(2);
+    assert_eq!(Path::new(&d.app().ui.export.quick_path).parent().unwrap(), folder);
     d.wait_until("quick export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
 }

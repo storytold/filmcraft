@@ -45,6 +45,19 @@ pub use quick::quick_export;
 pub(crate) use settings::PARS;
 use settings::settings_column;
 
+/// Where the folder Quick Export shows comes from. Only a chosen one stays put; the others are worked out again each
+/// time, so they follow the preference and the folder the last export used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum QuickFolder {
+    /// Picked, typed or set for Quick Export.
+    #[default]
+    Chosen,
+    /// The folder the last export left in the preferences.
+    Remembered,
+    /// The default folder.
+    Default,
+}
+
 /// Export mode state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -70,7 +83,7 @@ pub struct ExportUi {
     pub quick_open: bool,
     pub quick_path: String,
     #[serde(skip)]
-    pub(crate) quick_folder_uses_default: bool,
+    pub(crate) quick_folder: QuickFolder,
     /// The default folder last worked out and what it came from (the preference and the project
     /// path), so the per-frame sync does not touch the filesystem again until either changes.
     #[serde(skip)]
@@ -173,7 +186,7 @@ pub(super) fn remember_settings(app: &mut FilmcraftApp) {
 /// Keep the folder a Quick Export wrote to. It has no Range of its own, so the remembered one stays.
 /// A folder that still follows the default is not pinned, so the preference can still move it.
 pub(super) fn remember_quick_folder(app: &mut FilmcraftApp, path: &str) {
-    if app.ui.export.quick_folder_uses_default {
+    if app.ui.export.quick_folder == QuickFolder::Default {
         return;
     }
     let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) else { return };
@@ -232,7 +245,7 @@ impl Default for ExportUi {
             for_sequence: None,
             quick_open: false,
             quick_path: String::new(),
-            quick_folder_uses_default: false,
+            quick_folder: QuickFolder::Chosen,
             default_dir: None,
             quick_preset: String::new(),
             range_for: None,
