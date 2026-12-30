@@ -4136,7 +4136,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, or whose value cannot take the change is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (or timeline seconds, frame or timecode, where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter, animated edits return the primary clip’s mediaTime in ticks),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, or whose value cannot take the change is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4209,7 +4209,7 @@ fn build() -> Vec<CommandSpec> {
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
                 let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
-                let (keyframes, value, skipped) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                let (keyframes, value, skipped, mt) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let rate = q.settings.frame_rate;
                     let fps = rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -4354,7 +4354,7 @@ fn build() -> Vec<CommandSpec> {
                         }
                         skipped.sort_by_key(|(oc, _)| oc.0);
                     }
-                    Ok((keyframes, accepted_value, skipped))
+                    Ok((keyframes, accepted_value, skipped, mt))
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
                 // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
@@ -4365,6 +4365,9 @@ fn build() -> Vec<CommandSpec> {
                 }
                 // 0 keyframes: the value is static (`time` was not used)
                 let mut result = json!({"keyframes": keyframes, "param": pid, "value": value});
+                if keyframes > 0 {
+                    result["mediaTime"] = json!(mt.0);
+                }
                 if !with.is_empty() {
                     // the clips of `with` that were left alone, and why
                     result["skipped"] = skipped.into_iter().map(|(oc, why)| json!({"clip": oc.0, "reason": why})).collect();
@@ -4534,7 +4537,7 @@ fn build() -> Vec<CommandSpec> {
             "Keyframe Interpolation",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks? (as returned by effects.setParam, takes precedence),"time":ticks? (timeline, or frame, seconds or timecode, default playhead),"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
             has_seq,
             |s, p| if p.get("keyframes").is_some() { crate::keyframe_move::interpolate_many(s, p) } else { keyframe_op(s, p, "interp") }
         ),

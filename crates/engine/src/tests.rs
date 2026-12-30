@@ -728,6 +728,31 @@ fn values_changed_on_a_frame_hold_are_keyed_where_the_playhead_is() {
 /// with a `time` to a parameter that is not animated gets a static value (the result says so:
 /// 0 keyframes); `"keyframe": true` is the stopwatch and the value in one step.
 #[test]
+fn interpolation_finds_the_same_key_by_timeline_or_returned_media_time() {
+    use filmcraft_project::Interpolation;
+
+    let mut s = demo();
+    let item = &s.active_sequence().unwrap().video_tracks[0].items[1];
+    let clip = item.id.0;
+    let seconds = item.start.seconds().ceil() + 1.0;
+    let time = Tick::from_seconds_f64(seconds);
+    assert_ne!(item.effect_time_at(time), time);
+    let r = s.execute("effects.setParam", json!({"clip":clip,"param":"scale","value":70,"keyframe":true,"time":time.0})).unwrap();
+    assert_eq!(r["mediaTime"], motion_scale_keys(&s, clip)[0].time.0);
+
+    for (field, at, interpolation, expected) in [
+        ("time", json!(time.0), "hold", Interpolation::Hold),
+        ("seconds", json!(seconds), "easeIn", Interpolation::EaseIn),
+        ("mediaTime", r["mediaTime"].clone(), "easeOut", Interpolation::EaseOut),
+    ] {
+        s.execute("effects.setInterpolation", json!({"clip":clip,"param":"scale",field:at,"interpolation":interpolation})).unwrap();
+        assert_eq!(motion_scale_keys(&s, clip)[0].interp, expected);
+    }
+    s.undo();
+    assert_eq!(motion_scale_keys(&s, clip)[0].interp, Interpolation::EaseIn);
+}
+
+#[test]
 fn set_param_writes_a_keyframe_when_asked_or_animated() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
@@ -742,16 +767,17 @@ fn set_param_writes_a_keyframe_when_asked_or_animated() {
     // not animated: the time is not used and the value is static
     let r = s.execute("effects.setParam", set(80.0, 0.5)).unwrap();
     assert_eq!(r["keyframes"], 0, "{r}");
+    assert!(r.get("mediaTime").is_none());
     assert_eq!(scale(&s), (0, 80.0, 80.0, 80.0));
     // `keyframe`: the parameter becomes animated at that time
     let mut first = set(60.0, 0.5);
     first["keyframe"] = json!(true);
     let r = s.execute("effects.setParam", first).unwrap();
-    assert_eq!(r, json!({"keyframes": 1, "param": "scale", "value": 60.0}));
+    assert_eq!(r, json!({"keyframes": 1, "param": "scale", "value": 60.0, "mediaTime": motion_scale_keys(&s, c)[0].time.0}));
     assert_eq!(scale(&s).0, 1);
     // animated now, so a plain set at another time is a second keyframe
     let r = s.execute("effects.setParam", set(120.0, 2.5)).unwrap();
-    assert_eq!(r, json!({"keyframes": 2, "param": "scale", "value": 120.0}));
+    assert_eq!(r, json!({"keyframes": 2, "param": "scale", "value": 120.0, "mediaTime": motion_scale_keys(&s, c)[1].time.0}));
     let (n, _, a, b) = scale(&s);
     assert_eq!((n, a, b), (2, 60.0, 120.0));
     // a keyframe that is already there is replaced, not doubled

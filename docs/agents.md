@@ -126,13 +126,18 @@ claude mcp add filmcraft-headless -- /abs/path/filmcraft/target/release/filmcraf
 
 ### Effect parameter replies
 
-`effects.setParam` returns `{"keyframes": n, "param": id, "value": value}` on success.
-The keyframe count is zero for a static parameter: this is a successful static edit,
-not a failure. `param` identifies the edited parameter and `value` reports the accepted
-value; a choice supplied by name is returned as its numeric option index. An animated
-edit reports the value written at the requested time, rather than the static fallback.
-For example, setting opacity `blend` to `"Screen"` returns
-`{"keyframes": 0, "param": "blend", "value": 8}`.
+`effects.setParam` returns the accepted `value`, the `param` id and a `keyframes` count. For
+example, setting opacity `blend` to `"Screen"` returns
+`{"keyframes": 0, "param": "blend", "value": 8}`. Zero means a successful static edit.
+An animated edit also returns the primary clip's `mediaTime` in ticks and reports the value
+written at that key. Clips edited together with `with` can have different media times.
+
+To change that key with `effects.setInterpolation`, reuse the same timeline `time` (ticks),
+`seconds`, `frame` or `timecode` as in `effects.setParam`. Alternatively, pass the returned
+`mediaTime`, which takes precedence. For a clip placed at 10 seconds with its source starting
+at zero and playing at normal speed, `seconds: 11` refers to the key one second into the source.
+Putting the timeline ticks for 11 seconds in `mediaTime` would target a different key.
+For the batch form, each entry in `keyframes` takes its **media** ticks in `time`.
 
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
