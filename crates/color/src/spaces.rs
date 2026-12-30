@@ -467,6 +467,21 @@ mod tests {
     }
 
     #[test]
+    fn camera_primaries_survive_conversion_to_rec709() {
+        // A forward and inverse pair can round-trip even if both fall back to
+        // identity. Recover each primary's xy through the destination matrix.
+        for camera in [Gamut::SGamut3Cine, Gamut::SGamut3, Gamut::VGamut, Gamut::CinemaGamut, Gamut::Awg3, Gamut::Awg4, Gamut::DGamut, Gamut::FGamutC] {
+            let to_709 = gamut_matrix(camera, Gamut::Bt709);
+            let to_xyz = mul(&Gamut::Bt709.to_xyz(), &to_709);
+            for (channel, [expected_x, expected_y]) in camera.primaries().into_iter().enumerate() {
+                let [x, y, z] = to_xyz.map(|row| row[channel]);
+                let sum = x + y + z;
+                assert!((x / sum - expected_x).abs() < 1e-9 && (y / sum - expected_y).abs() < 1e-9, "{camera:?} primary {channel}");
+            }
+        }
+    }
+
+    #[test]
     fn ids_parse() {
         for c in ColorSpace::ALL {
             assert_eq!(ColorSpace::parse(c.id()), Some(c));

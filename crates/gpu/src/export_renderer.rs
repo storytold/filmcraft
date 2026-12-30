@@ -88,26 +88,49 @@ fn device_failed() -> bool {
     DEVICE_FAILED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// What [`ExportRenderer::render_gpu_rgba8`] hands back for one frame.
+pub enum ExportPicture {
+    /// The finished picture as its own RGBA8 texture on the export device.
+    Resident { device: wgpu::Device, queue: wgpu::Queue, texture: wgpu::Texture },
+    /// A frame the planner rendered on the CPU as one image, already as opaque 8-bit sRGB RGBA
+    /// (`width`, `height`, pixels), so the caller does not render it a second time.
+    Host(usize, usize, Vec<u8>),
+}
+
 pub struct ExportRenderer {
     _instance: wgpu::Instance,
-    #[expect(dead_code, reason = "kept for future frame-accuracy flows (readback fences)")]
     device: wgpu::Device,
-    #[expect(dead_code, reason = "kept for future frame-accuracy flows (readback fences)")]
     queue: wgpu::Queue,
+    shared_with_encoder: bool,
     compositor: GpuCompositor,
 }
 
 impl ExportRenderer {
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
-    /// wgpu backend.
+    /// wgpu backend. The device is shared by the whole process and opened by whichever
+    /// constructor runs first: a process that hands frames to a hardware encoder must call
+    /// [`new_with_shared_device`](Self::new_with_shared_device) before any `new()`, or the
+    /// device is opened without that interoperability and stays so.
     pub fn new() -> Option<Self> {
-        // `None` is kept too: a machine without an adapter does not search again on every export
-        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
-        let (instance, device, queue) = SHARED
+        Self::open(None)
+    }
+
+    /// Let the caller try opening the export device with hardware encoder interoperability.
+    /// If that fails, the same adapter is opened normally and exports use host pixels. Only the
+    /// first constructor call of the process opens the device; when `new()` ran first, the
+    /// device is already open without the interoperability, and a warning says so.
+    pub fn new_with_shared_device(open: fn(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
+        Self::open(Some(open))
+    }
+
+    fn open(open: Option<fn(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>>) -> Option<Self> {
+        // `None` is kept too: a machine without an adapter does not search again on every export.
+        // The last field says whether the call that opened the device offered an opener.
+        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue, bool, bool)>> = std::sync::OnceLock::new();
+        let (instance, device, queue, shared_with_encoder, offered) = SHARED
             .get_or_init(|| {
-                // A build without a wgpu backend for this platform (`cargo build -p filmcraft-cli`
-                // alone: this crate asks for none) has no GPU to offer, and `Instance::default()`
-                // panics there.
+                // This crate selects no backend itself. A caller that enables none has no GPU
+                // to offer, and `Instance::default()` panics there.
                 if wgpu::Instance::enabled_backend_features().is_empty() {
                     return None;
                 }
@@ -128,20 +151,29 @@ impl ExportRenderer {
                 let adapter = crate::adapter::pick(&adapters, None, power_preference).ok()?;
                 log::info!("export rendering on {} ({:?})", adapter.get_info().name, adapter.get_info().backend);
                 let desc = wgpu::DeviceDescriptor { required_features: crate::optional_features(&adapter), ..Default::default() };
-                let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+                let (device, queue, shared_with_encoder) = match open.and_then(|open| open(&adapter, &desc)) {
+                    Some((device, queue)) => (device, queue, true),
+                    None => {
+                        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+                        (device, queue, false)
+                    }
+                };
                 // wgpu's default handler panics on a validation or out-of-memory error; log it and
                 // send the remaining frames to the CPU instead.
                 device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| mark_device_failed(&format!("GPU error: {e}"))));
                 device.set_device_lost_callback(|reason, msg| mark_device_failed(&format!("GPU device lost ({reason:?}): {msg}")));
-                Some((instance, device, queue))
+                Some((instance, device, queue, shared_with_encoder, open.is_some()))
             })
             .as_ref()?
             .clone();
+        if open.is_some() && !offered {
+            log::warn!("the export device was opened before the encoder's opener was offered, so frames go to the encoder through host memory");
+        }
         if device_failed() {
             return None;
         }
         let compositor = GpuCompositor::new(&device, &queue);
-        Some(Self { _instance: instance, device, queue, compositor })
+        Some(Self { _instance: instance, device, queue, shared_with_encoder, compositor })
     }
 
     /// What this renderer's device runs: frames are planned with it, here and by the export
@@ -205,6 +237,34 @@ impl ExportRenderer {
             }
         }
     }
+
+    /// Resolve an eligible SDR frame into its own RGBA8 texture without mapping it to the CPU.
+    /// The resolve is submitted before returning. Later work on `queue` can consume the texture
+    /// in submission order, even while the renderer starts the next frame. A frame the planner
+    /// already rendered on the CPU (a plan that fell back to one image) comes back as that
+    /// picture's host pixels, the same bytes [`render_rgba8`](Self::render_rgba8) gives, so the
+    /// frame is not rendered twice.
+    pub fn render_gpu_rgba8(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<ExportPicture> {
+        if !self.shared_with_encoder || device_failed() {
+            return None;
+        }
+        let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
+        if let FramePlan::Image(img) = &plan {
+            return Some(ExportPicture::Host(img.w, img.h, img.over_black_rgba8()));
+        }
+        let prep = prepare_with(&plan, self.compositor.uploads_raw_16bit());
+        let texture = self.compositor.render_export_rgba8_texture(&plan, Some(&prep))?;
+        if device_failed() {
+            return None;
+        }
+        timing::add_frame();
+        Some(ExportPicture::Resident { device: self.device.clone(), queue: self.queue.clone(), texture })
+    }
+
+    /// Read the earlier resolve, if the selected encoder declines the resident texture.
+    pub fn read_rgba8_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Option<Vec<u8>> {
+        crate::read_rgba8_texture(device, queue, texture).map(|(_, _, rgba)| rgba)
+    }
 }
 
 #[cfg(test)]
@@ -247,7 +307,9 @@ mod tests {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 })),
                 None,
             )
@@ -326,6 +388,23 @@ mod tests {
         assert_parity(&cpu, &gpu, "solid");
     }
 
+    #[test]
+    fn resident_resolve_survives_the_next_frame_at_the_same_size() {
+        let Some(mut renderer) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (resident export texture): no adapter");
+            return;
+        };
+        let (first, first_seq, first_sources) = project(false);
+        let (second, second_seq, second_sources) = project(true);
+        let options = RenderOptions::default();
+        let (_, _, expected) = renderer.render_rgba8(&first, first_seq, Tick::ZERO, options, &first_sources).unwrap();
+        let plan = plan_frame(&first, first_seq, Tick::ZERO, options, renderer.caps(), &first_sources);
+        let texture = renderer.compositor.render_export_rgba8_texture(&plan, None).unwrap();
+        let (_, _, next) = renderer.render_rgba8(&second, second_seq, Tick::ZERO, options, &second_sources).unwrap();
+        assert_ne!(expected, next, "the second render must change the resolved pixels");
+        assert_eq!(ExportRenderer::read_rgba8_texture(&renderer.device, &renderer.queue, &texture).unwrap(), expected);
+    }
+
     /// Without an effect stage the renderer says so (`DeviceCaps::NONE`): the export renders a
     /// frame with an adjustment layer on its own thread (`is_cpu_frame`) instead of taking this
     /// renderer, and a frame planned for it holds no adjustment step to composite on the CPU here.
@@ -362,6 +441,34 @@ mod tests {
         assert_eq!((r.compositor.gpu_adjustments, r.compositor.cpu_adjustments), counts, "no adjustment step reached the compositor");
     }
 
+    /// A frame planned as one CPU image comes back from `render_gpu_rgba8` as its host pixels (what
+    /// `render_rgba8` returns), so the export that asked does not render it a second time.
+    #[test]
+    fn a_cpu_planned_frame_comes_back_as_host_pixels_from_the_resident_route() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu export cpu plan): no adapter");
+            return;
+        };
+        let (p, seq, m) = project(false);
+        let mut p = Arc::unwrap_or_clone(p);
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate, duration: rate.tick_of(24) }, None);
+        let mut ti = p.make_track_item(a, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.param_mut("brightness").unwrap().value = filmcraft_project::ParamValue::Float(25.0);
+        ti.effects.insert(0, e);
+        p.sequence_mut(seq).unwrap().video_tracks[1].items.push(ti);
+        // no effect stage: the planner draws the whole frame on the CPU
+        r.compositor.fx = None;
+        r.shared_with_encoder = true;
+        let (t, opts) = (Tick::ZERO, RenderOptions::default());
+        let expected = filmcraft_render::render_sequence(&p, seq, t, opts, &m).over_black_rgba8();
+        let Some(ExportPicture::Host(w, h, rgba)) = r.render_gpu_rgba8(&p, seq, t, opts, &m) else {
+            panic!("the CPU image the frame was planned as");
+        };
+        assert_eq!((w, h, rgba), (320, 180, expected));
+    }
+
     /// `g` as a media item of `p`, its source in `m`.
     fn media_item(p: &mut Project, m: &mut SourceMap, g: GeneratorSource) -> ItemId {
         let info = g.info().clone();
@@ -374,7 +481,9 @@ mod tests {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         };
         let item = p.add_item(&info.name, Label::Iris, ItemKind::Media(Box::new(media)), None);
         m.0.insert(item, Arc::new(g));
@@ -605,7 +714,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             };
             let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
             m.0.insert(item, Arc::new(g));
@@ -646,6 +757,95 @@ mod tests {
         // Film Dissolve has no GPU stage: the whole frame stays a CPU image
         p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0].effect = filmcraft_project::find_effect("film_dissolve").unwrap().instance();
         assert!(filmcraft_render::plan::is_cpu_frame(&p, seq, rate.tick_of(24), opts, r.caps()));
+    }
+
+    #[test]
+    fn halftone_wipe_exports_on_the_gpu_with_clip_alpha_effects_and_blends() {
+        use filmcraft_geom::Vec2;
+        use filmcraft_project::mask::{Mask, MaskPath};
+        use filmcraft_project::multicam::MulticamSel;
+        use filmcraft_project::{ParamValue, Transition, TransitionId};
+        use filmcraft_render::blend::Blend;
+
+        let Some(mut r) = ExportRenderer::new() else {
+            assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required GPU test could not initialize the export renderer");
+            eprintln!("SKIPPED (GPU Halftone Wipe): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut project = Project::new("halftone");
+        let mut media = SourceMap::default();
+        let seq = project.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 2, 0, None);
+        let matte = |color| GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, rate.tick_of(48));
+        let background = media_item(&mut project, &mut media, matte([0.24, 0.72, 0.31, 0.62]));
+        let a = media_item(&mut project, &mut media, matte([0.9, 0.3, 0.14, 0.75]));
+        let b_source = media_item(&mut project, &mut media, matte([0.12, 0.33, 0.94, 0.85]));
+        put(&mut project, seq, 0, background, 0, 48);
+        let a = put(&mut project, seq, 1, a, 0, 24);
+        let b = put(&mut project, seq, 1, b_source, 24, 24);
+        set_param(&mut project, seq, b, "opacity", "opacity", 75.0);
+        let incoming = project.sequence_mut(seq).unwrap().find_item_mut(b).unwrap().1;
+        let mut proc_amp = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        proc_amp.param_mut("brightness").unwrap().value = ParamValue::Float(12.0);
+        incoming.effects.insert(0, proc_amp);
+        let outgoing = project.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1;
+        outgoing.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+        outgoing.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(176.0, 100.0));
+
+        let graphic = project.add_item("Off-canvas graphic", Label::Iris, ItemKind::Graphic { width: 320, height: 180, rate }, None);
+        let multicam = project.new_sequence("Angle", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        put(&mut project, multicam, 0, b_source, 0, 48);
+        let mut effect = filmcraft_project::find_effect("halftone_wipe").unwrap().instance();
+        effect.param_mut("dot_spacing").unwrap().value = ParamValue::Float(46.0);
+        effect.param_mut("feather").unwrap().value = ParamValue::Float(5.0);
+        let cases = [
+            (false, 1.0, Some(b), 18, 12, None),
+            (true, 0.5, Some(b), 18, 12, None),
+            (false, 1.0, None, 18, 6, None),
+            (false, 1.0, Some(b), 18, 12, Some(graphic)),
+            (false, 1.0, Some(b), 18, 12, Some(multicam)),
+        ];
+        for (reverse, scale, to, start, length, replacement) in cases {
+            if let Some(item) = replacement {
+                let incoming = project.sequence_mut(seq).unwrap().find_item_mut(b).unwrap().1;
+                incoming.item = item;
+                incoming.effects.retain(|e| e.def().is_some_and(|def| def.intrinsic));
+                if item == graphic {
+                    incoming.effects.push(filmcraft_project::graphic::new_shape_layer(0, Vec2::new(700.0, 500.0), Vec2::new(60.0, 40.0), vec![]));
+                } else {
+                    incoming.multicam = Some(MulticamSel { enabled: true, angle: 0 });
+                    let mut mask = Mask::new("Left half", MaskPath::rect(0.0, 0.0, 160.0, 180.0));
+                    mask.feather.value = ParamValue::Float(0.0);
+                    incoming.effect_mut("opacity").unwrap().masks.push(mask);
+                }
+            }
+            project.sequence_mut(seq).unwrap().video_tracks[1].transitions = vec![Transition {
+                id: TransitionId(1),
+                effect: effect.clone(),
+                start: rate.tick_of(start),
+                duration: rate.tick_of(length),
+                from: Some(a),
+                to,
+                align: Default::default(),
+                reverse,
+            }];
+            let opts = RenderOptions { scale, ..Default::default() };
+            for f in [start + 1, start + length / 2, start + length - 1] {
+                let t = rate.tick_of(f);
+                let case = format!("Halftone Wipe reverse={reverse} scale={scale} to={to:?} replacement={replacement:?} frame={f}");
+                assert!(!filmcraft_render::plan::is_cpu_frame(&project, seq, t, opts, r.caps()), "{case}: selected the GPU renderer");
+                let before = (r.compositor.gpu_transitions, r.compositor.cpu_transitions);
+                let cpu = filmcraft_render::render_sequence(&project, seq, t, opts, &media);
+                let gpu = r.render(&project, seq, t, opts, &media).expect("floating-point GPU frame");
+                assert_eq!((r.compositor.gpu_transitions, r.compositor.cpu_transitions), (before.0 + 1, before.1), "{case}: GPU transition draw");
+                assert_parity(&cpu, &gpu, &case);
+                assert_alpha_parity(&cpu, &gpu, &case);
+                let (w, h, rgba8) = r.render_rgba8(&project, seq, t, opts, &media).expect("RGBA8 GPU frame");
+                assert_eq!((r.compositor.gpu_transitions, r.compositor.cpu_transitions), (before.0 + 2, before.1), "{case}: GPU RGBA8 transition draw");
+                assert_eq!((w, h), (gpu.w, gpu.h));
+                assert_eq!(rgba8, gpu.over_black_rgba8(), "{case}: RGBA8 output agrees with the float frame");
+            }
+        }
     }
 
     #[test]
@@ -701,7 +901,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
