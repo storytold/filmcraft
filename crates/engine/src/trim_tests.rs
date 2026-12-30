@@ -3,6 +3,252 @@
 use super::*;
 use serde_json::json;
 
+/// Two adjacent linked A/V clips with handles on both sides of their cut.
+fn linked_cut() -> (Session, [(ClipId, ClipId); 2]) {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Linked trim", "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    for n in 0..2 {
+        s.execute("timeline.place", json!({"item": item.0, "frame": 48 * n, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(48).0})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    let clips = [0, 1].map(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id));
+    (s, clips)
+}
+
+#[test]
+fn shortened_fades_leave_the_neighbour_or_gap_visible_and_undo_together() {
+    use filmcraft_project::{Transition, TransitionId};
+    use filmcraft_render::{RenderOptions, plan};
+
+    for ripple in [true, false] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Fade routing", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        for (frame, color) in [(0, "#ff0000"), (8, "#00ff00")] {
+            let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": color})).unwrap()["item"].as_u64().unwrap();
+            s.execute("timeline.place", json!({"item": matte, "track": "V1", "frame": frame, "duration": rate.tick_of(8).0})).unwrap();
+        }
+        let track = &s.active_sequence().unwrap().video_tracks[0];
+        let (track, red, green) = (track.id, track.items[0].id, track.items[1].id);
+        s.edit_sequence("Add fade", |seq, ctx, _| {
+            filmcraft_edit::add_transition(
+                seq,
+                track,
+                Transition {
+                    id: TransitionId(0),
+                    effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+                    start: Tick::ZERO,
+                    duration: rate.tick_of(6),
+                    from: None,
+                    to: Some(red),
+                    align: Default::default(),
+                    reverse: false,
+                },
+                ctx,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let rgb = |s: &Session, frame| -> [u8; 3] {
+            let plan = plan::plan_frame(
+                &s.project,
+                s.state.active_sequence.unwrap(),
+                rate.tick_of(frame),
+                RenderOptions::default(),
+                plan::DeviceCaps::ALL,
+                &s.media.provider(s.project.clone(), s.services.clone()),
+            );
+            let image = plan::execute_cpu(&plan);
+            let center = 4 * (image.w * (image.h / 2) + image.w / 2);
+            image.over_black_rgba8()[center..center + 3].try_into().unwrap()
+        };
+        let green_rgb = rgb(&s, 8);
+        assert!(green_rgb[1] > 200 && green_rgb[0] < 10, "the neighbour must render green: {green_rgb:?}");
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        if ripple {
+            s.execute("timeline.trim", json!({"clip": red.0, "edge": "out", "mode": "ripple", "deltaFrames": -5})).unwrap();
+        } else {
+            s.execute("timeline.rateStretch", json!({"clip": red.0, "edge": "out", "deltaFrames": -5})).unwrap();
+        }
+        let seq = s.active_sequence().unwrap();
+        assert_eq!(seq.find_item(red).unwrap().1.end(), rate.tick_of(3));
+        assert_eq!(seq.find_item(green).unwrap().1.start, rate.tick_of(if ripple { 3 } else { 8 }));
+        assert_eq!(rgb(&s, 3), if ripple { green_rgb } else { [0; 3] }, "first frame outside the shortened clip, ripple={ripple}");
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+
+/// #3085: selecting either side of a picture cut also selects its linked sound edge.
+#[test]
+fn linked_edit_point_selection_and_shift_toggle() {
+    for kind in ["trim", "ripple", "roll"] {
+        for edge in ["in", "out"] {
+            let (mut s, clips) = linked_cut();
+            let (video, audio) = clips[usize::from(edge == "in")];
+            let p = json!({"clip": video.0, "edge": edge, "kind": kind});
+            s.execute("trim.selectEditPoint", p.clone()).unwrap();
+            assert_eq!(s.state.edit_points.iter().map(|e| e.clip).collect::<Vec<_>>(), vec![video, audio], "{kind} {edge}");
+            s.execute("trim.selectEditPoint", json!({"clip": audio.0, "edge": edge, "kind": kind, "add": true})).unwrap();
+            assert!(s.state.edit_points.is_empty(), "Shift-click removes the linked group");
+            s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+            s.execute("trim.selectEditPoint", p).unwrap();
+            assert_eq!(s.state.edit_points.len(), 1);
+        }
+    }
+}
+
+/// #3085: Trim Monitor rolls picture and sound once, with one undo/redo step.
+#[test]
+fn trim_mode_roll_moves_linked_audio_once() {
+    for edge in ["in", "out"] {
+        let (mut s, clips) = linked_cut();
+        let selected = clips[usize::from(edge == "in")].0;
+        s.execute("trim.selectEditPoint", json!({"clip": selected.0, "edge": edge, "kind": "roll"})).unwrap();
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        s.execute("trim.nudge", json!({"frames": 3})).unwrap();
+        let q = s.active_sequence().unwrap();
+        for clip in [clips[0].0, clips[0].1] {
+            assert_eq!(q.find_item(clip).unwrap().1.end(), s.sequence_rate().tick_of(51));
+        }
+        for clip in [clips[1].0, clips[1].1] {
+            assert_eq!(q.find_item(clip).unwrap().1.start, s.sequence_rate().tick_of(51));
+        }
+        assert_eq!(s.history.undo.len(), undo + 1);
+        let after = s.project.clone();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(*s.project, *after);
+    }
+}
+
+/// Explicitly selected partners must not run the same linked trim twice, including ripple shifts.
+#[test]
+fn selected_linked_regular_and_ripple_edges_move_once() {
+    for kind in ["trim", "ripple"] {
+        for out in [false, true] {
+            let (mut s, clips) = linked_cut();
+            let pair = clips[usize::from(!out)];
+            s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+            for (n, clip) in [pair.0, pair.1].into_iter().enumerate() {
+                s.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": if out { "out" } else { "in" }, "kind": kind, "add": n != 0})).unwrap();
+            }
+            s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+            let before = s.project.clone();
+            s.execute("trim.nudge", json!({"frames": if out { -3 } else { 3 }})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let f = |n| s.sequence_rate().tick_of(n);
+            for clip in [pair.0, pair.1] {
+                let it = q.find_item(clip).unwrap().1;
+                let expected = if out {
+                    (0, 45)
+                } else if kind == "ripple" {
+                    (48, 93)
+                } else {
+                    (51, 96)
+                };
+                assert_eq!((it.start, it.end()), (f(expected.0), f(expected.1)), "{kind} out={out}");
+            }
+            if out {
+                for clip in [clips[1].0, clips[1].1] {
+                    assert_eq!(q.find_item(clip).unwrap().1.start, f(if kind == "ripple" { 45 } else { 48 }), "{kind}");
+                }
+            }
+            let after = s.project.clone();
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(*s.project, *before);
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(*s.project, *after);
+        }
+    }
+}
+
+/// Nearest-edge selection follows links even when only the video track is targeted, without
+/// duplicating the sound when it is targeted too. Dynamic trimming uses the same grouped edit.
+#[test]
+fn nearest_linked_roll_and_dynamic_trim() {
+    let (mut s, clips) = linked_cut();
+    let rate = s.sequence_rate();
+    s.execute("timeline.setTargeting", json!({"track": "A1", "targeted": false})).unwrap();
+    s.execute("playhead.set", json!({"frame": 48})).unwrap();
+    s.execute("trim.selectNearest", json!({"kind": "roll"})).unwrap();
+    assert_eq!(s.state.edit_points.len(), 2);
+    assert!(s.state.edit_points.iter().any(|e| e.clip == clips[0].1));
+    s.execute("timeline.setTargeting", json!({"track": "A1", "targeted": true})).unwrap();
+    s.execute("trim.selectNearest", json!({"kind": "roll"})).unwrap();
+    assert_eq!(s.state.edit_points.len(), 2);
+    let before = s.project.clone();
+    s.execute("trim.shuttle", json!({"direction": "forward", "clock": 0.0})).unwrap();
+    s.execute("trim.shuttleStop", json!({"clock": 0.25})).unwrap();
+    let expected = rate.tick_of(48 + frames(&s, 0.25));
+    for clip in [clips[0].0, clips[0].1] {
+        assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.end(), expected);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before);
+}
+
+/// The shorter audio handle limits the picture too; separately applying the two cuts desyncs them.
+#[test]
+fn linked_trim_roll_uses_the_shortest_handle() {
+    let (mut s, clips) = linked_cut();
+    let rate = s.sequence_rate();
+    s.edit_sequence("Short audio handle", |q, _, _| {
+        q.find_item_mut(clips[1].1).unwrap().1.source_in = rate.tick_of(2);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("trim.selectEditPoint", json!({"clip": clips[0].0.0, "edge": "out", "kind": "roll"})).unwrap();
+    s.execute("trim.nudge", json!({"frames": -10})).unwrap();
+    for clip in [clips[0].0, clips[0].1] {
+        assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.end(), rate.tick_of(46));
+    }
+}
+
+/// Locked partners are neither selected nor changed; directly trimming a locked primary fails.
+#[test]
+fn linked_trim_respects_locked_tracks() {
+    for kind in ["trim", "ripple", "roll"] {
+        let (mut s, clips) = linked_cut();
+        s.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
+        s.execute("trim.selectEditPoint", json!({"clip": clips[0].0.0, "edge": "out", "kind": kind})).unwrap();
+        assert_eq!(s.state.edit_points.len(), 1);
+        let audio = s.active_sequence().unwrap().audio_tracks[0].clone();
+        s.execute("trim.nudge", json!({"frames": -3})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().audio_tracks[0], audio);
+        s.execute("trim.selectEditPoint", json!({"clip": clips[0].1.0, "edge": "out", "kind": kind})).unwrap();
+        let before = s.project.clone();
+        assert!(s.execute("trim.nudge", json!({"frames": -3})).is_err());
+        assert_eq!(*s.project, *before);
+    }
+}
+
+/// A split audio cut stays separate from a picture roll; linked selection off also edits one cut.
+#[test]
+fn split_or_disabled_linked_roll_leaves_audio_alone() {
+    for split in [false, true] {
+        let (mut s, clips) = linked_cut();
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        if split {
+            s.execute("timeline.roll", json!({"left": clips[0].1.0, "right": clips[1].1.0, "deltaFrames": -4})).unwrap();
+            s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+        }
+        let audio = s.active_sequence().unwrap().audio_tracks[0].clone();
+        s.execute("trim.selectEditPoint", json!({"clip": clips[0].0.0, "edge": "out", "kind": "roll"})).unwrap();
+        assert_eq!(s.state.edit_points.len(), 1);
+        s.execute("trim.nudge", json!({"frames": 3})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().audio_tracks[0], audio);
+        assert_eq!(s.active_sequence().unwrap().find_item(clips[0].0).unwrap().1.end(), s.sequence_rate().tick_of(51));
+    }
+}
+
 fn demo() -> Session {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
@@ -122,6 +368,30 @@ fn dynamic_ripple_backward_shortens_and_stops_at_a_limit() {
     assert_eq!(v1_end(&s), dur0);
 }
 
+/// Each trim's undo step records its trim kind's id, which gives its History icon: from a Trim
+/// Monitor nudge, a dynamic trim and a direct `timeline.trim`.
+#[test]
+fn trim_steps_record_their_trim_kind() {
+    let last = |s: &Session| s.history.undo.last().and_then(|h| h.2.clone());
+    for (kind, origin) in [("ripple", crate::trim::RIPPLE_TRIM_ORIGIN), ("roll", "timeline.roll"), ("trim", "timeline.trim")] {
+        let mut s = demo();
+        select_first_cut(&mut s, kind);
+        s.execute("trim.nudge", json!({"frames": -2})).unwrap();
+        assert_eq!(last(&s).as_deref(), Some(origin), "{kind} nudge");
+        s.execute("trim.shuttle", json!({"direction": "reverse", "clock": 0.0})).unwrap();
+        s.execute("trim.tick", json!({"clock": 0.25})).unwrap();
+        assert_eq!(s.execute("trim.shuttleStop", json!({})).unwrap()["committed"], json!(true));
+        assert_eq!(last(&s).as_deref(), Some(origin), "{kind} dynamic trim");
+    }
+    let mut s = demo();
+    let clip = v1(&s)[0].0;
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "ripple", "deltaFrames": -2})).unwrap();
+    assert_eq!(last(&s).as_deref(), Some(crate::trim::RIPPLE_TRIM_ORIGIN), "a ripple drag");
+    assert_eq!(s.command_origin, None, "the ripple id is not left behind");
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": -2})).unwrap();
+    assert_eq!(last(&s).as_deref(), Some("timeline.trim"), "a regular drag");
+}
+
 #[test]
 fn another_command_commits_first_and_cancel_restores() {
     let mut s = demo();
@@ -206,9 +476,10 @@ fn trim_monitor_sides_and_shift_counters() {
     assert_eq!(s.execute("trim.monitor", json!({})).unwrap()["inShift"], json!(0));
     // Apply Default Transitions to Selection at the edit point
     let r = s.execute("trim.applyDefaultTransition", json!({})).unwrap();
-    assert_eq!(r["transitions"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["transitions"].as_array().unwrap().len(), 2, "picture and linked sound: {r}");
     let seq = s.execute("sequence.inspect", json!({})).unwrap();
     assert!(!seq["video"][0]["transitions"].as_array().unwrap().is_empty());
+    assert!(!seq["audio"][0]["transitions"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -281,4 +552,60 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let small = s.sequence_rate().frame_duration();
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
+}
+
+#[test]
+fn standalone_audio_timeline_trim_preserves_sample_handles() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Audio trim", "fps": 24.0, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let sample = filmcraft_time::TICKS_PER_SECOND / 48_000;
+    let sound_only = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let with_picture = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let media_end = rate.tick_of(10) + Tick(100 * sample);
+    std::sync::Arc::make_mut(&mut s.project).item_mut(sound_only).unwrap().as_media_mut().unwrap().info.duration = media_end;
+
+    // Standalone audio clip placed on A1 at frame 0, 10 frames long (100 samples of tail left)
+    s.execute("timeline.place", json!({"item": sound_only.0, "frame": 0, "duration": rate.tick_of(10).0})).unwrap();
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let r = s.execute("timeline.trim", json!({"clip": audio.0, "edge": "out", "mode": "regular", "delta": sample})).unwrap();
+    assert_eq!(r["delta"], json!(sample));
+    assert_eq!(s.active_sequence().unwrap().find_item(audio).unwrap().1.duration, rate.tick_of(10) + Tick(sample));
+    let rem = commands::trim_delta(&s, audio, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, rate.tick_of(10)).unwrap();
+    assert_eq!(rem, Tick(99 * sample));
+
+    // Linked A/V pair where audio has 100 samples left past Out while video has plenty
+    s.execute("timeline.place", json!({"item": with_picture.0, "frame": 30, "duration": rate.tick_of(10).0})).unwrap();
+    let seq_id = s.state.active_sequence.unwrap();
+    let (v_clip, a_clip) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[1].id)
+    };
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().find_item_mut(a_clip).unwrap().1.item = sound_only;
+
+    let preview = commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, rate.tick_of(5)).unwrap();
+    assert_eq!(preview, Tick::ZERO, "linked picture stays on frame grid");
+    let linked = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "deltaFrames": 5})).unwrap();
+    assert_eq!(linked["delta"], json!(0));
+
+    let exact = Tick(100 * sample);
+    assert_eq!(
+        commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact).unwrap(),
+        Tick::ZERO,
+        "exact sub-frame audio media boundary aligns to video frame grid"
+    );
+    assert_eq!(commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact + Tick(1)).unwrap(), Tick::ZERO);
+    let exact_regular = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "delta": exact.0})).unwrap();
+    assert_eq!(exact_regular["delta"], json!(0));
+    assert_eq!(commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Ripple, exact).unwrap(), Tick::ZERO);
+    let exact_ripple = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "ripple", "delta": exact.0})).unwrap();
+    assert_eq!(exact_ripple["delta"], json!(0));
+    assert_eq!(
+        commands::trim_delta_linked(&s, a_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact, false).unwrap(),
+        exact,
+        "unlinked audio keeps exact-tick media boundary"
+    );
+
+    let unlinked = s.execute("timeline.trim", json!({"clip": a_clip.0, "edge": "out", "mode": "regular", "delta": sample, "linked": false})).unwrap();
+    assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
 }

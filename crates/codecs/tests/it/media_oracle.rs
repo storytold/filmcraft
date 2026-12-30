@@ -1,8 +1,9 @@
 //! Image sequences, stills and Broadcast WAV against ffmpeg: ffmpeg writes numbered stills (PNG,
 //! JPEG, TIFF, BMP, WebP when available, Targa, DPX), single Targa / DPX stills in every layout it
 //! has, and BWF files; our frames must equal ffmpeg's decode of the same files (lossless formats
-//! exactly, JPEG within a few levels, high bit depths within one 8-bit step), and the BWF
-//! TimeReference must give the start timecode.
+//! exactly, JPEG within a few levels, high bit depths within one 8-bit step; the one exception is
+//! 5-bit-per-channel Targa, where ffmpeg's 5-bit value is compared after scaling it the way
+//! craft-tga does), and the BWF TimeReference must give the start timecode.
 
 use crate::common;
 
@@ -124,7 +125,9 @@ fn targa_and_dpx_sequences_exact() {
 
 /// One `ext` still in `pix_fmt` (95 × 63, so scan lines need padding; translucent when the format
 /// has alpha) opened like an imported file must match ffmpeg's RGBA decode within `tol` (exactly
-/// when `tol` is 0).
+/// when `tol` is 0). The exception is `rgb555le`: ffmpeg widens a 5-bit channel by repeating its
+/// top bits, so the expected value there is ffmpeg's 5-bit value scaled as `c * 255 / 31`, which is
+/// how craft-tga reads it.
 fn still_matches(ff: &Path, ext: &str, pix_fmt: &str, extra: &[&str], tol: u8) {
     let name = format!("still_{pix_fmt}{}.{ext}", extra.join(""));
     let alpha = if pix_fmt.contains('a') && pix_fmt != "pal8" { ",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='X*2+Y'" } else { "" };
@@ -146,6 +149,14 @@ fn still_matches(ff: &Path, ext: &str, pix_fmt: &str, extra: &[&str], tol: u8) {
     } else {
         let wide = ffmpeg_out(ff, &["-i", f.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgba64le", "-"]);
         wide.as_chunks::<2>().0.iter().map(|c| ((u32::from(u16::from_le_bytes(*c)) * 255 + 32767) / 65535) as u8).collect()
+    };
+    // ffmpeg widens a 5-bit channel by repeating its top bits; craft-tga scales it as c * 255 / 31,
+    // as Pillow does, so the expected colour is ffmpeg's 5-bit value scaled that way.
+    let want: Vec<u8> = if pix_fmt == "rgb555le" {
+        let scale = |v: u8| (u16::from(v >> 3) * 255 / 31) as u8;
+        want.as_chunks::<4>().0.iter().flat_map(|p| [scale(p[0]), scale(p[1]), scale(p[2]), p[3]]).collect()
+    } else {
+        want
     };
     assert_eq!(ours.len(), want.len(), "{name}");
     let d = ours.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();

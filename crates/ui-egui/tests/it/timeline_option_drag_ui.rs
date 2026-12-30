@@ -1,59 +1,14 @@
 //! Option-drag of a timeline clip copies it (Premiere): the original stays, a copy lands where
 //! the pointer lets go and is selected; a plain drag still moves.
 
-use std::sync::mpsc::{Sender, channel};
+use crate::support::{Drive, Launch, driver};
+use serde_json::json;
 
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
-
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+driver!(Driver);
 
 impl Driver {
-    fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
     fn rect(&mut self, id: &str) -> [f64; 4] {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element {id}")).clone();
-        let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        [r[0], r[1], r[2], r[3]]
+        self.expect_rect(id)
     }
 }
 
@@ -133,5 +88,42 @@ fn option_drag_preserves_an_already_selected_linked_group() {
         }
         d.exec("edit.undo", json!({}));
         assert_eq!(*d.harness.state().session.project, *before, "one undo removes the group copy");
+    }
+}
+
+#[test]
+fn dragging_after_frame_hold_with_repeated_clip_arguments_edits_once() {
+    for copy in [false, true] {
+        let mut d = Driver::demo();
+        let original = d.harness.state().session.active_sequence().unwrap().video_tracks[1].items[0].clone();
+        d.exec("clip.frameHold", json!({"clips": [original.id.0, original.id.0], "time": original.start.0}));
+        let before = d.harness.state().session.project.clone();
+        let undo = d.harness.state().session.history.undo.len();
+        let n = clip_count(&mut d);
+        let r = d.rect(&format!("timeline.clip.{}", original.id.0));
+        let (x, y) = (r[0] + 10.0, r[1] + r[3] / 2.0);
+        d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 240.0, "y": y}, "steps": 12, "modifiers": {"alt": copy}}));
+        d.frames(3);
+        let s = &d.harness.state().session;
+        let q = s.active_sequence().unwrap();
+        if copy {
+            assert_eq!(s.state.selection.len(), 1, "one selected clip produces one copy");
+            let copied = s.state.selection[0];
+            assert_ne!(copied, original.id);
+            assert!(q.find_item(copied).unwrap().1.start > original.start);
+            assert_eq!(q.find_item(original.id).unwrap().1.start, original.start);
+        } else {
+            assert!(q.find_item(original.id).unwrap().1.start > original.start, "a repeated selection must still drag");
+        }
+        let ids: Vec<_> = q.all_tracks().flat_map(|t| t.items.iter().map(|i| i.id)).collect();
+        assert_eq!(ids.len(), n + usize::from(copy));
+        assert_eq!(ids.iter().copied().collect::<std::collections::HashSet<_>>().len(), ids.len());
+        q.check().unwrap();
+        assert_eq!(s.history.undo.len(), undo + 1);
+        let after = s.project.clone();
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.harness.state().session.project, before);
+        d.exec("edit.redo", json!({}));
+        assert_eq!(d.harness.state().session.project, after);
     }
 }

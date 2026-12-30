@@ -16,12 +16,15 @@ fn roughness(x: &[f32], from: usize) -> f32 {
 #[test]
 fn matroska_audio_plays_without_holes() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    let cases: [(&str, u32, &[&str]); 5] = [
+    let cases: [(&str, u32, &[&str]); 7] = [
         ("tone_aac_48k.mkv", 48_000, &["-c:a", "aac", "-b:a", "160k"]),
         ("tone_aac_44k.mkv", 44_100, &["-c:a", "aac", "-b:a", "160k"]),
         ("tone_mp3_44k.mkv", 44_100, &["-c:a", "libmp3lame", "-b:a", "192k"]),
         ("tone_mp2_44k.mkv", 44_100, &["-c:a", "mp2", "-b:a", "192k"]),
         ("tone_ac3_44k.mkv", 44_100, &["-c:a", "ac3", "-b:a", "192k"]),
+        // Vorbis packets of 128 to 1024 samples (libvorbis's setup headers, short and long blocks)
+        ("tone_vorbis_48k.mkv", 48_000, &["-c:a", "libvorbis", "-b:a", "160k"]),
+        ("tone_vorbis_44k.mkv", 44_100, &["-c:a", "libvorbis", "-b:a", "160k"]),
     ];
     for (name, rate, codec) in cases {
         let input = format!("sine=frequency=440:sample_rate={rate}:duration=3");
@@ -78,7 +81,9 @@ fn noise(n: usize) -> Vec<f32> {
 /// #790: ffmpeg stores the encoder priming as `CodecDelay` (1024 samples = 21.333 ms for AAC at
 /// 48 kHz, 256 = 5.805 ms for AC-3 at 44.1 kHz, 1105 = 25.057 ms for MP3), and block timestamps to
 /// the millisecond. Taking the rounded delay as the start of the first packet played the whole
-/// track up to 16 samples late.
+/// track up to 16 samples late. libvorbis's first packet returns nothing: ffmpeg stamps it half its
+/// short block (128 samples) before the second and stores that as `CodecDelay`, at 96 kHz too,
+/// where two ticks of tolerance are more than those 128 samples.
 ///
 /// The strict check is version-independent: ffmpeg encodes a signal we generate, and our decode
 /// must line up with that signal to the sample (the stream's `CodecDelay` trimmed exactly). ffmpeg's
@@ -88,13 +93,15 @@ fn noise(n: usize) -> Vec<f32> {
 #[test]
 fn matroska_audio_is_sample_aligned_with_ffmpeg() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    let cases: [(&str, u32, &[&str]); 6] = [
+    let cases: [(&str, u32, &[&str]); 8] = [
         ("ref_aac_48k.mkv", 48_000, &["-c:a", "aac", "-b:a", "256k"]),
         ("ref_aac_44k.mkv", 44_100, &["-c:a", "aac", "-b:a", "256k"]),
         ("ref_ac3_44k.mkv", 44_100, &["-c:a", "ac3", "-b:a", "448k"]),
         ("ref_ac3_48k.mkv", 48_000, &["-c:a", "ac3", "-b:a", "448k"]),
         ("ref_eac3_48k.mkv", 48_000, &["-c:a", "eac3", "-b:a", "384k"]),
         ("ref_mp3_44k.mkv", 44_100, &["-c:a", "libmp3lame", "-b:a", "320k"]),
+        ("ref_vorbis_48k.mkv", 48_000, &["-c:a", "libvorbis", "-q:a", "8"]),
+        ("ref_vorbis_96k.mkv", 96_000, &["-c:a", "libvorbis", "-q:a", "8"]),
     ];
     for (name, rate, codec) in cases {
         let reference = noise(rate as usize * 2);
