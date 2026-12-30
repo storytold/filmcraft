@@ -2,7 +2,7 @@
 //! back, as one undo step.
 
 use filmcraft_project::ItemId;
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::Session;
@@ -133,6 +133,27 @@ fn a_new_sequence_takes_the_marked_part_of_every_clip() {
     assert_ne!(s.state.active_sequence, Some(nested));
     let length = s.sequence_rate().snap_nearest(last + rate.frame_duration() - first);
     assert_eq!(placed(&s), [(Tick::ZERO, first, length)]);
+}
+
+/// A still lasts Still Image Default Duration in a new sequence, whether it is the first clip or a later one, also
+/// where that is shorter than a frame at the still's own rate.
+#[test]
+fn a_still_is_as_long_first_in_a_new_sequence_as_after_another_clip() {
+    let (mut s, items) = three();
+    let (movie, still) = (items[0], items[1]);
+    let media = std::sync::Arc::make_mut(&mut s.project).item_mut(still).unwrap().as_media_mut().unwrap();
+    media.info.kind = filmcraft_media::MediaKind::Still;
+    media.info.audio_streams.clear();
+    media.info.video.as_mut().unwrap().frame_rate = FrameRate::new(25, 1);
+    s.prefs.timeline.still_image_unit = "frames".into();
+    s.prefs.timeline.still_image_duration = 1.0;
+    for list in [vec![still.0], vec![movie.0, still.0]] {
+        s.execute("file.newSequence", json!({"fromItems": list, "fps": 50})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let clip = q.video_tracks[0].items.last().unwrap();
+        assert_eq!(clip.item, still);
+        assert_eq!(clip.duration, FrameRate::new(50, 1).frame_duration(), "{list:?}: one frame of the sequence");
+    }
 }
 
 /// New Sequence From Clip on a subclip makes the sequence its movie makes: a subclip has no picture

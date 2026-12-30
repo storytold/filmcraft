@@ -2099,7 +2099,13 @@ fn build() -> Vec<CommandSpec> {
                 if let Some((&from, rest)) = from_ids.split_first() {
                     // its In/Out marks or subclip range, as for the items after it
                     let still = s.prefs.timeline.still_duration(s.sequence_rate());
-                    let range = crate::clip_ops::item_range(&s.project, from, still).ok_or_else(|| bad("file.newSequence", "no such item"))?;
+                    let mut range = crate::clip_ops::item_range(&s.project, from, still).ok_or_else(|| bad("file.newSequence", "no such item"))?;
+                    // `item_range` gives at least a frame at the item's own rate; a still without marks lasts the
+                    // default duration also where that is shorter, as `timeline.place` places it
+                    let unmarked_still = |m: &MediaClip| m.info.kind == filmcraft_media::MediaKind::Still && m.mark_in.is_none() && m.mark_out.is_none();
+                    if s.project.item(from).and_then(|i| i.as_media()).is_some_and(unmarked_still) {
+                        range = TimeRange::new(Tick::ZERO, still);
+                    }
                     let tg = s.targeting();
                     let ids = place_item(
                         s,
