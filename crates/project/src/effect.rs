@@ -100,6 +100,9 @@ impl EffectDef {
         if self.id == "light_leaks" {
             params.insert(REFERENCE_LIGHT_LEAKS.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "cineon_converter" {
+            params.insert(CINEON_DENSITY_GAMMA.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
@@ -138,6 +141,10 @@ pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
 /// Hidden flag for the procedural wash and streak model in Light Leaks (#6370).
 /// Instances saved without it retain their earlier noise-based render.
 pub const REFERENCE_LIGHT_LEAKS: &str = "reference_light_leaks";
+
+/// New Cineon converters apply gamma before subtracting the black level (#6373).
+/// Leaving this hidden flag absent preserves the curve in earlier projects and presets.
+pub const CINEON_DENSITY_GAMMA: &str = "cineon_density_gamma";
 
 /// Hidden flag that makes the FFT Filter's Linear setting interpolate gains in hertz (#6500).
 pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
@@ -271,6 +278,10 @@ impl EffectInstance {
     /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
     pub fn param_applies(&self, id: &str) -> bool {
         !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
+    }
+    /// Whether Cineon applies gamma to both densities before black-point correction.
+    pub fn uses_cineon_density_gamma(&self) -> bool {
+        self.param(CINEON_DENSITY_GAMMA).and_then(|p| p.value.as_bool()) == Some(true)
     }
     /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
     pub fn uses_linear_fft_hz(&self) -> bool {
@@ -1226,7 +1237,10 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| {
+                    [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())
+                        || (e.id == "cineon_converter" && k.as_str() == CINEON_DENSITY_GAMMA && inst.uses_cineon_density_gamma())
+                }),
                 "{}: {extra:?}",
                 e.id
             );

@@ -1079,6 +1079,29 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert!(rep.has_warnings(), "{rep}");
 }
 
+/// XML only keeps the declared controls. OTIO can preserve the original curve.
+#[test]
+fn cineon_warns_only_when_the_format_changes_the_saved_curve() {
+    for old in [false, true] {
+        let (mut p, s) = rich_project();
+        let mut fx = filmcraft_project::find_effect("cineon_converter").unwrap().instance();
+        if old {
+            fx.params.remove("cineon_density_gamma");
+        }
+        p.sequence_mut(s).unwrap().video_tracks[0].items[0].effects.push(fx);
+        for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Otio] {
+            let xml = format != Format::Otio;
+            let (bytes, report) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            let warnings = report.warnings().filter(|w| w.message.contains("Cineon Converter")).count();
+            assert_eq!(warnings, usize::from(xml && old), "{format:?}: {report}");
+            let (imp, _) = import(&bytes, format, None).unwrap();
+            let q = imp.project.sequence(only_seq(&imp)).unwrap();
+            let fx = q.video_tracks[0].items[0].effects.iter().find(|e| e.effect == "cineon_converter").unwrap();
+            assert_eq!(fx.uses_cineon_density_gamma(), xml || !old, "{format:?}");
+        }
+    }
+}
+
 /// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
 /// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
 /// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it
