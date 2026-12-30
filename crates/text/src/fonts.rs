@@ -341,10 +341,10 @@ impl Face {
         })
         .unwrap_or(false)
     }
-    /// Whether the face covers `text` and has an outline for each emoji in it. Colour emoji fonts
-    /// map their characters to glyphs whose outlines are empty (the picture is in `COLR`, `sbix` or
-    /// `CBDT`, which the rasteriser does not draw): covered, yet nothing would show. Like
-    /// [`Face::covers_text`], it does not load the face's file for good.
+    /// Whether the face covers `text` and has an outline for each character of it but whitespace.
+    /// Colour emoji fonts map emoji, and the digits of keycaps, to glyphs whose outlines are empty
+    /// (the picture is in `COLR`, `sbix` or `CBDT`, which the rasteriser does not draw): covered,
+    /// yet nothing would show. Like [`Face::covers_text`], it does not load the face's file for good.
     pub fn draws_text(&self, text: &str) -> bool {
         self.probe(|font| {
             let (charmap, outlines) = (font.charmap(), font.outline_glyphs());
@@ -353,7 +353,7 @@ impl Face {
                 let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
                 outlines.get(g).is_some_and(|glyph| glyph.draw(settings, &mut path).is_ok()) && !path.is_empty()
             };
-            text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0 && (!is_emoji(c) || has_outline(g))))
+            text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0 && (c.is_whitespace() || has_outline(g))))
         })
         .unwrap_or(false)
     }
@@ -1059,18 +1059,23 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second), "expected layout cache miss after font registration");
     }
 
-    /// `font` with the outline of the glyph for `c` emptied, as a colour emoji font has it.
-    fn without_outline(font: &[u8], c: char) -> Vec<u8> {
-        use skrifa::raw::TableProvider;
-        let parsed = FontRef::new(font).unwrap();
-        let gid = parsed.charmap().map(c).unwrap().to_u32() as usize;
-        let entry = if parsed.head().unwrap().index_to_loc_format() == 0 { 2 } else { 4 };
-        let loca = parsed.table_directory.table_records().iter().find(|r| r.tag() == skrifa::Tag::new(b"loca")).unwrap().offset() as usize;
-        let at = loca + gid * entry;
-        let mut out = font.to_vec();
-        // the glyph starts where the next one does: no data
-        out.copy_within(at + entry..at + 2 * entry, at);
-        out
+    /// Inter with only the first character of each pair mapped, to the glyph Inter has for the
+    /// second: a space gives it an empty outline, as colour emoji fonts have. In character order.
+    fn inter_mapping(chars: &[(char, char)]) -> Vec<u8> {
+        let inter = FontRef::new(INTER_REGULAR).unwrap();
+        let count = u32::try_from(chars.len()).unwrap();
+        // one subtable at byte 12, for all of Unicode (platform 3, encoding 10), in format 12
+        let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        let groups = chars.iter().flat_map(|(c, glyph)| [u32::from(*c), u32::from(*c), inter.charmap().map(*glyph).unwrap().to_u32()]);
+        cmap.extend([16 + 12 * count, 0, count].into_iter().chain(groups).flat_map(u32::to_be_bytes));
+        let table = inter.table_directory.table_records().iter().position(|r| r.tag() == skrifa::Tag::new(b"cmap")).unwrap();
+        let mut font = INTER_REGULAR.to_vec();
+        font.resize(font.len().next_multiple_of(4), 0);
+        // the record's offset and length, after its tag and checksum
+        let place = [font.len(), cmap.len()].map(|n| u32::try_from(n).unwrap().to_be_bytes()).concat();
+        font[12 + 16 * table + 8..][..8].copy_from_slice(&place);
+        font.extend(cmap);
+        font
     }
 
     /// #2528: a character no loaded face draws goes to a system emoji face that has an outline for
@@ -1082,7 +1087,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (plain, blank) = (dir.path().join("plain.ttf"), dir.path().join("blank.ttf"));
         std::fs::write(&plain, INTER_REGULAR).unwrap();
-        std::fs::write(&blank, without_outline(INTER_REGULAR, '\u{2192}')).unwrap();
+        std::fs::write(&blank, inter_mapping(&[('\u{2192}', ' ')])).unwrap();
         let face = |id: FaceId, family: &str, path: &std::path::Path| {
             let info = FaceInfo {
                 family: family.into(),
@@ -1104,6 +1109,21 @@ mod tests {
         // an emoji in a bundled family looks among the system fonts too: they get scanned
         let _ = fallback_for('\u{1F600}', resolve(DEFAULT_FAMILY, "Regular").face);
         assert!(system_scanned(), "the system fonts were scanned for an emoji font");
+    }
+
+    /// The digit of a keycap (`1`, VS16, U+20E3) is no emoji, but a colour face has it too, with an
+    /// empty outline: that face is passed over for one that draws both, and when there is none the
+    /// digit keeps its own. A private-use character stands in for the digit, since fonts such as
+    /// Noto Sans Symbols draw a real keycap and would be found first.
+    #[test]
+    fn a_keycap_is_not_given_to_a_colour_face() {
+        let keycap = "\u{F5678}\u{20E3}";
+        let own = add_font_data(inter_mapping(&[('\u{F5678}', '1')]))[0];
+        let colour = add_font_data(inter_mapping(&[('\u{20E3}', ' '), ('\u{F5678}', ' ')]))[0];
+        assert!(face(colour).covers_text(keycap));
+        assert_eq!(fallback_for_text(keycap, own), None, "the colour face is the only one with both");
+        let outline = add_font_data(inter_mapping(&[('\u{20E3}', 'o'), ('\u{F5678}', '1')]))[0];
+        assert_eq!(fallback_for_text(keycap, own), Some(outline));
     }
 
     /// craft-fonts carries Noto Color Emoji before Noto Emoji: the text engine draws outlines, so an
