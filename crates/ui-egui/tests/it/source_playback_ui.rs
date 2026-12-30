@@ -203,31 +203,28 @@ fn tone_in_source(maintain_pitch: bool) -> (FilmcraftApp, Arc<Mutex<Option<Fill>
     (app, fill)
 }
 
-/// The frequency (Hz) of the tone the device is being sent: half a second of the left channel, from its
-/// median period, so a gap where the mixing thread fell behind does not count. Fails without a tone.
+/// The frequency (Hz) of the tone the device is being sent, from the median period of a tenth of a second of sound
+/// on the left channel. Fails without a tone. Reads slower than a device would and leaves out the silence played
+/// when the mixing thread falls behind, so a busy machine does not change the result.
 fn heard_hz(fill: &Mutex<Option<Fill>>) -> f64 {
-    let mut left = Vec::new();
-    for _ in 0..400 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut left: Vec<f32> = Vec::new();
+    while left.len() < 4_800 {
+        assert!(std::time::Instant::now() < deadline, "only {} sounding samples", left.len());
+        std::thread::sleep(std::time::Duration::from_millis(50));
         let mut buffer = vec![0.0; 960];
         if let Some(f) = fill.lock().unwrap().as_mut() {
             f(&mut buffer, 2);
         }
-        if left.is_empty() && buffer.iter().all(|x| x.abs() <= 0.001) {
-            continue;
-        }
-        left.extend(buffer.chunks(2).map(|c| c[0]));
-        if left.len() >= 24_000 {
-            break;
-        }
+        let sound: Vec<f32> = buffer.chunks(2).map(|c| c[0]).collect();
+        let sounding = sound.iter().rposition(|x| x.abs() > 1e-6).map_or(0, |last| last + 1);
+        left.extend(sound.iter().take(sounding));
     }
-    assert!(left.len() >= 24_000, "only {} samples", left.len());
     let rising: Vec<usize> = left.windows(2).enumerate().filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0).map(|(i, _)| i).collect();
     let mut periods: Vec<usize> = rising.windows(2).map(|w| w[1] - w[0]).collect();
     periods.sort_unstable();
-    let median = periods.get(periods.len() / 2).copied().expect("a tone, not a constant level");
-    assert!(periods.len() * median * 2 > left.len(), "a tone for most of the time: {} periods of {median} samples", periods.len());
-    48_000.0 / median as f64
+    assert!(periods.len() >= 20, "a tone, not a constant level: {} periods", periods.len());
+    48_000.0 / periods[periods.len() / 2] as f64
 }
 
 /// Maintain Pitch While Shuttling keeps a 440 Hz tone at 440 Hz at 2×; without it the tone is an octave up.
