@@ -461,9 +461,8 @@ fn a_gpu_adjustment_layer_plans_as_an_adjust_step() {
 
 /// Every adjustment layer the GPU step doesn't cover yet keeps the whole frame on the CPU: an
 /// effect without a GPU implementation, one whose parameters the GPU doesn't run (a shrinking
-/// Transform, a Transform's shutter motion blur), an opacity below 100 %, a blend mode, a Motion
-/// that leaves part of the frame out. `is_cpu_frame` says so before planning, so the export
-/// doesn't take a GPU renderer for the frame.
+/// Transform), an opacity below 100 %, a blend mode, a Motion that leaves part of the frame out.
+/// `is_cpu_frame` says so before planning, so the export doesn't take a GPU renderer for the frame.
 #[test]
 fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
     let base = || {
@@ -484,14 +483,6 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
                 set(s, a, "transform", "scale_height", ParamValue::Float(40.0));
             }),
         ),
-        (
-            "a Transform with a shutter angle (motion blur)",
-            Box::new(|s, a| {
-                fx(s, a, "transform");
-                set(s, a, "transform", "shutter_override", ParamValue::Bool(true));
-                set(s, a, "transform", "shutter_angle", ParamValue::Float(180.0));
-            }),
-        ),
         ("opacity 50 %", Box::new(|s, a| set(s, a, "opacity", "opacity", ParamValue::Float(50.0)))),
         ("Multiply", Box::new(move |s, a| set(s, a, "opacity", "blend", ParamValue::Choice(multiply)))),
         ("Motion at 50 %", Box::new(|s, a| set(s, a, "motion", "scale", ParamValue::Float(50.0)))),
@@ -501,6 +492,22 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
         let (s, _) = base();
         assert!(!matches!(crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL, &s.map), crate::plan::FramePlan::Image(_)));
         assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL), "at {scale}: the plain layer goes to the GPU");
+        let (mut s, adj) = base();
+        fx(&mut s, adj, "transform");
+        set(&mut s, adj, "transform", "shutter_override", ParamValue::Bool(true));
+        set(&mut s, adj, "transform", "shutter_angle", ParamValue::Float(180.0));
+        s.p.sequence_mut(s.seq).unwrap().find_item_mut(adj).unwrap().1.effect_mut("transform").unwrap().params.get_mut("scale_height").unwrap().keyframes = vec![
+            filmcraft_project::Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)),
+            filmcraft_project::Keyframe::new(R.tick_of(24), ParamValue::Float(150.0)),
+        ];
+        assert!(
+            !matches!(crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL, &s.map), crate::plan::FramePlan::Image(_)),
+            "at {scale}: Transform shutter motion blur goes to the GPU"
+        );
+        assert!(
+            !crate::plan::is_cpu_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL),
+            "at {scale}: Transform shutter motion blur is GPU-eligible"
+        );
         for (what, change) in &cases {
             let (mut s, adj) = base();
             change(&mut s, adj);
