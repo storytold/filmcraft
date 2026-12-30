@@ -124,7 +124,7 @@ fn mosaic_radial_edit_uses_the_rendered_center_on_the_other_axis() {
     let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
     let edit = |d: &mut Driver, key: &str| {
         d.click(key);
-        d.ok("ui.key", json!({"key":"Ctrl+A"}));
+        d.ok("ui.key", json!({"key":"Cmd+A"}));
         d.ok("ui.type", json!({"text":"93"}));
         d.ok("ui.key", json!({"key":"Enter"}));
         d.frames(3);
@@ -212,7 +212,7 @@ fn mosaic_transition_keeps_inactive_values_and_resets_density_alone() {
     let y = "timeline.transitionSettings.param.center.y";
     let height = d.harness.state().session.active_sequence().unwrap().settings.height;
     d.click(x);
-    d.ok("ui.key", json!({"key":"A","ctrl":true}));
+    d.ok("ui.key", json!({"key":"A","command":true}));
     d.frames(2);
     d.ok("ui.type", json!({"text":"72"}));
     d.frames(2);
@@ -434,7 +434,7 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
             d.frames(4);
         }
         d.click(key);
-        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
         d.frames(2);
         d.ok("ui.type", json!({"text": typed}));
         d.frames(2);
@@ -601,7 +601,7 @@ fn kaleidoscope_edits_one_center_axis_at_a_time_in_both_editors() {
     d.click(&tid);
     let type_number = |d: &mut Driver, key: &str, text: &str| {
         d.click(key);
-        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
         d.ok("ui.type", json!({"text": text}));
         d.ok("ui.key", json!({"key": "Enter"}));
         d.frames(3);
@@ -855,7 +855,7 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     d.frames(3);
     let edit_axis = |d: &mut Driver, axis: &str, text: &str| {
         d.click(&format!("effectControls.transition.param.center.{axis}"));
-        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
         d.ok("ui.type", json!({"text": text}));
         d.ok("ui.key", json!({"key": "Enter"}));
         d.frames(3);
