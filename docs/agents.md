@@ -147,6 +147,11 @@ An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` i
 key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
+On Noise (Legacy) (`noise_legacy`), set `color` (Use Color Noise) and `clip` (Clipping) with
+`effects.setParam` and `"keyframe": true`. Each switch holds its value until its next key.
+With Clipping off, later effects can use values outside the display range. Amount of Noise
+(`amount`) keeps its own interpolation.
+
 ### From an installed release
 
 The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:

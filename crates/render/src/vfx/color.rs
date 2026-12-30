@@ -348,8 +348,10 @@ pub fn noise(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if amt <= 0.0 {
         return;
     }
-    let colored = bv(e, "color");
-    let clip = bv(e, "clip");
+    let legacy = e.effect == "noise_legacy";
+    let switch = |id| if legacy { e.f64_at(id, cx.t) != 0.0 } else { bv(e, id) };
+    let colored = switch("color");
+    let clip = switch("clip");
     let grain = (fv(e, "grain_size", cx).max(1.0) * cx.px_scale).max(1.0);
     let frame = crate::effects::noise_frame_seed(cx);
     let w = img.w;
@@ -365,11 +367,10 @@ pub fn noise(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let n0 = h(frame);
             let ns = if colored { [n0, h(frame + 7777), h(frame + 99_991)] } else { [n0; 3] };
             let c = enc([p[0] / a, p[1] / a, p[2] / a]);
-            let mut o = [c[0] + ns[0] * amt, c[1] + ns[1] * amt, c[2] + ns[2] * amt];
-            if clip {
-                o = o.map(|v| v.clamp(0.0, 1.0));
-            }
-            let o = dec(o);
+            let o = [c[0] + ns[0] * amt, c[1] + ns[1] * amt, c[2] + ns[2] * amt];
+            // dec clamps to the display range. Keep excursions for downstream effects
+            // when Legacy Clipping is off, without changing the current Noise effect.
+            let o = if legacy && !clip { o.map(filmcraft_color::srgb_to_linear) } else { dec(o) };
             p[0] = o[0] * a;
             p[1] = o[1] * a;
             p[2] = o[2] * a;

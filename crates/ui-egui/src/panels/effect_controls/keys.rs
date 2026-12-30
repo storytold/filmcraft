@@ -35,7 +35,8 @@ pub(crate) fn lane_keys(clip: ClipId, it: &TrackItem, effect: usize, mask: Optio
     let mut lane = LaneKeys::default();
     for key in &p.keyframes {
         let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time: key.time };
-        let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(key.interp));
+        let interp = if key.value.interpolates() { key.interp } else { Interpolation::Hold };
+        let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(interp));
         lane.marks.push(mark.key(key.time.0.to_string()));
         lane.refs.push(r);
     }
@@ -80,13 +81,16 @@ pub(crate) fn selection(app: &FilmcraftApp) -> Selection<KeyframeId> {
     Selection::new(items.clone(), items.last().copied(), items.first().copied())
 }
 
-fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
-    let Some(e) = it.effects.get(k.effect) else { return false };
-    let param = match k.mask {
+fn key_param<'a>(it: &'a TrackItem, k: &KeyframeRef) -> Option<&'a Param> {
+    let e = it.effects.get(k.effect)?;
+    match k.mask {
         Some(m) => e.masks.get(m).and_then(|m| m.param(&k.param)),
         None => e.params.get(&k.param),
-    };
-    param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
+    }
+}
+
+fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
+    key_param(it, k).is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
 }
 
 fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate) -> bool {
@@ -260,7 +264,14 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
     }
     // A selected keyframe stands for the whole selection, as when dragging it (#1916): Clear acts on this key
     // only, the interpolation rows act on all.
-    let selected = if app.ui.keyframe_selection.contains(target) { json!({"keyframes": app.ui.keyframe_selection}) } else { params.clone() };
+    let group = app.ui.keyframe_selection.contains(target);
+    let selected = if group { json!({"keyframes": app.ui.keyframe_selection}) } else { params.clone() };
+    let seq = app.session.active_sequence();
+    let interpolates =
+        |k: &KeyframeRef| seq.and_then(|s| s.find_item(ClipId(k.clip))).and_then(|(_, it)| key_param(it, k)).is_some_and(|p| p.value.interpolates());
+    let continuous = interpolates(target);
+    let current = if continuous { current } else { Interpolation::Hold };
+    let can_ease = continuous && (!group || app.ui.keyframe_selection.iter().all(interpolates));
     Menu::context(tl!("Keyframe"), opener).show(ui, |ui, _| {
         if MenuItem::new(tl!("Clear")).automation_key("effectControls.keyframeMenu.clear").show(ui).ran
             && let Err(e) = app.session.execute("effects.deleteKeyframe", params.clone())
@@ -280,7 +291,13 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
             if name == "easeIn" {
                 Divider::horizontal().show(ui);
             }
-            if MenuItem::new(label).automation_key(format!("effectControls.keyframeMenu.{name}")).check(current == interpolation).show(ui).ran {
+            if MenuItem::new(label)
+                .automation_key(format!("effectControls.keyframeMenu.{name}"))
+                .check(current == interpolation)
+                .enabled(can_ease || interpolation == Interpolation::Hold)
+                .show(ui)
+                .ran
+            {
                 let mut p = selected.clone();
                 p["interpolation"] = json!(name);
                 if let Err(e) = app.session.execute("effects.setInterpolation", p) {
