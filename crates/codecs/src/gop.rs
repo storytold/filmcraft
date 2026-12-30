@@ -634,11 +634,12 @@ const CONTINUE_THROUGH: usize = 48;
 static DECODE_THREAD_START: RwLock<Option<fn()>> = RwLock::new(None);
 
 /// Say what to run on each thread of the decode pool (`decode-0`, `decode-1`, …) as it starts, for
-/// example to raise its scheduling priority: the caches decode on that pool whatever thread or
-/// rayon pool asks for a frame. The pool is made for the first frame a source decodes and kept for
-/// the process, so register before that; threads that already run do not call `f`. A second
-/// registration replaces the first. Threads that a decoder makes for itself do not run it, nor
-/// does the web build, which has no decode pool.
+/// example to raise its scheduling priority: the caches run decoders that keep state between
+/// pictures (MPEG-2, H.264, …) on that pool, whatever thread or rayon pool asks for a frame. An
+/// intra-only decoder ([`VideoDecoder::intra_only`]) runs on the thread that asks instead. The pool
+/// is made for the first frame decoded on it and kept for the process, so register before that;
+/// threads that already run do not call `f`. A second registration replaces the first. Threads
+/// that a decoder makes for itself do not run it, nor does the web build, which has no decode pool.
 pub fn register_decode_thread_start(f: fn()) {
     *DECODE_THREAD_START.write().unwrap_or_else(PoisonError::into_inner) = Some(f);
 }

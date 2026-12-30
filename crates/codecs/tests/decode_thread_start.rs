@@ -1,5 +1,5 @@
-//! The hook of [`register_decode_thread_start`] runs on every thread that decodes. This file has its
-//! own process: the decode pool is made once, for the first frame.
+//! The hook of [`register_decode_thread_start`] runs on every thread of the decode pool. This file
+//! has its own process: the pool is made once, for the first frame decoded on it.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -67,6 +67,6 @@ fn every_decode_thread_runs_the_start_hook() {
     let started: HashSet<_> = STARTED.lock().unwrap().iter().copied().collect();
     let decoded_on = DECODED_ON.lock().unwrap();
     assert!(!decoded_on.is_empty(), "the test decoder ran");
-    assert!(decoded_on.iter().all(|t| started.contains(t)), "a thread that decodes did not run the hook");
+    assert!(decoded_on.iter().all(|t| started.contains(t)), "a thread of the decode pool did not run the hook");
     assert!(!started.contains(&callers.install(|| std::thread::current().id())), "the caller's own thread ran it");
 }
