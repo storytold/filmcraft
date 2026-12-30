@@ -354,14 +354,18 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let evo = fv(e, "evolution", cx) / 360.0;
             let op = fv(e, "opacity", cx) / 100.0;
             let mode = chv(e, "mode");
+            // Seed zero keeps the original noise field. Rotate the sampling direction as in
+            // VR Rotate Sphere so each eye sees the same field across the longitude join.
+            let seed = 3 + fv(e, "seed", cx).round().clamp(0.0, 1000.0) as u64;
+            let r = transpose(rotation(fv(e, "tilt", cx) as f64, fv(e, "pan", cx) as f64, fv(e, "roll", cx) as f64));
             let f = 4.0 / scale;
             per_view(img, layout, |v| {
                 let (w, h) = (v.w, v.h);
                 v.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
                     for x in 0..w {
                         let (lon, lat) = px_to_lonlat(x as f64 + 0.5, y as f64 + 0.5, w, h);
-                        let d = dir(lon, lat);
-                        let mut n = fbm(d[0] as f32 * f + evo * 0.31, d[1] as f32 * f + evo * 0.17, d[2] as f32 * f + evo * 0.11, cplx, 3);
+                        let d = mvec(&r, dir(lon, lat));
+                        let mut n = fbm(d[0] as f32 * f + evo * 0.31, d[1] as f32 * f + evo * 0.17, d[2] as f32 * f + evo * 0.11, cplx, seed);
                         n = match kind {
                             1 => n.abs().sqrt(),
                             2 => n.abs(),
@@ -373,6 +377,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                         }
                         let gl = filmcraft_color::srgb_to_linear(g);
                         let p = &mut row[x * 4..x * 4 + 4];
+                        // At full opacity the input must not tint one eye through rounding in lerp.
+                        if mode == 0 && op == 1.0 {
+                            p.copy_from_slice(&[gl, gl, gl, 1.0]);
+                            continue;
+                        }
                         let base = Image::unpremul([p[0], p[1], p[2], p[3]]);
                         let o = lerp3(base, blend_simple(mode, base, [gl; 3]), op);
                         let a = p[3] + (1.0 - p[3]) * op;

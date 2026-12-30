@@ -147,6 +147,12 @@ An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` i
 key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
+For **VR Fractal Noise** (`vr_fractal_noise`), use `effects.setParam` to choose a
+`seed` from 0 to 1000. The renderer rounds it to the nearest integer. Keyframe `tilt`,
+`pan` or `roll` in degrees to turn the same pattern in both eyes, as in VR Rotate
+Sphere. Use `evolution` to change the pattern smoothly. Seed zero with all three
+angles at zero reproduces the original pattern.
+
 ### From an installed release
 
 The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
