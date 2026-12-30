@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
 use std::time::Duration;
 
 use web_time::Instant;
@@ -631,13 +631,37 @@ const FRAME_CACHE_CEILING: usize = 384 << 20;
 /// rather than restarting at the sync sample.
 const CONTINUE_THROUGH: usize = 48;
 
+static DECODE_THREAD_START: RwLock<Option<fn()>> = RwLock::new(None);
+
+/// Say what to run on each thread of the decode pool (`decode-0`, `decode-1`, …) as it starts, for
+/// example to raise its scheduling priority: the caches decode on that pool whatever thread or
+/// rayon pool asks for a frame. The pool is made for the first frame a source decodes and kept for
+/// the process, so register before that; threads that already run do not call `f`. A second
+/// registration replaces the first. Threads that a decoder makes for itself do not run it, nor
+/// does the web build, which has no decode pool.
+pub fn register_decode_thread_start(f: fn()) {
+    *DECODE_THREAD_START.write().unwrap_or_else(PoisonError::into_inner) = Some(f);
+}
+
+/// Run the registered hook, if any, on the calling thread. rayon aborts the process when a start
+/// handler panics, so a panic stops here and the thread decodes as usual.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode_thread_start() {
+    let hook = *DECODE_THREAD_START.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some(f) = hook
+        && std::panic::catch_unwind(f).is_err()
+    {
+        log::warn!("the start hook of a decode thread panicked");
+    }
+}
+
 /// Threads that run the caches' decoding (see [`isolated`]); `None` where none can be made.
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("decode-{i}")).build().ok()
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("decode-{i}")).start_handler(|_| decode_thread_start()).build().ok()
     })
     .as_ref()
 }
