@@ -195,7 +195,8 @@ fn caption_style_drags_commit_once_on_release() {
 }
 
 /// #2476, #1364: a percentage typed key by key into an offset field moves the track's captions once, when the edit
-/// ends, and leaves the other axis alone; the same percentage typed again is no edit.
+/// ends, and leaves the other axis alone; the same percentage typed again is no edit, nor is typing ended by Escape. An
+/// arrow key is one edit.
 #[test]
 fn a_typed_caption_offset_commits_once() {
     let mut d = Driver::demo();
@@ -204,9 +205,10 @@ fn a_typed_caption_offset_commits_once() {
     d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}));
     d.click("text.tab.Captions");
     d.frames(3);
+    // once, before the field has the focus: a focused number field takes the wheel this turns, which is an edit
+    reveal_in_panel(&mut d, "text.captions.style.offsetY");
     let steps = d.app().session.history.undo.len();
-    for _ in 0..2 {
-        reveal_in_panel(&mut d, "text.captions.style.offsetY");
+    for pass in ["first", "second"] {
         d.click("text.captions.style.offsetY");
         d.ok("ui.key", json!({"key": "Cmd+A"}));
         for key in ["-", "2", "5"] {
@@ -216,9 +218,23 @@ fn a_typed_caption_offset_commits_once() {
         d.ok("ui.key", json!({"key": "Enter"}));
         d.frames(3);
         let style = d.track(track)["style"].clone();
-        assert_eq!((style["offsetX"].as_f64(), style["offsetY"].as_f64()), (Some(0.0), Some(-0.25)));
-        assert_eq!(d.app().session.history.undo.len(), steps + 1);
+        assert_eq!((style["offsetX"].as_f64(), style["offsetY"].as_f64()), (Some(0.0), Some(-0.25)), "{pass} time typed");
+        assert_eq!(d.app().session.history.undo.len(), steps + 1, "{pass} time typed");
     }
+    let state = |d: &mut Driver| (d.track(track)["style"]["offsetY"].as_f64().unwrap(), d.app().session.history.undo.len());
+    d.click("text.captions.style.offsetY");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert_eq!(state(&mut d), (-0.25, steps + 1), "Escape drops the typed value");
+    d.click("text.captions.style.offsetY");
+    d.ok("ui.key", json!({"key": "ArrowUp"}));
+    d.frames(3);
+    let (stepped, undo) = state(&mut d);
+    assert!(stepped > -0.25, "an arrow key steps the offset: {stepped}");
+    assert_eq!(undo, steps + 2, "an arrow key is one undo step");
 }
 
 /// A user scrubs one style field, then drags another back to its start and drags it again, pressing Escape mid-drag:
