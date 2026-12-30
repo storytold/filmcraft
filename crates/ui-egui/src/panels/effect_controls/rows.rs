@@ -258,7 +258,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
 /// Runs the row events of `out` (twirl, gate, stopwatch, navigator, reset) on `clip`.
 pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
     effect_menu(app, ui, clip, it, out, build);
-    let mt = super::effect_time_now(it, app.session.playhead());
+    let mt = super::effect_time_now(it, app.session.playhead(), app.session.sequence_rate());
     for event in &out.items.events {
         let CollectionEvent::Item(key, event) = event else { continue };
         let Some(pos) = build.infos.iter().position(|row| row.key == *key) else { continue };
