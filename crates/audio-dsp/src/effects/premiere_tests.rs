@@ -230,6 +230,23 @@ fn fft_filter_applies_its_curve() {
 }
 
 #[test]
+fn live_limiter_changes_reach_the_next_sample() {
+    for id in ["dynamics_rack", "multiband_compressor"] {
+        let mut e = fx(id, &[]);
+        let signal = [0.8; 8192];
+        run(e.as_mut(), &signal, &signal);
+        let sample = |e: &mut dyn AudioEffect| run(e, &[0.8], &[0.8]).0[0].abs();
+        let free = sample(e.as_mut());
+        assert!(e.set_param("lim_threshold", -24.0));
+        assert!(e.set_param("lim_on", 1.0));
+        let limited = sample(e.as_mut());
+        assert!(limited < free && limited <= db_to_gain(-24.0) + 1e-6, "{id}");
+        assert!(e.set_param("lim_on", 0.0));
+        assert!(sample(e.as_mut()) > limited, "{id}");
+    }
+}
+
+#[test]
 fn dynamics_rack_sections() {
     // Compressor: −6 dBFS sine (peak), −20 dB threshold, 4:1 → ≈ −16.5 dB peak.
     let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 4.0), ("comp_attack", 0.1), ("comp_release", 3000.0)]);
@@ -382,6 +399,19 @@ fn tube_compressor_levels() {
     let want = e.transfer_db(0, level_rms).unwrap() - level_rms;
     let got = tone_db(e.as_mut(), 1000.0, 0.5);
     assert!((got - want as f64).abs() < 1.5, "tube gain {got} vs static {want}");
+}
+
+#[test]
+fn live_flanger_inversion_keeps_the_delay_line() {
+    let mut e = fx("flanger", &[("initial_delay", 1.0), ("final_delay", 1.0), ("feedback", 0.0), ("mix", 100.0)]);
+    let signal = [0.5; 128];
+    run(e.as_mut(), &signal, &signal);
+    assert!(e.set_param("inverted", 1.0));
+    let (inverted, _) = run(e.as_mut(), &[0.0], &[0.0]);
+    assert!(e.set_param("inverted", 0.0));
+    let (normal, _) = run(e.as_mut(), &[0.0], &[0.0]);
+    assert!(inverted[0] < 0.0 && normal[0] > 0.0);
+    assert_eq!(inverted[0], -normal[0]);
 }
 
 #[test]
