@@ -133,7 +133,10 @@ The Linux tarball includes `install.sh`. Extract it, open a terminal in the extr
 directory and run `./install.sh` to install both programs and their desktop integration
 under `~/.local` (no administrator permissions needed). The application-menu entry uses
 the installed binary's absolute path; add `~/.local/bin` to `PATH` for terminal commands.
-Run the installer again to update. For a system-wide installation, use
+Run the installer again with `--replace-cli` to update a different CLI build. Without that flag
+a conflicting CLI stops the install before either executable changes. A symlink or non-regular
+file at the CLI path always requires a different prefix or moving the entry aside first.
+For a system-wide installation, use
 `sudo ./install.sh --prefix /usr/local`. A custom absolute `--prefix` is also supported;
 its `share` directory must be in the desktop's data search path to appear in the menu.
 Prefixes containing `=`, `%` or control characters are rejected for desktop-launcher compatibility.

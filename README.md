@@ -397,7 +397,24 @@ or Debian 13).
 
 The tarball installer places FilmCraft, its command-line tool and desktop integration in
 `~/.local`, without administrator permissions. For all users, run
-`sudo ./install.sh --prefix /usr/local` instead. Running the installer again updates the installation.
+`sudo ./install.sh --prefix /usr/local` instead. If a different CLI already occupies the destination,
+the installer stops before changing either program. To update both, rerun with `--replace-cli`.
+To keep a separate CLI, choose another `--prefix` or run `./bin/filmcraft-cli` from the extracted folder.
+
+To check a stable Linux release, run the command below for your package. Compare the version with
+the release you downloaded. Then replace `--version` with `commands sequence.inspect --json`.
+The result should list `sequence.inspect` without opening a window or editing a project.
+
+| Package | Command |
+|---|---|
+| Debian or RPM | `/usr/bin/filmcraft-cli --version` |
+| Extracted tarball | `./bin/filmcraft-cli --version` |
+| Tarball installed with the default prefix | `"$HOME/.local/bin/filmcraft-cli" --version` |
+| Flatpak | `flatpak run --command=filmcraft-cli ai.storyteller.filmcraft --version` |
+
+Flatpak keeps its sandbox for CLI calls. Put projects, their media and exports in a folder the
+app can access, such as your Videos folder. After moving an extracted folder, update any scripts
+that use its old path.
 
 **Gentoo (community-maintained):** the [::snakebyte overlay](https://github.com/switch87/snakebyte-overlay)
 packages the Linux release as `media-video/filmcraft-bin`. It is maintained by the community, not by the
