@@ -208,7 +208,9 @@ export CARGO_TARGET_DIR=target/agent-hevc     # separate build dir, no lock figh
 
 **Diffusion** in Video Effects ▸ Lights & Glows (`diffusion`) scatters a share of the
 picture's light across nearby pixels. Strength controls that share, Size sets the spread
-in sequence pixels and Highlight Bias keeps darker details sharp. At zero bias and
+in source pixels on clips and sequence pixels on adjustment layers. Highlight Bias
+keeps darker details sharp. Very narrow highlights may dim at reduced preview
+resolution because the bias acts on the reduced picture. At zero bias and
 white Color, the veil softens contrast while preserving mean luminance. Color tints
 the scattered light. The original opacity is unchanged. Diffusion runs on the CPU.
 

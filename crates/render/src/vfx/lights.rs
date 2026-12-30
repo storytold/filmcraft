@@ -340,7 +340,8 @@ pub fn diffusion(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if !strength.is_finite() || strength == 0. {
         return;
     }
-    let size = fv(e, "size", cx).clamp(1., 400.) * cx.px_scale;
+    let source_size = fv(e, "size", cx).clamp(1., 400.);
+    let size = source_size * cx.px_scale;
     let bias = fraction("highlight_bias");
     if !size.is_finite() || size <= 0. || !bias.is_finite() {
         return;
@@ -355,7 +356,11 @@ pub fn diffusion(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         }
     });
     for (radius, weight) in [(0.125, 0.45), (0.5, 0.35), (1.5, 0.2)] {
-        let sigma = size * radius;
+        // A narrow pass can round to an identity at reduced resolution. Below one
+        // working pixel, scale the light crossing the pixel edge instead of losing
+        // the pass. Never widen a level beyond its full-resolution kernel.
+        let sigma = (size * radius).max((source_size * radius).min(1.));
+        let weight = weight * (size * radius / sigma);
         let (mut rx, mut ry) = crate::effects::gaussian_boxes(img.w, img.h, sigma, sigma);
         // The three boxes use at most two radii. Put the equal passes on the
         // outside so the kernel is symmetric even where the frame cuts it off.

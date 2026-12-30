@@ -913,6 +913,19 @@ fn diffusion_preserves_coverage_and_scales_with_the_preview() {
     let expected = full.downsample2();
     assert!(max_diff(&expected, &half) < 0.02);
     assert!(half.get(31, 24)[0] > 0.);
+
+    // A two-pixel highlight survives the reduction. Its narrow halo should too.
+    let mut line = solid(64, 64, [0.; 3]);
+    for row in line.px.chunks_exact_mut(64 * 4) {
+        row[32 * 4..34 * 4].fill(1.);
+    }
+    setf(&mut e, "size", 2.);
+    setf(&mut e, "strength", 100.);
+    let expected = run("diffusion", &e, &line, &cx()).downsample2();
+    let half = run("diffusion", &e, &line.downsample2(), &FxCtx { px_scale: 0.5, ..cx() });
+    for x in 14..19 {
+        assert!(close(half.get(x, 16)[0], expected.get(x, 16)[0], 0.02), "x={x}: {} vs {}", half.get(x, 16)[0], expected.get(x, 16)[0]);
+    }
 }
 
 #[test]
