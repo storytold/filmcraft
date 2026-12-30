@@ -2,6 +2,8 @@
 //! Multiband Compressor (Linkwitz–Riley crossovers with all-pass phase compensation, so the
 //! bands sum to an all-pass) and the Tube-modeled Compressor.
 
+use std::collections::VecDeque;
+
 use super::dynamics::{compressor_curve, expander_curve};
 use super::util::{coef, lin_db};
 use crate::biquad::{Biquad, Coeffs, FilterType};
@@ -11,13 +13,20 @@ use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_t
 const GATE_RANGE: f32 = 80.0;
 /// Most expander attenuation (dB).
 const EXP_RANGE: f32 = 60.0;
+/// Window of the Dynamics gate and expander's level detector, which holds the loudest sample of
+/// the last window: one period of a 20 Hz tone's rectified wave, so a steady tone down to 20 Hz
+/// reads as its peak level between its peaks. The window slides with every sample, so the held
+/// level does not depend on where a render chain started.
+const DET_HOLD_MS: f32 = 25.0;
+/// How fast the detector follows the held level down when an old peak drops out (time constant).
+const DET_RELEASE_MS: f32 = 2.0;
 
 #[inline]
 fn smooth(env: &mut f32, target: f32, att: f32, rel: f32) {
     // Gains in dB (≤ 0): falling = attack, rising = release.
     let c = if target < *env { att } else { rel };
     *env = c * *env + (1.0 - c) * target;
-    if env.abs() < 1e-7 {
+    if !(1e-7..=f32::MAX).contains(&env.abs()) {
         *env = 0.0;
     }
 }
@@ -39,11 +48,22 @@ pub fn soft_clip(x: f32, t: f32) -> f32 {
 
 // --------------------------------------------------------------------------------- dynamics
 
-/// Premiere-style Dynamics: Auto Gate, Compressor, Expander and Limiter sections in series
-/// (stereo-linked peak detection), plus output gain.
+/// Premiere-style Dynamics: Auto Gate, Expander, Compressor and Limiter sections in series,
+/// plus output gain, all stereo-linked. The gate and expander read a level envelope that rises
+/// to each peak at once and holds it for 25 ms (the loudest sample of the last 25 ms), so a tone
+/// reads as its peak level and its zero crossings do not read as silence (#6402). The compressor
+/// and limiter read each sample's own peak, smoothed by their attack and release.
 pub struct DynamicsRack {
     pv: ParamValues,
     sr: f32,
+    /// Detector level (linear peak); the window's candidates for its loudest sample (sample
+    /// number and level, levels falling), the next sample's number, the window length and the
+    /// release coefficient.
+    det: f32,
+    det_peaks: VecDeque<(u64, f32)>,
+    det_pos: u64,
+    det_window: u64,
+    det_rel: f32,
     gate_env: f32,
     gate_hold: u32,
     exp_env: f32,
@@ -58,20 +78,20 @@ pub struct DynamicsRack {
 impl DynamicsRack {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::toggle("gate_on", "Auto Gate", false),
-        ParamSpec::new("gate_threshold", "Gate Threshold", -80.0, 0.0, -50.0, Unit::Decibels),
-        ParamSpec::log("gate_attack", "Gate Attack", 0.1, 100.0, 2.0, Unit::Milliseconds),
+        ParamSpec::new("gate_threshold", "Gate Threshold", -80.0, 0.0, -20.0, Unit::Decibels),
+        ParamSpec::log("gate_attack", "Gate Attack", 0.1, 100.0, 1.0, Unit::Milliseconds),
         ParamSpec::log("gate_release", "Gate Release", 1.0, 3000.0, 100.0, Unit::Milliseconds),
-        ParamSpec::new("gate_hold", "Gate Hold", 0.0, 1000.0, 50.0, Unit::Milliseconds),
-        ParamSpec::toggle("comp_on", "Compressor", true),
+        ParamSpec::new("gate_hold", "Gate Hold", 0.0, 1000.0, 1.0, Unit::Milliseconds),
+        ParamSpec::toggle("comp_on", "Compressor", false),
         ParamSpec::new("comp_threshold", "Compressor Threshold", -60.0, 0.0, -20.0, Unit::Decibels),
-        ParamSpec::new("comp_ratio", "Compressor Ratio", 1.0, 30.0, 2.0, Unit::Ratio),
-        ParamSpec::log("comp_attack", "Compressor Attack", 0.1, 300.0, 10.0, Unit::Milliseconds),
-        ParamSpec::log("comp_release", "Compressor Release", 1.0, 3000.0, 100.0, Unit::Milliseconds),
+        ParamSpec::new("comp_ratio", "Compressor Ratio", 1.0, 30.0, 1.0, Unit::Ratio),
+        ParamSpec::log("comp_attack", "Compressor Attack", 0.1, 300.0, 1.0, Unit::Milliseconds),
+        ParamSpec::log("comp_release", "Compressor Release", 1.0, 3000.0, 50.0, Unit::Milliseconds),
         ParamSpec::toggle("comp_auto", "Auto Makeup", false),
         ParamSpec::new("comp_makeup", "Compressor Makeup", 0.0, 30.0, 0.0, Unit::Decibels),
         ParamSpec::toggle("exp_on", "Expander", false),
-        ParamSpec::new("exp_threshold", "Expander Threshold", -80.0, 0.0, -60.0, Unit::Decibels),
-        ParamSpec::new("exp_ratio", "Expander Ratio", 1.0, 30.0, 2.0, Unit::Ratio),
+        ParamSpec::new("exp_threshold", "Expander Threshold", -80.0, 0.0, -20.0, Unit::Decibels),
+        ParamSpec::new("exp_ratio", "Expander Ratio", 1.0, 30.0, 1.0, Unit::Ratio),
         ParamSpec::toggle("lim_on", "Limiter", false),
         ParamSpec::new("lim_threshold", "Limiter Threshold", -30.0, 0.0, -1.0, Unit::Decibels),
         ParamSpec::log("lim_release", "Limiter Release", 1.0, 1000.0, 50.0, Unit::Milliseconds),
@@ -80,9 +100,15 @@ impl DynamicsRack {
     ];
 
     pub fn new(sample_rate: f32, _channels: usize) -> Self {
+        let det_window = ((DET_HOLD_MS * 0.001 * sample_rate) as u64).max(1);
         let mut s = DynamicsRack {
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
+            det: 0.0,
+            det_peaks: VecDeque::with_capacity(det_window as usize + 1),
+            det_pos: 0,
+            det_window,
+            det_rel: coef(DET_RELEASE_MS, sample_rate),
             gate_env: 0.0,
             gate_hold: 0,
             exp_env: 0.0,
@@ -156,6 +182,9 @@ impl AudioEffect for DynamicsRack {
         (band == 0).then(|| input_db + self.static_gain(input_db) + self.pv.v("output") + self.makeup_db())
     }
     fn reset(&mut self) {
+        self.det = 0.0;
+        self.det_peaks.clear();
+        self.det_pos = 0;
         self.gate_env = 0.0;
         self.gate_hold = 0;
         self.exp_env = 0.0;
@@ -175,7 +204,27 @@ impl AudioEffect for DynamicsRack {
         let c = self.c;
         for i in 0..n {
             let peak = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i].abs()));
-            let mut l = lin_db(peak);
+            // The gate and expander read the held level (a non-finite sample is left out of it:
+            // held, it would read as an endless overload)
+            let peak_det = if peak.is_finite() { peak } else { channels.iter().map(|ch| ch[i].abs()).filter(|v| v.is_finite()).fold(0.0f32, f32::max) };
+            // sliding maximum: a sample no louder than a newer one can never be the loudest again
+            while self.det_peaks.back().is_some_and(|&(_, v)| v <= peak_det) {
+                self.det_peaks.pop_back();
+            }
+            if self.det_peaks.front().is_some_and(|&(at, _)| at + self.det_window <= self.det_pos) {
+                self.det_peaks.pop_front();
+            }
+            self.det_peaks.push_back((self.det_pos, peak_det));
+            self.det_pos += 1;
+            let held = self.det_peaks.front().map_or(0.0, |&(_, v)| v);
+            // up at once; down, when an old peak drops out, smoothly but never below the held level
+            self.det = if held >= self.det { held } else { (self.det * self.det_rel).max(held) };
+            if self.det < 1e-10 {
+                self.det = 0.0;
+            }
+            let mut l = lin_db(self.det);
+            // the compressor and limiter read the sample's own level, after the gate and expander
+            let mut l_peak = lin_db(peak);
             let mut g = 0.0f32;
             if gate_on {
                 let target = if l < gt { -GATE_RANGE } else { 0.0 };
@@ -189,21 +238,22 @@ impl AudioEffect for DynamicsRack {
                 }
                 g += self.gate_env;
                 l += self.gate_env;
+                l_peak += self.gate_env;
             }
             if exp_on {
                 let target = expander_curve(l, et, er, EXP_RANGE) - l;
                 smooth(&mut self.exp_env, target, c[2], c[3]);
                 g += self.exp_env;
-                l += self.exp_env;
+                l_peak += self.exp_env;
             }
             if comp_on {
-                let target = compressor_curve(l, ct, cr, 0.0) - l;
+                let target = compressor_curve(l_peak, ct, cr, 0.0) - l_peak;
                 smooth(&mut self.comp_env, target, c[4], c[5]);
                 g += self.comp_env;
-                l += self.comp_env;
+                l_peak += self.comp_env;
             }
             if lim_on {
-                let target = (lt - l).min(0.0);
+                let target = (lt - l_peak).min(0.0);
                 if target < self.lim_env {
                     self.lim_env = target;
                 } else {
@@ -234,8 +284,8 @@ macro_rules! mb_band {
         [
             ParamSpec::new(concat!("b", $n, "_threshold"), concat!("Band ", $n, " Threshold"), -60.0, 0.0, -18.0, Unit::Decibels),
             ParamSpec::new(concat!("b", $n, "_ratio"), concat!("Band ", $n, " Ratio"), 1.0, 30.0, 3.0, Unit::Ratio),
-            ParamSpec::log(concat!("b", $n, "_attack"), concat!("Band ", $n, " Attack"), 0.1, 500.0, 10.0, Unit::Milliseconds),
-            ParamSpec::log(concat!("b", $n, "_release"), concat!("Band ", $n, " Release"), 1.0, 5000.0, 100.0, Unit::Milliseconds),
+            ParamSpec::new(concat!("b", $n, "_attack"), concat!("Band ", $n, " Attack"), 0.0, 500.0, 10.0, Unit::Milliseconds),
+            ParamSpec::new(concat!("b", $n, "_release"), concat!("Band ", $n, " Release"), 0.0, 5000.0, 100.0, Unit::Milliseconds),
             ParamSpec::new(concat!("b", $n, "_gain"), concat!("Band ", $n, " Gain"), -18.0, 18.0, 0.0, Unit::Decibels),
             ParamSpec::toggle(concat!("b", $n, "_solo"), concat!("Band ", $n, " Solo"), false),
             ParamSpec::toggle(concat!("b", $n, "_bypass"), concat!("Band ", $n, " Bypass"), false),
@@ -549,8 +599,8 @@ impl TubeCompressor {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::new("threshold", "Threshold", -60.0, 0.0, -20.0, Unit::Decibels),
         ParamSpec::new("ratio", "Ratio", 1.0, 30.0, 4.0, Unit::Ratio),
-        ParamSpec::log("attack", "Attack", 0.1, 500.0, 10.0, Unit::Milliseconds),
-        ParamSpec::log("release", "Release", 1.0, 5000.0, 100.0, Unit::Milliseconds),
+        ParamSpec::new("attack", "Attack", 0.0, 500.0, 10.0, Unit::Milliseconds),
+        ParamSpec::new("release", "Release", 0.0, 5000.0, 100.0, Unit::Milliseconds),
         ParamSpec::new("output", "Output Gain", -30.0, 30.0, 0.0, Unit::Decibels),
     ];
 
@@ -598,23 +648,47 @@ impl AudioEffect for TubeCompressor {
         for i in 0..n {
             let sq = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i] * ch[i]));
             self.ms = self.rms_c * self.ms + (1.0 - self.rms_c) * sq;
-            if self.ms < 1e-30 {
+            if !(1e-30..=f32::MAX).contains(&self.ms) {
                 self.ms = 0.0;
             }
             let l = 10.0 * self.ms.max(1e-20).log10();
             let target = compressor_curve(l, t, r, TUBE_KNEE) - l;
             // Program-dependent release: long, sustained reduction releases more slowly.
             self.slow = slow_c * self.slow + (1.0 - slow_c) * self.env;
-            if self.slow.abs() < 1e-7 {
+            if !(1e-7..=f32::MAX).contains(&self.slow.abs()) {
                 self.slow = 0.0;
             }
-            let rel = self.rel + (self.slow / -20.0).clamp(0.0, 1.0) * (1.0 - self.rel) * 0.5;
+            // Zero follows the RMS detector immediately, even after a long loud passage.
+            let rel = if self.rel == 0.0 { 0.0 } else { self.rel + (self.slow / -20.0).clamp(0.0, 1.0) * (1.0 - self.rel) * 0.5 };
             smooth(&mut self.env, target, self.att, rel.min(0.999_999));
             let g = db_to_gain(self.env);
             let o = self.out.tick();
             for buf in channels.iter_mut() {
                 let y = buf[i] * g;
                 buf[i] = (TUBE_K * y).tanh() / TUBE_K * o;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_tube_times_follow_the_detector_even_after_sustained_reduction() {
+        for rate in [44100.0, 96000.0] {
+            let mut fx = TubeCompressor::new(rate, 1);
+            fx.set_param("attack", 0.0);
+            fx.set_param("release", 0.0);
+            let mut loud = vec![0.8; rate as usize / 4];
+            fx.process(&mut [&mut loud]);
+            assert!(fx.env < -1.0);
+            for input in [0.01, 0.01, 0.95] {
+                fx.process(&mut [&mut [input]]);
+                let level = 10.0 * fx.ms.log10();
+                let target = fx.transfer_db(0, level).unwrap() - level;
+                assert!((fx.env - target).abs() < 1e-5, "{rate}: {} vs {target}", fx.env);
             }
         }
     }
