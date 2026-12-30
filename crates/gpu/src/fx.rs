@@ -3,7 +3,8 @@
 //! A layer with effects is first drawn from its source (YUV planes or RGBA, through the
 //! compositor's own `fs` shader, so decoding is the same as for a plain layer) into a working
 //! texture of the size the CPU decodes it at; each [`FxOp`] then runs as compute passes that
-//! ping-pong between two working textures (three for Unsharp Mask, which keeps the original);
+//! ping-pong between two working textures (plus one per image kept for a later pass: Unsharp
+//! Mask's original, the image from before a masked effect);
 //! the last one is drawn into the accumulator with the layer's matrix, opacity and blend mode
 //! like any RGBA layer. Working textures are `Rgba32Float` (the CPU reference's precision) and
 //! pooled per size; layers without effects never touch any of this.
@@ -15,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use filmcraft_render::gpufx::FxOp;
+use filmcraft_render::mask::FlatMask;
 use filmcraft_render::plan::LayerFx;
 
 /// Working texture format.
@@ -57,6 +59,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_MASK_MIX: u32 = 41;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -98,13 +101,18 @@ struct Step {
     code: u32,
     i1: [u32; 4],
     p: [f32; 24],
-    /// Unsharp combine: reads the blurred image and the original.
-    combine: bool,
-    /// A blur pass of Unsharp Mask (the original stays untouched until the combine).
-    unsharp_blur: bool,
+    /// How many times this pass keeps the image it reads (untouched until a [`closes`] pass).
+    ///
+    /// [`closes`]: Step::closes
+    opens: u8,
+    /// Reads the image most recently kept as the aux texture and releases it: Unsharp's combine
+    /// with the original, a masked effect's mix with the image from before it.
+    closes: bool,
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// A masked effect's mix: its [`mask_table`].
+    mask: Vec<[f32; 4]>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -112,23 +120,57 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, opens: 0, closes: false, kernel: Vec::new(), mask: Vec::new() }
 }
 
-/// Texels a row of a kernel texture holds.
-const KERNEL_ROW: usize = 64;
-
-/// Bokeh Blur's kernel as a texture: entry `k` at (`k` % [`KERNEL_ROW`], `k` / [`KERNEL_ROW`]),
-/// (dx, dy, weight, 0). At most 2500 entries: 40 rows.
-fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i32, f32)]) -> wgpu::TextureView {
-    let rows = kernel.len().div_ceil(KERNEL_ROW).max(1);
-    let mut texels = vec![0f32; rows * KERNEL_ROW * 4];
-    for (t, &(dx, dy, wt)) in texels.as_chunks_mut::<4>().0.iter_mut().zip(kernel) {
-        *t = [dx as f32, dy as f32, wt, 0.0];
+/// Append `mix` to the passes in `out`: it reads their result and the image from before them.
+fn then_mix(out: &mut Vec<Step>, mut mix: Step) {
+    match out.first_mut() {
+        Some(first) => first.opens += 1,
+        None => mix.opens += 1,
     }
-    let size = wgpu::Extent3d { width: KERNEL_ROW as u32, height: rows as u32, depth_or_array_layers: 1 };
+    mix.closes = true;
+    out.push(mix);
+}
+
+/// Texels a row of a table texture holds.
+const TABLE_ROW: usize = 64;
+
+/// Bokeh Blur's kernel as a table texture: (dx, dy, weight, 0). At most 2500 entries: 40 rows.
+fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i32, f32)]) -> wgpu::TextureView {
+    let entries: Vec<[f32; 4]> = kernel.iter().map(|&(dx, dy, wt)| [dx as f32, dy as f32, wt, 0.0]).collect();
+    table_texture(device, queue, &entries)
+}
+
+/// The masks of a masked effect as table entries (`fx.wgsl` `mask_coverage`): the mask count,
+/// then per mask (start, length, mode, inverted), (feather, expansion, opacity, 0) and its points'
+/// bounds (min x, min y, max x, max y), then every polygon point (x, y, 0, 0). Counts and indices
+/// are exact in f32 (`MASK_GPU_MAX_POINTS`).
+fn mask_table(masks: &[FlatMask]) -> Vec<[f32; 4]> {
+    let mut t = vec![[masks.len() as f32, 0.0, 0.0, 0.0]];
+    let mut start = 1 + 3 * masks.len();
+    for m in masks {
+        let bounds = m.pts.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, p| {
+            [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+        });
+        t.push([start as f32, m.pts.len() as f32, m.mode.index() as f32, f32::from(u8::from(m.inverted))]);
+        t.push([m.feather, m.expansion, m.opacity, 0.0]);
+        t.push(bounds);
+        start += m.pts.len();
+    }
+    t.extend(masks.iter().flat_map(|m| m.pts.iter().map(|p| [p[0], p[1], 0.0, 0.0])));
+    t
+}
+
+/// Table entries as a texture: entry `k` at (`k` % [`TABLE_ROW`], `k` / [`TABLE_ROW`]).
+fn table_texture(device: &wgpu::Device, queue: &wgpu::Queue, entries: &[[f32; 4]]) -> wgpu::TextureView {
+    let rows = entries.len().div_ceil(TABLE_ROW).max(1);
+    let mut texels = vec![[0f32; 4]; rows * TABLE_ROW];
+    texels[..entries.len()].copy_from_slice(entries);
+    let texels = texels.as_flattened();
+    let size = wgpu::Extent3d { width: TABLE_ROW as u32, height: rows as u32, depth_or_array_layers: 1 };
     let t = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("filmcraft-fx-kernel"),
+        label: Some("filmcraft-fx-table"),
         size,
         mip_level_count: 1,
         sample_count: 1,
@@ -141,7 +183,7 @@ fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i3
     queue.write_texture(
         t.as_image_copy(),
         &bytes,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((KERNEL_ROW * 16) as u32), rows_per_image: Some(rows as u32) },
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((TABLE_ROW * 16) as u32), rows_per_image: Some(rows as u32) },
         size,
     );
     t.create_view(&Default::default())
@@ -161,6 +203,14 @@ fn boxes(radii: &[u32], vertical: bool, repeat: bool, out: &mut Vec<Step>) {
 fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
     let mut out = Vec::new();
     match op {
+        FxOp::Masked { op, masks } => {
+            out = steps(op, w, h);
+            if !out.is_empty() {
+                let mut mix = step(OP_MASK_MIX, [0; 4], &[]);
+                mix.mask = mask_table(masks);
+                then_mix(&mut out, mix);
+            }
+        }
         FxOp::BrightnessContrast { br, co } => out.push(step(OP_BRIGHTNESS_CONTRAST, [0; 4], &[*br, *co])),
         FxOp::ProcAmp { br, co, hue, sat } => out.push(step(OP_PROC_AMP, [0; 4], &[*br, *co, *hue, *sat])),
         FxOp::Tint { black, white, amount } => {
@@ -222,12 +272,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Unsharp { rx, ry, amount, threshold } => {
             boxes(rx, false, true, &mut out);
             boxes(ry, true, true, &mut out);
-            for s in &mut out {
-                s.unsharp_blur = true;
-            }
-            let mut s = step(OP_UNSHARP, [0; 4], &[*amount, *threshold]);
-            s.combine = true;
-            out.push(s);
+            then_mix(&mut out, step(OP_UNSHARP, [0; 4], &[*amount, *threshold]));
         }
         FxOp::Crop { x0, x1, y0, y1, feather } => out.push(step(OP_CROP, [0; 4], &[*x0, *x1, *y0, *y1, *feather])),
         FxOp::Resample(r) => {
@@ -338,7 +383,8 @@ impl FxStage {
     }
 
     pub(crate) fn new(device: &wgpu::Device, wgsl: &str, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("filmcraft-fx"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+        let source = format!("{}{wgsl}", include_str!("mask_math.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("filmcraft-fx"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -370,6 +416,7 @@ impl FxStage {
                     count: None,
                 },
                 tex(3),
+                tex(4),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fx"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -478,24 +525,28 @@ impl FxStage {
             return None;
         }
         let all: Vec<Step> = fx.ops.iter().flat_map(|op| steps(op, w, h)).collect();
-        let n = if all.iter().any(|s| s.combine) { 3 } else { 2 };
+        // two textures to ping-pong between, and one per image kept at once
+        let mut depth = 0usize;
+        let mut deepest = 0usize;
+        for s in &all {
+            depth += usize::from(s.opens);
+            deepest = deepest.max(depth);
+            depth = depth.saturating_sub(usize::from(s.closes));
+        }
+        let n = 2 + deepest;
         let targets = self.targets(device, (w, h), n);
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
         let mut dispatches = Vec::with_capacity(all.len());
         let mut cur = 0usize;
-        // Unsharp: the image its blur started from (kept while its blur passes run)
-        let mut orig: Option<usize> = None;
+        let mut kept: Vec<usize> = Vec::new();
         for s in &all {
-            // (an Unsharp without blur passes, radius 0, combines the original with itself)
-            if (s.unsharp_blur || s.combine) && orig.is_none() {
-                orig = Some(cur);
-            }
-            let keep = if s.unsharp_blur || s.combine { orig } else { None };
-            let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
+            kept.extend(std::iter::repeat_n(cur, s.opens.into()));
+            let dst = (0..n).find(|k| *k != cur && !kept.contains(k))?;
             let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
-            let aux = match (s.combine, orig, &kernel) {
-                (true, Some(o), _) => views.get(o)?,
-                (_, _, Some(k)) => k,
+            let table = (!s.mask.is_empty()).then(|| table_texture(device, queue, &s.mask));
+            let aux = match (s.closes, &kernel) {
+                (true, _) => views.get(*kept.last()?)?,
+                (_, Some(k)) => k,
                 _ => dummy,
             };
             let mut bytes = Vec::with_capacity(128);
@@ -520,6 +571,7 @@ impl FxStage {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views.get(dst)?) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(table.as_ref().unwrap_or(dummy)) },
                 ],
             });
             let groups = if s.run {
@@ -530,8 +582,8 @@ impl FxStage {
             };
             dispatches.push(Dispatch { run: s.run, bg, groups });
             cur = dst;
-            if s.combine {
-                orig = None;
+            if s.closes {
+                kept.pop();
             }
         }
         Some(FxJob {

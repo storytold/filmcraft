@@ -227,6 +227,41 @@ fn plan_matches_reference_renderer() {
     }
 }
 
+/// #6608: a clip whose effects have masks keeps them on the GPU effect stage: each masked
+/// effect is planned limited to its masks, and the plan's CPU execution is the reference render.
+#[test]
+fn masked_effects_plan_on_the_gpu_effect_stage() {
+    use filmcraft_project::{Mask, MaskMode, MaskPath};
+    let (mut p, _, ocean, seq, map) = setup();
+    let clip = place(&mut p, seq, 0, ocean, 0, 48);
+    let mut blur = filmcraft_project::find_effect("gaussian_blur").expect("effect").instance();
+    blur.param_mut("blurriness").expect("param").value = ParamValue::Float(25.0);
+    let mut window = Mask::new("window", MaskPath::rect(40.0, 30.0, 200.0, 150.0));
+    window.feather.value = ParamValue::Float(10.0);
+    blur.masks.push(window);
+    let mut cut = Mask::new("cut", MaskPath::ellipse(filmcraft_geom::Vec2::new(120.0, 90.0), filmcraft_geom::Vec2::new(40.0, 30.0)));
+    cut.mode = MaskMode::Subtract;
+    blur.masks.push(cut);
+    let mut tint = filmcraft_project::find_effect("tint").expect("effect").instance();
+    tint.masks.push(Mask::new("none", MaskPath::rect(0.0, 0.0, 50.0, 50.0)));
+    tint.masks[0].mode = MaskMode::None;
+    let item = &mut p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects;
+    item.push(blur);
+    item.push(tint);
+    for scale in [1.0, 0.5] {
+        let opts = RenderOptions { scale, ..Default::default() };
+        let t = FrameRate::FPS_24.tick_of(12);
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let plan::FramePlan::Layers { layers, .. } = &plan else { panic!("at {scale}: the frame left the GPU") };
+        let ops = layers.iter().find_map(|l| l.fx.as_ref()).map(|fx| fx.ops.clone()).unwrap_or_default();
+        assert!(matches!(ops.as_slice(), [crate::gpufx::FxOp::Masked { .. }, crate::gpufx::FxOp::Tint { .. }]), "at {scale}: {ops:?}");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(max < 1e-5, "at {scale}: {max}");
+    }
+}
+
 #[test]
 fn push_plan_preserves_reference_track_order_and_reverse() {
     let (mut p, red, ocean, seq, map) = setup();

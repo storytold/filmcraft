@@ -422,6 +422,12 @@ fn gpu_lut_matches_cpu_tetrahedral() {
 }
 
 fn test_masks(scale: f32) -> Vec<filmcraft_render::mask::FlatMask> {
+    filmcraft_render::mask::prepare(&test_mask_shapes(), filmcraft_time::Tick(0), scale)
+}
+
+/// Three masks over a 320×180 clip: a feathered, expanded ellipse (Add), a hard triangle at 70 %
+/// (Subtract) and an inverted, slightly feathered rectangle (Difference).
+pub(crate) fn test_mask_shapes() -> Vec<filmcraft_project::Mask> {
     use filmcraft_project::{Mask, MaskMode, MaskPath, ParamValue};
     let mut a = Mask::new("a", MaskPath::ellipse(Vec2::new(150.0, 90.0), Vec2::new(90.0, 55.0)));
     a.feather.value = ParamValue::Float(24.0);
@@ -434,7 +440,7 @@ fn test_masks(scale: f32) -> Vec<filmcraft_render::mask::FlatMask> {
     c.mode = MaskMode::Difference;
     c.inverted = true;
     c.feather.value = ParamValue::Float(3.5);
-    filmcraft_render::mask::prepare(&[a, b, c], filmcraft_time::Tick(0), scale)
+    vec![a, b, c]
 }
 
 #[test]

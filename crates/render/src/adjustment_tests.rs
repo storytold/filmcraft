@@ -459,6 +459,39 @@ fn a_gpu_adjustment_layer_plans_as_an_adjust_step() {
     }
 }
 
+/// #6608: masked effects on an adjustment layer are still an Adjust step (each one limited to its
+/// masks on the GPU), and the plan draws what the CPU renderer draws.
+#[test]
+fn masked_effects_on_an_adjustment_layer_plan_as_an_adjust_step() {
+    let mut s = scene(2);
+    let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+    place(&mut s.p, s.seq, 0, ocean);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    fx(&mut s, adj, "gaussian_blur");
+    set(&mut s, adj, "gaussian_blur", "blurriness", ParamValue::Float(20.0));
+    fx(&mut s, adj, "proc_amp");
+    set(&mut s, adj, "proc_amp", "saturation", ParamValue::Float(0.0));
+    let mut face = Mask::new("face", MaskPath::ellipse(filmcraft_geom::Vec2::new(160.0, 90.0), filmcraft_geom::Vec2::new(70.0, 50.0)));
+    face.feather.value = ParamValue::Float(12.0);
+    clip(&mut s, adj).effect_mut("gaussian_blur").unwrap().masks.push(face.clone());
+    face.inverted = true;
+    clip(&mut s, adj).effect_mut("proc_amp").unwrap().masks.push(face);
+    for scale in [1.0, 0.5] {
+        let opts = RenderOptions { scale, ..Default::default() };
+        let plan = crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL, &s.map);
+        let crate::plan::FramePlan::Composite { steps, .. } = &plan else { panic!("at {scale}: not planned as steps") };
+        assert!(
+            steps.iter().any(|st| matches!(st, crate::plan::PlanStep::Adjust { ops }
+                if ops.len() == 2 && ops.iter().all(|o| matches!(o, crate::gpufx::FxOp::Masked { .. })))),
+            "at {scale}: no Adjust step with the two masked effects"
+        );
+        let got = crate::plan::execute_cpu(&plan);
+        let want = render_sequence(&s.p, s.seq, R.tick_of(12), opts, &s.map);
+        let d = max_diff(&got, &want);
+        assert!(d < 1e-4, "at {scale}: plan vs CPU renderer max diff {d}");
+    }
+}
+
 /// Every adjustment layer the GPU step doesn't cover yet keeps the whole frame on the CPU: an
 /// effect without a GPU implementation, one whose parameters the GPU doesn't run (a shrinking
 /// Transform, a Transform's shutter motion blur), an opacity below 100 %, a blend mode, a Motion
