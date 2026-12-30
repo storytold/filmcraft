@@ -251,6 +251,54 @@ fn plateau(t: &Tx) -> Image {
     })
 }
 
+/// Stretch the incoming shot's leading row across the moving band. Only
+/// pixels the band can reach during the shutter interval need resampling.
+fn stretch_wipe(t: &Tx) -> Image {
+    let (dx, dy) = if t.choice("direction") == filmcraft_project::vtransition::STRETCH_CUSTOM { angle_dir(t.num("angle")) } else { t.dir() };
+    let length = t.px("stretch").max(1.0);
+    let (lo, hi) = field_range(t.wf, t.hf, &|x: f32, y: f32| x * dx + y * dy);
+    let front = |p: f32| lo - length + p * (hi - lo + 2.0 * length);
+    let edge = t.choice("edge_behavior");
+    let lift = t.frac("exposure").clamp(0., 1.).exp2() - 1.;
+    let (sh, n) = super::shutter(t, 0.08);
+    let sh = sh.min(2. * t.p.min(1. - t.p));
+    let first = front(t.p - sh * 0.5);
+    let last = front(t.p + sh * 0.5) + length;
+    paint(t.w, t.h, |x, y| {
+        let s = x * dx + y * dy;
+        if s < first {
+            return t.pb(x, y);
+        }
+        if s >= last {
+            return t.pa(x, y);
+        }
+        super::temporal(x, y, t.p, sh, n, &|x, y, p| {
+            let e = front(p);
+            if s < e {
+                return t.pb(x, y);
+            }
+            if s >= e + length {
+                return t.pa(x, y);
+            }
+            let back = s - e;
+            let (sx, sy) = (x - dx * back, y - dy * back);
+            let smear = match edge {
+                1 => {
+                    let reflect = |v: f32, size: f32| size - (v.rem_euclid(2. * size) - size).abs();
+                    t.sbc(reflect(sx, t.wf), reflect(sy, t.hf))
+                }
+                2 => t.sb(sx, sy),
+                _ => t.sbc(sx, sy),
+            };
+            let k = smoothstep(0., 1., back / length);
+            let [r, g, b, a] = mix(smear, t.pa(x, y), k);
+            // Up to one stop at the middle, fading to zero at both edges.
+            let gain = 1. + lift * 4. * k * (1. - k);
+            [r * gain, g * gain, b * gain, a]
+        })
+    })
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let st = WipeStyle::of(t);
     let (cx, cy) = t.center();
@@ -361,24 +409,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 along + (idx - (n - 1.0) / 2.0).abs() * step
             })
         }
-        "stretch_wipe" => {
-            let (dx, dy) = if t.choice("direction") == filmcraft_project::vtransition::STRETCH_CUSTOM { angle_dir(t.num("angle")) } else { t.dir() };
-            let s_len = t.px("stretch").max(1.0);
-            let (lo, hi) = field_range(w, h, &|x: f32, y: f32| x * dx + y * dy);
-            let e = lo - s_len + t.p * (hi - lo + 2.0 * s_len);
-            paint(t.w, t.h, |x, y| {
-                let s = x * dx + y * dy;
-                if s < e {
-                    t.pb(x, y)
-                } else if s < e + s_len {
-                    let back = s - e;
-                    let smear = t.sbc(x - dx * back, y - dy * back);
-                    mix(smear, t.pa(x, y), smoothstep(0.0, 1.0, back / s_len))
-                } else {
-                    t.pa(x, y)
-                }
-            })
-        }
+        "stretch_wipe" => stretch_wipe(t),
         "neon_wipe" => {
             let (dx, dy) = angle_dir(t.num("angle"));
             let glow = t.px("glow").max(1.0);

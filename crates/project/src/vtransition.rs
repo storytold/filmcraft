@@ -519,7 +519,14 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Stretch Wipe",
             WIPE,
             m,
-            vec![ch("direction", "Direction", STRETCH_DIRECTIONS, 3), angle("angle", "Wipe Angle", 0.0), num("stretch", "Stretch", 200.0, 2000.0, "px")],
+            vec![
+                ch("direction", "Direction", STRETCH_DIRECTIONS, 3),
+                angle("angle", "Wipe Angle", 0.0),
+                num("stretch", "Stretch", 200.0, 2000.0, "px"),
+                num("exposure", "Exposure", 0.0, 100.0, "%"),
+                ch("edge_behavior", "Edge Behavior", &["Clamp", "Mirrored", "Transparent"], 0),
+                num("motion_blur", "Motion Blur", 0.0, 100.0, "%"),
+            ],
         ),
         // ---- Legacy ----
         tr("additive_dissolve_legacy", "Additive Dissolve (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
