@@ -54,6 +54,8 @@ pub(crate) fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, pa
         // The clip's and the sequence's settings are one paragraph of two lines, as production's.
         .paragraph(format!("{}\n{}", tlf!("Clip: {settings}", settings = clip), tlf!("Sequence: {settings}", settings = settings)))
         .paragraph(tl!("Change the sequence to match the clip's settings?"))
+        .paragraph(tl!("If you skip this warning, future edits keep the sequence settings."))
+        .dont_show_again()
         .button(PromptChoice::Proceed, tl!("Change Sequence Settings"))
         .button(PromptChoice::Alternate, tl!("Keep Existing Settings"))
         .automation_key("clipMismatch")
@@ -113,6 +115,13 @@ fn apply(app: &mut FilmcraftApp, result: DialogResult<craft::ui::dialog::PromptA
         object.insert("matchSequence".into(), json!(change));
     }
     if let Err(error) = app.session.execute(&command, params) {
+        app.ui.status = error.to_string();
+        return;
+    }
+    // A cancelled, stale or refused edit must leave the preference alone.
+    if answer.skip
+        && let Err(error) = app.session.execute("prefs.set", json!({"key": "timeline.clipMismatchWarning", "value": false}))
+    {
         app.ui.status = error.to_string();
     }
 }

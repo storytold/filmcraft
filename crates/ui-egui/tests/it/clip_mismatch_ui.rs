@@ -6,6 +6,8 @@
 //! `clip-mismatch.png`.
 
 use crate::support::{Drive, builder, demo_session, driver, launch, save_snapshot, start, with_snapshots};
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_project::BinEntry;
 use filmcraft_time::FrameRate;
 use serde_json::{Value, json};
@@ -133,6 +135,39 @@ fn escape_puts_nothing_in() {
 }
 
 #[test]
+fn skipping_future_mismatches_takes_effect_only_after_a_successful_edit() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.drag_to_timeline(movie);
+    let label = "Don't show again";
+    d.harness.get_by_role_and_label(Role::CheckBox, label).focus();
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(2);
+    assert_eq!(d.harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    d.snapshot("clip-mismatch-skip");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(d.app().session.prefs.timeline.clip_mismatch_warning);
+    assert_eq!(d.clips(), 0);
+
+    d.drag_to_timeline(movie);
+    assert_eq!(d.harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+    d.ok("ui.click", json!({"label": label}));
+    d.frames(2);
+    d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
+    d.frames(3);
+    assert_eq!((d.settings(), d.clips()), (CLIP, 2));
+    assert!(!d.app().session.prefs.timeline.clip_mismatch_warning);
+
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    d.drag_to_timeline(movie);
+    assert!(!d.dialog());
+    assert_eq!((d.settings(), d.clips()), (SEQUENCE, 2), "future edits keep the sequence settings");
+}
+
+#[test]
 fn with_the_warning_turned_off_the_clip_goes_in_as_it_is() {
     let mut d = Driver::new();
     d.exec("prefs.set", json!({"key": "timeline.clipMismatchWarning", "value": false}));
@@ -174,6 +209,8 @@ fn an_answer_after_the_sequence_changed_makes_no_edit() {
     d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
     d.frames(2);
     assert!(d.dialog());
+    d.ok("ui.click", json!({"label": "Don't show again"}));
+    d.frames(2);
     let asked = d.app().session.state.active_sequence;
     d.exec("file.newSequence", json!({"name": "Other", "width": 1280, "height": 720, "fps": 25}));
     d.frames(2);
@@ -183,6 +220,7 @@ fn an_answer_after_the_sequence_changed_makes_no_edit() {
     assert!(!d.dialog());
     assert_eq!((d.settings(), d.clips()), (SEQUENCE, 0), "the new sequence neither took the clip nor its settings");
     let session = &d.app().session;
+    assert!(session.prefs.timeline.clip_mismatch_warning, "a stale answer cannot suppress the next warning");
     let first = asked.and_then(|id| session.project.sequence(id)).unwrap();
     assert_eq!(first.all_tracks().map(|t| t.items.len()).sum::<usize>(), 0, "nor did the sequence the question was about");
     assert!(d.app().ui.status.contains("Clip Mismatch"), "status: {}", d.app().ui.status);
