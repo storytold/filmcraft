@@ -2073,7 +2073,7 @@ fn build() -> Vec<CommandSpec> {
             "Export Interchange",
             [],
             None,
-            r#"{"format":"edl|xml|fcpxml|otio|aaf|omf"=xml,"path":str,"sequence":id?}"#,
+            r#"{"format":"edl|xml|fcpxml|otio|aaf|omf|prproj"=xml,"path":str,"sequence":id?}"#,
             has_seq,
             crate::interchange::export
         ),

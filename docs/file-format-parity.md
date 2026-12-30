@@ -23,7 +23,7 @@ only). "Tested" names the evidence.
 | OpenTimelineIO | read + write (26.0) | yes | yes | tests | 80% |
 | Avid Log Exchange (ALE) | write | no | yes | — | 70% |
 | Marker CSV / text | write | — | yes (#454) | — | 80% |
-| Selection as project | Premiere project | — | `.fcproj` only | — | 50% |
+| Selection as project | Premiere project | — | `.fcproj` and `.prproj` | round-trip through craft-prproj | 60% |
 | Templates (`.prproj` templates) | yes | — | our templates | — | 70% |
 | Motion Graphics templates `.mogrt` | read + write | **refused by design** (clean-room, standards/clean-room.md); our `.fcgt` instead | `.fcgt` | — | n/a |
 | Effect presets `.prfpset` | read + write | yes (plain XML and gzip `.prfpset`, bin folders, keyframes, Bezier easing, Motion / Opacity / Transform / Crop / Blur / Color / Keying / Distort / Stylize / Time / Transition / Audio effects, `<data dir>/Effect Presets` drop folder) | our JSON presets | unit tests | 80% |
@@ -117,6 +117,7 @@ validation in Avid and Pro Tools, DVD / Blu-ray / DCP / broadcast MXF delivery.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | minor | Premiere projects (`.prproj`): File ▸ Open, Save/Save As, Selection as Premiere Project and `file.exportInterchange`; captions, text graphics with styles, character ranges and transform keyframes, Opacity/blend modes and common built-in effects round-trip; shape layers, masks and other effects remain left; estimates not re-measured |
 | 2026-12-09 | minor | Premiere projects (`.prproj`) import through craft-libs' `craft-prproj`; the row's percentage and the dimension's estimate not yet re-measured |
 | 2026-10-13 | minor | Stills: EXIF Orientation applied to JPEG, PNG, WebP and TIFF (#1583); YCbCr TIFF and DNG not yet |
 | 2026-10-12 | minor | VP8 WebM decodes (#1064, closes #432): Matroska row no longer lists the black-picture report. AVI import ships (#650, merged 2026-10-12): row changed from "no demuxer" to read via `crates/avi`; summary no longer lists AVI import as missing; the row's percentage and the dimension figure (~60%, 140-240 h) were not re-measured |

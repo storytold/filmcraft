@@ -388,15 +388,28 @@ and nothing is written.
 | `file.saveAs {path}` | File ▸ Save As… (⇧⌘S) | write and adopt the new path |
 | `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⌘S) | write a copy; the project keeps its path and unsaved state |
 | `file.revert` | File ▸ Revert | reload the last saved version, discarding changes |
-| `file.open {path}` | File ▸ Open Project… (⌘O) | returns `{schemaVersion, migrated}` |
+| `file.open {path}` | File ▸ Open Project… (⌘O) | opens a `.fcproj` (returns `{schemaVersion, migrated}`) or a `.prproj` (returns `{format, linkedMedia, offlineMedia, report, missingMedia}`) |
+| `file.exportPremiereProject {path, items?}` | File ▸ Export ▸ Selection as Premiere Project… | write the selected project-panel items as a `.prproj` project; returns `{path, items, bytes, report}` |
+
+A `.prproj` path given to `file.save`, `file.saveAs` or `file.saveCopy` writes a Premiere Pro
+project instead of a `.fcproj`; `file.open` on a `.prproj` opens it as a FilmCraft project and keeps
+that path, so a later Save writes the Premiere format back. Captions, text graphics with their
+Source Text styling, per-character style ranges, transforms and transform keyframes, Opacity and
+blend modes, and the common effects listed in `crates/interchange/README.md` round-trip; animated
+Source Text and animated styling keep their first value, Premiere ignores the extra Source Text
+fields carrying gradients, second strokes, colour alpha and font style, and what the writer cannot
+carry (shape layers, other effects, masks, responsive pins, custom label colours, clip markers,
+reversed speed) is named in the returned `report`. `file.exportInterchange
+{format: "prproj", path, sequence?}` writes one sequence the same way.
 
 In the UI, New Project (File ▸ New ▸ Project… and Home's card) opens a window that asks for a name and a folder,
 and Create saves the project there. It starts in the folder the last project was created in, or in Documents, and
 never replaces a file. In the web app, it asks only for a name and the project starts unsaved. Importing media with
 no project open starts an unsaved one too.
 
-In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
-Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
+In the UI, Save / Save As / Save a Copy without a `path` show a file dialog (FilmCraft or Premiere
+Pro Project; `.fcproj` is suggested unless you pick the Premiere filter or type `.prproj`).
+Open Project… shows one too and accepts `.fcproj` and `.prproj`. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
 the chosen project opens after Save or Don't Save. File ▸ Open Recent and Home's Recent list ask the
 same way. So do New Project's Create, where **Cancel** goes back to its window, and Demo Project, from File ▸ New,
