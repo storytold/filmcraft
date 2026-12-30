@@ -255,6 +255,15 @@ impl AudioOut {
 
     /// Output samples up to `until` (exclusive), planar; None when there is nothing new.
     pub fn pull(&mut self, until: i64, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
+        self.pull_inner(until, sources, false)
+    }
+
+    /// Leave the cursor and limiter unchanged if a stepped export must wait for media.
+    pub(super) fn pull_ready(&mut self, until: i64, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
+        self.pull_inner(until, sources, true)
+    }
+
+    fn pull_inner(&mut self, until: i64, sources: &dyn SourceProvider, wait_for_media: bool) -> Option<Vec<Vec<f32>>> {
         let until = until.min(self.end);
         if until <= self.out {
             return None;
@@ -262,6 +271,9 @@ impl AudioOut {
         let want_in = until + self.latency;
         let n_in = (want_in - self.next_in).max(0) as usize;
         let mut buf = self.mix(self.next_in, n_in, sources);
+        if wait_for_media && filmcraft_media::pending::is_set() {
+            return None;
+        }
         // the first call also fills the limiter's look-ahead
         let drop = (self.latency - (self.next_in - self.out)).clamp(0, n_in as i64) as usize;
         self.next_in = want_in;
@@ -292,7 +304,7 @@ impl AudioOut {
 
     /// Everything still to come (to the end of the range).
     pub fn rest(&mut self, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
-        self.pull(self.end, sources)
+        self.pull_ready(self.end, sources)
     }
 }
 
@@ -314,5 +326,27 @@ mod bounds_tests {
     fn ragged_audio_planes_keep_channel_positions_without_panicking() {
         assert_eq!(super::interleave(&[vec![1.0, 2.0], vec![3.0]]), vec![1.0, 3.0, 2.0, 0.0]);
         assert!(super::interleave(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_time::{TICKS_PER_SECOND, Tick};
+
+    #[test]
+    fn a_pending_tail_keeps_its_samples_for_the_next_step() {
+        let (p, seq, sources) = crate::tests::project();
+        let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+        let mut audio = AudioOut::new(p, seq, &ExportSettings::default(), range).unwrap();
+        let remaining = audio.remaining();
+        filmcraft_media::pending::mark();
+        let first = audio.rest(&sources);
+        assert!(filmcraft_media::pending::take());
+        assert!(first.is_none());
+        assert_eq!(audio.remaining(), remaining);
+        let pcm = audio.rest(&sources).unwrap();
+        assert_eq!(pcm[0].len() as u64, remaining);
+        assert!(pcm[0].iter().any(|sample| sample.abs() > 0.001));
     }
 }
