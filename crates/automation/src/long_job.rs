@@ -5,7 +5,7 @@
 //! short polls, so other requests are answered while the export runs.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rmcp::RoleServer;
@@ -61,6 +61,7 @@ impl FilmcraftMcp {
             Ok(on) => on,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
+        let requested = requested_sidecar(&params);
         let start = match self.run_on(&on, id, params).await {
             Ok(v) => v,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
@@ -68,7 +69,11 @@ impl FilmcraftMcp {
         let Some(job) = start.get("job").and_then(Value::as_u64) else {
             return CallToolResult::error(vec![Content::text(format!("{id} started no job: {start}"))]);
         };
-        let out = partial_output(&start);
+        let mut out = partial_output(&start);
+        // A bridge reply alone cannot authorize a second local deletion.
+        if matches!(&on, crate::server::On::App(_)) && out.sidecar.as_deref().map(Path::new) != requested.as_deref() {
+            out.sidecar = None;
+        }
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
         loop {
             let state = self.job_state(&on, job).await;
@@ -129,6 +134,18 @@ pub struct Output {
     pub sidecar: Option<String>,
 }
 
+/// The caption path specified by the caller. Keep the file if only a remote preset identifies it.
+fn requested_sidecar(params: &Value) -> Option<PathBuf> {
+    let path = Path::new(params.get("path")?.as_str()?);
+    let kind = params.get("captionSidecar").or_else(|| params.pointer("/settings/captionSidecar"))?.as_str()?.to_ascii_lowercase();
+    let ext = match kind.as_str() {
+        "webvtt" => "vtt",
+        "srt" | "vtt" | "scc" | "mcc" | "stl" | "ttml" | "dfxp" => &kind,
+        _ => return None,
+    };
+    Some(path.with_extension(ext))
+}
+
 /// What a started `file.exportMedia` writes, from its result: for an image sequence the name in
 /// `basePath`, numbered like its last still (`lastPath`), else the file in `path`.
 fn partial_output(start: &Value) -> Output {
@@ -154,13 +171,8 @@ fn still_numbering(base: &str, last: &str) -> Option<(usize, u64)> {
     Some((digits.len(), digits.parse().ok()?))
 }
 
-/// Delete what an interrupted export wrote, and nothing else: the output file itself (a movie or
-/// an audio file; an image sequence numbers every still, so a file under its base name is not
-/// its own), the stills of an image sequence (only the names it numbers them with: the same
-/// digits, from 0 to the last index) and the caption sidecar (`<stem>.srt` / `<stem>.vtt`), each
-/// only if it was written since `since`. Other files that merely share the name's stem
-/// (`<stem>.aep`, `<stem>2.psd`, `<stem>1.mp4` beside a movie, the stills of an export to
-/// `<stem>1.png`, ...) are never touched, even when they were saved during the export.
+/// Remove recent output files after cancellation. For an image sequence, match only its numbered stills.
+/// For captions, match only the reported sidecar path. A shared file stem does not identify a sidecar.
 pub fn remove_partial(out: &Output, since: SystemTime) {
     let Some(dir) = Path::new(&out.path).parent() else { return };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -186,7 +198,11 @@ fn is_export_output(name: &str, out: &Output) -> bool {
     if name == file {
         return out.stills.is_none() && !is_sequence_extension(ext);
     }
-    if out.sidecar.as_deref().and_then(|s| Path::new(s).file_name()).and_then(OsStr::to_str) == Some(name) {
+    if let Some(sidecar) = out.sidecar.as_deref().map(Path::new)
+        && sidecar.parent() == p.parent()
+        && sidecar.file_stem() == p.file_stem()
+        && sidecar.file_name() == Some(OsStr::new(name))
+    {
         return true;
     }
     let Some(rest) = name.strip_prefix(stem) else { return false };
@@ -216,6 +232,18 @@ mod tests {
     /// The output of an export to `name` in `dir`.
     fn output(dir: &Path, name: &str, stills: Option<(usize, u64)>) -> Output {
         Output { path: dir.join(name).to_string_lossy().to_string(), stills, sidecar: None }
+    }
+
+    #[test]
+    fn caption_paths_follow_the_requested_output() {
+        let request = json!({"path": "renders/clip.mov", "settings": {"captionSidecar": "webvtt"}});
+        let sidecar = requested_sidecar(&request).unwrap();
+        assert_eq!(sidecar, Path::new("renders/clip.vtt"));
+        let mut out = partial_output(&json!({"path": "renders/clip.mov", "captionSidecar": {"path": sidecar}}));
+        assert!(is_export_output("clip.vtt", &out));
+        out.path = "previews/clip.mov".into();
+        assert!(!is_export_output("clip.vtt", &out));
+        assert_eq!(requested_sidecar(&json!({"path": "renders/clip.mov"})), None);
     }
 
     #[test]
