@@ -2097,13 +2097,15 @@ fn build() -> Vec<CommandSpec> {
                     Ok(id)
                 })?;
                 if let Some((&from, rest)) = from_ids.split_first() {
-                    let dur = s.project.item(from).map(|i| i.duration()).unwrap_or_default();
+                    // its In/Out marks or subclip range, as for the items after it
+                    let still = s.prefs.timeline.still_duration(s.sequence_rate());
+                    let range = crate::clip_ops::item_range(&s.project, from, still).ok_or_else(|| bad("file.newSequence", "no such item"))?;
                     let tg = s.targeting();
                     let ids = place_item(
                         s,
                         ItemPlacement {
                             item: from,
-                            range: TimeRange::new(Tick::ZERO, dur),
+                            range,
                             at: Tick::ZERO,
                             vdest: tg.video_dest,
                             adest: tg.audio_dest,
