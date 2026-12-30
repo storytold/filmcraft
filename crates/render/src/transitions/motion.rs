@@ -512,11 +512,25 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "louver" => {
             let n = t.num("slats").round().clamp(1.0, 64.0);
-            let horizontal_slats = t.choice("orientation") == 0;
+            // Project the whole frame onto the slat normal. Keep the two original
+            // axes exact, including when entered as a custom angle.
+            let angle = match t.choice("orientation") {
+                0 => 90.0,
+                2 => t.num("angle").rem_euclid(360.0),
+                _ => 0.0,
+            };
+            let (nx, ny) = match angle {
+                0.0 => (1.0, 0.0),
+                90.0 => (0.0, 1.0),
+                180.0 => (-1.0, 0.0),
+                270.0 => (0.0, -1.0),
+                _ => (angle.to_radians().cos(), angle.to_radians().sin()),
+            };
+            let origin = (w * nx).min(0.0) + (h * ny).min(0.0);
+            let sl = (w * nx.abs() + h * ny.abs()) / n;
             let p = t.p;
             paint(t.w, t.h, |x, y| {
-                let (pos, len) = if horizontal_slats { (y, h) } else { (x, w) };
-                let sl = len / n;
+                let pos = x * nx + y * ny - origin;
                 let i = (pos / sl).floor().clamp(0.0, n - 1.0);
                 let mid = (i + 0.5) * sl;
                 let stagger = 0.4 * i / n.max(1.0);
@@ -532,7 +546,11 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                     return [0.0, 0.0, 0.0, 1.0];
                 }
                 let src = mid + if co > 0.0 { local } else { -local };
-                let (sx, sy) = if horizontal_slats { (x, src) } else { (src, y) };
+                let (sx, sy) = match angle {
+                    0.0 => (src, y),
+                    90.0 => (x, src),
+                    _ => (x + (src - pos) * nx, y + (src - pos) * ny),
+                };
                 let c = if co > 0.0 { t.sac(sx, sy) } else { t.sbc(sx, sy) };
                 let light = 0.5 + 0.5 * co.abs();
                 [c[0] * light, c[1] * light, c[2] * light, c[3]]

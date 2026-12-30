@@ -297,6 +297,8 @@ impl EffectInstance {
                 _ => &pd.default,
             },
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
+            ("louver", "slats") => &ParamValue::Float(8.0),
+            ("louver", "orientation") => &ParamValue::Choice(0),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
