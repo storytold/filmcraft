@@ -470,6 +470,65 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
     out
 }
 
+/// Estimate motion both ways, but take all colour and coverage from the current
+/// picture. A cut or an occlusion must never bring the other shot into the blur.
+pub(crate) fn motion_blur(img: &mut Image, mut other: Image, amount: f32, limit: f32) {
+    if (img.w, img.h) != (other.w, other.h) || img.w == 0 || img.h == 0 {
+        return;
+    }
+    let step = img.w.max(img.h).div_ceil(WORK_W);
+    let (a, b) = (work_luma(img, step), work_luma(&other, step));
+    if a.px == b.px {
+        return;
+    }
+    let (pa, pb) = (pyramid(a), pyramid(b));
+    let (Some(a), Some(b), Some(mut forward), Some(back)) = (pa.first(), pb.first(), dense_flow(&pa, &pb), dense_flow(&pb, &pa)) else { return };
+    // A visible match should lead back to the same pixel and have similar
+    // brightness. Reject unreliable vectors locally, or a whole mismatched pair.
+    let mut rejected = 0;
+    for (i, uv) in forward.uv.iter_mut().enumerate() {
+        let [dx, dy] = *uv;
+        let (x, y) = ((i % a.w) as f32 + dx, (i / a.w) as f32 + dy);
+        let [bx, by] = back.sample(x, y);
+        if x < 0. || x > (b.w - 1) as f32 || y < 0. || y > (b.h - 1) as f32 || (dx + bx).hypot(dy + by) > AGREE_PX || (a.px[i] - g_sample(b, x, y)).abs() > 0.12
+        {
+            *uv = [0.; 2];
+            rejected += 1;
+        }
+    }
+    if rejected * 2 > forward.uv.len() {
+        return;
+    }
+
+    // Reuse the neighbour's storage. Integrate along a centred shutter, at
+    // most one pixel between taps even at the largest supported blur length.
+    let scale = step as f32;
+    let limit = limit.min(32.);
+    other.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+        for (x, dst) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let [u, v] = forward.sample(px / scale - 0.5, py / scale - 0.5);
+            let distance = u.hypot(v);
+            let length = (distance * scale * amount).min(limit);
+            if length < 0.5 {
+                *dst = img.get(x, y);
+                continue;
+            }
+            let taps = (length.ceil() as usize).max(2);
+            let mut sum = [0.; 4];
+            for i in 0..taps {
+                let t = ((i as f32 + 0.5) / taps as f32 - 0.5) * length / distance;
+                let sample = img.sample_bilinear_clamped(px + t * u, py + t * v);
+                for k in 0..4 {
+                    sum[k] += sample[k];
+                }
+            }
+            *dst = sum.map(|v| v / taps as f32);
+        }
+    });
+    *img = other;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

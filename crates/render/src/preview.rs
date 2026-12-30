@@ -412,6 +412,7 @@ pub fn effect_cost_ms(id: &str) -> f64 {
         | "focus_blur"
         | "channel_blur"
         | "turbulent_displace"
+        | "optical_flow_blur"
         | "warp_stabilizer"
         | "auto_reframe"
         | "echo"
