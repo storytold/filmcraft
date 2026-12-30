@@ -445,7 +445,11 @@ fn absolute_folder_prefs(params: &Value) -> Result<(), String> {
         // project", and nothing checks that folder against the roots.
         match value {
             Value::String(text) if Path::new(text.trim()).is_absolute() => {}
-            _ => return Err(format!("`prefs.set`: `{key}` must be an absolute folder while file access is confined; an empty value would pick a default folder beside the project")),
+            _ => {
+                return Err(format!(
+                    "`prefs.set`: `{key}` must be an absolute folder while file access is confined; an empty value would pick a default folder beside the project"
+                ));
+            }
         }
     }
     Ok(())
