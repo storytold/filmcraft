@@ -188,15 +188,23 @@ fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
 pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
     let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
     let peaks = item.and_then(|item| super::timeline::request_peaks(app, ui.ctx(), item, 0));
-    let data = match peaks.as_deref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
+    let bucket = 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64;
+    let lanes;
+    let data = match peaks.as_ref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
         None => {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             WaveData::Pending
         }
-        Some(pairs) if pairs.is_empty() => WaveData::Silent,
+        Some(pairs) if pairs.left.is_empty() && pairs.right.as_ref().is_none_or(|r| r.is_empty()) => WaveData::Silent,
         // The peaks are of the whole media from its start: a restricted subclip's strip starts at the subclip's start,
         // in the media's time, so its buckets still start at zero.
-        Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, Tick::ZERO),
+        Some(pairs) => match &pairs.right {
+            Some(right) => {
+                lanes = [pairs.left.as_slice(), right.as_slice()];
+                WaveData::lanes(&lanes, bucket, Tick::ZERO)
+            }
+            None => WaveData::buckets(&pairs.left, bucket, Tick::ZERO),
+        },
     };
     let (mut view, _) = time_view(app, ui, which, ctx, ui.available_width().max(1.0));
     let mut playhead = ctx.time;
@@ -209,7 +217,8 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     });
     // The strip's origin, so the room its fit leaves before the origin stays and the wave lines up under the strip.
     let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().fit_origin(ctx.origin).show(ui, |ui, _| {
-        let mut wave = WaveformStrip::new(tl!("Waveform"), data)
+        let name = if matches!(data, WaveData::Lanes { .. }) { tl!("Waveform, stereo") } else { tl!("Waveform") };
+        let mut wave = WaveformStrip::new(name, data)
             // like the ruler, the strip takes the Out mark and adds its frame itself
             .in_out((ctx.mark_in, ctx.mark_out))
             .playhead(Bind::bound(&mut playhead))

@@ -65,18 +65,43 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
     }
 }
 
-/// One cached peak list with the largest peak in it, found once when the list arrives: scanning the whole list per clip
+type PeakList = Vec<(f32, f32)>;
+
+/// Both sides of a stereo stream are read, resumed and published together.
+#[derive(Clone, Default)]
+pub(crate) struct Channels {
+    pub left: Arc<PeakList>,
+    pub right: Option<Arc<PeakList>>,
+}
+
+impl From<PeakList> for Channels {
+    fn from(left: PeakList) -> Self {
+        Self { left: Arc::new(left), right: None }
+    }
+}
+
+impl Channels {
+    fn lanes(&self, it: &TrackItem) -> impl ExactSizeIterator<Item = (usize, &PeakList)> + Clone {
+        let (l, r) = filmcraft_render::audio::source_pair(it, if self.right.is_some() { 2 } else { 1 });
+        [l, r].into_iter().take(if l == r { 1 } else { 2 }).map(|i| {
+            let peaks = if i == 0 { &self.left } else { self.right.as_ref().unwrap_or(&self.left) };
+            (i, peaks.as_ref())
+        })
+    }
+}
+
+/// One cached waveform with the largest peak across its channels, found once when the list arrives: scanning the whole list per clip
 /// per frame cost more than drawing. `identity` is the media source the list was scanned from (None for a nested
 /// sequence's mix, whose `made_from` content key binds it instead).
 pub(super) struct Peaks {
-    list: Arc<Vec<(f32, f32)>>,
+    list: Channels,
     max: f32,
     identity: Option<ScanIdentity>,
 }
 
 /// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
 struct Made {
-    list: Vec<(f32, f32)>,
+    list: Channels,
     from: Option<u64>,
     identity: Option<ScanIdentity>,
 }
@@ -172,14 +197,14 @@ pub struct PeakCache {
     /// may never complete). Never shown; dropped on completion, failure, `forget`, or when
     /// the item's effective source changes (a relink must not splice the old prefix onto the
     /// new file).
-    partial: HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    partial: HashMap<PeakKey, (ScanIdentity, usize, Channels)>,
     lane: Lane<PeakKey, PeakJobResult>,
 }
 
 impl PeakCache {
-    /// The cached peak list of `key`.
-    pub fn get(&self, key: PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
-        self.shown.get(&key).map(|p| p.list.clone())
+    /// The first channel of `key`.
+    pub fn get(&self, key: PeakKey) -> Option<Arc<PeakList>> {
+        self.shown.get(&key).map(|p| p.list.left.clone())
     }
 
     /// Whether a media scan for `key` failed and settled on this source: no further job is
@@ -217,7 +242,7 @@ impl PeakCache {
 
     /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs. `ctx`
     /// is what a finished job wakes.
-    pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+    pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Channels> {
         self.peaks_for(app, ctx, item, stream).map(|p| p.list.clone())
     }
 
@@ -300,7 +325,7 @@ impl PeakCache {
                 buf.channels.into_iter().next()
             });
             match list {
-                Some(list) => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
+                Some(list) => PeakJobResult::Made(Made { list: list.into(), from: Some(content), identity: None }),
                 None => PeakJobResult::Failed { identity: None },
             }
         });
@@ -327,17 +352,13 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// identity (`None`): its content key binds it instead.
 enum PeakJobResult {
     Made(Made),
-    Retry { identity: ScanIdentity, peaks: Vec<(f32, f32)>, next: usize },
+    Retry { identity: ScanIdentity, peaks: Channels, next: usize },
     Failed { identity: Option<ScanIdentity> },
 }
 
 /// The retained progress of `key` to resume a scan on `identity` from: only a prefix made
 /// from that very source. A prefix from another (the item was relinked since) is not resumed.
-fn retained_resume(
-    partial: &HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
-    key: PeakKey,
-    identity: &ScanIdentity,
-) -> Option<(usize, Vec<(f32, f32)>)> {
+fn retained_resume(partial: &HashMap<PeakKey, (ScanIdentity, usize, Channels)>, key: PeakKey, identity: &ScanIdentity) -> Option<(usize, Channels)> {
     partial.get(&key).filter(|(bound, _, _)| bound == identity).map(|(_, next, peaks)| (*next, peaks.clone()))
 }
 
@@ -351,7 +372,7 @@ fn take(
     shown: &mut HashMap<PeakKey, Peaks>,
     made_from: &mut HashMap<ItemId, u64>,
     failed: &mut HashMap<PeakKey, Option<ScanIdentity>>,
-    partial: &mut HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    partial: &mut HashMap<PeakKey, (ScanIdentity, usize, Channels)>,
     key: PeakKey,
     made: PeakJobResult,
 ) {
@@ -369,8 +390,8 @@ fn take(
     };
     failed.remove(&key);
     partial.remove(&key);
-    let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    shown.insert(key, Peaks { list: Arc::new(made.list), max, identity: made.identity });
+    let max = made.list.left.iter().chain(made.list.right.iter().flat_map(|r| r.iter())).fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+    shown.insert(key, Peaks { list: made.list, max, identity: made.identity });
     if let Some(from) = made.from {
         made_from.insert(key.0, from);
     }
@@ -420,11 +441,16 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         style.cached(&mut meshes, key, &app.session.project, peaks, || style.draw(it, peaks))
     };
     cx.data_shapes([shape]);
-    // channel label box
-    let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
-    if body.width() > 30.0 {
-        cx.data_shapes([Shape::rect_filled(cb, 1.0, Color32::from_black_alpha(160))]);
-        cx.painter.text(cb.center(), Align2::CENTER_CENTER, "1", FontId::proportional(7.5), cx.ink());
+    // Put the source channel number inside each lane, including after a channel swap.
+    let lanes = peaks.list.lanes(it);
+    let height = area.height() / lanes.len() as f32;
+    if body.width() > 30.0 && height >= 11.0 {
+        for (row, (channel, _)) in lanes.enumerate() {
+            let bottom = area.min.y + height * (row + 1) as f32;
+            let cb = Rect::from_min_size(pos2(body.min.x + 3.0, bottom - 10.0), vec2(8.0, 9.0));
+            cx.data_shapes([Shape::rect_filled(cb, 1.0, Color32::from_black_alpha(160))]);
+            cx.painter.text(cb.center(), Align2::CENTER_CENTER, if channel == 0 { "1" } else { "2" }, FontId::proportional(7.5), cx.ink());
+        }
     }
 }
 
@@ -438,7 +464,7 @@ impl Waveform {
         draw: impl FnOnce() -> Shape,
     ) -> Shape {
         let project = Arc::downgrade(project);
-        let peaks = Arc::downgrade(&peaks.list);
+        let peaks = Arc::downgrade(&peaks.list.left);
         if let Some(old) = meshes.get_mut(&key)
             && old.style == self
             && old.project.ptr_eq(&project)
@@ -456,8 +482,8 @@ impl Waveform {
         const SAMPLES_PER_PEAK: f64 = 256.0;
         const SAMPLE_RATE: f64 = 48_000.0;
         let Self { body, shown, col, dynamic, boost_quiet } = self;
-        let bottom = body.max.y - 1.0;
-        let height = bottom - body.min.y;
+        let lanes = peaks.list.lanes(it).enumerate();
+        let height = (body.height() - 1.0) / lanes.len() as f32;
         let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let mut mesh = egui::Mesh::default();
@@ -469,14 +495,14 @@ impl Waveform {
             let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
             let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
             let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
-            let mut m = 0f32;
-            for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
-                m = m.max(a.abs()).max(b.abs());
-            }
-            m *= volume(t0);
-            let h = waveform_height_fraction(m * gain, dynamic) * height;
-            if h > 0.3 {
-                mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, bottom - h), pos2(x as f32 + 1.0, bottom)), col);
+            let level = volume(t0) * gain;
+            for (row, (_, list)) in lanes.clone() {
+                let peak = list.iter().skip(s0).take(s1 - s0).fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+                let h = waveform_height_fraction(peak * level, dynamic) * height;
+                if h > 0.3 {
+                    let bottom = body.min.y + height * (row + 1) as f32;
+                    mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, bottom - h), pos2(x as f32 + 1.0, bottom)), col);
+                }
             }
         }
         Shape::from(mesh)
@@ -511,7 +537,7 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
     h.finish()
 }
 
-/// Most peaks one waveform keeps (16 Mi pairs, 128 MiB: over 24 hours of audio), and how many it
+/// Most peaks per channel (16 Mi pairs, 128 MiB: over 24 hours of audio), and how many it
 /// reserves up front. The length comes from the project or the file's header, so it must not
 /// size an allocation.
 const MAX_PEAKS: usize = 1 << 24;
@@ -550,12 +576,12 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
 
 /// How a source-peak scan ended.
 pub(super) enum ScanResult {
-    Made(Vec<(f32, f32)>),
+    Made(Channels),
     /// A read deferred because media data is still loading (`pending`): retry once it
     /// has arrived; do not settle the key. Carries the peaks made so far and the next
     /// unread sample so the retry resumes there instead of restarting at sample zero.
     Retry {
-        peaks: Vec<(f32, f32)>,
+        peaks: Channels,
         next: usize,
     },
     /// A read failed permanently: settle the key; do not cache the incomplete prefix.
@@ -575,29 +601,35 @@ pub(super) fn source_peaks_outcome(src: &dyn filmcraft_media::MediaSource, strea
 /// reason. Any `filmcraft_media::pending` mark left by an earlier scan on this (reused) worker
 /// thread is consumed first, so only this scan's own reads can turn its failure into a retry;
 /// a mark this scan sets is left for the caller to consume.
-pub(super) fn source_peaks_outcome_from(
-    src: &dyn filmcraft_media::MediaSource,
-    stream: usize,
-    dur: Tick,
-    resume: Option<(usize, Vec<(f32, f32)>)>,
-) -> ScanResult {
+pub(super) fn source_peaks_outcome_from(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, resume: Option<(usize, Channels)>) -> ScanResult {
     let _ = filmcraft_media::pending::take();
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
     let (mut s, mut out) = match resume {
         Some((next, peaks)) if next <= total => (next, peaks),
-        _ => (0, Vec::with_capacity((total / 256 + 1).min(INITIAL_PEAKS))),
+        _ => (0, Channels::from(Vec::with_capacity((total / 256 + 1).min(INITIAL_PEAKS)))),
     };
+    let stream_channels = src.info().audio_streams.get(stream).map(|info| info.channels);
     let chunk = 48_000 * 4;
     while s < total {
         let n = chunk.min(total - s);
         match src.audio_stream(stream, s as i64, n, sr) {
             Ok(buf) => {
-                let ch = buf.channels.first().cloned().unwrap_or_default();
-                for c in ch.chunks(256) {
-                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
-                    out.push((lo, hi));
+                let stereo = stream_channels.map_or(buf.channels.len() == 2, |count| count == 2);
+                let append = |list: &mut Arc<PeakList>, channel| {
+                    let peaks = filmcraft_render::audio::peaks(&buf, channel, 256);
+                    if peaks.is_empty() {
+                        return;
+                    }
+                    // A short read on one side must not shift later peaks to an earlier time.
+                    let list = Arc::make_mut(list);
+                    list.resize(s / 256, (0.0, 0.0));
+                    list.extend(peaks.into_iter().take(n.div_ceil(256)));
+                };
+                append(&mut out.left, 0);
+                if stereo || out.right.is_some() {
+                    append(out.right.get_or_insert_with(Arc::default), 1);
                 }
             }
             Err(_) => {
@@ -612,7 +644,7 @@ pub(super) fn source_peaks_outcome_from(
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
 /// none shows or runs, for a panel other than the Timeline (the monitors' waveforms). It pumps the peak queue first, as
 /// the Timeline does before it draws: with the Timeline hidden nothing else builds the queue or takes its results.
-pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Channels> {
     pump_peaks(app, ctx);
     app.tl.peaks.request(app, Some(ctx), item, stream)
 }
@@ -633,7 +665,7 @@ mod tests {
         let mut meshes = Meshes::default();
         let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 48.0));
         let style = Waveform { body, shown: body.shrink(1.0), col: Color32::WHITE, dynamic: false, boost_quiet: false };
-        let source = || Peaks { list: Arc::new(vec![(-0.1, 0.2); 6000]), max: 0.2, identity: None };
+        let source = || Peaks { list: vec![(-0.1, 0.2); 6000].into(), max: 0.2, identity: None };
         let peaks = source();
         let project = &session.project;
         let first = style.cached(&mut meshes, key, project, &peaks, || style.draw(clip, &peaks));
@@ -701,13 +733,13 @@ mod tests {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
         let len = match source_peaks_outcome(&src, 0, Tick(i64::MAX / 8)) {
-            ScanResult::Made(list) => list.len(),
+            ScanResult::Made(list) => list.left.len(),
             _ => 0,
         };
         assert!(len <= MAX_PEAKS);
     }
 
-    /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
+    /// Synthetic samples made here. Stream 0 is mono, stream 1 carries signal only on the left.
     struct TwoStreams(filmcraft_media::MediaInfo);
 
     impl filmcraft_media::MediaSource for TwoStreams {
@@ -723,14 +755,13 @@ mod tests {
         fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
             match stream {
                 0 => self.audio(start, frames, sample_rate),
-                1 => Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]] }),
+                1 => Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames], vec![0.0; frames]] }),
                 _ => Err(filmcraft_media::MediaError::NoStream("audio")),
             }
         }
     }
 
-    #[test]
-    fn each_audio_stream_gets_its_own_waveform_peaks() {
+    fn two_streams() -> TwoStreams {
         let info = filmcraft_media::MediaInfo {
             name: "two.mkv".into(),
             kind: filmcraft_media::MediaKind::Movie,
@@ -742,13 +773,45 @@ mod tests {
             drop_frame_timecode: false,
             file_size: None,
         };
-        let src = TwoStreams(info);
+        TwoStreams(info)
+    }
+
+    #[test]
+    fn stereo_waveform_follows_channel_order_and_mono_picks() {
+        let duration = Tick(TICKS_PER_SECOND);
+        let ScanResult::Made(list) = source_peaks_outcome(&two_streams(), 1, duration) else { panic!("read stereo") };
+        let peaks = Peaks { list, max: 0.5, identity: None };
+        let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 60.0));
+        let style = Waveform { body, shown: body, col: Color32::WHITE, dynamic: false, boost_quiet: false };
+        let mut clip: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 1, "item": 2, "name": "stereo", "label": "Violet", "start": 0, "duration": duration.0,
+            "source_in": 0, "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        let bounds = |clip: &TrackItem| style.draw(clip, &peaks).visual_bounding_rect();
+        let top = bounds(&clip);
+        assert!(top.is_positive() && top.bottom() <= body.center().y);
+        clip.source_channels = vec![1, 0];
+        let bottom = bounds(&clip);
+        assert!(bottom.is_positive() && bottom.top() > body.center().y);
+        clip.source_channels = vec![0];
+        assert!(bounds(&clip).height() > top.height(), "one selected channel uses the whole clip height");
+        clip.source_channels = vec![1];
+        assert!(!bounds(&clip).is_positive(), "the silent side alone draws no signal");
+    }
+
+    #[test]
+    fn each_audio_stream_gets_its_own_waveform_peaks() {
+        let src = two_streams();
         let first = match source_peaks_outcome(&src, 0, Tick(TICKS_PER_SECOND)) {
-            ScanResult::Made(list) => list,
+            ScanResult::Made(list) => {
+                assert!(list.right.is_none());
+                list.left
+            }
             _ => panic!("stream 0 reads"),
         };
         let second = match source_peaks_outcome(&src, 1, Tick(TICKS_PER_SECOND)) {
-            ScanResult::Made(list) => list,
+            ScanResult::Made(list) => list.left,
             _ => panic!("stream 1 reads"),
         };
         assert!(!first.is_empty() && first.len() == second.len());
@@ -935,7 +998,7 @@ mod tests {
         // next attempt, after the data arrived: complete waveform, no manual retry
         match source_peaks_outcome(&src, 0, dur) {
             ScanResult::Made(list) => {
-                assert!(!list.is_empty());
+                assert!(!list.left.is_empty());
                 take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Made(Made { list, from: None, identity: Some(identity) }));
                 assert!(shown.contains_key(&key), "a pending-then-served read produces a complete waveform");
                 assert!(!failed.contains_key(&key));
@@ -954,7 +1017,14 @@ mod tests {
         take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Failed { identity: Some(identity.clone()) });
         assert!(failed.contains_key(&key), "the failure is recorded");
         assert!(!shown.contains_key(&key), "nothing is put on show");
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), peaks: vec![], next: 0 });
+        take(
+            &mut shown,
+            &mut made_from,
+            &mut failed,
+            &mut partial,
+            key,
+            PeakJobResult::Retry { identity: identity.clone(), peaks: Channels::default(), next: 0 },
+        );
         assert!(failed.contains_key(&key), "a retryable read leaves an existing settlement as it was");
         take(
             &mut shown,
@@ -962,7 +1032,7 @@ mod tests {
             &mut failed,
             &mut partial,
             key,
-            PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: Some(identity) }),
+            PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)].into(), from: None, identity: Some(identity) }),
         );
         assert!(!failed.contains_key(&key), "a success clears the settlement");
         assert!(shown.contains_key(&key), "the made peaks are on show");
@@ -982,7 +1052,7 @@ mod tests {
         {
             let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
             for key in [old, other] {
-                queue.submit(key, Priority::VISIBLE, |_| PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: None }));
+                queue.submit(key, Priority::VISIBLE, |_| PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)].into(), from: None, identity: None }));
             }
         }
         cache.forget(old.0);
@@ -1248,6 +1318,6 @@ mod tests {
         assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "the new source is scanned, not the old shown");
         pump_peaks(&mut app, &ctx);
         let after = app.tl.peaks.request(&app, Some(&ctx), sub, 0).expect("the new source's waveform shows");
-        assert_ne!(after.as_ref(), before.as_ref(), "the waveform on show is the new source's");
+        assert_ne!(after.left.as_ref(), before.as_ref(), "the waveform on show is the new source's");
     }
 }
