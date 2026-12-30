@@ -75,6 +75,11 @@ pub struct Seen {
     /// record here as well as in the item. Kept while the project is open, whether or not an item
     /// names the path now, as its history can bring back any path.
     pub read: Option<FileRecord>,
+    /// The media info a read found, as an item that records the read and has its identity held it
+    /// at a history change ([`Session::carry_details`]), with that read. A later history change
+    /// gives it to an item on the path where no item of the project before it holds it any more:
+    /// an item given it from another item keeps its own identity, which no longer proves it.
+    pub found: Option<(FileRecord, MediaInfo)>,
 }
 
 /// Stamps of the project's media files taken on a worker thread.
@@ -390,7 +395,7 @@ impl Session {
         // time by the next look, a change made meanwhile would only be remembered, and never read.
         // A path no item uses keeps only its read.
         for (path, seen) in before {
-            let seen = if used.contains_key(path.as_str()) { seen } else { Seen { stamp: None, read: seen.read } };
+            let seen = if used.contains_key(path.as_str()) { seen } else { Seen { stamp: None, ..seen } };
             if seen != Seen::default() {
                 self.media_stamps.insert(path, seen);
             }
@@ -653,6 +658,7 @@ impl Session {
         self.pending_reads.awaited.clear();
         self.media_stamps.retain(|_, seen| {
             seen.read = None;
+            seen.found = None;
             seen.stamp.is_some()
         });
     }
@@ -670,12 +676,15 @@ impl Session {
     /// history change, records that read of the same path and has its identity, the item brought
     /// back takes its media info, but keeps its own start timecode ([`Self::carry_details`]). It
     /// takes the identity too only where that item is itself: Make Offline deletes by the identity,
-    /// and another item's read may have opened a replacement this one was never linked to. An image
-    /// sequence only takes them from a sequence at the same rate. Where no item holds them (the items that did were taken off the path by the steps
-    /// taken back at once, or no item was ever given what the read found: a read anew, a file that
-    /// won't open), only the record comes. A later history change brings the rest once an item
-    /// holds it: where both have an identity, a record that matches the read beside another one
-    /// marks an item still behind. An item whose own details never came from a file (no identity:
+    /// and another item's read may have opened a replacement this one was never linked to. Where no
+    /// item of `previous` holds them any more, the media info such an item held at an earlier
+    /// history change comes ([`Seen::found`]): an item given it from another item passes it on,
+    /// though its own identity proves nothing of the read. An image sequence only takes them from
+    /// a sequence at the same rate. Where nothing holds them (the items that did were taken off the
+    /// path by the steps taken back at once, or no item was ever given what the read found: a read
+    /// anew, a file that won't open), only the record comes. A later history change brings the rest
+    /// once an item holds it: where both have an identity, a record that matches the read beside
+    /// another one marks an item still behind. An item whose own details never came from a file (no identity:
     /// media an EDL names, say) takes only the record at every history change. So does an item that
     /// is made offline in the project brought back: nothing read a file for it, and Make Offline
     /// deletes by its identity, which must stay that of the file it was linked to. Once a history
@@ -703,7 +712,8 @@ impl Session {
     }
 
     /// Give item `id` what `read`, the read it is about to record, found, from the item of
-    /// `previous` that holds it: itself, else another on the path. The item's info name stays, and
+    /// `previous` that holds it: itself, else another on the path, else what such an item held at
+    /// an earlier history change ([`Seen::found`]). The item's info name stays, and
     /// so does the rate chosen for a sequence or a still. Each clip's Motion anchor keeps its spot
     /// in a picture of another size, as at a relink.
     ///
@@ -725,26 +735,37 @@ impl Session {
         if read.identity.is_none() || m.identity.is_none() || m.offline {
             return false;
         }
+        let MediaRef::File { path } = &m.media else { return false };
         // The rate of a sequence is chosen for each item as it is imported, and its length follows
         // from it: details an item holds at another rate are not this item's.
+        let fits = |info: &MediaInfo| {
+            // a file can lose its picture or gain one; a sequence and its first frame alone differ
+            (info.kind == MediaKind::ImageSequence) == (m.info.kind == MediaKind::ImageSequence)
+                && (m.info.kind != MediaKind::ImageSequence || info.frame_rate() == m.info.frame_rate())
+        };
         let holds = |it: &&ProjectItem| {
-            it.as_media().is_some_and(|k| {
-                k.media == m.media
-                    // a file can lose its picture or gain one; a sequence and its first frame alone differ
-                    && (k.info.kind == MediaKind::ImageSequence) == (m.info.kind == MediaKind::ImageSequence)
-                    && k.identity == read.identity
-                    && k.last_read.as_ref() == Some(read)
-                    && (m.info.kind != MediaKind::ImageSequence || k.info.frame_rate() == m.info.frame_rate())
-            })
+            it.as_media().is_some_and(|k| k.media == m.media && fits(&k.info) && k.identity == read.identity && k.last_read.as_ref() == Some(read))
         };
         let own = previous.item(id).filter(holds);
-        let Some(known) = own.or_else(|| previous.items.values().find(holds)).and_then(|it| it.as_media()) else { return false };
+        let known = match own.or_else(|| previous.items.values().find(holds)).and_then(|it| it.as_media()) {
+            Some(k) => {
+                // kept for a later history change, where no item may hold it with the identity
+                if let Some(seen) = self.media_stamps.get_mut(path) {
+                    seen.found = Some((read.clone(), k.info.clone()));
+                }
+                k.info.clone()
+            }
+            None => match self.media_stamps.get(path).and_then(|seen| seen.found.as_ref()).filter(|(at, info)| at == read && fits(info)) {
+                Some((_, info)) => info.clone(),
+                None => return false,
+            },
+        };
         let mut next = m.clone();
         let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
         // a sequence's info name is its item's name
-        next.info = MediaInfo { name: m.info.name.clone(), ..known.info.clone() };
+        next.info = MediaInfo { name: m.info.name.clone(), ..known };
         // a still's rate too is chosen as it is imported, and only its rate
-        let stills = m.info.kind == MediaKind::Still && known.info.kind == MediaKind::Still;
+        let stills = m.info.kind == MediaKind::Still && next.info.kind == MediaKind::Still;
         if let (Some(rate), Some(v)) = (m.info.video.as_ref().filter(|_| stills).map(|v| v.frame_rate), next.info.video.as_mut()) {
             v.frame_rate = rate;
         }

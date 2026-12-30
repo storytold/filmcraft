@@ -456,6 +456,30 @@ fn media_brought_back_online_never_takes_a_replacement_another_item_read_as_its_
     assert!(a.exists(), "the file the item was never linked to is still there");
 }
 
+/// What media took from another item's read at a history change comes back again at the next one, though that item is gone
+/// by then and the media kept its own identity: the record alone would leave the old length, and no look reads the file
+/// again, as the media records it.
+#[test]
+fn what_media_took_from_another_items_read_comes_back_at_the_next_history_change_too() {
+    let a = tmp_dir("watch-history-online-twice").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let length = |s: &Session| s.project.item(item).unwrap().duration();
+    let old = length(&s);
+    s.execute("markers.add", json!({"time": 0, "name": "Before"})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+    assert!(s.undo().is_some(), "the import is taken back");
+    let new = length(&s);
+    assert!(new > old, "premise: what the file is now came");
+    assert!(s.undo().is_some(), "the marker is taken back");
+    assert_eq!(length(&s), new, "the new length again");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
 /// Media made offline keeps the identity of the file it was linked to, whatever a history change finds another item read at
 /// its path: Make Offline deletes by that identity, and a replacement the item was never linked to is not its to delete.
 #[test]
