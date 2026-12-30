@@ -3,7 +3,9 @@
 use craft::behavior::{EditEvent, IconId};
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, InspectorLabelColumn, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::contract::{
+    Bind, InspectorLabelColumn, LabelScheme, Pad, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, announce, clicked,
+};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::panels::Inspector;
@@ -173,6 +175,35 @@ fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, 
     });
 }
 
+fn frame_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for (label, key, id, hint, message) in [
+            (
+                tl!("Fit to frame"),
+                "properties.motion.fitToFrame",
+                "clip.fitToFrame",
+                tl!("Show the whole clip. Replaces Scale, Position and Anchor Point keyframes."),
+                tl!("Selected video fitted to the frame"),
+            ),
+            (
+                tl!("Fill frame"),
+                "properties.motion.fillFrame",
+                "clip.fillFrame",
+                tl!("Cover the frame, cropping the edges as needed. Replaces Scale, Position and Anchor Point keyframes."),
+                tl!("Selected video scaled to fill the frame"),
+            ),
+        ] {
+            if clicked(&Button::new(label).tooltip(hint).automation_key(key).show(ui)) {
+                if command(app, id, json!({})) {
+                    announce(ui.ctx(), message, Politeness::Polite);
+                } else {
+                    announce(ui.ctx(), app.ui.status.clone(), Politeness::Assertive);
+                }
+            }
+        }
+    });
+}
+
 fn section(
     app: &mut FilmcraftApp,
     ui: &mut egui::Ui,
@@ -244,6 +275,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                         FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
                             if kind == TrackKind::Video {
                                 section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
+                                    frame_actions(app, ui);
                                     for (label, param, unit, step, range, decimals) in [
                                         (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
                                         (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),

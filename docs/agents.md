@@ -378,6 +378,11 @@ Notes:
   selection alone. Only the selection condition is answered by the named targets; every other
   one (an open sequence, a filled clipboard, the right kind of clip) still applies, and ids of
   nothing do not count. `command_list` / `engine.commands` keep reporting the selection's state.
+- In Properties → Transform, Fit to frame (`properties.motion.fitToFrame`) shows the whole
+  picture. Fill frame (`properties.motion.fillFrame`) covers the frame and can crop the edges.
+  The corresponding commands `clip.fitToFrame` and `clip.fillFrame` center and uniformly scale
+  each selected video clip, replacing Scale, Position and Anchor Point keys in one undo step.
+  Pass `clips` to target specific clips headlessly.
 - Element ids come from the previous frame. If an element is missing right after a layout change,
   the app retries on later frames before giving up.
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
