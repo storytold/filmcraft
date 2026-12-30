@@ -521,11 +521,13 @@ impl FilmcraftApp {
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
             // a voice-over take is placed now: with the transport off, the next play would capture it anew
-            if self.session.voiceover.capturing() {
-                // at the clock's time: another sequence may have been opened, and its playhead would cut the take
-                if let Some(end) = self.playback.take_end {
-                    panels::voiceover::finish_at(self, end);
-                }
+            // at the clock's time: another sequence may have been opened, and its playhead would cut the take.
+            // A take this transport did not start has no time of its own: it keeps recording until it is stopped (a Play starts its capture over).
+            if let Some((take, end)) = self.playback.take_end
+                && self.session.voiceover.capturing()
+                && take == self.session.voiceover.take()
+            {
+                panels::voiceover::finish_at(self, end);
                 self.stop();
             }
             self.playback.playing = false;

@@ -260,6 +260,28 @@ fn a_panic_during_a_voice_over_take_keeps_what_was_said() {
     take.assert_all_placed(4, "panic");
 }
 
+/// Automation can end a take and start another while playback runs on. A panel that panics then leaves the new take
+/// for an explicit stop: the time the clock had in the first take would end it before its record point, as empty.
+#[test]
+fn a_panic_leaves_a_take_started_by_automation_recording() {
+    let mut take = Spoken::start();
+    take.speak(2);
+    let ctx = egui::Context::default();
+    crate::menus::invoke(&mut take.app, &ctx, "audio.voiceover.stop", json!({})).unwrap();
+    crate::menus::invoke(&mut take.app, &ctx, "audio.voiceover.start", json!({"seconds": 10.0})).unwrap();
+    assert!(take.app.take_running(), "premise: the new take records while playback runs on");
+    take.speak(1);
+    crate::control_holds::inject_panic(&mut take.app);
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(egui::RawInput { time: Some(take.now), ..Default::default() }, |ui| {
+        eframe::App::logic(&mut take.app, ui.ctx(), &mut frame);
+        eframe::App::ui(&mut take.app, ui, &mut frame);
+    });
+    output.textures_delta.clear();
+    assert!(take.app.ui_error.is_some(), "premise: the panel panicked");
+    assert!(take.app.session.voiceover.capturing(), "the new take was ended: {}", take.app.ui.status);
+}
+
 /// A second, empty sequence with its playhead at the start, not shown when the take begins: its id.
 fn add_other_sequence(session: &mut Session) -> u64 {
     let shown = session.state.active_sequence.unwrap();

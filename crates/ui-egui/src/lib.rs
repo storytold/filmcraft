@@ -196,8 +196,9 @@ pub struct Playback {
     pub(crate) stop_end: Option<Tick>,
     /// The end a held live switching pass ends at, when it is not the time it is held at.
     pub(crate) held_end: Option<Tick>,
-    /// Where the clock has a voice-over take that is being captured. The shown playhead may be another sequence's.
-    pub(crate) take_end: Option<Tick>,
+    /// The voice-over take this transport started capturing (`VoiceOver::take`) and where the clock has it. The
+    /// shown playhead may be another sequence's; a take started while the transport runs on has no time here.
+    pub(crate) take_end: Option<(u64, Tick)>,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar

@@ -24,6 +24,13 @@ impl FilmcraftApp {
         self.playback.playing && self.session.voiceover.capturing()
     }
 
+    /// The clock is at `t` in the take this transport started, while that take captures. Once it ends, a take
+    /// started after it (automation can stop one and start another while playback runs on) gets no time here.
+    fn follow_take(&mut self, t: Tick) {
+        let vo = &self.session.voiceover;
+        self.playback.take_end = self.playback.take_end.filter(|&(take, _)| vo.capturing() && take == vo.take()).map(|(take, _)| (take, t));
+    }
+
     /// What is said to whoever asks for another speed, range or place while [`Self::take_running`].
     pub(crate) fn take_running_refusal() -> &'static str {
         tl!("A voice-over is recording: stop the take first.")
@@ -85,6 +92,8 @@ impl FilmcraftApp {
         self.playback.playing = true;
         self.playback.speed = speed;
         self.playback.anchor_tick = self.session.playhead();
+        // a take captures from here; until the clock runs, this is where it has got to
+        self.playback.take_end = self.session.voiceover.capturing().then(|| (self.session.voiceover.take(), self.playback.anchor_tick));
         self.playback.anchor_time = -1.0; // set when the preroll ends
         self.playback.smooth_playhead = None;
         self.playback.preroll = Some(-1.0);
@@ -114,7 +123,7 @@ impl FilmcraftApp {
             panels::multicam::on_play(self);
             // voice-over: the capture starts with the audio clock
             panels::voiceover::on_play(self);
-            self.playback.take_end = self.session.voiceover.capturing().then_some(self.playback.anchor_tick);
+            self.follow_take(self.playback.anchor_tick);
         }
     }
 
@@ -408,7 +417,7 @@ impl FilmcraftApp {
             _ => now - self.playback.anchor_time,
         };
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
-        self.playback.take_end = self.session.voiceover.capturing().then_some(t);
+        self.follow_take(t);
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;
