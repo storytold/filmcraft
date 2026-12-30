@@ -433,6 +433,36 @@ fn corner_pin_maps_corners() {
     }
 }
 
+/// Corner Pin hit testing follows the rendered alpha at pixel centers, including degenerate pins.
+#[test]
+fn corner_pin_source_matches_rendered_coverage() {
+    let corners = ["upper_left", "upper_right", "lower_right", "lower_left"];
+    for (name, (w, h), quad) in [
+        ("inside", (40, 30), [(4.0, 3.0), (28.0, 5.0), (32.0, 23.0), (6.0, 25.0)]),
+        ("outside", (40, 30), [(-8.0, -6.0), (48.0, -6.0), (48.0, 36.0), (-8.0, 36.0)]),
+        ("identity", (40, 30), [(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)]),
+        ("collapsed", (40, 30), [(7.0, 9.0); 4]),
+        ("collinear", (40, 30), [(2.0, 9.0), (6.0, 9.0), (14.0, 9.0), (29.0, 9.0)]),
+        // The first output pixel samples a quarter pixel beyond the left edge.
+        ("fractional translation", (640, 30), [(0.75, 0.0), (640.75, 0.0), (640.75, 30.0), (0.75, 30.0)]),
+    ] {
+        let pins = quad.map(|(x, y)| Vec2::new(x, y));
+        let mut effect = inst("corner_pin");
+        for (corner, pin) in corners.into_iter().zip(pins) {
+            set(&mut effect, corner, ParamValue::Vec2(pin));
+        }
+        let mut drawn = picture(w as usize, h as usize);
+        distort::corner_pin(&mut drawn, &effect, &cx());
+        for y in -1..=h as i32 {
+            for x in -1..=w as i32 {
+                let at = Vec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let hit = corner_pin_source(pins, (w, h), at);
+                assert_eq!(hit.is_some(), drawn.get_or_clear(x as isize, y as isize)[3] > 0.0, "{name} at {at:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn magnify_and_spherize_enlarge_the_centre() {
     let img = picture(60, 60);
