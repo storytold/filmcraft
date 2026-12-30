@@ -5316,6 +5316,7 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             let mut added_media: Vec<ItemId> = Vec::new();
             let mut refused_guards: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
             let mut brought_map: std::collections::BTreeMap<ItemId, ItemId> = std::collections::BTreeMap::new();
+            let clean = !s.is_dirty();
             let res = s.edit_group(label, |s| {
                 let (clips, brought, guards, new_media) = bring_in_clipboard(s, &src)?;
                 added_media = new_media;
@@ -5326,7 +5327,12 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
                     return Err(EngineError::Other("project ID space exhausted".into()));
                 }
                 Ok(out)
-            })?;
+            });
+            // A refused paste is taken back whole, so a saved project is still as it was saved.
+            if res.is_err() && clean {
+                s.saved_revision = s.revision;
+            }
+            let res = res?;
             // Commit pool cache cleanup, refused-path guards, and reuse map only after paste succeeds.
             for id in &added_media {
                 s.media.remove(*id);
@@ -5382,7 +5388,9 @@ fn bring_in_clipboard(
         for &(old, new) in &res.added {
             let Some(src_media) = src.project.item(old).and_then(|i| i.as_media()) else { continue };
             added_media.push(new);
-            for r in std::iter::once(&src_media.media).chain(src_media.proxy.as_ref()) {
+            // a proxy the source refuses is left behind, so its path means nothing here
+            let proxy = src_media.proxy.as_ref().filter(|r| !matches!(r, MediaRef::File { path } if src.follow(path).is_err()));
+            for r in std::iter::once(&src_media.media).chain(proxy) {
                 let MediaRef::File { path } = r else { continue };
                 match src.follow(path) {
                     Err((doc, _)) => {

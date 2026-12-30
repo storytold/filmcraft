@@ -825,6 +825,80 @@ fn a_nest_changed_since_the_last_paste_is_brought_in_again() {
 }
 
 #[test]
+fn a_nest_whose_lut_was_removed_is_brought_in_again() {
+    let dir = unique_temp_dir("nest-lut");
+    let cube = dir.join("look.cube");
+    std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("lumetri.setLook", json!({"clip": clip.0, "path": cube.to_string_lossy()})).unwrap();
+    s.execute("timeline.select", json!({"clips": [clip.0], "linked": false})).unwrap();
+    s.execute("clip.nest", json!({"name": "Nest"})).unwrap();
+    let nest = clips(&s).into_iter().find(|c| s.project.sequence(c.item).is_some()).unwrap().id;
+    s.execute("timeline.select", json!({"clips": [nest.0], "linked": false})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    new_project(&mut s);
+    let look = |s: &Session, nest: ItemId| {
+        let inside = &s.project.sequence(nest).unwrap().video_tracks[0].items[0];
+        let ParamValue::Text(look) = &inside.effect("lumetri").unwrap().param("look_lut").unwrap().value else { panic!("a LUT reference") };
+        look.strip_prefix("lib:").unwrap().to_string()
+    };
+    s.execute("edit.paste", json!({})).unwrap();
+    let first = clips(&s)[0].item;
+    let removed = look(&s, first);
+    s.execute("lut.remove", json!({"id": removed})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let second = clips(&s).iter().map(|c| c.item).find(|i| *i != first).expect("a fresh nest");
+    let id = look(&s, second);
+    assert!(s.project.luts.iter().any(|l| l.id == id), "the second nest has its look");
+    assert_eq!(look(&s, first), removed, "the first nest is left as it was");
+    // with its LUT there, the fresh one is reused
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(clips(&s).iter().map(|c| c.item).collect::<BTreeSet<_>>(), BTreeSet::from([first, second]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_refused_paste_leaves_a_saved_project_clean() {
+    let mut s = demo();
+    copy_first_clip(&mut s, |_, _| {});
+    new_project(&mut s);
+    let seq = s.state.active_sequence.unwrap();
+    s.edit("Lock", |p, _| {
+        p.sequence_mut(seq).unwrap().video_tracks.iter_mut().for_each(|t| t.locked = true);
+        Ok(())
+    })
+    .unwrap();
+    for saved in [true, false] {
+        s.saved_revision = if saved { s.revision } else { 0 };
+        let before = s.project.items.len();
+        assert!(s.execute("edit.paste", json!({})).is_err(), "the track is locked");
+        assert_eq!(s.project.items.len(), before);
+        assert_eq!(s.is_dirty(), !saved, "as it was before the paste");
+    }
+}
+
+#[test]
+fn a_refused_proxy_does_not_stand_in_the_way_of_the_same_path_here() {
+    let path = "relative/proxy.mov";
+    let mut s = demo();
+    copy_first_clip(&mut s, |p, clip| {
+        p.item_mut(clip.item).and_then(|i| i.as_media_mut()).unwrap().proxy = Some(MediaRef::File { path: path.into() });
+    });
+    s.state.clipboard_source.as_mut().unwrap().stored_paths.insert(path.into(), None);
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    // this project uses the path itself, and may
+    let own = s.project.items.values().find(|i| i.as_media().is_some()).unwrap().id;
+    s.edit("Use the path", |p, _| {
+        p.item_mut(own).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: path.into() };
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert!(s.media.follow(path).is_ok(), "the path still opens here");
+}
+
+#[test]
 fn a_refused_relative_path_stays_offline_after_a_save() {
     let mut s = demo();
     copy_first_clip(&mut s, |p, clip| {

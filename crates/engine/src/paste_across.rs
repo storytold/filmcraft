@@ -51,12 +51,18 @@ pub struct BroughtClipboard {
     /// The destination's items other than media as the paste left them. Media is compared with the source instead: its
     /// record of the file changes on its own as the file is read.
     pasted: BTreeMap<ItemId, ItemKind>,
+    /// The text of each project LUT those items use, by its id in the destination; one that was missing has no entry.
+    luts: BTreeMap<String, String>,
 }
 
 impl BroughtClipboard {
     pub(crate) fn new(dst_instance: Arc<()>, items: BTreeMap<ItemId, ItemId>, dst: &Project) -> Self {
-        let pasted = items.values().filter_map(|id| dst.item(*id)).filter(|i| i.as_media().is_none()).map(|i| (i.id, i.kind.clone())).collect();
-        Self { dst_instance, items, pasted }
+        let pasted: BTreeMap<ItemId, ItemKind> =
+            items.values().filter_map(|id| dst.item(*id)).filter(|i| i.as_media().is_none()).map(|i| (i.id, i.kind.clone())).collect();
+        let mut used = BTreeSet::new();
+        pasted.values().for_each(|kind| collect_kind_luts(kind, &mut used));
+        let luts = used.into_iter().filter_map(|id| lut_text(dst, &id).map(str::to_owned).map(|text| (id, text))).collect();
+        Self { dst_instance, items, pasted, luts }
     }
 }
 
@@ -237,6 +243,13 @@ fn media_metadata_key(
     proxy_ref: Option<&MediaRef>,
     proxy_state: bool,
 ) -> Option<String> {
+    // a source graphic names its LUTs by id, which says nothing about another project's
+    let graphic = project.source_graphics.get(&id);
+    let mut luts = BTreeSet::new();
+    if let Some(g) = graphic {
+        collect_effect_luts(&g.layers, &mut luts);
+    }
+    let luts: Vec<Option<&str>> = luts.iter().map(|id| lut_text(project, id)).collect();
     serde_json::to_string(&(
         media_ref,
         proxy_ref,
@@ -253,7 +266,7 @@ fn media_metadata_key(
         &media.identity,
         project.transcripts.get(&id).map(Arc::as_ref),
         project.narrations.get(&id),
-        project.source_graphics.get(&id),
+        (graphic, luts),
     ))
     .ok()
 }
@@ -293,7 +306,11 @@ fn reusable_items(
         let (from, to) = (src.item(src_id)?, dst.item(dst_id)?);
         Some(match (from.as_media(), to.as_media()) {
             (Some(a), Some(b)) => pasted_media_key(src, src_id, a, resolve_src).is_some_and(|k| pasted_media_key(dst, dst_id, b, resolve_dst) == Some(k)),
-            _ => reuse.pasted.get(&dst_id) == Some(&to.kind),
+            _ => {
+                let mut used = BTreeSet::new();
+                collect_kind_luts(&to.kind, &mut used);
+                reuse.pasted.get(&dst_id) == Some(&to.kind) && used.iter().all(|id| lut_text(dst, id) == reuse.luts.get(id).map(String::as_str))
+            }
         })
     };
     let mut out: BTreeMap<ItemId, ItemId> =
@@ -409,6 +426,16 @@ fn collect_effect_luts(effects: &[EffectInstance], out: &mut BTreeSet<String>) {
                 }
             }
         }
+    }
+}
+
+fn lut_text<'a>(project: &'a Project, id: &str) -> Option<&'a str> {
+    project.luts.iter().find(|l| l.id == id).map(|l| l.text.as_str())
+}
+
+fn collect_kind_luts(kind: &ItemKind, out: &mut BTreeSet<String>) {
+    if let ItemKind::Sequence(q) = kind {
+        collect_sequence_luts(q, out);
     }
 }
 
