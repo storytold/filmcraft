@@ -668,9 +668,10 @@ impl Session {
     /// The record alone would leave the item with the details of the file before the read, and the
     /// watcher would not read it again. So where an item of `previous`, the project before the
     /// history change, records that read of the same path and has its identity, the item brought
-    /// back takes its media info and identity, but keeps its own start timecode
-    /// ([`Self::carry_details`]). An image sequence only takes them from a sequence at the same
-    /// rate. Where no item holds them (the items that did were taken off the path by the steps
+    /// back takes its media info, but keeps its own start timecode ([`Self::carry_details`]). It
+    /// takes the identity too only where that item is itself: Make Offline deletes by the identity,
+    /// and another item's read may have opened a replacement this one was never linked to. An image
+    /// sequence only takes them from a sequence at the same rate. Where no item holds them (the items that did were taken off the path by the steps
     /// taken back at once, or no item was ever given what the read found: a read anew, a file that
     /// won't open), only the record comes. A later history change brings the rest once an item
     /// holds it: where both have an identity, a record that matches the read beside another one
@@ -685,7 +686,7 @@ impl Session {
     /// the old ones ([`Self::take_records`], [`MediaPool::drop_sources`]).
     pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
         let newer = self.newer_reads(|_| true);
-        // and the items an earlier history change gave only the record
+        // and the items an earlier history change gave only the record, or another item's details
         let behind =
             self.reads_where(|_| true, |m, read| m.last_read.as_ref() == Some(read) && m.identity.zip(read.identity).is_some_and(|(own, found)| own != found));
         for (id, read) in &newer {
@@ -711,6 +712,11 @@ impl Session {
     /// file's own start here would make the same link move nothing. It keeps its label, recounted
     /// where the file counts its timecode another way now.
     ///
+    /// The identity comes only from the item itself: Make Offline deletes by it and relinking
+    /// checks against it, so it is that of a file the item was imported from, linked to or read
+    /// again at by the watcher. Another item's read at the path may have opened a replacement this
+    /// item was never linked to; from it the item takes only what the file is now.
+    ///
     /// Whether the item took any.
     fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) -> bool {
         let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return false };
@@ -731,25 +737,31 @@ impl Session {
                     && (m.info.kind != MediaKind::ImageSequence || k.info.frame_rate() == m.info.frame_rate())
             })
         };
-        let Some(before) = previous.item(id).filter(holds).or_else(|| previous.items.values().find(holds)) else { return false };
-        let Some(known) = before.as_media() else { return false };
+        let own = previous.item(id).filter(holds);
+        let Some(known) = own.or_else(|| previous.items.values().find(holds)).and_then(|it| it.as_media()) else { return false };
+        let mut next = m.clone();
+        let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
+        // a sequence's info name is its item's name
+        next.info = MediaInfo { name: m.info.name.clone(), ..known.info.clone() };
+        // a still's rate too is chosen as it is imported, and only its rate
+        let stills = m.info.kind == MediaKind::Still && known.info.kind == MediaKind::Still;
+        if let (Some(rate), Some(v)) = (m.info.video.as_ref().filter(|_| stills).map(|v| v.frame_rate), next.info.video.as_mut()) {
+            v.frame_rate = rate;
+        }
+        if own.is_some() {
+            next.identity = read.identity;
+        }
+        let now = (next.frame_rate(), next.info.drop_frame_timecode);
+        next.info.start_timecode = start.map(|f| recount(f, count, now));
+        // already given what the file is now by another item's read, at an earlier history change
+        if next.info == m.info && next.identity == m.identity {
+            return false;
+        }
         let p = Arc::make_mut(&mut self.project);
         let size = p.source_size(id);
         if let Some(it) = p.item_mut(id) {
             let Some(m) = it.as_media_mut() else { return false };
-            let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
-            // a sequence's info name is its item's name
-            let name = std::mem::take(&mut m.info.name);
-            // a still's rate too is chosen as it is imported, and only its rate
-            let stills = m.info.kind == MediaKind::Still && known.info.kind == MediaKind::Still;
-            let still_rate = m.info.video.as_ref().filter(|_| stills).map(|v| v.frame_rate);
-            m.info = MediaInfo { name, ..known.info.clone() };
-            if let (Some(rate), Some(v)) = (still_rate, m.info.video.as_mut()) {
-                v.frame_rate = rate;
-            }
-            m.identity = read.identity;
-            let now = (m.frame_rate(), m.info.drop_frame_timecode);
-            m.info.start_timecode = start.map(|f| recount(f, count, now));
+            *m = next;
             // the file's own start, which Modify Timecode's reset goes back to
             if let Some(own) = it.metadata.get_mut(FILE_TC)
                 && let Ok(f) = own.parse::<i64>()

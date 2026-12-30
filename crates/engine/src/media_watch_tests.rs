@@ -381,18 +381,19 @@ fn an_item_given_only_the_record_takes_what_was_read_at_a_later_history_change()
         ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
     };
     let item = import(&mut s, 24);
+    let identity = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().identity;
+    let own = identity(&s, item);
     write(&frames[0], 64, 36);
     // an item at another rate: its details are not this one's, so only the record comes
     import(&mut s, 30);
     s.undo();
     assert_eq!(s.project.source_size(item), Some((32, 18)), "premise");
     // an item at this rate holds what the file is now
-    let other = import(&mut s, 24);
-    let identity = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().identity;
-    let read = identity(&s, other);
+    import(&mut s, 24);
     s.undo();
     assert_eq!(s.project.source_size(item), Some((64, 36)));
-    assert_eq!(identity(&s, item), read);
+    // the other item's read is not this item's link to the file
+    assert_eq!(identity(&s, item), own);
 }
 
 /// The same later history change for an item with a proxy in use: the source the pool opened under the old details is
@@ -431,6 +432,28 @@ fn a_proxy_of_an_item_that_takes_the_details_later_stands_in_at_the_new_size() {
     assert_eq!(s.project.source_size(item), Some((32, 32)), "premise: the details came");
     let (w, h) = shown(&s);
     assert_eq!(w, h);
+}
+
+/// Media brought back online takes what another item's read found at its path, but not that item's identity: the read may
+/// have opened a replacement this item was never linked to, and Make Offline deletes by the identity.
+#[test]
+fn media_brought_back_online_never_takes_a_replacement_another_item_read_as_its_own() {
+    let a = tmp_dir("watch-history-online-delete").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let length = |s: &Session| s.project.item(item).unwrap().duration();
+    let old = length(&s);
+    rerender(&a, DemoScene::CityNight, 24);
+    // the replacement imported as an item of its own, then taken back before the item was read again
+    s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+    assert!(s.undo().is_some(), "the import is taken back");
+    assert!(length(&s) > old, "premise: what the file is now came");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().identity, own);
+    let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+    assert_eq!(r["deleted"], json!([]), "{r}");
+    assert!(a.exists(), "the file the item was never linked to is still there");
 }
 
 /// Media made offline keeps the identity of the file it was linked to, whatever a history change finds another item read at

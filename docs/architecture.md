@@ -244,11 +244,12 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   read anew once it lands, the newest asked for at the path or a proxy job's own copy of the same
   file opened since (`Session::land_reads`), and any read at a history change
   (`Session::take_latest_reads`): what was read of a file is a fact
-  about the file, not an edit. At a history change the media info and identity that read found
-  come along too, from an item of the project open before it that records the read of the same
-  path and has its identity (an image sequence only from a sequence at the same rate; a
-  sequence's and a still's own rate stays), and Motion anchors keep their spot in a picture of
-  another size, as at a relink. The start timecode does not come along: the clips brought back
+  about the file, not an edit. At a history change the media info that read found comes along
+  too, from an item of the project open before it that records the read of the same path and has
+  its identity (an image sequence only from a sequence at the same rate; a sequence's and a still's
+  own rate stays), and Motion anchors keep their spot in a picture of another size, as at a relink.
+  The identity comes along only from the item itself: Make Offline deletes by it, and another
+  item's read may have opened a replacement the item was never linked to. The start timecode does not come along: the clips brought back
   were placed against their own, which Align Timecode compares with a linked file's. It keeps its
   label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
   the read found, only the record comes; a later history change brings the rest once an item
