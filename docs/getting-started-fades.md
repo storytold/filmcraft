@@ -99,6 +99,17 @@ In **Effect Controls**, increase **Dot Spacing** for fewer, larger dots, or incr
 to soften their edges. Both controls use sequence pixels. The wipe runs on the GPU during
 GPU-composited preview and export.
 
+For a reveal driven by a still or a moving image, put the image on another video track
+across the cut. Switch off that track’s output so it stays out of the picture. Add **Immersive
+Video ▸ VR Gradient Wipe** at the cut and choose that track under **Gradient Layer**.
+Dark areas reveal the incoming shot first. **Invert Gradient** swaps the order and
+**Softness** controls the blend between the shots.
+
+The wipe reads the active clip on the chosen track, including its placement, effects
+and opacity. Transparent areas count as black. The track’s own transitions are ignored.
+**None**, the wipe’s own track, a gap or an unavailable layer uses the built-in gradient.
+Automation can pass `{"layer":"Video 2"}` in the `params` of `sequence.setTransition`.
+
 ## Fade audio in and out with Volume keyframes
 
 Each audio clip already has a **Volume** effect; you do not need to add another effect.

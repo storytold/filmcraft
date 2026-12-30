@@ -147,7 +147,7 @@ fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
     tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
     for reverse in [false, true] {
         tr.reverse = reverse;
-        let at = |i: i64| apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0);
+        let at = |i: i64| apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0, |_| None);
         assert_eq!(at(0), a);
         assert_eq!(at(10), b);
         let [red, _, blue, _] = at(5).get(0, 0);
@@ -203,7 +203,7 @@ fn flicker_blend_eases_during_the_last_hold() {
     for reverse in [false, true] {
         tr.reverse = reverse;
         let share = |i: i64| {
-            let [red, _, blue, _] = apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0).get(0, 0);
+            let [red, _, blue, _] = apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0, |_| None).get(0, 0);
             red.min(blue) / (red + blue)
         };
         assert!((share(50) - 0.4).abs() < 1e-5);
@@ -660,6 +660,25 @@ fn saved_burn_alpha_without_its_colour_keeps_the_old_orange() {
 }
 
 #[test]
+fn inverting_a_black_and_white_gradient_matches_swapping_the_halves_even_in_the_soft_edges() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut wipe = filmcraft_project::find_effect("vr_gradient_wipe").unwrap().instance();
+    wipe.param_mut("layer").unwrap().value = ParamValue::Choice(2);
+    let mut render = |p, swap| {
+        wipe.param_mut("invert").unwrap().value = ParamValue::Bool(swap);
+        apply_with_pattern(&wipe, &a, &b, p, None, 1., |_| {
+            Some(paint(W, H, |x, _| {
+                let v = if (x < W as f32 / 2.) == swap { 1. } else { 0. };
+                [v, v, v, 1.]
+            }))
+        })
+    };
+    for p in [0., 1. / 12., 0.5, 11. / 12., 1.] {
+        assert!(render(p, false) == render(p, true), "at {p}");
+    }
+}
+
+#[test]
 fn every_parameter_changes_the_picture() {
     let (a, b) = (frame_a(), frame_b());
     let mut failures = Vec::new();
@@ -729,7 +748,10 @@ fn every_parameter_changes_the_picture() {
                 if d.id == "flicker" {
                     let tr = timed_flicker(effect.clone());
                     let t = tr.start + Tick((p * tr.duration.0 as f32).round() as i64);
-                    apply_timed(&tr, &a, &b, t, Tick(10), 1.0)
+                    apply_timed(&tr, &a, &b, t, Tick(10), 1.0, |_| None)
+                } else if d.id == "vr_gradient_wipe" && pd.id == "layer" {
+                    // Stand in for a track containing the outgoing test pattern.
+                    apply_with_pattern(effect, &a, &b, p, None, 1.0, |_| Some(a.clone()))
                 } else {
                     apply(effect, &a, &b, p)
                 }
@@ -888,7 +910,7 @@ fn modern_radial_iris_reveals_the_centre_and_keeps_the_pictures_registered() {
     }
     let mut tr = timed_flicker(e);
     tr.reverse = true;
-    let closed = apply_timed(&tr, &a, &b, tr.start + Tick(300), Tick(20), 1.);
+    let closed = apply_timed(&tr, &a, &b, tr.start + Tick(300), Tick(20), 1., |_| None);
     assert_eq!(closed.get(64, 36), a.get(64, 36));
     assert_eq!(closed.get(0, 0), b.get(0, 0));
 }

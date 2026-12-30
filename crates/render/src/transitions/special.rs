@@ -31,7 +31,7 @@ fn content_bounds(a: &Image, b: &Image) -> Option<(f32, f32, f32, f32)> {
     (x0 < x1 && y0 < y1).then_some((x0 as f32, y0 as f32, x1 as f32, y1 as f32))
 }
 
-pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
+pub(super) fn apply(id: &str, t: &Tx, layer: impl FnOnce(usize) -> Option<Image>) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     let env = bell(p);
@@ -64,12 +64,18 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "vr_gradient_wipe" => {
+            let matte = (t.choice("layer") as usize).checked_sub(1).and_then(layer);
             let soft = t.frac("softness").clamp(0.005, 1.0) * 0.5;
             let inv = t.flag("invert");
             let thr = -soft + p * (1.0 + 2.0 * soft);
             paint(t.w, t.h, |x, y| {
-                let lon = x / w * TAU;
-                let g0 = (y / h + 0.04 * (lon * 2.0).sin()).clamp(0.0, 1.0);
+                let g0 = if let Some(img) = &matte {
+                    // Use the other luma transitions' perceptual scale, over black.
+                    super::dissolve::perceptual_luma(img.get(x as usize, y as usize))
+                } else {
+                    let lon = x / w * TAU;
+                    (y / h + 0.04 * (lon * 2.0).sin()).clamp(0.0, 1.0)
+                };
                 let g = if inv { 1.0 - g0 } else { g0 };
                 mix(t.pa(x, y), t.pb(x, y), smoothstep(-soft, soft, thr - g))
             })

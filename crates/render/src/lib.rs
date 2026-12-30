@@ -284,7 +284,18 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             };
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
-            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale);
+            // The gradient can come from a hidden track. Read only the active clip, never
+            // another transition or the composite, so two wipes cannot refer to one another.
+            let layer_at = |index: usize| {
+                if index == ti || opts.depth >= MAX_NEST_DEPTH {
+                    return None;
+                }
+                let item = seq.video_tracks.get(index)?.item_at(t).filter(|i| i.enabled && !is_adjustment(project, i))?;
+                let opts = RenderOptions { depth: opts.depth + 1, captions: false, working_output: true, ..opts };
+                let (img, opacity, _) = item_layer(project, seq, item, t, opts, sources, &tc)?;
+                Some(with_opacity(img, opacity))
+            };
+            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale, layer_at);
             blend::composite(canvas.get(), &mixed, 1.0, bl);
             continue;
         }
