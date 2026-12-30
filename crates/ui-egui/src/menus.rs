@@ -1356,12 +1356,7 @@ fn route_command(
         // (#2264, #2265). Without a selected layer (Copy, Duplicate) or copied layers (Paste) they do
         // what they always did.
         "edit.copy" | "edit.paste" | "edit.duplicate" if params.as_object().is_none_or(|m| m.is_empty()) && graphic_layer_edit(app, id) => {
-            let cmd = match id {
-                "edit.copy" => "graphics.copyLayer",
-                "edit.paste" => "graphics.pasteLayer",
-                _ => "graphics.duplicateLayer",
-            };
-            return invoke(app, ctx, cmd, json!({}));
+            return invoke(app, ctx, graphic_layer_command(id), json!({}));
         }
         // Files or an image on the system clipboard paste into the Timeline, or import into the
         // Project panel (#611). Copying clips puts their names there as text, so media copied
@@ -1533,6 +1528,15 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
     let text = names.join("\n");
     let text = if text.trim().is_empty() { format!("{} clips", names.len()) } else { text };
     craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(text.into())]);
+}
+
+/// The command that does for graphic layers what Edit ▸ Copy, Paste or Duplicate (`id`) does for clips.
+fn graphic_layer_command(id: &str) -> &'static str {
+    match id {
+        "edit.copy" => "graphics.copyLayer",
+        "edit.paste" => "graphics.pasteLayer",
+        _ => "graphics.duplicateLayer",
+    }
 }
 
 /// Whether Edit ▸ Copy / Paste / Duplicate (`id`) acts on graphic layers: the graphic editor has
