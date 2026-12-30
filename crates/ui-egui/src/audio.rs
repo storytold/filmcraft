@@ -70,6 +70,7 @@ fn playback_mix_with_sources(
     let cues = panels::voiceover::cues(session, sr);
     previews.live.publish_project(project.clone());
     let mut resampler = None;
+    let mut resampled = Vec::new();
     move |cursor: i64, buf: &mut [f32], ch: usize| {
         // the newest project snapshot: mixer moves and other edits are heard while playing
         let project = previews.live.project().filter(|p| p.sequence(seq_id).is_some()).unwrap_or_else(|| project.clone());
@@ -87,8 +88,10 @@ fn playback_mix_with_sources(
         // a 5.1 Mix plays as six channels (L, R, C, LFE, Ls, Rs) on a device with at least six
         use filmcraft_audio_dsp::channels::Layout;
         let layout = if ch >= 6 && seq.settings.audio_master == filmcraft_project::AudioChannels::Surround51 { Layout::Surround51 } else { Layout::Stereo };
-        let mix = if seq_sr == sr {
-            previews.mix_layout(&project, seq_id, cursor, n, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown })
+        let mix;
+        let channels = if seq_sr == sr {
+            mix = previews.mix_layout(&project, seq_id, cursor, n, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown });
+            &mix.channels
         } else {
             // Mix at the sequence rate as one continuous stream, interpolated to the device rate
             // (started afresh when the rate or the channel layout changes while playing).
@@ -100,20 +103,20 @@ fn playback_mix_with_sources(
                 buf.fill(0.0);
                 return;
             };
-            let channels = r.process(cursor, n, |s0, m| {
+            r.process_into(cursor, n, &mut resampled, |s0, m| {
                 previews.mix_layout(&project, seq_id, s0, m, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown }).channels
             });
-            filmcraft_frame::AudioBuffer { sample_rate: sr, channels }
+            &resampled
         };
         if layout == Layout::Surround51 {
             buf.fill(0.0);
             for (i, frame) in buf.chunks_mut(ch).enumerate() {
                 for (c, x) in frame.iter_mut().take(6).enumerate() {
-                    *x = mix.channels[c][i];
+                    *x = channels[c][i];
                 }
             }
         } else {
-            filmcraft_engine::settings::map_output(&mix.channels[0], &mix.channels[1.min(mix.channels.len() - 1)], buf, ch, map);
+            filmcraft_engine::settings::map_output(&channels[0], &channels[1.min(channels.len() - 1)], buf, ch, map);
         }
         panels::voiceover::mix_cues(buf, ch, cursor, &cues);
     }

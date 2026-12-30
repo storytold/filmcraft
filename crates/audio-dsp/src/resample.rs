@@ -44,30 +44,48 @@ impl StreamResampler {
     /// Output frames `[out, out + n)`, planar. `pull(start, frames)` returns source frames
     /// `[start, start + frames)`, planar (missing samples read as silence). A block that does not
     /// continue the previous one (a seek) starts the stream afresh.
-    pub fn process(&mut self, out: i64, n: usize, mut pull: impl FnMut(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    pub fn process(&mut self, out: i64, n: usize, pull: impl FnMut(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+        let mut dst = Vec::new();
+        self.process_into(out, n, &mut dst, pull);
+        dst
+    }
+
+    /// Like [`Self::process`], reusing the caller's output planes. Each call writes the
+    /// entire block, even if the source is short. A seek may change the channel count.
+    pub fn process_into(&mut self, out: i64, n: usize, dst: &mut Vec<Vec<f32>>, mut pull: impl FnMut(i64, usize) -> Vec<Vec<f32>>) {
         if n == 0 {
-            return vec![Vec::new(); self.held.len().max(1)];
+            dst.resize_with(self.held.len().max(1), Vec::new);
+            for plane in dst {
+                plane.clear();
+            }
+            return;
         }
         let (first, first_rem) = self.source_index(out);
         let (last, _) = self.source_index(out.saturating_add(n as i64 - 1));
         // interpolation reads source frames first - 1 ..= last
-        if self.next_out != Some(out) || self.held.is_empty() {
+        let restart = self.next_out != Some(out) || self.held.is_empty();
+        if restart {
             self.held_start = first - 1;
-            self.held.clear();
+            for plane in &mut self.held {
+                plane.clear();
+            }
         }
         let held_end = self.held_start + self.held.first().map_or(0, Vec::len) as i64;
         if last + 1 > held_end {
             let want = ((last + 1 - held_end) as usize).min(MAX_RESAMPLE_SOURCE_SPAN);
             let got = pull(held_end, want);
-            if self.held.is_empty() {
-                self.held = vec![Vec::new(); got.len().max(1)];
+            if restart {
+                self.held.resize_with(got.len().max(1), Vec::new);
             }
             for (c, h) in self.held.iter_mut().enumerate() {
                 let src = got.get(c).map(Vec::as_slice).unwrap_or_default();
                 h.extend((0..want).map(|i| src.get(i).copied().unwrap_or(0.0)));
             }
         }
-        let mut dst = vec![vec![0.0f32; n]; self.held.len()];
+        dst.resize_with(self.held.len(), Vec::new);
+        for plane in &mut *dst {
+            plane.resize(n, 0.0);
+        }
         let to = self.to as i64;
         let (step, rem_step) = ((self.from / self.to) as i64, (self.from % self.to) as i64);
         let (mut s, mut rem) = (first, first_rem);
@@ -97,7 +115,6 @@ impl StreamResampler {
         }
         self.held_start += drop as i64;
         self.next_out = Some(out.saturating_add(n as i64));
-        dst
     }
 }
 
@@ -191,6 +208,20 @@ mod tests {
         r.held_start += drop as i64;
         r.next_out = Some(out.saturating_add(n as i64));
         dst
+    }
+
+    #[test]
+    fn reused_planes_do_not_replay_stale_samples_after_a_short_pull_or_seek() {
+        let mut resampler = StreamResampler::new(48_000, 44_100);
+        let mut reference = resampler.clone();
+        let mut output = vec![vec![f32::NAN; 512]; 2];
+        let first = output[0].as_ptr();
+        for (start, n, channels, level) in [(0, 512, 2, 0.5), (512, 0, 2, 0.0), (512, 193, 2, -0.5), (705, 512, 2, 0.0), (7, 86, 1, 0.2), (-42, 300, 6, 0.3)] {
+            let pull = |_: i64, count: usize| vec![vec![level; count.saturating_sub(3)]; channels];
+            resampler.process_into(start, n, &mut output, pull);
+            assert_eq!(output[0].as_ptr(), first, "the first plane still fits");
+            assert_eq!(output, reference_process(&mut reference, start, n, pull), "block at {start}");
+        }
     }
 
     #[test]
