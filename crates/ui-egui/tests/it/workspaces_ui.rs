@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::dock::PanelKind;
+use filmcraft_ui_egui::dock::{LayoutExt, PanelKind};
 use serde_json::{Value, json};
 
 driver!(Driver);
