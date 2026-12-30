@@ -270,6 +270,27 @@ progress and stop it:
   "Exporting… NN%" in its status bar) and the call returns when it is written, however long it
   takes. `filmcraft-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
 
+### Export separate files from the timeline
+
+In **Export**, set Location and the format or preset. Choose **Queue Clip Ranges**
+for the selected timeline clips or **Queue Marker Ranges** for named sequence
+markers with a duration. Point markers and unnamed markers are excluded. Review
+the jobs, then choose **Start Queue**. Each file contains the sequence as edited,
+including other visible tracks, transitions and mixed audio in its range.
+Identical clip spans produce one job, so linked sound and picture stay together.
+
+Use `export.queue.addRanges` with `by` set to `selectedClips` or `markerRanges`.
+For clips, pass `clips` (an array of timeline clip IDs), a single `clip`, or use
+the current selection. The command uses the active sequence and leaves its marks
+and selection alone. It takes the same output directory, preset, settings and
+queue flags as `export.queue.addBin`. Each job has a numbered name in timeline
+order and reserves a fresh output. Empty selections and invalid ranges fail
+before any jobs are added.
+
+```sh
+filmcraft-cli --project cuts.fcproj exec export.queue.addRanges by=markerRanges path=renders start=true wait=true
+```
+
 ### Export a Project bin
 
 After splitting footage on the timeline, select each shot and choose **Clip ▸ Make Subclip**

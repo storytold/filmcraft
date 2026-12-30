@@ -19,7 +19,7 @@
 //!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
 //!
 //! Commands: `export.presets.{list,get,save,delete,favorite,import,export}`, `export.formats`,
-//! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
+//! `export.resolve`, `export.queue.{add,addBin,addRanges,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
 use std::path::{Path, PathBuf};
@@ -968,7 +968,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     it.reached = Some(reached);
                 }
             }
-            // Only successful bin exports offer the previously reserved sidecar for download.
+            // Only successful batch exports offer the previously reserved sidecar for download.
             // Failed and cancelled jobs release the file so a retry can use the same name.
             if it.settings.exclusive_output
                 && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
@@ -1336,7 +1336,7 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut warnings = Vec::new();
     let renamed = if it.settings.exclusive_output {
-        // a bin export keeps its files: a retry takes an unused name where the old one is gone or taken
+        // a batch export keeps its files: a retry takes an unused name where the old one is gone or taken
         Some(bin::retry_path(s, it)?)
     } else {
         // a cancelled or failed item let go of its file: if another item has it since, number this one
@@ -1673,6 +1673,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{…settings params,"bin":id,"path":dir?,"start":bool?,"wait":bool?}"#,
             always,
             bin::queue_add_bin,
+            true,
+        ),
+        spec(
+            "export.queue.addRanges",
+            "Queue Timeline Ranges",
+            r#"{…settings params,"by":"selectedClips"|"markerRanges","clips":[id]?,"clip":id?,"path":dir?,"start":bool?,"wait":bool?}"#,
+            has_seq,
+            bin::queue_add_ranges,
             true,
         ),
         spec("export.queue.list", "List Export Queue", "{}", always, queue_list, false),

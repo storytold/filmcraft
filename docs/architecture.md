@@ -809,7 +809,9 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   `<data dir>/export-presets.json` (`export.presets.*`). A `bitrateKbps` in `settings` turns the
   adaptive bitrate off, as the flat parameter does, unless `adaptiveBitrate` comes with it.
 - **Queue.** `export.queue.add` snapshots the project and the resolved settings (several sequences
-  or ranges add several items). `export.queue.addBin` adds one item for each media clip, subclip
+  or ranges add several items). `export.queue.addRanges` queues the active sequence over each
+  distinct selected clip span or named duration marker. It uses the same exclusive output
+  naming as `export.queue.addBin`, which adds one item for each media clip, subclip
   or nonempty sequence in a Project bin, each under its own name in the output folder; these
   items create their files exclusively and keep other queue exports off their names. A media
   clip or subclip is wrapped in a source-matched sequence that exists only in the item's snapshot

@@ -19,33 +19,7 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
         return Err(bad(COMMAND, format!("the bin `{}` is empty", bin.name)));
     }
 
-    // Each item exports its own range: its subclip or Source marks, or the sequence's In/Out.
-    // A range key is refused whatever its value: a mistyped or unparseable one must not pass as
-    // absent. The bare `start` key is the queue-control flag and stays allowed.
-    const RANGE_KEYS: [&str; 10] =
-        ["range", "ranges", "startTime", "startFrame", "startSeconds", "startTimecode", "endTime", "endFrame", "endSeconds", "endTimecode"];
-    if RANGE_KEYS.iter().any(|key| params.get(key).is_some_and(|v| !v.is_null())) {
-        return Err(bad(COMMAND, "each item exports its own range; range, ranges, start and end are not supported"));
-    }
-    let (preset, settings) = settings_from_params(s, params, COMMAND)?;
-    let dir = match params.get("path") {
-        None | Some(Value::Null) => {
-            let dir = default_export_dir(s);
-            // The browser's project storage cannot create files exclusively; its downloads folder can.
-            if cfg!(target_arch = "wasm32") && !s.services.exclusive_writes(&dir.to_string_lossy()) { PathBuf::from("/exports") } else { dir }
-        }
-        Some(path) => path
-            .as_str()
-            .filter(|p| !p.trim().is_empty())
-            .map(expand_home)
-            .map(PathBuf::from)
-            .ok_or_else(|| bad(COMMAND, "path must be an output directory"))?,
-    };
-    // Keep the folder as given for the output paths; compare folders by their resolved form.
-    let dir = std::path::absolute(&dir).unwrap_or(dir);
-    if !s.services.exclusive_writes(&dir.to_string_lossy()) {
-        return Err(bad(COMMAND, format!("{} cannot hold bin exports: it does not support creating files exclusively", dir.display())));
-    }
+    let (preset, settings, dir) = batch_settings(s, params, COMMAND)?;
     let mut names = OutputNames::new(s, &dir, None, COMMAND)?;
     let mut project = s.project.clone();
     let mut items = Vec::new();
@@ -75,6 +49,94 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     }
     let added = enqueue(s, params, project, preset.as_ref(), items);
     Ok(json!({"added": added, "items": queue_list_json(s), "warnings": warnings, "skipped": skipped}))
+}
+
+/// A batch of timeline edits uses the whole sequence mix over each span. No
+/// subclips, mark changes or temporary sequences are needed.
+pub(super) fn queue_add_ranges(s: &mut Session, params: &Value) -> Result<Value> {
+    let cmd = "export.queue.addRanges";
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    if params.get("sequences").is_some() || params.get("sequence").is_some() {
+        return Err(bad(cmd, "ranges come from the active sequence"));
+    }
+    let mut ranges: Vec<(&str, TimeRange)> = Vec::new();
+    match params.get("by").and_then(Value::as_str) {
+        Some("selectedClips") => {
+            let ids = crate::commands::target_clips_p(s, params, cmd)?;
+            let mut selected: HashSet<_> = ids.as_ref().unwrap_or(&s.state.selection).iter().copied().collect();
+            // Video comes first, so a linked pair takes the picture's name.
+            let mut seen = HashSet::new();
+            for clip in q.all_tracks().flat_map(|t| &t.items) {
+                if selected.remove(&clip.id) && seen.insert((clip.start, clip.duration)) {
+                    ranges.push((&clip.name, clip.range()));
+                }
+            }
+            if !selected.is_empty() || ranges.is_empty() {
+                return Err(bad(cmd, "select timeline clips in the active sequence"));
+            }
+        }
+        Some("markerRanges") => {
+            if params.get("clip").is_some() || params.get("clips").is_some() {
+                return Err(bad(cmd, "marker ranges cannot be combined with clip ids"));
+            }
+            for marker in &q.markers {
+                if marker.duration > Tick::ZERO && !marker.name.trim().is_empty() {
+                    ranges.push((&marker.name, TimeRange::new(marker.start, marker.duration)));
+                }
+            }
+            if ranges.is_empty() {
+                return Err(bad(cmd, "add a named sequence marker with a duration"));
+            }
+        }
+        _ => return Err(bad(cmd, "choose selectedClips or markerRanges for by")),
+    }
+    ranges.sort_by_key(|(_, r)| (r.start, r.duration));
+    let (preset, settings, dir) = batch_settings(s, params, cmd)?;
+    let mut names = OutputNames::new(s, &dir, None, cmd)?;
+    let end = q.duration();
+    let mut items = Vec::with_capacity(ranges.len());
+    for (i, (name, range)) in ranges.into_iter().enumerate() {
+        filmcraft_export::validate_range(range).map_err(|e| bad(cmd, format!("{name}: {e}")))?;
+        if range.end() > end {
+            return Err(bad(cmd, format!("{name} extends past the sequence end")));
+        }
+        let mut settings = settings.clone();
+        settings.path = names.take(&format!("{:03} {name}", i + 1), &settings);
+        settings.range = Some(range);
+        settings.exclusive_output = true;
+        items.push(PendingExport { sequence, settings, source_item: None });
+    }
+    let added = enqueue(s, params, s.project.clone(), preset.as_ref(), items);
+    Ok(json!({"added":added, "items":queue_list_json(s)}))
+}
+
+fn batch_settings(s: &Session, params: &Value, cmd: &str) -> Result<(Option<super::ExportPreset>, ExportSettings, PathBuf)> {
+    // Each item exports its own range: source marks, sequence marks, clip spans or marker ranges.
+    // A range key is refused whatever its value: a mistyped or unparseable one must not pass as
+    // absent. The bare `start` key is the queue-control flag and stays allowed.
+    const RANGE_KEYS: [&str; 10] =
+        ["range", "ranges", "startTime", "startFrame", "startSeconds", "startTimecode", "endTime", "endFrame", "endSeconds", "endTimecode"];
+    if RANGE_KEYS.iter().any(|key| params.get(key).is_some_and(|v| !v.is_null())) {
+        return Err(bad(cmd, "each item exports its own range; range, ranges, start and end are not supported"));
+    }
+    let (preset, settings) = settings_from_params(s, params, cmd)?;
+    let dir = match params.get("path") {
+        None | Some(Value::Null) => {
+            let dir = default_export_dir(s);
+            // The browser's project storage cannot create files exclusively; its downloads folder can.
+            if cfg!(target_arch = "wasm32") && !s.services.exclusive_writes(&dir.to_string_lossy()) { PathBuf::from("/exports") } else { dir }
+        }
+        Some(path) => {
+            path.as_str().filter(|p| !p.trim().is_empty()).map(expand_home).map(PathBuf::from).ok_or_else(|| bad(cmd, "path must be an output directory"))?
+        }
+    };
+    // Keep the folder as given for the output paths; compare folders by their resolved form.
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    if !s.services.exclusive_writes(&dir.to_string_lossy()) {
+        return Err(bad(cmd, format!("{} cannot hold batch exports: it does not support creating files exclusively", dir.display())));
+    }
+    Ok((preset, settings, dir))
 }
 
 fn prepare_item(
@@ -185,7 +247,7 @@ pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
     if names.free(&output_stems(path, &item.settings), &item.settings) { Ok(path.clone()) } else { Ok(names.take(&item.sequence_name, &item.settings)) }
 }
 
-/// An explicitly named queue export may overwrite its output as usual. Reject it if a bin job
+/// An explicitly named queue export may overwrite its output as usual. Reject it if a batch job
 /// already owns the same output in this queue, including files derived from the given base name.
 pub(super) fn check_output_reservations(s: &Session, project: &Project, items: &[PendingExport]) -> Result<()> {
     let reserved: Vec<_> = s
@@ -203,7 +265,7 @@ pub(super) fn check_output_reservations(s: &Session, project: &Project, items: &
         if let Some((id, _)) = reserved.iter().find(|(_, other)| output.overlaps(other)) {
             return Err(bad(
                 "export.queue.add",
-                format!("{} overlaps output reserved by bin export {id}; choose another name or directory", item.settings.path),
+                format!("{} overlaps output reserved by bin export or timeline range {id}; choose another name or directory", item.settings.path),
             ));
         }
     }
