@@ -1,4 +1,6 @@
-struct Params { image: vec4<f32>, direction: vec4<f32> }
+// image = width, height, progress, shader kind (0 Push, 1 Halftone Wipe).
+// style = direction and blur for Push, spacing, radius and half-edge width for Halftone.
+struct Params { image: vec4<f32>, style: vec4<f32> }
 @group(0) @binding(0) var a: texture_2d<f32>;
 @group(0) @binding(1) var b: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: Params;
@@ -44,11 +46,22 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
     if p <= 0.0 { return pixel(0u,vec2<u32>(at.xy)); }
     if p >= 1.0 { return pixel(1u,vec2<u32>(at.xy)); }
+    if params.image.w == 1.0 {
+        let spacing = params.style.x;
+        let half_spacing = spacing * 0.5;
+        let cell = at.xy - params.image.xy * 0.5 + vec2(half_spacing);
+        let offset = cell - floor(cell / spacing) * spacing - vec2(half_spacing);
+        let distance = length(offset) - params.style.y;
+        let edge = params.style.z;
+        let incoming = 1.0 - smoothstep(-edge, edge, distance);
+        let texel = vec2<u32>(at.xy);
+        return pixel(0u, texel) * (1.0 - incoming) + pixel(1u, texel) * incoming;
+    }
     var direction = vec2(0.0,1.0);
-    switch u32(params.direction.x) { case 1u: { direction=vec2(-1.0,0.0); } case 2u: { direction=vec2(0.0,-1.0); } case 3u: { direction=vec2(1.0,0.0); } default: {} }
+    switch u32(params.style.x) { case 1u: { direction=vec2(-1.0,0.0); } case 2u: { direction=vec2(0.0,-1.0); } case 3u: { direction=vec2(1.0,0.0); } default: {} }
     let travel = max(dot(abs(direction),params.image.xy),1.0);
     // CPU shutter: 12 taps at full blur, 0.12 timeline fraction exposure.
-    let blur = params.image.w; var count=1u;
+    let blur = params.style.y; var count=1u;
     if blur > 0.0 { count=clamp(u32(ceil(blur*12.0)),2u,12u); }
     var sum=vec4(0.0);
     for(var s=0u;s<count;s++) {

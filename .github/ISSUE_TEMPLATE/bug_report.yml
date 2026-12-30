@@ -1,0 +1,63 @@
+name: Bug report
+description: Tell us what went wrong in FilmCraft.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **All fields below are optional.** A short description of what went wrong helps, even if it only happened once.
+
+        Please keep each report to one problem. If you can, check for an existing issue first.
+        For security vulnerabilities, follow [SECURITY.md](https://github.com/storytold/filmcraft/blob/main/SECURITY.md) instead of posting sensitive details here.
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: If you saw an error message, you can paste it here.
+      placeholder: "Optional. What happened, and how often?"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If you remember, which panel, tool, menu item, or command were you using?
+      placeholder: |
+        Optional. Share any steps you remember.
+        1. Open a project.
+        2. Drag a clip onto the timeline.
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: "Optional. What did you expect to happen?"
+  - type: textarea
+    id: environment
+    attributes:
+      label: FilmCraft version and system information
+      description: |
+        You can paste a report from Help > System Info > Copy.
+        If FilmCraft won’t start or you’re using the web app, share any versions you know for FilmCraft, your operating system, or your browser.
+      placeholder: "Optional. For example, FilmCraft 0.21.1, Windows 11 24H2 (x64)"
+  - type: dropdown
+    id: build
+    attributes:
+      label: Installation type
+      description: Optional. Skip this if you’re unsure.
+      options:
+        - Official installer
+        - Portable archive or AppImage
+        - Flatpak
+        - Web app
+        - Built from source
+        - Other or unknown
+  - type: textarea
+    id: document
+    attributes:
+      label: Media, sequence, export, and hardware details
+      placeholder: "Optional."
+      description: Any details you know about the file, sequence, export preset, or graphics hardware can help.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots, logs, or a minimal sample
+      placeholder: "Optional."
+      description: Remove secrets, personal paths, and private project or media content. Attach only files you have permission to share. Do not attach malicious files.
