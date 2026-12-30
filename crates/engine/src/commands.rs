@@ -5347,7 +5347,7 @@ fn paste_transition(s: &mut Session, kind: TrackKind, copied: &Transition) -> Re
     let off_centre = (two_sided(copied) && edit::transitions::alignment(copied, Tick::ZERO, frame) != edit::transitions::Alignment::Center)
         .then(|| (rate.snap_nearest(-copied.start).max(Tick::ZERO), rate.snap_nearest(copied.end()).max(Tick::ZERO)));
     s.edit_group("Paste", |s| {
-        let applied = crate::sequence_extras::apply_to_selection(s, &settings, kind)?.ok_or_else(|| {
+        let applied = crate::sequence_extras::apply_to_selection(s, &settings, kind, off_centre)?.ok_or_else(|| {
             let kind = if kind == TrackKind::Video { "video" } else { "audio" };
             EngineError::Other(format!("select {kind} clips or edit points to paste the transition at"))
         })?;
@@ -5956,7 +5956,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
     if p.get("clip").is_none()
-        && let Some(r) = crate::sequence_extras::apply_to_selection(s, p, kind)?
+        && let Some(r) = crate::sequence_extras::apply_to_selection(s, p, kind, None)?
     {
         return Ok(r);
     }
@@ -5970,6 +5970,12 @@ fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value
 /// Uses the same `effect`, `clip`, `edge`, `align`, `frames` and settings as transition
 /// application, so a drag preview shows the exact range that release will commit.
 pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
+    plan_transition(s, p, kind, None)
+}
+
+/// [`preview_transition`] for a transition the caller then moves to cover `reach` (before, after)
+/// of a cut between two clips: its room is what `reach` has there, not what a centred one has.
+pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind, reach: Option<(Tick, Tick)>) -> Result<(TrackId, Transition)> {
     let eff_id = str_p(p, "effect")
         .map(str::to_string)
         .unwrap_or_else(|| if kind == TrackKind::Video { s.state.default_video_transition.clone() } else { s.state.default_audio_transition.clone() });
@@ -6040,7 +6046,8 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         }
     };
     let room = if from.is_some() && to.is_some() {
-        (cut - lo).min(hi - cut).mul_ratio(2, 1)
+        let centred = (cut - lo).min(hi - cut).mul_ratio(2, 1);
+        reach.map(|(before, after)| before.min(cut - lo) + after.min(hi - cut)).filter(|room| *room >= rate.tick_of(1)).unwrap_or(centred)
     } else if to.is_some() {
         hi - cut
     } else {

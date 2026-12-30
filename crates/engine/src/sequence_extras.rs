@@ -137,16 +137,17 @@ fn apply_default_transitions(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let edges = clip_edges(q, &clips);
-    apply_at_edges(s, edges, &Value::Null, "Apply Default Transitions")
+    apply_at_edges(s, edges, &Value::Null, None, "Apply Default Transitions")
 }
 
 /// Apply Video / Audio Transition (⌘D / ⇧⌘D) with clips or edit points of `kind` selected: the
 /// transition goes at the selected clips' edges (as Apply Default Transitions to Selection), or at
 /// the selected edit points, instead of at the playhead (#1124). `None` when nothing of `kind` is
-/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge. An edge
-/// on a locked track refuses the whole command before anything changes, so the unlocked part of
-/// the selection is not left half done with no sign of what was left out.
-pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Option<Value>> {
+/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge, `reach` as
+/// in [`crate::commands::plan_transition`]. An edge on a locked track refuses the whole command
+/// before anything changes, so the unlocked part of the selection is not left half done with no sign
+/// of what was left out.
+pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind, reach: Option<(Tick, Tick)>) -> Result<Option<Value>> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let on_kind = |c: ClipId| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == kind);
     let clips: Vec<ClipId> = s.state.selection.iter().copied().filter(|c| on_kind(*c)).collect();
@@ -167,7 +168,7 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
         return Err(edit::EditError::Locked.into());
     }
     let label = if kind == TrackKind::Video { "Apply Video Transition" } else { "Apply Audio Transition" };
-    apply_at_edges(s, edges, p, label).map(Some)
+    apply_at_edges(s, edges, p, reach, label).map(Some)
 }
 
 /// The In and Out edges of `clips`, one per cut; edges that already have a transition keep it.
@@ -192,7 +193,7 @@ fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'stati
 }
 
 /// Apply a transition at each (track kind, clip, edge) with `settings`, as one undo step `label`.
-fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, label: &str) -> Result<Value> {
+fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, reach: Option<(Tick, Tick)>, label: &str) -> Result<Value> {
     // Plan every edge against the current sequence, then commit them in one `edit_sequence` so a
     // large selection keeps only one pre-action project snapshot instead of one per edge (#4825).
     // A failed edge is skipped and does not roll back the others; an error is returned only when
@@ -203,7 +204,7 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
         let mut args = settings.as_object().cloned().unwrap_or_default();
         args.insert("clip".into(), json!(clip.0));
         args.insert("edge".into(), json!(edge));
-        match crate::commands::preview_transition(s, &Value::Object(args), kind) {
+        match crate::commands::plan_transition(s, &Value::Object(args), kind, reach) {
             Ok(plan) => planned.push(plan),
             Err(e) => errors.push(e.to_string()),
         }

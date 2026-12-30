@@ -532,3 +532,39 @@ fn a_pasted_transition_keeps_its_place_on_the_cut() {
         }
     }
 }
+
+/// #2350: a transition that starts at its cut needs no room before it, so it pastes after a clip
+/// that is too short for a centred one, as a cut between frames leaves it.
+#[test]
+fn a_transition_that_starts_at_its_cut_pastes_after_a_clip_shorter_than_half_a_frame() {
+    let mut s = demo();
+    s.edit_sequence("free every cut", |q, _, _| {
+        q.video_tracks[0].transitions.clear();
+        Ok(())
+    })
+    .unwrap();
+    let clips = s.active_sequence().unwrap().video_tracks[0].items.clone();
+    let cuts: Vec<usize> = (1..clips.len()).filter(|i| clips[i - 1].end() == clips[*i].start).collect();
+    let [a, b, ..] = cuts[..] else { panic!("the demo has two cuts on V1") };
+    let eight = s.sequence_rate().tick_of(8);
+    let r = s.execute("sequence.applyVideoTransition", json!({"clip": clips[a].id.0, "edge": "in", "align": "start", "frames": 8})).unwrap();
+    s.execute("timeline.select", json!({"transitions": [r["transition"]]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let quarter = s.sequence_rate().tick_of(1).mul_ratio(1, 4);
+    s.edit_sequence("leave a quarter of a frame before the other cut", |q, _, _| {
+        let track = &mut q.video_tracks[0];
+        track.transitions.clear();
+        let short = &mut track.items[b - 1];
+        let gone = short.duration - quarter;
+        short.start += gone;
+        short.source_in += gone;
+        short.duration = quarter;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("trim.selectEditPoint", json!({"clip": clips[b].id.0, "edge": "in"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let pasted = q.video_tracks[0].transitions.iter().find(|t| t.to == Some(clips[b].id)).expect("pasted at the edit point");
+    assert_eq!((pasted.start, pasted.duration), (clips[b].start, eight), "it starts at the cut and keeps its length");
+}
