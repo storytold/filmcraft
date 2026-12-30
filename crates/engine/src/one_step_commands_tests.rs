@@ -235,7 +235,12 @@ fn graphics_templates() {
         let d = tmp_dir("one-step-template");
         let clip = run(s, "graphics.newText", json!({"text": "Headline"}))["clip"].clone();
         let controls = json!([{"layer": 0, "param": "text", "name": "Headline"}, {"layer": 0, "param": "size", "name": "Size"}]);
-        run(s, "graphics.template.export", json!({"clip": clip, "name": "Title", "path": d.join("title.fcgt").to_string_lossy(), "controls": controls}));
+        let presets = json!([{"name": "Big", "values": {"Headline": "Big News", "Size": 90}}]);
+        run(
+            s,
+            "graphics.template.export",
+            json!({"clip": clip, "name": "Title", "path": d.join("title.fcgt").to_string_lossy(), "controls": controls, "presets": presets}),
+        );
         let path = d.join("title.fcgt").to_string_lossy().into_owned();
         s.set_playhead(filmcraft_time::Tick::from_seconds_f64(600.0));
         json!({"template": path, "values": {"Headline": "News", "Size": 40}})
@@ -246,10 +251,25 @@ fn graphics_templates() {
         p["values"]["Nope"] = json!(1);
         p
     });
+    fails_whole("graphics.template.apply", |s| {
+        let mut p = template(s);
+        p["preset"] = json!("Missing");
+        p
+    });
     one_step("Change Template Property", "graphics.template.set", |s| {
         let p = template(s);
         let clip = run(s, "graphics.template.apply", p)["clip"].clone();
         json!({"clip": clip, "values": {"Headline": "Other", "Size": 60}})
+    });
+    one_step("Apply Template Preset", "graphics.template.applyPreset", |s| {
+        let p = template(s);
+        let clip = run(s, "graphics.template.apply", p)["clip"].clone();
+        json!({"clip": clip, "preset": "Big"})
+    });
+    one_step("Reset Template Properties", "graphics.template.reset", |s| {
+        let p = template(s);
+        let clip = run(s, "graphics.template.apply", p)["clip"].clone();
+        json!({"clip": clip})
     });
     one_step("Upgrade Caption to Graphic", "graphics.upgradeCaption", |s| {
         for at in [600, 610] {

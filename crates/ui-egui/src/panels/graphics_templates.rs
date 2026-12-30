@@ -12,6 +12,7 @@
 //! Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`,
 //! `gfxTemplates.category`, `gfxTemplates.item.<template id>`, `gfxTemplates.apply`,
 //! `gfxTemplates.install`, `gfxTemplates.remove`; Edit tab: `gfxTemplates.control.<control id>`,
+//! `gfxTemplates.preset`, `gfxTemplates.reset`, `gfxTemplates.group.<group slug>`,
 //! `graphics.roll.mode`, `graphics.roll.<startOffScreen|endOffScreen|preroll|easeIn|easeOut|postroll>`,
 //! `graphics.time.intro|outro`, `graphics.pin.to`, `graphics.pin.<left|top|right|bottom>`;
 //! dialogs: `exportTemplate.name|category|control.<n>|ok|cancel`, `replaceFonts.from|to|ok|cancel`.
@@ -33,14 +34,14 @@ use craft::ui::patterns::presets::{CellShape, PresetBrowser, PresetEvent, Preset
 use craft::ui::pickers::Select;
 use craft::ui::primitives::FacePaint;
 use craft::ui::runtime::env::{Env, UnitKind};
-use craft::ui::sections::Panel;
+use craft::ui::sections::{HeaderStrength, Panel, Section};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::{FieldLook, NumberField, TextField};
 use craft::ui::value_drag::Slider;
 use egui::Rect;
 use filmcraft_engine::graphic_templates::{self, LibraryEntry, thumbnail_cached};
 use filmcraft_project::graphic::{self, layer_display_name, layer_indices};
-use filmcraft_project::gtemplate::ControlKind;
+use filmcraft_project::gtemplate::{ControlKind, TemplateControl};
 use filmcraft_project::{ClipId, ParamValue, RollMode, TrackItem};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
@@ -281,6 +282,148 @@ fn section_sync(app: &mut FilmcraftApp, key: String, open: bool) {
     }
 }
 
+/// One row of Template Properties: `control` edits `effect` of `clip`.
+fn template_control_row(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    clip: ClipId,
+    effect: &filmcraft_project::EffectInstance,
+    control: &TemplateControl,
+    mt: Tick,
+    merge: &str,
+) {
+    let label = crate::i18n::I18N.t(crate::i18n::lang(), &control.name).to_string();
+    let id = format!("gfxTemplates.control.{}", control.id);
+    let current = effect.params.get(&control.param).map(|param| param.value_at(mt));
+    macro_rules! send {
+        ($event:expr, $value:expr) => {{
+            let params = json!({"clip": clip.0, "control": control.id, "value": $value});
+            if let Err(error) = crate::value_edit::run(app, $event, "graphics.template.set", params, merge) {
+                app.ui.status = error;
+            }
+        }};
+    }
+    if control.param == "enabled" || control.kind == ControlKind::Checkbox {
+        let mut value = if control.param == "enabled" { effect.enabled } else { current.and_then(|value| value.as_bool()).unwrap_or(false) };
+        let row = Field::new(label.clone()).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut value)).label(label.clone()).automation_key(id.clone()).show(ui));
+        if let Some(out) = row.inner {
+            for event in &out.events {
+                send!(event, json!(event.value().copied().unwrap_or(value)));
+            }
+        }
+        return;
+    }
+    match control.kind {
+        ControlKind::Text => {
+            let mut value = match current {
+                Some(ParamValue::Text(value)) => value,
+                _ => String::new(),
+            };
+            let multiline = value.contains('\n');
+            let mut field = Field::new(label.clone());
+            if multiline {
+                field = field.layout(FieldLayout::Above);
+            }
+            let row = field.show(ui, |ui, _| {
+                let mut input = TextField::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone());
+                if multiline {
+                    // spans the section under its label and grows with its text, as production showed
+                    // every line of a template's text (as the Source Text area of a text layer)
+                    input = input.lines(2).max_lines(usize::MAX).sizing(craft::ui::contract::Sizing::FillWidth);
+                }
+                input.show(ui)
+            });
+            if let Some(out) = row.inner {
+                for event in &out.events {
+                    send!(event, json!(event.value().unwrap_or(&value)));
+                }
+            }
+        }
+        ControlKind::Color => {
+            let [r, g, b, _] = current.and_then(|value| value.as_color()).unwrap_or([1.0; 4]);
+            let mut value = PickedColor::rgb(craft::theme::Srgba::rgb(r, g, b));
+            let row = Field::new(label.clone()).show(ui, |ui, _| ColorPopover::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone()).show(ui));
+            if let Some(out) = row.inner {
+                for event in out.events {
+                    let event = event.map(|color| color.color.to_rgba().0);
+                    let color = event.value().copied().unwrap_or(value.color.to_rgba().0);
+                    send!(&event, json!(super::graphics::color_hex(color, false)));
+                }
+            }
+        }
+        ControlKind::Slider => {
+            let mut value = current.and_then(|value| value.as_f64()).unwrap_or(0.0);
+            let range = control.min.unwrap_or(0.0)..=control.max.unwrap_or(100.0);
+            let row = Field::new(label.clone())
+                .show(ui, |ui, _| Slider::new(Bind::bound(&mut value), range.clone()).label(label.clone()).automation_key(id.clone()).show(ui));
+            if let Some(out) = row.inner {
+                for event in &out.events {
+                    send!(event, json!(event.value().copied().unwrap_or(value)));
+                }
+            }
+        }
+        ControlKind::Font => {
+            let mut value = match current {
+                Some(ParamValue::Text(value)) => value,
+                _ => String::new(),
+            };
+            let row = Field::new(label.clone()).show(ui, |ui, _| {
+                craft::font_manager::picker::FontPicker::new(label.clone(), Bind::bound(&mut value), craft::font_catalog::Catalog::global())
+                    .automation_key(id.clone())
+                    .show(ui)
+            });
+            if let Some(out) = row.inner {
+                for event in &out.edit.events {
+                    send!(event, json!(event.value().unwrap_or(&value)));
+                }
+            }
+        }
+        ControlKind::Position => {
+            let point = current.and_then(|value| value.as_vec2()).unwrap_or_default();
+            let mut values = [Some(point.x), Some(point.y)];
+            Field::new(label.clone()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    for (index, axis) in ["x", "y"].into_iter().enumerate() {
+                        let out = NumberField::new(format!("{label} {}", axis.to_uppercase()), Bind::bound(&mut values[index]))
+                            .look(FieldLook::Inline)
+                            .unit(axis.to_uppercase())
+                            .automation_key(format!("{id}.{axis}"))
+                            .show(ui);
+                        for event in &out.edit.events {
+                            send!(event, json!([values[0].unwrap_or_default(), values[1].unwrap_or_default()]));
+                        }
+                    }
+                });
+            });
+        }
+        ControlKind::Choice => {
+            let current_choice = match current {
+                Some(ParamValue::Choice(value)) => value,
+                _ => control.default.as_ref().and_then(|value| control.choice_value(value)).unwrap_or(0),
+            };
+            let entries: Vec<_> = control
+                .options
+                .iter()
+                .map(|option| {
+                    Entry::new(option.value.to_string(), crate::i18n::I18N.t(crate::i18n::lang(), &option.label).to_string()).key(option.value.to_string())
+                })
+                .collect();
+            let mut selected = current_choice.to_string();
+            let row = Field::new(label.clone())
+                .show(ui, |ui, _| Select::new(label.clone(), Bind::bound(&mut selected), &entries).automation_key(id.clone()).show(ui));
+            if let Some(out) = row.inner {
+                for event in &out.events {
+                    let chosen = event.value().map(String::as_str).unwrap_or(&selected);
+                    if let Ok(value) = chosen.parse::<u32>() {
+                        send!(event, json!(value));
+                    }
+                }
+            }
+        }
+        ControlKind::Checkbox => {}
+    }
+}
+
 /// The "Template Properties" section of Essential Graphics ▸ Edit. Returns whether the graphic
 /// has a template.
 pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick) -> bool {
@@ -288,126 +431,95 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     let section_key = "gfx:Template Properties".to_string();
     let mut open = section_open(app, &section_key);
     let merge = clip_merge_key(clip, TEMPLATE_SUFFIX);
+    // Ungrouped controls first, then each named group in the order it first appears.
+    let mut groups: Vec<Option<&str>> = Vec::new();
+    for control in &link.controls {
+        let group = control.group.as_deref();
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    let presets = &link.presets;
+    let active_preset = link.preset.clone();
+    let has_defaults = link.controls.iter().any(|control| control.default.is_some());
     super::graphics::property_section(tl!("Template Properties").to_string())
         .automation_key("graphics.section.TemplateProperties")
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| {
             super::graphics::section_rows(ui, |ui| {
                 Text::new(tlf!("Template: {name}", name = link.name)).role(craft::ui::style::TypeRole::Caption).shade(Shade::Faint).show(ui);
-                for control in &link.controls {
-                    let Some(effect) =
-                        it.effects.iter().find(|effect| graphic::is_layer(effect) && filmcraft_project::gtemplate::layer_uid(effect) == control.layer)
-                    else {
+                if !presets.is_empty() {
+                    // "Custom" is the state of a graphic whose controls were edited by hand.
+                    let mut entries = vec![Entry::new(String::new(), tl!("Custom").to_string()).key("custom")];
+                    entries.extend(presets.iter().map(|preset| {
+                        Entry::new(preset.id.clone(), crate::i18n::I18N.t(crate::i18n::lang(), &preset.name).to_string()).key(preset.id.clone())
+                    }));
+                    let current = active_preset.clone().unwrap_or_default();
+                    let mut selected = current.clone();
+                    let row = Field::new(tl!("Preset").to_string()).show(ui, |ui, _| {
+                        Select::new(tl!("Preset").to_string(), Bind::bound(&mut selected), &entries).automation_key("gfxTemplates.preset").show(ui)
+                    });
+                    if let Some(out) = row.inner {
+                        for event in &out.events {
+                            let picked = event.value().cloned().unwrap_or_else(|| selected.clone());
+                            if picked != current {
+                                selected = picked.clone();
+                                if !picked.is_empty()
+                                    && let Err(error) = app.session.execute("graphics.template.applyPreset", json!({"clip": clip.0, "preset": picked}))
+                                {
+                                    app.ui.status = error.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                if has_defaults {
+                    Row::new().show(ui, |ui, _| {
+                        if Button::new(tl!("Reset").to_string())
+                            .tooltip(tl!("Reset the template properties to their default values").to_string())
+                            .automation_key("gfxTemplates.reset")
+                            .show(ui)
+                            .clicked()
+                            && let Err(error) = app.session.execute("graphics.template.reset", json!({"clip": clip.0}))
+                        {
+                            app.ui.status = error.to_string();
+                        }
+                    });
+                }
+                for group in &groups {
+                    let controls: Vec<&TemplateControl> = link.controls.iter().filter(|control| control.group.as_deref() == *group).collect();
+                    let Some(name) = *group else {
+                        for control in controls {
+                            if let Some(effect) =
+                                it.effects.iter().find(|effect| graphic::is_layer(effect) && filmcraft_project::gtemplate::layer_uid(effect) == control.layer)
+                            {
+                                template_control_row(app, ui, clip, effect, control, mt, &merge);
+                            }
+                        }
                         continue;
                     };
-                    let label = crate::i18n::I18N.t(crate::i18n::lang(), &control.name).to_string();
-                    let id = format!("gfxTemplates.control.{}", control.id);
-                    let current = effect.params.get(&control.param).map(|param| param.value_at(mt));
-                    macro_rules! send {
-                    ($event:expr, $value:expr) => {{
-                        let params = json!({"clip": clip.0, "control": control.id, "value": $value});
-                        if let Err(error) = crate::value_edit::run(app, $event, "graphics.template.set", params, &merge) {
-                            app.ui.status = error;
-                        }
-                    }};
-                }
-                    if control.param == "enabled" || control.kind == ControlKind::Checkbox {
-                        let mut value = if control.param == "enabled" { effect.enabled } else { current.and_then(|value| value.as_bool()).unwrap_or(false) };
-                        let row = Field::new(label.clone())
-                            .show(ui, |ui, _| Checkbox::new(Bind::bound(&mut value)).label(label.clone()).automation_key(id.clone()).show(ui));
-                        if let Some(out) = row.inner {
-                            for event in &out.events {
-                                send!(event, json!(event.value().copied().unwrap_or(value)));
-                            }
-                        }
-                        continue;
-                    }
-                    match control.kind {
-                        ControlKind::Text => {
-                            let mut value = match current {
-                                Some(ParamValue::Text(value)) => value,
-                                _ => String::new(),
-                            };
-                            let multiline = value.contains('\n');
-                            let mut field = Field::new(label.clone());
-                            if multiline {
-                                field = field.layout(FieldLayout::Above);
-                            }
-                            let row = field.show(ui, |ui, _| {
-                                let mut input = TextField::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone());
-                                if multiline {
-                                    // spans the section under its label and grows with its text, as production showed
-                                    // every line of a template's text (as the Source Text area of a text layer)
-                                    input = input.lines(2).max_lines(usize::MAX).sizing(craft::ui::contract::Sizing::FillWidth);
-                                }
-                                input.show(ui)
-                            });
-                            if let Some(out) = row.inner {
-                                for event in &out.events {
-                                    send!(event, json!(event.value().unwrap_or(&value)));
-                                }
-                            }
-                        }
-                        ControlKind::Color => {
-                            let [r, g, b, _] = current.and_then(|value| value.as_color()).unwrap_or([1.0; 4]);
-                            let mut value = PickedColor::rgb(craft::theme::Srgba::rgb(r, g, b));
-                            let row = Field::new(label.clone())
-                                .show(ui, |ui, _| ColorPopover::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone()).show(ui));
-                            if let Some(out) = row.inner {
-                                for event in out.events {
-                                    let event = event.map(|color| color.color.to_rgba().0);
-                                    let color = event.value().copied().unwrap_or(value.color.to_rgba().0);
-                                    send!(&event, json!(super::graphics::color_hex(color, false)));
-                                }
-                            }
-                        }
-                        ControlKind::Slider => {
-                            let mut value = current.and_then(|value| value.as_f64()).unwrap_or(0.0);
-                            let range = control.min.unwrap_or(0.0)..=control.max.unwrap_or(100.0);
-                            let row = Field::new(label.clone())
-                                .show(ui, |ui, _| Slider::new(Bind::bound(&mut value), range.clone()).label(label.clone()).automation_key(id.clone()).show(ui));
-                            if let Some(out) = row.inner {
-                                for event in &out.events {
-                                    send!(event, json!(event.value().copied().unwrap_or(value)));
-                                }
-                            }
-                        }
-                        ControlKind::Font => {
-                            let mut value = match current {
-                                Some(ParamValue::Text(value)) => value,
-                                _ => String::new(),
-                            };
-                            let row = Field::new(label.clone()).show(ui, |ui, _| {
-                                craft::font_manager::picker::FontPicker::new(label.clone(), Bind::bound(&mut value), craft::font_catalog::Catalog::global())
-                                    .automation_key(id.clone())
-                                    .show(ui)
-                            });
-                            if let Some(out) = row.inner {
-                                for event in &out.edit.events {
-                                    send!(event, json!(event.value().unwrap_or(&value)));
-                                }
-                            }
-                        }
-                        ControlKind::Position => {
-                            let point = current.and_then(|value| value.as_vec2()).unwrap_or_default();
-                            let mut values = [Some(point.x), Some(point.y)];
-                            Field::new(label.clone()).show(ui, |ui, _| {
-                                Row::new().show(ui, |ui, _| {
-                                    for (index, axis) in ["x", "y"].into_iter().enumerate() {
-                                        let out = NumberField::new(format!("{label} {}", axis.to_uppercase()), Bind::bound(&mut values[index]))
-                                            .look(FieldLook::Inline)
-                                            .unit(axis.to_uppercase())
-                                            .automation_key(format!("{id}.{axis}"))
-                                            .show(ui);
-                                        for event in &out.edit.events {
-                                            send!(event, json!([values[0].unwrap_or_default(), values[1].unwrap_or_default()]));
-                                        }
+                    let key = format!("gfx:Template Properties/{name}");
+                    let mut group_open = section_open(app, &key);
+                    let title = crate::i18n::I18N.t(crate::i18n::lang(), name).to_string();
+                    Section::new(title)
+                        .strength(HeaderStrength::Subheading)
+                        .level(1)
+                        .automation_key(format!("gfxTemplates.group.{}", filmcraft_project::gtemplate::slug(name)))
+                        .open(Bind::bound(&mut group_open))
+                        .show(ui, |ui, _| {
+                            super::graphics::section_rows(ui, |ui| {
+                                for control in &controls {
+                                    if let Some(effect) = it
+                                        .effects
+                                        .iter()
+                                        .find(|effect| graphic::is_layer(effect) && filmcraft_project::gtemplate::layer_uid(effect) == control.layer)
+                                    {
+                                        template_control_row(app, ui, clip, effect, control, mt, &merge);
                                     }
-                                });
-                            });
-                        }
-                        ControlKind::Checkbox => {}
-                    }
+                                }
+                            })
+                        });
+                    section_sync(app, key, group_open);
                 }
             })
         });

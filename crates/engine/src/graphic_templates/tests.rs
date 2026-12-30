@@ -123,8 +123,11 @@ fn template_export_install_apply_round_trip() {
     // the file is our documented JSON format
     let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(file["format"], "filmcraft.graphicsTemplate");
-    assert_eq!(file["version"], 1);
+    assert_eq!(file["version"], 2);
     assert_eq!(file["graphic"]["roll"]["mode"], "crawlLeft");
+    // exported controls carry groups, defaults for what they edit, and choices have options
+    assert!(file["controls"][0]["default"].is_string(), "default captured from the layer: {}", file["controls"][0]);
+    assert!(file["controls"][2]["default"].is_string(), "colour default is hex: {}", file["controls"][2]);
 
     // install into another user's library
     let mut s2 = demo("gt-install");
@@ -162,6 +165,228 @@ fn template_export_install_apply_round_trip() {
     // remove
     s2.execute("graphics.template.remove", json!({"template": "user:show-lower-third"})).unwrap();
     assert!(s2.execute("graphics.template.list", json!({"source": "user"})).unwrap().as_array().unwrap().is_empty());
+}
+
+/// Export a V2 template with groups, a choice control, defaults and presets; returns (clip, path).
+fn export_v2_template(s: &mut Session) -> (ClipId, String) {
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Headline", "position": [200, 900], "size": 62})).unwrap());
+    let r = s
+        .execute(
+            "graphics.template.export",
+            json!({
+                "clip": c.0, "name": "V2 Show", "controls": [
+                    {"layer": 0, "param": "text", "name": "Headline", "group": "Text", "default": "Default Headline"},
+                    {"layer": 0, "param": "size", "name": "Headline Size", "min": 20, "max": 200, "group": "Text"},
+                    {"layer": 0, "param": "fill_color", "name": "Text Color", "kind": "color", "group": "Colors"},
+                    {"layer": 0, "param": "align", "name": "Alignment", "kind": "choice", "options": ["Left", {"value": 1, "label": "Centered"}], "default": "Centered"},
+                    {"layer": 0, "param": "enabled", "name": "Show", "kind": "checkbox"},
+                ],
+                "presets": [
+                    {"name": "Light", "values": {"Headline": "Light Heading", "Headline Size": 80, "Text Color": "#f8fafc", "Alignment": "Centered"}},
+                    {"id": "dark", "name": "Dark", "values": {"Text Color": "#111827", "Alignment": 0}},
+                ],
+            }),
+        )
+        .unwrap();
+    (c, r["path"].as_str().unwrap().to_string())
+}
+
+fn control_value_of(ctl: &Value, id: &str) -> Value {
+    ctl["controls"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["value"].clone()
+}
+
+#[test]
+fn template_v2_export_writes_groups_choices_defaults_and_presets() {
+    let mut s = demo("gt-v2-export");
+    let (c, path) = export_v2_template(&mut s);
+    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["format"], "filmcraft.graphicsTemplate");
+    assert_eq!(file["version"], 2);
+    assert_eq!(file["controls"][0]["group"], "Text");
+    assert_eq!(file["controls"][0]["default"], "Default Headline");
+    assert_eq!(file["controls"][1]["default"], 62.0, "a slider with no explicit default gets the layer's value");
+    assert_eq!(file["controls"][2]["default"], "#ffffff");
+    assert_eq!(file["controls"][3]["kind"], "choice");
+    assert_eq!(file["controls"][3]["options"][0], json!({"value": 0, "label": "Left"}));
+    assert_eq!(file["controls"][3]["options"][1], json!({"value": 1, "label": "Centered"}));
+    assert_eq!(file["controls"][3]["default"], "Centered");
+    assert_eq!(file["presets"][0]["id"], "light");
+    assert_eq!(file["presets"][0]["values"]["Headline"], "Light Heading");
+    assert_eq!(file["presets"][1]["id"], "dark");
+
+    // a control default or preset value of the wrong type is refused and writes nothing
+    let bad_path = tmp_dir("gt-v2-bad").join("bad.fcgt");
+    for controls in [
+        json!([{"layer": 0, "param": "align", "kind": "choice", "options": ["Left"], "default": 7}]),
+        json!([{"layer": 0, "param": "align", "kind": "choice", "options": ["Left"], "default": "Nowhere"}]),
+    ] {
+        let r = s.execute("graphics.template.export", json!({"clip": c.0, "name": "Bad", "path": bad_path.to_string_lossy(), "controls": controls}));
+        assert!(r.is_err());
+        assert!(!bad_path.exists());
+    }
+    assert!(
+        s.execute(
+            "graphics.template.export",
+            json!({"clip": c.0, "name": "Bad", "path": bad_path.to_string_lossy(), "controls": [{"layer": 0, "param": "text", "name": "Headline"}], "presets": [{"name": "Nope", "values": {"Headline": 3}}]})
+        )
+        .is_err()
+    );
+    assert!(!bad_path.exists());
+}
+
+#[test]
+fn template_v2_presets_edit_by_hand_and_choices() {
+    let mut s = demo("gt-v2-export");
+    let (_, path) = export_v2_template(&mut s);
+    let mut s2 = demo("gt-v2-presets");
+    s2.execute("graphics.template.install", json!({"path": path})).unwrap();
+    let list = s2.execute("graphics.template.list", json!({"query": "V2 Show", "source": "user"})).unwrap();
+    assert_eq!(list[0]["presets"][0]["id"], "light");
+    assert_eq!(list[0]["controls"][3]["kind"], "choice");
+    assert_eq!(list[0]["controls"][3]["options"].as_array().unwrap().len(), 2);
+
+    // apply with a preset: values from the preset, the active preset recorded
+    let undo = s2.history.undo.len();
+    let a = s2.execute("graphics.template.apply", json!({"template": "V2 Show", "preset": "Light"})).unwrap();
+    assert_eq!(s2.history.undo.len(), undo + 1, "apply with a preset is one undo step");
+    assert_eq!(a["preset"], "light");
+    let clip = clip_of(&a).0;
+    let controls = |s: &mut Session| s.execute("graphics.template.controls", json!({"clip": clip})).unwrap();
+    let ctl = controls(&mut s2);
+    assert_eq!(ctl["preset"], "light");
+    assert_eq!(control_value_of(&ctl, "headline"), "Light Heading");
+    assert_eq!(control_value_of(&ctl, "headline_size"), 80.0);
+    assert_eq!(control_value_of(&ctl, "text_color"), "#f8fafc");
+    assert_eq!(control_value_of(&ctl, "alignment"), 1);
+    assert_eq!(ctl["presets"].as_array().unwrap().len(), 2);
+
+    // editing a control by hand clears the active preset but keeps it listed
+    s2.execute("graphics.template.set", json!({"clip": clip, "control": "Headline", "value": "Manual"})).unwrap();
+    let ctl = controls(&mut s2);
+    assert_eq!(control_value_of(&ctl, "headline"), "Manual");
+    assert!(ctl["preset"].is_null(), "editing by hand is a customised variant");
+    assert_eq!(ctl["presets"].as_array().unwrap().len(), 2);
+
+    // applyPreset is its own undo step and restores the preset's values
+    let undo = s2.history.undo.len();
+    let p = s2.execute("graphics.template.applyPreset", json!({"clip": clip, "preset": "Dark"})).unwrap();
+    assert_eq!((p["preset"].as_str(), p["set"].as_u64()), (Some("dark"), Some(2)));
+    assert_eq!(s2.history.undo.len(), undo + 1, "one undo step");
+    let ctl = controls(&mut s2);
+    assert_eq!(ctl["preset"], "dark");
+    assert_eq!(control_value_of(&ctl, "text_color"), "#111827");
+    assert_eq!(control_value_of(&ctl, "alignment"), 0);
+    // preset by name too, resolving a choice value given by label
+    s2.execute("graphics.template.applyPreset", json!({"clip": clip, "preset": "light"})).unwrap();
+    assert_eq!(controls(&mut s2)["preset"], "light");
+    assert_eq!(control_value_of(&controls(&mut s2), "alignment"), 1);
+    assert!(s2.execute("graphics.template.applyPreset", json!({"clip": clip, "preset": "Missing"})).is_err());
+
+    // choices accept option labels; an unknown choice is refused
+    s2.execute("graphics.template.set", json!({"clip": clip, "control": "Alignment", "value": "left"})).unwrap();
+    assert_eq!(control_value_of(&controls(&mut s2), "alignment"), 0);
+    assert!(s2.execute("graphics.template.set", json!({"clip": clip, "control": "Alignment", "value": "Diagonal"})).is_err());
+    assert!(s2.execute("graphics.template.set", json!({"clip": clip, "control": "Alignment", "value": 9})).is_err());
+}
+
+#[test]
+fn template_v2_reset_restores_defaults() {
+    let mut s = demo("gt-v2-export");
+    let (_, path) = export_v2_template(&mut s);
+    let mut s2 = demo("gt-v2-reset");
+    s2.execute("graphics.template.install", json!({"path": path})).unwrap();
+    let a = s2.execute("graphics.template.apply", json!({"template": "V2 Show", "preset": "Light"})).unwrap();
+    let clip = clip_of(&a).0;
+    let controls = |s: &mut Session| s.execute("graphics.template.controls", json!({"clip": clip})).unwrap();
+
+    // reset restores every default and clears the active preset
+    s2.execute("graphics.template.set", json!({"clip": clip, "control": "Show", "value": false})).unwrap();
+    let undo = s2.history.undo.len();
+    let r = s2.execute("graphics.template.reset", json!({"clip": clip})).unwrap();
+    assert_eq!(r["reset"], 5);
+    assert_eq!(s2.history.undo.len(), undo + 1, "one undo step");
+    let ctl = controls(&mut s2);
+    assert!(ctl["preset"].is_null());
+    assert_eq!(control_value_of(&ctl, "headline"), "Default Headline");
+    assert_eq!(control_value_of(&ctl, "headline_size"), 62.0);
+    assert_eq!(control_value_of(&ctl, "text_color"), "#ffffff");
+    assert_eq!(control_value_of(&ctl, "alignment"), 1);
+    assert_eq!(control_value_of(&ctl, "show"), true);
+
+    // resetting one control leaves the others alone
+    s2.execute("graphics.template.set", json!({"clip": clip, "values": {"Headline": "Changed", "Text Color": "#ff0000"}})).unwrap();
+    s2.execute("graphics.template.reset", json!({"clip": clip, "control": "Headline"})).unwrap();
+    let ctl = controls(&mut s2);
+    assert_eq!(control_value_of(&ctl, "headline"), "Default Headline");
+    assert_eq!(control_value_of(&ctl, "text_color"), "#ff0000");
+    assert!(s2.execute("graphics.template.reset", json!({"clip": clip, "control": "Nope"})).is_err());
+    // a template property with no default cannot be reset
+    s2.execute("graphics.template.remove", json!({"template": "user:v2-show"})).unwrap();
+    let c = clip_of(&s2.execute("graphics.newText", json!({"text": "Plain"})).unwrap());
+    let path = tmp_dir("gt-v2-nodefault").join("plain.fcgt");
+    s2.execute(
+        "graphics.template.export",
+        json!({"clip": c.0, "name": "Plain", "path": path.to_string_lossy(), "controls": [{"layer": 0, "param": "text", "name": "Text", "default": "Seed"}]}),
+    )
+    .unwrap();
+    // replace the file with one whose control has no default
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["controls"][0].as_object_mut().unwrap().remove("default");
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    s2.execute("graphics.template.install", json!({"path": path.to_string_lossy()})).unwrap();
+    let c2 = clip_of(&s2.execute("graphics.template.apply", json!({"template": "Plain"})).unwrap());
+    assert!(s2.execute("graphics.template.reset", json!({"clip": c2.0})).is_err());
+}
+
+#[test]
+fn template_v2_apply_with_value_override_is_custom() {
+    let mut s = demo("gt-v2-export");
+    let (_, path) = export_v2_template(&mut s);
+    let mut s2 = demo("gt-v2-custom");
+    s2.execute("graphics.template.install", json!({"path": path})).unwrap();
+    let b = s2.execute("graphics.template.apply", json!({"template": "V2 Show", "preset": "Dark", "values": {"Headline": "Custom"}})).unwrap();
+    assert!(b["preset"].is_null());
+    let b2 = clip_of(&b).0;
+    let ctl = s2.execute("graphics.template.controls", json!({"clip": b2})).unwrap();
+    assert!(ctl["preset"].is_null());
+    assert_eq!(control_value_of(&ctl, "headline"), "Custom");
+    assert_eq!(control_value_of(&ctl, "text_color"), "#111827");
+    // an unknown preset fails the whole apply and places no clip
+    assert!(s2.execute("graphics.template.apply", json!({"template": "V2 Show", "preset": "Missing"})).is_err());
+    assert!(s2.active_sequence().unwrap().video_tracks.iter().all(|t| t.items.iter().all(|i| i.name != "V2 Show" || i.id.0 == b2)));
+}
+
+#[test]
+fn builtin_templates_carry_groups_presets_and_choices() {
+    let mut s = demo("gt-v2-builtin");
+    let list = s.execute("graphics.template.list", json!({"source": "builtin"})).unwrap();
+    let slab = list.as_array().unwrap().iter().find(|e| e["id"] == "builtin:lower-third-slab").unwrap();
+    assert!(slab["controls"].as_array().unwrap().iter().any(|c| c["group"] == "Colors"));
+    assert!(slab["controls"].as_array().unwrap().iter().any(|c| c["kind"] == "choice" && c["options"].as_array().unwrap().len() == 4));
+    assert!(slab["presets"].as_array().unwrap().iter().any(|p| p["name"] == "Midnight"));
+    let tag = list.as_array().unwrap().iter().find(|e| e["id"] == "builtin:callout-tag").unwrap();
+    assert_eq!(tag["controls"].as_array().unwrap().iter().find(|c| c["id"] == "dot_shape").unwrap()["kind"], "choice");
+
+    let a = s.execute("graphics.template.apply", json!({"template": "builtin:lower-third-slab", "preset": "Midnight"})).unwrap();
+    assert_eq!(a["preset"], "midnight");
+    let c = clip_of(&a);
+    let ctl = s.execute("graphics.template.controls", json!({"clip": c.0})).unwrap();
+    let value = |id: &str| ctl["controls"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["value"].clone();
+    assert_eq!(value("slab_color"), "#111827");
+    assert_eq!(value("accent_color"), "#38bdf8");
+    assert_eq!(value("text_color"), "#f8fafc");
+    // a label resolves the choice
+    s.execute("graphics.template.set", json!({"clip": c.0, "control": "Name Alignment", "value": "Center"})).unwrap();
+    let layer = item(&s, c).effects.iter().find(|e| filmcraft_project::gtemplate::layer_uid(e) == 2).unwrap().clone();
+    assert_eq!(layer.params["align"].value, ParamValue::Choice(1));
+    // reset returns the built-in's defaults
+    s.execute("graphics.template.reset", json!({"clip": c.0})).unwrap();
+    let ctl = s.execute("graphics.template.controls", json!({"clip": c.0})).unwrap();
+    let value = |id: &str| ctl["controls"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["value"].clone();
+    assert_eq!(value("name"), "Alex Morgan");
+    assert_eq!(value("slab_color"), "#1d4ed8");
+    assert_eq!(value("show_role"), true);
+    assert!(ctl["preset"].is_null());
 }
 
 #[test]

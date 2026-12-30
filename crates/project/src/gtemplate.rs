@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "format": "filmcraft.graphicsTemplate",
-//!   "version": 1,
+//!   "version": 2,
 //!   "id": "user:my-lower-third",
 //!   "name": "My Lower Third",
 //!   "category": "Lower Thirds",
@@ -15,17 +15,26 @@
 //!   "duration": 1270080000000,
 //!   "layers": [ /* graphic_text / graphic_shape effect instances, as in a project file */ ],
 //!   "graphic": { /* roll, intro / outro (GraphicMeta) */ },
-//!   "controls": [ { "id": "name", "name": "Name", "kind": "text", "layer": 1, "param": "text" } ],
+//!   "controls": [ {
+//!     "id": "name", "name": "Name", "kind": "text", "layer": 1, "param": "text",
+//!     "group": "Text", "default": "Alex Morgan"
+//!   } ],
+//!   "presets": [ { "id": "midnight", "name": "Midnight", "values": { "slab_color": "#111827" } } ],
 //!   "resources": { "fonts": [ { "family": "…", "style": "…", "license": "OFL-1.1", "data": "<base64>" } ] }
 //! }
 //! ```
 //!
-//! - `version` is the format version; readers refuse newer versions.
+//! - `version` is the format version; readers refuse newer versions. Version 1 files (without
+//!   groups, choices, defaults and presets) are read and upgraded.
 //! - Layers are referenced by their [`LayerExtra::uid`](crate::graphic_design::LayerExtra); every
 //!   layer of a template has one.
 //! - `controls` are the properties a user of the template edits (Essential Graphics ▸ Edit):
-//!   text, colour, slider (with `min` / `max`), checkbox, font and position, each bound to one
-//!   layer parameter (`enabled` = the layer's visibility).
+//!   text, colour, slider (with `min` / `max`), checkbox, font, position or choice (with
+//!   `options`), each bound to one layer parameter (`enabled` = the layer's visibility). Controls
+//!   with the same `group` are shown together under a collapsible heading; `default` is the value
+//!   Reset restores.
+//! - `presets` are named sets of control values (variants such as Light or Dark); applying one
+//!   sets those controls in one undo step.
 //! - `resources.fonts` optionally embeds font files (base64) that the template needs; installing
 //!   the template registers them. Only embed fonts whose licence allows redistribution.
 //!
@@ -35,11 +44,12 @@
 //! The built-in templates ([`builtin_templates`]) are original designs made for FilmCraft in code
 //! (no image, font or template files), under the project licence.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use filmcraft_geom::Vec2;
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::effect::EffectInstance;
 use crate::graphic::{self, new_shape_layer, new_text_layer};
@@ -47,7 +57,7 @@ use crate::graphic_design::{GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollM
 use crate::keyframe::{Param, ParamValue};
 
 pub const TEMPLATE_FORMAT: &str = "filmcraft.graphicsTemplate";
-pub const TEMPLATE_VERSION: u32 = 1;
+pub const TEMPLATE_VERSION: u32 = 2;
 pub const TEMPLATE_EXTENSION: &str = "fcgt";
 
 /// Kind of an editable template property.
@@ -61,11 +71,12 @@ pub enum ControlKind {
     Checkbox,
     Font,
     Position,
+    Choice,
 }
 
 impl ControlKind {
-    pub const ALL: [ControlKind; 6] =
-        [ControlKind::Text, ControlKind::Color, ControlKind::Slider, ControlKind::Checkbox, ControlKind::Font, ControlKind::Position];
+    pub const ALL: [ControlKind; 7] =
+        [ControlKind::Text, ControlKind::Color, ControlKind::Slider, ControlKind::Checkbox, ControlKind::Font, ControlKind::Position, ControlKind::Choice];
     pub fn name(self) -> &'static str {
         match self {
             ControlKind::Text => "text",
@@ -74,6 +85,7 @@ impl ControlKind {
             ControlKind::Checkbox => "checkbox",
             ControlKind::Font => "font",
             ControlKind::Position => "position",
+            ControlKind::Choice => "choice",
         }
     }
     pub fn from_name(s: &str) -> Option<ControlKind> {
@@ -98,12 +110,21 @@ impl ControlKind {
                     ParamValue::Color(_) => ControlKind::Color,
                     ParamValue::Vec2(_) => ControlKind::Position,
                     ParamValue::Text(_) => ControlKind::Text,
+                    ParamValue::Choice(_) => ControlKind::Choice,
                     _ => ControlKind::Slider,
                 },
                 None => ControlKind::Slider,
             },
         }
     }
+}
+
+/// One option of a `choice` control: the layer value (`ParamValue::Choice`) and its label.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlOption {
+    pub value: u32,
+    pub label: String,
 }
 
 /// One editable property of a template (Essential Graphics ▸ Edit).
@@ -123,6 +144,29 @@ pub struct TemplateControl {
     pub min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// Optional collapsible heading in Essential Graphics ▸ Edit; controls with the same group
+    /// name are shown together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Options of a `choice` control.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ControlOption>,
+    /// Value Reset restores (as accepted by `graphics.template.set` for this control).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+}
+
+/// A named set of control values (for example a Light or Dark variant of a template).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TemplatePreset {
+    /// Stable id, unique in the template.
+    pub id: String,
+    /// Label shown to the user.
+    pub name: String,
+    /// Control id or name → value, as `graphics.template.set` accepts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Value>,
 }
 
 /// The template a placed graphic came from (kept on the clip, `GraphicMeta::template`).
@@ -132,6 +176,11 @@ pub struct TemplateLink {
     pub id: String,
     pub name: String,
     pub controls: Vec<TemplateControl>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<TemplatePreset>,
+    /// Id of the preset last applied, cleared when a control is edited by hand or reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 /// A font embedded in a template.
@@ -182,6 +231,8 @@ pub struct GraphicsTemplate {
     /// Roll / responsive time settings (`template` is not stored here).
     pub graphic: GraphicMeta,
     pub controls: Vec<TemplateControl>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<TemplatePreset>,
     #[serde(skip_serializing_if = "Resources::is_empty")]
     pub resources: Resources,
 }
@@ -203,6 +254,7 @@ impl Default for GraphicsTemplate {
             layers: Vec::new(),
             graphic: GraphicMeta::default(),
             controls: Vec::new(),
+            presets: Vec::new(),
             resources: Resources::default(),
         }
     }
@@ -264,11 +316,15 @@ impl GraphicsTemplate {
         }
         let t: GraphicsTemplate = serde_json::from_value(v).map_err(|e| TemplateError::Invalid(e.to_string()))?;
         t.validate()?;
+        // Version 1 files lack entries added in later versions; write them as the current version.
+        let mut t = t;
+        t.version = TEMPLATE_VERSION;
         Ok(t)
     }
 
     /// Check the template's structure: layers are graphic layers with unique uids, controls
-    /// point at existing layers and parameters, ids are unique.
+    /// point at existing layers and parameters, ids are unique, choice options exist, defaults
+    /// and preset values fit their controls.
     pub fn validate(&self) -> Result<(), TemplateError> {
         let bad = |m: String| Err(TemplateError::Invalid(m));
         if self.name.trim().is_empty() {
@@ -300,6 +356,76 @@ impl GraphicsTemplate {
             };
             if c.param != "enabled" && !l.params.contains_key(&c.param) {
                 return bad(format!("control `{}`: the layer has no parameter `{}`", c.name, c.param));
+            }
+            if let Some(group) = &c.group
+                && group.trim().is_empty()
+            {
+                return bad(format!("control `{}` has an empty group name", c.name));
+            }
+            if c.min.is_some_and(|x| !x.is_finite()) || c.max.is_some_and(|x| !x.is_finite()) {
+                return bad(format!("control `{}` has a non-finite range", c.name));
+            }
+            if let (Some(min), Some(max)) = (c.min, c.max)
+                && min > max
+            {
+                return bad(format!("control `{}` has min above max", c.name));
+            }
+            if c.kind == ControlKind::Choice {
+                if c.options.is_empty() {
+                    return bad(format!("choice control `{}` has no options", c.name));
+                }
+                if c.param == "enabled"
+                    || !matches!(crate::find_effect(&l.effect).and_then(|d| d.param(&c.param)).map(|d| &d.kind), Some(crate::ParamKind::Choice(_)))
+                {
+                    return bad(format!("choice control `{}`: `{}` is not a choice parameter", c.name, c.param));
+                }
+                let option_count = match crate::find_effect(&l.effect).and_then(|d| d.param(&c.param)).map(|d| &d.kind) {
+                    Some(crate::ParamKind::Choice(opts)) => opts.len() as u32,
+                    _ => 0,
+                };
+                let mut values = HashSet::with_capacity(c.options.len());
+                for o in &c.options {
+                    if o.value >= option_count {
+                        return bad(format!("choice control `{}`: option value {} is out of range", c.name, o.value));
+                    }
+                    if o.label.trim().is_empty() {
+                        return bad(format!("choice control `{}`: an option has no label", c.name));
+                    }
+                    if !values.insert(o.value) {
+                        return bad(format!("choice control `{}`: duplicate option value {}", c.name, o.value));
+                    }
+                }
+            } else if !c.options.is_empty() {
+                return bad(format!("control `{}`: only choice controls have options", c.name));
+            }
+            if let Some(value) = &c.default
+                && !control_accepts(c, value)
+            {
+                return bad(format!("control `{}`: invalid default value", c.name));
+            }
+        }
+        let mut preset_ids = HashSet::with_capacity(self.presets.len());
+        for p in &self.presets {
+            if p.id.trim().is_empty() || !preset_ids.insert(p.id.as_str()) {
+                return bad(format!("preset `{}` has no unique id", p.name));
+            }
+            if p.name.trim().is_empty() {
+                return bad(format!("preset `{}` has no name", p.id));
+            }
+            if p.values.is_empty() {
+                return bad(format!("preset `{}` has no values", p.name));
+            }
+            let mut used = HashSet::with_capacity(p.values.len());
+            for (key, value) in &p.values {
+                let Some(c) = find_control(&self.controls, key) else {
+                    return bad(format!("preset `{}`: the template has no property `{key}`", p.name));
+                };
+                if !used.insert(c.id.as_str()) {
+                    return bad(format!("preset `{}`: property `{}` is set twice", p.name, c.id));
+                }
+                if !control_accepts(c, value) {
+                    return bad(format!("preset `{}`: invalid value for property `{}`", p.name, c.id));
+                }
             }
         }
         for f in &self.resources.fonts {
@@ -351,8 +477,62 @@ impl GraphicsTemplate {
             }
         }
         let mut meta = self.graphic.clone();
-        meta.template = Some(TemplateLink { id: self.id.clone(), name: self.name.clone(), controls: self.controls.clone() });
+        meta.template =
+            Some(TemplateLink { id: self.id.clone(), name: self.name.clone(), controls: self.controls.clone(), presets: self.presets.clone(), preset: None });
         (layers, meta)
+    }
+}
+
+/// Find a control by id, or by name (case-insensitive), as `graphics.template.set` does.
+pub fn find_control<'a>(controls: &'a [TemplateControl], key: &str) -> Option<&'a TemplateControl> {
+    controls.iter().find(|c| c.id == key).or_else(|| controls.iter().find(|c| c.name.eq_ignore_ascii_case(key)))
+}
+
+impl TemplateControl {
+    /// For a `choice` control, resolve a JSON value (an option's value or its label) to the
+    /// layer's choice value.
+    pub fn choice_value(&self, v: &Value) -> Option<u32> {
+        match v {
+            Value::Number(_) => {
+                let n = u32::try_from(v.as_u64()?).ok()?;
+                self.options.iter().any(|o| o.value == n).then_some(n)
+            }
+            Value::String(s) => {
+                let s = s.trim();
+                self.options
+                    .iter()
+                    .find(|o| o.label.eq_ignore_ascii_case(s))
+                    .map(|o| o.value)
+                    .or_else(|| s.parse::<u32>().ok().filter(|n| self.options.iter().any(|o| o.value == *n)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether `v` is a value a control accepts (the shape `graphics.template.set` or a preset uses).
+pub fn control_accepts(c: &TemplateControl, v: &Value) -> bool {
+    match c.kind {
+        ControlKind::Text => v.is_string(),
+        ControlKind::Color => match v {
+            Value::String(s) => filmcraft_color::parse_hex(s).is_some(),
+            Value::Array(a) if a.len() == 3 || a.len() == 4 => a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)),
+            _ => false,
+        },
+        ControlKind::Slider => v.as_f64().is_some_and(f64::is_finite),
+        ControlKind::Checkbox => v.is_boolean(),
+        ControlKind::Font => match v {
+            Value::String(_) => true,
+            Value::Object(o) => {
+                o.get("family").is_some_and(Value::is_string) && o.get("style").is_none_or(Value::is_string) && o.keys().all(|k| k == "family" || k == "style")
+            }
+            _ => false,
+        },
+        ControlKind::Position => match v {
+            Value::Array(a) if a.len() == 2 => a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)),
+            _ => false,
+        },
+        ControlKind::Choice => c.choice_value(v).is_some(),
     }
 }
 
@@ -452,11 +632,42 @@ fn pin(e: &mut EffectInstance, to: u64, edges: [bool; 4], offsets: [f64; 4]) {
 }
 
 fn ctl(id: &str, name: &str, layer: u64, param: &str) -> TemplateControl {
-    TemplateControl { id: id.into(), name: name.into(), kind: ControlKind::for_param(param), layer, param: param.into(), min: None, max: None }
+    TemplateControl {
+        id: id.into(),
+        name: name.into(),
+        kind: ControlKind::for_param(param),
+        layer,
+        param: param.into(),
+        min: None,
+        max: None,
+        ..Default::default()
+    }
 }
 
 fn slider(id: &str, name: &str, layer: u64, param: &str, min: f64, max: f64) -> TemplateControl {
     TemplateControl { min: Some(min), max: Some(max), ..ctl(id, name, layer, param) }
+}
+
+fn choice(id: &str, name: &str, layer: u64, param: &str, options: &[(u32, &str)]) -> TemplateControl {
+    TemplateControl {
+        kind: ControlKind::Choice,
+        options: options.iter().map(|&(value, label)| ControlOption { value, label: label.into() }).collect(),
+        ..ctl(id, name, layer, param)
+    }
+}
+
+fn grouped(mut control: TemplateControl, group: &str) -> TemplateControl {
+    control.group = Some(group.into());
+    control
+}
+
+fn with_default(mut control: TemplateControl, value: Value) -> TemplateControl {
+    control.default = Some(value);
+    control
+}
+
+fn preset(id: &str, name: &str, values: &[(&str, Value)]) -> TemplatePreset {
+    TemplatePreset { id: id.into(), name: name.into(), values: values.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect() }
 }
 
 fn builtin(
@@ -499,7 +710,7 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         set(&mut name, "fill_color", rgb(0xffffff));
         let mut role = text(3, "Role", "Field Producer", (162.0, 950.0), 36.0, "Regular");
         set(&mut role, "fill_color", rgb(0xdbeafe));
-        v.push(builtin(
+        let mut lower_third = builtin(
             "lower-third-slab",
             "Lower Third – Slab",
             "Lower Thirds",
@@ -507,15 +718,25 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
             6,
             vec![slab, accent, name, role],
             vec![
-                ctl("name", "Name", 2, "text"),
-                ctl("role", "Role", 3, "text"),
-                ctl("slab_color", "Slab Color", 1, "fill_color"),
-                ctl("accent_color", "Accent Color", 4, "fill_color"),
-                ctl("text_color", "Name Color", 2, "fill_color"),
-                ctl("show_role", "Show Role", 3, "enabled"),
-                ctl("font", "Font", 2, "font"),
+                grouped(with_default(ctl("name", "Name", 2, "text"), json!("Alex Morgan")), "Text"),
+                grouped(with_default(ctl("role", "Role", 3, "text"), json!("Field Producer")), "Text"),
+                grouped(with_default(ctl("show_role", "Show Role", 3, "enabled"), json!(true)), "Text"),
+                grouped(with_default(ctl("font", "Font", 2, "font"), json!({"family": "Inter", "style": "SemiBold"})), "Text"),
+                grouped(
+                    with_default(choice("name_align", "Name Alignment", 2, "align", &[(0, "Left"), (1, "Center"), (2, "Right"), (3, "Justify")]), json!(0)),
+                    "Text",
+                ),
+                grouped(with_default(ctl("slab_color", "Slab Color", 1, "fill_color"), json!("#1d4ed8")), "Colors"),
+                grouped(with_default(ctl("accent_color", "Accent Color", 4, "fill_color"), json!("#facc15")), "Colors"),
+                grouped(with_default(ctl("text_color", "Name Color", 2, "fill_color"), json!("#ffffff")), "Colors"),
             ],
-        ));
+        );
+        lower_third.presets = vec![
+            preset("midnight", "Midnight", &[("slab_color", json!("#111827")), ("accent_color", json!("#38bdf8")), ("text_color", json!("#f8fafc"))]),
+            preset("ocean", "Ocean", &[("slab_color", json!("#075985")), ("accent_color", json!("#fde68a")), ("text_color", json!("#ffffff"))]),
+            preset("forest", "Forest", &[("slab_color", json!("#14532d")), ("accent_color", json!("#a7f3d0")), ("text_color", json!("#f0fdf4"))]),
+        ];
+        v.push(lower_third);
     }
     // Lower third: name with a rule underneath that stretches to the name's width.
     {
@@ -689,7 +910,7 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         pin(&mut dot, 2, [true, false, false, false], [-44.0, 0.0, 0.0, 0.0]);
         let mut label = text(2, "Text", "LIVE", (220.0, 155.0), 40.0, "Bold");
         set(&mut label, "tracking", ParamValue::Float(80.0));
-        v.push(builtin(
+        let mut callout = builtin(
             "callout-tag",
             "Callout – Tag",
             "Callouts",
@@ -697,12 +918,19 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
             4,
             vec![tag, dot, label],
             vec![
-                ctl("text", "Text", 2, "text"),
-                ctl("tag_color", "Tag Color", 1, "fill_color"),
-                ctl("dot_color", "Dot Color", 3, "fill_color"),
-                ctl("show_dot", "Show Dot", 3, "enabled"),
+                grouped(with_default(ctl("text", "Text", 2, "text"), json!("LIVE")), "Text"),
+                grouped(with_default(ctl("tag_color", "Tag Color", 1, "fill_color"), json!("#0f172a")), "Style"),
+                grouped(with_default(ctl("dot_color", "Dot Color", 3, "fill_color"), json!("#22c55e")), "Style"),
+                grouped(with_default(ctl("show_dot", "Show Dot", 3, "enabled"), json!(true)), "Style"),
+                grouped(with_default(choice("dot_shape", "Dot Shape", 3, "shape", &[(1, "Ellipse"), (0, "Rectangle"), (2, "Polygon")]), json!(1)), "Style"),
             ],
-        ));
+        );
+        callout.presets = vec![
+            preset("live", "Live", &[("tag_color", json!("#0f172a")), ("dot_color", json!("#22c55e"))]),
+            preset("alert", "Alert", &[("tag_color", json!("#7f1d1d")), ("dot_color", json!("#ef4444"))]),
+            preset("info", "Info", &[("tag_color", json!("#1e3a8a")), ("dot_color", json!("#38bdf8"))]),
+        ];
+        v.push(callout);
     }
     // Ticker: a crawl from right to left.
     {
@@ -778,6 +1006,115 @@ mod tests {
     }
 
     #[test]
+    fn v1_files_are_read_and_upgraded() {
+        let mut t = builtin_templates().into_iter().find(|t| t.id == "builtin:title-basic").unwrap();
+        for c in &mut t.controls {
+            c.group = None;
+            c.options.clear();
+            c.default = None;
+        }
+        t.presets.clear();
+        t.version = 1;
+        let mut file: Value = serde_json::from_str(&t.to_json()).unwrap();
+        for c in file["controls"].as_array_mut().unwrap() {
+            let c = c.as_object_mut().unwrap();
+            c.remove("group");
+            c.remove("options");
+            c.remove("default");
+        }
+        file.as_object_mut().unwrap().remove("presets");
+        assert!(file["controls"].as_array().unwrap().iter().all(|c| c.get("group").is_none() && c.get("default").is_none()));
+        let back = GraphicsTemplate::from_bytes(serde_json::to_string(&file).unwrap().as_bytes()).unwrap();
+        assert_eq!(back.version, TEMPLATE_VERSION);
+        assert!(back.controls.iter().all(|c| c.group.is_none() && c.options.is_empty() && c.default.is_none()));
+        assert!(back.presets.is_empty());
+    }
+
+    #[test]
+    fn choices_presets_groups_and_defaults_validate() {
+        let all = builtin_templates();
+        let slab = all.iter().find(|t| t.id == "builtin:lower-third-slab").unwrap();
+        assert!(slab.controls.iter().any(|c| c.kind == ControlKind::Choice && !c.options.is_empty()));
+        assert!(slab.controls.iter().any(|c| c.group.as_deref() == Some("Colors")));
+        assert!(slab.controls.iter().any(|c| c.default.is_some()));
+        assert!(!slab.presets.is_empty());
+
+        let bad_case = |edit: &dyn Fn(&mut GraphicsTemplate)| {
+            let mut t = slab.clone();
+            edit(&mut t);
+            assert!(matches!(t.validate(), Err(TemplateError::Invalid(_))), "expected an invalid template");
+        };
+        // a choice option pointing past the layer parameter's choices
+        bad_case(&|t| {
+            let c = t.controls.iter_mut().find(|c| c.id == "name_align").unwrap();
+            c.options[0].value = 99;
+        });
+        // duplicate option values, empty options, invalid defaults
+        bad_case(&|t| {
+            let c = t.controls.iter_mut().find(|c| c.id == "name_align").unwrap();
+            c.options[1].value = c.options[0].value;
+        });
+        bad_case(&|t| {
+            let c = t.controls.iter_mut().find(|c| c.id == "name_align").unwrap();
+            c.options.clear();
+        });
+        bad_case(&|t| {
+            let c = t.controls.iter_mut().find(|c| c.id == "name_align").unwrap();
+            c.default = Some(json!(42));
+        });
+        bad_case(&|t| {
+            let c = t.controls.iter_mut().find(|c| c.id == "slab_color").unwrap();
+            c.default = Some(json!("not a colour"));
+        });
+        bad_case(&|t| {
+            let c = t.controls.iter_mut().find(|c| c.id == "role").unwrap();
+            c.default = Some(json!(5));
+        });
+        // empty group name, options on a non-choice control, bad ranges
+        bad_case(&|t| t.controls[0].group = Some("  ".into()));
+        bad_case(&|t| t.controls[0].options = vec![ControlOption { value: 0, label: "x".into() }]);
+        let mut ranged = all.iter().find(|t| t.id == "builtin:title-basic").unwrap().clone();
+        ranged.controls.iter_mut().find(|c| c.id == "title_size").unwrap().min = Some(300.0);
+        assert!(matches!(ranged.validate(), Err(TemplateError::Invalid(_))));
+        let mut non_finite = all.iter().find(|t| t.id == "builtin:title-basic").unwrap().clone();
+        non_finite.controls.iter_mut().find(|c| c.id == "title_size").unwrap().max = Some(f64::NAN);
+        assert!(matches!(non_finite.validate(), Err(TemplateError::Invalid(_))));
+        // invalid presets
+        bad_case(&|t| {
+            t.presets[0].values.insert("missing".into(), json!(1));
+        });
+        bad_case(&|t| {
+            t.presets[0].values.insert("slab_color".into(), json!(5));
+        });
+        bad_case(&|t| {
+            t.presets[0].values.insert("name_align".into(), json!(17));
+        });
+        bad_case(&|t| t.presets[1].id = t.presets[0].id.clone());
+        bad_case(&|t| t.presets[0].values.clear());
+        bad_case(&|t| {
+            t.presets[0].values.insert("Slab Color".into(), json!("#000000"));
+        });
+        // a choice preset given by option label is valid
+        let mut labels = slab.clone();
+        labels.presets[0].values.insert("name_align".into(), json!("center"));
+        labels.validate().unwrap();
+    }
+
+    #[test]
+    fn choice_values_resolve_numbers_and_labels() {
+        let all = builtin_templates();
+        let slab = all.iter().find(|t| t.id == "builtin:lower-third-slab").unwrap();
+        let c = slab.controls.iter().find(|c| c.id == "name_align").unwrap();
+        assert_eq!(c.choice_value(&json!(1)), Some(1));
+        assert_eq!(c.choice_value(&json!("Center")), Some(1));
+        assert_eq!(c.choice_value(&json!("right")), Some(2));
+        assert_eq!(c.choice_value(&json!("1")), Some(1));
+        assert_eq!(c.choice_value(&json!(7)), None);
+        assert_eq!(c.choice_value(&json!("nowhere")), None);
+        assert_eq!(c.choice_value(&json!(true)), None);
+    }
+
+    #[test]
     fn template_slugs_preserve_non_ascii_names() {
         assert_eq!(slug("片头"), "片头");
         assert_eq!(slug("片尾"), "片尾");
@@ -793,6 +1130,8 @@ mod tests {
         let (same, meta) = t.instantiate((1920, 1080));
         assert_eq!(same, t.layers);
         assert_eq!(meta.template.as_ref().unwrap().id, t.id);
+        assert_eq!(meta.template.as_ref().unwrap().presets, t.presets);
+        assert_eq!(meta.template.as_ref().unwrap().preset, None);
         let (half, _) = t.instantiate((960, 540));
         assert_eq!(half[0].params["position"].value, ParamValue::Vec2(Vec2::new(480.0, 260.0)));
         assert_eq!(half[0].params["scale"].value, ParamValue::Float(50.0));

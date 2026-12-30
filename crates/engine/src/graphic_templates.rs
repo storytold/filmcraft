@@ -21,8 +21,8 @@ use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::graphic::{self, layer_display_name, layer_indices};
 use filmcraft_project::graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, RollMode, SourceGraphic, apply_char_style, clear_char_style};
 use filmcraft_project::gtemplate::{
-    self, ControlKind, FontResource, GraphicsTemplate, TEMPLATE_EXTENSION, TemplateControl, base64_decode, base64_encode, builtin_templates, ensure_uids,
-    layer_uid,
+    self, ControlKind, ControlOption, FontResource, GraphicsTemplate, TEMPLATE_EXTENSION, TemplateControl, TemplatePreset, base64_decode, base64_encode,
+    builtin_templates, control_accepts, ensure_uids, find_control, layer_uid,
 };
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, ParamValue, Project, TrackItem};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
@@ -152,7 +152,20 @@ fn register_fonts(t: &GraphicsTemplate) -> usize {
 }
 
 fn control_json(c: &TemplateControl) -> Value {
-    json!({"id": c.id, "name": c.name, "kind": c.kind.name(), "layer": c.layer, "param": c.param, "min": c.min, "max": c.max})
+    json!({
+        "id": c.id, "name": c.name, "kind": c.kind.name(), "layer": c.layer, "param": c.param,
+        "min": c.min, "max": c.max, "group": c.group,
+        "options": c.options.iter().map(|o| json!({"value": o.value, "label": o.label})).collect::<Vec<_>>(),
+        "default": c.default,
+    })
+}
+
+fn preset_json(p: &TemplatePreset) -> Value {
+    json!({"id": p.id, "name": p.name, "values": p.values})
+}
+
+fn find_preset<'a>(presets: &'a [TemplatePreset], key: &str) -> Option<&'a TemplatePreset> {
+    presets.iter().find(|p| p.id == key).or_else(|| presets.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
 }
 
 fn entry_json(e: &LibraryEntry) -> Value {
@@ -162,6 +175,7 @@ fn entry_json(e: &LibraryEntry) -> Value {
         "license": t.license, "tags": t.tags, "source": if e.path.is_some() { "user" } else { "builtin" }, "path": e.path,
         "canvas": t.canvas, "duration": t.duration.0, "seconds": t.duration.seconds(), "layers": t.layers.len(),
         "roll": t.graphic.roll.mode.label(), "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(),
+        "presets": t.presets.iter().map(preset_json).collect::<Vec<_>>(),
         "fonts": t.resources.fonts.iter().map(|f| json!({"family": f.family, "style": f.style, "license": f.license})).collect::<Vec<_>>(),
     })
 }
@@ -289,18 +303,13 @@ fn mt_at_playhead(s: &Session, it: &TrackItem) -> Tick {
 
 /// Set template controls `values` ({control id or name: value}) on `clip`, each as its own
 /// property change (callers fold the undo steps).
-fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, Value>, merge: Option<&str>) -> Result<usize> {
+fn set_controls<'a>(s: &mut Session, clip: ClipId, values: impl IntoIterator<Item = (&'a String, &'a Value)>, merge: Option<&str>) -> Result<usize> {
     let it = clip_item(s, clip)?;
     let link = it.graphic.as_ref().and_then(|m| m.template.clone()).ok_or_else(|| bad("graphics.template.set", "the graphic was not made from a template"))?;
     let tl = s.playhead().clamp(it.start, it.end() - Tick(1));
     let mut n = 0;
     for (k, v) in values {
-        let c = link
-            .controls
-            .iter()
-            .find(|c| c.id == *k)
-            .or_else(|| link.controls.iter().find(|c| c.name.eq_ignore_ascii_case(k)))
-            .ok_or_else(|| bad("graphics.template.set", format!("the template has no property `{k}`")))?;
+        let c = find_control(&link.controls, k).ok_or_else(|| bad("graphics.template.set", format!("the template has no property `{k}`")))?;
         let ei = it
             .effects
             .iter()
@@ -320,6 +329,10 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
                 let x = x.as_f64().unwrap_or(0.0).clamp(c.min.unwrap_or(f64::MIN), c.max.unwrap_or(f64::MAX));
                 props.insert(c.param.clone(), json!(x));
             }
+            (ControlKind::Choice, _) => {
+                let choice = c.choice_value(v).ok_or_else(|| bad("graphics.template.set", format!("`{k}`: value is not one of the property's options")))?;
+                props.insert(c.param.clone(), json!(choice));
+            }
             _ => {
                 props.insert(c.param.clone(), v.clone());
             }
@@ -328,6 +341,24 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
         n += 1;
     }
     Ok(n)
+}
+
+/// Change the preset recorded on a placed template. Does nothing when it already has that state,
+/// so a gesture's edits do not leave an extra undo step.
+fn set_link_preset(s: &mut Session, clip: ClipId, preset: Option<String>, merge: Option<&str>) -> Result<()> {
+    let it = clip_item(s, clip)?;
+    let current = it.graphic.as_ref().and_then(|m| m.template.as_ref()).and_then(|l| l.preset.clone());
+    if current == preset {
+        return Ok(());
+    }
+    s.edit_sequence_as("Change Template Preset", merge, move |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        if let Some(link) = it.graphic.as_mut().and_then(|m| m.template.as_mut()) {
+            link.preset = preset.clone();
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
@@ -353,11 +384,84 @@ fn place_template(s: &mut Session, p: &Value) -> Result<Value> {
         it.graphic = Some(Box::new(meta2));
         Ok(())
     })?;
-    if let Some(vals) = p.get("values").and_then(Value::as_object) {
+    let mut active_preset: Option<String> = None;
+    if let Some(key) = str_p(p, "preset") {
+        let preset = find_preset(&t.presets, key).cloned().ok_or_else(|| bad("graphics.template.apply", format!("the template has no preset `{key}`")))?;
+        set_controls(s, clip, &preset.values, None)?;
+        set_link_preset(s, clip, Some(preset.id.clone()), None)?;
+        active_preset = Some(preset.id);
+    }
+    if let Some(vals) = p.get("values").and_then(Value::as_object)
+        && !vals.is_empty()
+    {
         set_controls(s, clip, vals, None)?;
+        // explicit values on top of a preset are a customised variant
+        if active_preset.is_some() {
+            set_link_preset(s, clip, None, None)?;
+            active_preset = None;
+        }
     }
     s.state.graphic_layers.clear();
-    Ok(json!({"clip": clip.0, "template": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>()}))
+    Ok(json!({
+        "clip": clip.0, "template": t.id, "name": t.name,
+        "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(),
+        "presets": t.presets.iter().map(preset_json).collect::<Vec<_>>(),
+        "preset": active_preset,
+    }))
+}
+
+fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = target_clip(s, p).ok_or_else(|| bad("graphics.template.applyPreset", "no graphic clip"))?;
+    let key = str_p(p, "preset").ok_or_else(|| bad("graphics.template.applyPreset", "need `preset`"))?;
+    let merge = gesture_merge(s, p, "graphics.template.applyPreset", clip);
+    let (preset_id, set) = s.one_undo_step("Apply Template Preset", |s| -> Result<(String, usize)> {
+        let it = clip_item(s, clip)?;
+        let link = it
+            .graphic
+            .as_ref()
+            .and_then(|m| m.template.as_ref())
+            .ok_or_else(|| bad("graphics.template.applyPreset", "the graphic was not made from a template"))?;
+        let preset =
+            find_preset(&link.presets, key).cloned().ok_or_else(|| bad("graphics.template.applyPreset", format!("the template has no preset `{key}`")))?;
+        let n = set_controls(s, clip, &preset.values, merge.as_deref())?;
+        set_link_preset(s, clip, Some(preset.id.clone()), merge.as_deref())?;
+        Ok((preset.id, n))
+    })?;
+    Ok(json!({"clip": clip.0, "preset": preset_id, "set": set}))
+}
+
+fn reset_template(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = target_clip(s, p).ok_or_else(|| bad("graphics.template.reset", "no graphic clip"))?;
+    let only = str_p(p, "control").map(str::to_string);
+    let merge = gesture_merge(s, p, "graphics.template.reset", clip);
+    let n = s.one_undo_step("Reset Template Properties", |s| -> Result<usize> {
+        let it = clip_item(s, clip)?;
+        let link = it
+            .graphic
+            .as_ref()
+            .and_then(|m| m.template.as_ref())
+            .cloned()
+            .ok_or_else(|| bad("graphics.template.reset", "the graphic was not made from a template"))?;
+        let mut values = serde_json::Map::new();
+        if let Some(key) = &only {
+            let c = find_control(&link.controls, key).ok_or_else(|| bad("graphics.template.reset", format!("the template has no property `{key}`")))?;
+            let value = c.default.clone().ok_or_else(|| bad("graphics.template.reset", format!("the property `{}` has no default value", c.name)))?;
+            values.insert(c.id.clone(), value);
+        } else {
+            for c in &link.controls {
+                if let Some(value) = &c.default {
+                    values.insert(c.id.clone(), value.clone());
+                }
+            }
+            if values.is_empty() {
+                return Err(bad("graphics.template.reset", "the template's properties have no default values"));
+            }
+        }
+        let n = set_controls(s, clip, &values, merge.as_deref())?;
+        set_link_preset(s, clip, None, merge.as_deref())?;
+        Ok(n)
+    })?;
+    Ok(json!({"clip": clip.0, "reset": n}))
 }
 
 fn template_controls(s: &mut Session, p: &Value) -> Result<Value> {
@@ -365,7 +469,7 @@ fn template_controls(s: &mut Session, p: &Value) -> Result<Value> {
     let it = clip_item(s, clip)?;
     let mt = mt_at_playhead(s, &it);
     let Some(link) = it.graphic.as_ref().and_then(|m| m.template.as_ref()) else {
-        return Ok(json!({"clip": clip.0, "template": Value::Null, "controls": []}));
+        return Ok(json!({"clip": clip.0, "template": Value::Null, "controls": [], "presets": [], "preset": Value::Null}));
     };
     let controls: Vec<Value> = link
         .controls
@@ -376,10 +480,64 @@ fn template_controls(s: &mut Session, p: &Value) -> Result<Value> {
             j
         })
         .collect();
-    Ok(json!({"clip": clip.0, "template": link.id, "name": link.name, "controls": controls}))
+    Ok(json!({
+        "clip": clip.0, "template": link.id, "name": link.name, "controls": controls,
+        "presets": link.presets.iter().map(preset_json).collect::<Vec<_>>(),
+        "preset": link.preset,
+    }))
 }
 
-/// Parse export `controls`: `[{layer: n|name, param, name?, kind?, min?, max?, id?}]`.
+/// A layer parameter value in the JSON shape control values use (`graphics.template.controls`).
+fn param_to_control_json(v: &ParamValue, kind: ControlKind) -> Value {
+    match v {
+        ParamValue::Text(t) => json!(t),
+        ParamValue::Color(c) if kind == ControlKind::Color => json!(format!(
+            "#{:02x}{:02x}{:02x}",
+            (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[2].clamp(0.0, 1.0) * 255.0).round() as u8
+        )),
+        ParamValue::Color(c) => json!(c),
+        ParamValue::Vec2(p) => json!([p.x, p.y]),
+        ParamValue::Bool(b) => json!(b),
+        ParamValue::Float(f) => json!(f),
+        ParamValue::Choice(c) => json!(c),
+        _ => Value::Null,
+    }
+}
+
+/// The current value of a control's target on a layer, as a default for Reset.
+fn default_control_value(layer: &EffectInstance, kind: ControlKind, param: &str) -> Option<Value> {
+    if param == "enabled" {
+        return Some(json!(layer.enabled));
+    }
+    if kind == ControlKind::Font {
+        let family = match layer.params.get("font").map(|p| &p.value) {
+            Some(ParamValue::Text(f)) => f.clone(),
+            _ => return None,
+        };
+        let style = match layer.params.get("font_style").map(|p| &p.value) {
+            Some(ParamValue::Text(s)) => s.clone(),
+            _ => String::new(),
+        };
+        return Some(json!({"family": family, "style": style}));
+    }
+    let value = &layer.params.get(param)?.value;
+    if let ParamValue::Vec2(p) = value
+        && (!p.x.is_finite() || !p.y.is_finite())
+    {
+        return None;
+    }
+    if let ParamValue::Float(f) = value
+        && !f.is_finite()
+    {
+        return None;
+    }
+    let value = param_to_control_json(value, kind);
+    (!value.is_null()).then_some(value)
+}
+
+/// Parse export `controls`: `[{layer: n|name, param, name?, kind?, min?, max?, id?, group?, options?, default?}]`.
 fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Result<Vec<TemplateControl>> {
     let idx = layer_indices(&it.effects);
     let mut out: Vec<TemplateControl> = Vec::new();
@@ -395,8 +553,8 @@ fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Resu
                     kind: ControlKind::Text,
                     layer: layer_uid(&layers[i]),
                     param: "text".into(),
-                    min: None,
-                    max: None,
+                    default: default_control_value(&layers[i], ControlKind::Text, "text"),
+                    ..Default::default()
                 });
             }
         }
@@ -436,7 +594,76 @@ fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Resu
                 max = max.or(Some(soft_max));
             }
         }
-        out.push(TemplateControl { id, name, kind, layer: layer_uid(layer), param, min, max });
+        let group = str_p(c, "group").map(str::trim).filter(|g| !g.is_empty()).map(str::to_string);
+        let options = if kind == ControlKind::Choice {
+            match c.get("options") {
+                Some(Value::Array(arr)) => {
+                    let mut opts = Vec::with_capacity(arr.len());
+                    for (i, item) in arr.iter().enumerate() {
+                        match item {
+                            Value::String(label) => opts.push(ControlOption { value: i as u32, label: label.clone() }),
+                            Value::Object(o) => {
+                                let label = o
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| o.get("name").and_then(Value::as_str))
+                                    .ok_or_else(|| bad("graphics.template.export", "each choice option needs `label`"))?
+                                    .to_string();
+                                let value = o.get("value").and_then(Value::as_u64).map_or(i as u32, |v| v as u32);
+                                opts.push(ControlOption { value, label });
+                            }
+                            _ => return Err(bad("graphics.template.export", "choice `options` are labels or {value, label} objects")),
+                        }
+                    }
+                    opts
+                }
+                Some(_) => return Err(bad("graphics.template.export", "choice `options` must be an array")),
+                None => match filmcraft_project::find_effect(&layer.effect).and_then(|d| d.param(&param)).map(|d| &d.kind) {
+                    Some(filmcraft_project::ParamKind::Choice(opts)) => {
+                        opts.iter().enumerate().map(|(i, label)| ControlOption { value: i as u32, label: (*label).to_string() }).collect()
+                    }
+                    _ => Vec::new(),
+                },
+            }
+        } else {
+            Vec::new()
+        };
+        let default = match c.get("default") {
+            Some(v) => Some(v.clone()),
+            None => default_control_value(layer, kind, &param),
+        };
+        let control = TemplateControl { id, name, kind, layer: layer_uid(layer), param, min, max, group, options, default };
+        if let Some(v) = &control.default
+            && !control_accepts(&control, v)
+        {
+            return Err(bad("graphics.template.export", format!("`{}`: invalid default value", control.name)));
+        }
+        out.push(control);
+    }
+    Ok(out)
+}
+
+/// Parse export `presets`: `[{id?, name, values: {control id or name: value}}]`.
+fn export_presets(p: &Value) -> Result<Vec<TemplatePreset>> {
+    let Some(arr) = p.get("presets").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    let mut out = Vec::with_capacity(arr.len());
+    for (n, item) in arr.iter().enumerate() {
+        let Some(o) = item.as_object() else { return Err(bad("graphics.template.export", "each preset must be an object {name, values}")) };
+        let name = o
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("graphics.template.export", "each preset needs a `name`"))?;
+        let values = o.get("values").and_then(Value::as_object).ok_or_else(|| bad("graphics.template.export", format!("preset `{name}` needs `values`")))?;
+        let id = match o.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id.to_string(),
+            None => {
+                let base = gtemplate::slug(name);
+                if out.iter().any(|p: &TemplatePreset| p.id == base) { format!("{base}_{n}") } else { base }
+            }
+        };
+        out.push(TemplatePreset { id, name: name.to_string(), values: values.iter().map(|(k, v)| (k.clone(), v.clone())).collect() });
     }
     Ok(out)
 }
@@ -468,6 +695,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let controls = export_controls(&it, &layers, p)?;
+    let presets = export_presets(p)?;
     let mut meta = it.graphic.as_deref().cloned().unwrap_or_default();
     meta.template = None;
     if meta.has_responsive_time() {
@@ -515,6 +743,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         layers,
         graphic: meta,
         controls,
+        presets,
         resources: gtemplate::Resources { fonts },
         ..Default::default()
     };
@@ -549,7 +778,12 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         s.history.limit = limit;
         s.history.undo.truncate(steps);
     }
-    Ok(json!({"path": path, "id": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(), "fonts": t.resources.fonts.len()}))
+    Ok(json!({
+        "path": path, "id": t.id, "name": t.name, "version": t.version,
+        "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(),
+        "presets": t.presets.iter().map(preset_json).collect::<Vec<_>>(),
+        "fonts": t.resources.fonts.len(),
+    }))
 }
 
 fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1257,7 +1491,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.template.apply",
             "Apply Graphics Template",
             &[],
-            r#"{"template":id|name|path,"values":{control id or name: value}?,"time":ticks?,"track":index?}"#,
+            r#"{"template":id|name|path,"preset":id|name? (a template preset), "values":{control id or name: value}?,"time":ticks?,"track":index?}"#,
             has_seq,
             apply_template,
         ),
@@ -1265,7 +1499,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.template.export",
             "Export As Motion Graphics Template…",
             G,
-            r#"{"clip":id?,"name":str,"category":str="My Templates","description":str?,"controls":[{"layer":n|name,"param":"text|fill_color|size|font|position|enabled|…","name":str?,"kind":"text|color|slider|checkbox|font|position"?,"min":f64?,"max":f64?,"id":str?}]? (default: each text layer's text),"path":str? (default: the user templates folder),"embedFonts":bool=false,"fontLicense":str?}"#,
+            r#"{"clip":id?,"name":str,"category":str="My Templates","description":str?,"controls":[{"layer":n|name,"param":"text|fill_color|size|font|position|enabled|…","name":str?,"kind":"text|color|slider|checkbox|font|position|choice"?,"min":f64?,"max":f64?,"id":str?,"group":str?,"options":[{value:n,label:str}|str]?,"default":any?}]? (default: each text layer's text),"presets":[{"id":str?,"name":str,"values":{control: value}}]?,"path":str? (default: the user templates folder),"embedFonts":bool=false,"fontLicense":str?}"#,
             has_graphic,
             export_template,
         ),
@@ -1296,9 +1530,30 @@ pub fn commands() -> Vec<CommandSpec> {
                 }
                 // a drag's values fold into one step; a standalone change is its own
                 let merge = gesture_merge(s, p, "graphics.template.set", clip);
-                let n = s.one_undo_step("Change Template Property", |s| set_controls(s, clip, &vals, merge.as_deref()))?;
+                let n = s.one_undo_step("Change Template Property", |s| -> Result<usize> {
+                    let n = set_controls(s, clip, &vals, merge.as_deref())?;
+                    // editing a control by hand leaves a preset for a customised variant
+                    set_link_preset(s, clip, None, merge.as_deref())?;
+                    Ok(n)
+                })?;
                 Ok(json!({"clip": clip.0, "set": n}))
             },
+        ),
+        spec(
+            "graphics.template.applyPreset",
+            "Apply Template Preset",
+            &[],
+            r#"{"clip":id?,"preset":id|name (a preset of the placed template)}"#,
+            has_graphic,
+            apply_preset,
+        ),
+        spec(
+            "graphics.template.reset",
+            "Reset Template Properties",
+            &[],
+            r#"{"clip":id?,"control":id|name? (reset only this property; default: all properties with a default value)}"#,
+            has_graphic,
+            reset_template,
         ),
         query("graphics.template.controls", "List Template Properties", r#"{"clip":id?}"#, template_controls),
         query(

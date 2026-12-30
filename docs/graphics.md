@@ -219,13 +219,21 @@ documented, versioned JSON (`filmcraft_project::gtemplate`):
 
 | Field | Meaning |
 |---|---|
-| `format`, `version` | `"filmcraft.graphicsTemplate"`, `1` (newer versions are refused) |
+| `format`, `version` | `"filmcraft.graphicsTemplate"`, `2` (newer versions are refused; version 1 files are read and upgraded) |
 | `id`, `name`, `category`, `description`, `author`, `license`, `tags` | library information |
 | `canvas`, `duration` | frame size it was designed for, default clip length (ticks) |
 | `layers` | the graphic's layers, exactly as in a project file, each with a `uid` |
 | `graphic` | roll / crawl and responsive time |
-| `controls` | editable properties: `{id, name, kind: text\|color\|slider\|checkbox\|font\|position, layer: uid, param, min, max}`; `param: "enabled"` is the layer's visibility |
+| `controls` | editable properties: `{id, name, kind: text\|color\|slider\|checkbox\|font\|position\|choice, layer: uid, param, min, max, group?, options?: [{value, label}], default?}`; `param: "enabled"` is the layer's visibility. Controls with the same `group` are shown under a collapsible heading in **Template Properties**; `default` is the value Reset restores |
+| `presets` | named variants: `{id, name, values: {control id or name: value}}`; values use the same shapes as `graphics.template.set` |
 | `resources.fonts` | optional embedded font files (base64) with their licence; registered on install |
+
+The reader checks that control ids and preset ids are unique, choice options exist on the layer's
+choice parameter, defaults and preset values fit their controls' type (and choice options), and
+slider ranges are ordered. Exported controls without an explicit `default` take the layer's
+current value; choice controls without explicit `options` take the layer parameter's options.
+Built-in templates (*Lower Third – Slab*, *Callout – Tag*) use groups, a choice control, defaults
+and colour presets (Midnight / Ocean / Forest, Live / Alert / Info).
 
 Placing a template on a sequence of another size scales and centres its layers (pin distances
 scale too). Scale and Scale Width, including their keyframes, use the same fit factor. Layers
@@ -244,12 +252,14 @@ engine at runtime.
 | Command | Menu | Params |
 |---|---|---|
 | `graphics.template.list` | (query) | `query`, `category`, `source` (builtin / user) |
-| `graphics.template.apply` | Browse tab: drag or double-click | `template` (id, name or `.fcgt` path), `values` {control: value}, `time`, `track` |
-| `graphics.template.export` | Graphics ▸ Export As Motion Graphics Template… | `clip`, `name`, `category`, `description`, `controls` [{`layer`, `param`, `name`, `kind`, `min`, `max`}], `path` (default: the user folder), `embedFonts` |
+| `graphics.template.apply` | Browse tab: drag or double-click | `template` (id, name or `.fcgt` path), `preset` (id or name), `values` {control: value}, `time`, `track` |
+| `graphics.template.export` | Graphics ▸ Export As Motion Graphics Template… | `clip`, `name`, `category`, `description`, `controls` [{`layer`, `param`, `name`, `kind`, `min`, `max`, `id`, `group`, `options`, `default`}], `presets` [{`id`, `name`, `values`}], `path` (default: the user folder), `embedFonts` |
 | `file.exportGraphicsTemplate` | File ▸ Export ▸ Motion Graphics Template… | as above |
 | `graphics.template.install` | Graphics ▸ Install Motion Graphics Template… | `path` (a `.fcgt`) |
 | `graphics.template.remove` | Browse tab | `template` (user templates) |
-| `graphics.template.set` / `graphics.template.controls` | Essential Graphics ▸ Edit | `clip`, `control`, `value` / `values` |
+| `graphics.template.set` / `graphics.template.controls` | Essential Graphics ▸ Edit | `clip`, `control`, `value` / `values` (choice controls take an option's value or label); `controls` returns each control with its value, plus `presets` and the active `preset` |
+| `graphics.template.applyPreset` | Essential Graphics ▸ Edit (Preset list) | `clip`, `preset` (id or name): sets the preset's controls in one undo step and records it as the active preset |
+| `graphics.template.reset` | Essential Graphics ▸ Edit (Reset) | `clip`, `control` (id or name, optional): restores the control's `default` (all controls with a default when omitted) in one undo step and clears the active preset |
 | `graphics.template.thumbnail` | (query) | `template`, `width`, `path` (PNG) |
 
 User templates live in `<data dir>/Graphics Templates/`.
@@ -258,14 +268,21 @@ User templates live in `<data dir>/Graphics Templates/`.
 engine-rendered thumbnails, a search field and a category filter; click selects, double-click or
 Apply places the template at the playhead, dragging a card onto a video track places it there,
 Install… picks a `.fcgt`, Remove deletes a user template. *Edit* is the graphic editor; for a graphic
-made from a template it starts with **Template Properties** (one editor per control). With no layer
+made from a template it starts with **Template Properties**: a Preset list (Custom when a control
+was edited by hand), a Reset button for the defaults, and one editor per control (a drop-down for
+`choice` controls), grouped under collapsible headings when controls share a `group`. Applying a
+preset and Reset are each one undo step; editing a control by hand clears the active preset.
+With no layer
 selected it shows **Responsive Design – Time** (intro / outro, Roll with its options); with a layer
 selected, **Responsive Design – Position** (Pin To and the pinned edges). With characters selected
 by the Type tool, the Text section's controls style just those characters. Export As Motion
 Graphics Template… opens a dialog (name, category, description and a checklist of properties to
-expose); Replace Fonts in Projects… lists the fonts in use (missing ones flagged) and replaces one.
+expose); it captures each property's default and derives choices for choice parameters, but
+groups and presets are set through `graphics.template.export` (the dialog has no fields for them
+yet). Replace Fonts in Projects… lists the fonts in use (missing ones flagged) and replaces one.
 Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`, `gfxTemplates.category`,
 `gfxTemplates.item.<id>`, `gfxTemplates.apply|install|remove`, `gfxTemplates.control.<control id>`,
+`gfxTemplates.preset|reset|group.<group slug>`,
 `graphics.roll.*`, `graphics.time.intro|outro`, `graphics.pin.to|left|top|right|bottom`,
 `exportTemplate.*`, `replaceFonts.*`. Set the browser search with
 `ui.set {"gfxTemplates": {"browser": {"filter": "..."}}}`. Set dialog fields with
@@ -297,5 +314,5 @@ solid fill colour.
 
 ## Not yet
 
-Mask-with-text, per-layer blend modes, Bézier curves in the pen tool (paths are polygons), media
-layers inside graphics, and template controls grouped into folders.
+Mask-with-text, per-layer blend modes, Bézier curves in the pen tool (paths are polygons) and
+media layers inside graphics.

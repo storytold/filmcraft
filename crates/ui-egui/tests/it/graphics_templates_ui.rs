@@ -148,6 +148,76 @@ fn basic_title_from_browse_creates_one_editable_text_layer() {
 }
 
 #[test]
+fn template_properties_groups_choices_presets_and_reset() {
+    let mut d = Driver::demo("v2");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "browser": {"filter": "slab"}}}));
+    d.frames(4);
+    assert_eq!(d.ids("gfxTemplates.item."), vec!["gfxTemplates.item.builtin:lower-third-slab"]);
+    d.exec("playhead.set", json!({"seconds": 300}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.item.builtin:lower-third-slab"}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+    d.frames(3);
+    let clips = d.clips_named("Lower Third – Slab");
+    assert_eq!(clips.len(), 1, "applied once");
+    let clip = clips[0];
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.frames(3);
+    // controls are grouped under collapsible headings
+    let groups = d.ids("gfxTemplates.group.");
+    assert!(groups.contains(&"gfxTemplates.group.text".to_string()), "{groups:?}");
+    assert!(groups.contains(&"gfxTemplates.group.colors".to_string()), "{groups:?}");
+    let controls = d.ids("gfxTemplates.control.");
+    assert!(controls.contains(&"gfxTemplates.control.slab_color".to_string()), "{controls:?}");
+    assert!(controls.contains(&"gfxTemplates.control.name_align".to_string()), "{controls:?}");
+    d.shot("templates-v2-edit");
+    // collapsing Colors hides its controls; expanding shows them again
+    d.ok("ui.click", json!({"id": "gfxTemplates.group.colors"}));
+    d.frames(2);
+    assert!(!d.ids("gfxTemplates.control.").contains(&"gfxTemplates.control.slab_color".to_string()));
+    assert!(d.ids("gfxTemplates.control.").contains(&"gfxTemplates.control.name".to_string()));
+    d.ok("ui.click", json!({"id": "gfxTemplates.group.colors"}));
+    d.frames(2);
+    assert!(d.ids("gfxTemplates.control.").contains(&"gfxTemplates.control.slab_color".to_string()));
+
+    // picking a preset from the list applies it in one step
+    d.ok("ui.click", json!({"id": "gfxTemplates.preset"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "gfxTemplates.preset.midnight"}));
+    d.frames(3);
+    let ctl = d.exec("graphics.template.controls", json!({"clip": clip}));
+    assert_eq!(ctl["preset"], "midnight", "{ctl}");
+    let value = |ctl: &serde_json::Value, id: &str| ctl["controls"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["value"].clone();
+    assert_eq!(value(&ctl, "slab_color"), "#111827", "{ctl}");
+
+    // choosing an option in the choice control edits the layer
+    d.ok("ui.click", json!({"id": "gfxTemplates.control.name_align"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "gfxTemplates.control.name_align.1"}));
+    d.frames(3);
+    let graphic = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(value(&d.exec("graphics.template.controls", json!({"clip": clip})), "name_align"), 1);
+    assert!(graphic["layers"].as_array().unwrap().iter().any(|l| l["name"] == "Name" || l["text"] == "Alex Morgan"), "{graphic}");
+
+    // editing a control by hand turns the preset into Custom; Reset restores the defaults
+    d.ok("ui.click", json!({"id": "gfxTemplates.control.name"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Changed"}));
+    d.frames(2);
+    let ctl = d.exec("graphics.template.controls", json!({"clip": clip}));
+    assert!(ctl["preset"].is_null(), "{ctl}");
+    assert_eq!(value(&ctl, "name"), "Changed");
+    d.ok("ui.click", json!({"id": "gfxTemplates.reset"}));
+    d.frames(3);
+    let ctl = d.exec("graphics.template.controls", json!({"clip": clip}));
+    assert_eq!(value(&ctl, "name"), "Alex Morgan", "{ctl}");
+    assert_eq!(value(&ctl, "slab_color"), "#1d4ed8", "{ctl}");
+    assert_eq!(value(&ctl, "name_align"), 0, "{ctl}");
+    assert!(ctl["preset"].is_null());
+}
+
+#[test]
 fn drag_template_onto_the_timeline() {
     let mut d = Driver::demo("drag");
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
