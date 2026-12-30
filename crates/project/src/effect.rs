@@ -296,6 +296,9 @@ impl EffectInstance {
                 "direction" => &ParamValue::Float(30.0),
                 _ => &pd.default,
             },
+            // VR Digital Glitch used to start neutral, then cycle when the amplitude was raised.
+            ("vr_digital_glitch", "amplitude") => &ParamValue::Float(0.0),
+            ("vr_digital_glitch", "rate") => &ParamValue::Float(10.0),
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),

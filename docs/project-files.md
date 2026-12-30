@@ -967,6 +967,13 @@ effects are added. Applying is one undo step; saving, renaming, deleting and imp
 library, not the project, and are not undoable. Files with another `format`, a newer `version` or
 unknown effect ids are refused.
 
+**VR Digital Glitch** (`vr_digital_glitch`) starts with Master Amplitude at 100% and
+Distortion Rate at zero. The pattern stays still while the clip plays. Raise `rate`
+to change the pattern automatically or keyframe Random Seed (`seed`) to choose when
+it changes. Set `amplitude` to zero for the original picture. Saved effects and
+FilmCraft presets keep their values. If either field is absent, its earlier default
+applies (zero amplitude or ten pattern changes per second).
+
 ## Marker web addresses (schema v17)
 
 Markers may store an optional `url` independently of their name and notes. Older files
