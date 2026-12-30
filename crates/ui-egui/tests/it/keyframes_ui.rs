@@ -244,6 +244,34 @@ fn properties_diamond_applies_crop_first() {
 }
 
 #[test]
+fn frame_count_controls_keep_their_values_while_another_source_is_selected() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "metadata_burnin";
+    let countdown = "effectControls.metadata_burnin.count_down";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    d.reveal(countdown);
+    let initial = d.undo_len();
+    d.click(countdown);
+    assert_eq!(d.undo_len(), initial);
+    let source = |d: &mut Driver, value: u32| {
+        d.exec("effects.setParam", json!({"clip":clip.id, "effect":effect, "param":"source", "value":value}));
+        d.frames(3);
+    };
+    source(&mut d, 4);
+    d.click(countdown);
+    assert_eq!(d.parameter(&clip, effect, "count_down").value.as_bool(), Some(true));
+    d.exec("effects.setParam", json!({"clip":clip.id, "effect":effect, "param":"frame_offset", "value":120}));
+    source(&mut d, 2);
+    let history = d.undo_len();
+    d.click("effectControls.metadata_burnin.frame_offset.reset");
+    assert_eq!(d.undo_len(), history);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.parameter(&clip, effect, "source").value.as_f64(), Some(4.0));
+    assert_eq!(d.parameter(&clip, effect, "frame_offset").value.as_f64(), Some(120.0));
+    assert_eq!(d.parameter(&clip, effect, "count_down").value.as_bool(), Some(true));
+}
+
+#[test]
 fn select_all_in_effect_controls_selects_its_keyframes_not_the_clips() {
     // #1241
     let (mut d, clip) = Driver::demo();

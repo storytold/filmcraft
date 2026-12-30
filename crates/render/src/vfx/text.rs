@@ -4,7 +4,7 @@ use filmcraft_project::EffectInstance;
 use filmcraft_text::{Align, ParagraphStyle, TextStyle, layout, render};
 use filmcraft_time::TimeDisplay;
 
-use super::{FxCtx, Image, Vec2, chv, cv, fv, pv, tv};
+use super::{FxCtx, Image, Vec2, bv, chv, cv, fv, pv, tv};
 use crate::graphics::{bounded_raster_size, paint_mask};
 
 /// Where and how [`draw_text`] sets its text: font family, anchor, pixel size, alignment code
@@ -99,8 +99,11 @@ pub(crate) fn burnin_text(e: &EffectInstance, cx: &FxCtx) -> String {
         2 => cx.clip_name.to_string(),
         3 => cx.env.map_or_else(|| cx.clip_name.to_string(), |env| env.file_name()),
         4 => {
-            let fps = cx.env.map_or(30.0, |env| env.frame_rate());
-            format!("{}", (cx.seconds * fps).round() as i64)
+            // Clip-relative sequence frames, including on an adjustment layer with no environment.
+            let elapsed = (cx.seconds * cx.frame_rate).round() as i64;
+            let offset = e.f64_at("frame_offset", cx.t).round() as i64;
+            let count = if bv(e, "count_down") { offset.saturating_sub(elapsed).max(0) } else { offset.saturating_add(elapsed) };
+            count.to_string()
         }
         _ => cx.env.map(|env| env.sequence_name()).unwrap_or_default(),
     };
