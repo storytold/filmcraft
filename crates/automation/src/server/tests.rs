@@ -523,9 +523,11 @@ async fn confined_server_rejects_paths_outside_the_roots() {
     // Reading a file outside the read root is refused before the engine opens it.
     let e = m.run("file.mediaPropertiesFile", json!({"path": base.join("outside/clip.wav").to_string_lossy()})).await.unwrap_err();
     assert!(e.to_string().contains("outside the read root"), "{e}");
-    // Inside the root the check passes: what the engine then says is about the file, not its place.
-    let e = m.run("file.mediaPropertiesFile", json!({"path": base.join("in/clip.wav").to_string_lossy()})).await.unwrap_err();
-    assert!(!e.to_string().contains("automation path rejected"), "{e}");
+    // Inside the root the request reaches the engine, which reads the file: a real image there gives its properties.
+    let png = base.join("in/clip.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(&png).unwrap();
+    let info = m.run("file.mediaPropertiesFile", json!({"path": png.to_string_lossy()})).await.unwrap();
+    assert!(!info.is_null(), "{info}");
 }
 
 /// #985: while confined, the tools that drive the live app's input are refused (they could
@@ -776,9 +778,9 @@ async fn the_bridge_refuses_the_apps_export_queue() {
     std::fs::write(&preset, "<PremiereData/>").unwrap();
     let e = m.run("file.import", json!({"paths": [preset.to_string_lossy()]})).await.unwrap_err().to_string();
     assert!(e.contains("takes only media files"), "{e}");
-    // A direct export gets past the checks, and fails only on reaching the app.
+    // A direct export gets past the checks, and fails only on reaching the app: nothing is listening on port 9.
     let e = m.run("file.exportMedia", json!({"path": q.to_string_lossy()})).await.unwrap_err().to_string();
-    assert!(!e.contains("confined"), "{e}");
+    assert!(e.starts_with("bridge: cannot connect to "), "{e}");
 }
 
 /// A listing of a folder in the read root puts each link in it to the roots before the target is looked at: one
