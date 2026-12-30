@@ -642,3 +642,37 @@ fn a_mask_edit_past_the_out_point_leaves_one_key_in_the_last_frame() {
     assert_eq!(times(&s), vec![mt], "the key saved on the last tick is replaced");
     assert_eq!(s.execute("masks.list", json!({"clip": clip.0})).unwrap()["masks"][0]["feather"], 25.0);
 }
+
+#[test]
+fn tracked_centres_copy_to_motion_in_sequence_pixels_and_undo_together() {
+    use filmcraft_geom::Vec2;
+    let (mut s, clip) = tracking_session();
+    let rate = s.sequence_rate();
+    s.set_playhead(rate.tick_of(10));
+    let center = truth(10.0).apply(Vec2::ZERO);
+    s.execute("masks.add", json!({"effect":"opacity","shape":"ellipse","center":[center.x,center.y],"size":[90,90]})).unwrap();
+    s.execute("effects.setParam", json!({"clip":clip.0,"effect":"motion","param":"scale","value":50.0})).unwrap();
+    let target = json!({"clip":clip.0,"effect":"opacity","mask":0});
+    assert!(s.execute("masks.copyToPosition", target.clone()).is_err(), "no tracking keys yet");
+    s.execute("masks.track", json!({"frames":5,"wait":true})).unwrap();
+    let item = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let before = item(&s);
+    let path = &before.effect("opacity").unwrap().masks[0].path;
+    s.execute("masks.copyToPosition", target.clone()).unwrap();
+    let after = item(&s);
+    let pos = after.effect("motion").unwrap().param("position").unwrap();
+    assert_eq!(path, &after.effect("opacity").unwrap().masks[0].path);
+    assert_eq!(pos.keyframes.len(), path.keyframes.len());
+    for (key, source) in pos.keyframes.iter().zip(&path.keyframes) {
+        assert_eq!(key.time, source.time);
+        let point = source.value.as_path().unwrap().centroid();
+        let frame_center = Vec2::new(160., 120.);
+        let expected = frame_center + (point - frame_center) * 0.5;
+        assert!((key.value.as_vec2().unwrap() - expected).length() < 1e-6);
+    }
+    assert!(s.execute("masks.copyToPosition", target).is_err(), "keep any existing Position animation");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(item(&s).effects, before.effects);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(item(&s).effects, after.effects);
+}

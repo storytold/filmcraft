@@ -63,6 +63,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"effect":index|id?,"mask":n?,"direction":"forward"|"backward"?,"frames":n?,"method":"position|positionRotation|positionScaleRotation"?,"wait":bool?}"#,
             track,
         ),
+        spec("masks.copyToPosition", "Copy Mask Path to Position", r#"{"clip":id?,"effect":index|id?,"mask":n?}"#, copy_to_position),
         spec("masks.toggleVertexSmooth", "Convert Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n}"#, toggle_smooth),
         spec("masks.roundCorners", "Round Mask Corners", r#"{"clip":id?,"effect":index|id?,"mask":n?,"radius":px,"vertices":[n]?}"#, round_corners),
         CommandSpec {
@@ -707,6 +708,73 @@ pub struct PendingTrack {
 
 /// Longest side of the frames the tracker works on (speed; the result is in clip pixels).
 const TRACK_MAX_WIDTH: f64 = 960.0;
+
+/// Copy the keyed vertex centres, as seen in the sequence before this edit. Both parameters
+/// run on the same clip clock, including on trimmed or retimed clips.
+fn copy_to_position(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "masks.copyToPosition";
+    let clip = match p.get("clip") {
+        Some(_) => ClipId(crate::commands::checked_u64_p(p, "clip").ok_or_else(|| bad(CMD, "invalid clip id"))?),
+        None => target_clip(s, p)?,
+    };
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (track, it) = seq.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+    if !seq.track(track).is_some_and(|t| t.kind == TrackKind::Video && !t.locked) {
+        return Err(bad(CMD, "select a clip on an unlocked video track"));
+    }
+    let sel = s.state.selected_mask.filter(|m| m.clip == clip);
+    let ei = match p.get("effect") {
+        Some(v) if !v.is_string() => crate::commands::checked_u32_p(p, "effect", CMD)?.map(|i| i as usize),
+        effect => effect_index(&it.effects, effect, sel, clip),
+    }
+    .ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+    let mi = crate::commands::checked_u32_p(p, "mask", CMD)?
+        .map(|m| m as usize)
+        .or_else(|| sel.filter(|m| m.effect == ei).map(|m| m.mask))
+        .ok_or_else(|| bad(CMD, "need a mask"))?;
+    let mask = it.effects.get(ei).and_then(|e| e.masks.get(mi)).ok_or_else(|| bad(CMD, "no such mask on clip"))?;
+    let target = MaskSel { clip, effect: ei, mask: mi };
+    if s.mask_jobs.iter().any(|j| j.seq == seq_id && j.target == target) {
+        return Err(bad(CMD, "finish tracking the mask first"));
+    }
+    if mask.path.keyframes.len() < 2 {
+        return Err(bad(CMD, "need at least two Mask Path keyframes"));
+    }
+    let motion = it.effect("motion").filter(|e| e.enabled).ok_or_else(|| bad(CMD, "enable Motion first"))?;
+    if motion.param("position").is_some_and(|p| p.is_animated()) {
+        return Err(bad(CMD, "Motion Position already has keyframes"));
+    }
+    let src = s.project.source_size(it.item).ok_or_else(|| bad(CMD, "the clip has no picture"))?;
+    let par = s.project.source_par(it.item);
+    let mut keys = Vec::with_capacity(mask.path.keyframes.len());
+    for k in &mask.path.keyframes {
+        let path = k.value.as_path().filter(|p| !p.vertices.is_empty()).ok_or_else(|| bad(CMD, "empty or invalid Mask Path keyframe"))?;
+        let matrix = filmcraft_render::layer_matrix(&s.project, seq, it, src, par, k.time);
+        let point = matrix.apply(path.centroid());
+        if !point.x.is_finite() || !point.y.is_finite() {
+            return Err(bad(CMD, "invalid mask position"));
+        }
+        keys.push(filmcraft_project::Keyframe {
+            time: k.time,
+            value: ParamValue::Vec2(point),
+            interp: k.interp,
+            in_influence: k.in_influence,
+            out_influence: k.out_influence,
+        });
+    }
+    let count = keys.len();
+    s.edit("Copy Mask Path to Position", move |project, _| {
+        let position = project
+            .sequence_mut(seq_id)
+            .and_then(|q| q.find_item_mut(clip))
+            .and_then(|(_, it)| it.effect_mut("motion"))
+            .and_then(|m| m.param_mut("position"))
+            .ok_or_else(|| bad(CMD, "the clip has no Motion Position"))?;
+        position.keyframes = keys;
+        Ok(json!({"clip":clip.0,"keyframes":count}))
+    })
+}
 
 fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = target_clip(s, p)?;

@@ -5,7 +5,7 @@
 //!
 //! Automation ids: `effectControls.<effect>.mask.{ellipse,rectangle,pen}`,
 //! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.track.{back,backFrame,fwdFrame,fwd}`,
-//! `.trackMethod`, and the parameter rows `effectControls.<effect>.mask<k>.<param>.*`); on the
+//! `.trackMethod`, `.copyToPosition`, and the parameter rows `effectControls.<effect>.mask<k>.<param>.*`); on the
 //! Program canvas the controls are keyed `program.mask`: `program.mask.vertex.<i>`, the feather
 //! (`program.mask.offset.0`) and expansion (`program.mask.offset.1`) handles, and a widget per
 //! roundable corner (`program.mask.widget.<i>`).
@@ -536,7 +536,10 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     use craft::ui::primitives::IconSpec;
 
     let Some(k) = mask else { return };
-    let Some(it) = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, i)| i.clone()) else { return };
+    let Some(seq) = app.session.active_sequence() else { return };
+    let Some((track, it)) = seq.find_item(clip) else { return };
+    let unlocked = seq.track(track).is_some_and(|t| !t.locked);
+    let it = it.clone();
     let Some(e) = it.effects.get(effect) else { return };
     let Some(m) = e.masks.get(k) else { return };
     let base = format!("effectControls.{}.mask{k}", e.effect);
@@ -588,12 +591,22 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
         .automation_key(format!("{base}.trackMethod"))
         .show(ui);
     let mut picked = None;
-    Menu::new(tl!("Tracking method")).values().opened_by(&method.response, Trigger::Click).show(ui, |ui, _| {
+    Menu::new(tl!("Tracking method")).opened_by(&method.response, Trigger::Click).show(ui, |ui, _| {
         for tm in filmcraft_project::TrackMethod::ALL {
             let label = craft::keymap::mnemonic::literal(crate::i18n::t(tm.label()));
-            if MenuItem::new(label).entry_checked(tm == m.track_method).show(ui).ran {
+            if MenuItem::new(label).radio_mark(tm == m.track_method).show(ui).ran {
                 picked = Some(tm);
             }
+        }
+        craft::ui::display::Divider::horizontal().show(ui);
+        let available = unlocked
+            && running.is_none()
+            && m.path.keyframes.len() >= 2
+            && it.effect("motion").is_some_and(|e| e.enabled && e.param("position").is_some_and(|p| !p.is_animated()));
+        if MenuItem::new(tl!("Copy Mask Path to Position")).automation_key(format!("{base}.copyToPosition")).enabled(available).show(ui).ran
+            && let Err(e) = app.session.execute("masks.copyToPosition", json!({"clip":clip.0,"effect":effect,"mask":k}))
+        {
+            app.ui.status = e.to_string();
         }
     });
     if let Some(tm) = picked

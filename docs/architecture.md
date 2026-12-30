@@ -599,6 +599,12 @@ with different vertex counts hold). Feather, Opacity and Expansion are ordinary 
   transform moves the path, written as Mask Path keyframes while the background job runs (one undo
   step per run; `jobs.cancel` stops and keeps what was tracked). Frames are tracked at ≤ 960 px
   wide. On synthetic footage with known similarity motion the path stays within 0.3 px over 20 frames.
+- **Copy Mask Path to Position** in the Mask Path tracking menu (`masks.copyToPosition` with
+  `clip`, `effect` and `mask`, or the selected mask) copies the mean vertex position of each key
+  to Motion ▸ Position on the same clip. The centres use the clip's placement in sequence pixels
+  before the copy. Timing and easing carry over. The mask stays on the clip and moves with it.
+  This is a one-time copy and one undo step. Finish tracking first. The command needs at least
+  two path keys, an unlocked video track and enabled Motion with no existing Position keys.
 
 ### 5.4 Colour management
 
