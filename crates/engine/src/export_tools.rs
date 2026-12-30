@@ -526,12 +526,18 @@ fn extension_warning(p: &Value, settings: &ExportSettings) -> Option<String> {
         return None;
     }
     let own = settings.extension();
-    let mxf_codec = MxfVideoCodec::ALL.into_iter().find(|codec| codec.encoder_format() == settings.format);
-    let multiplexer = Multiplexer::ALL.into_iter().find(|mux| ExportSettings { multiplexer: *mux, ..settings.clone() }.extension() == ext);
+    // only what the export accepts with the other settings as they are is worth passing
+    let works = |candidate: ExportSettings| candidate.extension() == ext && candidate.validate().is_ok();
+    let mxf_codec = MxfVideoCodec::ALL.into_iter().find(|codec| {
+        codec.encoder_format() == settings.format && works(ExportSettings { format: Format::MxfOp1a, mxf_video_codec: *codec, ..settings.clone() })
+    });
+    let multiplexer = Multiplexer::ALL.into_iter().find(|mux| works(ExportSettings { multiplexer: *mux, ..settings.clone() }));
     let instead = match (mxf_codec, multiplexer) {
-        (Some(codec), _) if ext == "mxf" => format!(", or pass format: mxf-op1a and mxfVideoCodec: {}", json!(codec).as_str().unwrap_or_default()),
+        (Some(codec), _) => format!(", or pass format: mxf-op1a and mxfVideoCodec: {}", json!(codec).as_str().unwrap_or_default()),
         (_, Some(mux)) => format!(", or pass settings: {{\"multiplexer\": \"{}\"}}", mux.id()),
-        _ if Format::ALL.iter().any(|format| format.extension() == ext) => format!(", or pick a format that writes .{ext}"),
+        _ if Format::ALL.iter().any(|format| works(ExportSettings { format: *format, ..settings.clone() })) => {
+            format!(", or pick a format that writes .{ext}")
+        }
         _ => String::new(),
     };
     Some(format!(

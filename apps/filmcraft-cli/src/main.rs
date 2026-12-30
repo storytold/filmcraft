@@ -629,9 +629,7 @@ async fn cli_export(a: &Args) {
             print(a, &v);
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                // only the In/Out range warning is answered by an option
-                let option = if warning.contains("range: entire") { " (CLI: --range entire)" } else { "" };
-                diag(format_args!("filmcraft-cli: warning: {warning}{option}"));
+                diag(format_args!("filmcraft-cli: warning: {warning}{}", range_option(warning)));
             }
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
@@ -762,6 +760,12 @@ fn offline_media(result: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+/// The option that answers a warning of an export command: only the In/Out range one has one. It is
+/// told by its start, which no file name a warning begins with can have (it contains a `/`).
+fn range_option(warning: &str) -> &'static str {
+    if warning.starts_with("In/Out range is 1 frame") { " (CLI: --range entire)" } else { "" }
 }
 
 /// What the exports in a result reported about how they ran (hardware encoding asked for, but the
@@ -949,6 +953,8 @@ mod format_tests {
         for (name, result, want) in cases {
             assert_eq!(super::export_warnings(&result), want, "{name}");
         }
+        assert_eq!(super::range_option("In/Out range is 1 frame; pass range: entire for the whole sequence"), " (CLI: --range entire)");
+        assert_eq!(super::range_option("range: entire.avi names a .avi file, but H.264 with these settings is written as .mp4"), "");
     }
 
     #[test]

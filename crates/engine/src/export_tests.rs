@@ -2019,7 +2019,8 @@ fn a_path_naming_another_file_type_is_warned_about() {
     assert_eq!(r["path"], json!(dir.path("a.mxf.mov")));
     assert!(Path::new(&dir.path("a.mxf.mov")).exists());
     warned(&r, &["the file is a.mxf.mov;", "mxf-op1a", "mxfVideoCodec: dnxhr"]);
-    let cases: [(&str, Value, &[&str]); 3] = [
+    let cases: [(&str, Value, &[&str]); 4] = [
+        ("shot.png", json!({"format": "dnxhr"}), &["the file is shot.png.mov;", "a format that writes .png"]),
         ("b.avi", json!({"format": "mjpeg"}), &["the file is b.avi.mov; end the path in .mov"]),
         ("c.mkv", json!({"format": "h264"}), &["the file is c.mkv.mp4;", r#""multiplexer": "mkv""#]),
         ("d.wav", json!({"format": "dnxhr"}), &["the file is d.wav.mov;", "a format that writes .wav"]),
@@ -2027,9 +2028,18 @@ fn a_path_naming_another_file_type_is_warned_about() {
     for (file, extra, parts) in cases {
         warned(&run(&mut s, "export.resolve", file, extra), parts);
     }
-    // no format writes AVI, so the warning offers none
-    let r = run(&mut s, "export.resolve", "b.avi", json!({"format": "mjpeg"}));
-    assert!(!r["warnings"][0].as_str().unwrap().contains("format that writes"), "{r}");
+    // nothing else is offered where no format writes the type, or where the other settings rule it
+    // out: MXF and WAV do not go into Matroska, nor does MP3 audio
+    let unanswered = [
+        ("b.avi", json!({"format": "mjpeg"}), "mov"),
+        ("a.mxf", json!({"format": "h264", "settings": {"multiplexer": "mkv"}}), "mkv"),
+        ("d.wav", json!({"format": "h264", "settings": {"multiplexer": "mkv"}}), "mkv"),
+        ("c.mkv", json!({"format": "h264", "audio": true, "audioCodec": "mp3"}), "mp4"),
+    ];
+    for (file, extra, own) in unanswered {
+        let r = run(&mut s, "export.resolve", file, extra);
+        assert!(r["warnings"][0].as_str().unwrap().ends_with(&format!("the file is {file}.{own}; end the path in .{own}")), "{r}");
+    }
     // what the warning says to pass gives the name asked for
     assert_eq!(run(&mut s, "export.resolve", "a.mxf", json!({"format": "mxf-op1a", "mxfVideoCodec": "dnxhr"}))["warnings"], json!([]));
     assert_eq!(run(&mut s, "export.resolve", "c.mkv", json!({"format": "h264", "settings": {"multiplexer": "mkv"}}))["warnings"], json!([]));
