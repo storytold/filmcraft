@@ -13,7 +13,7 @@ use filmcraft_time::Tick;
 use super::{FilmcraftApp, ItemId, PeakKey};
 
 /// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
-/// through `&self`, has no `&mut` to build it with. A job repaints through its own [`Repaint`], so no context is kept.
+/// through `&self`, has no `&mut` to build it with.
 pub(super) struct Lane<K, R> {
     queue: OnceLock<JobQueue<K, R>>,
 }
@@ -24,19 +24,10 @@ impl<K, R> Default for Lane<K, R> {
     }
 }
 
-/// Repaints its context when a job drops it, which the job does as it ends.
-pub(super) struct Repaint(egui::Context);
-
-impl Repaint {
-    /// A guard that repaints `ctx`.
-    pub(super) fn of(ctx: &egui::Context) -> Self {
-        Repaint(ctx.clone())
-    }
-}
-
-impl Drop for Repaint {
-    fn drop(&mut self) {
-        self.0.request_repaint();
+/// Without a worker thread, schedule the pass that runs the submitted job.
+pub(super) fn wake_inline(ctx: &egui::Context) {
+    if cfg!(target_arch = "wasm32") {
+        ctx.request_repaint();
     }
 }
 
@@ -47,7 +38,12 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
             return Some(queue);
         }
         let host = Host::try_of_ctx(ctx)?;
-        Some(self.queue.get_or_init(|| JobQueue::new(host.jobs_shared().clone(), Wake::new(|| {}), QueueOptions::default())))
+        Some(self.queue.get_or_init(|| {
+            // The queue wakes only after publishing the result. A repaint from inside the
+            // job could run before try_recv can take it, leaving the Timeline asleep.
+            let ctx = ctx.clone();
+            JobQueue::new(host.jobs_shared().clone(), Wake::new(move || ctx.request_repaint()), QueueOptions::default())
+        }))
     }
 
     /// The queue, once a pump has built it.
@@ -215,14 +211,13 @@ impl PeakCache {
         *self = PeakCache::default();
     }
 
-    /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs. `ctx`
-    /// is what a finished job wakes.
-    pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+    /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs.
+    pub(super) fn request(&self, app: &FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
         self.peaks_for(app, ctx, item, stream).map(|p| p.list.clone())
     }
 
     /// [`request`](Self::request) with the list's largest peak, for the painter.
-    pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
+    pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<&Peaks> {
         if app.session.project.sequence(item).is_some() {
             return self.request_sequence(app, ctx, item);
         }
@@ -250,22 +245,19 @@ impl PeakCache {
             return None;
         }
         let dur = src.info().duration;
-        let wake = ctx.map(Repaint::of);
         let resume = retained_resume(&self.partial, key, &identity);
-        queue.submit(key, Priority::VISIBLE, move |_| {
-            let _wake = wake;
-            match source_peaks_outcome_from(&*src, stream, dur, resume) {
-                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity.clone()) }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
-                ScanResult::Failed => PeakJobResult::Failed { identity: Some(identity) },
-            }
+        queue.submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*src, stream, dur, resume) {
+            ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity.clone()) }),
+            ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
+            ScanResult::Failed => PeakJobResult::Failed { identity: Some(identity) },
         });
+        wake_inline(ctx);
         None
     }
 
     /// Peaks of a nested sequence's mix, in the same form as a media item's. They are mixed in the background, and again
     /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
-    fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId) -> Option<&Peaks> {
+    fn request_sequence(&self, app: &FilmcraftApp, ctx: &egui::Context, item: ItemId) -> Option<&Peaks> {
         let revision = app.session.revision;
         let content = {
             let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -289,9 +281,7 @@ impl PeakCache {
         }
         let project = app.session.project.clone();
         let provider = app.session.media.provider(project.clone(), app.session.services.clone());
-        let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
-            let _wake = wake;
             let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed { identity: None } };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
@@ -304,6 +294,7 @@ impl PeakCache {
                 None => PeakJobResult::Failed { identity: None },
             }
         });
+        wake_inline(ctx);
         have
     }
 }
@@ -614,7 +605,7 @@ pub(super) fn source_peaks_outcome_from(
 /// the Timeline does before it draws: with the Timeline hidden nothing else builds the queue or takes its results.
 pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
     pump_peaks(app, ctx);
-    app.tl.peaks.request(app, Some(ctx), item, stream)
+    app.tl.peaks.request(app, ctx, item, stream)
 }
 
 #[cfg(test)]
@@ -623,6 +614,46 @@ mod tests {
     use filmcraft_media::Generator;
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+
+    #[test]
+    fn a_stopped_take_requests_a_repaint_with_its_peaks_ready() {
+        use serde_json::json;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("audio.voiceover.start", json!({"track":"A1","time":0,"preroll":0})).unwrap();
+        let take = session.execute("audio.voiceover.stop", json!({"seconds":1,"dir":dir.path()})).unwrap();
+        let item = ItemId(take["item"].as_u64().unwrap());
+        let mut app = FilmcraftApp::new(session, &ctx);
+        pump_peaks(&mut app, &ctx);
+
+        // Inline jobs make the race deterministic. Observe what a pass could take
+        // at the instant of the repaint request, before any more user input.
+        let cache = Arc::new(std::mem::take(&mut app.tl.peaks));
+        let ready = Arc::new(AtomicBool::new(false));
+        ctx.set_repaint_observer({
+            let cache = Arc::downgrade(&cache);
+            let ready = ready.clone();
+            move |_| {
+                if let Some(cache) = cache.upgrade()
+                    && cache.lane.existing().is_some_and(|queue| queue.counts().finished > 0)
+                {
+                    ready.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        cache.request(&app, &ctx, item, 0);
+        assert!(ready.load(Ordering::Relaxed), "no repaint after the peaks became available");
+        app.tl.peaks = Arc::into_inner(cache).unwrap();
+        pump_peaks(&mut app, &ctx);
+        let peaks = app.tl.peaks.get((item, 0)).expect("the next pass shows the recorded take");
+        assert!(peaks.iter().any(|&(lo, hi)| lo < 0.0 || hi > 0.0));
+    }
 
     #[test]
     fn waveform_mesh_reuses_only_matching_snapshots_peaks_and_display_settings() {
@@ -1224,7 +1255,7 @@ mod tests {
 
         // one pass as the Timeline runs it: the pump builds the queue, the painter asks, the next pump takes the result
         pump_peaks(&mut app, &ctx);
-        assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "the first ask submits the scan");
+        assert!(app.tl.peaks.request(&app, &ctx, sub, 0).is_none(), "the first ask submits the scan");
         pump_peaks(&mut app, &ctx);
         let before = app.tl.peaks.get(key).expect("the subclip's waveform is cached");
 
@@ -1236,7 +1267,7 @@ mod tests {
             *parent = ItemId(999_999);
         }
         assert!(app.session.source_and_audio_path(sub).is_none(), "a subclip of a missing source resolves to nothing");
-        assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "an unavailable source shows no waveform");
+        assert!(app.tl.peaks.request(&app, &ctx, sub, 0).is_none(), "an unavailable source shows no waveform");
         assert_eq!(app.tl.peaks.get(key).as_deref(), Some(before.as_ref()), "the old peaks stay cached, only hidden");
 
         // Relink it to another source: the next ask scans that one, and only its waveform appears.
@@ -1245,9 +1276,9 @@ mod tests {
             let ItemKind::Subclip { parent, .. } = &mut project.item_mut(sub).unwrap().kind else { panic!("still a subclip") };
             *parent = second;
         }
-        assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "the new source is scanned, not the old shown");
+        assert!(app.tl.peaks.request(&app, &ctx, sub, 0).is_none(), "the new source is scanned, not the old shown");
         pump_peaks(&mut app, &ctx);
-        let after = app.tl.peaks.request(&app, Some(&ctx), sub, 0).expect("the new source's waveform shows");
+        let after = app.tl.peaks.request(&app, &ctx, sub, 0).expect("the new source's waveform shows");
         assert_ne!(after.as_ref(), before.as_ref(), "the waveform on show is the new source's");
     }
 }

@@ -15,7 +15,7 @@ use filmcraft_engine::sequence_tools::{DuplicateFrames, duplicate_frames};
 use filmcraft_project::{ClipId, ItemId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
-use super::waveforms::{self, Lane, Repaint};
+use super::waveforms::{self, Lane};
 use crate::FilmcraftApp;
 
 /// The colours of the duplicate frame stripes, one per master clip with duplicate frames, in the order the clips appear
@@ -125,13 +125,12 @@ impl DuplicateCache {
             && !queue.contains(&key)
         {
             let (project, seq) = (app.session.project.clone(), seq.clone());
-            let wake = Repaint::of(ctx);
             queue.submit(key, Priority::VISIBLE, move |_| {
-                let _wake = wake;
                 // a panic in the comparison must not take the app down: it leaves no markers
                 let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| duplicate_frames(&project, &seq))).unwrap_or_default();
                 Arc::new(found.into_iter().map(|d| (d.clip, d)).collect())
             });
+            waveforms::wake_inline(ctx);
         }
         match &self.shown {
             Some(((_, shown_seq, _), markers)) if *shown_seq == key.1 => markers.clone(),
@@ -353,7 +352,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         if tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
             && w > 3.0
-            && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
+            && let Some(peaks) = app.tl.peaks.peaks_for(app, cx.painter.ctx(), it.item, it.audio_stream)
         {
             waveforms::paint(app, cx, face, visible, it, peaks, previewed.is_some());
         }
