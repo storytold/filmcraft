@@ -251,8 +251,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   The identity comes along only from the item itself: Make Offline deletes by it, and another
   item's read may have opened a replacement the item was never linked to. Where no item of the
   project before holds that read with its identity any more, the media info such an item held at
-  an earlier history change comes (`Seen::found`), so an item given another item's details passes
-  them on. The start timecode does not come along: the clips brought back
+  an earlier history change comes (`Seen::found`, kept for each way of reading the file: a
+  sequence at each rate, and the file read as no sequence), so an item given another item's
+  details passes them on, and items at two sequence rates each keep their own. The start timecode does not come along: the clips brought back
   were placed against their own, which Align Timecode compares with a linked file's. It keeps its
   label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
   the read found, only the record comes; a later history change brings the rest once an item

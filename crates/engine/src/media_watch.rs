@@ -76,10 +76,24 @@ pub struct Seen {
     /// names the path now, as its history can bring back any path.
     pub read: Option<FileRecord>,
     /// The media info a read found, as an item that records the read and has its identity held it
-    /// at a history change ([`Session::carry_details`]), with that read. A later history change
-    /// gives it to an item on the path where no item of the project before it holds it any more:
-    /// an item given it from another item keeps its own identity, which no longer proves it.
-    pub found: Option<(FileRecord, MediaInfo)>,
+    /// at a history change ([`Session::carry_details`]), with that read: one for each way of
+    /// reading the file that gives other details ([`reads_alike`]: a sequence at each rate, and the
+    /// file not as a sequence), so two items on the path that read it differently each keep their
+    /// own. Only the latest read's are kept. A later history change gives one to an item on the
+    /// path where no item of the project before it holds it any more: an item given it from
+    /// another item keeps its own identity, which no longer proves it.
+    pub found: Vec<(FileRecord, MediaInfo)>,
+}
+
+/// Whether media info `a` and `b`, two reads of one path, read the file the same way, so one item's
+/// can be another's. The rate of an image sequence is chosen for each item as it is imported, and
+/// its length follows from it: a sequence at another rate is not this item's, nor is the file read
+/// as a still rather than a sequence (a sequence and its first frame alone differ). A file can lose
+/// its picture or gain one, and a still's rate, also chosen as it is imported, is put back after
+/// ([`Session::carry_details`]), so neither tells reads apart.
+fn reads_alike(a: &MediaInfo, b: &MediaInfo) -> bool {
+    let sequence = |i: &MediaInfo| i.kind == MediaKind::ImageSequence;
+    sequence(a) == sequence(b) && (!sequence(a) || a.frame_rate() == b.frame_rate())
 }
 
 /// Stamps of the project's media files taken on a worker thread.
@@ -658,7 +672,7 @@ impl Session {
         self.pending_reads.awaited.clear();
         self.media_stamps.retain(|_, seen| {
             seen.read = None;
-            seen.found = None;
+            seen.found.clear();
             seen.stamp.is_some()
         });
     }
@@ -678,9 +692,10 @@ impl Session {
     /// takes the identity too only where that item is itself: Make Offline deletes by the identity,
     /// and another item's read may have opened a replacement this one was never linked to. Where no
     /// item of `previous` holds them any more, the media info such an item held at an earlier
-    /// history change comes ([`Seen::found`]): an item given it from another item passes it on,
-    /// though its own identity proves nothing of the read. An image sequence only takes them from
-    /// a sequence at the same rate. Where nothing holds them (the items that did were taken off the
+    /// history change comes ([`Seen::found`], kept for each way of reading the file, so items on the
+    /// path at two sequence rates each find their own): an item given it from another item passes
+    /// it on, though its own identity proves nothing of the read. An image sequence only takes them
+    /// from a sequence at the same rate. Where nothing holds them (the items that did were taken off the
     /// path by the steps taken back at once, or no item was ever given what the read found: a read
     /// anew, a file that won't open), only the record comes. A later history change brings the rest
     /// once an item holds it: where both have an identity, a record that matches the read beside
@@ -736,26 +751,24 @@ impl Session {
             return false;
         }
         let MediaRef::File { path } = &m.media else { return false };
-        // The rate of a sequence is chosen for each item as it is imported, and its length follows
-        // from it: details an item holds at another rate are not this item's.
-        let fits = |info: &MediaInfo| {
-            // a file can lose its picture or gain one; a sequence and its first frame alone differ
-            (info.kind == MediaKind::ImageSequence) == (m.info.kind == MediaKind::ImageSequence)
-                && (m.info.kind != MediaKind::ImageSequence || info.frame_rate() == m.info.frame_rate())
-        };
+        // details an item holds having read the file another way (a sequence at another rate) are
+        // not this item's
+        let fits = |info: &MediaInfo| reads_alike(info, &m.info);
         let holds = |it: &&ProjectItem| {
             it.as_media().is_some_and(|k| k.media == m.media && fits(&k.info) && k.identity == read.identity && k.last_read.as_ref() == Some(read))
         };
         let own = previous.item(id).filter(holds);
         let known = match own.or_else(|| previous.items.values().find(holds)).and_then(|it| it.as_media()) {
             Some(k) => {
-                // kept for a later history change, where no item may hold it with the identity
+                // kept for a later history change, where no item may hold it with the identity,
+                // beside what items reading the file another way found, and in place of an older read's
                 if let Some(seen) = self.media_stamps.get_mut(path) {
-                    seen.found = Some((read.clone(), k.info.clone()));
+                    seen.found.retain(|(at, info)| at == read && !reads_alike(info, &k.info));
+                    seen.found.push((read.clone(), k.info.clone()));
                 }
                 k.info.clone()
             }
-            None => match self.media_stamps.get(path).and_then(|seen| seen.found.as_ref()).filter(|(at, info)| at == read && fits(info)) {
+            None => match self.media_stamps.get(path).and_then(|seen| seen.found.iter().find(|(at, info)| at == read && fits(info))) {
                 Some((_, info)) => info.clone(),
                 None => return false,
             },

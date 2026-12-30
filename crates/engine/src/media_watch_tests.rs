@@ -480,6 +480,53 @@ fn what_media_took_from_another_items_read_comes_back_at_the_next_history_change
     assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
 }
 
+/// Two items reading one file differently (an image sequence at 24 fps beside the same sequence at 30 fps, or beside its first
+/// frame as a still) each get back what was read their way at every history change: what one took from another item's read
+/// doesn't push out what the other took, though both items that held the new read are gone by then. Neither takes the
+/// identity of a file it was never linked to, and redoing and undoing again changes nothing.
+#[test]
+fn items_reading_one_file_two_ways_each_keep_what_was_read_their_way_over_two_history_changes() {
+    for other in ["sequence at 30", "still"] {
+        let root = tmp_dir(&format!("watch-history-two-ways-{}", other.replace(' ', "-")));
+        let frames = [root.join("shot_0001.png"), root.join("shot_0002.png")];
+        let write = |path: &std::path::Path, w, h| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            image::RgbaImage::new(w, h).save(path).unwrap();
+        };
+        frames.iter().for_each(|f| write(f, 32, 18));
+        let mut s = Session::default();
+        let import = |s: &mut Session, sequence: bool| {
+            let mut p = json!({"paths": [frames[0].to_string_lossy()]});
+            if sequence {
+                p["imageSequence"] = json!(true);
+                p["fps"] = json!(24);
+            } else if other != "still" {
+                p["imageSequence"] = json!(true);
+                p["fps"] = json!(30);
+            }
+            ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+        };
+        let (a, b) = (import(&mut s, true), import(&mut s, false));
+        let identity = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().identity;
+        let own = (identity(&s, a), identity(&s, b));
+        write(&frames[0], 64, 36);
+        import(&mut s, true);
+        import(&mut s, false);
+        let sizes = |s: &Session| (s.project.source_size(a), s.project.source_size(b));
+        let new = (Some((64, 36)), Some((64, 36)));
+        assert!(s.undo().is_some(), "{other}: the second import is taken back");
+        assert_eq!(sizes(&s), new, "{other}: premise: each takes it from the item of its own kind");
+        assert!(s.undo().is_some(), "{other}: the first import is taken back");
+        assert_eq!(sizes(&s), new, "{other}");
+        assert_eq!((identity(&s, a), identity(&s, b)), own, "{other}: the other items' reads are not these items' links");
+        assert_eq!(s.project.item(b).unwrap().as_media().unwrap().info.kind == MediaKind::ImageSequence, other != "still", "{other}");
+        assert!(s.redo().is_some() && s.redo().is_some(), "{other}: both imports again");
+        assert!(s.undo().is_some() && s.undo().is_some(), "{other}: and taken back again");
+        assert_eq!(sizes(&s), new, "{other}: after a redo");
+        assert_eq!(refresh(&mut s)["refreshed"], json!([]), "{other}: premise: no look reads the file again");
+    }
+}
+
 /// Media made offline keeps the identity of the file it was linked to, whatever a history change finds another item read at
 /// its path: Make Offline deletes by that identity, and a replacement the item was never linked to is not its to delete.
 #[test]
