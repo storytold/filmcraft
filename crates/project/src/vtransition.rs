@@ -256,7 +256,15 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Glitch",
             GRUNGE,
             m,
-            vec![amount(60.0), seed(), fixed(fs("pattern_interval", "Pattern Interval", 100.0, (25.0, 400.0), (25.0, 400.0), "%", 1))],
+            vec![
+                amount(60.0),
+                seed(),
+                fixed(fs("pattern_interval", "Pattern Interval", 100.0, (25.0, 400.0), (25.0, 400.0), "%", 1)),
+                b("clean_switch", "Clean Source Switch", false),
+                num("distortion", "Distortion", 100.0, 100.0, "%"),
+                num("color_separation", "Color Separation", 100.0, 100.0, "%"),
+                num("block_noise", "Block Noise", 100.0, 100.0, "%"),
+            ],
         ),
         tr(
             "grunge",

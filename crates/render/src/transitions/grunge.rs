@@ -127,7 +127,12 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             })
         }
         "glitch" => {
+            // The component strengths scale Amount. At 100% each reproduces the saved effect.
             let amt = t.frac("amount");
+            let distortion = amt * t.frac("distortion");
+            let separation = amt * t.frac("color_separation");
+            let noise = amt * t.frac("block_noise");
+            let clean = t.flag("clean_switch");
             // The original edit has 24 pattern intervals. Scale only the
             // pattern clock so source motion and the damage envelope stay live.
             let interval = t.frac("pattern_interval").clamp(0.25, 4.0);
@@ -136,14 +141,18 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 let band_h = h / (6.0 + 18.0 * hash(frame as i32, 0, s));
                 let band = (y / band_h.max(1.0)).floor() as i32;
                 let r = hash(band, frame as i32, s);
-                let ox = if r > 0.6 { (hash(band, frame as i32, s + 1) - 0.5) * amt * env * w * 0.25 } else { 0.0 };
-                let tau = 0.4 + 0.2 * hash(band, 9, s);
-                let kk = if p > tau { 1.0 } else { 0.0 };
-                let kk = kk * env + k * (1.0 - env);
-                let c = split(t, x - ox, y, amt * env * 18.0 * u * (r - 0.3).max(0.0) * 2.0, kk);
+                let ox = if r > 0.6 { (hash(band, frame as i32, s + 1) - 0.5) * distortion * env * w * 0.25 } else { 0.0 };
+                let incoming = if clean {
+                    if p < 0.5 { 0.0 } else { 1.0 }
+                } else {
+                    let tau = 0.4 + 0.2 * hash(band, 9, s);
+                    let switched = if p > tau { 1.0 } else { 0.0 };
+                    switched * env + k * (1.0 - env)
+                };
+                let c = split(t, x - ox, y, separation * env * 18.0 * u * (r - 0.3).max(0.0) * 2.0, incoming);
                 // occasional blocky corruption
                 let (bx, by) = ((x / (24.0 * u.max(0.2))).floor() as i32, (y / (12.0 * u.max(0.2))).floor() as i32);
-                if hash(bx, by, s + frame * 3) > 1.0 - 0.04 * amt * env {
+                if hash(bx, by, s + frame * 3) > 1.0 - 0.04 * noise * env {
                     let v = hash(bx, by, s + 77);
                     return mix(c, [v, 1.0 - v, v * 0.5, 1.0], 0.8);
                 }

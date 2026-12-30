@@ -195,6 +195,13 @@ On a long sequence, read one stretch at a time: `command_run` `sequence.inspect`
 (ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
 and markers that touch that window; every track is still listed.
 
+With a Glitch transition id from that result, run
+`sequence.setTransition {"transition":12,"params":{"clean_switch":true}}` to show the outgoing
+picture before halfway and the incoming picture from halfway on. Pattern Interval holds the
+damage pattern while the footage keeps playing. Distortion (`distortion`), Color Separation
+(`color_separation`) and Block Noise (`block_noise`) each scale their share of Amount from
+0 to 100%. With Clean Source Switch off, Amount zero still reveals the incoming picture in seeded bands.
+
 ### Conventions
 
 The server follows a few conventions that make it predictable for agents. They are not
