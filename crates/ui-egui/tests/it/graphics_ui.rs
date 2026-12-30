@@ -138,6 +138,29 @@ fn text_param(d: &mut Driver, clip: u64, param: &str) -> Option<filmcraft_projec
 }
 
 #[test]
+fn choosing_radial_fill_shows_the_gradient_controls_and_undo_restores_solid() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text": "Title"}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    let before = text_param(&mut d, clip, "fill_kind");
+    d.reveal("graphics.prop.fill_kind");
+    d.click("graphics.prop.fill_kind");
+    d.harness.get_by_label("Radial Gradient").click();
+    d.frames(4);
+    assert_ne!(text_param(&mut d, clip, "fill_kind"), before);
+    for id in ["gradient_start", "gradient_end", "gradient_angle", "gradient_offset"] {
+        d.rect(&format!("graphics.prop.{id}"));
+    }
+
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(text_param(&mut d, clip, "fill_kind"), before);
+    assert!(d.element_rect("graphics.prop.gradient_start").is_none());
+}
+
+#[test]
 fn a_click_on_the_monitor_with_the_vertical_type_tool_creates_vertical_text() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));

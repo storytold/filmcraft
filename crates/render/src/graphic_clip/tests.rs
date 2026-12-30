@@ -345,6 +345,37 @@ fn linear_gradient_blends_in_linear_light_and_turns_with_the_layer() {
 }
 
 #[test]
+fn radial_fill_stays_circular_on_a_wide_shape_and_moves_in_layer_space() {
+    let mut shape = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(80.0, 40.0), vec![]);
+    set(&mut shape, "fill_kind", ParamValue::Choice(2));
+    set(&mut shape, "gradient_start", ParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    set(&mut shape, "gradient_end", ParamValue::Color([0.0, 0.0, 1.0, 0.5]));
+    let render = |shape: &EffectInstance| {
+        let mut img = Image::new(200, 200);
+        render_graphic_layers(std::slice::from_ref(shape), Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut img);
+        img
+    };
+    let img = render(&shape);
+    let centre = img.get(100, 100);
+    let near = img.get(115, 100);
+    let far = img.get(135, 100);
+    assert!(centre[0] > near[0] && near[0] > far[0] && far[2] > far[0]);
+    assert!(centre[3] > near[3] && near[3] > far[3]);
+    assert_eq!(near, img.get(100, 115));
+    assert_eq!(near, img.get(84, 100));
+
+    set(&mut shape, "gradient_offset", ParamValue::Float(25.0));
+    let shifted = render(&shape);
+    assert!(shifted.get(110, 100)[0] > shifted.get(100, 100)[0]);
+    set(&mut shape, "gradient_angle", ParamValue::Float(90.0));
+    let down = render(&shape);
+    assert!(down.get(100, 110)[0] > down.get(110, 100)[0]);
+    set(&mut shape, "rotation", ParamValue::Float(90.0));
+    let rotated = render(&shape);
+    assert!(rotated.get(90, 100)[0] > rotated.get(100, 110)[0]);
+}
+
+#[test]
 fn gradient_position_slides_the_ramp_without_moving_the_shape() {
     let mut shape = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(80.0, 40.0), vec![]);
     set(&mut shape, "fill_kind", ParamValue::Choice(1));
