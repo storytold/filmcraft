@@ -59,6 +59,35 @@ impl Driver {
     }
 }
 
+#[test]
+fn hiding_the_header_community_button_keeps_the_help_link() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut d = Driver::demo();
+    if !filmcraft_text::fonts::CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Jpan")) {
+        d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    assert!(d.has("header.discord"));
+    d.menu("app.settings.general");
+    let label = "Show community button in header";
+    d.harness.get_by_role_and_label(Role::CheckBox, label).focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(Role::CheckBox, label).is_focused());
+    d.harness.key_press(egui::Key::Space);
+    d.frames(3);
+    assert_eq!(d.harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+    d.shot("community-button");
+    d.click("settings.ok");
+    assert_eq!(d.pref("general.showCommunityButton"), false);
+    assert!(!d.has("header.discord"));
+    let menu = d.ok("ui.menu.list", json!({}));
+    assert!(menu.as_array().unwrap().iter().any(|row| row["id"] == "help.discord"));
+    d.exec("prefs.set", json!({"key": "general.showCommunityButton", "value": true}));
+    d.frames(3);
+    assert!(d.has("header.discord"));
+}
+
 /// One table for edits: they reach the draft, apply on OK and not on Cancel; Reset Section resets only its page
 /// and keeps the recent-projects list; the settings that act at once follow OK.
 #[test]

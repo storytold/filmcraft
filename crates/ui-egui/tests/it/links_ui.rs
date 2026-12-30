@@ -34,7 +34,7 @@ fn community_links_everywhere() {
         let row = rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("Help menu lists {id}"));
         assert_eq!(row["tooltip"], json!(url), "{id}'s row says its own address");
     }
-    // Header: the Discord button is always there.
+    // The header shows the Discord button by default.
     assert_eq!(d.ids("header.discord"), vec!["header.discord".to_string()]);
     d.snapshot("header");
     // About dialog (the framework's): the Discord button, then website, app page, GitHub, issues,

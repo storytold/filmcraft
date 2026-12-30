@@ -282,6 +282,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                 ],
             ),
             b("general.showEventIndicator", "Show Event Indicator", false),
+            b("general.showCommunityButton", "Show community button in header", true),
             b("general.showToolTips", "Show Tool Tips", true),
             sub("general.showRichToolTips", "Show Rich Tool Tips", Kind::Bool, "general.showToolTips", false),
             b("general.showWorkspaceResetWarning", "Show Workspace Reset Warning dialog on double click", false),
