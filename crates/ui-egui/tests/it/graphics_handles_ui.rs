@@ -678,6 +678,32 @@ fn a_graphic_on_a_locked_track_takes_no_edit_on_the_monitor() {
     let made = d.exec("graphics.list", json!({}));
     assert_ne!(made["clip"], json!(clip), "a new graphic takes the text");
     assert_eq!(made["layers"][0]["text"], "Other");
+
+    // a lock set while a drag of several layers runs stops that drag too; the same drag without it moves them
+    d.exec("timeline.setTrack", json!({"track": track.0, "locked": false}));
+    d.exec("graphics.newShape", json!({"shape": "rectangle", "clip": clip, "position": [1400, 800], "size": [200, 120]}));
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 1]}));
+    d.frames(4);
+    let before = positions(&mut d, clip);
+    let body = d.rect(&layer);
+    let from = (body[0] + body[2] / 4.0, body[1] + body[3] / 2.0);
+    let to = json!({"x": from.0 + 60.0, "y": from.1 + 40.0});
+    for locked in [false, true] {
+        d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": to, "steps": 6, "hold": true}));
+        d.exec("timeline.setTrack", json!({"track": track.0, "locked": locked}));
+        d.frames(2);
+        d.ok("ui.release", to.clone());
+        d.frames(4);
+        let after = positions(&mut d, clip);
+        if locked {
+            assert_eq!(after, before, "the layers of the locked graphic stay");
+        } else {
+            assert!(after.iter().zip(&before).all(|(a, b)| a.0 > b.0 && a.1 > b.1), "both layers move: {before:?} → {after:?}");
+            d.exec("edit.undo", json!({}));
+            d.frames(4);
+        }
+    }
 }
 
 /// A double-click on a text layer edits it with all its text selected, so typing replaces it; while

@@ -347,13 +347,14 @@ impl CanvasTool for SelectionTool {
             if let Some(layer) = press.layer
                 && press.by != DocVec::ZERO
             {
+                // from where the layer is now: playback or an edit may have moved it since the press,
+                // and it may be gone or its track locked
+                let Some(now) = self.scene.layers.iter().find(|x| x.clip == layer.clip && x.layer == layer.layer) else { return };
                 let delta = unscale(&layer.canvas, egui::vec2(press.by.x as f32, press.by.y as f32));
                 let (command, params) = if layer.layers.len() > 1 {
                     // all the layers of one graphic share its canvas: one delta moves them all
                     ("graphics.moveLayers", json!({"clip": layer.clip.0, "layers": layer.layers, "delta": [delta.x, delta.y]}))
                 } else {
-                    // from where the layer is now: playback or an edit may have moved it since the press
-                    let Some(now) = self.scene.layers.iter().find(|x| x.clip == layer.clip && x.layer == layer.layer) else { return };
                     let p = now.spec.transform.position;
                     ("graphics.set", json!({"clip": layer.clip.0, "layer": layer.layer, "props": {"position": [p.x + delta.x, p.y + delta.y]}}))
                 };
