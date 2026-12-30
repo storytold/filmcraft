@@ -13,17 +13,25 @@ workspace = true
 default = []
 # Kokoro-82M neural voices on the CPU via candle (pure Rust). Off by default and in wasm builds.
 kokoro = ["dep:candle-core", "dep:candle-nn", "dep:zip", "dep:serde_json", "dep:sha2", "dep:filmcraft-tts-text", "dep:filmcraft-audio-dsp"]
+# Downloading the neural voice package over HTTPS (pure-Rust TLS: rustls + RustCrypto, OS certificate verification).
+download = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto", "dep:sha2"]
 
 [dependencies]
 filmcraft-tts-text = { workspace = true, optional = true }
 filmcraft-audio-dsp = { workspace = true, optional = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-candle-core = { version = "0.9", default-features = false, optional = true }
-candle-nn = { version = "0.9", default-features = false, optional = true }
-zip = { version = "7", default-features = false, optional = true }
+candle-core = { version = "0.11.1", default-features = false, optional = true }
+candle-nn = { version = "0.11.1", default-features = false, optional = true }
+zip = { version = "9.1", default-features = false, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { version = "0.10", optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
+rustls = { version = "0.23", default-features = false, optional = true }
+rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27"
 
 [[example]]
 name = "kokoro_say"
