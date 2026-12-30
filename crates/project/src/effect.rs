@@ -302,6 +302,9 @@ impl EffectInstance {
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
+            // Split originally opened along its chosen axis with 50% motion blur.
+            ("split", "angle") => &ParamValue::Float(0.0),
+            ("split", "motion_blur") => &ParamValue::Float(50.0),
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),

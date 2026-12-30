@@ -765,6 +765,37 @@ fn directions_differ() {
 }
 
 #[test]
+fn split_tilts_the_opening_and_keeps_saved_straight_cuts() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("split").unwrap().instance();
+    for axis in 0..2 {
+        e.param_mut("orientation").unwrap().value = ParamValue::Choice(axis);
+        let edge = |img: &Image, far: bool| {
+            let (len, cross) = if axis == 0 { (W, H) } else { (H, W) };
+            let j = if far { cross - 1 } else { 0 };
+            (0..len)
+                .find(|&i| {
+                    let px = if axis == 0 { img.get(i, j) } else { img.get(j, i) };
+                    px[2] > 0.5
+                })
+                .unwrap()
+        };
+        let tilted = apply(&e, &a, &b, 0.5);
+        assert!(edge(&tilted, false).abs_diff(edge(&tilted, true)) > 2, "split is still straight on axis {axis}");
+        let mut saved = e.clone();
+        saved.params.remove("angle");
+        saved.params.remove("motion_blur");
+        let straight = apply(&saved, &a, &b, 0.5);
+        assert_eq!(edge(&straight, false), edge(&straight, true));
+        let mut explicit = e.clone();
+        explicit.param_mut("angle").unwrap().value = ParamValue::Float(0.);
+        explicit.param_mut("motion_blur").unwrap().value = ParamValue::Float(50.);
+        assert_eq!(apply(&saved, &frame_a(), &frame_b(), 0.35), apply(&explicit, &frame_a(), &frame_b(), 0.35));
+    }
+}
+
+#[test]
 fn wipe_border_and_centre() {
     let (a, b) = (frame_a(), frame_b());
     let def = filmcraft_project::find_effect("iris_round").unwrap();

@@ -234,6 +234,12 @@ in `params` for a radial reveal centred on a 1280 × 720 sequence. **Linear** us
 instead. Reset Tile Count restores eight without clearing the other settings. Randomize Colors
 changes enabled tint and outline colors in one edit. Transition parameters are static.
 
+In Split, **Orientation** chooses horizontal or vertical travel. **Angle** tilts that
+direction clockwise in degrees without rotating the picture. The outside edges mirror
+as the two halves move apart. New splits start at −7.5° with 60% motion blur. Saved
+splits without an angle keep the original straight opening. To request the original
+defaults through a transition command, pass `{"angle":0,"motion_blur":50}` in `params`.
+
 ### A codec or container crate
 
 1. **Spec first.** Work only from the public specification (ITU-T, ISO/IEC, IETF RFCs, SMPTE,

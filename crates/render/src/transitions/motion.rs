@@ -123,6 +123,34 @@ fn spring(x: f32, bounce: f32) -> f32 {
     f(x) + x * (1.0 - f(1.0))
 }
 
+fn reflect(p: f32, size: f32) -> f32 {
+    size - (p.rem_euclid(2.0 * size) - size).abs()
+}
+
+/// Slide both halves perpendicular to the seam. Reflect the outside edges so
+/// oblique travel does not open a second gap along the sides of the picture.
+fn angled_split(t: &Tx, angle: f32) -> Image {
+    let (dy, dx) = angle.to_radians().sin_cos();
+    let (w, h) = (t.wf, t.hf);
+    let extent = (dx.abs() * w + dy.abs() * h) * 0.5;
+    let (sh, n) = shutter(t, 0.12);
+    paint(t.w, t.h, |x, y| {
+        let d = (x - w * 0.5) * dx + (y - h * 0.5) * dy;
+        let b = t.b.get(x as usize, y as usize);
+        temporal(x, y, t.p, sh, n, &|x, y, q| {
+            let gap = extent * ease_in_out(q);
+            // Pixel coverage of the opening, including when it is narrower than one pixel.
+            let reveal = (gap - d.abs() + 0.5).clamp(0.0, 1.0).min(2.0 * gap);
+            if reveal >= 1.0 {
+                return b;
+            }
+            let shift = gap.copysign(d);
+            let a = t.sac(reflect(x - dx * shift, w), reflect(y - dy * shift, h));
+            over(b, scale4(a, 1.0 - reveal))
+        })
+    })
+}
+
 /// Move alternating copies of A and B along the requested axis. The bow is
 /// evaluated in screen space so both sides of the moving join bend together.
 fn rolling(t: &Tx) -> Image {
@@ -159,10 +187,7 @@ fn rolling(t: &Tx) -> Image {
         let sy = h * 0.5 + dy * u + dx * v;
         match edge {
             0 => src.sample_bilinear_clamped(sx.rem_euclid(w), sy.rem_euclid(h)),
-            1 => {
-                let reflect = |p: f32, size: f32| size - (p.rem_euclid(2.0 * size) - size).abs();
-                src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h))
-            }
+            1 => src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h)),
             _ => src.sample_bilinear(sx, sy),
         }
     });
@@ -200,6 +225,10 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }),
         "split" => {
             let vertical_cut = t.choice("orientation") == 0;
+            let angle = t.num("angle") % 180.0;
+            if angle != 0.0 {
+                return Some(angled_split(t, if vertical_cut { angle } else { angle + 90.0 }));
+            }
             scene(t, far, shutter(t, 0.12), move |q| {
                 let e = ease_in_out(q);
                 let (half_l, half_r) =

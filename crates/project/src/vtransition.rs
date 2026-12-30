@@ -365,7 +365,13 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("push", "Push", SLIDE, m, vec![direction(), motion_blur()]),
         tr("roll", "Roll", SLIDE, m, vec![direction(), motion_blur()]),
         tr("slide", "Slide", SLIDE, m, vec![direction(), motion_blur()]),
-        tr("split", "Split", SLIDE, m, vec![ch("orientation", "Orientation", AXIS_OPTS, 0), motion_blur()]),
+        tr(
+            "split",
+            "Split",
+            SLIDE,
+            m,
+            vec![ch("orientation", "Orientation", AXIS_OPTS, 0), angle("angle", "Angle", -7.5), num("motion_blur", "Motion Blur", 60.0, 100.0, "%")],
+        ),
         tr("stretch", "Stretch", SLIDE, m, vec![direction()]),
         tr("whip", "Whip", SLIDE, m, vec![direction(), num("blur", "Blur", 80.0, 100.0, "%")]),
         // ---- Smart Tools ----
