@@ -87,7 +87,7 @@ pub fn slate(w: usize, h: usize, file_name: &str, reason: OfflineReason) -> Imag
     }
     let hint = match reason {
         OfflineReason::MadeOffline => "Link Media… brings it back",
-        _ => "File ▸ Link Media… reconnects it",
+        _ => "File > Link Media… reconnects it",
     };
     text(&mut img, hint, "Regular", Vec2::new(cx as f64, (ty0 + tri_h + s * 0.205) as f64), s * 0.028, [0.85, 0.72, 0.72, 1.0], pw * 0.94);
     img
@@ -100,8 +100,14 @@ pub fn slate_rgba8(w: usize, h: usize, file_name: &str, reason: OfflineReason) -
 
 fn fill_path(img: &mut Image, p: &filmcraft_text::Path, color: [f32; 4]) {
     let Some(bb) = p.bounds() else { return };
-    let (x0, y0) = (bb.0.floor() as i32, bb.1.floor() as i32);
-    let m = filmcraft_text::raster::fill(p, (bb.2.ceil() as i32 - x0).max(1) as usize, (bb.3.ceil() as i32 - y0).max(1) as usize, -x0 as f32, -y0 as f32);
+    // Tall, narrow frames can have a warning symbol much wider than the image.
+    // Rasterize only the part that can contribute pixels.
+    let (x0, y0) = ((bb.0.floor() as i32).max(0), (bb.1.floor() as i32).max(0));
+    let (x1, y1) = ((bb.2.ceil() as i32).min(img.w as i32), (bb.3.ceil() as i32).min(img.h as i32));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let m = filmcraft_text::raster::fill(p, (x1 - x0) as usize, (y1 - y0) as usize, -x0 as f32, -y0 as f32);
     paint_mask(img, &m, x0, y0, color, 1.0);
 }
 

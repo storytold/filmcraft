@@ -93,9 +93,12 @@ pub struct CaptionStyle {
     /// Text outline width in pixels at 1080 lines (0 = none).
     pub outline: f32,
     pub outline_color: [u8; 4],
-    /// Where the captions move from their anchored place, `[x, y]` as fractions of the frame's
-    /// width and height (positive: right, down), for captions that must not cover something
-    /// (#2476). They stay inside the frame.
+    /// Font style within the family (`Regular`, `Medium`, `SemiBold`, `Bold Italic`…), resolved
+    /// like graphic text: the nearest weight when the family has no face of that name.
+    pub font_style: String,
+    /// How far the captions move from the place their alignment, anchor and margin give them:
+    /// `[x, y]` as fractions of the frame's width and height, -1 to 1 (positive: right, down).
+    /// They stop at the frame's edges.
     pub offset: [f32; 2],
 }
 
@@ -113,6 +116,7 @@ impl Default for CaptionStyle {
             line_spacing: 1.25,
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
+            font_style: "SemiBold".into(),
             offset: [0.0, 0.0],
         }
     }
@@ -307,6 +311,15 @@ pub fn plain_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styles_saved_without_a_font_style_load_semibold() {
+        let old = r#"{"font":"Inter","size":54.0,"color":[255,255,255,255],"background":true,"background_color":[0,0,0,191],
+            "align":"Center","anchor":"Bottom","margin":0.08,"line_spacing":1.25,"outline":0.0,"outline_color":[0,0,0,255]}"#;
+        let st: CaptionStyle = serde_json::from_str(old).unwrap();
+        assert_eq!(st, CaptionStyle::default());
+        assert_eq!(st.font_style, "SemiBold");
+    }
 
     #[test]
     fn plain() {

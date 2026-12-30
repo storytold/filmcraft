@@ -3,8 +3,8 @@
 //! (Bessel / Butterworth / Chebyshev / elliptic designs) and the FFT Filter (frequency-sampled
 //! gain curve applied by STFT overlap-add).
 
-use super::eq::{BandBank, MAX_BANDS};
-use super::stft::{Spectral, StftChannel, fft_size};
+use super::eq::{BandBank, BandSettings, MAX_BANDS};
+use super::stft::{Pairing, Plan, Spectral, StftChannel, fft_size, stream};
 use crate::biquad::{Biquad, FilterType};
 use crate::design::{self, Band, Family, MAX_SECTIONS, Prototype, Sections};
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_to_gain, param_plumbing};
@@ -182,7 +182,7 @@ impl<const N: usize> GraphicEq<N> {
         let q = Self::q();
         for (i, &f) in Self::freqs().iter().enumerate() {
             let g = self.pv.v(Self::PARAMS[i].id);
-            self.bank.set_band(i, true, FilterType::Peaking, f, g, q, snap);
+            self.bank.set_band(i, BandSettings::new(true, FilterType::Peaking, f, g, q, snap));
         }
         self.out.set(db_to_gain(self.pv.v("gain")));
         if snap {
@@ -310,12 +310,12 @@ impl FullParametricEq {
         }
         for slot in 0..4 {
             let (on, q) = pass(hp_on, hp_s, slot);
-            self.bank.set_band(slot, on, FilterType::HighPass, hp_f, 0.0, q, snap);
+            self.bank.set_band(slot, BandSettings::new(on, FilterType::HighPass, hp_f, 0.0, q, snap));
             let (on, q) = pass(lp_on, lp_s, slot);
-            self.bank.set_band(11 + slot, on, FilterType::LowPass, lp_f, 0.0, q, snap);
+            self.bank.set_band(11 + slot, BandSettings::new(on, FilterType::LowPass, lp_f, 0.0, q, snap));
         }
         for (i, (on, kind, f, g, q)) in bands.into_iter().enumerate() {
-            self.bank.set_band(4 + i, on, kind, f, g, q, snap);
+            self.bank.set_band(4 + i, BandSettings::new(on, kind, f, g, q, snap));
         }
         self.out.set(db_to_gain(self.pv.v("master_gain")));
         if snap {
@@ -346,17 +346,24 @@ pub const NOTCH_WIDTHS: &[&str] = &["Narrow", "Very Narrow", "Super Narrow"];
 const NOTCH_Q: [f32; 3] = [8.0, 20.0, 50.0];
 
 macro_rules! notch {
-    ($n:literal, $f:expr) => {
+    ($n:literal, $f:expr, $g:expr) => {
         [
-            ParamSpec::toggle(concat!("n", $n, "_on"), concat!("Notch ", $n, " On"), false),
+            ParamSpec::toggle(concat!("n", $n, "_on"), concat!("Notch ", $n, " On"), true),
             ParamSpec::log(concat!("n", $n, "_freq"), concat!("Notch ", $n, " Frequency"), 20.0, 20000.0, $f, Unit::Hertz),
-            ParamSpec::new(concat!("n", $n, "_gain"), concat!("Notch ", $n, " Gain"), -90.0, 0.0, -30.0, Unit::Decibels),
+            ParamSpec::new(concat!("n", $n, "_gain"), concat!("Notch ", $n, " Gain"), -90.0, 0.0, $g, Unit::Decibels),
         ]
     };
 }
 
-const NOTCH_BANDS: [ParamSpec; 18] =
-    flatten([notch!("1", 60.0), notch!("2", 120.0), notch!("3", 180.0), notch!("4", 240.0), notch!("5", 300.0), notch!("6", 360.0)]);
+// Defaults read from the reference's Notch Filter panel: all six on, at the odd harmonics of 60 Hz hum (#6500).
+const NOTCH_BANDS: [ParamSpec; 18] = flatten([
+    notch!("1", 60.0, -25.0),
+    notch!("2", 180.0, -18.0),
+    notch!("3", 300.0, -12.0),
+    notch!("4", 420.0, -8.0),
+    notch!("5", 540.0, -3.0),
+    notch!("6", 660.0, -2.0),
+]);
 const NOTCH_PARAMS: [ParamSpec; 19] = join(NOTCH_BANDS, [ParamSpec::choice("width", "Notch Width", NOTCH_WIDTHS, 0)]);
 
 const NOTCH_IDS: [[&str; 3]; 6] = [
@@ -387,7 +394,7 @@ impl NotchFilter {
     fn apply_params(&mut self, snap: bool) {
         let q = NOTCH_Q[self.pv.idx("width").min(2)];
         for (i, ids) in NOTCH_IDS.iter().enumerate() {
-            self.bank.set_band(i, self.pv.on(ids[0]), FilterType::Cut, self.pv.v(ids[1]), self.pv.v(ids[2]), q, snap);
+            self.bank.set_band(i, BandSettings::new(self.pv.on(ids[0]), FilterType::Cut, self.pv.v(ids[1]), self.pv.v(ids[2]), q, snap));
         }
         if snap {
             self.bank.update_coeffs(true);
@@ -435,12 +442,12 @@ impl ScientificFilter {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("type", "Type", SCI_TYPES, 1),
         ParamSpec::choice("mode", "Mode", SCI_MODES, 0),
-        ParamSpec::new("order", "Order", 1.0, design::MAX_ORDER as f32, 6.0, Unit::None),
-        ParamSpec::log("cutoff", "Cutoff", 20.0, 20000.0, 1000.0, Unit::Hertz),
+        ParamSpec::new("order", "Order", 1.0, design::MAX_ORDER as f32, 10.0, Unit::None),
+        ParamSpec::log("cutoff", "Cutoff", 20.0, 20000.0, 1323.0, Unit::Hertz),
         ParamSpec::log("high_cutoff", "High Cutoff", 20.0, 20000.0, 4000.0, Unit::Hertz),
         ParamSpec::new("ripple", "Passband Ripple", 0.01, 6.0, 1.0, Unit::Decibels),
         ParamSpec::new("stop_atten", "Stopband Attenuation", 20.0, 120.0, 60.0, Unit::Decibels),
-        ParamSpec::new("gain", "Master Gain", -30.0, 30.0, 0.0, Unit::Decibels),
+        ParamSpec::new("gain", "Master Gain", -30.0, 30.0, 1.0, Unit::Decibels),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -571,34 +578,37 @@ const FFT_POINT_PARAMS: [ParamSpec; 16] = flatten([
     fft_point!("7", 9000.0),
     fft_point!("8", 16000.0),
 ]);
-const FFT_PARAMS: [ParamSpec; 17] = join(FFT_POINT_PARAMS, [ParamSpec::choice("interp", "Interpolation", &["Linear", "Smooth"], 1)]);
+const FFT_PARAMS: [ParamSpec; 18] = join(
+    FFT_POINT_PARAMS,
+    [ParamSpec::choice("interp", "Interpolation", &["Linear", "Smooth"], 1), ParamSpec::toggle("fft_linear_hz", "Linear in Hertz", false)],
+);
 
-/// Gain (dB) of the FFT Filter curve at `freq` for points `(freq, gain_db)` (any order):
-/// constant beyond the end points, interpolated in log-frequency between them (linearly or with
-/// a smoothstep).
-pub fn fft_curve_db(points: &[(f32, f32)], freq: f32, smooth: bool) -> f32 {
-    let mut pts = [(0.0f32, 0.0f32); FFT_POINTS];
-    let n = points.len().min(FFT_POINTS);
-    pts[..n].copy_from_slice(&points[..n]);
-    pts[..n].sort_by(|a, b| a.0.total_cmp(&b.0));
-    let pts = &pts[..n];
-    if pts.is_empty() {
-        return 0.0;
-    }
+#[derive(Clone, Copy)]
+enum FftInterpolation {
+    Hertz,
+    LogFrequency,
+    SmoothLogFrequency,
+}
+
+/// Gain in dB between sorted control points. Hold the end gains outside the curve.
+fn fft_curve_db(pts: &[(f32, f32); FFT_POINTS], freq: f32, interp: FftInterpolation) -> f32 {
     if freq <= pts[0].0 {
         return pts[0].1;
     }
     for w in pts.windows(2) {
         if freq <= w[1].0 {
-            let span = (w[1].0 / w[0].0).log2();
-            let mut t = if span > 0.0 { (freq / w[0].0).log2() / span } else { 1.0 };
-            if smooth {
+            let (offset, span) = match interp {
+                FftInterpolation::Hertz => (freq - w[0].0, w[1].0 - w[0].0),
+                _ => ((freq / w[0].0).log2(), (w[1].0 / w[0].0).log2()),
+            };
+            let mut t = if span > 0.0 { offset / span } else { 1.0 };
+            if matches!(interp, FftInterpolation::SmoothLogFrequency) {
                 t = t * t * (3.0 - 2.0 * t);
             }
             return w[0].1 + (w[1].1 - w[0].1) * t;
         }
     }
-    pts[n - 1].1
+    pts[FFT_POINTS - 1].1
 }
 
 /// Zero-phase frequency-domain gain curve (8 points), applied with a √Hann STFT at 75 %
@@ -640,16 +650,27 @@ impl FftFilter {
         for (i, ids) in FFT_POINT_IDS.iter().enumerate() {
             p[i] = (self.pv.v(ids[0]), self.pv.v(ids[1]));
         }
+        p.sort_by(|a, b| a.0.total_cmp(&b.0));
         p
+    }
+
+    fn interpolation(&self) -> FftInterpolation {
+        if self.pv.idx("interp") == 1 {
+            FftInterpolation::SmoothLogFrequency
+        } else if self.pv.on("fft_linear_hz") {
+            FftInterpolation::Hertz
+        } else {
+            FftInterpolation::LogFrequency
+        }
     }
 
     fn apply_params(&mut self, snap: bool) {
         let pts = self.points();
-        let smooth = self.pv.idx("interp") == 1;
+        let interp = self.interpolation();
         let bins = self.n / 2 + 1;
         for k in 0..bins {
             let f = (k as f32 * self.sr / self.n as f32).max(1.0);
-            self.target[k] = db_to_gain(fft_curve_db(&pts, f, smooth));
+            self.target[k] = db_to_gain(fft_curve_db(&pts, f, interp));
         }
         if snap {
             self.gains.copy_from_slice(&self.target);
@@ -663,7 +684,7 @@ impl AudioEffect for FftFilter {
         self.n
     }
     fn response_db(&self, freq: f64) -> Option<f64> {
-        Some(fft_curve_db(&self.points(), freq as f32, self.pv.idx("interp") == 1) as f64)
+        Some(fft_curve_db(&self.points(), freq as f32, self.interpolation()) as f64)
     }
     fn reset(&mut self) {
         self.stft.iter_mut().for_each(StftChannel::reset);
@@ -671,32 +692,21 @@ impl AudioEffect for FftFilter {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let len = block_len(channels);
-        let nch = channels.len().min(self.stft.len());
         let (n, hop) = (self.n, self.hop);
         let scale = 1.0 / (n as f32 * 2.0);
         let bins = n / 2 + 1;
-        for i in 0..len {
-            for ch in 0..nch {
-                let spec = &mut self.spec;
-                let gains = &mut self.gains;
-                let target = &self.target;
-                // Every channel frames at the same samples; the gains glide once per frame.
-                let first = ch == 0;
-                let mut frame = |input: &[f32], out: &mut [f32]| {
-                    if first {
-                        for k in 0..bins {
-                            gains[k] += (target[k] - gains[k]) * 0.5;
-                        }
-                    }
-                    spec.analyse(input);
-                    for k in 0..bins {
-                        spec.re[k] *= gains[k];
-                        spec.im[k] *= gains[k];
-                    }
-                    spec.synthesise_add(out, scale);
-                };
-                channels[ch][i] = self.stft[ch].tick(channels[ch][i], hop, &mut frame);
+        let (gains, target) = (&mut self.gains, &self.target);
+        stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::Full }, &mut |ch, _, re, im| {
+            // Every channel frames at the same samples; the gains glide once per frame.
+            if ch == 0 {
+                for k in 0..bins {
+                    gains[k] += (target[k] - gains[k]) * 0.5;
+                }
             }
-        }
+            for k in 0..bins {
+                re[k] *= gains[k];
+                im[k] *= gains[k];
+            }
+        });
     }
 }

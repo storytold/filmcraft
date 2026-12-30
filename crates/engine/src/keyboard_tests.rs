@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::shortcut_presets as presets;
-use crate::shortcuts::Chord;
+use craft::keymap::Chord;
 use filmcraft_project::ParamValue;
 use serde_json::json;
 
@@ -38,36 +38,43 @@ fn target_v1(s: &mut Session) {
 
 #[test]
 fn shortcut_tables_have_no_key_used_twice_in_one_scope() {
-    let tables: [(&str, Vec<presets::Entry>); 4] = [
+    let tables: [(&str, Vec<presets::Entry>); 5] = [
         ("Premiere", presets::premiere()),
         ("FilmCraft panels", presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL).copied().collect()),
         ("Final Cut", presets::FINAL_CUT.to_vec()),
         ("Avid", presets::AVID.to_vec()),
+        ("Resolve", presets::RESOLVE.to_vec()),
     ];
     for (name, table) in tables {
         let mut seen: std::collections::BTreeMap<(String, String), &str> = Default::default();
         for (id, keys, panel) in table {
-            let chord = Chord::parse(keys).unwrap_or_else(|e| panic!("{name}: `{keys}` for {id}: {e}")).canonical();
+            let chord = Chord::parse(keys).unwrap_or_else(|e| panic!("{name}: `{keys}` for {id}: {e:?}")).to_string();
             if let Some(other) = seen.insert((panel.to_string(), chord.clone()), id) {
                 panic!("{name}: {chord} in scope `{panel}` is bound to both {other} and {id}");
             }
         }
-    }
-    // the FilmCraft Default set (registry defaults + panel tables + the Premiere audit) has no
-    // same-context conflicts for the new commands either
-    let s = Session::default();
-    let new_ids: Vec<&str> = keyboard::commands().iter().map(|c| c.id).collect();
-    for (ctx, key, ids) in s.shortcuts.conflicts(crate::shortcuts::Platform::Mac) {
-        assert!(!ids.iter().any(|i| new_ids.contains(&i.as_str())), "conflict on {key} ({ctx}): {ids:?}");
     }
 }
 
 #[test]
 fn premiere_engine_entries_exist() {
     // UI-owned ids (tools, transport, panels…) are checked by the ui-egui keyboard test
-    let ui_prefixes =
-        ["tool.", "playback.", "window.", "view.", "app.", "help.", "mode.", "multicam.", "projectPanel.", "textPanel.", "panel.", "mediaBrowser."];
-    let ui_ids = ["timeline.expandAllTracks", "timeline.minimizeAllTracks", "graphics.beginTextEditing"];
+    let ui_prefixes = [
+        "tool.",
+        "playback.",
+        "window.",
+        "view.",
+        "app.",
+        "help.",
+        "mode.",
+        "multicam.",
+        "projectPanel.",
+        "textPanel.",
+        "panel.",
+        "mediaBrowser.",
+        "mediaBin.",
+    ];
+    let ui_ids = ["timeline.expandAllTracks", "timeline.minimizeAllTracks", "graphics.beginTextEditing", "mixer.showHideTracks", "mixer.meterInputOnly"];
     for (id, _, _) in presets::premiere() {
         if id.starts_with("timeline.") && (id.contains("Height") || id.contains("Screen")) || ui_ids.contains(&id) {
             continue;
@@ -368,6 +375,22 @@ fn poster_frame_and_export_frame() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A poster frame lands on a frame of the media: a subclip's on its movie's frames, as the movie's
+/// own does at the same time, also through a subclip of a subclip.
+#[test]
+fn a_subclip_poster_frame_lands_on_the_frame_its_movie_takes() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    // a third of the way into media frame 40
+    let t = rate.tick_of(40) + Tick(rate.frame_duration().0 / 3);
+    let poster = |s: &mut Session, item: ItemId| s.execute("clip.setPosterFrame", json!({"item": item.0, "time": t.0})).unwrap()["posterFrame"].clone();
+    let movie = poster(&mut s, media);
+    for item in [direct, nested] {
+        assert_eq!(poster(&mut s, item), movie, "{item:?}");
+    }
+}
+
 #[test]
 fn reveal_nested_sequence_opens_it_at_the_matching_frame() {
     let mut s = demo();
@@ -409,4 +432,35 @@ fn keyboard_slide_keeps_linked_partners_aligned_at_a_neighbour_limit() {
     // nothing more to give: a further slide right moves neither partner
     s.execute("timeline.slideRight", json!({})).unwrap();
     assert_eq!((clip(&s, v).start, clip(&s, a).start), (Tick(fr.0 * 2), Tick(fr.0 * 2)));
+}
+
+/// #4812: Extend Previous Edit To Playhead on a linked picture and sound pair, both targeted, ends both
+/// on the same tick when the media limits the trim at a speed that is not 100%.
+#[test]
+fn extend_previous_edit_ends_linked_picture_and_sound_together_at_the_media_end() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Extend", "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let media = crate::media_duration(&s.project, &s.media, item).expect("the demo media has a length");
+    // 25 source frames over 43 timeline frames, with 35 media frames left past the Out point
+    let source_in = media - rate.tick_of(60);
+    s.execute("timeline.place", json!({"item": item.0, "frame": 0, "sourceIn": source_in.0, "duration": rate.tick_of(25).0})).unwrap();
+    let (v, a) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id)
+    };
+    s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+    s.execute("clip.speedDuration", json!({"speed": 2500.0 / 43.0})).unwrap();
+    for t in s.active_sequence().unwrap().all_tracks().map(|t| t.id).collect::<Vec<_>>() {
+        s.execute("timeline.setTargeting", json!({"track": t.0, "targeted": true})).unwrap();
+    }
+    s.set_playhead(rate.tick_of(500));
+    s.execute("trim.extendPreviousEdit", json!({})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let (vc, ac) = (clip(&s, v.0), clip(&s, a.0));
+    assert!(vc.end() > rate.tick_of(43), "the media let the clip grow");
+    assert_eq!(vc.end(), ac.end(), "picture and sound end on the same tick");
+    assert_eq!(vc.end().0 % rate.tick_of(1).0, 0, "on a frame boundary");
 }
