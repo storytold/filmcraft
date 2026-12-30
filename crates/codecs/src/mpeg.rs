@@ -1,7 +1,7 @@
 //! MPEG-2 transport streams (`.ts`, `.m2ts`, `.mts`), program streams (`.mpg`, `.vob`, `.mod`)
 //! and MPEG-1/2 video elementary streams (`.m2v`, `.m1v`).
 //!
-//! - Demux and the access-unit index come from `filmcraft-mpegts` (built when the file opens).
+//! - Demux and the access-unit index come from `craft_media::mpegts` (built when the file opens).
 //! - Video: MPEG-1/2 (our decoder), H.264 and HEVC (Annex B byte streams, our decoders) with
 //!   GOP-aware random access ([`crate::gop`]). Frames are presented in display order, from the
 //!   first random-access picture; display order comes from the PTS (or, without timestamps, the
@@ -14,23 +14,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use craft_media::mpegts::{Codec, File, Kind, Unit};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
-use filmcraft_mpegts::{Codec, File, Kind, Unit};
 use filmcraft_time::{FrameRate, Tick};
 
 use crate::CodecError;
 use crate::gop::{GopCache, VideoSamples};
 use crate::video::{H264Decoder, HevcDecoder, Mpeg2Decoder, VideoDecoder};
-
-impl filmcraft_mpegts::ByteSource for crate::Src {
-    fn len(&self) -> u64 {
-        self.0.len()
-    }
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_at(offset, buf)
-    }
-}
 
 /// An MPEG-1/2 video elementary stream starts with a sequence header.
 fn is_video_es(head: &[u8]) -> bool {
@@ -38,7 +29,7 @@ fn is_video_es(head: &[u8]) -> bool {
 }
 
 pub fn sniff(head: &[u8]) -> bool {
-    filmcraft_mpegts::sniff(head).is_some() || is_video_es(head)
+    craft_media::mpegts::sniff(head).is_some() || is_video_es(head)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +62,7 @@ enum ACodec {
     Latm,
     Ac3,
     LpcmBluray,
-    LpcmDvd(filmcraft_mpegts::LpcmFormat),
+    LpcmDvd(craft_media::mpegts::LpcmFormat),
 }
 
 struct AudioState {
@@ -195,8 +186,8 @@ impl MpegSource {
         if is_video_es(&head) {
             return Self::open_es(name, bytes);
         }
-        let file = filmcraft_mpegts::open(&bytes).map_err(|e| match e {
-            filmcraft_mpegts::Error::NotMpeg => CodecError::Unsupported("not an MPEG stream".into()),
+        let file = craft_media::mpegts::open(&bytes).map_err(|e| match e {
+            craft_media::mpegts::Error::NotMpeg => CodecError::Unsupported("not an MPEG stream".into()),
             other => CodecError::Container(other.to_string()),
         })?;
         for w in &file.warnings {
@@ -216,6 +207,7 @@ impl MpegSource {
                 audio_streams: Vec::new(),
                 container: file.format.name().to_string(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.0.len()),
             },
             bytes,
@@ -257,6 +249,16 @@ impl MpegSource {
                     src.file = Some(file);
                     src.video = Some(track);
                     src.describe_video(rate_from_pts)?;
+                    // the first random-access picture's GOP time code (MPEG-2 video only)
+                    let gop = src
+                        .video
+                        .as_ref()
+                        .filter(|v| v.kind == VKind::Mpeg2)
+                        .and_then(|v| src.read_unit(v, 0).ok())
+                        .and_then(|au| craft_video::mpeg2::scan_access_unit(&au).gop);
+                    if let Some(tc) = gop {
+                        src.set_start_timecode(&tc);
+                    }
                     if let Some(file) = src.file.take() {
                         src.setup_audio(file, origin);
                     }
@@ -274,6 +276,9 @@ impl MpegSource {
                         has_alpha: false,
                         bitrate: None,
                         hdr: None,
+                        color_assumed: None,
+                        dolby_vision: None,
+                        dolby_vision_switches: false,
                     });
                     src.setup_audio(file, None);
                 }
@@ -290,8 +295,8 @@ impl MpegSource {
         let all: Arc<[u8]> = filmcraft_media::reader::read_range(&*bytes.0, 0, usize::try_from(bytes.0.len()).unwrap_or(usize::MAX))
             .map_err(|e| CodecError::Container(e.to_string()))?
             .into();
-        let aus = filmcraft_mpeg2v::access_units(&all);
-        let infos: Vec<filmcraft_mpeg2v::AccessUnitInfo> = aus.iter().map(|r| filmcraft_mpeg2v::scan_access_unit(&all[r.clone()])).collect();
+        let aus = craft_video::mpeg2::access_units(&all);
+        let infos: Vec<craft_video::mpeg2::AccessUnitInfo> = aus.iter().map(|r| craft_video::mpeg2::scan_access_unit(&all[r.clone()])).collect();
         let first_key = infos.iter().position(|a| a.is_intra()).ok_or_else(|| CodecError::Decode("no I picture in the stream".into()))?;
         // fake units carrying the picture info for display ordering
         let mut keys = Vec::new();
@@ -321,6 +326,7 @@ impl MpegSource {
                 audio_streams: Vec::new(),
                 container: "MPEG video elementary stream".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.0.len()),
             },
             bytes,
@@ -333,12 +339,20 @@ impl MpegSource {
             unsupported_audio: None,
         };
         src.describe_video(None)?;
-        // the first GOP's time code (non-drop-frame count at the nominal rate)
         if let Some(tc) = infos[first_key].gop {
-            let fps = src.info.frame_rate().as_f64().round().max(1.0) as i64;
-            src.info.start_timecode = Some(((tc.hours as i64 * 60 + tc.minutes as i64) * 60 + tc.seconds as i64) * fps + tc.pictures as i64);
+            src.set_start_timecode(&tc);
         }
         Ok(src)
+    }
+
+    /// The start timecode from the first GOP header, counted drop-frame when its drop_frame_flag
+    /// says so (only at the rates that have drop-frame).
+    fn set_start_timecode(&mut self, tc: &craft_video::mpeg2::GopHeader) {
+        let rate = self.info.frame_rate();
+        let drop = tc.drop_frame && rate.supports_drop_frame();
+        self.info.start_timecode =
+            Some(filmcraft_time::fields_to_frames(tc.hours.into(), tc.minutes.into(), tc.seconds.into(), tc.pictures.into(), rate, drop));
+        self.info.drop_frame_timecode = drop;
     }
 
     /// The demuxed file (streams and their access-unit tables); `None` for elementary streams.
@@ -369,15 +383,7 @@ impl MpegSource {
         let raw: Vec<Option<i64>> = v.order.iter().map(|&i| units[v.units[i]].pts).collect();
         let rate = self.info.frame_rate();
         let dur = |k: i64| (k as i128 * 90_000 * rate.den as i128 / rate.num.max(1) as i128) as i64;
-        let known: Vec<usize> = (0..raw.len()).filter(|&i| raw[i].is_some()).collect();
-        (0..raw.len())
-            .map(|i| {
-                raw[i].or_else(|| {
-                    let j = known.iter().rev().find(|&&j| j < i).or_else(|| known.iter().find(|&&j| j > i))?;
-                    Some(raw[*j]? + dur(i as i64 - *j as i64))
-                })
-            })
-            .collect()
+        interpolate_pts(&raw, dur)
     }
 
     fn read_unit(&self, v: &VideoTrack, i: usize) -> crate::Result<Vec<u8>> {
@@ -400,10 +406,11 @@ impl MpegSource {
         color = filmcraft_color::ColorInfo::REC709;
         match v.kind {
             VKind::Mpeg2 => {
-                let info = filmcraft_mpeg2v::probe(&first).ok_or_else(|| CodecError::Decode("no MPEG video sequence header at the first I picture".into()))?;
+                let info =
+                    craft_video::mpeg2::probe(&first).ok_or_else(|| CodecError::Decode("no MPEG video sequence header at the first I picture".into()))?;
                 let header = crate::video::mpeg2_sequence_header(&first).unwrap_or_default();
                 // field order from the first frames' picture coding extensions
-                let mut d = filmcraft_mpeg2v::Decoder::new();
+                let mut d = craft_video::mpeg2::Decoder::new();
                 let mut fo = None;
                 for i in 0..v.units.len().min(4) {
                     if let Ok(pics) = d.decode(&self.read_unit(v, i)?, i as i64)
@@ -471,8 +478,11 @@ impl MpegSource {
             pixel_format,
             color,
             has_alpha: false,
-            bitrate: (secs > 0.0).then(|| (total_bytes as f64 * 8.0 / secs) as u64),
+            bitrate: (secs > 0.0).then_some((total_bytes as f64 * 8.0 / secs) as u64),
             hdr: None,
+            color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         });
         Ok(())
     }
@@ -524,7 +534,7 @@ impl MpegSource {
         let mut latm = None;
         let (codec, rate, channels, per_frame, bits) = match &st.codec {
             Codec::MpegAudio | Codec::AacAdts | Codec::Ac3 | Codec::Eac3 => {
-                let Some(fi) = filmcraft_mpegts::frame_info(&st.codec, &first) else {
+                let Some(fi) = craft_media::mpegts::frame_info(&st.codec, &first) else {
                     return self.audio_unsupported(&codec_name, format!("{codec_name}: bad frame header"));
                 };
                 let c = match st.codec {
@@ -570,7 +580,7 @@ impl MpegSource {
             }
             byte_starts.push(acc);
         }
-        let group = |f: filmcraft_mpegts::LpcmFormat| crate::audio::dvd_lpcm_group_bytes(f.channels as usize, f.bits) as u64;
+        let group = |f: craft_media::mpegts::LpcmFormat| crate::audio::dvd_lpcm_group_bytes(f.channels as usize, f.bits) as u64;
         // samples per unit
         let lens: Vec<u32> = st
             .units
@@ -647,12 +657,21 @@ impl MpegSource {
             st.dec = Some(AudioDecoder::new(a.codec, a.rate, a.channels, a.latm.clone())?);
         }
         let dec = st.dec.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
+        // false when an ordinary I/O pre-roll read (or, in DVD LPCM, the read of the next unit's
+        // continuing sample group) failed: the unit is concealed for this request without
+        // caching, while a deferred web read stops the request immediately (#5014)
+        let mut primed = true;
         if st.last.is_none_or(|l| l + 1 != i) {
+            st.last = None;
             dec.reset();
-            if i > 0
-                && let Ok(prev) = read(i - 1)
-            {
-                let _ = dec.decode(&prev);
+            // LPCM decodes each unit on its own: there is no history to prime
+            if i > 0 && !matches!(dec, AudioDecoder::Pcm { .. }) {
+                match crate::audio::read_preroll(|| read(i - 1))? {
+                    Some(prev) => {
+                        let _ = dec.decode(&prev);
+                    }
+                    None => primed = false,
+                }
             }
         }
         let data = match a.codec {
@@ -663,10 +682,13 @@ impl MpegSource {
                 let lo = b0.div_ceil(g) * g;
                 let hi = b1.div_ceil(g) * g;
                 let mut d = read(i)?;
-                if hi > b1
-                    && let Ok(next) = read(i + 1)
-                {
-                    d.extend_from_slice(&next);
+                if hi > b1 {
+                    // a deferred read stops the request; an I/O error conceals this unit without
+                    // caching it, so a retry reads the missing sample group again
+                    match crate::audio::read_preroll(|| read(i + 1))? {
+                        Some(next) => d.extend_from_slice(&next),
+                        None => primed = false,
+                    }
                 }
                 let e = ((hi - b0) as usize).min(d.len());
                 d[((lo - b0) as usize).min(e)..e].to_vec()
@@ -677,8 +699,11 @@ impl MpegSource {
             Ok(v) => v,
             Err(_) => vec![vec![0.0; a.lens[i] as usize]; a.channels],
         };
-        st.last = Some(i);
+        st.last = primed.then_some(i);
         let p = Arc::new(out);
+        if !primed {
+            return Ok(p);
+        }
         st.cache.insert(i, p.clone());
         st.order.push_back(i);
         if st.order.len() > 2048
@@ -688,6 +713,23 @@ impl MpegSource {
         }
         Ok(p)
     }
+}
+
+/// Fill missing timestamps from their closest preceding timestamp, or the next one when there is
+/// no predecessor.  The known positions are sorted, so binary search avoids rescanning them for
+/// every missing frame.
+fn interpolate_pts(raw: &[Option<i64>], dur: impl Fn(i64) -> i64) -> Vec<Option<i64>> {
+    let known: Vec<usize> = (0..raw.len()).filter(|&i| raw[i].is_some()).collect();
+    raw.iter()
+        .enumerate()
+        .map(|(i, &pts)| {
+            pts.or_else(|| {
+                let next = known.partition_point(|&j| j < i);
+                let j = next.checked_sub(1).or_else(|| known.get(next).map(|_| next))?;
+                Some(raw[known[j]]? + dur(i as i64 - known[j] as i64))
+            })
+        })
+        .collect()
 }
 
 fn chroma_name(c: filmcraft_frame::Chroma) -> &'static str {
@@ -760,10 +802,15 @@ impl VideoSamples for MpegVideo<'_> {
     }
     fn sync_before(&self, i: usize) -> usize {
         let i = i.min(self.v.keys.len().saturating_sub(1));
-        let key = (0..=i).rev().find(|&k| self.v.keys[k]).unwrap_or(0);
+        let keys = &self.v.keys;
+        let pts = &self.v.pts;
         // a leading picture of an open GOP (shown before its random-access picture) needs the
         // previous GOP's pictures as references
-        if key > 0 && self.v.pts[i] < self.v.pts[key] { self.sync_before(key - 1) } else { key }
+        crate::gop::open_gop_sync(
+            i,
+            |i| (0..=i).rev().find(|&k| keys.get(k) == Some(&true)).unwrap_or(0),
+            |i, key| matches!((pts.get(i), pts.get(key)), (Some(a), Some(b)) if a < b),
+        )
     }
     fn sample_at(&self, t: i64) -> Option<usize> {
         usize::try_from(t).ok().and_then(|t| self.v.order.get(t).copied())
@@ -845,17 +892,7 @@ impl MediaSource for MpegSource {
             }
             return Ok(out);
         }
-        let frac = s0 as f64 - start as f64 * ratio;
-        for k in 0..frames {
-            let pos = k as f64 * ratio - frac;
-            let i0 = pos.floor().max(0.0) as usize;
-            let f = (pos - i0 as f64) as f32;
-            for c in 0..ch {
-                let x = src[c].get(i0).copied().unwrap_or(0.0);
-                let y = src[c].get(i0 + 1).copied().unwrap_or(x);
-                out.channels[c][k] = x + (y - x) * f;
-            }
-        }
+        filmcraft_media::resample_window_into(&src, s0, a.rate, start, sample_rate, &mut out.channels);
         Ok(out)
     }
 }
@@ -1007,6 +1044,145 @@ mod tests {
         assert!(source.audio_stream(2, 0, 64, 48_000).is_err());
     }
 
+    /// Resampled audio must not depend on where a read starts (#4673): 16-bit DVD LPCM at 48 kHz in
+    /// a program stream.
+    #[test]
+    fn resampled_audio_does_not_depend_on_the_read_cuts() {
+        let signs = filmcraft_testkit::cuts::signs(filmcraft_testkit::cuts::SOURCE_SAMPLES, 6);
+        let mut out = vec![0, 0, 1, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xC3, 0xF8];
+        for (k, block) in signs.chunks(1000).enumerate() {
+            // sub-stream 0xA0: frame count, first access unit pointer, emphasis, 16-bit 48 kHz mono, dynamic range
+            let mut payload = vec![0xA0, 1, 0, 4, 0, 0, 0x80];
+            payload.extend(block.iter().flat_map(|v| ((v * 32767.0) as i16).to_be_bytes()));
+            out.extend(pes(0xBD, Some(90_000 + 1875 * k as i64), &payload));
+        }
+        let source = MpegSource::open("cuts.vob", out.into()).unwrap();
+        assert_eq!(source.info().audio().map(|a| (a.sample_rate, a.channels)), Some((48_000, 1)));
+        filmcraft_testkit::cuts::assert_cut_independent("DVD LPCM 48 kHz at 1999 Hz", 1_000, filmcraft_testkit::cuts::FRAMES, |s, n| {
+            source.audio(s, n, filmcraft_testkit::cuts::RATE).unwrap().channels
+        });
+    }
+
+    /// Serves `data`, but defers every read touching byte `at` (a web Blob read still loading).
+    struct DeferAt {
+        data: Arc<[u8]>,
+        at: u64,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    impl filmcraft_media::reader::ByteReader for DeferAt {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if (offset..offset + buf.len() as u64).contains(&self.at) && self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(filmcraft_media::pending::would_block());
+            }
+            let s = offset as usize;
+            buf.copy_from_slice(self.data.get(s..s + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?);
+            Ok(())
+        }
+    }
+
+    /// A seek in DVD LPCM must not depend on the unit before it (#5018): LPCM keeps no decoder
+    /// history, so a deferred read of only the previous unit still gives the reference samples.
+    #[test]
+    fn lpcm_seek_does_not_read_the_previous_unit() {
+        const TARGET: usize = 6;
+        let mut out = vec![0, 0, 1, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xC3, 0xF8];
+        let mut at = 0;
+        for k in 0..12usize {
+            let mut payload = vec![0xA0, 1, 0, 4, 0, 0, 0x80];
+            payload.extend((0..1000).flat_map(|i| (((k * 1000 + i) as i16).wrapping_mul(37)).to_be_bytes()));
+            if k == TARGET - 1 {
+                // the middle of this unit's samples
+                at = (out.len() + 9 + 5 + 7 + 1000) as u64;
+            }
+            out.extend(pes(0xBD, Some(90_000 + 1875 * k as i64), &payload));
+        }
+        let data: Arc<[u8]> = out.into();
+        let start = TARGET as i64 * 1000 + 10;
+        let want = MpegSource::open("ref.vob", data.clone()).unwrap().audio(start, 500, 48_000).unwrap().channels;
+        let reader = Arc::new(DeferAt { data, at, armed: false.into() });
+        let source = MpegSource::open_reader("seek.vob", reader.clone()).unwrap();
+        reader.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = filmcraft_media::pending::take();
+        let got = source.audio(start, 500, 48_000);
+        assert!(!filmcraft_media::pending::take(), "the request was deferred on the previous unit");
+        assert_eq!(got.unwrap().channels, want);
+    }
+
+    /// Serves `data`, but defers every read starting at or after byte `from` while armed (the
+    /// units from there on are still loading in the web app).
+    struct DeferFrom {
+        data: Arc<[u8]>,
+        from: u64,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    impl filmcraft_media::reader::ByteReader for DeferFrom {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if offset >= self.from && self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(filmcraft_media::pending::would_block());
+            }
+            let s = offset as usize;
+            buf.copy_from_slice(self.data.get(s..s + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?);
+            Ok(())
+        }
+    }
+
+    /// A DVD LPCM unit whose last sample group continues in the next unit is not cached without
+    /// that group when the next unit's read is deferred (#5014): the retry gets the whole unit.
+    #[test]
+    fn lpcm_deferred_next_unit_read_is_retried_not_cached() {
+        const TARGET: usize = 6;
+        const SAMPLES: usize = 1001;
+        let mut out = vec![0, 0, 1, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xC3, 0xF8];
+        let mut from = 0;
+        for k in 0..12usize {
+            let mut payload = vec![0xA0, 1, 0, 4, 0, 0, 0x80];
+            // an odd number of samples: the last sample group of every other unit continues in the next
+            payload.extend((0..SAMPLES).flat_map(|i| (((k * SAMPLES + i) as i16).wrapping_mul(37)).to_be_bytes()));
+            if k == TARGET + 1 {
+                from = out.len() as u64;
+            }
+            out.extend(pes(0xBD, Some(90_000 + 1875 * k as i64), &payload));
+        }
+        let data: Arc<[u8]> = out.into();
+        // the last two samples of the target unit (one sample group, split across two units)
+        let start = (TARGET * SAMPLES + SAMPLES - 1) as i64;
+        let want = MpegSource::open("ref.vob", data.clone()).unwrap().audio(start, 2, 48_000).unwrap().channels;
+        assert!(want.iter().flatten().any(|v| *v != 0.0), "the reference samples are silent");
+        let reader = Arc::new(DeferFrom { data, from, armed: false.into() });
+        let source = MpegSource::open_reader("seek.vob", reader.clone()).unwrap();
+        reader.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = filmcraft_media::pending::take();
+        let _ = source.audio(start, 2, 48_000);
+        assert!(filmcraft_media::pending::take(), "the next unit's read was not deferred");
+        reader.armed.store(false, std::sync::atomic::Ordering::SeqCst);
+        let got = source.audio(start, 2, 48_000).unwrap().channels;
+        assert!(!filmcraft_media::pending::take());
+        assert_eq!(got, want);
+    }
+
+    /// A failed read of the unit before a seek target is retried, not cached (#5014): MPEG audio
+    /// needs that unit (the bit reservoir) to decode the target right.
+    #[test]
+    fn failed_preroll_read_is_retried_not_cached() {
+        use crate::audio_preroll_tests::{MP3_REQUEST, TARGET, check, mp3_frames};
+        let frames = mp3_frames();
+        let mut mux = TsMux { out: Vec::new(), cc: Default::default() };
+        mux.psi(&[(0x03, 0x1100)]);
+        for (k, f) in frames.iter().enumerate() {
+            mux.pes(0x1100, &pes(0xC0, Some(90_000 + 2160 * k as i64), f));
+        }
+        // the start of the frame is in the first transport packet of its unit
+        check("ts", mux.out.into(), &frames[TARGET - 1][..64], MP3_REQUEST, |r| Box::new(MpegSource::open_reader("tone.ts", r).unwrap()));
+    }
+
     #[test]
     fn presentation_drops_leading_pictures_and_orders_by_key() {
         // decode order I(2) B(0) B(1) P(5) B(3) B(4): the leading B pictures are not presented
@@ -1014,5 +1190,17 @@ mod tests {
         let (pts, order) = presentation(&keys);
         assert_eq!(order, vec![0, 4, 5, 3]);
         assert_eq!(pts, vec![0, -2, -3, 3, 1, 2]);
+    }
+
+    #[test]
+    fn timestamp_interpolation_handles_long_missing_runs_without_rescanning() {
+        let mut raw = vec![None; 10_000];
+        raw[4_000] = Some(40_000);
+        raw[9_999] = Some(99_990);
+        let pts = interpolate_pts(&raw, |frames| frames * 10);
+        assert_eq!(pts[0], Some(0));
+        assert_eq!(pts[3_999], Some(39_990));
+        assert_eq!(pts[4_001], Some(40_010));
+        assert_eq!(pts[9_998], Some(99_980));
     }
 }

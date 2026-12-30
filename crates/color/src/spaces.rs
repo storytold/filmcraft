@@ -34,6 +34,8 @@ pub enum Gamut {
     Awg4,
     /// DJI D-Gamut.
     DGamut,
+    /// Fujifilm F-Gamut C (F-Log2 C). F-Gamut itself has the BT.2020 primaries.
+    FGamutC,
 }
 
 impl Gamut {
@@ -51,6 +53,7 @@ impl Gamut {
             Gamut::Awg3 => [[0.6840, 0.3130], [0.2210, 0.8480], [0.0861, -0.1020]],
             Gamut::Awg4 => [[0.7347, 0.2653], [0.1424, 0.8576], [0.0991, -0.0308]],
             Gamut::DGamut => [[0.71, 0.31], [0.21, 0.88], [0.09, -0.08]],
+            Gamut::FGamutC => [[0.7347, 0.2653], [0.0263, 0.9737], [0.1173, -0.0224]],
         }
     }
 
@@ -165,12 +168,18 @@ pub enum ColorSpace {
     /// Apple Log (BT.2020 primaries).
     AppleLog,
     DLogDGamut,
+    /// Fujifilm F-Log / F-Gamut (BT.2020 primaries).
+    FLogFGamut,
+    /// Fujifilm F-Log2 / F-Gamut (BT.2020 primaries).
+    FLog2FGamut,
+    /// Fujifilm F-Log2 C / F-Gamut C.
+    FLog2CFGamutC,
     /// Linear light with BT.709 primaries (EXR-style float sources).
     Linear709,
 }
 
 impl ColorSpace {
-    pub const ALL: [ColorSpace; 16] = [
+    pub const ALL: [ColorSpace; 19] = [
         ColorSpace::Rec709,
         ColorSpace::Srgb,
         ColorSpace::Rec2020,
@@ -186,6 +195,9 @@ impl ColorSpace {
         ColorSpace::LogC4Awg4,
         ColorSpace::AppleLog,
         ColorSpace::DLogDGamut,
+        ColorSpace::FLogFGamut,
+        ColorSpace::FLog2FGamut,
+        ColorSpace::FLog2CFGamutC,
         ColorSpace::Linear709,
     ];
 
@@ -207,6 +219,9 @@ impl ColorSpace {
             ColorSpace::LogC4Awg4 => "logc4-awg4",
             ColorSpace::AppleLog => "applelog",
             ColorSpace::DLogDGamut => "dlog-dgamut",
+            ColorSpace::FLogFGamut => "flog-fgamut",
+            ColorSpace::FLog2FGamut => "flog2-fgamut",
+            ColorSpace::FLog2CFGamutC => "flog2c-fgamutc",
             ColorSpace::Linear709 => "linear709",
         }
     }
@@ -228,6 +243,9 @@ impl ColorSpace {
             ColorSpace::LogC4Awg4 => "ARRI LogC4 / ARRI Wide Gamut 4",
             ColorSpace::AppleLog => "Apple Log / Rec. 2020",
             ColorSpace::DLogDGamut => "DJI D-Log / D-Gamut",
+            ColorSpace::FLogFGamut => "Fujifilm F-Log / F-Gamut",
+            ColorSpace::FLog2FGamut => "Fujifilm F-Log2 / F-Gamut",
+            ColorSpace::FLog2CFGamutC => "Fujifilm F-Log2 C / F-Gamut C",
             ColorSpace::Linear709 => "Linear (Rec. 709 primaries)",
         }
     }
@@ -242,7 +260,9 @@ impl ColorSpace {
     pub fn gamut(self) -> Gamut {
         match self {
             ColorSpace::Rec709 | ColorSpace::Srgb | ColorSpace::Linear709 => Gamut::Bt709,
-            ColorSpace::Rec2020 | ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg | ColorSpace::AppleLog => Gamut::Bt2020,
+            ColorSpace::Rec2020 | ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg | ColorSpace::AppleLog | ColorSpace::FLogFGamut | ColorSpace::FLog2FGamut => {
+                Gamut::Bt2020
+            }
             ColorSpace::P3D65 => Gamut::P3D65,
             ColorSpace::SLog3SGamut3Cine => Gamut::SGamut3Cine,
             ColorSpace::SLog3SGamut3 => Gamut::SGamut3,
@@ -251,6 +271,7 @@ impl ColorSpace {
             ColorSpace::LogC3Awg3 => Gamut::Awg3,
             ColorSpace::LogC4Awg4 => Gamut::Awg4,
             ColorSpace::DLogDGamut => Gamut::DGamut,
+            ColorSpace::FLog2CFGamutC => Gamut::FGamutC,
         }
     }
 
@@ -269,6 +290,8 @@ impl ColorSpace {
             ColorSpace::LogC4Awg4 => Curve::Log(LogCurve::LogC4),
             ColorSpace::AppleLog => Curve::Log(LogCurve::AppleLog),
             ColorSpace::DLogDGamut => Curve::Log(LogCurve::DLog),
+            ColorSpace::FLogFGamut => Curve::Log(LogCurve::FLog),
+            ColorSpace::FLog2FGamut | ColorSpace::FLog2CFGamutC => Curve::Log(LogCurve::FLog2),
         }
     }
 
@@ -339,6 +362,41 @@ impl WorkingSpace {
     }
 }
 
+/// How HLG media is converted to SDR (Sequence Settings ▸ Color): the BT.2100 OOTF at the
+/// SDR display's system gamma — what phones and Apple's own conversion produce — or
+/// ITU-R BT.2446-1 Method A, the broadcast-delivery convention.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HlgSdr {
+    /// BT.2100 OOTF for a 100 cd/m² display (system gamma ≈ 0.846): HLG 100 % lands on SDR
+    /// white, 75 % at ≈ 0.33 linear.
+    #[default]
+    Ootf,
+    /// ITU-R BT.2446-1 §4.1 Method A (1000 → 100 cd/m²), with its perceptual chroma correction.
+    Bt2446,
+}
+
+impl HlgSdr {
+    pub const ALL: [HlgSdr; 2] = [HlgSdr::Ootf, HlgSdr::Bt2446];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            HlgSdr::Ootf => "ootf",
+            HlgSdr::Bt2446 => "bt2446",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            HlgSdr::Ootf => "HLG OOTF (Apple, phones)",
+            HlgSdr::Bt2446 => "BT.2446-1 A (broadcast)",
+        }
+    }
+    pub fn parse(s: &str) -> Option<HlgSdr> {
+        let norm = |x: &str| x.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        let n = norm(s);
+        HlgSdr::ALL.into_iter().find(|h| norm(h.id()) == n || norm(h.label()) == n)
+    }
+}
+
 /// Everything the renderer needs to know about a sequence's colour pipeline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ColorPipeline {
@@ -347,10 +405,14 @@ pub struct ColorPipeline {
     pub wide_gamut: bool,
     /// Tone map HDR and log media into an SDR working space (Auto Tone Map Media).
     pub auto_tone_map: bool,
+    /// The HLG → SDR conversion when `auto_tone_map` is on (and on an HLG sequence's SDR
+    /// monitors and exports).
+    #[serde(default)]
+    pub hlg_sdr: HlgSdr,
 }
 
 impl ColorPipeline {
-    pub const REC709: ColorPipeline = ColorPipeline { working: WorkingSpace::Rec709, wide_gamut: false, auto_tone_map: true };
+    pub const REC709: ColorPipeline = ColorPipeline { working: WorkingSpace::Rec709, wide_gamut: false, auto_tone_map: true, hlg_sdr: HlgSdr::Ootf };
 
     /// Linear primaries of the compositing space.
     pub fn working_gamut(&self) -> Gamut {
@@ -400,6 +462,21 @@ mod tests {
                 for j in 0..3 {
                     assert!((back[i][j] - IDENTITY[i][j]).abs() < 1e-9);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_primaries_survive_conversion_to_rec709() {
+        // A forward and inverse pair can round-trip even if both fall back to
+        // identity. Recover each primary's xy through the destination matrix.
+        for camera in [Gamut::SGamut3Cine, Gamut::SGamut3, Gamut::VGamut, Gamut::CinemaGamut, Gamut::Awg3, Gamut::Awg4, Gamut::DGamut, Gamut::FGamutC] {
+            let to_709 = gamut_matrix(camera, Gamut::Bt709);
+            let to_xyz = mul(&Gamut::Bt709.to_xyz(), &to_709);
+            for (channel, [expected_x, expected_y]) in camera.primaries().into_iter().enumerate() {
+                let [x, y, z] = to_xyz.map(|row| row[channel]);
+                let sum = x + y + z;
+                assert!((x / sum - expected_x).abs() < 1e-9 && (y / sum - expected_y).abs() < 1e-9, "{camera:?} primary {channel}");
             }
         }
     }

@@ -1,7 +1,7 @@
 //! Tests of [`crate::voiceover`]: recording with the synthetic input lands sample-accurately.
 
 use super::*;
-use crate::voiceover::{Synthetic, SyntheticInput, cue_times};
+use crate::voiceover::{AudioInput, InputFormat, Synthetic, SyntheticInput, cue_times};
 use filmcraft_time::TICKS_PER_SECOND;
 use serde_json::json;
 
@@ -37,6 +37,34 @@ fn track_clips(s: &Session, i: usize) -> Vec<filmcraft_project::TrackItem> {
     s.active_sequence().unwrap().audio_tracks[i].items.clone()
 }
 
+struct FailedInput;
+
+impl AudioInput for FailedInput {
+    fn devices(&self) -> Vec<String> {
+        vec!["Failed Input".into()]
+    }
+
+    fn channels(&self, _device: &str) -> u16 {
+        1
+    }
+
+    fn start(&mut self, _device: &str, sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        Ok(InputFormat { sample_rate, channels: 1 })
+    }
+
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        vec![vec![0.5; frames]]
+    }
+
+    fn error(&self) -> Option<String> {
+        Some("ALSA poll returned POLLERR".into())
+    }
+
+    fn discard(&mut self) {}
+
+    fn stop(&mut self) {}
+}
+
 #[test]
 fn a_failed_recording_save_keeps_the_take_for_retry() {
     let (mut s, track, index) = demo();
@@ -56,6 +84,32 @@ fn a_failed_recording_save_keeps_the_take_for_retry() {
     let audio = mix(&s, 0, 48000);
     assert!(audio[0][0] > 0.49, "retry retained the first captured sample");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A take started in a project that has since been replaced is not placed into the new one.
+#[test]
+fn a_take_of_a_replaced_project_is_not_placed() {
+    let (mut s, track, index) = demo();
+    s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
+    s.document_epoch = s.document_epoch.wrapping_add(1);
+    let error = s.execute("audio.voiceover.stop", json!({"time":sec(1.0)})).unwrap_err().to_string();
+    assert!(error.contains("replaced"), "{error}");
+    assert!(!s.voiceover.recording());
+    assert!(track_clips(&s, index).is_empty());
+}
+
+#[test]
+fn an_audio_input_error_stops_and_discards_the_failed_take() {
+    let (mut s, track, index) = demo();
+    s.voiceover.input = Some(Box::new(FailedInput));
+    s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
+
+    let error = s.execute("audio.voiceover.stop", json!({"time":sec(1.0)})).unwrap_err().to_string();
+
+    assert!(error.contains("ALSA poll returned POLLERR"), "{error}");
+    assert!(error.contains("Settings > Audio Hardware"), "{error}");
+    assert!(!s.voiceover.recording(), "a failed device must not leave a false Recording state");
+    assert!(track_clips(&s, index).is_empty(), "a failed input must not place a clip");
 }
 
 #[test]
@@ -152,17 +206,19 @@ fn punch_in_records_between_in_and_out_only() {
     let dir = tmp("punch");
     s.execute("markers.markIn", json!({"time": sec(1.0)})).unwrap();
     s.execute("markers.markOut", json!({"time": sec(2.0)})).unwrap();
+    let fd = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+    let end = Tick(sec(2.0)) + fd; // the take keeps the Out frame, so it ends one frame past the mark
     // a ramp so every sample is identifiable: value = capture sample / 1e6
     let ramp: Vec<f32> = (0..400_000).map(|i| i as f32 * 1e-6).collect();
     s.voiceover.input = Some(Box::new(SyntheticInput::new(Synthetic::Buffer(vec![ramp]))));
     let r = s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(7.0), "preroll": 0.5})).unwrap();
     assert_eq!(r["recordStart"], sec(1.0), "punch-in at the In point");
-    assert_eq!(r["punchOut"], sec(2.0));
-    // playback ran on past the Out point (post-roll): the clip still ends at Out
+    assert_eq!(r["punchOut"], end.0);
+    // playback ran on past the Out point (post-roll): the clip still ends at the end of the Out frame
     let v = s.execute("audio.voiceover.stop", json!({"time": sec(4.0), "dir": dir})).unwrap();
-    assert_eq!(v["samples"], 48_000);
+    assert_eq!(v["samples"], end.to_units_floor(48_000) - Tick(sec(1.0)).to_units_floor(48_000));
     let c = track_clips(&s, ti).into_iter().find(|c| c.id.0 == v["clip"].as_u64().unwrap()).unwrap();
-    assert_eq!((c.start, c.end()), (Tick(sec(1.0)), Tick(sec(2.0))));
+    assert_eq!((c.start, c.end()), (Tick(sec(1.0)), end));
     // clip sample 0 = capture sample 24 000 (0.5 s pre-roll)
     let m = mix(&s, 48_000, 48_000);
     for (i, &x) in m[0].iter().enumerate().step_by(997) {
@@ -208,4 +264,47 @@ fn cue_times_count_down_whole_seconds() {
     let tone = crate::voiceover::cue_tone(48_000);
     assert_eq!(tone.len(), 4_800);
     assert!(tone.iter().all(|x| x.abs() <= 0.25) && tone[0] == 0.0);
+}
+
+/// The synthetic input, reporting fixed peaks to the input meter.
+struct PeakInput(SyntheticInput);
+
+impl crate::voiceover::AudioInput for PeakInput {
+    fn devices(&self) -> Vec<String> {
+        self.0.devices()
+    }
+    fn channels(&self, device: &str) -> u16 {
+        self.0.channels(device)
+    }
+    fn start(&mut self, device: &str, sample_rate: u32) -> std::result::Result<crate::voiceover::InputFormat, String> {
+        self.0.start(device, sample_rate)
+    }
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        self.0.read(frames)
+    }
+    fn take_peaks(&mut self) -> Vec<f32> {
+        vec![0.5, 0.25]
+    }
+    fn discard(&mut self) {
+        self.0.discard()
+    }
+    fn stop(&mut self) {
+        self.0.stop()
+    }
+}
+
+#[test]
+fn the_input_meter_follows_the_input_while_recording() {
+    let (mut s, track, _) = demo();
+    s.voiceover.input = Some(Box::new(PeakInput(SyntheticInput::clicks())));
+    crate::voiceover::post_input_meter(&mut s);
+    assert!(s.previews.live.take_input_meter().is_empty(), "not recording: the meter stays idle");
+    s.execute("audio.voiceover.start", json!({"track": track, "preroll": 0})).unwrap();
+    crate::voiceover::post_input_meter(&mut s);
+    assert_eq!(s.previews.live.take_input_meter(), [0.5, 0.25]);
+    let dir = tmp("input-meter");
+    s.execute("audio.voiceover.stop", json!({"time": sec(1.0), "dir": dir, "discard": true})).unwrap();
+    crate::voiceover::post_input_meter(&mut s);
+    assert!(s.previews.live.take_input_meter().is_empty(), "stopped: the meter stays idle");
+    let _ = std::fs::remove_dir_all(&dir);
 }
