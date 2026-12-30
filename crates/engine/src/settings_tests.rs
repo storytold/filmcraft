@@ -1475,3 +1475,56 @@ fn a_failed_agent_settings_save_changes_nothing() {
     assert!(s.set_agent_settings(mine).is_err());
     assert_eq!(s.prefs.integrations, before);
 }
+
+/// Patch destinations follow track numbers across sessions and sequences. An unpatched
+/// stream stays off, and a missing track cannot leave the other stream half recalled.
+#[test]
+fn source_patch_presets_recall_by_position_without_changing_targets() {
+    let dir = tmp_dir("source-patch-presets");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    s.execute("file.newSequence", json!({"video":2, "audio":2})).unwrap();
+    s.execute("timeline.setTargeting", json!({"track":"V2","sourcePatch":true})).unwrap();
+    s.execute("timeline.setTargeting", json!({"track":"A1","sourcePatch":false})).unwrap();
+    s.execute("timeline.saveSourcePatch1", json!({})).unwrap();
+    s.execute("timeline.setTargeting", json!({"track":"A2","sourcePatch":true})).unwrap();
+    s.execute("timeline.saveSourcePatch2", json!({})).unwrap();
+    s.shutdown();
+
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    s.execute("file.newSequence", json!({"video":2, "audio":1})).unwrap();
+    s.execute("timeline.toggleTargetV1", json!({})).unwrap();
+    let before = s.targeting();
+    assert!(s.execute("timeline.recallSourcePatch2", json!({})).is_err());
+    assert_eq!(s.targeting(), before);
+    s.execute("timeline.recallSourcePatch1", json!({})).unwrap();
+    let patch = s.targeting();
+    assert_eq!(patch.video_dest, Some(s.active_sequence().unwrap().video_tracks[1].id));
+    assert_eq!(patch.audio_dest, None);
+    assert_eq!(patch.targeted, before.targeted);
+
+    s.execute("file.newSequence", json!({"video":3, "audio":3})).unwrap();
+    s.execute("timeline.recallSourcePatch2", json!({})).unwrap();
+    let seq = s.active_sequence().unwrap();
+    assert_eq!(s.targeting().video_dest, Some(seq.video_tracks[1].id));
+    assert_eq!(s.targeting().audio_dest, Some(seq.audio_tracks[1].id));
+    s.shutdown();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn failed_source_patch_replacement_keeps_the_saved_destinations() {
+    let dir = tmp_dir("source-patch-write-error");
+    let mut s = demo();
+    let before = s.targeting();
+    s.execute("timeline.saveSourcePatch1", json!({})).unwrap();
+    s.execute("timeline.toggleAllSourceAudio", json!({})).unwrap();
+    assert_ne!(s.targeting(), before);
+    // A folder in place of the preferences file blocks the replacement.
+    s.prefs_path = Some(dir.clone());
+    assert!(s.execute("timeline.saveSourcePatch1", json!({})).is_err());
+    s.execute("timeline.recallSourcePatch1", json!({})).unwrap();
+    assert_eq!(s.targeting(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -297,6 +297,37 @@ fn importing_a_set_with_exports_key_twice_says_which_command_lost_it() {
 }
 
 #[test]
+fn assigned_source_patch_keys_recall_independent_slots_saved_from_the_menu() {
+    let mut d = Driver::new();
+    let first = d.app().session.targeting();
+    d.ok("ui.menu.invoke", json!({"id":"timeline.saveSourcePatch1"}));
+    d.exec("timeline.setTargeting", json!({"track":"V2","sourcePatch":true}));
+    d.exec("timeline.setTargeting", json!({"track":"A1","sourcePatch":false}));
+    let second = d.app().session.targeting();
+    d.ok("ui.menu.invoke", json!({"id":"timeline.saveSourcePatch2"}));
+    let menu = d.ok("ui.menu.list", json!({}));
+    let row = |id: &str| menu.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
+    assert!(row("timeline.recallSourcePatch2")["label"].as_str().unwrap().contains("V2, Audio off"));
+    assert_eq!(row("timeline.recallSourcePatch3")["enabled"], false);
+
+    d.ok("ui.menu.invoke", json!({"id":"app.keyboardShortcuts"}));
+    d.frames(3);
+    d.click("shortcuts.search");
+    d.ok("ui.type", json!({"text":"Source Patch Preset"}));
+    d.frames(2);
+    d.click("shortcuts.cell.timeline.recallSourcePatch1");
+    d.key("Alt+Shift+F8");
+    d.click("shortcuts.cell.timeline.recallSourcePatch2");
+    d.key("Alt+Shift+F9");
+    d.click("shortcuts.ok");
+    d.focus("Timeline");
+    d.key("Alt+Shift+F8");
+    assert_eq!(d.app().session.targeting(), first);
+    d.key("Alt+Shift+F9");
+    assert_eq!(d.app().session.targeting(), second);
+}
+
+#[test]
 fn new_keys_work_in_the_app() {
     let mut d = Driver::new();
     let seq = d.exec("sequence.inspect", json!({}));

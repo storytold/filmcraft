@@ -1,5 +1,4 @@
-//! Keyboard-only editing commands from Premiere's default keyboard (M3.12): commands that have a
-//! default shortcut in Premiere but no menu item, so they exist only to be pressed.
+//! Keyboard editing commands (M3.12), including assignable source patch presets.
 //!
 //! | Id | Premiere command | Default key (scope) |
 //! |---|---|---|
@@ -342,6 +341,42 @@ fn set_targeting(s: &mut Session, tg: crate::Targeting) -> Result<Value> {
 
 fn track_ids(s: &Session, kind: TrackKind) -> Vec<TrackId> {
     s.active_sequence().map(|q| q.tracks(kind).iter().map(|t| t.id).collect()).unwrap_or_default()
+}
+
+fn save_source_patch(s: &mut Session, slot: usize) -> Result<Value> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let position = |kind, id| {
+        seq.tracks(kind).iter().position(|t| t.id == id).map(|i| i + 1).ok_or_else(|| EngineError::Other("The patched track no longer exists".into()))
+    };
+    let patch = s.targeting();
+    let preset = crate::settings::SourcePatchPreset {
+        video: patch.video_dest.map(|id| position(TrackKind::Video, id)).transpose()?,
+        audio: patch.audio_dest.map(|id| position(TrackKind::Audio, id)).transpose()?,
+    };
+    let mut prefs = s.prefs.clone();
+    let prev = prefs.timeline.source_patch_presets[slot].replace(preset);
+    if let Err(e) = s.set_prefs(prefs) {
+        // set_prefs applies the change in memory before it writes the preferences file.
+        s.prefs.timeline.source_patch_presets[slot] = prev;
+        return Err(EngineError::Other(format!("Could not save source patch preset: {e}")));
+    }
+    Ok(json!(preset))
+}
+
+fn recall_source_patch(s: &mut Session, slot: usize) -> Result<Value> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let preset = s.prefs.timeline.source_patch_presets[slot].ok_or_else(|| EngineError::Other("Empty source patch preset".into()))?;
+    let track = |kind, prefix: &str, n: usize| {
+        n.checked_sub(1)
+            .and_then(|i| seq.tracks(kind).get(i))
+            .map(|t| t.id)
+            .ok_or_else(|| EngineError::Other(format!("There is no track {prefix}{n} in this sequence")))
+    };
+    // Resolve both destinations before changing either. Keep the sequence's own target tracks.
+    let mut patch = s.targeting();
+    patch.video_dest = preset.video.map(|n| track(TrackKind::Video, "V", n)).transpose()?;
+    patch.audio_dest = preset.audio.map(|n| track(TrackKind::Audio, "A", n)).transpose()?;
+    set_targeting(s, patch)
 }
 
 fn toggle_all_targets(s: &mut Session, kind: TrackKind) -> Result<Value> {
@@ -875,6 +910,44 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("clip.clearPosterFrame", "Clear Poster Frame", Some("Alt+P"), r#"{"item":id?}"#, has_poster_target, |s, p| set_poster(s, p, true)),
     ];
     v.extend(target_toggles());
+    // Separate parameterless commands give each slot its own entry in Keyboard Shortcuts.
+    macro_rules! source_patch {
+        ($n:literal) => {
+            v.push(CommandSpec {
+                menu: &["Sequence", "Source Patch Presets", "Save As Preset"],
+                ..spec(
+                    concat!("timeline.saveSourcePatch", stringify!($n)),
+                    concat!("Save Source Patch Preset ", stringify!($n)),
+                    None,
+                    "{}",
+                    has_seq,
+                    |s, _| save_source_patch(s, $n - 1),
+                )
+            });
+            v.push(CommandSpec {
+                menu: &["Sequence", "Source Patch Presets"],
+                ..spec(
+                    concat!("timeline.recallSourcePatch", stringify!($n)),
+                    concat!("Source Patch Preset ", stringify!($n)),
+                    None,
+                    "{}",
+                    |s| {
+                        has_seq(s)?;
+                        s.prefs.timeline.source_patch_presets[$n - 1].map(|_| ()).ok_or_else(|| "Save this source patch preset first".into())
+                    },
+                    |s, _| recall_source_patch(s, $n - 1),
+                )
+            });
+        };
+    }
+    source_patch!(1);
+    source_patch!(2);
+    source_patch!(3);
+    source_patch!(4);
+    source_patch!(5);
+    source_patch!(6);
+    source_patch!(7);
+    source_patch!(8);
     v
 }
 

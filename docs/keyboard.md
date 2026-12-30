@@ -19,6 +19,21 @@ Tests: `crates/engine/src/keyboard_tests.rs` (no key used twice in one scope; be
 keyboard commands, with undo) and `crates/ui-egui/tests/it/keyboard_ui.rs` (no dangling ids in the
 tables, no conflicts in FilmCraft Default or the Premiere preset, keys pressed in the headless app).
 
+## Source patch presets
+
+Set the video and audio source buttons on the track headers, then choose **Sequence ▸ Source
+Patch Presets ▸ Save As Preset** and a slot. To switch back, choose the saved preset under
+**Sequence ▸ Source Patch Presets**. The menu shows which tracks each preset uses. Saving to
+an occupied slot replaces that preset and keeps its shortcuts.
+
+In **Edit ▸ Keyboard Shortcuts…**, search for **Source Patch Preset**. Each of the eight slots
+has separate save and recall commands with no default keys. For automation, use
+`timeline.saveSourcePatch1` and `timeline.recallSourcePatch1` through slot 8 with no arguments.
+
+Presets are stored in preferences. They use track numbers across sequences and remember when
+video or audio was off. If a track is missing, neither patch changes. Recalling a preset leaves
+track targeting, locks and project history alone.
+
 ## Edit (A B T, F9 F10)
 
 Choose **Edit ▸ Keyboard Shortcuts… ▸ Edit (A B T, F9 F10)** for a layout based on

@@ -106,6 +106,16 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
             None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
                 Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
             }
+            None if c.menu.starts_with(&["Sequence", "Source Patch Presets"]) => {
+                let label = match menus::source_patch_summary(app, c.id) {
+                    Some((number, patch)) if c.id.starts_with("timeline.saveSourcePatch") => {
+                        tlf!("Replace Source Patch Preset {number} ({patch})", number, patch)
+                    }
+                    Some((number, patch)) => tlf!("Source Patch Preset {number} ({patch})", number, patch),
+                    None => translate(c.label),
+                };
+                Row::new(c.menu, c.id, label).english(c.label)
+            }
             None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
         };
         rows.push(hint(row));

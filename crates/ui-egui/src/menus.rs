@@ -1429,6 +1429,7 @@ fn route_command(
         app.ui.status = e.clone();
     }
     if r.is_ok() {
+        source_patch_status(app, ctx, id);
         let path = save_path.or_else(|| app.session.path.clone());
         if let Some(path) = path {
             saved_status(app, id, &path);
@@ -1489,6 +1490,26 @@ fn parks_playhead(id: &str) -> bool {
             | "playhead.prevEditAnyTrack"
             | "playhead.nextEditAnyTrack"
     )
+}
+
+fn source_patch_status(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) {
+    use craft::ui::contract::{Politeness, announce};
+    let Some((number, patch)) = source_patch_summary(app, id) else { return };
+    app.ui.status = if id.starts_with("timeline.saveSourcePatch") {
+        tlf!("Saved source patch preset {number} ({patch})", number, patch)
+    } else {
+        tlf!("Applied source patch preset {number} ({patch})", number, patch)
+    };
+    announce(ctx, app.ui.status.clone(), Politeness::Polite);
+}
+
+/// Show the same destinations before choosing a preset and after applying or replacing it.
+pub(crate) fn source_patch_summary(app: &FilmcraftApp, id: &str) -> Option<(usize, String)> {
+    let number = id.strip_prefix("timeline.recallSourcePatch").or_else(|| id.strip_prefix("timeline.saveSourcePatch"))?.parse::<usize>().ok()?;
+    let preset = app.session.prefs.timeline.source_patch_presets.get(number.checked_sub(1)?)?.as_ref()?;
+    let video = preset.video.map_or_else(|| tl!("Video off").to_string(), |v| format!("V{v}"));
+    let audio = preset.audio.map_or_else(|| tl!("Audio off").to_string(), |a| format!("A{a}"));
+    Some((number, tlf!("{video}, {audio}", video, audio)))
 }
 
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
