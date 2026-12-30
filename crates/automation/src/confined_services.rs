@@ -32,15 +32,39 @@ impl ConfinedServices {
     }
 }
 
+/// The name to list for a file called `name`, or `None` when it isn't valid UTF-8. A lossy name
+/// would name a different file (one with replacement characters in its name), so such entries are
+/// left out of a listing instead.
+fn listable_name(name: &std::ffi::OsStr) -> Option<String> {
+    name.to_str().map(str::to_owned)
+}
+
 /// `entry` as the desktop host lists it: links followed, so that an alias of a folder shows as a folder.
-fn listed(entry: &std::fs::DirEntry) -> DirEntry {
+/// `None` for a name [`listable_name`] can't give exactly.
+fn listed(entry: &std::fs::DirEntry) -> Option<DirEntry> {
+    let name = listable_name(&entry.file_name())?;
     let md = std::fs::metadata(entry.path()).ok();
     let modified = md.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    DirEntry {
-        name: entry.file_name().to_string_lossy().to_string(),
+    Some(DirEntry {
+        name,
         is_dir: md.as_ref().is_some_and(|m| m.is_dir()),
         size: md.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
         modified: modified.map(|d| d.as_secs()),
+    })
+}
+
+#[cfg(all(test, unix))]
+mod listing_tests {
+    use super::listable_name;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    /// A name that isn't UTF-8 is left out of a listing rather than given as a lossy name, which
+    /// would point at a different file; an ordinary name passes through unchanged.
+    #[test]
+    fn a_name_that_is_not_utf8_is_not_listed() {
+        assert_eq!(listable_name(OsStr::new("take 1.wav")), Some("take 1.wav".to_owned()));
+        assert_eq!(listable_name(OsStr::from_bytes(b"take \xff.wav")), None);
     }
 }
 
@@ -194,7 +218,7 @@ impl Services for ConfinedServices {
             if file_type.is_symlink() && !entry.path().to_str().is_some_and(|path| self.roots.check(path, Access::Read).is_ok()) {
                 continue;
             }
-            entries.push(listed(&entry));
+            entries.extend(listed(&entry));
         }
         Some(Ok(entries))
     }

@@ -74,8 +74,8 @@ with neither flag, nothing is confined. While confined:
 - A headless session skips ingest while confined: `file.import` still adds the files, without copying
   or transcoding them, and its result says so in `ingest.skipped`. An import is not a media copy.
 - Folder preferences (`mediaCache.location`, `mediaCache.databaseLocation`) must be given as an
-  absolute folder, or empty for the default one; a bare name would be read against the server's
-  working folder.
+  absolute folder; empty or null is refused, because it would pick a default folder beside the
+  project, and a bare name would be read against the server's working folder.
 - The app's Auto Save writes a folder beside the open project, and with `autoSave.saveCurrentProject` over the
   project itself, wherever it lives. A window command is refused until both `autoSave.enabled` and
   `autoSave.saveCurrentProject` are off in the app's settings, and `prefs.set` can't turn either on, nor can

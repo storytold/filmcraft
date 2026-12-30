@@ -430,7 +430,8 @@ fn prefs_given(params: &Value) -> Vec<(&str, &Value)> {
 /// schema, so a new one can't be left out.
 const FOLDER_PREFS: &[&str] = &["general.defaultOutputFolder", "mediaCache.location", "mediaCache.databaseLocation"];
 
-/// A [`FOLDER_PREFS`] value in `prefs.set` must be empty (the default folder) or absolute. A bare name
+/// A [`FOLDER_PREFS`] value in `prefs.set` must be absolute: empty or null would pick a default folder
+/// beside the project, which no root is checked against. A bare name
 /// such as `cache` has no separator for [`other_paths`] to see, and the app reads it against the
 /// server's working folder, which no root covers.
 fn absolute_folder_prefs(params: &Value) -> Result<(), String> {
@@ -440,10 +441,11 @@ fn absolute_folder_prefs(params: &Value) -> Result<(), String> {
         }
     }
     for (key, value) in prefs_given(params).into_iter().filter(|(k, _)| FOLDER_PREFS.contains(k)) {
+        // Empty is not allowed: the engine reads an empty folder as "the default folder next to the
+        // project", and nothing checks that folder against the roots.
         match value {
-            Value::Null => {}
-            Value::String(text) if text.trim().is_empty() || Path::new(text.trim()).is_absolute() => {}
-            _ => return Err(format!("`prefs.set`: `{key}` must be an absolute folder, or empty, while file access is confined")),
+            Value::String(text) if Path::new(text.trim()).is_absolute() => {}
+            _ => return Err(format!("`prefs.set`: `{key}` must be an absolute folder while file access is confined; an empty value would pick a default folder beside the project")),
         }
     }
     Ok(())
@@ -1405,14 +1407,18 @@ mod tests {
 
     /// A folder preference given as a bare name would be read against the server's working folder.
     #[test]
-    fn a_folder_preference_must_be_absolute_or_empty() {
+    fn a_folder_preference_must_be_absolute() {
         let (base, roots) = folders("folder-prefs");
         for key in FOLDER_PREFS {
             for params in [json!({"key": key, "value": "cache"}), json!({"values": {(*key): "cache"}}), json!({"key": key, "value": 7})] {
                 let e = roots.check_command("prefs.set", &params).unwrap_err();
                 assert!(e.contains("must be an absolute folder"), "{params}: {e}");
             }
-            assert_eq!(roots.check_command("prefs.set", &json!({"key": key, "value": ""})), Ok(()), "{key}: empty is the default");
+            // Empty, blank and null each pick a default folder beside the project, unchecked.
+            for params in [json!({"key": key, "value": ""}), json!({"key": key, "value": "   "}), json!({"key": key, "value": null})] {
+                let e = roots.check_command("prefs.set", &params).unwrap_err();
+                assert!(e.contains("beside the project"), "{params}: {e}");
+            }
             assert_eq!(roots.check_command("prefs.set", &json!({"key": key, "value": s(base.join("out/cache"))})), Ok(()), "{key}");
         }
         assert_eq!(roots.check_command("prefs.set", &json!({"key": "autoSave.maxVersions", "value": 5})), Ok(()));
