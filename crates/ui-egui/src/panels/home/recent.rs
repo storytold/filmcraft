@@ -16,7 +16,7 @@ use craft::ui::contract::{
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
-use craft::ui::list::{CellStatus, ListRow, ThumbAspect, ThumbSize};
+use craft::ui::list::{CellStatus, ListRow, ThumbAspect, ThumbSize, ThumbTarget};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Priority, TextureState, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails};
@@ -228,7 +228,11 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>, saved: O
                     cx.icon(egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(side)), &IconSpec::svg(IconId::new("sequence")));
                 }
             });
-            let list_row = if has_picture { list_row.thumb_key(format!("home.thumbnail.{at}")) } else { list_row };
+            let list_row = if has_picture {
+                list_row.thumb_name(ThumbTarget::First, tl!("Thumbnail of {row}"), None).thumb_key(format!("home.thumbnail.{at}"))
+            } else {
+                list_row
+            };
             list_row
                 .cells(icx.cells())
                 .striped(icx.row.striped)

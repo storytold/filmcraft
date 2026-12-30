@@ -641,6 +641,7 @@ fn recent_projects_show_the_picture_they_were_saved_with() {
     assert_eq!(d.recent()[..2], [empty.clone(), demo.clone()], "the newest first");
     d.wait_until("the demo's picture, from its file", |d| d.has("home.thumbnail.1"));
     assert!(!d.has("home.thumbnail.0"), "a project saved with nothing open has no picture");
+    assert!(d.names("Image").iter().any(|n| n == "Thumbnail of demo.fcproj"), "the picture and its row have names of their own");
     d.snapshot("thumbnails");
 
     // opened and saved at another frame, the demo's comes from the session
