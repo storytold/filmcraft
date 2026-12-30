@@ -710,7 +710,7 @@ pub(crate) fn runs_without_project(id: &str) -> bool {
         "labels.",
     ];
     FILE.contains(&id)
-        || matches!(id, "mode.home" | "home.hideDemoProject" | "command.list" | "state.inspect" | "fonts.list")
+        || matches!(id, "mode.home" | "home.hideDemoProject" | "window.toggleFullScreen" | "command.list" | "state.inspect" | "fonts.list")
         || PREFIXES.iter().any(|p| id.starts_with(p))
 }
 

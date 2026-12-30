@@ -149,6 +149,39 @@ pub(super) const HEIGHT_STEP: f32 = 12.0;
 pub(crate) const MIN_TRACK_H: f32 = 24.0;
 pub(crate) const MAX_TRACK_H: f32 = 240.0;
 
+/// The desktop can report the old state for several frames after either request,
+/// or omit the flag entirely. Follow external changes again once it confirms ours.
+#[derive(Clone, Copy, Default)]
+struct WindowFullscreen {
+    enabled: bool,
+    awaiting_confirmation: bool,
+}
+
+fn window_fullscreen_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("window.fullscreen", ctx.viewport_id()))
+}
+
+pub(crate) fn window_fullscreen(ctx: &egui::Context) -> bool {
+    let key = window_fullscreen_key(ctx);
+    let reported = ctx.input(|i| i.viewport().fullscreen);
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<WindowFullscreen>(key);
+        if let Some(enabled) = reported
+            && (!state.awaiting_confirmation || enabled == state.enabled)
+        {
+            state.enabled = enabled;
+            state.awaiting_confirmation = false;
+        }
+        state.enabled
+    })
+}
+
+pub(crate) fn request_window_fullscreen(ctx: &egui::Context, enabled: bool) {
+    let key = window_fullscreen_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, WindowFullscreen { enabled, awaiting_confirmation: true }));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+}
+
 /// Run a keyboard UI command; None when `id` is not one of them.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if !COMMANDS.iter().any(|c| c.id == id) {
@@ -162,8 +195,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Ok(toggle_maximize(app, p))
         }
         "window.toggleFullScreen" => {
-            let fs = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fs));
+            let fs = !window_fullscreen(ctx);
+            request_window_fullscreen(ctx, fs);
             Ok(json!({"fullScreen": fs}))
         }
         "view.monitorFullScreen" => toggle_monitor_fullscreen(app, ctx, params),
@@ -171,16 +204,16 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         "view.fullScreenProgram" => {
             let entering = !app.ui.fullscreen_program;
             if entering {
-                app.ui.cinema_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                app.ui.cinema_was_fullscreen = window_fullscreen(ctx);
                 app.ui.cinema_prev_focus = Some(app.ui.focused);
                 app.ui.focused = PanelKind::Program;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                request_window_fullscreen(ctx, true);
             } else {
                 let restore = app.ui.cinema_was_fullscreen;
                 if let Some(prev) = app.ui.cinema_prev_focus.take() {
                     app.ui.focused = prev;
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
+                request_window_fullscreen(ctx, restore);
             }
             app.ui.fullscreen_program = entering;
             Ok(json!({"fullScreenProgram": entering}))

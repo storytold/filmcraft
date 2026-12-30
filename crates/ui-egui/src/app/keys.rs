@@ -18,7 +18,7 @@ impl FilmcraftApp {
             if let Some(prev) = self.ui.cinema_prev_focus.take() {
                 self.ui.focused = prev;
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
+            crate::panels::keyboard::request_window_fullscreen(ctx, restore);
         }
         // Esc cancels a dynamic trim in progress.
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {

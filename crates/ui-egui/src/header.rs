@@ -77,7 +77,7 @@ fn discord_pill(tokens: &Tokens) -> VariantLook {
 /// switching workspaces (their Reset, Save and Edit commands act on a project's layout), Appearance Mode and Full
 /// screen work, and the mode tabs, Quick Export, Search and Volume, which act on a project, show disabled with a
 /// tooltip that says to open or create one. On Home no mode tab is the shown one.
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, fullscreen: bool) {
     let title = Title::new(app.document_title());
     let project_open = app.project_open();
     let home = app.ui.mode == Mode::Home;
@@ -197,11 +197,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .label(tl!("Full screen").to_string())
                 .tooltip(tl!("Full screen").to_string())
                 .glyphs(GlyphRole::Header)
+                .selected(fullscreen)
                 .automation_key("header.fullscreen")
                 .show(ui);
             if clicked(&full) {
-                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                let _ = crate::menus::invoke(app, &ctx, "window.toggleFullScreen", serde_json::Value::Null);
             }
         },
     );

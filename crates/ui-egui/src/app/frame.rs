@@ -89,12 +89,14 @@ impl FilmcraftApp {
         let screen = if self.ui.fullscreen_program { ScreenMode::FullScreen } else { ScreenMode::Standard };
         let title = self.document_title();
         let show_header = self.ui.show_header;
+        // Observe desktop confirmations even while the header is hidden.
+        let fullscreen = panels::keyboard::window_fullscreen(&ctx);
 
         panels::audio_fx_editor::sync(self, &ctx);
         let shown = AppShell::new(WindowKey::main())
             .screen_mode(Bind::given(screen))
             .window_title(title)
-            .title_bar_if(show_header, |_: &FilmcraftApp| None, |ui, cx: &mut BodyCx<'_>, app: &mut FilmcraftApp| header::show(app, ui, cx))
+            .title_bar_if(show_header, |_: &FilmcraftApp| None, |ui, cx: &mut BodyCx<'_>, app: &mut FilmcraftApp| header::show(app, ui, cx, fullscreen))
             .status(
                 show_status_bar,
                 |_: &FilmcraftApp| None,
