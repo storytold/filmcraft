@@ -492,12 +492,12 @@ fn commit_held_view(
     use craft::ui::canvas::{CanvasScrollbars, ViewCommands};
 
     if let Some(mut view) = next {
-        let before_zoom = if held.is_fit() {
+        let (before_zoom, before_center) = if held.is_fit() {
             let mut fitted = view;
             ViewCommands::FitOnScreen.apply(&mut fitted, &held.target(), None, ppp, scheme);
-            zoom::device(&fitted, ppp)
+            (zoom::device(&fitted, ppp), fitted.center)
         } else {
-            held.device_zoom()
+            (held.device_zoom(), held.view().center)
         };
         let next_zoom = zoom::device(&view, ppp);
         let apply = if (next_zoom - before_zoom).abs() > 1e-9 {
@@ -505,8 +505,8 @@ fn commit_held_view(
                 None => false,
                 Some(clamped) => {
                     if (clamped - next_zoom).abs() > 1e-9 {
-                        let center = view.rect.center();
-                        zoom::about(&mut view, center, clamped, false, ppp);
+                        let anchor = monitor_view::gesture_anchor(before_center, before_zoom, &view, next_zoom);
+                        zoom::about(&mut view, anchor, clamped, false, ppp);
                     }
                     true
                 }

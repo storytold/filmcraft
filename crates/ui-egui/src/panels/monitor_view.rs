@@ -69,6 +69,20 @@ pub(crate) fn clamp_gesture_zoom(before: f64, next: f64) -> Option<f64> {
     let clamped = next.clamp(lo, hi);
     ((clamped - before) * (next - before) > 0.0).then_some(clamped)
 }
+
+/// The screen point a zoom gesture held still: the one showing the same document point before (`before_center` at
+/// `before_zoom`) and `after` (at `after_zoom`). It is the pointer for a wheel or pinch zoom, and the middle of the
+/// view for a zoom without one. Always inside the view.
+pub(crate) fn gesture_anchor(
+    before_center: craft::behavior::kurbo::Point,
+    before_zoom: f64,
+    after: &craft::behavior::CanvasView,
+    after_zoom: f64,
+) -> egui::Pos2 {
+    let middle = after.rect.center();
+    let offset = after.map_vec(after.center - before_center) * (before_zoom / (after_zoom - before_zoom)) as f32;
+    if offset.x.is_finite() && offset.y.is_finite() { after.rect.clamp(middle + offset) } else { middle }
+}
 pub(crate) const RES_NAMES: [(&str, PlaybackRes); 6] = [
     ("auto", PlaybackRes::Auto),
     ("full", PlaybackRes::Full),
@@ -734,6 +748,30 @@ mod tests {
         // already at a limit: no change
         assert_eq!(clamp_gesture_zoom(16.0, 17.6), None);
         assert_eq!(clamp_gesture_zoom(0.1, 0.09), None);
+    }
+
+    /// A zoom the 10% floor enlarges further goes on about the pointer, so the point under it stays put.
+    #[test]
+    fn a_clamped_zoom_gesture_keeps_the_point_under_the_pointer() {
+        use craft::behavior::CanvasView;
+        use craft::behavior::canvas::zoom;
+        use craft::behavior::kurbo::Point;
+
+        let rect = egui::Rect::from_min_size(egui::pos2(40.0, 20.0), egui::vec2(400.0, 240.0));
+        let pointer = egui::pos2(110.0, 200.0);
+        for aspect in [1.0, 1.5] {
+            let before = CanvasView::new(rect, Point::new(3840.0, 2160.0), 0.05).aspect(aspect);
+            let under = before.to_doc(pointer);
+            let mut view = before;
+            zoom::about(&mut view, pointer, 0.055, false, 1.0);
+            let anchor = gesture_anchor(before.center, 0.05, &view, 0.055);
+            assert!(anchor.distance(pointer) < 0.1, "{anchor:?}");
+            zoom::about(&mut view, anchor, 0.1, false, 1.0);
+            assert!(under.distance(view.to_doc(pointer)) < 5.0, "half a screen point at most");
+        }
+        // no zoom to work the point out from: the middle
+        let still = CanvasView::new(rect, Point::new(10.0, 10.0), 1.0);
+        assert_eq!(gesture_anchor(still.center, 1.0, &still, 1.0), rect.center());
     }
 
     #[test]
