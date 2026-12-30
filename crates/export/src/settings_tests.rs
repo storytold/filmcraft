@@ -1315,6 +1315,22 @@ fn metadata_and_quicktime_multiplexer() {
     }
 }
 
+/// The creation time in the media header (`mdhd`) of each track, 0 for none. The reader's own
+/// function falls back to the track header (`tkhd`), which would hide a 0 here.
+fn media_creation_times(bytes: &[u8]) -> Vec<u64> {
+    let start = filmcraft_isobmff::open(bytes).unwrap().moov_offset as usize;
+    let size = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    let moov = &bytes[start..start + size];
+    assert_eq!(&moov[4..8], b"moov");
+    let headers = moov.windows(4).enumerate().filter(|(_, kind)| kind == b"mdhd").map(|(at, _)| &moov[at + 4..]);
+    // the version, three bytes of flags, then the time: 64 bits in version 1, else 32
+    let time = |header: &[u8]| match header[0] {
+        1 => u64::from_be_bytes(header[4..12].try_into().unwrap()),
+        _ => u64::from(u32::from_be_bytes(header[4..8].try_into().unwrap())),
+    };
+    headers.map(time).collect()
+}
+
 /// #6194: a given creation time is in the movie and in every track of each kind of MPEG-4 file.
 /// Without one the headers say 0, and the two files are the same but for those times.
 #[test]
@@ -1348,6 +1364,7 @@ fn a_given_creation_time_is_in_the_movie_and_every_track() {
         let (movie, tracks) = times(&dated);
         assert_eq!(movie, made, "{name}");
         assert!(tracks.iter().all(|t| *t == made), "{name}: {tracks:?}");
+        assert_eq!(media_creation_times(&dated), vec![made.unwrap(); tracks.len()], "{name}");
         let (movie, tracks) = times(&undated);
         assert_eq!(movie, None, "{name}");
         assert!(tracks.iter().all(Option::is_none), "{name}: {tracks:?}");
