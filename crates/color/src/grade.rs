@@ -97,6 +97,29 @@ impl GradeSpace {
         }
     }
 
+    /// Rotate the hue of a grading signal by a fraction of a turn, keeping OKLab lightness
+    /// and chroma until gamut clipping. Build the working-space matrices once per grade.
+    pub fn oklch_rotation(self) -> impl Fn([f32; 3], f32) -> [f32; 3] {
+        use craft_color_transform::{REC2020, oklab};
+        let wide = self.is_hdr().then(|| oklab::OkLab::for_space(&REC2020));
+        move |signal, turns| {
+            if turns == 0.0 || (signal[0] == signal[1] && signal[1] == signal[2]) {
+                return signal;
+            }
+            let rgb = self.decode(signal);
+            let [l, a, b] = match &wide {
+                Some(space) => space.from_rgb(rgb),
+                None => oklab::from_linear_srgb(rgb),
+            };
+            let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
+            let rotated = [l, a * cos - b * sin, a * sin + b * cos];
+            self.encode(match &wide {
+                Some(space) => space.to_rgb(rotated),
+                None => oklab::to_linear_srgb(rotated),
+            })
+        }
+    }
+
     /// The signal of a grey of `nits` cd/m² (HDR) — what a nit-scaled slider position means.
     pub fn signal_of_nits(&self, nits: f32) -> f32 {
         let w = nits / REFERENCE_WHITE_NITS as f32;

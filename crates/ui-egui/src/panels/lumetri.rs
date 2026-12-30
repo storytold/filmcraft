@@ -178,6 +178,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 ("luma_vs_sat", tl!("Luma vs Sat")),
                 ("sat_vs_sat", tl!("Sat vs Sat")),
             ] {
+                if id == "hue_vs_hue" {
+                    hue_space(ui, app, &e, (clip, idx), "curve_hue_space", tl!("Hue vs Hue Space"));
+                }
                 craft::ui::display::Text::new(label).shade(craft::ui::display::Shade::Muted).show(ui);
                 curve_graph(ui, app, &e, (id, label, true), (clip, idx));
             }
@@ -231,6 +234,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             param_slider(ui, app, (&e, mt), "hsl_temp", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_sat", tl!("Saturation"), None, (clip, idx));
+            hue_space(ui, app, &e, (clip, idx), "hsl_hue_space", tl!("Hue Shift Space"));
             param_slider(ui, app, (&e, mt), "hsl_hue_shift", tl!("Hue Shift"), Some(Ramp::Hue), (clip, idx));
         });
         grade_section(ui, app, &e, ("Vignette", "vignette_on", "vignette"), clip, |ui, app| {
@@ -303,16 +307,26 @@ fn grade_section(
     }
 }
 
+fn hue_space(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: &EffectInstance, target: (ClipId, usize), id: &str, label: &str) {
+    let current = match effect.param(id).map(|p| &p.value) {
+        Some(ParamValue::Choice(c)) => *c as usize,
+        _ => 0,
+    };
+    choice(ui, app, target, id, label, current, &[tl!("HSL").into(), tl!("OKLCH").into()]);
+}
+
 fn choice(ui: &mut egui::Ui, app: &mut FilmcraftApp, target: (ClipId, usize), id: &str, label: &str, current: usize, labels: &[String]) {
-    use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
     use craft::ui::form::Field;
     use craft::ui::pickers::Select;
 
     let (clip, idx) = target;
     let entries: Vec<_> = labels.iter().enumerate().map(|(i, label)| Entry::new(i, label.clone())).collect();
-    let response =
-        Field::new(label.to_string()).show(ui, |ui, _| Select::new(label.to_string(), Bind::given(current), &entries).placeholder(tl!("None")).show(ui));
+    let response = Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::given(current), &entries).automation_key(format!("lumetri.param.{id}")).placeholder(tl!("None")).show(ui)
+    });
     if let Some(value) = response.inner.and_then(|output| output.value().copied())
+        && value != current
         && let Err(err) = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}))
     {
         app.ui.status = err.to_string();

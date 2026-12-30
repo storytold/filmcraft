@@ -70,6 +70,35 @@ fn lumetri_lut_menus_and_section_switches() {
 }
 
 #[test]
+fn confirming_a_hue_space_with_enter_takes_one_undo() {
+    use egui_kittest::kittest::{By, Queryable};
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace":"Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips":[clip],"effect":"lumetri"}));
+    d.frames(3);
+    d.click("lumetri.section.Basic Correction");
+    d.click("lumetri.section.Curves");
+    let id = "lumetri.param.curve_hue_space";
+    crate::support::reveal_in_panel(&mut d, id);
+    let picker = || By::new().predicate(|node| node.author_id() == Some(id));
+    d.harness.get(picker()).focus();
+    d.frames(3);
+    assert!(d.harness.get(picker()).is_focused());
+    for key in ["Enter", "End", "Enter"] {
+        d.ok("ui.key", json!({"key":key}));
+        d.frames(3);
+    }
+    assert_eq!(d.harness.get(picker()).value().as_deref(), Some("OKLCH"));
+    let params = |d: &mut Driver| lumetri(d, clip)["params"].clone();
+    assert_eq!(params(&mut d)["curve_hue_space"]["value"], "Choice(1)");
+    assert_eq!(params(&mut d)["hsl_hue_space"]["value"], "Choice(0)");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(params(&mut d)["curve_hue_space"]["value"], "Choice(0)");
+}
+
+#[test]
 fn effect_controls_lut_rows_pick_a_lut() {
     // #1123: Input LUT / Look LUT in Effect Controls were a read-only label
     let mut d = Driver::demo();

@@ -694,7 +694,7 @@ pub(crate) fn grade_space(e: &EffectInstance, cx: &FxCtx, white_id: &str) -> Gra
 /// into 0…1 first and back afterwards, so operations defined on 0…1 (LUTs, HSL) keep the
 /// highlights instead of clipping them. SDR signals are clamped as before.
 #[inline]
-fn within_unit(v: [f32; 3], hdr: bool, f: impl Fn([f32; 3]) -> [f32; 3]) -> [f32; 3] {
+fn within_unit(v: [f32; 3], hdr: bool, f: impl FnOnce([f32; 3]) -> [f32; 3]) -> [f32; 3] {
     if !hdr {
         return f(v.map(|q| q.clamp(0.0, 1.0)));
     }
@@ -1498,6 +1498,7 @@ fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     // HDR: curves, wheels and looks span 0 … the curves' HDR Range (cd/m²)
     let gs = grade_space(e, cx, "curves_hdr_range");
     let hdr = gs.is_hdr();
+    let rotate = (hvh.is_some() && choice(e, "curve_hue_space") == 1).then(|| gs.oklch_rotation());
     let sample = |l: &Vec<f32>, x: f32| {
         // above HDR White a curve continues with slope 1 from its end point
         if hdr && x > 1.0 {
@@ -1542,11 +1543,16 @@ fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             v[2] = sample(l, v[2]);
         }
         if hvs.is_some() || hvh.is_some() || hvl.is_some() || lvs.is_some() || svs.is_some() {
+            let mut turns = 0.0;
             v = within_unit(v, hdr, |u| {
                 let mut h = rgb_to_hsl(u[0], u[1], u[2]);
                 let (h0, s0, l0) = (h[0], h[1], h[2]);
                 if let Some(t) = &hvh {
-                    h[0] = (h[0] + (sample(t, h0) - 0.5)).rem_euclid(1.0);
+                    // The graph uses the same source hues in either space. Only the rotation changes.
+                    turns = sample(t, h0) - 0.5;
+                    if rotate.is_none() {
+                        h[0] = (h[0] + turns).rem_euclid(1.0);
+                    }
                 }
                 let mut sm = 1.0;
                 if let Some(t) = &hvs {
@@ -1564,6 +1570,9 @@ fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
                 hsl_to_rgb(h[0], h[1], h[2])
             });
+            if let Some(rotate) = &rotate {
+                v = rotate(v, turns);
+            }
         }
         gs.decode(v)
     });
@@ -1604,6 +1613,7 @@ fn hsl_secondary(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let show_mask = choice(e, "hsl_show_mask");
     let (htemp, htint, hsat, hshift) =
         (f(e, "hsl_temp", cx) / 100.0, f(e, "hsl_tint", cx) / 100.0, f(e, "hsl_sat", cx) / 100.0, f(e, "hsl_hue_shift", cx) / 360.0);
+    let rotate = (hshift != 0.0 && choice(e, "hsl_hue_space") == 1).then(|| gs.oklch_rotation());
     let (denoise, blur) = (f(e, "hsl_denoise", cx).clamp(0.0, 100.0) / 100.0, f(e, "hsl_blur", cx).clamp(0.0, 100.0) / 100.0);
     let (w, h) = (img.w, img.h);
     let unit = |c: [f32; 3]| {
@@ -1647,9 +1657,15 @@ fn hsl_secondary(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             3 => [m, m, m],
             _ => {
                 let mut hh = rgb_to_hsl(u[0], u[1], u[2]);
-                hh[0] = (hh[0] + hshift).rem_euclid(1.0);
+                if rotate.is_none() {
+                    hh[0] = (hh[0] + hshift).rem_euclid(1.0);
+                }
                 hh[1] = (hh[1] * hsat).clamp(0.0, 1.0);
                 let mut c2 = hsl_to_rgb(hh[0], hh[1], hh[2]);
+                if let Some(rotate) = &rotate {
+                    // Undo the HSL normalization first so highlights rotate at their actual light level.
+                    c2 = rotate(c2.map(|q| q * scale), hshift).map(|q| q / scale);
+                }
                 c2[0] *= 1.0 + 0.25 * htemp;
                 c2[2] *= 1.0 - 0.25 * htemp;
                 c2[1] *= 1.0 - 0.2 * htint;

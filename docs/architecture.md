@@ -660,6 +660,12 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   scales their distance from the graded white). Rec. 709 sequences grade exactly as before. HSL
   Secondary ▸ Refine: **Denoise** (median of the key, radius 1–3 px) and **Blur** (Gaussian of the
   key, σ ≤ 20 px), both scaled with the playback resolution.
+- **Hue rotation.** Color Grading ▸ Curves ▸ Hue vs Hue Space (`curve_hue_space`) and HSL Secondary ▸
+  Hue Shift Space (`hsl_hue_space`) independently accept `HSL` (default, including older saves) or
+  `OKLCH` through `effects.setParam`. Curve positions and the secondary key keep their HSL meaning.
+  OKLCH rotates the two chromatic axes of OKLab in linear working light (Rec. 709 or Rec. 2020
+  primaries), keeping lightness and chroma for in-gamut colours before mask blending. Out-of-gamut
+  results are subject to the usual channel clipping.
 - **HDR metadata.** `VideoStreamInfo::hdr` (`HdrMetadata`: ST 2086 mastering luminance, MaxCLL,
   MaxFALL) is read from `mdcv` / `clli` (MP4 / MOV) and Matroska `MasteringMetadata` / `MaxCLL` /
   `MaxFALL`. PQ media tone mapped into an SDR working space uses it as the BT.2390 source peak
