@@ -89,6 +89,46 @@ fn files_of(dir: &Path) -> Vec<Vec<u8>> {
     paths.iter().map(|p| std::fs::read(p).unwrap()).collect()
 }
 
+/// Sets the creation and the modification time in the movie, track and media headers of `boxes`
+/// to 0, and nothing else.
+fn clear_times(mut boxes: &mut [u8]) {
+    while let Some(head) = boxes.first_chunk::<8>() {
+        let kind: [u8; 4] = head[4..].try_into().unwrap();
+        let (header, size) = match u32::from_be_bytes(head[..4].try_into().unwrap()) {
+            1 => (16, u64::from_be_bytes(boxes[8..16].try_into().unwrap()) as usize),
+            size => (8, size as usize),
+        };
+        let (this, rest) = std::mem::take(&mut boxes).split_at_mut(size);
+        let payload = &mut this[header..];
+        match &kind {
+            b"moov" | b"trak" | b"mdia" => clear_times(payload),
+            // the version, three bytes of flags, then the two times: 64 bits each in version 1, else 32
+            b"mvhd" | b"tkhd" | b"mdhd" => {
+                let times = if payload[0] == 1 { 16 } else { 8 };
+                payload[4..4 + times].fill(0);
+            }
+            _ => {}
+        }
+        boxes = rest;
+    }
+}
+
+/// `movie` without the time it was made, the one thing two exports of the same pictures differ in.
+fn undated(movie: &[u8]) -> Vec<u8> {
+    let mut movie = movie.to_vec();
+    clear_times(&mut movie);
+    movie
+}
+
+/// Waits until an export that starts now says another second than `movie` does.
+fn wait_for_another_second(movie: &[u8]) {
+    let made = filmcraft_isobmff::open(movie).unwrap().read_creation_time(movie).unwrap().expect("a dated movie");
+    let now = || web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs();
+    while now() + filmcraft_isobmff::SECONDS_FROM_1904_TO_1970 == made {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn run(movie: &Path, out: &Path) -> Run {
     std::fs::create_dir_all(out).unwrap();
     let (mut s, items, seq) = session_with(&[movie]);
@@ -155,6 +195,7 @@ fn what_is_written_never_comes_from_a_decoder_with_a_tolerance() {
     assert!(filmcraft_codecs::video_decoder_registered(stand_in), "the stand-in is available");
 
     let ours = run(&movie, &root.join("ours"));
+    wait_for_another_second(&ours.export);
     ON.store(true, Ordering::Relaxed);
     let routed = run(&movie, &root.join("routed"));
 
@@ -165,12 +206,13 @@ fn what_is_written_never_comes_from_a_decoder_with_a_tolerance() {
     }
     // and what was written carries our decoder's samples
     let written = [
-        ("the export", routed.export != ours.export),
+        ("the export", undated(&routed.export) != undated(&ours.export)),
         ("the proxy", routed.proxy != ours.proxy),
         ("the render preview", routed.preview != ours.preview),
         ("the exported frame", routed.still != ours.still),
     ];
     let reached: Vec<&str> = written.iter().filter(|(_, differs)| *differs).map(|(what, _)| *what).collect();
     assert!(reached.is_empty(), "a picture of the stand-in reached {reached:?}");
+    assert!(routed.export != ours.export, "each export says the second it started in (#6194)");
     let _ = std::fs::remove_dir_all(&root);
 }
