@@ -1,0 +1,35 @@
+name: Feature request
+description: Suggest an improvement to a FilmCraft workflow.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **All fields below are optional.** A short description of your idea is welcome.
+
+        Please keep each request to one feature. If you can, check for an existing issue first.
+        For usage questions, visit the [community chat](https://discord.gg/artcraft).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem or workflow
+      placeholder: "Optional."
+      description: What are you trying to accomplish, and what gets in the way?
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Requested behavior
+      placeholder: "Optional."
+      description: Describe how the feature would work from the user's point of view.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      placeholder: "Optional."
+      description: What have you tried, and where does it fall short?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      placeholder: "Optional."
+      description: Examples, related issues, or your platform and version can help. Share only material you have permission to publish.

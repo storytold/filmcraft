@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use filmcraft_codecs::{DecodedFrame, VideoDecoder};
 use filmcraft_frame::PixelData;
@@ -13,9 +12,32 @@ use filmcraft_isobmff::SampleEntry;
 /// process-wide: one NVENC test at a time across every module of the binary.
 pub static NVENC_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The parity fixtures: (file, ffmpeg arguments). B-frames everywhere (reordering), a 360-line
-/// picture (coded 368: cropping), two GOPs or more (seeks), and an open-GOP HEVC stream (CRA with
-/// RASL pictures).
+/// AMD AMF's HEVC probe. AMF is compiled on Windows only, while the NVENC tests run on
+/// 64-bit Linux too (#1648), so the Linux build of these tests must not name the module.
+#[cfg(target_os = "windows")]
+pub fn amf_hevc_available() -> bool {
+    filmcraft_platform::amf::hevc_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn amf_hevc_available() -> bool {
+    false
+}
+
+/// AMD AMF's HDR HEVC probe, or false where AMF is not compiled.
+#[cfg(target_os = "windows")]
+pub fn amf_hevc_hdr_available() -> bool {
+    filmcraft_platform::amf::hevc_hdr_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn amf_hevc_hdr_available() -> bool {
+    false
+}
+
+/// The parity fixtures: (file, ffmpeg arguments). The NAL fixtures have B-frames (reordering), a
+/// 360-line picture (coded 368: cropping), two GOPs or more (seeks) and an open-GOP HEVC stream
+/// (CRA with RASL pictures); the VP9 / AV1 fixtures exercise the frame-codec path.
 pub const FIXTURES: &[(&str, &[&str])] = &[
     (
         "h264_high.mp4",
@@ -76,6 +98,56 @@ pub const FIXTURES: &[(&str, &[&str])] = &[
             "yuv420p10le",
         ],
     ),
+    (
+        "av1_main.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t",
+            "-c:v",
+            "libaom-av1",
+            "-strict",
+            "experimental",
+            "-cpu-used",
+            "4",
+            "-row-mt",
+            "1",
+            "-g",
+            "24",
+            "-keyint_min",
+            "24",
+            "-tile-columns",
+            "2",
+            "-tile-rows",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    ),
+    (
+        "vp9_profile0.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t",
+            "-c:v",
+            "libvpx-vp9",
+            "-cpu-used",
+            "4",
+            "-g",
+            "24",
+            "-keyint_min",
+            "24",
+            "-tile-columns",
+            "2",
+            "-tile-rows",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    ),
 ];
 
 pub fn dir() -> PathBuf {
@@ -84,23 +156,22 @@ pub fn dir() -> PathBuf {
 
 /// Generate `name` with `ffmpeg -y -v error <args> <out>` (cached).
 pub fn fixture(ff: &Path, name: &str, args: &[&str]) -> Option<PathBuf> {
-    let out = dir().join(name);
-    filmcraft_testkit::fixtures::generate(&out, |tmp| {
-        let st = Command::new(ff).args(["-y", "-v", "error"]).args(args).arg(tmp).stdin(Stdio::null()).status();
-        match st {
-            Ok(s) if s.success() => true,
-            other => {
-                eprintln!("fixture {name}: ffmpeg failed: {other:?}");
-                false
-            }
-        }
-    })
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(ff, &dir().join(name), args)
 }
 
-/// The fixture by name.
+/// The fixture by name. `av1_main.mp4` falls back to SVT-AV1 when the ffmpeg at hand has no
+/// libaom (Homebrew's may not).
 pub fn named(ff: &Path, name: &str) -> Option<PathBuf> {
     let (_, args) = FIXTURES.iter().find(|f| f.0 == name)?;
-    fixture(ff, name, args)
+    let made = fixture(ff, name, args);
+    if made.is_some() || name != "av1_main.mp4" {
+        return made;
+    }
+    fixture(
+        ff,
+        name,
+        &["-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t", "-c:v", "libsvtav1", "-preset", "8", "-g", "24", "-pix_fmt", "yuv420p"],
+    )
 }
 
 /// A video track's sample entry, samples (decode order) with pts, and sync flags.

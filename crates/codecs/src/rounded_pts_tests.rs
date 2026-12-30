@@ -174,12 +174,48 @@ fn mp4_with_frames_on_the_grid_shows_every_frame_once() {
 
 /// An MP4 at 90 kHz with these sample durations.
 fn mp4_90k(durations: &[u32]) -> Arc<[u8]> {
+    mp4_durations(90_000, durations)
+}
+
+/// An MP4 at timescale `ts` with the given sample durations.
+fn mp4_durations(ts: u32, durations: &[u32]) -> Arc<[u8]> {
     let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
-    let t = w.add_track(TrackConfig::new(SampleEntry::jpeg((BITS * BLOCK) as u16, BLOCK as u16), 90_000)).unwrap();
+    let t = w.add_track(TrackConfig::new(SampleEntry::jpeg((BITS * BLOCK) as u16, BLOCK as u16), ts)).unwrap();
     for (k, &duration) in durations.iter().enumerate() {
         w.write_sample(t, WriteSample { data: &picture(k), duration, composition_offset: 0, is_sync: true }).unwrap();
     }
     w.finish().unwrap().into_inner().into()
+}
+
+/// A clip whose frame times were rounded to whole milliseconds inside a 90 kHz track (#1700). A
+/// 30 fps clip's durations are 2970 and 3060 units in turn, and a 60 fps clip's 1440 and 1530; the
+/// old median reads the first as 30.303 fps and the second as 58.824 fps. Both mean to 3000/1500.
+fn mp4_ms_rounded(rate: FrameRate) -> Arc<[u8]> {
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+    let t = w.add_track(TrackConfig::new(SampleEntry::jpeg((BITS * BLOCK) as u16, BLOCK as u16), 90_000)).unwrap();
+    let n = frame_count(rate);
+    let nominal_scale = i128::from(rate.num) / i128::from(rate.den);
+    let grid = 90_000 / nominal_scale as i64;
+    let stamp = |k: usize| ((2 * k as i64 * grid + 90) / 180) * 90;
+    for k in 0..n {
+        w.write_sample(t, WriteSample { data: &picture(k), duration: (stamp(k + 1) - stamp(k)) as u32, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+/// A phone-style 90 kHz track with whole-millisecond frame times keeps its rate and every frame.
+#[test]
+fn mp4_ms_rounded_frame_times_get_back_to_a_standard_rate() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_30, FrameRate::FPS_60] {
+        let src = crate::open_bytes("synthetic.mov", mp4_ms_rounded(rate)).unwrap();
+        let got = src.info().video.as_ref().map(|v| v.frame_rate);
+        if got != Some(rate) {
+            failures.push(format!("{rate}: reads as {got:?}"));
+        }
+        failures.extend(problems(src.as_ref(), rate).into_iter().map(|p| format!("{rate}: {p}")));
+    }
+    assert!(failures.is_empty(), "mov:\n{}", failures.join("\n"));
 }
 
 /// Files that are not a constant rate gone slightly off its grid keep their own times: whatever is
@@ -231,6 +267,228 @@ fn mp4_variable_rate_and_on_grid_frame_times_stay_put() {
             if got != want {
                 failures.push(format!("{name}: at {t}/90000 s wanted frame {want}, got {got}"));
             }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
+
+/// Asks for every frame at its start, its middle and nine tenths in, expects that frame each time.
+fn inside_frame_problems(src: &dyn MediaSource, rate: FrameRate) -> Vec<String> {
+    let frame = rate.frame_duration().0;
+    let mut wrong = Vec::new();
+    for k in 0..frame_count(rate) {
+        for tenths in [0, 5, 9] {
+            let t = rate.tick_of(k as i64) + Tick(frame / 10 * tenths);
+            let got = index_of(&src.video_frame(FrameRequest::full(t)).unwrap());
+            if got != k {
+                wrong.push(format!("frame {k} + {tenths}/10: got {got}"));
+            }
+        }
+    }
+    wrong
+}
+
+/// An MP4 whose timescale is `per_frame` units per frame of `rate` (an integer rate), every sample
+/// that many units long.
+fn mp4_units_per_frame(rate: FrameRate, per_frame: u32) -> Arc<[u8]> {
+    let ts = (rate.num / rate.den) as u32 * per_frame;
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+    let t = w.add_track(TrackConfig::new(SampleEntry::jpeg((BITS * BLOCK) as u16, BLOCK as u16), ts)).unwrap();
+    for k in 0..frame_count(rate) {
+        w.write_sample(t, WriteSample { data: &picture(k), duration: per_frame, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+/// An MP4 muxed with timescale = frame rate (one unit per frame, as penumbra writes its recordings):
+/// half a unit is half a frame, so rounding to the nearest unit showed the next frame from every
+/// frame's middle on. Two units per frame had the same problem from three quarters in.
+#[test]
+fn mp4_with_a_timescale_of_one_or_two_units_per_frame_finds_the_frame_inside_it() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        for per_frame in [1, 2] {
+            let src = crate::open_bytes("synthetic.mov", mp4_units_per_frame(rate, per_frame)).unwrap();
+            for p in inside_frame_problems(src.as_ref(), rate).into_iter().take(3) {
+                failures.push(format!("{rate}, {per_frame} units per frame: {p}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "mov:\n{}", failures.join("\n"));
+}
+
+/// A Matroska file whose `TimestampScale` is one frame of `rate` in whole nanoseconds, `scale_ns`
+/// (rounded down or up where a frame is no whole number of them).
+fn mkv_scale(rate: FrameRate, scale_ns: u64) -> Arc<[u8]> {
+    let mut spec = TrackSpec::new(TrackKind::Video, "V_MJPEG");
+    spec.video_size = Some((BITS * BLOCK, BLOCK));
+    spec.default_duration_ns = Some(scale_ns);
+    let opts = MuxOptions { timestamp_scale: scale_ns, ..MuxOptions::default() };
+    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], opts).unwrap();
+    for k in 0..frame_count(rate) {
+        let ns = (k as i128 * 1_000_000_000 * rate.den as i128 / rate.num as i128) as i64;
+        w.write_frame(0, ns, true, &picture(k), None).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+/// The same for Matroska with a timestamp unit of one frame: exact at 25 fps, a fraction of a
+/// nanosecond short of or past the frame at 24, 30 and 60 fps.
+#[test]
+fn mkv_with_a_timestamp_unit_of_one_frame_finds_the_frame_inside_it() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        let exact = 1_000_000_000 * rate.den as u64;
+        let floor = exact / rate.num as u64;
+        let ceil = exact.div_ceil(rate.num as u64);
+        for scale_ns in if floor == ceil { vec![floor] } else { vec![floor, ceil] } {
+            let src = crate::open_bytes("synthetic.mkv", mkv_scale(rate, scale_ns)).unwrap();
+            for p in inside_frame_problems(src.as_ref(), rate).into_iter().take(3) {
+                failures.push(format!("{rate}, {scale_ns} ns units: {p}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "mkv:\n{}", failures.join("\n"));
+}
+
+/// A Matroska file with `TimestampScale` `scale_ns` and a frame at each of `starts` (units of it).
+fn mkv_starts(scale_ns: u64, starts: &[i64]) -> Arc<[u8]> {
+    let mut spec = TrackSpec::new(TrackKind::Video, "V_MJPEG");
+    spec.video_size = Some((BITS * BLOCK, BLOCK));
+    let opts = MuxOptions { timestamp_scale: scale_ns, ..MuxOptions::default() };
+    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], opts).unwrap();
+    for (k, &s) in starts.iter().enumerate() {
+        w.write_frame(0, s * scale_ns as i64, true, &picture(k), None).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+/// A coarse unit is no constant rate: at two units a frame (timescale 50, nominal 25 fps), a track
+/// with one sample a unit long has a frame starting between two nominal frames. Moving a request
+/// at that start back to its nominal frame would show the frame before; such a track keeps the
+/// lookup by the nearest unit, in both containers.
+#[test]
+fn variable_rate_track_with_a_coarse_unit_keeps_its_off_grid_frame() {
+    let durations = [2u32, 1, 2, 2, 2, 2, 2, 2];
+    let starts: Vec<i64> = durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect();
+    let sources = [
+        ("mov", crate::open_bytes("synthetic.mov", mp4_durations(50, &durations)).unwrap()),
+        ("mkv", crate::open_bytes("synthetic.mkv", mkv_starts(20_000_000, &starts)).unwrap()),
+    ];
+    let mut failures = Vec::new();
+    for (name, src) in &sources {
+        assert_eq!(src.info().video.as_ref().unwrap().frame_rate, FrameRate::FPS_25, "{name}: nominal rate");
+        // every unit up to the last frame: the last frame starting at or before it
+        for t in 0..=*starts.last().unwrap() {
+            let want = starts.iter().rposition(|&s| s <= t).unwrap();
+            let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 50))).unwrap());
+            if got != want {
+                failures.push(format!("{name}: at {t}/50 s wanted frame {want}, got {got}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// An iPhone-style track (timescale 600, every standard integer rate a whole number of units a
+/// frame) whose clock slips: frames 40–59 start one unit after the grid. With no rounding to blame,
+/// the unit is drift, and each of those frames still shows on its own grid point.
+#[test]
+fn mp4_with_frames_one_unit_after_a_whole_unit_grid_shows_every_frame_once() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        let per_frame = (600 * rate.den / rate.num) as u32;
+        let durations: Vec<u32> = (0..frame_count(rate))
+            .map(|k| match k {
+                39 => per_frame + 1,
+                59 => per_frame - 1,
+                _ => per_frame,
+            })
+            .collect();
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        failures.extend(problems(src.as_ref(), rate).into_iter().map(|p| format!("{rate}: {p}")));
+    }
+    assert!(failures.is_empty(), "mov:\n{}", failures.join("\n"));
+}
+
+/// The same timescale with frames placed a unit after the grid every third frame on purpose: the
+/// offset is never held over a run, so every frame keeps its time and shows from its
+/// own start, not from the grid point.
+#[test]
+fn mp4_with_frames_a_unit_off_a_whole_unit_grid_on_purpose_keeps_their_times() {
+    let mut failures = Vec::new();
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
+        let per_frame = (600 * rate.den / rate.num) as u32;
+        let durations: Vec<u32> = (0..frame_count(rate))
+            .map(|k| match k % 3 {
+                0 => per_frame + 1,
+                1 => per_frame - 1,
+                _ => per_frame,
+            })
+            .collect();
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        let starts: Vec<i64> = durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect();
+        for t in starts.iter().flat_map(|&s| [s, s - 1]).filter(|&s| s >= 0) {
+            let want = starts.iter().rposition(|&s| s <= t).unwrap();
+            let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 600))).unwrap());
+            if got != want {
+                failures.push(format!("{rate}: at {t}/600 s wanted frame {want}, got {got}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
+
+/// A run of frames one unit late at 30 fps over 600, on each side of [`crate::mp4::MIN_SLIP_RUN`]:
+/// one late frame (a 21-unit sample then a 19), and a run one short of the limit, keep their times,
+/// so the frame before shows at the late frame's grid point and the late frame from its own start;
+/// a run of the limit or longer is a slipped clock and every frame shows on its grid point.
+#[test]
+fn mp4_one_unit_offset_snaps_only_when_held_over_a_run() {
+    let min = crate::mp4::MIN_SLIP_RUN;
+    let mut failures = Vec::new();
+    for (run, snapped) in [(1, false), (min - 1, false), (min, true), (100, true)] {
+        let mut durations = vec![20u32; 200];
+        durations[49] = 21;
+        durations[49 + run] = 19;
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+        let starts: Vec<i64> = if snapped {
+            (0..200).map(|k| k * 20).collect()
+        } else {
+            durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect()
+        };
+        let asked = (0..200i64).flat_map(|k| [k * 20, k * 20 + 1]).chain(starts.iter().map(|&s| s - 1)).filter(|&t| t >= 0);
+        for t in asked {
+            let want = starts.iter().rposition(|&s| s <= t).unwrap();
+            let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 600))).unwrap());
+            if got != want {
+                failures.push(format!("run {run}: at {t}/600 s wanted frame {want}, got {got}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
+
+/// A one-unit offset held over [`crate::mp4::MIN_SLIP_RUN`] frames that skip every other grid
+/// point (dropped frames, at 30 fps over 600) is not a run: the points aren't in a row, so the
+/// pictures keep their times and each shows from its own start.
+#[test]
+fn mp4_one_unit_offset_across_dropped_frames_keeps_its_times() {
+    let min = crate::mp4::MIN_SLIP_RUN;
+    // frames 0-49 on the grid, then `min` frames two grid points apart and a unit late, then back
+    let mut durations = vec![20u32; 50];
+    durations[49] = 21;
+    durations.extend(std::iter::repeat_n(40u32, min - 1));
+    durations.push(39);
+    durations.extend(std::iter::repeat_n(20u32, 100));
+    let src = crate::open_bytes("synthetic.mov", mp4_durations(600, &durations)).unwrap();
+    let starts: Vec<i64> = durations.iter().scan(0i64, |t, &d| Some(std::mem::replace(t, *t + i64::from(d)))).collect();
+    let mut failures = Vec::new();
+    for t in starts.iter().flat_map(|&s| [s - 1, s]).filter(|&t| t >= 0) {
+        let want = starts.iter().rposition(|&s| s <= t).unwrap();
+        let got = index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(t, 1, 600))).unwrap());
+        if got != want {
+            failures.push(format!("at {t}/600 s wanted frame {want}, got {got}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));

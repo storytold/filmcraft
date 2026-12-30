@@ -219,6 +219,7 @@ pub fn commands() -> Vec<CommandSpec> {
         enabled: has_seq,
         run,
         journal: true,
+        named: crate::commands::NamedKeys::NONE,
     }]
 }
 

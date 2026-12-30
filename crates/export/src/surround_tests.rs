@@ -49,12 +49,13 @@ fn surround() -> (Arc<Project>, ItemId, SourceMap) {
         audio_streams: vec![AudioStreamInfo { sample_rate: SR, channels: 6, codec: "test".into(), bits_per_sample: Some(32) }],
         container: "test".into(),
         start_timecode: None,
+        drop_frame_timecode: false,
         file_size: None,
     };
     let id = p.add_item(
         "tones51",
         Label::Iris,
-        ItemKind::Media(MediaClip {
+        ItemKind::Media(Box::new(MediaClip {
             media: MediaRef::File { path: "/tones51.wav".into() },
             info: info.clone(),
             interpret: Default::default(),
@@ -63,8 +64,10 @@ fn surround() -> (Arc<Project>, ItemId, SourceMap) {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
-        }),
+            last_read: None,
+        })),
         None,
     );
     let r = FrameRate::FPS_24;
