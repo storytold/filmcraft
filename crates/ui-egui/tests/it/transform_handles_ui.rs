@@ -829,6 +829,24 @@ fn a_double_click_beside_a_graphics_layers_goes_through_it() {
     assert_eq!(double_click(&mut d, 0.78, 0.22), [graphic], "on the flipped shape");
     d.exec("edit.undo", json!({}));
 
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "drop_shadow"}));
+    for (param, value) in [("direction", 90.0), ("distance", 960.0), ("softness", 0.0)] {
+        set(&mut d, "drop_shadow", param, json!(value));
+    }
+    assert_eq!(double_click(&mut d, 0.75, 0.22), [graphic], "on its shadow");
+    assert_eq!(double_click(&mut d, 0.5, 0.22), [video], "between the shape and its shadow");
+    set(&mut d, "drop_shadow", "only", json!(true));
+    assert_eq!(double_click(&mut d, 0.22, 0.22), [video], "where Shadow Only leaves the shape out");
+    let index = d
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .and_then(|sequence| sequence.find_item(ClipId(graphic)))
+        .and_then(|(_, clip)| clip.effects.iter().position(|effect| effect.effect == "drop_shadow"));
+    d.exec("effects.remove", json!({"clip": graphic, "index": index}));
+    d.frames(3);
+
     d.exec("effects.apply", json!({"clips": [graphic], "effect": "corner_pin"}));
     d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_left", "value": [960.0, 540.0]}));
     d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_right", "value": [1920.0, 540.0]}));

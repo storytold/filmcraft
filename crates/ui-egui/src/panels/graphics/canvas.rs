@@ -55,31 +55,81 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
 }
 
 /// Whether clip `it` has a picture at `at` (its own pixels) at media time `mt`: a graphic only where its visible layers
-/// are drawn, any other clip everywhere.
+/// and their shadows are drawn, any other clip everywhere.
 pub(crate) fn shows_at(project: &Project, it: &TrackItem, mt: Tick, at: Vec2) -> bool {
     let Some(ItemKind::Graphic { width, height, .. }) = project.item(it.item).map(|item| &item.kind) else { return true };
-    if !it.effects.iter().filter(|effect| effect.enabled).all(keeps_layers_in_place) {
-        return true;
+    let Some(offsets) = picture_offsets(it, mt) else { return true };
+    let layers = item_layer_specs(it, mt, (*width, *height));
+    offsets.iter().any(|&offset| layers.iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at - offset)))
+}
+
+/// Where the effects of a graphic draw its layers, as offsets from their own place: more than one with Drop Shadow. `None`
+/// when an effect draws anywhere else. Corner Pin counts as keeping them in place, as the callers trace it back, but a
+/// shadow of the pinned picture does not.
+fn picture_offsets(it: &TrackItem, mt: Tick) -> Option<Vec<Vec2>> {
+    const MAX_OFFSETS: usize = 64;
+    let mut offsets = vec![Vec2::default()];
+    let mut pinned = false;
+    for effect in it.effects.iter().filter(|effect| effect.enabled) {
+        pinned |= effect.effect == "corner_pin";
+        if effect.effect == "drop_shadow" && !pinned {
+            let shadow = drop_shadow_offset(effect, mt);
+            let shadows: Vec<_> = offsets.iter().map(|&offset| offset + shadow).collect();
+            if is_on(effect, "only", mt) {
+                offsets.clear();
+            }
+            offsets.extend(shadows);
+        } else if !keeps_layers_in_place(effect, mt) {
+            return None;
+        }
+        if offsets.len() > MAX_OFFSETS {
+            return None;
+        }
     }
-    item_layer_specs(it, mt, (*width, *height)).iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at))
+    Some(offsets)
 }
 
-/// Whether `effect` draws nothing away from a graphic's layers. Corner Pin counts, as its callers trace it back; an
-/// effect that moves the picture, fills the frame or is not known does not.
-fn keeps_layers_in_place(effect: &EffectInstance) -> bool {
+fn drop_shadow_offset(effect: &EffectInstance, mt: Tick) -> Vec2 {
+    let (sin, cos) = effect.f64_at("direction", mt).to_radians().sin_cos();
+    Vec2::new(sin, -cos) * effect.f64_at("distance", mt)
+}
+
+fn is_on(effect: &EffectInstance, param: &str, mt: Tick) -> bool {
+    effect.param(param).and_then(|p| p.value_at(mt).as_bool()).unwrap_or(false)
+}
+
+/// Whether `effect`, with its settings at `mt`, draws nothing away from a graphic's layers. An effect that moves the
+/// picture, fills the frame or is not known does not.
+fn keeps_layers_in_place(effect: &EffectInstance, mt: Tick) -> bool {
     const FOLDERS: [&str; 6] = ["Adjust", "Blur & Sharpen", "Color Correction", "Image Control", "Keying", "Noise & Grain"];
-    is_layer(effect)
-        || matches!(effect.effect.as_str(), "corner_pin" | "crop" | "edge_feather" | "drop_shadow")
-        || find_effect(&effect.effect).is_some_and(|def| def.intrinsic || matches!(def.category, [_, folder] if FOLDERS.contains(folder)))
+    const ALPHA_CHANNEL: f64 = 4.0;
+    match effect.effect.as_str() {
+        "corner_pin" | "edge_feather" => true,
+        "crop" => !is_on(effect, "zoom", mt),
+        "focus_blur" => !is_on(effect, "show", mt),
+        "invert" => effect.param("channel").is_none_or(|p| p.value_at(mt).as_f64() != Some(ALPHA_CHANNEL)),
+        "alpha_adjust" => !["ignore", "invert", "mask_only"].iter().any(|param| is_on(effect, param, mt)),
+        "rounded_crop" => effect.f64_at("border", mt) <= 0.0,
+        id => is_layer(effect) || find_effect(id).is_some_and(|def| def.intrinsic || matches!(def.category, [_, folder] if FOLDERS.contains(folder))),
+    }
 }
 
-/// Whether the text or shape box of a layer, with its background and strokes, covers `at` (graphic pixels).
+/// Whether the text or shape box of a layer, with its background and strokes, or its shadow covers `at` (graphic pixels).
 fn layer_drawn_at(spec: &LayerSpec, at: Vec2) -> bool {
-    let margin = f64::from(drawn_margin(spec));
+    let margin = drawn_margin(spec);
     let [left, top, right, bottom] = layer_local_bounds(spec).map(f64::from);
+    let covers = |p: Vec2, margin: f32| {
+        let margin = f64::from(margin);
+        (left - margin..=right + margin).contains(&p.x) && (top - margin..=bottom + margin).contains(&p.y)
+    };
     layer_matrix(spec).inverse().is_some_and(|m| {
         let p = m.apply(at);
-        (left - margin..=right + margin).contains(&p.x) && (top - margin..=bottom + margin).contains(&p.y)
+        // The outer half of a shadow's blur is too faint to click.
+        let on_shadow = spec.appearance.shadow.as_ref().filter(|shadow| shadow.color[3] > 0.0).is_some_and(|shadow| {
+            let offset = Vec2::new(f64::from(shadow.offset.0), f64::from(shadow.offset.1));
+            covers(p - offset, margin + shadow.size + shadow.blur / 2.0)
+        });
+        covers(p, margin) || on_shadow
     })
 }
 
@@ -123,3 +173,6 @@ pub(super) fn to_canvas(m: &Affine, p: Pos2) -> Vec2 {
 pub(crate) fn unscale(m: &Affine, off: egui::Vec2) -> Vec2 {
     Affine { e: 0.0, f: 0.0, ..*m }.inverse().map(|i| i.apply(Vec2::new(off.x as f64, off.y as f64))).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod picture_offsets_tests;
