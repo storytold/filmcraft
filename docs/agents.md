@@ -133,6 +133,9 @@ value; a choice supplied by name is returned as its numeric option index. An ani
 edit reports the value written at the requested time, rather than the static fallback.
 For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
+In the window, `effectControls.opacity.blend` shows the selected mode. Drag
+`effectControls.divider` to widen or narrow the value column. Choice fields such as
+Blend Mode fill the space up to the row's reset button.
 
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
