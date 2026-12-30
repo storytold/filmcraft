@@ -344,6 +344,33 @@ fn the_quit_prompt_blocks_native_windows() {
     }
 }
 
+#[test]
+fn project_drop_with_a_floating_panel_imports_each_path_once_per_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::new(5);
+    d.float("Info", [1700.0, 120.0, 680.0, 420.0]);
+    let first = dir.path().join("first.png");
+    let second = dir.path().join("second.png");
+    for path in [&first, &second] {
+        image::RgbaImage::from_pixel(64, 36, image::Rgba([40, 140, 220, 255])).save(path).unwrap();
+    }
+    let before = d.app().session.project.items.len();
+    let at = rect(&d.element("panel.Project")).center();
+    // Import again deliberately, this time with both paths reported twice in one batch.
+    for (paths, added) in [(vec![&first], 1), (vec![&first, &second, &first, &second], 3)] {
+        d.pointer(at, None);
+        for path in paths {
+            d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsDrop(path.clone())));
+        }
+        d.frames(1);
+        d.harness.input_mut().dropped_files.clear();
+        d.frames(4);
+        assert_eq!(d.app().session.project.items.len(), before + added, "{}", d.app().ui.status);
+    }
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(d.app().session.project.items.len(), before + 1, "one undo keeps the first drop");
+}
+
 /// Files dropped on a panel in its own OS window import into the bin and place nothing, wherever
 /// the Timeline preference points.
 #[test]
