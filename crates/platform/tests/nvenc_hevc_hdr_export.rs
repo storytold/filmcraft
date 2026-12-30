@@ -5,7 +5,7 @@
 //! our importer reads back as PQ / HLG, 10-bit; whose pixels follow a ProRes HDR export of the same
 //! sequence. SDR stays Main 8-bit BT.709, `settings.sdr` forces it. Its own test binary: the encoder
 //! registry and the counters are process-wide. Skips (SKIPPED) only without a 10-bit HEVC encoder.
-#![cfg(target_os = "windows")]
+#![cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 
 use std::path::Path;
 use std::process::Command;
@@ -36,7 +36,7 @@ fn project(working: WorkingSpace) -> (Arc<Project>, filmcraft_project::ItemId, S
     let clip = p.add_item(
         &info.name.clone(),
         Label::Iris,
-        ItemKind::Media(MediaClip {
+        ItemKind::Media(Box::new(MediaClip {
             media: MediaRef::Generator(g.generator.clone()),
             info,
             interpret: Default::default(),
@@ -45,8 +45,10 @@ fn project(working: WorkingSpace) -> (Arc<Project>, filmcraft_project::ItemId, S
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
-        }),
+            last_read: None,
+        })),
         None,
     );
     let color = ColorPipeline { working, ..ColorPipeline::REC709 };
@@ -146,7 +148,12 @@ fn yuv16(f: &filmcraft_frame::VideoFrame) -> ([Arc<Vec<u16>>; 3], u32) {
 fn hdr_sequences_export_as_main_10() {
     let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     filmcraft_platform::register();
-    assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available(), "HDR H.265 is available iff NVENC can encode Main 10");
+    // The global registry also includes AMD AMF; NVENC-specific checks still skip below without NVENC.
+    // AMF is Windows-only; on Linux the registry's HDR HEVC probe is NVENC's alone.
+    #[cfg(target_os = "windows")]
+    assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available() || filmcraft_platform::amf::hevc_hdr_available());
+    #[cfg(not(target_os = "windows"))]
+    assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available());
     if !hevc_hdr_available() {
         eprintln!("SKIPPED: no NVENC HEVC Main 10 here (hevc: {})", hevc_available());
         return;
@@ -345,11 +352,14 @@ fn the_factory_rejects_mismatched_pictures_and_clamps_hostile_floats() {
     }
     packets += ten.flush().unwrap().len();
     assert_eq!(packets, 4);
-    // the sample entry of the HDR encoder carries colr + mdcv + clli, the SDR one nothing HDR
+    // the sample entry of the HDR encoder carries colr + mdcv + clli, the SDR one nothing HDR:
+    // a BT.709 limited-range colr (every SDR export is tagged since #2142) and no mdcv / clli
     let e = ten.sample_entry();
     let v = e.video.as_ref().unwrap();
     assert!(v.color.is_some() && v.mastering_display.is_some() && v.content_light == Some((0, 0)));
-    assert!(eight.sample_entry().video.as_ref().unwrap().color.is_none());
+    let v8 = eight.sample_entry().video.unwrap();
+    assert!(matches!(v8.color, Some(filmcraft_isobmff::ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false })));
+    assert!(v8.mastering_display.is_none() && v8.content_light.is_none());
     // HLG: colr only
     let Some(Ok(hlg)) = factory(Format::Hevc, w, h, rate, &ExportSettings { signal: ColorSignal::HLG, ..sdr_settings.clone() }) else {
         panic!("an HLG encoder")
