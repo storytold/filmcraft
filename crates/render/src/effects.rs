@@ -336,7 +336,10 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             *img = sh;
         }
         "bevel_alpha" => {
+            let clip_edges = b(e, "clip_edges");
             let th = f(e, "thickness", cx) * cx.px_scale;
+            // Farther samples are already clear. Bound oversized saved values before converting to pixel indices.
+            let th = if clip_edges { th.clamp(0.0, img.w.max(img.h) as f32 + 1.0) } else { th };
             let ang = (f(e, "angle", cx) as f64).to_radians();
             let inten = f(e, "intensity", cx) / 100.0;
             let src = img.clone();
@@ -344,7 +347,10 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let w = img.w;
             img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
                 for x in 0..w {
-                    let a = |dx: f32, dy: f32| src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy)[3];
+                    let a = |dx: f32, dy: f32| {
+                        let (x, y) = (x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                        if clip_edges { src.sample_bilinear(x, y)[3] } else { src.sample_bilinear_clamped(x, y)[3] }
+                    };
                     let gx = a(th, 0.0) - a(-th, 0.0);
                     let gy = a(0.0, th) - a(0.0, -th);
                     let shade = -(gx * lx + gy * ly) * inten;
@@ -1046,6 +1052,39 @@ mod tests {
             env: None,
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+        }
+    }
+
+    #[test]
+    fn bevel_alpha_sees_the_clip_boundary_and_preserves_saved_mattes() {
+        let e = find_effect("bevel_alpha").unwrap().instance();
+        let mut saved = e.clone();
+        saved.params.remove("clip_edges");
+        let mut off = e.clone();
+        off.param_mut("clip_edges").unwrap().value = ParamValue::Bool(false);
+        for scale in [1.0, 0.5] {
+            let context = FxCtx { px_scale: scale, ..cx() };
+            let original = Image::filled(24, 16, [0.25, 0.25, 0.25, 0.5]);
+            let render = |effect: &EffectInstance, source: &Image| {
+                let mut out = source.clone();
+                apply(&mut out, effect, &context);
+                out
+            };
+            let shaded = render(&e, &original);
+            let middle = original.get(12, 8);
+            assert!(shaded.get(0, 8)[0] < middle[0] && shaded.get(23, 8)[0] > middle[0]);
+            assert_eq!(shaded.get(12, 8), middle);
+            assert!(shaded.px.as_chunks::<4>().0.iter().all(|p| p[3] == middle[3]));
+            assert_eq!(render(&saved, &original), original);
+            assert_eq!(render(&off, &original), original);
+
+            // The same edge inside transparent padding shades exactly like the outer boundary.
+            let mut padded = original.clone();
+            for row in padded.px.chunks_exact_mut(24 * 4) {
+                row[..4 * 4].fill(0.0);
+            }
+            assert_eq!(render(&saved, &padded).get(4, 8), shaded.get(0, 8));
+            assert_eq!(render(&e, &padded).get(4, 8), shaded.get(0, 8));
         }
     }
 

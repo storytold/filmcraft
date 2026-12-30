@@ -118,18 +118,17 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
     selected_targets(app, false).0
 }
 
-/// A copy of the shown clip with the controls old gradients lack. Show the new controls on old
-/// gradients without rewriting the saved clip. The first edit stores the parameter through
-/// effects.setParam or toggleAnimation.
+/// Show controls added after an effect was saved, with the values it renders with.
+/// Only the first edit stores the parameter through effects.setParam or toggleAnimation.
 fn shown_clip(it: &TrackItem) -> TrackItem {
     let mut selected = it.clone();
     for e in &mut selected.effects {
-        if e.effect == "vr_color_gradients"
+        if matches!(e.effect.as_str(), "vr_color_gradients" | "bevel_alpha")
             && let Some(def) = e.def()
         {
             for pd in &def.params {
                 if !e.params.contains_key(pd.id) {
-                    e.params.insert(pd.id.to_owned(), filmcraft_project::Param::new(pd.default.clone()));
+                    e.params.insert(pd.id.to_owned(), filmcraft_project::Param::new(e.missing_value(pd).clone()));
                 }
             }
         }

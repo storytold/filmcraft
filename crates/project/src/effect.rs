@@ -297,6 +297,8 @@ impl EffectInstance {
                 _ => &pd.default,
             },
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
+            // Bevel Alpha originally extended the clip's outer pixels instead of bevelling its boundary.
+            ("bevel_alpha", "clip_edges") => &ParamValue::Bool(false),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
@@ -947,6 +949,7 @@ fn build_effects() -> Vec<EffectDef> {
             "Bevel Alpha",
             vfx::OBSOLETE,
             vec![
+                b("clip_edges", "Bevel Clip Edges", true),
                 fs("thickness", "Edge Thickness", 2.0, (0.0, 200.0), (0.0, 10.0), "", 1),
                 ang("angle", "Light Angle", -60.0),
                 col("color", "Light Color", [1.0, 1.0, 1.0, 1.0]),
