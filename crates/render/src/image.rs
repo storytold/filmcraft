@@ -88,13 +88,18 @@ impl Image {
     pub fn sample_bilinear_clamped(&self, x: f32, y: f32) -> [f32; 4] {
         let fx = (x - 0.5).clamp(0.0, self.w as f32 - 1.0);
         let fy = (y - 0.5).clamp(0.0, self.h as f32 - 1.0);
-        let x0 = fx.floor() as usize;
-        let y0 = fy.floor() as usize;
+        // The coordinates are nonnegative and MAX_PIXELS fits in u32. Truncation
+        // gives floor without a separate rounding step or a float-to-u64 conversion.
+        let x0 = fx as u32 as usize;
+        let y0 = fy as u32 as usize;
         let x1 = (x0 + 1).min(self.w - 1);
         let y1 = (y0 + 1).min(self.h - 1);
         let tx = fx - x0 as f32;
         let ty = fy - y0 as f32;
-        let (a, b, c, d) = (self.get(x0, y0), self.get(x1, y0), self.get(x0, y1), self.get(x1, y1));
+        // Load whole RGBA neighbours with one bounds check per pixel.
+        let pixels = self.px.as_chunks::<4>().0;
+        let (top, bottom) = (y0 * self.w, y1 * self.w);
+        let (a, b, c, d) = (pixels[top + x0], pixels[top + x1], pixels[bottom + x0], pixels[bottom + x1]);
         let mut o = [0.0; 4];
         for k in 0..4 {
             let top = a[k] + (b[k] - a[k]) * tx;
@@ -277,4 +282,23 @@ pub(crate) fn alpha_u8(a: f32) -> u8 {
     let x = a.clamp(0.0, 1.0) * 255.0;
     let i = x as i32;
     (i + i32::from(x - i as f32 >= 0.5)) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamped_samples_match_bilinear_at_the_nearest_in_frame_position() {
+        for (w, h) in [(7, 5), (1, 5), (7, 1)] {
+            let px = (0..w * h * 4).map(|i| (i % 23) as f32 / 16.0 - 0.125).collect();
+            let image = Image { w, h, px };
+            for y in [-8.0_f32, 0.5, 1.25, 3.875, 4.5, 9.0] {
+                for x in [-2.0_f32, 0.5, 2.125, 6.25, 6.5, 11.0] {
+                    let expected = image.sample_bilinear(x.clamp(0.5, w as f32 - 0.5), y.clamp(0.5, h as f32 - 0.5));
+                    assert_eq!(image.sample_bilinear_clamped(x, y), expected, "{w}×{h} at ({x}, {y})");
+                }
+            }
+        }
+    }
 }
