@@ -8,7 +8,7 @@ use std::sync::mpsc::channel;
 use crate::support::{Drive, demo_session, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT as _, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::state::Mode;
 use filmcraft_ui_egui::{
