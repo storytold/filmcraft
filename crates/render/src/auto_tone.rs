@@ -1,15 +1,15 @@
-//! Lumetri ▸ Basic Correction ▸ **Auto**: a one-click starting grade for a shot, solved in
-//! Lumetri's own Basic Correction sliders so the result is an ordinary, editable grade.
+//! Color Grading ▸ Basic Correction ▸ **Auto**: a one-click starting grade for a shot, solved in
+//! the effect's own Basic Correction sliders so the result is an ordinary, editable grade.
 //!
 //! The method is deliberately simple and documented, no ML:
 //!
-//! 1. The frame (as Lumetri receives it, after the Input LUT) is downsampled to ≤ 192 px wide.
+//! 1. The frame (as Color Grading receives it, after the Input LUT) is downsampled to ≤ 192 px wide.
 //! 2. **White balance** (optional): grey world over the *near-neutral* pixels only (saturation
 //!    (max − min) / max below 0.25 in linear light, luminance 2 … 90 %, not clipped) — the
 //!    surfaces that should be grey. A shot
 //!    where fewer than 10 % of the pixels are near-neutral (a sunset, an aurora, neon) is a
 //!    coloured scene, not a cast, and keeps its balance. Temperature evens out red and blue, Tint
-//!    brings green to their mean, both through Lumetri's white-balance gains, capped at ±40.
+//!    brings green to their mean, both through the effect's white-balance gains, capped at ±40.
 //! 3. **Exposure** moves the log-average luminance towards 18 % grey, at 50 % strength and within
 //!    ±1.5 stops, so a low-key shot is lifted but not turned into a noon scene.
 //! 4. **Whites / Blacks** stretch the tonal range: the 0.5 % and 99.5 % luminance percentiles of
@@ -28,7 +28,7 @@ use filmcraft_time::Tick;
 use crate::Image;
 use crate::color_match::shrink;
 
-/// The solved Basic Correction values, in Lumetri's slider units.
+/// The solved Basic Correction values, in Color Grading's slider units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AutoTone {
     pub temperature: f32,
@@ -62,12 +62,13 @@ fn percentile(sorted: &[f32], q: f32) -> f32 {
     sorted[i.min(sorted.len() - 1)]
 }
 
-/// Solve Auto for `img` (the clip's picture before its Lumetri, working linear light). `base` is
-/// the clip's Lumetri instance (Input LUT and HDR White are read from it).
-pub fn solve(img: &Image, base: &EffectInstance, working: WorkingSpace, project: Option<&Project>, white_balance: bool) -> Option<AutoTone> {
+/// Solve Auto for `img` (the clip's picture before its Color Grading, working linear light). `base`
+/// is the clip's Color Grading instance: its Input LUT and its HDR White at `t`, the effect-local
+/// time of `img`, are part of the picture the sliders work on. `None` when there is too little
+/// picture to judge.
+pub fn solve(img: &Image, base: &EffectInstance, t: Tick, working: WorkingSpace, project: Option<&Project>, white_balance: bool) -> Option<AutoTone> {
     let img = shrink(img, 192);
-    let white = if base.param("hdr_white").is_some() { base.f64_at("hdr_white", Tick::ZERO) as f32 } else { filmcraft_color::grade::DEFAULT_HDR_WHITE_NITS };
-    let gs = GradeSpace::new(working, white);
+    let gs = GradeSpace::new(working, base.f64_at("hdr_white", t) as f32);
     let hdr = gs.is_hdr();
     let lut = crate::luts::resolve(project, crate::effects::text(base, "input_lut"));
     let px: Vec<[f32; 3]> = img
@@ -79,12 +80,7 @@ pub fn solve(img: &Image, base: &EffectInstance, working: WorkingSpace, project:
         .map(|p| {
             let c = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
             match &lut {
-                Some(l) if hdr => {
-                    let v = gs.encode(c);
-                    let m = v[0].max(v[1]).max(v[2]).max(1.0);
-                    gs.decode(l.apply(v.map(|q| (q / m).max(0.0))).map(|q| q * m))
-                }
-                Some(l) => gs.decode(l.apply(gs.encode(c).map(|q| q.clamp(0.0, 1.0)))),
+                Some(l) => gs.decode(crate::effects::within_unit(gs.encode(c), hdr, |v| l.apply(v))),
                 None => c,
             }
         })
@@ -146,7 +142,7 @@ pub fn solve(img: &Image, base: &EffectInstance, working: WorkingSpace, project:
     if hi - lo > 0.02 {
         let (lo_t, hi_t) = (0.02, 0.98);
         let r = (hi - lo) / (hi_t - lo_t);
-        // Lumetri maps v → (v − b0) / (w0 − b0) with b0 = −blacks·0.15, w0 = 1 − whites·0.15
+        // the effect maps v → (v − b0) / (w0 − b0) with b0 = −blacks·0.15, w0 = 1 − whites·0.15
         let span = 0.15 * MAX_RANGE / 100.0;
         let b0 = (lo - lo_t * r).clamp(0.0, span);
         let w0 = if hdr { 1.0 } else { (b0 + r).clamp(1.0 - span, 1.0) };
@@ -175,6 +171,7 @@ mod tests {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "",
             clip_name: "",
@@ -229,7 +226,7 @@ mod tests {
     #[test]
     fn auto_neutralises_the_cast_lifts_the_exposure_and_stretches_the_range() {
         let img = dull_blue_ramp();
-        let a = solve(&img, &lumetri(), WorkingSpace::Rec709, None, true).unwrap();
+        let a = solve(&img, &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, true).unwrap();
         assert!(a.temperature > 5.0, "a blue cast is warmed: {a:?}");
         assert!(a.exposure > 0.3, "a dim shot is brightened: {a:?}");
         assert!(a.blacks < 0.0 && a.whites > 0.0, "a flat shot is stretched: {a:?}");
@@ -245,7 +242,7 @@ mod tests {
 
     #[test]
     fn white_balance_can_be_left_alone() {
-        let a = solve(&dull_blue_ramp(), &lumetri(), WorkingSpace::Rec709, None, false).unwrap();
+        let a = solve(&dull_blue_ramp(), &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, false).unwrap();
         assert_eq!((a.temperature, a.tint), (0.0, 0.0));
         assert!(a.exposure > 0.3);
     }
@@ -256,7 +253,7 @@ mod tests {
         for p in img.px.as_chunks_mut::<4>().0 {
             p[0] *= 0.2;
         }
-        let a = solve(&img, &lumetri(), WorkingSpace::Rec709, None, true).unwrap();
+        let a = solve(&img, &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, true).unwrap();
         assert!(a.temperature.abs() <= MAX_WB && a.tint.abs() <= MAX_WB, "{a:?}");
     }
 
@@ -272,7 +269,7 @@ mod tests {
                 img.px[i..i + 4].copy_from_slice(&[v, v * 0.35, v * 0.08, 1.0]);
             }
         }
-        let a = solve(&img, &lumetri(), WorkingSpace::Rec709, None, true).unwrap();
+        let a = solve(&img, &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, true).unwrap();
         assert_eq!((a.temperature, a.tint), (0.0, 0.0), "{a:?}");
     }
 
@@ -287,7 +284,7 @@ mod tests {
                 img.px[i..i + 4].copy_from_slice(&[v, v, v, 1.0]);
             }
         }
-        let a = solve(&img, &lumetri(), WorkingSpace::Rec709, None, true).unwrap();
+        let a = solve(&img, &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, true).unwrap();
         assert!(a.blacks <= 0.0 && a.whites >= 0.0, "never compresses: {a:?}");
         assert!(a.temperature.abs() < 1.0 && a.tint.abs() < 1.0, "a neutral frame keeps its balance: {a:?}");
     }
@@ -296,6 +293,6 @@ mod tests {
     #[test]
     fn too_little_picture_solves_nothing() {
         let img = Image::new(3, 3);
-        assert!(solve(&img, &lumetri(), WorkingSpace::Rec709, None, true).is_none());
+        assert!(solve(&img, &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, true).is_none());
     }
 }

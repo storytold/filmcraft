@@ -1,17 +1,18 @@
 //! Colour commands: colour management (`sequence.colorSettings`, `clip.interpretFootage`,
-//! `color.spaces`, `media.colorInfo`), the project LUT library (`lut.*`), Lumetri LUT slots and
+//! `color.spaces`, `media.colorInfo`), the project LUT library (`lut.*`), Color Grading LUT slots and
 //! section switches (`lumetri.*`).
 //!
-//! Lumetri commands address a clip by `clip` (default: the first selected video clip with
-//! Lumetri Color, else the first selected video clip — Lumetri is added if missing).
+//! Color Grading commands address a clip by `clip` (default: the first selected video clip with
+//! Color Grading, else the first selected video clip — Color Grading is added if missing).
 //!
-//! Lumetri Presets (Effects panel): `lumetri.presets` lists them, `lumetri.applyPreset` adds a
-//! Lumetri Color configured as the preset to clips (one undo step), `lumetri.presetThumbnails`
-//! renders a folder's thumbnail grid (our Lumetri on the procedural preview picture) to a PNG.
+//! Color Grading Presets (Effects panel): `lumetri.presets` lists them, `lumetri.applyPreset` adds a
+//! Color Grading configured as the preset to clips (one undo step), `lumetri.presetThumbnails`
+//! renders a folder's thumbnail grid (our Color Grading on the procedural preview picture) to a PNG.
 //!
-//! `lumetri.autoBasic` (Lumetri ▸ Basic Correction ▸ Auto, **Cmd+Alt+L**) solves a starting grade
-//! for each selected video clip — or every picture clip of the sequence with `scope: "sequence"`
-//! — from the clip's own picture (see `filmcraft_render::auto_tone`), in one undo step.
+//! `lumetri.autoBasic` (Clip ▸ Auto Color Correction, **Cmd+Alt+L**, and Color Grading ▸ Basic
+//! Correction ▸ Auto) solves a starting grade for each selected video clip, or for every picture
+//! clip of the sequence with `scope: "sequence"`, from the clip's own picture (see
+//! `filmcraft_render::auto_tone`), in one undo step.
 
 use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
 use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
@@ -24,10 +25,10 @@ type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
 fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal: true }
+    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 fn query(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false }
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false, named: crate::commands::NamedKeys::NONE }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -36,7 +37,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "sequence.colorSettings",
             "Color Management…",
             &["Sequence"],
-            r#"{"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?}"#,
+            r#"{"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"hlgSdr":"ootf"|"bt2446"?}"#,
             has_seq,
             color_settings,
         ),
@@ -49,11 +50,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             interpret,
         ),
         query("color.spaces", "List Colour Spaces", "{}", spaces),
-        query("lumetri.presets", "List Lumetri Presets", r#"{"folder":str?}"#, list_presets),
-        spec("lumetri.applyPreset", "Apply Lumetri Preset", &[], r#"{"name":str,"clips":[id]?}"#, has_seq, apply_preset),
+        query("lumetri.presets", "List Color Grading Presets", r#"{"folder":str?}"#, list_presets),
+        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?}"#, has_seq, apply_preset),
         query(
             "lumetri.presetThumbnails",
-            "Lumetri Preset Thumbnails",
+            "Color Grading Preset Thumbnails",
             r#"{"folder":str?,"names":[str]?,"width":n=160,"columns":n=4,"path":str?}"#,
             preset_thumbnails,
         ),
@@ -85,10 +86,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: auto_basic,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
+        query("lumetri.exportCube", "Export .cube…", r#"{"clip":id?,"path":str,"size":n=33}"#, export_cube),
         spec(
             "lumetri.setSection",
-            "Toggle Lumetri Section",
+            "Toggle Color Grading Section",
             &[],
             r#"{"clip":id?,"section":"basic"|"creative"|"curves"|"wheels"|"hsl"|"vignette","on":bool?}"#,
             has_seq,
@@ -179,7 +182,45 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "bytes": text.len()}))
 }
 
-/// The target clip and the index of its Lumetri effect (applying Lumetri when missing).
+/// `lumetri.exportCube`: the grade of a clip's Color Grading (also the result of `lumetri.applyMatch`)
+/// as a 3D `.cube` LUT: its per-pixel colour pipeline sampled on a `size³` lattice in the sequence's
+/// output encoding, so the table applied to the ungraded frame gives the render. `clip` defaults to
+/// the first selected clip that has Color Grading. The vignette, sharpen and the HSL Secondary denoise
+/// and blur cannot live in a LUT: they are left out and named, with the other effects on the clip,
+/// in `leftOut`. The grade is sampled at the playhead (inside the clip). Nothing in the project
+/// changes.
+fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "lumetri.exportCube";
+    let path = str_p(p, "path").ok_or_else(|| bad(CMD, "need `path`"))?;
+    let size = crate::commands::checked_u32_p(p, "size", CMD)?.unwrap_or(33) as usize;
+    let q = s.active_sequence().ok_or_else(|| bad(CMD, "no active sequence"))?;
+    let has_lumetri = |c: &ClipId| q.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.enabled && e.effect == "lumetri"));
+    let clip = match clip_p(p, "clip") {
+        Some(c) => c,
+        None if p.get("clip").is_some_and(|v| !v.is_null()) => return Err(bad(CMD, "`clip` must be a clip id")),
+        None => s.state.selection.iter().copied().find(has_lumetri).ok_or_else(|| bad(CMD, "select a clip with Color Grading (or pass `clip`)"))?,
+    };
+    let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, format!("no clip {}", clip.0)))?;
+    if !has_lumetri(&clip) {
+        return Err(bad(CMD, "the clip has no enabled Color Grading to export"));
+    }
+    let t = it.effect_time_at(s.playhead().clamp(it.start, (it.end() - filmcraft_time::Tick(1)).max(it.start)));
+    let lumetri: Vec<&filmcraft_project::EffectInstance> = it.effects.iter().filter(|e| e.effect == "lumetri").collect();
+    let title: String = it.name.chars().filter(|c| !c.is_control()).collect();
+    let sample = filmcraft_render::lumetri_cube::sample_lumetri(&lumetri, Some(&s.project), t, q.settings.frame_rate.as_f64(), &q.settings.color, size, &title)
+        .map_err(|e| bad(CMD, e))?;
+    let mut left_out: Vec<String> = sample.left_out.iter().map(|n| n.to_string()).collect();
+    for e in it.effects.iter().filter(|e| e.enabled && e.effect != "lumetri") {
+        if let Some(d) = e.def().filter(|d| !d.intrinsic) {
+            left_out.push(d.name.to_string());
+        }
+    }
+    let text = sample.lut.to_cube();
+    s.services.write_file(path, text.as_bytes()).map_err(|e| bad(CMD, format!("{path}: {e}")))?;
+    Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
+}
+
+/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
 pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
@@ -196,16 +237,16 @@ pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(Cli
         s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))?;
     }
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
-    let idx = seq.find_item(clip).and_then(|(_, it)| it.effects.iter().position(|e| e.effect == "lumetri")).ok_or_else(|| bad(cmd, "no Lumetri"))?;
+    let idx = seq.find_item(clip).and_then(|(_, it)| it.effects.iter().position(|e| e.effect == "lumetri")).ok_or_else(|| bad(cmd, "no Color Grading"))?;
     Ok((clip, idx))
 }
 
-/// Set a Lumetri parameter (inserting it when an older project's instance lacks it).
+/// Set a Color Grading parameter (inserting it when an older project's instance lacks it).
 pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param: &str, v: ParamValue, label: &str) -> Result<()> {
     let param = param.to_string();
     s.edit_sequence(label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let e = it.effects.get_mut(idx).ok_or_else(|| bad("lumetri", "no Lumetri"))?;
+        let e = it.effects.get_mut(idx).ok_or_else(|| bad("lumetri", "no Color Grading"))?;
         e.params.entry(param.clone()).or_insert_with(|| filmcraft_project::Param::new(v.clone())).value = v.clone();
         Ok(())
     })?;
@@ -248,8 +289,20 @@ fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|(_, it)| it.effects.get(idx).and_then(|e| e.param(param)).and_then(|v| v.value.as_bool()))
         .unwrap_or(param != "hsl_on");
     let v = bool_p(p, "on").unwrap_or(!cur);
-    set_lumetri_param(s, clip, idx, param, ParamValue::Bool(v), "Lumetri Section")?;
+    set_lumetri_param(s, clip, idx, param, ParamValue::Bool(v), "Color Grading Section")?;
     Ok(json!({"clip": clip.0, "param": param, "on": v}))
+}
+
+/// The `hlgSdr` parameter of `sequence.colorSettings` and `sequence.settings`: missing or
+/// `null` leaves the conversion unchanged; anything else must name one.
+pub(crate) fn hlg_sdr_param(p: &Value, cmd: &str) -> Result<Option<filmcraft_color::HlgSdr>> {
+    match p.get("hlgSdr") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let h = v.as_str().ok_or_else(|| bad(cmd, "`hlgSdr` must be \"ootf\" or \"bt2446\""))?;
+            filmcraft_color::HlgSdr::parse(h).map(Some).ok_or_else(|| bad(cmd, format!("unknown HLG conversion `{h}`")))
+        }
+    }
 }
 
 fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
@@ -259,8 +312,12 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let (wide, tone) = (bool_p(p, "wideGamut"), bool_p(p, "autoToneMap"));
+    let hlg_sdr = hlg_sdr_param(p, "sequence.colorSettings")?;
     let cur = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
-    let changed = ws.is_some_and(|w| w != cur.working) || wide.is_some_and(|v| v != cur.wide_gamut) || tone.is_some_and(|v| v != cur.auto_tone_map);
+    let changed = ws.is_some_and(|w| w != cur.working)
+        || wide.is_some_and(|v| v != cur.wide_gamut)
+        || tone.is_some_and(|v| v != cur.auto_tone_map)
+        || hlg_sdr.is_some_and(|h| h != cur.hlg_sdr);
     if changed {
         s.edit("Sequence Color Settings", |pr, _| {
             let q = pr.sequence_mut(id).ok_or_else(|| bad("sequence.colorSettings", "no sequence"))?;
@@ -274,12 +331,15 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(v) = tone {
                 c.auto_tone_map = v;
             }
+            if let Some(h) = hlg_sdr {
+                c.hlg_sdr = h;
+            }
             q.settings.working_space = c.working.label().into();
             Ok(())
         })?;
     }
     let c = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
-    Ok(json!({"workingSpace": c.working.id(), "label": c.working.label(), "wideGamut": c.wide_gamut, "autoToneMap": c.auto_tone_map}))
+    Ok(json!({"workingSpace": c.working.id(), "label": c.working.label(), "wideGamut": c.wide_gamut, "autoToneMap": c.auto_tone_map, "hlgSdr": c.hlg_sdr.id()}))
 }
 
 fn has_footage(s: &Session) -> std::result::Result<(), String> {
@@ -287,13 +347,24 @@ fn has_footage(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Media items addressed by `items`, else the Project panel selection, else the media of the
-/// selected timeline clips.
+/// selected timeline clips. A subclip stands for the media its chain of subclips ends in, whose
+/// footage it shows, as in Premiere.
 pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let media = |i: &ItemId| s.project.item(*i).is_some_and(|it| matches!(it.kind, ItemKind::Media(_)));
+    let footage = |i: ItemId| s.project.resolve_media(i).map(|(root, _, _)| root);
+    let unique = |items: Vec<ItemId>| {
+        let mut v: Vec<ItemId> = Vec::with_capacity(items.len());
+        for i in items {
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        v
+    };
     if let Some(a) = p.get("items").and_then(Value::as_array) {
-        return a.iter().filter_map(Value::as_u64).map(ItemId).filter(media).collect();
+        return unique(a.iter().filter_map(Value::as_u64).map(ItemId).filter_map(footage).collect());
     }
-    let mut v: Vec<ItemId> = s.state.project_selection.iter().copied().filter(media).collect();
+    let mut v: Vec<ItemId> = unique(s.state.project_selection.iter().copied().filter_map(footage).collect());
     if v.is_empty()
         && let Some(q) = s.active_sequence()
     {
@@ -380,6 +451,8 @@ fn color_info(s: &mut Session, p: &Value) -> Result<Value> {
         "detected": detected.map(|c| c.id()),
         "detectedLabel": detected.map(|c| c.label()),
         "metadata": m.info.video.as_ref().map(|v| json!({"transfer": format!("{:?}", v.color.transfer), "primaries": format!("{:?}", v.color.primaries), "matrix": format!("{:?}", v.color.matrix), "range": format!("{:?}", v.color.range)})),
+        // Defaulted or approximated metadata, including matrix 10 treated as BT.2020 NCL. Null when unknown.
+        "assumed": m.info.video.as_ref().and_then(|v| v.color_assumed),
         "override": m.interpret.color_space.map(|c| c.id()),
         "effective": effective.map(|c| c.id()),
         "effectiveLabel": effective.map(|c| c.label()),
@@ -405,12 +478,12 @@ fn list_presets(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"folders": filmcraft_render::lumetri_presets::FOLDERS, "presets": v}))
 }
 
-/// Lumetri Presets ▸ apply: a new Lumetri Color configured as the preset on each video clip
-/// (standard effects go before the intrinsic ones, like `effects.apply`).
+/// Color Grading Presets ▸ apply: a new Color Grading configured as the preset on each video clip
+/// (added at the end of the clip's effects, like `effects.apply`).
 fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "lumetri.applyPreset";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
-    let preset = filmcraft_render::lumetri_presets::find(name).ok_or_else(|| bad(cmd, format!("no Lumetri preset `{name}`")))?;
+    let preset = filmcraft_render::lumetri_presets::find(name).ok_or_else(|| bad(cmd, format!("no Color Grading preset `{name}`")))?;
     let clips = crate::commands::clips_p(s, p);
     if clips.is_empty() {
         return Err(bad(cmd, "select clips first"));
@@ -420,8 +493,7 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let mut n = 0;
         for t in q.video_tracks.iter_mut() {
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
-                let pos = it.effects.iter().position(|e| e.def().is_some_and(|d| d.intrinsic)).unwrap_or(it.effects.len());
-                it.effects.insert(pos, inst.clone());
+                it.effects.push(inst.clone());
                 n += 1;
             }
         }
@@ -433,7 +505,7 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"preset": preset.name, "clips": n}))
 }
 
-fn preset_thumbnails(_: &mut Session, p: &Value) -> Result<Value> {
+fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "lumetri.presetThumbnails";
     let presets = presets_of(p);
     if presets.is_empty() {
@@ -441,21 +513,27 @@ fn preset_thumbnails(_: &mut Session, p: &Value) -> Result<Value> {
     }
     let w = p.get("width").and_then(Value::as_u64).unwrap_or(160).clamp(16, 1920) as usize;
     let h = (w * 9 / 16).max(9);
-    let cols = p.get("columns").and_then(Value::as_u64).unwrap_or(4).clamp(1, 32) as usize;
+    // No wider than the presets shown: extra columns are empty cells, and 32 of them at the
+    // largest width made a grid of over a gigabyte for ten thumbnails.
+    let cols = (p.get("columns").and_then(Value::as_u64).unwrap_or(4).clamp(1, 32) as usize).min(presets.len());
     let img = filmcraft_render::lumetri_presets::grid(&presets, cols, w, h);
     let mut out = json!({"presets": presets.iter().map(|x| x.name).collect::<Vec<_>>(), "width": img.w, "height": img.h, "cell": [w, h], "columns": cols});
     if let Some(path) = str_p(p, "path") {
         let png = filmcraft_export::encode_png(img.over_black_rgba8(), img.w as u32, img.h as u32).map_err(|e| bad(cmd, e.to_string()))?;
-        std::fs::write(path, png).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+        // Through the host, like every other export (#379): `std::fs` traps on the web.
+        s.services.write_file(path, &png).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
         out["path"] = json!(path);
     }
     Ok(out)
 }
 
-/// Lumetri ▸ Basic Correction ▸ Auto (see `filmcraft_render::auto_tone`): solve Temperature, Tint,
-/// Exposure, Whites and Blacks for each target clip from its picture at the playhead (or its
-/// middle frame when the playhead is elsewhere), reset Contrast / Highlights / Shadows, and write
-/// them into the clip's Lumetri Color (added when missing) — one undo step for all clips.
+/// Color Grading ▸ Basic Correction ▸ Auto (see `filmcraft_render::auto_tone`): solve Temperature,
+/// Tint, Exposure, Whites and Blacks for each target clip from its picture at the playhead (or its
+/// middle frame when the playhead is elsewhere), reset Contrast, Highlights and Shadows, and write
+/// them into the clip's Color Grading (added when missing), one undo step for all clips.
+///
+/// A value it writes replaces that parameter's keyframes, as Apply Match does. A clip with too
+/// little picture to judge, or whose media is offline, is left as it was.
 fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "lumetri.autoBasic";
     let seq_id = s.state.active_sequence.ok_or_else(|| bad(CMD, "no active sequence"))?;
@@ -465,88 +543,96 @@ fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
         Some("sequence") => true,
         Some(o) => return Err(bad(CMD, format!("unknown scope `{o}` (selection or sequence)"))),
     };
-    let wanted = if whole { Vec::new() } else { crate::commands::clips_p(s, p) };
+    let named = crate::commands::target_clips_p(s, p, CMD)?;
+    if whole && named.is_some() {
+        return Err(bad(CMD, "give either `clips` or `scope: \"sequence\"`, not both"));
+    }
+    let wanted = named.unwrap_or_else(|| s.state.selection.clone());
     let q = s.active_sequence().ok_or_else(|| bad(CMD, "no active sequence"))?;
     // picture clips only: graphics and adjustment layers have nothing of their own to analyse
     let pictured = |it: &filmcraft_project::TrackItem| s.project.source_par(it.item).is_some() && s.project.source_size(it.item).is_some();
-    let targets: Vec<ClipId> =
-        q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| (whole || wanted.contains(&it.id)) && pictured(it)).map(|it| it.id).collect();
+    let targets: Vec<&filmcraft_project::TrackItem> =
+        q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| (whole || wanted.contains(&it.id)) && pictured(it)).collect();
     if targets.is_empty() {
         return Err(bad(CMD, if whole { "the sequence has no video clips" } else { "select video clips first" }));
     }
     let working = q.settings.color.working;
-    let ph = s.playhead();
-    // the clips as Lumetri sees them: their Lumetri switched off
+    let graded = |it: &filmcraft_project::TrackItem| it.effects.iter().position(|e| e.effect == "lumetri");
+    // the shots as Color Grading sees them: each clip with the instance Auto sets switched off
     let mut probe = (*s.project).clone();
     if let Some(pq) = probe.sequence_mut(seq_id) {
-        for t in pq.video_tracks.iter_mut() {
-            for it in t.items.iter_mut().filter(|i| targets.contains(&i.id)) {
-                for e in it.effects.iter_mut().filter(|e| e.effect == "lumetri") {
-                    e.enabled = false;
-                }
+        for it in &targets {
+            if let (Some(i), Some((_, pi))) = (graded(it), pq.find_item_mut(it.id)) {
+                pi.effects[i].enabled = false;
             }
         }
     }
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
-    let fresh = || filmcraft_project::find_effect("lumetri").map(|d| d.instance());
-    let mut solved = Vec::new();
-    for &clip in &targets {
-        let Some((_, it)) = q.find_item(clip) else { continue };
+    let fresh = filmcraft_project::find_effect("lumetri").ok_or_else(|| bad(CMD, "no Color Grading"))?.instance();
+    let ph = s.playhead();
+    // Each clip and the values it gets, rounded as they are stored; None keeps the clip's own.
+    let mut solved: Vec<(ClipId, [(&'static str, Option<f64>); 8])> = Vec::new();
+    for it in targets {
         let t = if it.range().contains(ph) { ph } else { it.start + filmcraft_time::Tick(it.duration.0 / 2) };
-        let Some(base) = it.effects.iter().find(|e| e.effect == "lumetri").cloned().or_else(fresh) else { continue };
-        let Some(img) = filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider) else { continue };
-        // too little picture to judge: that clip is left as it was
-        if let Some(a) = filmcraft_render::auto_tone::solve(&img, &base, working, Some(&s.project), white_balance) {
-            solved.push((clip, a));
+        let Some(img) = filmcraft_render::render_clip(&probe, seq_id, it.id, t, opts, &provider) else { continue };
+        // the offline slate is not the clip's picture
+        if s.project.resolve_media(it.item).is_some_and(|(id, _, _)| s.media.offline_status(id).is_some()) {
+            continue;
         }
+        let base = graded(it).map_or(&fresh, |i| &it.effects[i]);
+        let Some(a) = filmcraft_render::auto_tone::solve(&img, base, it.effect_time_at(t), working, Some(&s.project), white_balance) else { continue };
+        let r1 = |v: f32| (f64::from(v) * 10.0).round() / 10.0;
+        solved.push((
+            it.id,
+            [
+                ("temperature", white_balance.then(|| r1(a.temperature))),
+                ("tint", white_balance.then(|| r1(a.tint))),
+                ("exposure", Some(r1(a.exposure))),
+                ("contrast", Some(0.0)),
+                ("highlights", Some(0.0)),
+                ("shadows", Some(0.0)),
+                // HDR: Auto leaves Whites alone, and the solver's 0 would not say so
+                ("whites", (!working.is_hdr()).then(|| r1(a.whites))),
+                ("blacks", Some(r1(a.blacks))),
+            ],
+        ));
     }
     if solved.is_empty() {
         return Err(bad(CMD, "none of the clips has enough picture to correct"));
     }
-    // HDR working spaces: Auto leaves Whites alone (the solver can't tell "keep" from "0" there)
-    let hdr = filmcraft_color::GradeSpace::new(working, filmcraft_color::grade::DEFAULT_HDR_WHITE_NITS).is_hdr();
     let label = if solved.len() == 1 { "Auto Color Correction".to_string() } else { format!("Auto Color Correction ({} clips)", solved.len()) };
     s.edit_sequence(&label, |q, _, _| {
-        for (clip, a) in &solved {
-            let Some((_, it)) = q.find_item_mut(*clip) else { continue };
-            let idx = match it.effects.iter().position(|e| e.effect == "lumetri") {
-                Some(i) => i,
-                None => {
-                    let Some(inst) = fresh() else { continue };
-                    // standard effects go before the intrinsic ones, like `effects.apply`
-                    let pos = it.effects.iter().position(|e| e.def().is_some_and(|d| d.intrinsic)).unwrap_or(it.effects.len());
-                    it.effects.insert(pos, inst);
-                    pos
-                }
-            };
+        for (clip, values) in &solved {
+            let (_, it) = q.find_item_mut(*clip).ok_or(filmcraft_edit::EditError::NoItem(*clip))?;
+            let idx = graded(it).unwrap_or_else(|| {
+                // at the end of the stack, like `effects.apply`
+                it.effects.push(fresh.clone());
+                it.effects.len() - 1
+            });
             let e = &mut it.effects[idx];
-            let mut values = vec![("exposure", a.exposure), ("contrast", 0.0), ("highlights", 0.0), ("shadows", 0.0), ("blacks", a.blacks)];
-            if !hdr {
-                values.push(("whites", a.whites));
-            }
-            if white_balance {
-                values.extend([("temperature", a.temperature), ("tint", a.tint)]);
-            }
-            for (k, v) in values {
-                let v = ParamValue::Float(((v as f64) * 10.0).round() / 10.0);
+            let written = values.iter().filter_map(|(k, v)| v.map(|v| (*k, ParamValue::Float(v))));
+            for (k, v) in written.chain([("basic_on", ParamValue::Bool(true))]) {
                 let prm = e.params.entry(k.to_string()).or_insert_with(|| filmcraft_project::Param::new(v.clone()));
                 prm.keyframes.clear();
                 prm.value = v;
             }
-            e.params.entry("basic_on".to_string()).or_insert_with(|| filmcraft_project::Param::new(ParamValue::Bool(true))).value = ParamValue::Bool(true);
             e.enabled = true;
         }
         Ok(())
     })?;
     let clips: Vec<Value> = solved
         .iter()
-        .map(|(c, a)| json!({"clip": c.0, "temperature": a.temperature, "tint": a.tint, "exposure": a.exposure, "whites": a.whites, "blacks": a.blacks}))
+        .map(|(c, values)| {
+            let mut o: serde_json::Map<String, Value> = values.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+            o.insert("clip".into(), json!(c.0));
+            Value::Object(o)
+        })
         .collect();
     Ok(json!({"count": clips.len(), "clips": clips}))
 }
 
-/// Lumetri ▸ Color Wheels & Match ▸ Apply Match (see `filmcraft_render::color_match`): match the
+/// Color Grading ▸ Color Wheels & Match ▸ Apply Match (see `filmcraft_render::color_match`): match the
 /// clip at the playhead to the sequence frame at the reference time. Sets the three wheels, their
 /// lightness and Basic saturation in one undo step.
 fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
@@ -561,7 +647,7 @@ fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("lumetri.applyMatch", "the reference frame is inside the clip being matched; pick a frame from another shot"));
     }
     let base = it.effects[idx].clone();
-    // the current shot as Lumetri sees it: the clip with its Lumetri switched off
+    // the current shot as Color Grading sees it: the clip with its Color Grading switched off
     let mut probe = (*s.project).clone();
     if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip)) {
         pi.effects[idx].enabled = false;
@@ -571,7 +657,8 @@ fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
     let current =
         filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
     let reference = filmcraft_render::render_sequence(&s.project, seq_id, reference_t, opts, &provider);
-    let m = filmcraft_render::color_match::solve(&current, &reference, &base, skin);
+    // the grade as the preview shows it at the playhead: keyframed settings (curves) at that time
+    let m = filmcraft_render::color_match::solve(&current, &reference, &base, it.effect_time_at(t), skin);
     let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new(a[0] as f64, a[1] as f64));
     let values = [
         ("wheel_shadows", v2(m.shadows)),
@@ -585,7 +672,7 @@ fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
     ];
     s.edit_sequence("Apply Match", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let e = it.effects.get_mut(idx).ok_or_else(|| bad("lumetri.applyMatch", "no Lumetri"))?;
+        let e = it.effects.get_mut(idx).ok_or_else(|| bad("lumetri.applyMatch", "no Color Grading"))?;
         for (k, v) in &values {
             let prm = e.params.entry(k.to_string()).or_insert_with(|| filmcraft_project::Param::new(v.clone()));
             prm.keyframes.clear();

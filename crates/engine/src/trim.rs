@@ -3,7 +3,10 @@
 //! An edit point is one edge of a clip plus a trim kind. Trim and Ripple act on that edge; Roll acts
 //! on the edge shared with the adjacent clip on the same track. Trimming delegates to the
 //! `timeline.trim` / `timeline.roll` commands so linked partners and sync locks behave the same as
-//! with the mouse.
+//! with the mouse. Linked Selection adds unlocked partner edges to both explicit and nearest-edge
+//! selections. Shift-click toggles the linked group. A roll follows only linked cuts at the same
+//! time, preserving split edits; regular/ripple trims follow the corresponding In or Out edges.
+//! Each linked group is clamped and applied once, including when both partners were selected.
 //!
 //! **Trim Monitor** ([`monitor_info`]): while edit points are selected the Program monitor shows the
 //! outgoing clip's last frame and the incoming clip's first frame, with the Out/In shift counters
@@ -26,6 +29,10 @@ use filmcraft_time::{Tick, TimeRange};
 
 use crate::{EngineError, Result, Session};
 
+/// The id a ripple trim's undo step records in place of a command id (`timeline.trim` runs both
+/// regular and ripple trims). The History panel shows the Ripple tool's icon for it.
+pub const RIPPLE_TRIM_ORIGIN: &str = "timeline.trim.ripple";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrimKind {
@@ -43,6 +50,16 @@ impl TrimKind {
             TrimKind::Ripple => TrimKind::Roll,
             TrimKind::Roll => TrimKind::Trim,
             TrimKind::Trim => TrimKind::Ripple,
+        }
+    }
+
+    /// The id the undo step of a trim of this kind records: `timeline.trim`, a ripple trim's
+    /// [`RIPPLE_TRIM_ORIGIN`] or `timeline.roll`.
+    pub fn history_origin(self) -> &'static str {
+        match self {
+            TrimKind::Trim => "timeline.trim",
+            TrimKind::Ripple => RIPPLE_TRIM_ORIGIN,
+            TrimKind::Roll => "timeline.roll",
         }
     }
 }
@@ -87,6 +104,29 @@ fn kind_p(p: &Value) -> Option<TrimKind> {
     serde_json::from_value(p.get("kind")?.clone()).ok()
 }
 
+/// The edges that the timeline command will edit together. Rolls follow only matching linked
+/// cuts; regular/ripple trims follow the same edge of linked clips, including split edits.
+fn linked_points(s: &Session, ep: EditPoint) -> Vec<EditPoint> {
+    let Some(seq) = s.active_sequence() else { return vec![ep] };
+    let clips = if ep.kind == TrimKind::Roll {
+        let Some((left, right)) = roll_pair(seq, &ep) else { return vec![ep] };
+        crate::commands::linked_roll_pairs(seq, left, right, s.state.linked_selection).into_iter().map(|(l, r)| if ep.out { l } else { r }).collect()
+    } else {
+        crate::commands::with_links(s, &[ep.clip])
+    };
+    clips
+        .into_iter()
+        .filter(|c| *c == ep.clip || seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked)))
+        .map(|clip| EditPoint { clip, ..ep })
+        .collect()
+}
+
+/// Either side of a rolling cut denotes the same edit, even when selected separately.
+fn same_edge(seq: &Sequence, a: &EditPoint, b: &EditPoint) -> bool {
+    (a.clip == b.clip && a.out == b.out)
+        || (a.kind == TrimKind::Roll && b.kind == TrimKind::Roll && roll_pair(seq, a).is_some_and(|p| Some(p) == roll_pair(seq, b)))
+}
+
 /// `trim.selectEditPoint {clip, edge: "in"|"out", kind, add?}`
 pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = p.get("clip").and_then(Value::as_u64).map(ClipId).ok_or_else(|| EngineError::Other("need `clip`".into()))?;
@@ -94,14 +134,17 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = kind_p(p).unwrap_or(TrimKind::Trim);
     s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| EngineError::Other(format!("no clip {}", clip.0)))?;
     let ep = EditPoint { clip, out, kind };
+    let points = linked_points(s, ep);
     if p.get("add").and_then(Value::as_bool).unwrap_or(false) {
-        if let Some(i) = s.state.edit_points.iter().position(|e| e.clip == clip && e.out == out) {
-            s.state.edit_points.remove(i);
-        } else {
-            s.state.edit_points.push(ep);
+        let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let remove = s.state.edit_points.iter().any(|e| same_edge(seq, e, &ep));
+        let mut selected: Vec<_> = s.state.edit_points.iter().copied().filter(|e| !points.iter().any(|p| same_edge(seq, e, p))).collect();
+        if !remove {
+            selected.extend(points);
         }
+        s.state.edit_points = selected;
     } else {
-        s.state.edit_points = vec![ep];
+        s.state.edit_points = points;
     }
     s.state.selection.clear();
     s.state.gap_selection = None;
@@ -125,7 +168,7 @@ pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
     let targeted = s.state.active_sequence.and_then(|id| s.state.targeting.get(&id)).map(|t| t.targeted.clone()).unwrap_or_default();
     let mut points = Vec::new();
     for tr in seq.video_tracks.iter().chain(seq.audio_tracks.iter()) {
-        if !targeted.is_empty() && !targeted.contains(&tr.id) {
+        if tr.locked || (!targeted.is_empty() && !targeted.contains(&tr.id)) {
             continue;
         }
         // nearest edge on this track
@@ -147,11 +190,11 @@ pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         if let Some((_, ep)) = best {
-            // one roll point per edge: skip the partner's mirror of an edge already chosen
-            if kind == TrimKind::Roll && points.iter().any(|e: &EditPoint| roll_pair(seq, e) == roll_pair(seq, &ep)) {
-                continue;
+            for point in linked_points(s, ep) {
+                if !points.iter().any(|e| same_edge(seq, e, &point)) {
+                    points.push(point);
+                }
             }
-            points.push(ep);
         }
     }
     s.state.edit_points = points;
@@ -171,9 +214,7 @@ pub fn toggle_type(s: &mut Session) -> Result<Value> {
 
 /// Trim every selected edit point by `delta` (edit point movement; positive = later).
 fn trim_all(s: &mut Session, delta: Tick) -> Result<Value> {
-    let n0 = s.history.undo.len();
-    let applied = trim_all_raw(s, &|_, _| Some(delta))?;
-    crate::clip_ops::collapse_history(s, n0, "Trim by Frames");
+    let applied = s.one_undo_step("Trim by Frames", |s| trim_all_raw(s, &|_, _| Some(delta)))?;
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
@@ -204,19 +245,32 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
     }
     let pts = s.state.edit_points.clone();
     let mut applied = Vec::new();
+    let mut edited = Vec::new();
     for ep in &pts {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        if edited.iter().any(|e| same_edge(seq, e, ep)) {
+            continue;
+        }
         let Some(delta) = delta_for(seq, ep) else { continue };
-        let r = match ep.kind {
+        // Each timeline command clamps and edits its linked group together. Do not dispatch it
+        // again for the group's other selected edges (which would also ripple later clips twice).
+        let group = linked_points(s, *ep);
+        let (id, params) = match ep.kind {
             TrimKind::Roll => {
                 let Some((l, r)) = roll_pair(seq, ep) else { continue };
-                s.execute("timeline.roll", json!({"left": l.0, "right": r.0, "delta": delta.0, "followLinks": false}))?
+                ("timeline.roll", json!({"left": l.0, "right": r.0, "delta": delta.0}))
             }
-            k => s.execute(
+            k => (
                 "timeline.trim",
                 json!({"clip": ep.clip.0, "edge": if ep.out { "out" } else { "in" }, "mode": if k == TrimKind::Ripple { "ripple" } else { "regular" }, "delta": delta.0}),
-            )?,
+            ),
         };
+        // the step records the trim kind's own id instead of the outer `trim.*` command
+        let outer = s.command_origin.replace(ep.kind.history_origin().to_string());
+        let r = s.execute(id, params);
+        s.command_origin = outer;
+        let r = r?;
+        edited.extend(group);
         applied.push(r.get("delta").cloned().unwrap_or(Value::Null));
     }
     Ok(applied)
@@ -232,9 +286,7 @@ pub fn nudge(s: &mut Session, p: &Value) -> Result<Value> {
 /// `trim.extendToPlayhead`: move each selected edit point to the playhead.
 pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
     let ph = s.playhead();
-    let n0 = s.history.undo.len();
-    let applied = trim_all_raw(s, &|seq, e| edit_time(seq, e).map(|t| ph - t))?;
-    crate::clip_ops::collapse_history(s, n0, "Extend Edit to Playhead");
+    let applied = s.one_undo_step("Extend Edit to Playhead", |s| trim_all_raw(s, &|seq, e| edit_time(seq, e).map(|t| ph - t)))?;
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
@@ -243,6 +295,15 @@ pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
 /// `trim.toPlayhead {side: "previous"|"next", ripple}` (Q/W, ⌥Q/⌥W): remove the material between
 /// the playhead and the previous (Q) or next (W) edit point on the targeted tracks. Ripple variants
 /// extract the range (later material moves left, sync locks respected); the others lift it.
+///
+/// On empty space the ripple variants close the part of the gap on that side of the playhead: Q
+/// from the previous edit, or from the sequence start when the first clip is still to come; W up to
+/// the next edit, and after the last one there is nothing to pull in, so W reports no edit point (as
+/// both do in an empty sequence). Nothing is cut, so they refuse with "no empty space on that side of
+/// the playhead to close", changing nothing, if a clip or caption on a track that would move lies
+/// inside that range. That includes a playhead on a clip's edge, where the nearest edit on the clip's
+/// side is its far end: Q at a clip's end or W at its start would delete it. The lift variants
+/// (⌥Q/⌥W) have nothing to lift on empty space and still need a clip under the playhead.
 pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let next = p.get("side").and_then(Value::as_str) == Some("next");
     let ripple = p.get("ripple").and_then(Value::as_bool).unwrap_or(true);
@@ -254,30 +315,58 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = crate::commands::with_links(s, &s.state.selection);
     let selected: Vec<TrackId> =
         seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| !t.locked && under(t, &|c| sel.contains(&c))).map(|t| t.id).collect();
-    let tracks = if selected.is_empty() {
+    let mut tracks: Vec<TrackId> = if selected.is_empty() {
         let targeted = s.targeting().targeted;
         seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| targeted.contains(&t.id) && !t.locked && under(t, &|_| true)).map(|t| t.id).collect()
     } else {
         selected
     };
-    if tracks.is_empty() {
-        return Err(EngineError::Other("no clip under the playhead on the targeted tracks".into()));
+    let in_gap = tracks.is_empty();
+    if in_gap {
+        if ripple {
+            let targeted = s.targeting().targeted;
+            tracks = seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| targeted.contains(&t.id) && !t.locked).map(|t| t.id).collect();
+        }
+        if tracks.is_empty() {
+            return Err(EngineError::Other("no clip under the playhead on the targeted tracks".into()));
+        }
     }
     // nearest edit point on those tracks
-    let edits =
-        seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| tracks.contains(&t.id)).flat_map(|t| t.items.iter().flat_map(|i| [i.start, i.end()]));
-    let edge = if next { edits.filter(|e| *e > ph).min() } else { edits.filter(|e| *e < ph).max() };
+    let edits: Vec<Tick> = seq
+        .video_tracks
+        .iter()
+        .chain(seq.audio_tracks.iter())
+        .filter(|t| tracks.contains(&t.id))
+        .flat_map(|t| t.items.iter().flat_map(|i| [i.start, i.end()]))
+        .collect();
+    let edge = if next { edits.iter().filter(|e| **e > ph).min() } else { edits.iter().filter(|e| **e < ph).max() }.copied();
+    // a gap before the first clip reaches back to the start of the sequence
+    let before_first = in_gap && !next && edge.is_none() && ph > Tick::ZERO && !edits.is_empty();
+    let edge = if before_first { Some(Tick::ZERO) } else { edge };
     let edge = edge.ok_or_else(|| EngineError::Other("no edit point".into()))?;
     let range = if next { TimeRange::from_bounds(ph, edge) } else { TimeRange::from_bounds(edge, ph) };
+    if in_gap {
+        let overlaps = |start: Tick, end: Tick| start < range.end() && range.start < end;
+        let moving = |t: &&filmcraft_project::Track| !t.locked && (tracks.contains(&t.id) || t.sync_lock);
+        let clip_inside = seq.all_tracks().filter(moving).any(|t| t.items.iter().any(|i| overlaps(i.start, i.end())));
+        let caption_inside = seq.caption_tracks.iter().filter(|c| !c.locked && c.sync_lock).any(|c| c.captions.iter().any(|i| overlaps(i.start, i.end())));
+        if clip_inside || caption_inside {
+            return Err(EngineError::Other("no empty space on that side of the playhead to close".into()));
+        }
+    }
     let label = match (next, ripple) {
         (true, true) => "Ripple Trim Next Edit to Playhead",
         (false, true) => "Ripple Trim Previous Edit to Playhead",
         (true, false) => "Trim Next Edit to Playhead",
         (false, false) => "Trim Previous Edit to Playhead",
     };
-    s.edit_sequence(label, |q, ctx, _| {
+    s.edit_sequence(label, |q, ctx, st| {
         if ripple {
             filmcraft_edit::extract(q, &tracks, range, ctx);
+            // as Extract does: later markers move back, markers in the removed range go
+            if st.ripple_sequence_markers {
+                crate::sequence_tools::ripple_markers(&mut q.markers, range.end(), Tick::ZERO - range.duration);
+            }
         } else {
             filmcraft_edit::lift(q, &tracks, range, ctx);
         }
@@ -293,7 +382,7 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
 // ------------------------------------------------------------------ Trim Monitor
 
 /// One side of the Trim Monitor: the clip and the frame shown for it.
-fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: bool) -> Option<Value> {
+pub(crate) fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: bool) -> Option<Value> {
     let (tid, it) = seq.find_item(clip)?;
     let rate = seq.settings.frame_rate;
     let fd = rate.frame_duration();
@@ -303,7 +392,8 @@ fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: bool) -> Optio
     let tracks = seq.tracks(track.kind);
     let idx = tracks.iter().position(|x| x.id == tid).unwrap_or(0) + 1;
     let track_name = format!("{}{idx}", if track.kind == TrackKind::Video { "V" } else { "A" });
-    let item_rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(rate);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let item_rate = s.project.item_rate(it.item);
     Some(json!({
         "clip": it.id.0, "item": it.item.0, "name": it.name, "track": track_name, "video": track.kind == TrackKind::Video,
         "time": t.0, "mediaTime": media_time.0, "mediaFrame": item_rate.frame_at(media_time),
@@ -346,8 +436,11 @@ pub fn monitor_info(s: &Session) -> Value {
 /// `trim.applyDefaultTransition` (Apply Default Transitions to Selection, Trim Monitor button): the
 /// default video/audio transition at every selected edit point.
 pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
+    s.one_undo_step("Apply Default Transitions", apply_transitions)
+}
+
+fn apply_transitions(s: &mut Session) -> Result<Value> {
     let pts = s.state.edit_points.clone();
-    let n0 = s.history.undo.len();
     let mut ids = Vec::new();
     for ep in &pts {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -361,7 +454,6 @@ pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no transition could be applied at the selected edit points".into()));
     }
-    crate::clip_ops::collapse_history(s, n0, "Apply Default Transitions");
     Ok(json!({"transitions": ids}))
 }
 
@@ -559,12 +651,14 @@ pub fn commit(s: &mut Session) -> Value {
         s.state.trim_shift = d.shift_before;
         return json!({"committed": false, "offsetFrames": 0});
     }
-    let label = match s.state.edit_points.first().map(|e| e.kind) {
-        Some(TrimKind::Roll) => "Dynamic Rolling Edit",
-        Some(TrimKind::Ripple) => "Dynamic Ripple Trim",
-        _ => "Dynamic Trim",
+    let kind = s.state.edit_points.first().map_or(TrimKind::Trim, |e| e.kind);
+    let label = match kind {
+        TrimKind::Roll => "Dynamic Rolling Edit",
+        TrimKind::Ripple => "Dynamic Ripple Trim",
+        TrimKind::Trim => "Dynamic Trim",
     };
-    s.history.undo.push((label.to_string(), d.before));
+    // the step records the trim kind's id, whichever command commits it
+    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string()), None));
     if s.history.undo.len() > s.history.limit {
         s.history.undo.remove(0);
     }
