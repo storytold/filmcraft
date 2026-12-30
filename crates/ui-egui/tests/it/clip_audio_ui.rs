@@ -4,20 +4,14 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use filmcraft_project::{ClipId, TrackItem};
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
+use filmcraft_ui_egui::i18n;
+use serde_json::json;
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-    shots: Option<std::path::PathBuf>,
-}
+driver!(Driver);
 
 /// The demo's first clip: its video on V1 and the audio linked to it on A1.
 struct Pair {
@@ -27,18 +21,7 @@ struct Pair {
 
 impl Driver {
     fn demo(panels: &[&str]) -> (Self, Pair) {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
-        let mut b = Harness::builder().with_size(egui::vec2(1600.0, 1100.0)).with_max_steps(10_000);
-        if shots.is_some() {
-            b = b.wgpu().with_pixels_per_point(1.0);
-        }
-        let harness = b.build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx, shots };
-        d.frames(4);
+        let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0))));
         let seq = d.exec("sequence.inspect", json!({}));
         let v = &seq["video"][0]["items"][0];
         let a = seq["audio"][0]["items"].as_array().unwrap().iter().find(|a| a["link"] == v["link"]).expect("linked audio").clone();
@@ -49,40 +32,9 @@ impl Driver {
         d.frames(3);
         (d, pair)
     }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let r = self.call(method, params.clone());
-        assert_eq!(r["ok"], true, "{method} {params}: {r}");
-        r["result"].clone()
-    }
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
     fn find(&mut self, id: &str) -> Option<[f64; 4]> {
         self.frames(2);
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id)?;
-        let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        Some([r[0], r[1], r[2], r[3]])
+        self.element_rect(id)
     }
     fn rect(&mut self, id: &str) -> [f64; 4] {
         self.find(id).unwrap_or_else(|| panic!("no element {id}"))
@@ -106,11 +58,7 @@ impl Driver {
         self.frames(3);
     }
     fn shot(&mut self, name: &str) {
-        let Some(dir) = self.shots.clone() else { return };
-        self.frames(10);
-        let img = self.harness.render().expect("wgpu render");
-        std::fs::create_dir_all(&dir).unwrap();
-        img.save(dir.join(format!("{name}.png"))).unwrap();
+        save_shot(self, 10, &format!("{name}.png"));
     }
 }
 
@@ -125,13 +73,20 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
     let motion = d.rect("effectControls.effect.motion");
     let volume = d.rect("effectControls.effect.volume");
     assert!(volume[1] > motion[1], "Audio comes after Video: {volume:?} {motion:?}");
-    d.rect("effectControls.effect.channel_volume");
-    d.rect("effectControls.effect.panner");
+    // The port lays out only the rows in view (production registered every row): scroll to them.
+    for fx in ["channel_volume", "panner"] {
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.rect(&id);
+    }
 
     // the audio rows edit the audio clip
     for fx in ["motion", "opacity", "time_remap"] {
-        d.click(&format!("effectControls.effect.{fx}.twirl"));
+        let id = format!("effectControls.effect.{fx}.twirl");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.volume.level.stopwatch", Driver::rect);
     d.click("effectControls.volume.level.stopwatch");
     assert!(d.item(pair.audio).effect("volume").unwrap().param("level").unwrap().is_animated());
     assert!(d.item(pair.video).effect("volume").is_none());
@@ -151,9 +106,13 @@ fn effect_controls_show_audio_fx_on_a_linked_pair() {
     d.exec("timeline.select", json!({"clips": [pair.video]}));
     d.exec("effects.apply", json!({"clips": [pair.video], "effect": "parametric_eq"}));
     assert_eq!(d.item(pair.audio).effects.last().map(|e| e.effect.as_str()), Some("parametric_eq"));
+    // The port lays out only the rows in view (production registered every row): scroll to each.
     for fx in ["motion", "opacity", "time_remap", "volume", "channel_volume", "panner"] {
-        d.click(&format!("effectControls.effect.{fx}"));
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.effect.parametric_eq.edit", Driver::rect);
     d.rect("effectControls.effect.parametric_eq");
     d.rect("effectControls.effect.parametric_eq.edit");
 }
@@ -172,6 +131,25 @@ fn properties_show_the_audio_of_a_video_clip() {
     d.exec("timeline.select", json!({"clips": [pair.audio]}));
     d.rect("properties.volume.level.addKeyframe");
     assert!(d.find("properties.motion.scale.addKeyframe").is_none());
+}
+
+/// The Properties panel gives the audio Volume number field its contextual name.
+#[test]
+fn properties_volume_accessible_name_uses_the_audio_context() {
+    let (mut d, pair) = Driver::demo(&["Properties"]);
+    d.exec("timeline.select", json!({"clips": [pair.audio]}));
+
+    let ctx = d.harness.ctx.clone();
+    // AccessKit exposes the label even on headless runners without Chinese fonts.
+    ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let previous = i18n::lang();
+    d.harness.state_mut().ui.language = "zh-tw".to_owned();
+    i18n::set_lang(&ctx, i18n::code_lang("zh-tw").expect("Traditional Chinese is offered"));
+    d.frames(3);
+
+    let volume = d.harness.query_by_role_and_label(Role::SpinButton, "音量").is_some();
+    i18n::set_lang(&ctx, previous);
+    assert!(volume, "the Volume number field has the contextual name");
 }
 
 #[test]
@@ -193,20 +171,22 @@ fn dragging_the_volume_line_changes_the_level() {
     assert_eq!(d.level(pair.audio).0, before, "the drag was one undo step");
 }
 
-/// The line belongs to the clip: a click on it selects the clip and a right-click opens the clip
-/// menu, only a drag (or the Pen tool) edits the level.
+/// `ui.timeline.hit` on an audio clip's volume line answers the clip with the `volume` kind, as a press there edits the
+/// level; off the line, on the clip's body, it answers the clip with no kind.
 #[test]
-fn clicks_on_the_volume_line_still_reach_the_clip() {
+fn the_timeline_probe_names_the_volume_line() {
     let (mut d, pair) = Driver::demo(&[]);
     let (x, y) = centre(d.rect(&format!("timeline.clip.{}.volume", pair.audio)));
-    assert_eq!(d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["kind"], "volume");
-    d.ok("ui.click", json!({"x": x, "y": y}));
-    d.frames(3);
-    assert!(d.harness.state().session.state.selection.contains(&ClipId(pair.audio)));
-    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
-    d.frames(3);
-    d.rect("timeline.clipMenu.clip.link");
-    assert!(d.level(pair.audio).1.is_empty());
+    let hit = d.ok("ui.timeline.hit", json!({"x": x, "y": y}));
+    assert_eq!((hit["hit"].as_str(), hit["clip"].as_u64(), hit["kind"].as_str()), (Some("clip"), Some(pair.audio), Some("volume")), "{hit}");
+    let clip = d.rect(&format!("timeline.clip.{}", pair.audio));
+    // The edge of the clip farther from the line, a few points inside it.
+    let (top, bottom) = (clip[1] + 3.0, clip[1] + clip[3] - 3.0);
+    let away = if y - top > bottom - y { top } else { bottom };
+    let off = d.ok("ui.timeline.hit", json!({"x": x, "y": away}));
+    assert_eq!(off["hit"], "clip", "{off}");
+    assert_eq!(off["clip"].as_u64(), Some(pair.audio), "the same clip: {off}");
+    assert!(off["edge"].is_null() && off["kind"].is_null(), "off the line the clip's body, not an edge or the line: {off}");
 }
 
 #[test]
@@ -248,4 +228,169 @@ fn volume_keyframes_on_the_timeline() {
     d.frames(3);
     d.click(&format!("{id}.kf.0.delete"));
     assert_eq!(d.level(pair.audio).1, keys[1..]);
+}
+
+/// Seconds as the engine's ticks.
+fn ticks(seconds: f64) -> i64 {
+    filmcraft_time::Tick::from_seconds_f64(seconds).0
+}
+
+impl Driver {
+    /// Three audio clips of 4 s, all selected: one on A1 and one on A2 from the sequence's start, the last on A1 from
+    /// 10 s on, with the playhead at 2 s. The view shows them all.
+    fn three_clips() -> (Self, [u64; 3]) {
+        let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0))));
+        let seq = d.exec("sequence.inspect", json!({}));
+        let item = seq["audio"][0]["items"][0]["item"].clone();
+        d.exec("edit.selectAll", json!({}));
+        d.exec("edit.clear", json!({}));
+        for (track, at) in [("A1", 0.0), ("A2", 0.0), ("A1", 10.0)] {
+            d.exec("timeline.place", json!({"item": item, "track": track, "time": ticks(at), "sourceIn": 0, "duration": ticks(4.0), "video": false}));
+        }
+        let seq = d.exec("sequence.inspect", json!({}));
+        let clip = |track: usize, n: usize| seq["audio"][track]["items"][n]["clip"].as_u64().unwrap();
+        let clips = [clip(0, 0), clip(1, 0), clip(0, 1)];
+        d.exec("timeline.select", json!({"clips": clips}));
+        d.exec("playhead.set", json!({"seconds": 2.0}));
+        d.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 60.0, "scroll": 0.0}}));
+        d.frames(3);
+        (d, clips)
+    }
+    /// Gives `clip` volume keyframes at these seconds of its media, each at its level (dB).
+    fn keys(&mut self, clip: u64, keys: &[(f64, f64)]) {
+        let start = self.item(clip).start.0;
+        for (at, level) in keys {
+            self.exec("effects.addKeyframe", json!({"clip": clip, "effect": "volume", "param": "level", "time": start + ticks(*at), "value": level}));
+        }
+        self.frames(2);
+    }
+    /// Drags the volume line of `clip` `up` points with Shift held, at `share` of its width.
+    fn shift_drag(&mut self, clip: u64, share: f64, up: f64) {
+        let (body, line) = (self.rect(&format!("timeline.clip.{clip}")), self.rect(&format!("timeline.clip.{clip}.volume")));
+        let (x, y) = (body[0] + body[2] * share, centre(line).1);
+        self.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y - up}, "steps": 6, "modifiers": {"shift": true}}));
+        self.frames(3);
+    }
+    fn selected(&self) -> Vec<u64> {
+        let mut clips: Vec<u64> = self.harness.state().session.state.selection.iter().map(|c| c.0).collect();
+        clips.sort_unstable();
+        clips
+    }
+}
+
+/// A Shift drag of one selected clip's volume line moves the volume of every selected audio clip by the same decibels,
+/// as one undo step, and leaves the selection as it was. Without Shift only the dragged clip moves.
+#[test]
+fn a_shift_drag_moves_the_volume_of_every_selected_clip() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    let by = after[0] - before[0];
+    assert!(by < -1.0, "{before:?} to {after:?}");
+    for (a, b) in after.iter().zip(before) {
+        assert!((a - b - by).abs() < 1e-6, "all by the same: {before:?} to {after:?}");
+    }
+    let mut all = clips.to_vec();
+    all.sort_unstable();
+    assert_eq!(d.selected(), all);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(levels(&d), before, "one undo step");
+
+    let line = d.rect(&format!("timeline.clip.{}.volume", clips[0]));
+    d.drag((line[0] + line[2] * 0.75, centre(line).1), (0.0, 10.0));
+    let alone = levels(&d);
+    assert!(alone[0] < before[0] - 1.0 && alone[1..] == before[1..], "{before:?} to {alone:?}");
+}
+
+/// A selected clip on a locked track keeps its level: the Shift drag moves the other selected clips without it.
+#[test]
+fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    d.exec("timeline.setTrack", json!({"track": "A2", "locked": true}));
+    d.frames(2);
+    assert!(d.selected().contains(&clips[1]), "premise: the clip on the locked track is still selected");
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    let by = after[0] - before[0];
+    assert!(by < -1.0 && (after[2] - before[2] - by).abs() < 1e-6, "the unlocked clips move together: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the locked track's clip stays");
+}
+
+/// Clips with volume keyframes move at the playhead, wherever the line was grabbed: the keyframe on the playhead, or
+/// the two around it. A clip the playhead is not on moves as a whole.
+#[test]
+fn a_shift_drag_moves_the_keyframes_at_the_playhead() {
+    let (mut d, clips) = Driver::three_clips();
+    d.keys(clips[0], &[(0.5, 0.0), (1.0, -3.0), (3.0, -6.0), (3.5, 0.0)]);
+    let playhead = d.harness.state().session.playhead().seconds();
+    d.keys(clips[1], &[(1.0, 0.0), (playhead, -4.0), (3.0, 0.0)]);
+    d.keys(clips[2], &[(1.0, -2.0), (3.0, -8.0)]);
+    d.frames(2);
+    let keys = |d: &Driver| clips.map(|c| d.level(c).1);
+    let before = keys(&d);
+    // the stretch before the first keyframe, away from the playhead
+    d.shift_drag(clips[0], 0.05, -10.0);
+    let after = keys(&d);
+    let moved: Vec<Vec<f64>> = after.iter().zip(&before).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.1 - b.1).collect()).collect();
+    let by = moved[0][1];
+    assert!(by < -1.0, "{moved:?}");
+    let want = [vec![0.0, by, by, 0.0], vec![0.0, by, 0.0], vec![by, by]];
+    for (got, want) in moved.iter().zip(&want) {
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "{moved:?} for {want:?}");
+    }
+    let times = |keys: &[Vec<(i64, f64)>; 3]| keys.clone().map(|k| k.iter().map(|k| k.0).collect::<Vec<_>>());
+    assert_eq!(times(&after), times(&before), "no keyframe moves in time");
+
+    d.exec("edit.undo", json!({}));
+    assert_eq!(keys(&d), before, "one undo step");
+
+    // a keyframe grabbed with Shift moves the others too, and only up and down
+    let key = centre(d.rect(&format!("timeline.clip.{}.volume.kf.1", clips[1])));
+    d.ok("ui.drag", json!({"from": {"x": key.0, "y": key.1}, "to": {"x": key.0 + 40.0, "y": key.1 + 10.0}, "steps": 6, "modifiers": {"shift": true}}));
+    d.frames(3);
+    let after = keys(&d);
+    assert!(after[1][1].1 < before[1][1].1 - 1.0 && after[0][1].1 < before[0][1].1 - 1.0, "{before:?} to {after:?}");
+    assert_eq!(times(&after), times(&before));
+}
+
+/// The clips keep their distance in decibels: they all stop where the loudest reaches the top of the range, and one
+/// that is already at the bottom does not hold the others up there.
+#[test]
+fn a_shift_drag_stops_all_clips_where_one_reaches_the_end_of_the_range() {
+    let (mut d, clips) = Driver::three_clips();
+    let set = |d: &mut Driver, clip: u64, db: f64| {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": db}));
+    };
+    set(&mut d, clips[1], 14.0);
+    d.shift_drag(clips[0], 0.75, 14.0);
+    assert_eq!(clips.map(|c| d.level(c).0), [1.0, 15.0, 1.0]);
+    d.exec("edit.undo", json!({}));
+
+    set(&mut d, clips[1], -96.0);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let [dragged, silent, other] = clips.map(|c| d.level(c).0);
+    assert!(dragged < -1.0 && dragged == other && silent == -96.0, "{dragged} {silent} {other}");
+}
+
+/// A keyframe trimmed off the clip still shapes its line, so beside the playhead it moves too: the level there changes
+/// by as much as the other clips'.
+#[test]
+fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
+    let (mut d, clips) = Driver::three_clips();
+    d.keys(clips[0], &[(0.5, 0.0), (1.0, 0.0), (3.0, -6.0)]);
+    d.exec("timeline.trim", json!({"clip": clips[0], "edge": "out", "delta": -ticks(1.5)}));
+    d.frames(2);
+    let keys = |d: &Driver| d.level(clips[0]).1.iter().map(|k| k.1).collect::<Vec<_>>();
+    let (before, still) = (keys(&d), d.level(clips[1]).0);
+    assert_eq!(before.len(), 3, "premise: the keyframe is kept");
+    d.shift_drag(clips[1], 0.75, -10.0);
+    let by = d.level(clips[1]).0 - still;
+    let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
+    assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
 }

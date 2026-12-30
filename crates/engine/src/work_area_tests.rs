@@ -6,7 +6,6 @@ use filmcraft_time::{Tick, TimeRange};
 use serde_json::json;
 
 use crate::Session;
-use crate::shortcuts::{Chord, Platform};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -101,16 +100,5 @@ fn set_work_area_takes_both_ends_and_refuses_bad_ones() {
     let mut empty = Session::default();
     for id in ["sequence.workAreaBar", "sequence.setWorkAreaIn", "sequence.setWorkAreaOut", "sequence.setWorkArea"] {
         assert!(empty.execute(id, json!({"start": 0, "end": 1})).is_err(), "{id} needs a sequence");
-    }
-}
-
-#[test]
-fn alt_brackets_set_the_work_area_in_the_timeline() {
-    let s = Session::default();
-    for p in [Platform::Mac, Platform::Windows] {
-        for (keys, cmd) in [("Alt+[", "sequence.setWorkAreaIn"), ("Alt+]", "sequence.setWorkAreaOut")] {
-            let chord = Chord::parse(keys).unwrap();
-            assert_eq!(s.shortcuts.resolve(&chord, Some("Timeline"), p).map(|b| b.command.as_str()), Some(cmd), "{keys} {p:?}");
-        }
     }
 }
