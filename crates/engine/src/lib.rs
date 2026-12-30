@@ -656,6 +656,9 @@ pub enum Event {
     CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// The export queue stopped before this queued export: a file it would replace was made or changed since the window
+    /// asked about it.
+    ExportQueueHeld(u64),
 }
 
 pub struct Session {

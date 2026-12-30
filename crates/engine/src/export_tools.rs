@@ -879,6 +879,10 @@ pub struct QueueItem {
     /// The files its runs wrote, as the last one left them ([`queue_replaces`]).
     #[serde(skip)]
     pub(crate) left: HashSet<ReplacedFile>,
+    /// The files there it may replace, as they were when the window asked (`asked`): the queue stops before it when
+    /// another file has the name of one, or one is made or changed since. `None` when nothing asked.
+    #[serde(skip)]
+    pub(crate) agreed: Option<HashSet<ReplacedFile>>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -1013,6 +1017,12 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             return;
         };
+        // what was asked about may have changed while it waited, the encodes before it included
+        if changed_since_asked(s, &s.export_queue.items[i]) {
+            s.export_queue.running = false;
+            s.events.push(Event::ExportQueueHeld(s.export_queue.items[i].id));
+            return;
+        }
         s.export_queue.items[i].written = Default::default();
         let it = s.export_queue.items[i].clone();
         let mut settings = it.settings.clone();
@@ -1048,6 +1058,32 @@ fn keep_written(s: &mut Session, i: usize) {
     let now = ReplacedFile::of(s, &s.export_queue.items[i]);
     let it = &mut s.export_queue.items[i];
     it.left = now.into_iter().filter(|file| written.contains(&key(&file.path)) || it.left.contains(file)).collect();
+}
+
+/// Whether `item` would replace a file the window has not asked about: one there now that it did not agree to, and that
+/// no run of the queue left.
+fn changed_since_asked(s: &Session, item: &QueueItem) -> bool {
+    let Some(agreed) = &item.agreed else { return false };
+    // a file another export in the queue left (two exports can write the same captions) was made by the queue itself
+    let ours = |file: &ReplacedFile| s.export_queue.items.iter().any(|other| other.left.contains(file));
+    ReplacedFile::of(s, item).iter().any(|file| !agreed.contains(file) && !ours(file))
+}
+
+/// With `asked`, notes the files the ready items would replace now as agreed to, or those of the items `only`. Without,
+/// what was noted before stays.
+fn note_asked(s: &mut Session, p: &Value, only: Option<&[u64]>) {
+    if !bool_p(p, "asked").unwrap_or(false) {
+        return;
+    }
+    for i in 0..s.export_queue.items.len() {
+        let it = &s.export_queue.items[i];
+        if it.status != QueueStatus::Ready || only.is_some_and(|ids| !ids.contains(&it.id)) {
+            continue;
+        }
+        // a bin export replaces no file
+        let agreed = (!it.settings.exclusive_output).then(|| ReplacedFile::of(s, it).into_iter().collect());
+        s.export_queue.items[i].agreed = agreed;
+    }
 }
 
 fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
@@ -1385,10 +1421,12 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             reached: None,
             written: Default::default(),
             left: HashSet::new(),
+            agreed: None,
             project: project.clone(),
         });
         ids.push(id);
     }
+    note_asked(s, p, Some(&ids));
     if bool_p(p, "start").unwrap_or(false) {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
@@ -1409,6 +1447,7 @@ fn queue_start(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.export_queue.items.iter().any(|i| matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding)) {
         return Err(bad("export.queue.start", "nothing to export: the queue has no ready items"));
     }
+    note_asked(s, p, None);
     s.export_queue.running = true;
     pump_queue(s, bool_p(p, "wait").unwrap_or(false));
     Ok(json!({"running": s.export_queue.running, "items": queue_list_json(s)}))
@@ -1492,7 +1531,11 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     it.error = None;
     it.reached = None;
     it.job = None;
+    // what was agreed to for the old run may name another path
+    it.agreed = None;
     if bool_p(p, "start").unwrap_or(false) {
+        // the queue runs the ones that wait too
+        note_asked(s, p, None);
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
     }
@@ -1809,7 +1852,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "export.queue.add",
             "Send to Export Queue",
-            r#"{…settings params,"path":str|dir?,"sequences":[id]?,"ranges":[range]?,"start":bool?,"wait":bool?}"#,
+            r#"{…settings params,"path":str|dir?,"sequences":[id]?,"ranges":[range]?,"start":bool?,"wait":bool?,"asked":bool?}"#,
             has_seq,
             queue_add,
             true,
@@ -1823,10 +1866,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("export.queue.list", "List Export Queue", "{}", always, queue_list, false),
-        spec("export.queue.start", "Start Export Queue", r#"{"wait":bool=false}"#, always, queue_start, true),
+        spec("export.queue.start", "Start Export Queue", r#"{"wait":bool=false,"asked":bool=false}"#, always, queue_start, true),
         spec("export.queue.stop", "Stop Export Queue", "{}", always, queue_stop, true),
         spec("export.queue.cancel", "Cancel Queued Export", r#"{"id":id?,"wait":bool?}"#, always, queue_cancel, true),
-        spec("export.queue.retry", "Retry Queued Export", r#"{"id":id,"start":bool?,"wait":bool?}"#, always, queue_retry, true),
+        spec("export.queue.retry", "Retry Queued Export", r#"{"id":id,"start":bool?,"wait":bool?,"asked":bool?}"#, always, queue_retry, true),
         spec("export.queue.remove", "Remove Queued Export", r#"{"id":id}"#, always, queue_remove, true),
         spec("export.queue.move", "Reorder Queued Export", r#"{"id":id,"to":index?,"by":int?}"#, always, queue_move, true),
         spec("export.queue.clear", "Clear Finished Exports", r#"{"all":bool=false}"#, always, queue_clear, true),

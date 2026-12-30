@@ -1,5 +1,6 @@
 //! The question before an export the window starts (the Export page, the queue, Quick Export) replaces a file: as it is
-//! started or queued, and again as the queue starts. An export started by command does not ask.
+//! started or queued, again as the queue starts, and when the queue stops before an export that would replace a file
+//! made or changed since. An export started by command does not ask.
 //!
 //! Automation ids: `export.replace.ok`, `export.replace.cancel`.
 
@@ -39,6 +40,8 @@ pub(crate) struct ExportAsk {
     /// The files each queued export may replace, as they were when the user agreed: another file under the name of one is
     /// asked about again.
     agreed: HashMap<u64, HashSet<ReplacedFile>>,
+    /// The queue stopped before an export that would replace a file not asked about ([`filmcraft_engine::Event::ExportQueueHeld`]).
+    pub(crate) held: bool,
 }
 
 /// Starts an export, or first asks when it would replace a file not `agreed` to: the save dialog or this question has
@@ -85,6 +88,9 @@ pub(super) fn start_queue(app: &mut FilmcraftApp, ctx: &egui::Context, command: 
         }
     }
     if files.is_empty() {
+        // the queue stops before an export whose files change from these
+        let mut params = params;
+        params["asked"] = json!(true);
         super::queue::run(app, command, params);
     } else {
         let replaces = replaces.into_iter().map(|(id, files)| (id, files.into_iter().collect())).collect();
@@ -116,7 +122,10 @@ fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, files: &[ReplacedFile], aske
 }
 
 /// Starts the export. `agreed` are the files the user agreed to replace.
-fn run(app: &mut FilmcraftApp, start: Start, params: Value, agreed: HashSet<ReplacedFile>) {
+fn run(app: &mut FilmcraftApp, start: Start, mut params: Value, agreed: HashSet<ReplacedFile>) {
+    if start == Start::Queue {
+        params["asked"] = json!(true);
+    }
     let command = match start {
         Start::Export => "file.exportMedia",
         Start::Queue => "export.queue.add",
@@ -139,8 +148,12 @@ fn run(app: &mut FilmcraftApp, start: Start, params: Value, agreed: HashSet<Repl
 }
 
 /// Every frame: acts on the answer to the question. Replace looks again: a file made or changed while the question was
-/// open is asked about in turn.
+/// open is asked about in turn. Asks when the queue has stopped before an export, and Replace starts it again.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if app.export_ask.held && app.export_ask.question.is_none() {
+        app.export_ask.held = false;
+        start_queue(app, ctx, "export.queue.start", json!({}));
+    }
     let Some((id, _)) = &app.export_ask.question else { return };
     let Some(answer) = super::super::dialogs::host(ctx).with(|host| host.take_by_id::<StandardPrompt>(*id)) else { return };
     let Some((_, asked)) = app.export_ask.question.take() else { return };

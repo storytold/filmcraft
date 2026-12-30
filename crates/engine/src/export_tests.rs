@@ -280,6 +280,33 @@ fn a_file_made_during_a_run_that_wrote_nothing_is_not_its_own() {
     assert_eq!(crate::export_tools::queue_replaces(&s, Some(id)).len(), 1);
 }
 
+/// A queue the window started after asking stops before an export that would replace a file made while the exports
+/// before it ran, and says so; started again after asking, it replaces it.
+#[test]
+fn the_queue_stops_before_an_export_whose_file_was_made_while_it_waited() {
+    let dir = Scratch::new("made-while-waiting");
+    let mut s = demo();
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let (first, second) = (dir.path("first.wav"), dir.path("second.wav"));
+    for path in [&first, &second] {
+        s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range, "asked": true})).unwrap();
+    }
+    let waiting = s.export_queue.items[1].id;
+    s.execute("export.queue.start", json!({"asked": true})).unwrap();
+    // the queue starts the next export only when it is next looked at, after this
+    std::fs::write(&second, b"made meanwhile").unwrap();
+    s.drain_events();
+    crate::export_tools::pump_queue(&mut s, true);
+    assert!(std::fs::read(&first).unwrap().starts_with(b"RIFF"));
+    assert_eq!(std::fs::read(&second).unwrap(), b"made meanwhile");
+    assert_eq!(s.export_queue.items[1].status, crate::export_tools::QueueStatus::Ready);
+    assert!(!s.export_queue.running);
+    assert!(s.drain_events().contains(&crate::Event::ExportQueueHeld(waiting)));
+
+    s.execute("export.queue.start", json!({"asked": true, "wait": true})).unwrap();
+    assert!(std::fs::read(&second).unwrap().starts_with(b"RIFF"));
+}
+
 /// A retry need not ask about the stills and the caption file its own run wrote.
 #[test]
 fn a_retried_export_does_not_ask_about_its_stills_and_caption_file() {
