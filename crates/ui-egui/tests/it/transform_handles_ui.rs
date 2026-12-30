@@ -897,6 +897,89 @@ fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
     assert!(double_click_at(&mut d, pic, right).contains(&graphic), "on a faint shape");
 }
 
+/// A blur over the whole graphic fills the gap between two of its shapes, outside both boxes.
+#[test]
+fn a_double_click_between_two_blurred_shapes_selects_their_graphic() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    // 240 x 160 px each, with 80 px between them.
+    let shape = |x: i32| json!({"shape": "rectangle", "position": [x, 270], "size": [240, 160], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape(340))["clip"].as_u64().unwrap();
+    let mut second = shape(660);
+    second["clip"] = json!(graphic);
+    assert_eq!(d.exec("graphics.newShape", second), json!({"clip": graphic, "layer": 1}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    let gap = [500.0 / 1920.0, 0.25];
+    assert!(double_click_at(&mut d, pic, gap).contains(&video), "nothing is drawn between the sharp shapes");
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "gaussian_blur"}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "gaussian_blur", "param": "blurriness", "value": 100.0}));
+    d.frames(3);
+    assert!(double_click_at(&mut d, pic, gap).contains(&graphic), "the blur of both shapes meets there");
+}
+
+/// The rendered clip at the playhead, in the sequence's pixels.
+fn rendered_clip(d: &mut Driver, clip: u64) -> filmcraft_render::Image {
+    let session = &d.app().session;
+    let sources = session.media.provider(session.project.clone(), session.services.clone());
+    let sequence = session.state.active_sequence.unwrap();
+    filmcraft_render::render_clip(&session.project, sequence, ClipId(clip), session.playhead(), Default::default(), &sources).unwrap()
+}
+
+/// A graphic stretched four times as wide as high: a click past the end of its soft shadow goes through it.
+#[test]
+fn a_double_click_past_the_shadow_of_a_stretched_graphic_goes_through_it() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    let shape = json!({"shape": "rectangle", "position": [840, 540], "size": [80, 400], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape)["clip"].as_u64().unwrap();
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "drop_shadow"}));
+    for (effect, param, value) in [
+        ("motion", "uniform_scale", json!(false)),
+        ("motion", "scale", json!(50.0)),
+        ("motion", "scale_width", json!(200.0)),
+        ("drop_shadow", "direction", json!(90.0)),
+        ("drop_shadow", "distance", json!(120.0)),
+        ("drop_shadow", "softness", json!(40.0)),
+        ("drop_shadow", "opacity", json!(100.0)),
+        ("drop_shadow", "only", json!(true)),
+    ] {
+        d.exec("effects.setParam", json!({"clip": graphic, "effect": effect, "param": param, "value": value}));
+    }
+    d.frames(3);
+    let picture = rendered_clip(&mut d, graphic);
+    let row = picture.h / 2;
+    let drawn: Vec<usize> = (0..picture.w).filter(|x| picture.get(*x, row)[3] >= 1.0 / 255.0).collect();
+    let (first, last) = (drawn[0], *drawn.last().unwrap());
+    let pic = d.rect("program.picture");
+    let at = |x: usize| [x as f64 / picture.w as f64, 0.5];
+    assert!(double_click_at(&mut d, pic, at((first + last) / 2)).contains(&graphic), "on the shadow at x {first} to {last}");
+    // A click counts up to 18 px from the picture; the stretch must not widen that.
+    for x in [first - 24, last + 24] {
+        assert!(double_click_at(&mut d, pic, at(x)).contains(&video), "at x {x}, past the shadow at x {first} to {last}");
+    }
+}
+
+/// Small text with Echo is still drawn in the picture the click is checked against. The flip takes it out of its box,
+/// where a click finds the text without that picture.
+#[test]
+fn a_double_click_on_small_text_with_echo_selects_the_title() {
+    let mut d = Driver::demo();
+    let title = d.exec("graphics.newText", json!({"text": "small", "position": [400, 540], "size": 12, "seconds": 1}))["clip"].as_u64().unwrap();
+    d.exec("effects.setParam", json!({"clip": title, "effect": "motion", "param": "scale", "value": 20.0}));
+    d.exec("effects.apply", json!({"clips": [title], "effect": "horizontal_flip"}));
+    d.exec("effects.apply", json!({"clips": [title], "effect": "echo"}));
+    d.exec("effects.setParam", json!({"clip": title, "effect": "echo", "param": "count", "value": 30.0}));
+    d.frames(3);
+    let picture = rendered_clip(&mut d, title);
+    let ink = (0..picture.h).flat_map(|y| (0..picture.w).map(move |x| (x, y)));
+    let (x, y) = ink.max_by(|a, b| picture.get(a.0, a.1)[3].total_cmp(&picture.get(b.0, b.1)[3])).unwrap();
+    assert!(picture.get(x, y)[3] > 0.0);
+    let at = [x as f64 / picture.w as f64, y as f64 / picture.h as f64];
+    let pic = d.rect("program.picture");
+    assert!(double_click_at(&mut d, pic, at).contains(&title), "at {at:?}");
+}
+
 /// The top of a slanted last letter leans out of the text's box, and it can be clicked too.
 #[test]
 fn a_double_click_on_the_overhang_of_a_slanted_letter_selects_the_title() {
@@ -904,12 +987,7 @@ fn a_double_click_on_the_overhang_of_a_slanted_letter_selects_the_title() {
     let title = d.exec("graphics.newText", json!({"text": "l", "position": [600, 900], "size": 800, "seconds": 1}))["clip"].as_u64().unwrap();
     d.exec("effects.setParam", json!({"clip": title, "effect": "graphic_text", "param": "faux_italic", "value": true}));
     d.frames(3);
-    let app = d.app();
-    let session = &app.session;
-    let sources = session.media.provider(session.project.clone(), session.services.clone());
-    let sequence = session.state.active_sequence.unwrap();
-    let options = filmcraft_render::RenderOptions::default();
-    let picture = filmcraft_render::render_clip(&session.project, sequence, ClipId(title), session.playhead(), options, &sources).unwrap();
+    let picture = rendered_clip(&mut d, title);
     let ink = (0..picture.h).flat_map(|y| (0..picture.w).map(move |x| (x, y))).filter(|(x, y)| picture.get(*x, *y)[3] > 0.9);
     let (x, y) = ink.max_by_key(|(x, _)| *x).unwrap();
     let at = [x as f64 / picture.w as f64, y as f64 / picture.h as f64];

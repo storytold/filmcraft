@@ -1378,6 +1378,40 @@ fn echo_combines_operators() {
     assert_eq!(back.get(0, 0), a.get(0, 0), "the current frame stays in front");
 }
 
+/// Echoes added one at a time give what every operator gives over all of them at once.
+#[test]
+fn echoes_added_one_at_a_time_match_the_whole_list() {
+    let pixel = |r: f32, g: f32, b: f32, a: f32| Image::filled(2, 1, [r * a, g * a, b * a, a]);
+    let layers = [(pixel(0.2, 0.9, 0.1, 0.5), 1.0), (pixel(0.6, 0.1, 0.3, 0.8), 0.5), (Image::new(1, 1), 0.7), (pixel(1.0, 0.4, 0.7, 0.25), 0.25)];
+    let weighted: Vec<[f32; 4]> = layers.iter().map(|(image, weight)| if image.w == 2 { image.get(1, 0).map(|v| v * weight) } else { [0.0; 4] }).collect();
+    let total: f32 = layers.iter().map(|(_, weight)| weight).sum();
+    let fold = |start: f32, step: fn(f32, f32) -> f32| [0, 1, 2, 3].map(|c| weighted.iter().map(|p| p[c]).fold(start, step));
+    let stacked = |order: &mut dyn Iterator<Item = &[f32; 4]>| {
+        order.fold([0.0; 4], |mut below, p| {
+            over(&mut below, *p);
+            below
+        })
+    };
+    let mut add = fold(0.0, |a, p| a + p);
+    let blend = add.map(|v| v / total);
+    add[3] = add[3].min(1.0);
+    let expected = [
+        ("Add", add),
+        ("Maximum", fold(0.0, f32::max)),
+        ("Minimum", fold(f32::INFINITY, f32::min)),
+        ("Screen", fold(1.0, |a, p| a * (1.0 - p.min(1.0))).map(|v| 1.0 - v)),
+        ("Composite in Back", stacked(&mut weighted.iter().rev())),
+        ("Composite in Front", stacked(&mut weighted.iter())),
+        ("Blend", blend),
+    ];
+    for (op, (name, want)) in expected.into_iter().enumerate() {
+        let got = temporal::combine_echoes(&layers, op as u32);
+        for x in 0..2 {
+            assert!(got.get(x, 0).iter().zip(want).all(|(g, w)| close(*g, w, 1e-6)), "{name}: {:?}, not {want:?}", got.get(x, 0));
+        }
+    }
+}
+
 /// A clip environment over a synthetic moving picture (for the analysis effects).
 struct ClipEnv {
     w: usize,

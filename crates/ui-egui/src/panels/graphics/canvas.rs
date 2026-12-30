@@ -68,13 +68,11 @@ pub(crate) fn layer_box_at(app: &FilmcraftApp, it: &TrackItem, size: (u32, u32),
 pub(crate) fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
     // One step of an 8-bit alpha: a faint layer still shows.
     const VISIBLE_ALPHA: f32 = 1.0 / 255.0;
+    const HEIGHT: f32 = 540.0;
     let (Some(seq), Some(seq_id)) = (app.session.active_sequence(), app.session.state.active_sequence) else { return false };
-    // Echo holds up to 31 pictures at once.
-    let has_echo = it.effects.iter().any(|effect| effect.enabled && effect.effect == "echo");
-    let height = if has_echo { 180.0 } else { 540.0 };
     // Wide enough for the gaps in and between letters.
-    let reach = f64::from(height) / 60.0;
-    let scale = (height / seq.settings.height.max(1) as f32).min(1.0);
+    let reach = f64::from(HEIGHT) / 60.0;
+    let scale = (HEIGHT / seq.settings.height.max(1) as f32).min(1.0);
     let sources = app.session.media.provider(app.session.project.clone(), app.session.services.clone());
     let options = RenderOptions { scale, ..Default::default() };
     let Some(picture) = render_clip(&app.session.project, seq_id, it.id, app.session.playhead(), options, &sources) else { return false };

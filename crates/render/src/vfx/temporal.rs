@@ -45,70 +45,84 @@ pub fn echo(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let start = fv(e, "start", cx).clamp(0.0, 1.0);
     let decay = fv(e, "decay", cx).max(0.0);
     let op = chv(e, "operator");
-    let mut layers: Vec<(Image, f32)> = vec![(img.clone(), start)];
+    let mut sum = EchoSum::new(img.w, img.h, op);
+    sum.add(img, start);
     for k in 1..=n {
+        // One echo at a time: 30 full-size frames beside each other take gigabytes.
         if let Some(f) = env.frame(dt * k as f64, e) {
-            layers.push((f, start * decay.powi(k as i32)));
+            sum.add(&f, start * decay.powi(k as i32));
         }
     }
-    *img = combine_echoes(&layers, op);
+    *img = sum.finish();
+}
+
+/// The echoes combined so far with an Echo Operator. The first one added is the current frame.
+struct EchoSum {
+    out: Image,
+    op: u32,
+    weights: f32,
+}
+
+impl EchoSum {
+    fn new(w: usize, h: usize, op: u32) -> Self {
+        let mut out = Image::new(w, h);
+        let start = match op {
+            2 => f32::INFINITY,
+            3 => 1.0,
+            _ => 0.0,
+        };
+        out.px.fill(start);
+        Self { out, op, weights: 0.0 }
+    }
+
+    /// Combines `layer`, at `weight`. One of another size counts as empty.
+    fn add(&mut self, layer: &Image, weight: f32) {
+        self.weights += weight;
+        let same_size = layer.w == self.out.w && layer.h == self.out.h;
+        let op = self.op;
+        self.out.px.par_chunks_mut(4).enumerate().for_each(|(i, acc)| {
+            let p = if same_size { [0, 1, 2, 3].map(|k| layer.px[i * 4 + k] * weight) } else { [0.0; 4] };
+            match op {
+                // composite in back: every echo goes behind what is there
+                4 => {
+                    let k = 1.0 - acc[3];
+                    acc.iter_mut().zip(p).for_each(|(a, p)| *a += p * k);
+                }
+                // composite in front: echoes over the current frame
+                5 => over(acc, p),
+                _ => acc.iter_mut().zip(p).for_each(|(a, p)| {
+                    *a = match op {
+                        1 => a.max(p),
+                        2 => a.min(p),
+                        3 => *a * (1.0 - p.min(1.0)),
+                        _ => *a + p,
+                    }
+                }),
+            }
+        });
+    }
+
+    fn finish(mut self) -> Image {
+        let (op, weights) = (self.op, self.weights.max(1e-6));
+        self.out.px.par_chunks_mut(4).for_each(|acc| {
+            match op {
+                0 => acc[3] = acc[3].min(1.0),
+                3 => acc.iter_mut().for_each(|v| *v = 1.0 - *v),
+                6 => acc.iter_mut().for_each(|v| *v /= weights),
+                _ => {}
+            }
+            acc.iter_mut().for_each(|v| *v = if v.is_finite() { v.max(0.0) } else { 0.0 });
+        });
+        self.out
+    }
 }
 
 /// Combine echo layers (index 0 = the current frame) with an Echo Operator.
+#[cfg(test)]
 pub(crate) fn combine_echoes(layers: &[(Image, f32)], op: u32) -> Image {
-    let (w, h) = (layers[0].0.w, layers[0].0.h);
-    let mut out = Image::new(w, h);
-    let wsum: f32 = layers.iter().map(|l| l.1).sum::<f32>().max(1e-6);
-    out.px.par_chunks_mut(4).enumerate().for_each(|(i, o)| {
-        let px = |l: &(Image, f32)| -> [f32; 4] {
-            if l.0.w != w || l.0.h != h {
-                return [0.0; 4];
-            }
-            let p = &l.0.px[i * 4..i * 4 + 4];
-            [p[0] * l.1, p[1] * l.1, p[2] * l.1, p[3] * l.1]
-        };
-        let mut acc = match op {
-            2 => [f32::INFINITY; 4],
-            3 => [1.0; 4],
-            _ => [0.0; 4],
-        };
-        match op {
-            4 => {
-                // composite in back: the current frame in front, older echoes behind
-                for l in layers.iter().rev() {
-                    over(&mut acc, px(l));
-                }
-            }
-            5 => {
-                // composite in front: echoes over the current frame
-                for l in layers {
-                    over(&mut acc, px(l));
-                }
-            }
-            _ => {
-                for l in layers {
-                    let p = px(l);
-                    for k in 0..4 {
-                        acc[k] = match op {
-                            1 => acc[k].max(p[k]),
-                            2 => acc[k].min(p[k]),
-                            3 => acc[k] * (1.0 - p[k].min(1.0)),
-                            6 => acc[k] + p[k] / wsum,
-                            _ => acc[k] + p[k],
-                        };
-                    }
-                }
-                if op == 3 {
-                    acc = acc.map(|v| 1.0 - v);
-                }
-            }
-        }
-        if op == 0 {
-            acc[3] = acc[3].min(1.0);
-        }
-        o.copy_from_slice(&acc.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 }));
-    });
-    out
+    let mut sum = EchoSum::new(layers[0].0.w, layers[0].0.h, op);
+    layers.iter().for_each(|(layer, weight)| sum.add(layer, *weight));
+    sum.finish()
 }
 
 // ------------------------------------------------------------------ analysis helpers
