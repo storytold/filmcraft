@@ -61,12 +61,18 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         "morph_cut" => crate::flow::interpolate(t.a, t.b, p),
         "luma_fade" => {
             let soft = t.frac("softness").clamp(0.005, 1.0) * 0.5;
-            let from_b = t.choice("source") == 1;
+            let source = t.choice("source");
             let inv = t.flag("invert");
             let thr = -soft + p * (1.0 + 2.0 * soft);
             paint(t.w, t.h, |x, y| {
                 let (a, b) = (t.pa(x, y), t.pb(x, y));
-                let l = perceptual_luma(if from_b { b } else { a });
+                let l = match source {
+                    1 => perceptual_luma(b),
+                    // Bright outgoing and dark incoming pixels both advance the reveal.
+                    // Equal brightness crosses at halfway, regardless of the absolute level.
+                    2 => 0.5 + 0.5 * (perceptual_luma(a) - perceptual_luma(b)),
+                    _ => perceptual_luma(a),
+                };
                 let g = if inv { l } else { 1.0 - l };
                 mix(a, b, smoothstep(-soft, soft, thr - g))
             })

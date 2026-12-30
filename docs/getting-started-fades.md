@@ -87,6 +87,12 @@ This blends the outgoing picture into the incoming picture. It leaves their audi
 To remove it, select only the transition block and choose **Edit ▸ Clear**. Use **Edit ▸ Undo**
 to restore it or undo its last adjustment.
 
+For a fade that follows the brightness of both clips, use **Luma Fade** from
+**Video Transitions ▸ Dissolve**. With **Luma Source** set to **Combined**, areas that get
+darker change first. Areas of equal brightness blend halfway through. Turn on **Invert**
+to reveal the lighter areas first. **Outgoing** and **Incoming** still use just one clip.
+Older fades keep their original source and softness.
+
 **Shortcut option:** **Sequence ▸ Apply Video Transition** is **Ctrl+D** on Windows/Linux or
 **Cmd+D** on macOS. With a video clip selected, it applies the default video transition to
 both available edges, including shared cuts, wherever the playhead is. With only edit points
