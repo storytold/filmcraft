@@ -125,6 +125,7 @@ is traced or derived from Adobe artwork.
 
 | Asset | Where |
 |---|---|
+| Camera scratch audio and recorder sync test | `crates/engine/src/multicam_tests.rs` (`synchronize_trimmed_camera_and_recorder_at_different_sample_rates`) generates a seeded noise take with two pulses and uses ffmpeg to pair a quieter, resampled excerpt with a solid colour picture. Both files are temporary. |
 | Demo footage (ocean sunset, aurora, city night, dunes, forest, plasma), bars and tone, counting leader, colour matte | `crates/media/src/generators.rs` |
 | Built-in graphics templates (Lower Third – Slab / Rule, Ticker – Crawl, Title – Centered / Boxed, End Credits – Roll, Callout – Pointer / Tag) and their placeholder text | `crates/project/src/gtemplate.rs` (`builtin_templates`): original designs defined in code with the bundled Inter font; thumbnails are rendered at runtime, no template, image or font files |
 | Color Grading "Look" presets (Teal & Orange, Warm Film, …) | `crates/render/src/effects.rs` (`apply_look`): procedural colour transforms, not LUT files |
