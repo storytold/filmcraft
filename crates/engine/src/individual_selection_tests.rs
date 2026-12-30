@@ -207,3 +207,38 @@ fn toggling_a_partly_selected_group_flips_it_as_a_whole() {
     s.execute("timeline.select", json!({"clips": [v0.0], "toggle": true})).unwrap();
     assert!(s.state.selection.is_empty(), "the whole group is deselected: {:?}", s.state.selection);
 }
+
+/// Cut, Copy and Nest take the selection as it is (#2244): the Alt-selected side of a linked clip alone, both sides
+/// after a plain click. What is not selected stays where it is, and one undo restores the pair.
+#[test]
+fn cut_copy_and_nest_take_exactly_the_selected_sides() {
+    for command in ["edit.cut", "edit.copy", "clip.nest"] {
+        for (audio, linked) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{command}, audio {audio}, linked {linked}");
+            let (mut s, [(video, sound), _]) = paired_sequence();
+            let (selected, partner) = if audio { (sound, video) } else { (video, sound) };
+            let taken = if linked { 2 } else { 1 };
+            let place = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).map(|(track, i)| (track, i.range()));
+            let partner_at = place(&s, partner);
+            s.execute("timeline.select", json!({"clips": [selected.0], "linked": linked})).unwrap();
+            let before = s.project.clone();
+            let result = s.execute(command, json!({})).unwrap();
+            s.active_sequence().unwrap().check().unwrap();
+            assert!(s.state.linked_selection, "{case}");
+            if command == "clip.nest" {
+                let nested = s.project.sequence(filmcraft_project::ItemId(result["sequence"].as_u64().unwrap())).unwrap();
+                assert_eq!(nested.all_tracks().map(|t| t.items.len()).sum::<usize>(), taken, "{case}");
+            } else {
+                assert_eq!(s.state.clipboard.len(), taken, "{case}");
+                assert!(s.state.clipboard.iter().any(|c| c.2.id == selected), "{case}");
+            }
+            let copied = command == "edit.copy";
+            assert_eq!(place(&s, selected).is_some(), copied, "{case}");
+            assert_eq!(place(&s, partner), if linked && !copied { None } else { partner_at }, "{case}");
+            if !copied {
+                s.execute("edit.undo", json!({})).unwrap();
+                assert_eq!(*s.project, *before, "{case}: one undo restores the pair");
+            }
+        }
+    }
+}
