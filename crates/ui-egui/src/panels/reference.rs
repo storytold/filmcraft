@@ -27,7 +27,7 @@ use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
 use crate::panels::monitor::{fit, quantize_scale};
 use crate::panels::panel_state::RefDisplay;
-use crate::panels::scopes::{ScopesView, frame_signal, show_scopes};
+use crate::panels::scopes::{ScopesView, scope_picture, show_scopes};
 
 /// The frame the Reference Monitor shows (None without a sequence).
 pub fn frame(app: &FilmcraftApp) -> Option<i64> {
@@ -50,7 +50,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let st = app.ui.panels.reference.clone();
     let sst = app.ui.panels.scopes.clone();
     let ctx = ui.ctx().clone();
-    let sf = if st.display == RefDisplay::Scopes { frame_signal(app, &ctx, "reference", frame, &sst, 3) } else { None };
+    let picture = scope_picture(app, &ctx, "reference", (st.display == RefDisplay::Scopes).then_some(frame), &st.scopes, &sst, 3);
     let (w, h) = (q.settings.width.max(1) as f32, q.settings.height.max(1) as f32);
     let (tick, revision, ppp) = (rate.tick_of(frame), app.session.render_revision(), ctx.pixels_per_point());
     let tc = format_time(tick, rate, q.settings.drop_frame, q.settings.display, 48000);
@@ -122,7 +122,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
             RefDisplay::Scopes => {
                 let view = ScopesView { slot: "reference", key: "reference.scopes", outline: st.ganged.then_some(Tone::Accent) };
-                let scopes = show_scopes(app, ui, view, &st.scopes, sf.as_ref(), &sst);
+                let scopes = show_scopes(app, ui, view, &st.scopes, &picture, &sst);
                 // the whole scope area is the panel's picture, as in Composite, before the first signal too
                 crate::automation::access_region(ui, "reference.picture", scopes.rect, "reference scopes");
                 Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| scope_checks(ui, &st.scopes)).inner.flatten()

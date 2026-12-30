@@ -8,6 +8,7 @@ pub(crate) mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod gpu_scopes;
 mod input;
 mod keys;
 mod playback;
@@ -81,6 +82,7 @@ impl FilmcraftApp {
             history_prompt: None,
             forms: Default::default(),
             mask_pen: None,
+            second_press: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
             theme,
@@ -140,6 +142,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            program_plan_requested: None,
             ui_error: None,
             graphics_notice: None,
             notice: None,
