@@ -242,3 +242,47 @@ fn cut_copy_and_nest_take_exactly_the_selected_sides() {
         }
     }
 }
+
+/// A picture linked to four sounds, with the picture and two of the sounds selected by Alt (#2244): the other two stay
+/// linked, so a plain click still selects them together. The selected sounds a nest leaves behind lose their link.
+#[test]
+fn cut_copy_and_nest_keep_the_links_of_unselected_sounds() {
+    for command in ["edit.cut", "edit.copy", "clip.nest"] {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Four sounds", "video": 1, "audio": 4})).unwrap();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+        s.execute("timeline.place", json!({"item": item.0, "frame": 0, "duration": s.sequence_rate().tick_of(48).0})).unwrap();
+        let sequence = s.state.active_sequence.unwrap();
+        let project = std::sync::Arc::make_mut(&mut s.project);
+        let added = [0; 3].map(|_| ClipId(project.alloc_id()));
+        let q = project.sequence_mut(sequence).unwrap();
+        let (video, first) = (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].clone());
+        for (track, id) in q.audio_tracks[1..].iter_mut().zip(added) {
+            track.items.push(filmcraft_project::TrackItem { id, ..first.clone() });
+        }
+        q.check().unwrap();
+        let [second, third, fourth] = added;
+        let link = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).map(|(_, i)| i.link);
+        let shared = link(&s, video);
+        assert!(shared.flatten().is_some() && shared == link(&s, fourth), "all five are linked");
+
+        s.execute("timeline.select", json!({"clips": [video.0, first.id.0, second.0], "linked": false})).unwrap();
+        assert_eq!(s.state.selection.len(), 3);
+        s.execute(command, json!({})).unwrap();
+        let selected_link = match command {
+            "edit.cut" => None,
+            "edit.copy" => shared,
+            _ => Some(None),
+        };
+        for sound in [first.id, second] {
+            assert_eq!(link(&s, sound), selected_link, "{command}: a selected sound");
+        }
+        for sound in [third, fourth] {
+            assert_eq!(link(&s, sound), shared, "{command}: a sound that was not selected");
+        }
+        s.execute("timeline.select", json!({"clips": [third.0]})).unwrap();
+        assert!(s.state.selection.contains(&fourth), "{command}: a plain click still selects both");
+        assert_eq!(s.state.selection.len(), if command == "edit.copy" { 5 } else { 2 }, "{command}");
+    }
+}

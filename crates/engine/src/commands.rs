@@ -5477,11 +5477,12 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         let (link, new_video, new_audio) = (pr.alloc_id(), pr.alloc_id(), pr.alloc_id());
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         edit::delete_items(seq, &removed);
-        // sound left behind has lost its picture: it is no longer linked
+        // selected sound left behind has lost its picture: it is no longer linked. Sound that was not
+        // selected keeps its link, also to other such sound of the same picture.
         if video_only {
             let links: Vec<u64> = items.iter().filter(|i| i.0 == TrackKind::Video).filter_map(|i| i.2.link).collect();
             for it in seq.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
-                if it.link.is_some_and(|l| links.contains(&l)) {
+                if sel.contains(&it.id) && it.link.is_some_and(|l| links.contains(&l)) {
                     it.link = None;
                 }
             }
