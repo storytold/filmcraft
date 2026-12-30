@@ -62,22 +62,37 @@ fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
     Ok(r)
 }
 
+/// The take recording now, if any.
+pub fn recording_take(app: &FilmcraftApp) -> Option<u64> {
+    app.session.voiceover.rec.as_ref().map(|rec| rec.take)
+}
+
 /// Playback (and the audio clock) really started: capture from here.
 pub fn on_play(app: &mut FilmcraftApp) {
-    if app.session.voiceover.recording() {
-        let t = app.session.playhead();
-        if let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": t.0})) {
-            app.ui.status = e.to_string();
-        }
+    if let Some(take) = recording_take(app) {
+        on_resume(app, take);
     }
 }
 
+/// The timeline moves again for `take`: its capture starts over here.
+pub fn on_resume(app: &mut FilmcraftApp, take: u64) {
+    let t = app.session.playhead();
+    sync(app, take, json!({"time": t.0}));
+}
+
 /// The output woke and had played `played` seconds of the sound that starts at `from` when that was
-/// noticed: the input keeps what it took since then.
-pub fn on_wake(app: &mut FilmcraftApp, from: Tick, played: f64) {
-    if app.session.voiceover.recording()
-        && let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": from.0, "playedSeconds": played}))
-    {
+/// noticed: the input of `take` keeps what it took since then.
+pub fn on_wake(app: &mut FilmcraftApp, take: u64, from: Tick, played: f64) {
+    sync(app, take, json!({"time": from.0, "playedSeconds": played}));
+}
+
+/// Sync the capture of `take`; a take started in its place (an automation client can) keeps what it has.
+fn sync(app: &mut FilmcraftApp, take: u64, mut p: Value) {
+    if recording_take(app) != Some(take) {
+        return;
+    }
+    p["take"] = json!(take);
+    if let Err(e) = app.session.execute("audio.voiceover.sync", p) {
         app.ui.status = e.to_string();
     }
 }

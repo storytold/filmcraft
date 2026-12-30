@@ -80,8 +80,9 @@ impl FilmcraftApp {
             panels::multicam::on_play(self);
             // voice-over: the capture starts with the audio clock
             panels::voiceover::on_play(self);
+            let waking = self.playback.audio_clock && self.audio.as_ref().is_some_and(|a| a.waking());
+            self.playback.audio_first_wake = panels::voiceover::recording_take(self).filter(|_| waking);
         }
-        self.playback.audio_first_wake = self.playback.audio_clock && self.audio.as_ref().is_some_and(|a| a.waking());
     }
 
     /// Play the last Text to Speech preview (`Session::tts_preview`) on the audio output, stopping
@@ -146,7 +147,7 @@ impl FilmcraftApp {
         }
         self.scrub.device_stopped();
         self.playback.audio_clock = false;
-        self.playback.audio_first_wake = false;
+        self.playback.audio_first_wake = None;
         self.playback.audio_retry_at = 0.0;
         if self.session.mixrec.active() {
             let t = self.session.playhead();
@@ -274,8 +275,8 @@ impl FilmcraftApp {
         } else if let Some(frames) = audio.played_frames().filter(|f| *f > 0) {
             // a wait that only ran out does not move the timeline: the stall check does
             let played = frames as f64 / f64::from(audio.sample_rate().max(1));
-            if std::mem::take(&mut self.playback.audio_first_wake) {
-                panels::voiceover::on_wake(self, self.playback.anchor_tick, played);
+            if let Some(take) = self.playback.audio_first_wake.take() {
+                panels::voiceover::on_wake(self, take, self.playback.anchor_tick, played);
             }
         }
     }
@@ -283,8 +284,8 @@ impl FilmcraftApp {
     /// The timeline starts to move after it waited for the output's device: a voice-over captures
     /// from here, because what the microphone took meanwhile lies before the first sound.
     fn end_first_wake(&mut self) {
-        if std::mem::take(&mut self.playback.audio_first_wake) {
-            panels::voiceover::on_play(self);
+        if let Some(take) = self.playback.audio_first_wake.take() {
+            panels::voiceover::on_resume(self, take);
         }
     }
 

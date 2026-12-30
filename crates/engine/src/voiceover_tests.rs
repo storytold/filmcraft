@@ -86,6 +86,21 @@ fn a_failed_recording_save_keeps_the_take_for_retry() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A sync names its take: one sent for a take that has ended leaves the next take's capture alone.
+#[test]
+fn a_sync_for_an_ended_take_is_refused() {
+    let (mut s, track, _) = demo();
+    let first = s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap()["take"].clone();
+    s.execute("audio.voiceover.stop", json!({"discard":true})).unwrap();
+    let second = s.execute("audio.voiceover.start", json!({"track":track,"time":sec(1.0),"preroll":0})).unwrap()["take"].clone();
+    assert_ne!(first, second);
+    let error = s.execute("audio.voiceover.sync", json!({"time":0,"take":first})).unwrap_err().to_string();
+    assert!(error.contains("no longer recording"), "{error}");
+    assert_eq!(s.voiceover.rec.as_ref().map(|rec| rec.capture_start), Some(Tick(sec(1.0))), "the take is untouched");
+    s.execute("audio.voiceover.sync", json!({"time":sec(1.0),"take":second})).unwrap();
+    s.execute("audio.voiceover.stop", json!({"discard":true})).unwrap();
+}
+
 /// A take started in a project that has since been replaced is not placed into the new one.
 #[test]
 fn a_take_of_a_replaced_project_is_not_placed() {

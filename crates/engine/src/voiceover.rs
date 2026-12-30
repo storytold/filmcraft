@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `audio.voiceover.settings` | get / set the Voice-Over Record Settings (preferences), list input devices |
 //! | `audio.voiceover.start` | arm and start capturing; returns R, C, the punch-out and the countdown cue times |
-//! | `audio.voiceover.sync` | the host's playback actually started at `time`: restart the capture there; sent `playedSeconds` later, keep that much of the input |
+//! | `audio.voiceover.sync` | the host's playback actually started at `time`: restart the capture there; sent `playedSeconds` later, keep that much of the input; with `take`, only if that take still records |
 //! | `audio.voiceover.stop` | stop capturing; write, import and place the recording (one undo step) |
 //!
 //! Input goes through the [`AudioInput`] trait. The desktop app installs a cpal input; headless
@@ -178,6 +178,8 @@ impl Default for VoiceOverPrefs {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recording {
+    /// Numbers the takes of a session: a sync meant for an earlier take leaves this one alone.
+    pub take: u64,
     pub seq: filmcraft_project::ItemId,
     pub track: TrackId,
     /// Record point (sequence time): where the clip starts.
@@ -203,6 +205,8 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// Takes started so far.
+    takes: u64,
 }
 
 impl VoiceOver {
@@ -375,11 +379,14 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
-    s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
+    s.voiceover.takes += 1;
+    let take = s.voiceover.takes;
+    s.voiceover.rec = Some(Recording { take, seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     Ok(json!({
         "recording": true,
+        "take": take,
         "track": crate::mixer::strip_label(seq, track),
         "recordStart": record_start.0,
         "captureStart": capture_start.0,
@@ -400,9 +407,18 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.pending_stop.is_some() {
         return Err(bad("audio.voiceover.sync", "save or discard the stopped take before restarting capture"));
     }
-    let Some(InputFormat { sample_rate: rate, channels }) = s.voiceover.rec.as_ref().map(|rec| rec.format) else {
+    let Some((InputFormat { sample_rate: rate, channels }, take)) = s.voiceover.rec.as_ref().map(|rec| (rec.format, rec.take)) else {
         return Err(bad("audio.voiceover.sync", "no voice-over is recording"));
     };
+    // a sync for a take that has ended must not drop what its successor captured
+    match p.get("take") {
+        None | Some(Value::Null) => {}
+        Some(v) => match v.as_u64() {
+            Some(n) if n == take => {}
+            Some(_) => return Err(bad("audio.voiceover.sync", "that take is no longer recording")),
+            None => return Err(bad("audio.voiceover.sync", "`take` must be the take number audio.voiceover.start returned")),
+        },
+    }
     let played = match p.get("playedSeconds") {
         None | Some(Value::Null) => 0.0,
         Some(v) => v
@@ -618,7 +634,7 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("audio.voiceover.start", "Start Voice-over Recording", r#"{"track":"A1"|id?,"time":ticks?,"preroll":seconds?}"#, can_start, start, true),
-        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?,"playedSeconds":seconds?}"#, is_recording, sync, true),
+        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?,"playedSeconds":seconds?,"take":int?}"#, is_recording, sync, true),
         spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?}"#, is_recording, stop, true),
     ]
 }

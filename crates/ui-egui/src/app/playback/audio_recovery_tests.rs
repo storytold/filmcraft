@@ -538,6 +538,7 @@ fn only_a_running_transport_has_something_to_stop() {
     assert!(app.transport_running(), "a multicam pass runs one");
     app.session.mcrec.seq = None;
     app.session.voiceover.rec = Some(filmcraft_engine::voiceover::Recording {
+        take: 0,
         seq,
         track: filmcraft_project::TrackId(0),
         record_start: filmcraft_time::Tick::ZERO,
@@ -908,6 +909,49 @@ fn a_wake_that_only_runs_out_starts_the_capture_over_when_the_timeline_moves() {
     step(&mut app, 12.8 + AUDIO_STALL_S + 0.1);
     assert!(!app.playback.audio_clock, "the device is given up");
     assert_eq!(discards.load(Ordering::Relaxed), synced + 1);
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    app.stop();
+}
+
+/// The capture that waits for the headphones belongs to the take the play started: a take an
+/// automation client starts in its place during the wait keeps what its microphone took.
+#[test]
+fn a_wake_leaves_alone_a_take_started_during_the_wait() {
+    let (headset, discards) = (Headset::asleep(), Arc::new(AtomicUsize::new(0)));
+    let mut app = play_on(&headset, Some(&discards));
+    step(&mut app, 10.4);
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    app.session.execute("audio.voiceover.start", json!({})).unwrap();
+    let started = discards.load(Ordering::Relaxed);
+    headset.wake();
+    step(&mut app, 10.8);
+    step(&mut app, 10.9);
+    assert_eq!(discards.load(Ordering::Relaxed), started, "the new take keeps its samples");
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    app.stop();
+}
+
+/// Export preview is read-only: a cold start there does not sync a take started during the wait.
+#[test]
+fn an_export_preview_does_not_sync_a_take_at_the_wake() {
+    let (headset, discards) = (Headset::asleep(), Arc::new(AtomicUsize::new(0)));
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.set_playhead(Tick::ZERO);
+    session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.ui.mode = state::Mode::Export;
+    app.audio = Some(Box::new(headset.clone()));
+    app.set_now_for_test(10.0);
+    app.play(1.0);
+    app.end_preroll(10.0);
+    step(&mut app, 10.4);
+    app.session.execute("audio.voiceover.start", json!({})).unwrap();
+    let started = discards.load(Ordering::Relaxed);
+    headset.wake();
+    step(&mut app, 10.8);
+    step(&mut app, 10.9);
+    assert_eq!(discards.load(Ordering::Relaxed), started, "the take keeps its samples");
     app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
     app.stop();
 }
