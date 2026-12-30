@@ -1373,7 +1373,6 @@ impl Session {
         let old = std::mem::replace(&mut self.state, Session::default().state);
         self.state.clipboard = old.clipboard;
         self.state.clipboard_source = old.clipboard_source;
-        self.state.clipboard_copies = old.clipboard_copies;
         self.state.attribute_choice = old.attribute_choice;
         self.state.clipboard_markers = old.clipboard_markers;
         self.state.clipboard_transitions = old.clipboard_transitions;
