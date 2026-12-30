@@ -606,10 +606,22 @@ fn need_state(seg: &Segment) -> BarState {
 /// names. It stays in the cache. Never wait for a render to finish here.
 fn lease_index(dir: &Path) -> std::io::Result<std::fs::File> {
     let path = dir.join(".filmcraft-video.lock");
+    let invalid = || std::io::Error::other("invalid preview lock file");
     if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-        return Err(std::io::Error::other("invalid preview lock file"));
+        return Err(invalid());
     }
-    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+    // The name may be replaced by a link between that check and the open: the handle must be the
+    // regular file at the name now, or the lock would be taken on some other file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (at_name, opened) = (path.symlink_metadata()?, file.metadata()?);
+        if !at_name.is_file() || (at_name.dev(), at_name.ino()) != (opened.dev(), opened.ino()) {
+            return Err(invalid());
+        }
+    }
+    Ok(file)
 }
 
 /// Hold a separate lock so encoders using a cloned output handle can still
@@ -980,12 +992,6 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"job": id, "segments": nseg, "samples": total}))
 }
 
-/// The header of a 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) of `frames` frames, from
-/// the shared PCM writer (`craft-audio`'s `pcm_export`, via `filmcraft-export`), so a streamed
-/// preview and a whole-file one are the same bytes: the canonical float header (with `fact`
-/// chunk). None when the writer refuses (a zero rate, or a size even RF64 cannot hold) and
-/// when the file would need RF64: a preview segment past 4 GiB is refused here as it was by
-/// the hand-written header, rather than streaming hours of audio into an intermediate file.
 /// A new, empty preview part file at `path`, open for writing. A leftover from an earlier run (or whatever else
 /// holds the name, a symbolic link included, which is removed and never followed) is replaced, and the file is
 /// created exclusively, so what is written goes only to the file made here.
@@ -998,6 +1004,12 @@ fn create_part(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
+/// The header of a 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) of `frames` frames, from
+/// the shared PCM writer (`craft-audio`'s `pcm_export`, via `filmcraft-export`), so a streamed
+/// preview and a whole-file one are the same bytes: the canonical float header (with `fact`
+/// chunk). None when the writer refuses (a zero rate, or a size even RF64 cannot hold) and
+/// when the file would need RF64: a preview segment past 4 GiB is refused here as it was by
+/// the hand-written header, rather than streaming hours of audio into an intermediate file.
 pub(crate) fn wav_header_f32(frames: u64, rate: u32) -> Option<Vec<u8>> {
     filmcraft_export::header(filmcraft_export::PcmContainer::Wav, 2, rate, filmcraft_export::SampleFormat::Float32, frames)
         .ok()
@@ -1099,6 +1111,16 @@ mod part_file_tests {
             assert!(!reclaim_video_part(dir.path(), &path.file_name().unwrap().to_string_lossy()));
             assert!(path.exists());
         }
+    }
+
+    #[test]
+    fn a_link_at_the_lease_index_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, b"").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(".filmcraft-video.lock")).unwrap();
+        assert!(lease_index(dir.path()).is_err());
+        assert!(create_video_part(dir.path(), "0123456789abcdef0123456789abcdef.mov").is_err());
     }
 
     #[test]
