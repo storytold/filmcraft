@@ -3653,3 +3653,110 @@
 	Enable hardware two-pass / multipass rate control	Włącz sprzętową kontrolę przepływności dwu-/wieloprzebiegową
 	Enable spatial adaptive quantization	Włącz przestrzenną kwantyzację adaptacyjną
 	Enable lookahead frame analysis	Włącz analizę klatek z wyprzedzeniem
+# Lined Script: AI-assisted Polish additions from FilmCraft English source; reviewed by the contributor, a native Polish speaker.
+	Add Another Candle	Dodaj kolejną linię ujęcia
+	Add a mark at the Source playhead; cues the selected candle's source if needed	Dodaj znacznik w miejscu głowicy Źródła; w razie potrzeby ustaw źródło zaznaczonej linii ujęcia
+	Add candle to this setup	Dodaj linię ujęcia do tego ustawienia kamery
+	Add or edit Page on the selected line	Dodaj lub edytuj oznaczenie strony w zaznaczonym wierszu
+	Add or edit Scene on the selected line	Dodaj lub edytuj oznaczenie sceny w zaznaczonym wierszu
+	Candle	Linia ujęcia
+	Candle Color	Kolor linii ujęcia
+	Candle color	Kolor linii ujęcia
+	Candle distance	Odstęp między liniami ujęć
+	Candle width	Szerokość linii ujęcia
+	Choose a script	Wybierz scenariusz
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	Wybierz „Importuj” i otwórz plik zwykłego tekstu UTF-8. Możesz też wybrać „Pusty” i wkleić tekst scenariusza.
+	Clear Offscreen	Usuń oznaczenie poza kadrem
+	Cue Source this many seconds before a script mark or candle row.	Ustaw głowicę Źródła o tę liczbę sekund przed znacznikiem scenariusza lub wierszem linii ujęcia.
+	Delete Line	Usuń wiersz
+	Delete Mark	Usuń znacznik
+	Drop clip on these script lines	Upuść klip na te wiersze scenariusza
+	Edit Line	Edytuj wiersz
+	Example clip unavailable	Przykładowy klip niedostępny
+	Find in Project	Znajdź w Projekcie
+	Find in Script	Znajdź w scenariuszu
+	Get started with Lined Script	Rozpocznij pracę ze scenariuszem z liniami ujęć
+	HELP	POMOC
+	Help script unavailable	Scenariusz pomocy niedostępny
+	Hide page numbers in the right margin	Ukryj numery stron na prawym marginesie
+	How do I add a take?	Jak dodać dubel?
+	How do I get back to a line?	Jak wrócić do danej kwestii?
+	How do I get my script in?	Jak wczytać scenariusz?
+	INT. CUTTING ROOM - DAY	WN. MONTAŻOWNIA – DZIEŃ
+	Import Text…	Importuj tekst…
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	W filmach i programach telewizyjnych opartych na scenariuszu montażyści używają go, aby sprawdzić, które duble obejmują daną kwestię i porównać różne wykonania tych samych dialogów. Te klipy to przykłady. Zwykle widać by w nich aktorów wypowiadających te kwestie.
+	Insert Line Below	Wstaw wiersz poniżej
+	Keep setup thumbnails visible while scrolling	Pozostaw miniatury ustawień kamery widoczne podczas przewijania
+	Left margin	Lewy margines
+	Mark Offscreen	Oznacz poza kadrem
+	Mark or clear the selected candle rows as off-screen	Oznacz zaznaczone wiersze linii ujęcia jako poza kadrem lub usuń to oznaczenie
+	Mark this line at the Source playhead	Oznacz ten wiersz w miejscu głowicy Źródła
+	Move Left	Przesuń w lewo
+	Move Right	Przesuń w prawo
+	Next match	Następne dopasowanie
+	Next match (Enter)	Następne dopasowanie (Enter)
+	No matches	Brak dopasowań
+	Open Help first	Najpierw otwórz Pomoc
+	Open scripts	Otwarte scenariusze
+	Pasted text exceeds the 4 MiB limit.	Wklejony tekst przekracza limit 4 MiB.
+	Plain text .txt supported.	Obsługiwane są pliki zwykłego tekstu .txt.
+	Plain-text script	Scenariusz w formacie zwykłego tekstu
+	Play take	Odtwórz dubel
+	Play the selected take in Source.	Odtwórz zaznaczony dubel w monitorze Źródło.
+	Play the take and click candle rows to time script marks.	Odtwarzaj dubel i klikaj wiersze linii ujęcia, aby określać czas znaczników scenariusza.
+	Pre-Roll Playback	Odtwarzanie z wyprzedzeniem
+	Previous match	Poprzednie dopasowanie
+	Previous match (Shift+Enter)	Poprzednie dopasowanie (Shift+Enter)
+	Read the Lined Script guide	Przeczytaj przewodnik po scenariuszu z liniami ujęć
+	Reattach this candle's source first.	Najpierw podłącz ponownie źródło tej linii ujęcia.
+	Rebind to Selected Project Clip	Powiąż ponownie z zaznaczonym klipem projektu
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	Połącz ponownie wszystkie pasujące linie ujęć we wszystkich scenariuszach. Pasujący materiał zachowuje znaczniki; inne zamienniki wymagają sprawdzenia.
+	Reconnect matching candles	Połącz ponownie pasujące linie ujęć
+	Reconnect matching practice candles. Changes reset when you leave Help.	Połącz ponownie pasujące linie ujęć ćwiczenia. Zmiany zostaną wyzerowane po opuszczeniu Pomocy.
+	Reconnect the candle’s source first.	Najpierw podłącz ponownie źródło linii ujęcia.
+	Record script marks	Rejestruj znaczniki scenariusza
+	Replace and Clear Marks	Zastąp i wyczyść znaczniki
+	Replace matching candles and clear their marks?	Zastąpić pasujące linie ujęć i wyczyścić ich znaczniki?
+	Replace take?	Zastąpić dubel?
+	Row spacing	Odstęp między wierszami
+	Script	Scenariusz
+	Script help	Pomoc scenariusza
+	Script line	Wiersz scenariusza
+	Script mark	Znacznik scenariusza
+	Script section copied	Skopiowano fragment scenariusza
+	Script settings	Ustawienia scenariusza
+	Script text exceeds the 4 MiB import limit	Tekst scenariusza przekracza limit importu 4 MiB
+	Script text needs room for five leading setup lines	Tekst scenariusza wymaga miejsca na pięć początkowych wierszy ustawień kamery
+	Script toolbar	Pasek narzędzi scenariusza
+	Search text	Szukaj tekstu
+	Select a candle first.	Najpierw wybierz linię ujęcia.
+	Select one available media clip, subclip, or multicamera source in Project first.	Najpierw wybierz w Projekcie dostępny klip multimedialny, podklip lub źródło wielokamerowe.
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	Zaznacz wiersz linii ujęcia, znajdź klatkę w monitorze Źródło i kliknij „Dodaj znacznik scenariusza”. Kliknij znacznik, aby ustawić głowicę Źródła domyślnie pół sekundy wcześniej.
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	Zaznacz wiersze obejmowane przez dubel. Przeciągnij klip lub grupę z panelu Projekt na zaznaczenie.
+	Set selected candle rows to the current color; right-click for palette	Nadaj zaznaczonym wierszom linii ujęć bieżący kolor; kliknij prawym przyciskiem, aby otworzyć paletę
+	Setup	Ustawienie kamery
+	Show Help script	Pokaż scenariusz pomocy
+	Show line numbers	Pokaż numery wierszy
+	Show page controls	Pokaż kontrolki stron
+	Show row colors	Pokaż kolory wierszy
+	Space between the outer edges of script marks on adjacent takes.	Odstęp między zewnętrznymi krawędziami znaczników scenariusza na sąsiednich dublach.
+	Step #1: Import a script	Krok 1: Zaimportuj scenariusz
+	Step #2: Add clips	Krok 2: Dodaj klipy
+	Step #3: Follow candles	Krok 3: Korzystaj z linii ujęć
+	Step #4: Add marks	Krok 4: Dodaj znaczniki
+	Stop take playback	Zatrzymaj odtwarzanie dubla
+	Stop the running take before marking another candle.	Zatrzymaj odtwarzanie bieżącego dubla przed oznaczeniem kolejnej linii ujęcia.
+	Text size	Rozmiar tekstu
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	To linia ujęcia. Pokazuje, które wiersze obejmuje dubel. Kliknij dwukrotnie linię lub jej miniaturę, aby otworzyć dubel w monitorze Źródło. Naciśnij spację, aby go odtworzyć.
+	This replacement could be different footage. Old script marks would point to the wrong frames.	Materiał zastępczy może pochodzić z innego nagrania. Dotychczasowe znaczniki scenariusza wskazywałyby niewłaściwe klatki.
+	This updates every matching candle in all scripts.	Spowoduje to aktualizację wszystkich pasujących linii ujęć we wszystkich scenariuszach.
+	This updates matching candles in Help.	Spowoduje to aktualizację pasujących linii ujęć w Pomocy.
+	Thumbnail size	Rozmiar miniatury
+	Thumbnail width; picture keeps a 16:9 aspect ratio	Szerokość miniatury; obraz zachowuje proporcje 16:9
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	Aby dodawać znaczniki podczas odtwarzania, wybierz linię ujęcia i polecenie Nagrywaj. Klikaj jej wiersze, słysząc kolejne kwestie. Kliknij ponownie Nagrywaj, aby zatrzymać odtwarzanie.
+	Toggle off-screen passage	Przełącz oznaczenie fragmentu poza kadrem
+	USER	UŻYTKOWNIK
+	Untitled Script	Scenariusz bez nazwy
+	What’s a lined script for?	Do czego służy scenariusz z liniami ujęć?
+	What’s the vertical line?	Co oznacza ta pionowa linia?
+	Wrap margin	Margines zawijania tekstu
