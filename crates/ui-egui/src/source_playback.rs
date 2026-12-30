@@ -185,6 +185,14 @@ impl FilmcraftApp {
         }
     }
 
+    /// Start the sound again at the Source playhead and run the clock from there.
+    pub(crate) fn restart_source_audio(&mut self, now: f64) {
+        self.source_playback.clock.anchor_tick = self.session.state.source_playhead;
+        self.source_playback.clock.anchor_time = now;
+        self.source_playback.clock.audio_seen = (0, now);
+        self.start_source_audio(now);
+    }
+
     fn start_source_audio(&mut self, now: f64) {
         self.source_playback.clock.audio_clock = false;
         let speed = self.source_playback.clock.speed;
@@ -307,10 +315,7 @@ impl FilmcraftApp {
         let now = self.now();
         let time = self.session.state.source_playhead;
         if time != self.source_playback.shown {
-            self.source_playback.clock.anchor_tick = time;
-            self.source_playback.clock.anchor_time = now;
-            self.source_playback.clock.audio_seen = (0, now);
-            self.start_source_audio(now);
+            self.restart_source_audio(now);
         }
         if !self.source_playback.clock.audio_clock && self.source_playback.clock.audio_retry_at > 0.0 && now >= self.source_playback.clock.audio_retry_at {
             // The output failed mid-play: open it again where the wall clock got to, so a

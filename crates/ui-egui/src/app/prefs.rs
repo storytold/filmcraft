@@ -122,6 +122,10 @@ impl FilmcraftApp {
             self.playback.audio_seen = (0, now);
             self.start_audio(now);
         }
+        if pitch_changed && self.source_playback.clock.playing {
+            let now = self.now();
+            self.restart_source_audio(now);
+        }
         if let Some(note) = self.audio.as_ref().and_then(|a| a.note()) {
             self.ui.status = note;
         }
