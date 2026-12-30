@@ -297,6 +297,8 @@ impl EffectInstance {
                 _ => &pd.default,
             },
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
+            // Saved text transitions used an evenly spaced grid regardless of transparency.
+            ("text_animator" | "typewriter", "isolate_shapes") => &ParamValue::Bool(false),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.

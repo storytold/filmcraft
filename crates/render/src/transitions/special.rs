@@ -1,5 +1,5 @@
 //! Immersive Video (flat equirectangular approximations), Smart Tools shape transitions and the
-//! Text folder's cell-based reveals.
+//! Text folder's shape and grid reveals.
 
 use std::f32::consts::TAU;
 
@@ -31,7 +31,89 @@ fn content_bounds(a: &Image, b: &Image) -> Option<(f32, f32, f32, f32)> {
     (x0 < x1 && y0 < y1).then_some((x0 as f32, y0 as f32, x1 as f32, y1 as f32))
 }
 
-pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
+/// Split at clear rows, then at columns clear throughout that line in both shots.
+/// A single block (including ordinary opaque video) keeps the grid and its caret.
+fn isolated_text(t: &Tx, typewriter: bool, reversed: bool) -> Option<Image> {
+    let mut columns = vec![false; t.w];
+    let mut units = Vec::new();
+    let mut top = 0;
+    let mut exiting = true;
+    // The extra clear row closes a line touching the bottom edge.
+    for y in 0..=t.h {
+        let mut blank = true;
+        if y < t.h {
+            for (x, column) in columns.iter_mut().enumerate() {
+                let a = t.a.get(x, y)[3] > 0.0;
+                let b = t.b.get(x, y)[3] > 0.0;
+                // Reverse has already swapped the inputs. Test the original destination.
+                exiting &= if reversed { !a } else { !b };
+                *column |= a || b;
+                blank &= !a && !b;
+            }
+        }
+        if blank {
+            if top < y {
+                let mut left = 0;
+                for run in columns.chunk_by(|a, b| a == b) {
+                    if run.first() == Some(&true) {
+                        // Limit fragmented masks to the largest grid the controls can describe.
+                        if units.len() == 128 * 64 {
+                            return None;
+                        }
+                        units.push((left..left + run.len(), top..y));
+                    }
+                    left += run.len();
+                }
+                columns.fill(false);
+            }
+            top = y + 1;
+        }
+    }
+    if units.len() < 2 {
+        return None;
+    }
+    let count = units.len();
+    let position = t.p * count as f32;
+    let cursor = typewriter && t.flag("cursor");
+    let mut out = t.a.clone();
+    for (i, (xs, ys)) in units.into_iter().enumerate() {
+        let rank = if exiting { count - 1 - i } else { i };
+        let phase = position - rank as f32;
+        // Typewriter steps one whole shape at a time. Text Animator fades it as a unit.
+        let k = if typewriter { phase.floor().clamp(0.0, 1.0) } else { smoothstep(0.0, 1.0, phase) };
+        let caret = cursor && (0.0..1.0).contains(&phase);
+        if k == 0.0 && !caret {
+            continue;
+        }
+        let cursor_top = ys.start as f32 + 0.15 * ys.len() as f32;
+        for y in ys {
+            for x in xs.clone() {
+                let c = if k >= 1.0 {
+                    t.b.get(x, y)
+                } else if caret && y as f32 + 0.5 > cursor_top {
+                    let c = t.a.get(x, y);
+                    // A white caret would vanish over a solid white outgoing shape.
+                    let ink = if super::luma(c) > 0.5 { 0.0 } else { 0.75 };
+                    over(c, [ink, ink, ink, 0.75])
+                } else {
+                    mix(t.a.get(x, y), t.b.get(x, y), k)
+                };
+                let at = (y * t.w + x) * 4;
+                out.px[at..at + 4].copy_from_slice(&c);
+            }
+        }
+    }
+    Some(out)
+}
+
+pub(super) fn apply(id: &str, t: &Tx, reversed: bool) -> Option<Image> {
+    if matches!(id, "text_animator" | "typewriter")
+        && t.flag("isolate_shapes")
+        && let Some(image) = isolated_text(t, id == "typewriter", reversed)
+    {
+        return Some(image);
+    }
+
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     let env = bell(p);

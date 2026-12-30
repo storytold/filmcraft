@@ -98,6 +98,15 @@ all parts, spread by Size, offset and blurred. Each layer's raster is cached whi
 The GPU plan receives one tight image per graphic clip and places it with a translation. The
 Timecode and Clip Name effects also draw with the text engine.
 
+### Revealing text on a transparent background
+
+New Typewriter and Text Animator transitions use **Isolate Shapes**. Transparent rows separate
+lines, then transparent columns separate shapes within each line. Touching letters stay together.
+Typewriter steps through whole shapes and Text Animator fades them. A transition to transparency
+removes the last shape first. Reverse changes the order. The regular Columns and Rows grid still
+applies to a single block, more than 8,192 shapes, and older projects. To select the grid explicitly
+run `sequence.setTransition {"transition":12,"params":{"isolate_shapes":false}}`.
+
 ## Commands
 
 | Command | Menu / shortcut | Params |
