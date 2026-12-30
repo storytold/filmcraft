@@ -13,6 +13,22 @@ use super::*;
 const W: usize = 128;
 const H: usize = 72;
 
+#[test]
+fn dips_composite_translucent_shots_over_the_solid_colour() {
+    let a = Image::filled(3, 2, [0.2, 0.0, 0.1, 0.25]);
+    let b = Image::filled(3, 2, [0.0, 0.375, 0.5, 0.5]);
+    for (id, colour) in [("dip_to_black", [0.0, 0.0, 0.0, 1.0]), ("dip_to_white", [1.0; 4])] {
+        let effect = filmcraft_project::find_effect(id).unwrap().instance();
+        for (p, shot, weight) in [(f32::EPSILON, &a, 1.0), (0.125, &a, 0.75), (0.5, &b, 0.0), (0.75, &b, 0.5)] {
+            let mut expected = Image::filled(a.w, a.h, colour);
+            let mut faded = shot.clone();
+            faded.scale_alpha(weight);
+            crate::blend::composite(&mut expected, &faded, 1.0, crate::blend::Blend::Normal);
+            assert_eq!(apply(&effect, &a, &b, p), expected, "{id} at {p}");
+        }
+    }
+}
+
 /// Outgoing test frame: warm horizontal ramp with a checker overlay.
 fn frame_a() -> Image {
     paint(W, H, |x, y| {
