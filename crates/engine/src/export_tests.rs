@@ -1453,6 +1453,112 @@ fn jobs_and_queue_items_report_the_time_they_have_left() {
 }
 
 #[test]
+fn a_waiting_queue_start_sees_a_running_encode_through_then_the_rest() {
+    // an item started without waiting is still encoding when `export.queue.start` waits: the call
+    // returns once that encode is done and the rest of the queue is exported (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-wait");
+    for name in ["running.wav", "next.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // the first item's encode runs in the background and ends a little later
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(77);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let report = filmcraft_export::Report { frames: 1, ..Default::default() };
+        *result.lock().unwrap() = Some(Ok(report));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let items = queue(&mut s);
+    assert_eq!(items[0]["status"], "done", "{}", items[0]);
+    assert_eq!(items[1]["status"], "done", "the rest of the queue ran: {}", items[1]);
+    assert!(std::fs::metadata(dir.path("next.wav")).map(|m| m.len() > 44).unwrap_or(false));
+    ender.join().unwrap();
+}
+
+#[test]
+fn a_waiting_cancel_of_one_item_does_not_wait_for_another_items_encode() {
+    // B is cancelled before it starts while A still encodes: the cancel returns at once (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-cancel-one");
+    for name in ["a.wav", "b.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // A's encode runs in the background and ends well after the cancel
+    let job = crate::Job::new(78, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(78);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        *result.lock().unwrap() = Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let b = s.export_queue.items[1].id;
+    let r = s.execute("export.queue.cancel", json!({"id": b, "wait": true})).unwrap();
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items[1]["status"], "cancelled", "{}", items[1]);
+    assert_eq!(items[0]["status"], "encoding", "the cancel of B waited for A: {}", items[0]);
+    ender.join().unwrap();
+}
+
+#[test]
+fn a_waiting_queue_never_returns_with_an_encode_unsettled() {
+    // an encode that ends between the queue's look at it and its decision to wait is still settled
+    // before `pump_queue` returns (#4143). 3000 finished encodes after it make that gap a few
+    // milliseconds wide, and the encode ends at points spread across it.
+    use crate::export_tools::{QueueItem, QueueStatus, pump_queue};
+    let mut s = demo();
+    let dir = Scratch::new("queue-settle");
+    s.execute(
+        "export.queue.add",
+        json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("x.wav"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+    )
+    .unwrap();
+    let base = s.export_queue.items[0].clone();
+    let finished = || Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+    for delay_us in (0..40u64).map(|k| k * 100) {
+        s.jobs.clear();
+        s.export_queue.items.clear();
+        for k in 0..3001u64 {
+            let job = crate::Job::new(1000 + k, String::new(), crate::JobKind::Queue);
+            if k > 0 {
+                *job.result.lock().unwrap() = finished();
+            }
+            s.jobs.push(job);
+            s.export_queue.items.push(QueueItem { id: k + 1, status: QueueStatus::Encoding, job: Some(1000 + k), ..base.clone() });
+        }
+        s.export_queue.running = true;
+        let result = s.jobs[0].result.clone();
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros(delay_us));
+            *result.lock().unwrap() = finished();
+        });
+        pump_queue(&mut s, true);
+        ender.join().unwrap();
+        assert_eq!(s.export_queue.items[0].status, QueueStatus::Done, "ended after {delay_us} µs: returned with the encode unsettled");
+    }
+}
+
+#[test]
 fn hardware_encoding_is_off_unless_asked_for() {
     use filmcraft_export::HardwareEncoding::{Auto, Off};
     let s = demo();
@@ -1632,6 +1738,48 @@ fn ranges_resolve_and_sidecar_captions_are_written() {
     assert!(std::fs::read_to_string(dir.path("cap.vtt")).unwrap().starts_with("WEBVTT"));
     // a bad preset name is a clean error
     assert!(s.execute("file.exportMedia", json!({"preset": "Nope", "path": out})).is_err());
+}
+
+#[test]
+fn default_output_folder_persists_and_explicit_export_paths_take_precedence() {
+    let mut s = demo();
+    let dir = Scratch::new("default-output-folder");
+    let preferred = dir.path("Shared Renders");
+    let project = dir.path("Project");
+    let explicit = dir.path("Explicit");
+    std::fs::create_dir(&preferred).unwrap();
+    s.path = Some(Path::new(&project).join("edit.fcproj").to_string_lossy().into_owned());
+    let prefs_path = dir.0.join("preferences.json");
+    s.prefs_path = Some(prefs_path.clone());
+    let key = "general.defaultOutputFolder";
+    s.execute("prefs.set", json!({"key": key, "value": format!(" {preferred} ")})).unwrap();
+    s.prefs = crate::autosave::Preferences::load(&prefs_path);
+
+    let resolve = |s: &mut Session, params: Value| {
+        let output = s.execute("export.resolve", params).unwrap();
+        PathBuf::from(output["settings"]["path"].as_str().unwrap())
+    };
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&preferred)));
+    let explicit_path = Path::new(&explicit).join("cut.wav");
+    assert_eq!(resolve(&mut s, json!({"path": explicit_path, "format": "wav"})), explicit_path);
+
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "startSeconds": 0, "endSeconds": 0.1, "wait": true})).unwrap();
+    let quick_path = Path::new(quick["path"].as_str().unwrap());
+    assert_eq!(quick_path.parent(), Some(Path::new(&preferred)));
+    assert!(quick_path.is_file());
+
+    s.execute("prefs.set", json!({"key": key, "value": ""})).unwrap();
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&project)));
+}
+
+#[test]
+fn relative_default_output_folder_is_ignored() {
+    let mut s = Session { path: Some("/projects/show/edit.fcproj".into()), ..Default::default() };
+    for value in ["renders", "./renders", "~renders"] {
+        s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": value})).unwrap();
+        assert_eq!(crate::export_tools::configured_export_dir(&s), None, "{value}");
+        assert_eq!(crate::export_tools::default_export_dir(&s), PathBuf::from("/projects/show"), "{value}");
+    }
 }
 
 /// #1543: a caption that runs past the last clip used to stretch the export range, so the export

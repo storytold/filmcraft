@@ -591,3 +591,51 @@ fn a_screenshot_names_a_panel_in_its_own_window() {
         }
     }
 }
+
+/// A slow scrub of a value in Effect Controls is one undo step while the Program monitor or
+/// Properties is in its own OS window: those panels draw Effect Controls' values with the button
+/// up in their window, which once made each change of the drag its own step (#4577).
+#[test]
+fn a_scrub_in_effect_controls_is_one_undo_step_beside_a_floating_panel() {
+    for panel in ["Program", "Properties"] {
+        let mut d = Driver::new(5);
+        let main = d
+            .app()
+            .session
+            .project
+            .items
+            .values()
+            .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+            .map(|item| item.id.0)
+            .expect("the demo sequence");
+        d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+        let seq = d.ok("engine.execute", json!({"command": "sequence.inspect", "params": {}}));
+        let clip = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+        d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip]}}));
+        d.float(panel, [1000.0, 500.0, 400.0, 300.0]);
+        assert!(d.element(&format!("panel.{panel}"))["window"].is_u64(), "{panel} is in its own OS window");
+        d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+        d.frames(3);
+        let scale = |d: &Driver| {
+            let s = &d.app().session;
+            let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+            it.effect("motion").unwrap().param("scale").unwrap().f64_at(it.source_time_at(s.playhead()))
+        };
+        assert_eq!(scale(&d), 100.0);
+        // press on the Scale value, 40 small moves, release
+        let from = rect(&d.element("effectControls.motion.scale")).center();
+        let undo = d.app().session.history.undo.len();
+        d.pointer(from, Some(true));
+        let mut to = from;
+        for i in 1..=40 {
+            to = from + egui::vec2(i as f32 * 1.5, 0.0);
+            d.pointer(to, None);
+        }
+        d.pointer(to, Some(false));
+        d.frames(3);
+        assert!(scale(&d) > 100.0, "the scrub changed Scale ({panel} floating)");
+        assert_eq!(d.app().session.history.undo.len(), undo + 1, "the whole scrub is one undo step ({panel} floating)");
+        d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+        assert_eq!(scale(&d), 100.0, "one undo brings back the value from before the press ({panel} floating)");
+    }
+}
