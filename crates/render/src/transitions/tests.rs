@@ -54,6 +54,40 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
 }
 
 #[test]
+fn spherical_blur_spreads_light_both_ways_across_the_join() {
+    let mut e = filmcraft_project::find_effect("vr_spherical_blur").unwrap().instance();
+    e.param_mut("blur").unwrap().value = ParamValue::Float(8.0);
+    for w in [128, 64] {
+        let stripe = paint(w, w / 2, |x, _| if x < 1.0 { [1.0; 4] } else { [0.0; 4] });
+        let result = apply_scaled(&e, &stripe, &stripe, 0.5, w as f32 / 128.0);
+        let left = result.get(w - 1, w / 4);
+        let right = result.get(1, w / 4);
+        assert!(left[0] > result.get(w / 2, w / 4)[0], "no light across the join");
+        assert!((left[0] - right[0]).abs() < 1e-5);
+        assert!((left[3] - right[3]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn mobius_zoom_keeps_neighbouring_longitudes_together_across_the_join() {
+    // Encode the viewing direction as RGB so the input is continuous, including at the poles.
+    let sphere = paint(256, 128, |x, y| {
+        let (s, c) = (x * std::f32::consts::TAU / 256.0).sin_cos();
+        let (r, z) = (y * std::f32::consts::PI / 128.0).sin_cos();
+        [0.5 + 0.5 * r * s, 0.5 + 0.5 * r * c, 0.5 + 0.5 * z, 1.0]
+    });
+    let e = filmcraft_project::find_effect("vr_mobius_zoom").unwrap().instance();
+    for p in [0.25, 0.5, 0.75] {
+        let img = apply(&e, &sphere, &sphere, p);
+        for y in 0..img.h {
+            let diff = |a, b| img.get(a, y).into_iter().zip(img.get(b, y)).map(|(a, b)| (a - b).abs()).sum::<f32>();
+            let interior = (1..img.w).map(|x| diff(x - 1, x)).fold(0.0, f32::max);
+            assert!(diff(img.w - 1, 0) <= 2.0 * interior + 1e-5, "jump at row {y}, progress {p}");
+        }
+    }
+}
+
+#[test]
 fn camera_dissolve_can_move_without_retiming_either_shot() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();

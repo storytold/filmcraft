@@ -19,6 +19,7 @@ pub(crate) use color::cdl;
 mod distort;
 pub use distort::corner_pin_source;
 mod immersive;
+pub(crate) use immersive::vr_blur_image;
 mod lights;
 mod stylize;
 mod temporal;

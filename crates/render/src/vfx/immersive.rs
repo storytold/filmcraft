@@ -152,7 +152,7 @@ fn blur_rows_wrap(img: &mut Image, sigma: f32) {
     });
 }
 
-fn vr_blur_image(img: &mut Image, sigma: f32) {
+pub(crate) fn vr_blur_image(img: &mut Image, sigma: f32) {
     if sigma <= 0.3 {
         return;
     }
