@@ -830,11 +830,14 @@ impl GpuCompositor {
             Transfer::Hlg => 3.0,
             _ => 0.0,
         };
-        // source pixels per output pixel → supersampling taps
-        let sx = (m.a * m.a + m.b * m.b).sqrt();
-        let sy = (m.c * m.c + m.d * m.d).sqrt();
-        let footprint = (1.0 / sx.min(sy).max(1e-6)) as f32;
-        let taps = if footprint > 1.25 { footprint.ceil().min(4.0) } else { 1.0 };
+        // A shrinking axis needs a wider sampling grid only along that source axis.
+        let filter = |scale: f64| {
+            let footprint = (1.0 / scale.max(1e-6)) as f32;
+            let taps = if footprint > 1.25 { footprint.ceil().min(4.0) } else { 1.0 };
+            (taps, footprint.max(1.0))
+        };
+        let (taps_x, footprint_x) = filter((m.a * m.a + m.b * m.b).sqrt());
+        let (taps_y, footprint_y) = filter((m.c * m.c + m.d * m.d).sqrt());
         let _ = Matrix::Bt709;
         // colour management (q0..q6), stage by stage as `InputTransform::apply`
         let q = src.input.map_or([0.0; 28], |p| {
@@ -880,7 +883,7 @@ impl GpuCompositor {
             src.chroma.1 as f32,
             opacity,
             src.kind as f32,
-            taps,
+            taps_x,
             transfer,
             yo,
             ys,
@@ -889,7 +892,7 @@ impl GpuCompositor {
             kr,
             kb,
             src.code_scale,
-            footprint.max(1.0),
+            footprint_x,
             blend.index() as f32,
             src.alpha,
             0.0,
@@ -898,6 +901,9 @@ impl GpuCompositor {
         let mut u = [0.0; UNIFORM_FLOATS];
         u[..28].copy_from_slice(&base);
         u[28..].copy_from_slice(&q);
+        // q6.yz are available with and without a colour transform.
+        u[53] = taps_y;
+        u[54] = footprint_y;
         u
     }
 

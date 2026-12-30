@@ -762,3 +762,20 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+#[test]
+fn unequal_scale_filters_only_the_reduced_axis() {
+    let mut image = Image::filled(32, 32, [1.0; 4]);
+    image.map_rgb(|_, x, y| [(x % 2) as f32, (y % 2) as f32, 0.0]);
+    for (width, height, preserved) in [(32, 8, 0), (8, 32, 1)] {
+        let scale = filmcraft_geom::Affine::scale(width as f64 / 32.0, height as f64 / 32.0);
+        let out = image.transformed(width, height, &scale);
+        for y in 0..height {
+            for x in 0..width {
+                let p = out.get(x, y);
+                assert_eq!(p[preserved], image.get(x, y)[preserved], "lost stripe at {x},{y}");
+                assert!((p[1 - preserved] - 0.5).abs() < 1e-6);
+            }
+        }
+    }
+}
