@@ -67,6 +67,19 @@ impl ChorusFlanger {
     }
 }
 
+/// Each channel advances a quarter turn, and the three voices are a third
+/// of a turn apart. Rotate the same sample's sine and cosine for every tap.
+fn chorus_voices((sin, cos): (f64, f64), channel: usize) -> [f32; 3] {
+    let (sin, cos) = match channel % 4 {
+        0 => (sin, cos),
+        1 => (cos, -sin),
+        2 => (-sin, -cos),
+        _ => (-cos, sin),
+    };
+    let side = sin * (3.0_f64.sqrt() * 0.5);
+    [cos, -0.5 * cos - side, -0.5 * cos + side].map(|v| (0.5 - 0.5 * v) as f32)
+}
+
 impl AudioEffect for ChorusFlanger {
     param_plumbing!("chorus_flanger");
     fn reset(&mut self) {
@@ -90,25 +103,22 @@ impl AudioEffect for ChorusFlanger {
             let mix = self.mix.tick();
             let width = self.width.tick();
             let inten = self.intensity.tick();
+            let phase = (!flanger).then(|| (std::f64::consts::TAU * self.lfo.phase(0.0)).sin_cos());
             for ch in 0..nch {
                 let x = channels[ch][i];
-                let off = ch as f64 * 0.25;
                 let line = &mut self.lines[ch];
-                let wet = if flanger {
-                    let d = (0.3 + 4.7 * width * uni_tri(self.lfo.phase(off))) * ms;
-                    let y = line.read(d);
-                    self.fb[ch] = y;
-                    y
-                } else {
+                let wet = if let Some(phase) = phase {
                     let mut acc = 0.0;
-                    for v in 0..3 {
-                        let d = (15.0 + 20.0 * width * uni_sine(self.lfo.phase(off + v as f64 / 3.0))) * ms;
+                    for voice in chorus_voices(phase, ch) {
+                        let d = (15.0 + 20.0 * width * voice) * ms;
                         acc += line.read(d);
                     }
-                    let y = acc / 3.0;
-                    self.fb[ch] = y;
-                    y
+                    acc / 3.0
+                } else {
+                    let d = (0.3 + 4.7 * width * uni_tri(self.lfo.phase(ch as f64 * 0.25))) * ms;
+                    line.read(d)
                 };
+                self.fb[ch] = wet;
                 let g = if flanger { 0.95 * inten } else { 0.6 * inten };
                 line.push(x + g * self.fb[ch]);
                 let mut w = wet;
@@ -549,6 +559,26 @@ impl AudioEffect for MultitapDelay {
                 }
                 channels[ch][i] = x + mix * (wet - x);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chorus_voices_follow_the_original_offsets_through_phase_wraps() {
+        let mut lfo = Lfo::default();
+        for n in 0..48_000 {
+            let phase = (std::f64::consts::TAU * lfo.phase(0.0)).sin_cos();
+            for channel in 0..6 {
+                for (i, voice) in chorus_voices(phase, channel).into_iter().enumerate() {
+                    let expected = uni_sine(lfo.phase(channel as f64 * 0.25 + i as f64 / 3.0));
+                    assert!((voice - expected).abs() <= f32::EPSILON, "channel {channel}, voice {i}, sample {n}");
+                }
+            }
+            lfo.advance(if n < 24_000 { 7.5 } else { 4.25 }, 48_000.0);
         }
     }
 }
