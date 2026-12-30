@@ -734,7 +734,8 @@ pub fn retime(rel: Tick, mode: KeyframeMode, source_len: Tick, target: &TrackIte
 /// Scale geometric parameter values to fit target sequence dimensions.
 fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     match v {
-        ParamValue::Vec2(p) if !p.x.is_nan() => *p = Vec2::new(p.x * sx, p.y * sy),
+        // An automatic coordinate stays NaN while the other one still scales.
+        ParamValue::Vec2(p) => *p = Vec2::new(p.x * sx, p.y * sy),
         ParamValue::Path(path) => *path = path.transformed(&Affine::scale(sx, sy)),
         _ => {}
     }

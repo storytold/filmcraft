@@ -757,3 +757,51 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
     assert_eq!(points(b), applied, "presets.apply");
     assert_eq!(points(c), applied, "presets.applyEffect");
 }
+
+#[test]
+fn imported_motion_keys_resolve_auto_coordinates_before_interpolation() {
+    use filmcraft_geom::Vec2;
+    let fs = Arc::new(MemFs::default());
+    let mut author = Session::new(fs.clone());
+    let mut motion = filmcraft_project::find_effect("motion").unwrap().instance();
+    let position = motion.params.get_mut("position").unwrap();
+    position.toggle_animation(Tick(0));
+    position.set_at(Tick(0), ParamValue::Vec2(Vec2::new(f64::NAN, 25.0)));
+    position.set_at(secs(1.0), ParamValue::Vec2(Vec2::new(75.0, f64::NAN)));
+    author.presets.user.push(crate::presets::EffectPreset {
+        name: "shake".into(),
+        description: String::new(),
+        keyframes: KeyframeMode::AnchorToIn,
+        source_duration: secs(2.0),
+        source_size: (100, 100),
+        effects: vec![motion],
+        builtin: false,
+    });
+    let path = "/exports/shake.json";
+    author.execute("presets.export", json!({"path": path, "names": ["shake"]})).unwrap();
+
+    let mut s = Session::new(fs);
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("presets.import", json!({"path": path})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let before = q.video_tracks[0].items[0].clone();
+    let index = before.effects.iter().position(|e| e.effect == "motion").unwrap();
+    let center = Vec2::new(q.settings.width as f64 / 2.0, q.settings.height as f64 / 2.0);
+    let (w, h) = filmcraft_render::source_size(&s.project, before.item).unwrap();
+    for (command, args) in [
+        ("presets.apply", json!({"preset": "shake", "clips": [before.id.0]})),
+        ("presets.applyEffect", json!({"preset": "shake", "clip": before.id.0, "index": index})),
+    ] {
+        s.execute(command, args).unwrap();
+        let applied = item(&s, before.id);
+        let p = &applied.effects[index].params["position"];
+        assert_eq!(p.keyframes.len(), 2);
+        let start = before.source_in;
+        assert_eq!(p.vec2_at(start), Vec2::new(center.x, h as f64 / 4.0));
+        assert_eq!(p.vec2_at(start + secs(1.0)), Vec2::new(w as f64 * 0.75, center.y));
+        let mid = p.vec2_at(start + secs(0.5));
+        assert!(mid.x.is_finite() && mid.y.is_finite());
+        s.undo();
+        assert_eq!(item(&s, before.id).effects, before.effects);
+    }
+}
