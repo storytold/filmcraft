@@ -178,9 +178,9 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             s.execute("project.setMarks", marks)?;
         }
         "markers.goNext" | "markers.goPrev" => {
-            // a marker between two frames is on the frame before it, where the playhead stops
-            let stops = view.markers.iter().map(|m| view.playhead_at(m.start));
-            let time = if id.ends_with("Next") { stops.filter(|t| *t > cursor).min() } else { stops.filter(|t| *t < cursor).max() };
+            // a marker between two frames is on the frame before it, and so is a cursor Match Frame left there
+            let (stops, at) = (view.markers.iter().map(|m| view.frame_at(m.start)), view.frame_at(cursor));
+            let time = if id.ends_with("Next") { stops.filter(|t| *t > at).min() } else { stops.filter(|t| *t < at).max() };
             if let Some(t) = time {
                 s.execute("source.setPlayhead", json!({"time":t.0}))?;
             }

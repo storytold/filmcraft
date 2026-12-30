@@ -2187,6 +2187,8 @@ fn markers_follow_their_clip_or_stay_with_it() {
     let title: (Clips, Clips) = (&[(0, 0, 48), (0, 48, 48), (1, 0, 96)], &[(0, 0, 24), (0, 24, 48), (1, 0, 96)]);
     // two clips at one time at 400 %: the later clip moves by both
     let stacked: (Clips, Clips) = (&[(0, 0, 48), (1, 0, 48), (0, 96, 48)], &[(0, 0, 12), (1, 0, 12), (0, 24, 48)]);
+    // the first clip at 400 %: the last one passes the clip before it on V2, which stays
+    let passed: (Clips, Clips) = (&[(0, 0, 100), (1, 80, 10), (1, 110, 10)], &[(0, 0, 25), (1, 80, 10), (1, 35, 10)]);
     let cases = [
         ("the retimed clip", locked, (24, 0), (12, 0)),
         ("the clip that stayed", locked, (72, 0), (72, 0)),
@@ -2198,36 +2200,37 @@ fn markers_follow_their_clip_or_stay_with_it() {
         ("from the retimed clip to the next clip, under one that stayed", over_gap, (44, 26), (22, 24)),
         ("under a title", title, (60, 12), (36, 12)),
         ("a gap that closes", stacked, (60, 0), (12, 0)),
+        ("before a clip that passed another", passed, (105, 0), (30, 0)),
+        ("from there into that clip", passed, (102, 13), (27, 13)),
     ];
     for (place, (before, after), marker, (start, length)) in cases {
         assert_eq!(followed(before, after, marker), (f(start), f(length)), "{place}");
     }
 }
 
-/// Clips on two tracks as `(track, gap before, frames, new gap before, new frames)`, turned into both sets of clips.
-fn both_layouts(clips: &[(usize, i64, i64, i64, i64)]) -> [Vec<(usize, i64, i64)>; 2] {
-    let (mut old, mut new) = ([0; 2], [0; 2]);
-    let place = |ends: &mut [i64; 2], track: usize, gap: i64, frames: i64| {
-        let start = ends[track] + gap;
-        ends[track] = start + frames;
-        (track, start, frames)
-    };
-    let (before, after) = clips
-        .iter()
-        .map(|&(track, gap, frames, new_gap, new_frames)| (place(&mut old, track, gap, frames), place(&mut new, track, new_gap, new_frames)))
-        .unzip();
-    [before, after]
+/// Clips on two tracks as `(track, gap before, frames, place in the order)`, one after the other in that order.
+fn laid_out(clips: &[(usize, i64, i64, usize)]) -> Vec<(usize, i64, i64)> {
+    let mut order: Vec<usize> = (0..clips.len()).collect();
+    order.sort_by_key(|&n| clips[n].3);
+    let (mut ends, mut placed) = ([0; 2], vec![(0, 0, 0); clips.len()]);
+    for n in order {
+        let (track, gap, frames, _) = clips[n];
+        placed[n] = (track, ends[track] + gap, frames);
+        ends[track] += gap + frames;
+    }
+    placed
 }
 
 proptest! {
-    /// However the clips moved, a marker never starts before the sequence or ends before it starts.
+    /// However the clips moved, a marker never starts before the sequence and never loses its length.
     #[test]
     fn a_marker_that_follows_clips_keeps_its_ends_in_order(
-        clips in proptest::collection::vec((0..2usize, 0..30i64, 1..60i64, 0..30i64, 1..60i64), 1..8),
+        clips in proptest::collection::vec((0..2usize, [0..30i64, 0..30], [1..60i64, 1..60], [0..9usize, 0..9]), 1..8),
         marker in (0..300i64, 0..120i64),
     ) {
-        let [before, after] = both_layouts(&clips);
-        let (start, duration) = followed(&before, &after, marker);
-        prop_assert!(start >= Tick::ZERO && duration >= Tick::ZERO, "{start:?} {duration:?}");
+        let layout = |n: usize| laid_out(&clips.iter().map(|(track, gaps, frames, order)| (*track, gaps[n], frames[n], order[n])).collect::<Vec<_>>());
+        let (start, duration) = followed(&layout(0), &layout(1), marker);
+        prop_assert!(start >= Tick::ZERO, "{start:?}");
+        prop_assert!(if marker.1 > 0 { duration > Tick::ZERO } else { duration == Tick::ZERO }, "{duration:?}");
     }
 }

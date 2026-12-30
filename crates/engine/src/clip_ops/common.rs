@@ -38,16 +38,14 @@ impl SourceView {
         t >= self.start && t < self.end
     }
 
-    /// Where the Source playhead stops for `t`: on a frame of the monitor's span. A subclip that restricts trims keeps
-    /// the playhead inside it.
-    pub fn playhead_at(&self, t: Tick) -> Tick {
-        let last = (self.end - self.rate.frame_duration()).max(self.start);
-        self.rate.snap(t.clamp(self.start, last)).max(self.start)
+    /// The frame shown at `t`, where the Source playhead stops for it.
+    pub fn frame_at(&self, t: Tick) -> Tick {
+        self.rate.snap(t).max(self.start)
     }
 
-    /// The first marker shown on the frame at `playhead`. One between two frames is on the frame before it.
-    pub fn marker_at(&self, playhead: Tick) -> Option<filmcraft_project::MarkerId> {
-        self.markers.iter().find(|m| self.rate.snap(m.start).max(self.start) == playhead).map(|m| m.id)
+    /// The first marker shown on the frame at `t`. One between two frames is on the frame before it.
+    pub fn marker_at(&self, t: Tick) -> Option<filmcraft_project::MarkerId> {
+        self.markers.iter().find(|m| self.frame_at(m.start) == self.frame_at(t)).map(|m| m.id)
     }
 
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.

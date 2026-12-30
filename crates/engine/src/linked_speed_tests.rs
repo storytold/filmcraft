@@ -397,3 +397,22 @@ fn clearing_a_source_marker_leaves_the_ones_the_monitor_does_not_show() {
         assert_eq!(left, usize::from(!cleared), "{place}");
     }
 }
+
+/// Match Frame can leave the Source playhead between two frames: the marker commands then use the frame it shows.
+#[test]
+fn source_marker_commands_use_the_frame_match_frame_left() {
+    let mut s = Session::default();
+    let [(picture1, _), _, _] = three_clips(&mut s);
+    s.execute("clip.speedDuration", json!({"clips": [picture1.0], "speed": 130, "ripple": true})).unwrap();
+    s.execute("playhead.set", json!({"frame": 7})).unwrap();
+    s.execute("sequence.matchFrame", json!({})).unwrap();
+    let (at, rate) = (s.state.source_playhead, s.sequence_rate());
+    assert_ne!(at, rate.snap(at), "between two frames");
+    let item = s.state.source_item.unwrap();
+    let count = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().markers.len();
+    s.execute("markers.add", json!({"target": "source"})).unwrap();
+    s.execute("markers.goPrev", json!({"target": "source"})).unwrap();
+    assert_eq!(s.state.source_playhead, at, "the marker on this frame is not the previous one");
+    s.execute("markers.clearCurrent", json!({"target": "source"})).unwrap();
+    assert_eq!(count(&s), 0);
+}

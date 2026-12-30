@@ -48,8 +48,7 @@ impl TrackMap {
     }
 
     /// Where a marker's start at `t` goes, or its end (`end`), which belongs to the clip that ends there. In empty time
-    /// it goes with the next clip, but not into the clip before it. The clips of a track keep their order, so a start
-    /// and an end placed on the same track do too.
+    /// it goes with the next clip, but not into the clip before it, unless the edit put them the other way round.
     fn place(&self, t: Tick, end: bool) -> Tick {
         let next = self.0.iter().position(|c| if end { c.old.end() >= t } else { c.old.end() > t }).unwrap_or(self.0.len());
         let clip = self.0.get(next);
@@ -58,7 +57,8 @@ impl TrackMap {
         }
         let previous = next.checked_sub(1).map(|n| &self.0[n]);
         let shift = clip.map(|c| c.new.start - c.old.start).or(previous.map(|c| c.new.end() - c.old.end()));
-        (t + shift.unwrap_or_default()).max(previous.map_or(Tick::ZERO, |c| c.new.end()))
+        let before = previous.map(|c| c.new.end()).filter(|end| clip.is_none_or(|next| *end <= next.new.start));
+        (t + shift.unwrap_or_default()).max(before.unwrap_or_default())
     }
 }
 
@@ -74,8 +74,9 @@ fn track_at(tracks: &[TrackMap], t: Tick) -> Option<&TrackMap> {
 
 /// Move the sequence markers with the clips after a ripple speed change (`before`: the sequence it started from).
 ///
-/// Both ends of a marker go with the clips of the track its start is over ([`track_at`]). One that is only over a clip
-/// that kept its place, such as a clip on a locked track, stays.
+/// Both ends of a marker go with the clips of the track its start is over ([`track_at`]); when that would put the end
+/// before the start, as with clips that changed order, the marker keeps its length. One that is only over a clip that
+/// kept its place, such as a clip on a locked track, stays.
 pub fn markers_follow_clips(before: &Sequence, after: &mut Sequence) {
     if after.markers.is_empty() {
         return;
@@ -86,7 +87,8 @@ pub fn markers_follow_clips(before: &Sequence, after: &mut Sequence) {
         let Some(track) = track_at(&tracks, m.start) else { continue };
         let start = track.place(m.start, false);
         if m.duration > Tick::ZERO {
-            m.duration = track.place(m.start + m.duration, true) - start;
+            let end = track.place(m.start + m.duration, true);
+            m.duration = if end > start { end - start } else { m.duration };
         }
         m.start = start;
     }
