@@ -1,15 +1,22 @@
 //! Sequence ▸ Auto Reframe Sequence… (#1564): a copy of a sequence in another aspect ratio (9:16,
 //! 1:1, 4:5 or 16:9) whose video clips follow their subject.
 //!
-//! The Auto Reframe effect works inside the clip's own picture, so it can pan a window across it
-//! but cannot grow it: on its own it leaves a 16:9 clip in a 9:16 frame letterboxed. The command
-//! therefore does what Premiere's does: every video clip is scaled to fill the new frame (Motion
-//! Scale, keyframes included, by how much more of the frame the picture must cover there than in
-//! the old one; Position offsets from the centre scale with it), and gets Auto Reframe set to the
-//! target aspect, which then picks the window of the picture that shows. Graphics, adjustment
-//! layers and audio stay as they are. One undo step; the new sequence opens.
+//! With a target aspect chosen, the Auto Reframe effect pans a window of that shape across the
+//! clip's own picture; it does not grow the picture, so on its own it leaves a 16:9 clip in a 9:16
+//! frame letterboxed. The command therefore also places every video clip in the new frame:
+//!
+//! - A picture that filled the old frame, with or without bars, covers the new one, and gets Auto
+//!   Reframe set to the target aspect, which then picks the window of the picture that shows.
+//! - A picture smaller than that (a picture-in-picture) keeps its share of the frame and stays
+//!   inside it. It shows whole, so it gets no Auto Reframe. The two cases meet at a hard edge: a
+//!   16:9 clip at 99 % of a 16:9 frame is a picture-in-picture, at 100 % it fills the frame.
+//! - Position offsets from the frame's centre grow or shrink with the picture; Scale, Scale Width
+//!   and Position keyframes are each rescaled at their own time.
+//!
+//! Graphics, adjustment layers and audio stay as they are. One undo step; the new sequence opens.
 
-use filmcraft_project::{EffectInstance, ItemKind, Label, Param, ParamValue, Project, Sequence, TrackItem, TrackKind, find_effect, par_ratio};
+use filmcraft_project::{EffectInstance, ItemKind, Label, Param, ParamValue, Project, Sequence, TrackItem, TrackKind, find_effect, par_ratio, sane_par};
+use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, has_seq, item_p, str_p};
@@ -30,7 +37,14 @@ pub struct Aspect {
     index: u32,
 }
 
-/// The aspects Auto Reframe Sequence offers, as in Premiere.
+impl Aspect {
+    /// The command's `aspect` parameter: `9:16`.
+    pub fn ratio(self) -> String {
+        format!("{}:{}", self.w, self.h)
+    }
+}
+
+/// The aspects Auto Reframe Sequence offers.
 pub const ASPECTS: [Aspect; 4] = [
     Aspect { w: 9, h: 16, label: "Vertical 9:16", index: 1 },
     Aspect { w: 1, h: 1, label: "Square 1:1", index: 2 },
@@ -42,19 +56,27 @@ pub const ASPECTS: [Aspect; 4] = [
 pub fn aspect_named(s: &str) -> Option<Aspect> {
     let n = s.trim().to_ascii_lowercase().replace('x', ":");
     ASPECTS.iter().copied().find(|a| {
-        let ratio = format!("{}:{}", a.w, a.h);
-        n == ratio
+        n == a.ratio()
             || n == a.label.to_ascii_lowercase()
             || n.split_whitespace().next() == a.label.split_whitespace().next().map(str::to_ascii_lowercase).as_deref() && a.w == a.h
     })
 }
 
-/// The frame of the new sequence: the old frame's short side stays, the other follows the aspect
-/// (1920 × 1080 → 1080 × 1920 for 9:16, 1080 × 1350 for 4:5), even numbers for the encoders.
-pub fn target_size(old: (u32, u32), a: Aspect) -> (u32, u32) {
-    let short = f64::from(old.0.min(old.1).max(2));
+/// The name a sequence's copy gets for an aspect: `Main Edit - Vertical 9x16`.
+pub fn default_name(sequence: &str, a: Aspect) -> String {
+    format!("{sequence} - {}", a.label.replace(':', "x"))
+}
+
+/// The frame of the new sequence, in its pixels of aspect `par`: the old frame's short side as it
+/// is seen stays, the other follows the aspect (1920 × 1080 → 1080 × 1920 for 9:16, 1080 × 1350 for
+/// 4:5), even numbers for the encoders.
+pub fn target_size(old: (u32, u32), par: (u32, u32), a: Aspect) -> (u32, u32) {
+    let q = par_ratio(sane_par(par));
+    let short = (f64::from(old.0) * q).min(f64::from(old.1)).max(2.0);
     let even = |x: f64| ((x / 2.0).round() * 2.0).max(2.0) as u32;
-    if a.w <= a.h { (even(short), even(short * f64::from(a.h) / f64::from(a.w))) } else { (even(short * f64::from(a.w) / f64::from(a.h)), even(short)) }
+    let (aw, ah) = (f64::from(a.w), f64::from(a.h));
+    let (w, h) = if aw <= ah { (short, short * ah / aw) } else { (short * aw / ah, short) };
+    (even(w / q), even(h))
 }
 
 /// Motion Preset index of Auto Reframe for `slower` / `default` / `faster`.
@@ -67,104 +89,144 @@ fn motion_preset(s: Option<&str>) -> Option<u32> {
     }
 }
 
-/// Reframe one video clip of `seq` for the frame change `from` → `to`. Returns false for a clip
-/// without a picture of its own to reframe (graphics, adjustment layers, offline sizes).
-fn reframe_item(pr: &Project, it: &mut TrackItem, seq_par: f64, from: (u32, u32), to: (u32, u32), aspect: Aspect, preset: u32) -> bool {
-    if it.graphic.is_some() {
+/// How a clip's picture is rescaled from the old frame to the new one.
+struct Rescale {
+    /// Scale to Frame Size's factor in the old frame; it becomes part of the Scale.
+    pre: f64,
+    /// The scale at which the picture just covers the old and the new frame.
+    cover: (f64, f64),
+    /// The scale at which it just fits inside them.
+    fit: (f64, f64),
+}
+
+impl Rescale {
+    fn new(picture: (f64, f64), from: (u32, u32), to: (u32, u32), scale_to_frame: bool) -> Option<Self> {
+        let ratios = |(w, h): (u32, u32)| (f64::from(w) / picture.0, f64::from(h) / picture.1);
+        let ((w0, h0), (w1, h1)) = (ratios(from), ratios(to));
+        let (cover, fit) = ((w0.max(h0), w1.max(h1)), (w0.min(h0), w1.min(h1)));
+        let usable = |v: f64| v.is_finite() && v > 0.0;
+        [cover.0, cover.1, fit.0, fit.1].into_iter().all(usable).then_some(Rescale { pre: if scale_to_frame { fit.0 } else { 1.0 }, cover, fit })
+    }
+
+    /// Whether the picture fills the old frame at Motion Scale `s` %, with or without bars. Set to
+    /// Frame Size rounds the Scale to 0.1 %, so half of that below the exact fit still fills it.
+    fn fills(&self, s: f64) -> bool {
+        s > 0.0 && (s + 0.0501) / 100.0 * self.pre >= self.fit.0
+    }
+
+    /// How many times bigger the picture gets, at Motion Scale `s` %. One that filled the old frame
+    /// covers the new one, and stays that much bigger than covering it where it was zoomed in
+    /// further. A picture-in-picture takes the same share of the new frame as of the old one.
+    fn growth(&self, s: f64) -> f64 {
+        if self.fills(s) {
+            let old = s / 100.0 * self.pre;
+            self.cover.1 * (old / self.cover.0).max(1.0) / old
+        } else {
+            self.fit.1 / self.fit.0
+        }
+    }
+
+    /// A Scale or Scale Width of `v` % for the new frame, where the Scale was `s` %.
+    fn percent(&self, v: f64, s: f64) -> f64 {
+        (v * self.pre * self.growth(s)).clamp(0.0, MAX_SCALE)
+    }
+}
+
+/// [`Param::map_values`] with each value's time in the clip (the static value's is the clip's start).
+fn map_timed(p: &mut Param, f: impl Fn(Tick, &ParamValue) -> ParamValue) {
+    p.value = f(Tick::ZERO, &p.value);
+    for k in &mut p.keyframes {
+        k.value = f(k.time, &k.value);
+    }
+}
+
+/// Reframe one video clip for the frame change `from` → `to`. Returns false for a clip without a
+/// picture of its own to reframe (graphics, adjustment layers, offline sizes).
+fn reframe_item(pr: &Project, it: &mut TrackItem, seq_par: (u32, u32), from: (u32, u32), to: (u32, u32), aspect: Aspect, preset: u32) -> bool {
+    if it.graphic.is_some() || pr.source_par(it.item).is_none() {
         return false;
     }
-    let (Some(src), Some(par)) = (pr.source_size(it.item), pr.source_par(it.item)) else { return false };
-    if src.0 == 0 || src.1 == 0 {
-        return false;
-    }
-    // the picture's size in sequence pixels at 100 % (Motion scales its display size)
-    let (dw, dh) = (f64::from(src.0) * par_ratio(par) / seq_par, f64::from(src.1));
-    let cover = |(w, h): (u32, u32)| (f64::from(w) / dw).max(f64::from(h) / dh);
-    let fit = |(w, h): (u32, u32)| (f64::from(w) / dw).min(f64::from(h) / dh);
-    let (c0, c1) = (cover(from), cover(to));
-    if !(c0.is_finite() && c1.is_finite() && c0 > 0.0 && c1 > 0.0) {
-        return false;
-    }
-    // how much bigger the picture gets; Scale to Frame Size's fit becomes part of the Scale
-    let zoom = c1 / c0;
-    let pre = if it.scale_to_frame { fit(from) } else { 1.0 };
-    it.scale_to_frame = false;
+    // the picture's size in sequence pixels at 100 %
+    let Some(picture) = pr.conformed_source_size(it.item, seq_par) else { return false };
+    let Some(rescale) = Rescale::new(picture, from, to, it.scale_to_frame) else { return false };
     if it.effect("motion").is_none()
         && let Some(def) = find_effect("motion")
     {
         it.effects.insert(0, def.instance());
     }
-    if let Some(motion) = it.effect_mut("motion") {
-        let (o0, o1) = ((f64::from(from.0) / 2.0, f64::from(from.1) / 2.0), (f64::from(to.0) / 2.0, f64::from(to.1) / 2.0));
-        if let Some(p) = motion.param_mut("position") {
+    let Some(motion) = it.effect_mut("motion") else { return false };
+    for id in ["scale", "scale_width"] {
+        motion.params.entry(id.into()).or_insert_with(|| Param::new(ParamValue::Float(100.0)));
+    }
+    let old = motion.clone();
+    let scale_at = |t: Tick| Some(old.f64_at("scale", t)).filter(|s| s.is_finite()).unwrap_or(100.0);
+    let uniform = old.param("uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(true);
+    let fills = old.param("scale").is_some_and(|p| {
+        let values = p.keyframes.iter().map(|k| &k.value);
+        let values: Vec<_> = if p.is_animated() { values.collect() } else { vec![&p.value] };
+        values.into_iter().filter_map(ParamValue::as_f64).any(|s| rescale.fills(s))
+    });
+    if let Some(p) = motion.param_mut("position") {
+        map_timed(p, |t, v| match v {
             // an automatic (NaN) position stays automatic: it follows the frame centre
-            p.map_values(|v| match v {
-                ParamValue::Vec2(mut v) => {
-                    v.x = o1.0 + zoom * (v.x - o0.0);
-                    v.y = o1.1 + zoom * (v.y - o0.1);
-                    ParamValue::Vec2(v)
-                }
-                other => other,
+            ParamValue::Vec2(v) => {
+                let s = scale_at(t);
+                let growth = rescale.growth(s);
+                let wide = if uniform { s } else { old.f64_at("scale_width", t) };
+                // along one side: the offset grows with the picture. A picture-in-picture can grow
+                // more than the frame does along that side (a portrait one in a frame that turns
+                // portrait), so its offset grows no more than the room beside it.
+                let place = |v: f64, old: u32, new: u32, side: f64, percent: f64| {
+                    let (old, new) = (f64::from(old), f64::from(new));
+                    let size = side * percent / 100.0 * rescale.pre;
+                    let room = if rescale.fills(s) || size >= old { f64::INFINITY } else { (new - size * growth).max(0.0) / (old - size) };
+                    new / 2.0 + growth.min(room) * (v - old / 2.0)
+                };
+                let mut v = *v;
+                v.x = place(v.x, from.0, to.0, picture.0, wide);
+                v.y = place(v.y, from.1, to.1, picture.1, s);
+                ParamValue::Vec2(v)
+            }
+            other => other.clone(),
+        });
+    }
+    // Scale decides; Scale Width (non-uniform scaling) follows by the same factor, so a stretch is kept
+    for id in ["scale", "scale_width"] {
+        if let Some(p) = motion.param_mut(id) {
+            map_timed(p, |t, v| match v {
+                ParamValue::Float(v) => ParamValue::Float(rescale.percent(if v.is_finite() { *v } else { 100.0 }, scale_at(t))),
+                other => other.clone(),
             });
         }
-        // A picture that filled the old frame, with or without bars (Scale to Frame Size, another
-        // aspect, a portrait clip), covers the new one: zoomed in beyond covering the old frame,
-        // it stays that much bigger than covering the new one; letterboxed, it is raised to
-        // cover rather than keeping its bars (#2453 review). A picture smaller than that (a
-        // picture-in-picture) keeps its size relative to the fitted picture: it takes the same
-        // share of the new frame as of the old one, whatever the source's aspect.
-        let (f0, f1) = (fit(from), fit(to));
-        let rescale = |s: f64| {
-            let old = s / 100.0 * pre;
-            let new = if old >= f0 * (1.0 - 1e-6) { c1 * (old / c0).max(1.0) } else { old * f1 / f0 };
-            if new.is_finite() { (new * 100.0).clamp(0.0, MAX_SCALE) } else { 100.0 * c1 }
-        };
-        // Scale decides; Scale Width (non-uniform scaling) follows by the same factor, so a
-        // stretch is kept
-        let s0 = motion.f64_at("scale", filmcraft_time::Tick::ZERO);
-        let s0 = if s0.is_finite() && s0 > 0.0 { s0 } else { 100.0 };
-        let width_factor = rescale(s0) / s0;
-        match motion.param_mut("scale") {
-            Some(p) => p.map_values(|v| match v {
-                ParamValue::Float(s) => ParamValue::Float(rescale(s)),
-                other => other,
-            }),
-            None => {
-                motion.params.insert("scale".into(), Param::new(ParamValue::Float(rescale(100.0))));
-            }
-        }
-        match motion.param_mut("scale_width") {
-            Some(p) => p.map_values(|v| match v {
-                ParamValue::Float(s) => ParamValue::Float((s * width_factor).clamp(0.0, MAX_SCALE)),
-                other => other,
-            }),
-            None => {
-                motion.params.insert("scale_width".into(), Param::new(ParamValue::Float((100.0 * width_factor).clamp(0.0, MAX_SCALE))));
-            }
-        }
     }
+    it.scale_to_frame = false;
     let set = |e: &mut EffectInstance| {
-        e.params.insert("aspect".into(), Param::new(ParamValue::Choice(aspect.index)));
+        // one that already follows the sequence's aspect goes on doing so
+        if e.param("aspect").is_none_or(|p| p.value != ParamValue::Choice(0)) {
+            e.params.insert("aspect".into(), Param::new(ParamValue::Choice(aspect.index)));
+        }
         e.params.insert("preset".into(), Param::new(ParamValue::Choice(preset)));
     };
     match it.effects.iter_mut().find(|e| e.effect == "auto_reframe") {
         Some(e) => set(e),
-        None => {
+        None if fills => {
             if let Some(def) = find_effect("auto_reframe") {
                 let mut e = def.instance();
+                e.params.insert("aspect".into(), Param::new(ParamValue::Choice(aspect.index)));
                 set(&mut e);
                 it.effects.push(e);
             }
         }
+        None => {}
     }
     true
 }
 
-/// Reframe every video clip of `seq` (already resized to `to`) that shows a picture of its own.
+/// Reframe every video clip of `seq` (already resized) that shows a picture of its own.
 /// Returns how many were reframed.
 fn reframe_sequence(pr: &Project, seq: &mut Sequence, from: (u32, u32), aspect: Aspect, preset: u32) -> usize {
     let to = (seq.settings.width, seq.settings.height);
-    let seq_par = par_ratio(seq.settings.par);
+    let seq_par = seq.settings.par;
     let mut n = 0;
     for track in seq.all_tracks_mut().filter(|t| t.kind == TrackKind::Video) {
         for it in &mut track.items {
@@ -182,10 +244,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let item = s.project.item(source).ok_or_else(|| bad(ID, "no such sequence"))?;
     let ItemKind::Sequence(seq) = &item.kind else { return Err(bad(ID, "not a sequence")) };
     let from = (seq.settings.width, seq.settings.height);
-    let size = target_size(from, aspect);
+    let size = target_size(from, seq.settings.par, aspect);
     let name = match str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => n.to_string(),
-        None => format!("{} - {}", item.name, aspect.label.replace(':', "x")),
+        None => default_name(&item.name, aspect),
     };
     let label: Label = item.label;
     let bin = s.project.root.parent_of(source).filter(|b| *b != s.project.root.id);
@@ -230,12 +292,14 @@ mod tests {
     #[test]
     fn target_sizes_keep_the_short_side() {
         let a = |s: &str| aspect_named(s).unwrap();
-        assert_eq!(target_size((1920, 1080), a("9:16")), (1080, 1920));
-        assert_eq!(target_size((1920, 1080), a("1:1")), (1080, 1080));
-        assert_eq!(target_size((1920, 1080), a("4:5")), (1080, 1350));
-        assert_eq!(target_size((1080, 1920), a("16:9")), (1920, 1080));
-        assert_eq!(target_size((3840, 2160), a("9x16")), (2160, 3840));
-        assert_eq!(target_size((1, 1), a("4:5")).0 % 2, 0, "even, never zero");
+        assert_eq!(target_size((1920, 1080), (1, 1), a("9:16")), (1080, 1920));
+        assert_eq!(target_size((1920, 1080), (1, 1), a("1:1")), (1080, 1080));
+        assert_eq!(target_size((1920, 1080), (1, 1), a("4:5")), (1080, 1350));
+        assert_eq!(target_size((1080, 1920), (1, 1), a("16:9")), (1920, 1080));
+        // 1440 × 1080 with 4:3 pixels is seen as 16:9: the copy is seen as 9:16
+        assert_eq!(target_size((1440, 1080), (4, 3), a("9:16")), (810, 1920));
+        assert_eq!(target_size((3840, 2160), (1, 1), a("9x16")), (2160, 3840));
+        assert_eq!(target_size((1, 1), (1, 1), a("4:5")).0 % 2, 0, "even, never zero");
         assert_eq!(a("Square 1:1"), a("square"));
         assert_eq!(a("vertical 4:5").label, "Vertical 4:5");
         assert!(aspect_named("2:1").is_none() && aspect_named("vertical").is_none());

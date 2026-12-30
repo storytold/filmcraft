@@ -1772,3 +1772,60 @@ fn new_sequence_stays_open_on_invalid_frame_size() {
     assert_eq!(dialog["fields"]["width"], 20000);
     assert_eq!(dialog["fields"]["height"], 20000);
 }
+
+/// Sequence ▸ Auto Reframe Sequence… (#1564) opens a dialog; the name follows the target aspect until
+/// it is edited, OK makes and opens the reframed copy in one undo step, Cancel makes nothing.
+#[test]
+fn auto_reframe_sequence_dialog_makes_a_reframed_copy() {
+    let mut d = Driver::demo();
+    let source = d.app().session.state.active_sequence.unwrap();
+    let source_name = d.app().session.project.item(source).unwrap().name.clone();
+    let count = |d: &mut Driver| d.app().session.project.sequences().count();
+    let open = |d: &mut Driver| {
+        let r = d.ok("ui.menu.invoke", json!({"id": "sequence.autoReframe"}));
+        assert_eq!(r["dialog"], "autoReframe", "{r}");
+        d.frames(3);
+    };
+    let field = |d: &mut Driver, key: &str| {
+        let v = d.ok("ui.inspect", json!({}));
+        let form = v["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "autoReframe").expect("the dialog is open").clone();
+        form["fields"][key].as_str().unwrap().to_owned()
+    };
+    let set = |d: &mut Driver, key: &str, value: &str| {
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": key, "value": value}));
+        d.frames(3);
+    };
+    let n0 = count(&mut d);
+    open(&mut d);
+    assert_eq!(count(&mut d), n0, "opening the dialog makes nothing");
+    let vertical = field(&mut d, "name");
+    assert!(vertical.starts_with(&source_name), "{vertical}");
+    set(&mut d, "aspect", "1:1");
+    let square = field(&mut d, "name");
+    assert_ne!(square, vertical, "the suggested name follows the aspect");
+    set(&mut d, "motion", "slower");
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!dialog_open(&d, "autoReframe"));
+    assert_eq!(count(&mut d), n0 + 1);
+    let new = d.app().session.state.active_sequence.unwrap();
+    assert_ne!(new, source, "the copy opens");
+    let q = d.app().session.active_sequence().unwrap().clone();
+    assert_eq!(q.settings.width, q.settings.height);
+    assert_eq!(d.app().session.project.item(new).unwrap().name, square);
+    let fx = q.video_tracks[0].items[0].effect("auto_reframe").expect("reframed");
+    assert_eq!(fx.param("preset").unwrap().value, filmcraft_engine::project::ParamValue::Choice(0), "Slower Motion");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(count(&mut d), n0, "one undo step");
+
+    d.exec("sequence.open", json!({"item": source.0}));
+    open(&mut d);
+    assert_eq!((field(&mut d, "aspect").as_str(), field(&mut d, "name")), ("9:16", vertical), "a reopened dialog starts at its defaults");
+    set(&mut d, "name", "My cut");
+    set(&mut d, "aspect", "4:5");
+    assert_eq!(field(&mut d, "name"), "My cut", "an edited name stays");
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(!dialog_open(&d, "autoReframe"));
+    assert_eq!(count(&mut d), n0);
+}
