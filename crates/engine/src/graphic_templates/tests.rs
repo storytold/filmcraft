@@ -622,6 +622,39 @@ fn caption_offset_is_upgraded() {
     assert!(past.0 > moved.0 && past.0 < 1.0 && past.1 < moved.1 && past.1 > 0.0, "{past:?} is inside the frame");
 }
 
+/// #2476: an offset past the frame's edges leaves the whole graphic in the frame: what is painted of it, its background
+/// box and outline included, is as large there as without an offset.
+#[test]
+fn an_upgraded_caption_is_whole_at_the_frame_edges() {
+    // the lines of Noto Serif are taller than those of the default font
+    for style in [
+        json!({"font": "Noto Serif", "fontStyle": "Regular", "size": 54}),
+        json!({"font": "Noto Serif", "fontStyle": "Regular", "size": 54, "background": false, "outline": 12}),
+    ] {
+        let painted = |offset: [f64; 2]| {
+            let mut s = demo("gt-caption-edges");
+            s.execute("captions.add", json!({"text": "First\nSecond\nThird", "seconds": 600, "durationSeconds": 2})).unwrap();
+            s.execute("captions.setStyle", style.clone()).unwrap();
+            s.execute("captions.setStyle", json!({"offsetX": offset[0], "offsetY": offset[1]})).unwrap();
+            let r = s.execute("graphics.upgradeCaption", json!({})).unwrap();
+            let it = item(&s, ClipId(r["clips"][0].as_u64().unwrap()));
+            let (w, h) = canvas(&s);
+            let mut img = filmcraft_render::image::Image::new(w as usize, h as usize);
+            filmcraft_render::graphic_clip::render_graphic(&it, it.source_in, (w, h), &filmcraft_geom::Affine::IDENTITY, &mut img);
+            let at = (0..img.w * img.h).filter(|j| img.px[j * 4 + 3] > 0.0).map(|j| (j % img.w, j / img.w));
+            at.fold([usize::MAX, usize::MAX, 0, 0], |b, (x, y)| [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)])
+        };
+        let size = |b: [usize; 4]| (b[2] - b[0], b[3] - b[1]);
+        let base = painted([0.0, 0.0]);
+        for offset in [[-1.0, -1.0], [1.0, 1.0]] {
+            let b = painted(offset);
+            let (got, want) = (size(b), size(base));
+            assert!(got.0.abs_diff(want.0) <= 1 && got.1.abs_diff(want.1) <= 1, "{style} at {offset:?}: {got:?} painted, not {want:?}");
+            assert_eq!((b[0] < base[0], b[1] < base[1]), (offset[0] < 0.0, offset[1] < 0.0), "it moved towards the edge: {base:?} to {b:?}");
+        }
+    }
+}
+
 #[test]
 fn source_graphics_share_edits() {
     let mut s = demo("gt-source");

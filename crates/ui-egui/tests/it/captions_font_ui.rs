@@ -152,7 +152,7 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
 
 /// A drag on the size, the outline width (#5479) or an offset (#2476) commits once, on release, the value where the
 /// pointer ended, also when the pointer rested before the release; a drag back to its start and an Escaped drag change
-/// nothing.
+/// nothing. No drag changes another setting of the style.
 #[test]
 fn caption_style_drags_commit_once_on_release() {
     let mut d = Driver::demo();
@@ -161,6 +161,8 @@ fn caption_style_drags_commit_once_on_release() {
     d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}));
     d.click("text.tab.Captions");
     d.click("text.captions.style.outline");
+    // the two offsets differ, so a drag of one that also set the other would show
+    d.exec("captions.setStyle", json!({"track": track, "offsetY": 0.25}));
     d.frames(3);
     for (id, key) in [
         ("text.captions.style.outlineWidth", "outline"),
@@ -173,6 +175,7 @@ fn caption_style_drags_commit_once_on_release() {
         let undo = |d: &mut Driver| d.app().session.history.undo.len();
         let [x, y, w, h] = d.expect_rect(id);
         let at = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        let mut expected = d.track(track)["style"].clone();
         let (before, steps) = (value(&mut d), undo(&mut d));
         // a drag that comes back to where it started changes nothing
         pointer_drag_path(&mut d, at, &[20.0, 45.0, 20.0, 0.0], 2, false);
@@ -191,6 +194,9 @@ fn caption_style_drags_commit_once_on_release() {
         pointer_drag_path(&mut d, at, &[45.0], 3, false);
         let direct = value(&mut d) - committed;
         assert!((dragged - direct).abs() < dragged * 0.1, "{key}: the drag commits {dragged}, a direct move to its end changes the value by {direct}");
+        let style = d.track(track)["style"].clone();
+        expected[key] = style[key].clone();
+        assert_eq!(style, expected, "{key}: the rest of the style stays as it was");
     }
 }
 

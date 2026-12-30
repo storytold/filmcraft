@@ -936,8 +936,6 @@ fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
-    /// The graphic's background padding, as a fraction of the font size.
-    const BOX_PAD: f64 = 0.2;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (w, h) = (seq.settings.width, seq.settings.height);
     let ids: Vec<ClipId> = match p.get("captions").and_then(Value::as_array) {
@@ -978,27 +976,13 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
             filmcraft_project::CaptionAnchor::Top => margin + size,
             filmcraft_project::CaptionAnchor::Middle => h as f64 / 2.0 - (lines - 1.0) * line_h / 2.0 + size * 0.35,
         };
-        let font_style = if st.font_style.trim().is_empty() { "SemiBold" } else { st.font_style.trim() };
-        // the track's offset, stopped at the frame's edges as when the caption was drawn
-        let [dx, dy] = {
-            let face = filmcraft_text::TextStyle { family: st.font.clone(), style: font_style.into(), size: size as f32, ..Default::default() };
-            let width = text.lines().map(|l| filmcraft_text::measure(l, &face)).fold(0.0, f32::max) as f64;
-            let left = x - width
-                * match st.align {
-                    filmcraft_project::CaptionAlign::Left => 0.0,
-                    filmcraft_project::CaptionAlign::Center => 0.5,
-                    filmcraft_project::CaptionAlign::Right => 1.0,
-                };
-            let pad = if st.background { size * BOX_PAD } else { 0.0 };
-            let block = [left - pad, first_baseline - size - pad, left + width + pad, first_baseline + (lines - 1.0) * line_h + size * 0.25 + pad];
-            filmcraft_captions::burn::offset_shift(st.offset, block.map(|v| v as f32), (st.outline as f64 * k) as f32, w as f32, h as f32)
-        };
-        let mut layer = graphic::new_text_layer(&text, Vec2::new(x + f64::from(dx), first_baseline + f64::from(dy)), size);
+        let mut layer = graphic::new_text_layer(&text, Vec2::new(x, first_baseline), size);
         let set = |e: &mut EffectInstance, k: &str, v: ParamValue| {
             e.params.insert(k.into(), filmcraft_project::Param::new(v));
         };
         let col = |c: [u8; 4]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
         set(&mut layer, "font", ParamValue::Text(st.font.clone()));
+        let font_style = if st.font_style.trim().is_empty() { "SemiBold" } else { st.font_style.trim() };
         set(&mut layer, "font_style", ParamValue::Text(font_style.into()));
         set(&mut layer, "align", ParamValue::Choice(st.align as u32));
         set(&mut layer, "fill_color", ParamValue::Color(col(st.color)));
@@ -1007,7 +991,7 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
             set(&mut layer, "background", ParamValue::Bool(true));
             set(&mut layer, "background_color", ParamValue::Color(col(st.background_color)));
             set(&mut layer, "background_opacity", ParamValue::Float(st.background_color[3] as f64 / 2.55));
-            set(&mut layer, "background_size", ParamValue::Float(size * BOX_PAD));
+            set(&mut layer, "background_size", ParamValue::Float(size * 0.2));
         }
         if st.outline > 0.0 {
             set(&mut layer, "stroke", ParamValue::Bool(true));
@@ -1016,6 +1000,15 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if !runs.is_empty() {
             layer.layer = Some(Box::new(LayerExtra { runs, ..Default::default() }));
+        }
+        // the track's offset, stopped at the frame's edges as when the caption was drawn, by the size the graphic is
+        // painted at (its line pitch is not the caption's)
+        if let Some(spec) = graphic::eval_layer(&layer, Tick::ZERO, (w, h)) {
+            let pad = spec.appearance.background.map_or(0.0, |(_, pad, _)| f64::from(pad));
+            let [left, top, right, bottom] = layer_bounds(&spec);
+            let block = [left - pad, top - pad, right + pad, bottom + pad].map(|v| v as f32);
+            let [dx, dy] = filmcraft_captions::burn::offset_shift(st.offset, block, (st.outline as f64 * k) as f32, w as f32, h as f32);
+            set(&mut layer, "position", ParamValue::Vec2(Vec2::new(x + f64::from(dx), first_baseline + f64::from(dy))));
         }
         let name = text.lines().next().unwrap_or("Caption").chars().take(40).collect::<String>();
         let dur = c.duration;
