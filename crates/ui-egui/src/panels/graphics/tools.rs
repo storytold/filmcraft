@@ -206,7 +206,7 @@ fn point(p: Pos2) -> Point {
 }
 
 /// What the Selection and Type tools read of the document in a pass, in document units: the
-/// visible layers, front-most first, and the selected layers of the selected graphic.
+/// visible layers on unlocked tracks, front-most first, and the selected layers of the selected graphic.
 #[derive(Default)]
 struct Scene {
     layers: Vec<LayerView>,
@@ -217,7 +217,9 @@ struct Scene {
 impl Scene {
     fn of(app: &FilmcraftApp) -> Self {
         let Some((doc, frame)) = program_doc(app) else { return Self::default() };
-        Scene { layers: visible_layers(app, doc, frame), clip: selected_graphic(app).map(|(c, _)| c), selected: app.session.state.graphic_layers.clone() }
+        // a click goes past the layers of locked tracks
+        let layers = visible_layers(app, doc, frame).into_iter().filter(|v| !v.locked).collect();
+        Scene { layers, clip: selected_graphic(app).map(|(c, _)| c), selected: app.session.state.graphic_layers.clone() }
     }
 
     /// The front-most layer (text layer, with `text`) under `at`, within 4 points of its box.

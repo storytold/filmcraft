@@ -648,6 +648,38 @@ fn a_hidden_layer_has_no_box_and_cannot_be_clicked() {
     assert!(ids(&mut d).iter().any(|id| id.starts_with(&format!("{layer}."))), "selected layer has parts");
 }
 
+/// A graphic on a locked track shows on the Program monitor and stays as it is (#4162): no handles, a drag moves
+/// nothing, and the Type tool makes a new graphic instead of adding a layer to it.
+#[test]
+fn a_graphic_on_a_locked_track_takes_no_edit_on_the_monitor() {
+    let mut d = Driver::new();
+    let (clip, pre) = d.point_text();
+    let layer = pre.trim_end_matches('.').to_string();
+    let handles = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": pre})).as_array().unwrap().len();
+    assert!(handles(&mut d) > 0, "handles before the lock");
+    let track = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().0;
+    d.exec("timeline.setTrack", json!({"track": track.0, "locked": true}));
+    d.frames(4);
+    let body = d.rect(&layer);
+    assert_eq!(handles(&mut d), 0, "no handles on a locked track");
+    let position = d.layer(clip)["position"].clone();
+    d.drag((body[0] + body[2] / 4.0, body[1] + body[3] / 2.0), (60.0, 40.0));
+    assert_eq!(d.layer(clip)["position"], position, "a drag leaves the layer where it is");
+
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.2}));
+    d.ok("ui.type", json!({"text": "Other"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    let locked = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(locked["layers"].as_array().map(Vec::len), Some(1), "the locked graphic keeps its one layer");
+    let made = d.exec("graphics.list", json!({}));
+    assert_ne!(made["clip"], json!(clip), "a new graphic takes the text");
+    assert_eq!(made["layers"][0]["text"], "Other");
+}
+
 /// A double-click on a text layer edits it with all its text selected, so typing replaces it; while
 /// it is edited, Select All selects the text again, not the timeline clips, as in Premiere (#1102).
 #[test]

@@ -1,6 +1,7 @@
 use super::{
     Affine, ClipId, FilmcraftApp, ItemKind, LayerView, Pos2, Rect, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix, pos2, selected_graphic,
 };
+use crate::panels::monitor_view::on_locked_track;
 
 pub(super) fn sp(a: &Affine, x: f32, y: f32) -> Pos2 {
     let v = a.apply(Vec2::new(x as f64, y as f64));
@@ -42,7 +43,15 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
         for (li, &ei) in idx.iter().enumerate().rev() {
             if let Some(spec) = eval_layer(&it.effects[ei], mt, size).filter(|s| s.enabled) {
                 let local = layer_local_bounds(&spec);
-                out.push(LayerView { clip: it.id, layer: li, to_screen: base.then_apply(&layer_matrix(&spec)), canvas_to_screen: base, spec, local });
+                out.push(LayerView {
+                    clip: it.id,
+                    layer: li,
+                    to_screen: base.then_apply(&layer_matrix(&spec)),
+                    canvas_to_screen: base,
+                    spec,
+                    local,
+                    locked: tr.locked,
+                });
             }
         }
     }
@@ -50,12 +59,13 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
 }
 
 /// Screen → graphic-canvas mapping for new layers: the selected graphic clip under the playhead
-/// (its Motion applies), else the sequence frame.
+/// (its Motion applies) unless its track is locked, else the sequence frame.
 pub(super) fn canvas_target(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> (Option<ClipId>, Affine) {
     let screen = frame_to_screen(pic, frame);
     let t = app.session.playhead();
     if let Some((c, it)) = selected_graphic(app)
         && it.range().contains(t)
+        && !on_locked_track(app, c)
         && let Some(seq) = app.session.active_sequence()
         && let Some(ItemKind::Graphic { width, height, .. }) = app.session.project.item(it.item).map(|p| &p.kind)
     {
