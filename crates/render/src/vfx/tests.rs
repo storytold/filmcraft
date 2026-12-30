@@ -2460,3 +2460,19 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
 }
+
+#[test]
+fn simple_text_named_families_render_like_their_saved_choices() {
+    let source = Image::new(480, 120);
+    let render = |font| {
+        let mut effect = inst("simple_text");
+        set(&mut effect, "font", font);
+        run("simple_text", &effect, &source, &cx())
+    };
+    let regular = render(ParamValue::Text("Inter".into()));
+    let mono = render(ParamValue::Text("JetBrains Mono".into()));
+    assert!(regular.px != mono.px, "changing family should change the letters");
+    assert_eq!(render(ParamValue::Choice(0)), regular);
+    assert_eq!(render(ParamValue::Choice(1)), mono);
+    assert_eq!(render(ParamValue::Choice(u32::MAX)), mono);
+}

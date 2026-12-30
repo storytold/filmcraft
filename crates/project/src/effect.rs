@@ -155,6 +155,16 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     }
 }
 
+/// Simple Text stored a choice before it accepted a family name. The old
+/// renderer clamped all indices above one to its last family.
+pub fn simple_text_family(value: &ParamValue) -> &str {
+    match value {
+        ParamValue::Text(family) => family,
+        ParamValue::Choice(index) if *index > 0 => "JetBrains Mono",
+        _ => "Inter",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectInstance {
     pub effect: String,

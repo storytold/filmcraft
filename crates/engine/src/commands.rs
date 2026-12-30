@@ -595,7 +595,12 @@ impl CompanionEdit<'_> {
             Some(prm) => prm.value_at(omt),
             None => odef.as_ref().ok_or("it has no such parameter")?.default.clone(),
         };
-        let shifted = shifted_param(self.old, self.new, &baseline.unwrap_or(now)).ok_or("its value is of another kind or cannot take the change")?;
+        let shifted = if self.effect_id == "simple_text" && self.pid == "font" {
+            // A companion clip may still hold the old numeric choice.
+            self.new.clone()
+        } else {
+            shifted_param(self.old, self.new, &baseline.unwrap_or(now)).ok_or("its value is of another kind or cannot take the change")?
+        };
         let ov = match (odef.as_ref().map(|d| &d.kind), shifted) {
             (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) if min <= max => ParamValue::Float(x.clamp(*min, *max)),
             (_, ov) => ov,
@@ -4292,7 +4297,17 @@ fn build() -> Vec<CommandSpec> {
                     }
                     let (keyframes, v, old) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
-                        let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
+                        let v = if eff_id == "simple_text" && pid == "font" && mask_arg.is_none() {
+                            // Accept old scripts' indices even on a new clip, and names even on an old one.
+                            match val.as_str() {
+                                Some(family) => Some(ParamValue::Text(family.to_owned())),
+                                None => json_to_param(&ParamValue::Choice(0), &val)
+                                    .map(|v| ParamValue::Text(filmcraft_project::effect::simple_text_family(&v).to_owned())),
+                            }
+                        } else {
+                            json_to_param(&prm.value, &val)
+                        }
+                        .ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
                         // the parameter's hard range, which `effects.list` publishes: a value outside it
                         // (a factor where a percentage is meant, #2679) is refused, not saved
                         if let (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) = (def.map(|d| &d.kind), &v)

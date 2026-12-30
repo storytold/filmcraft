@@ -448,3 +448,34 @@ fn lens_distortion_fill_alpha_refuses_new_keys_and_allows_removing_old_ones() {
     s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mediaTime": 0})).unwrap();
     assert_eq!(keys(&s), 0);
 }
+
+#[test]
+fn simple_text_accepts_family_names_and_old_indices_together() {
+    let mut s = demo();
+    let clips: Vec<_> = s.active_sequence().unwrap().video_tracks[0].items.iter().take(2).map(|it| it.id.0).collect();
+    s.execute("effects.apply", json!({"clips": clips, "effect": "simple_text"})).unwrap();
+    s.edit_sequence("Saved Simple Text", |q, _, _| {
+        for &clip in &clips {
+            let item = q.find_item_mut(ClipId(clip)).unwrap().1;
+            let effect = item.effects.iter_mut().find(|e| e.effect == "simple_text").unwrap();
+            effect.param_mut("font").unwrap().value = ParamValue::Choice(1);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    let edit = |s: &mut Session, font: Value| {
+        s.execute("effects.setParam", json!({"clip": clips[0], "with": [clips[1]], "effect": "simple_text", "param": "font", "value": font})).unwrap()
+    };
+    assert_eq!(edit(&mut s, json!("Example Family"))["value"], "Example Family");
+    let reopened = filmcraft_project::Project::from_json(&s.project.to_json()).unwrap();
+    let seq = reopened.sequence(s.state.active_sequence.unwrap()).unwrap();
+    for &clip in &clips {
+        let effect = seq.find_item(ClipId(clip)).unwrap().1.effect("simple_text").unwrap();
+        assert_eq!(effect.param("font").unwrap().value, ParamValue::Text("Example Family".into()));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    assert_eq!(edit(&mut s, json!(0))["value"], "Inter");
+    assert_eq!(edit(&mut s, json!(1))["value"], "JetBrains Mono");
+}
