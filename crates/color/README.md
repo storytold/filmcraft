@@ -148,6 +148,9 @@ else the mastering peak, clamped to 203…10 000 cd/m²; without metadata 1000 c
 * **Output** (BT.2020 working → BT.709 monitor/export): colours with a negative component are
   desaturated towards their BT.709 luminance just enough to fit (`desaturate_into_gamut`); in-gamut
   colours, such as BT.709 media in a wide-gamut sequence, come back exactly.
+  When mapping HLG to SDR, the same step also brings channels above display white
+  towards neutral until the brightest channel fits. This keeps warm highlights from
+  changing hue when encoded. Disabling Auto Tone Map Media retains the HDR headroom.
 
 ## LUTs
 

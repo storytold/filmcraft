@@ -22,7 +22,7 @@ struct U {
     q3: vec4<f32>,   // gamut matrix row 1, tone-mapping source peak cd/m²
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
-    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), fit SDR highlights, unused
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -187,6 +187,16 @@ fn managed(rgb: vec3<f32>) -> vec3<f32> {
                 c = vec3(0.0);
             } else {
                 c = max(y + (c - y) * (y / (y - mn)), vec3(0.0));
+            }
+        }
+        // Match fit_sdr_highlights after the lower gamut bound.
+        let peak = max(max(c.r, c.g), c.b);
+        if u.q6.y > 0.5 && peak > 1.0 {
+            let y = dot(u.q5.xyz, c);
+            if y >= 1.0 {
+                c = vec3(1.0);
+            } else {
+                c = min(y + (c - y) * ((1.0 - y) / (peak - y)), vec3(1.0));
             }
         }
     }
