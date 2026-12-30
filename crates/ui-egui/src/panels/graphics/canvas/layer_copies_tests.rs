@@ -1,7 +1,7 @@
 //! #7364: a click beside a graphic's layers may only go to the clip below where the renderer draws nothing.
 
 use filmcraft_project::graphic::new_shape_layer;
-use filmcraft_project::{EffectDef, EffectKind, Label, ParamKind, ParamValue, SequenceSettings, TrackKind, effect_defs};
+use filmcraft_project::{EffectDef, EffectKind, Label, Mask, MaskPath, ParamKind, ParamValue, SequenceSettings, TrackKind, effect_defs};
 use filmcraft_render::{RenderOptions, SourceMap, render_clip};
 use filmcraft_time::{FrameRate, TimeRange};
 
@@ -79,7 +79,7 @@ fn every_pixel_an_effect_draws_can_be_clicked() {
             let (_, clip, _) = square([]);
             let mut with = clip.clone();
             with.effects.push(effect.clone());
-            if effect.effect != "corner_pin" && picture_offsets(&with, CLICK).is_some() {
+            if effect.effect != "corner_pin" && layer_copies(&with, CLICK).is_some() {
                 in_place += 1;
                 assert_picture_is_clickable(vec![effect]);
             }
@@ -162,4 +162,50 @@ fn a_shadow_can_be_clicked_where_it_falls() {
     let layer = clip.effects.iter_mut().find(|effect| is_layer(effect)).unwrap();
     layer.param_mut("shadow_opacity").unwrap().value = ParamValue::Float(0.0);
     assert_eq!(clickable(&clip, &project), [true, false, false], "an invisible shadow");
+}
+
+/// Two Drop Shadows in a row, with every mix of settings, and a mask that leaves the square itself out.
+#[test]
+fn stacked_shadows_can_be_clicked_where_they_are_drawn_and_nowhere_else() {
+    let shadow = |[direction, distance, softness, opacity]: [f64; 4], only: bool, masked: bool| {
+        let mut effect = find_effect("drop_shadow").unwrap().instance();
+        for (param, value) in [("direction", direction), ("distance", distance), ("softness", softness), ("opacity", opacity)] {
+            effect.param_mut(param).unwrap().value = ParamValue::Float(value);
+        }
+        effect.param_mut("only").unwrap().value = ParamValue::Bool(only);
+        if masked {
+            effect.masks.push(Mask::new("Mask 1", MaskPath::rect(45.0, 0.0, 160.0, 90.0)));
+        }
+        effect
+    };
+    let mut kinds = Vec::new();
+    for look in [[90.0, 60.0, 0.0, 100.0], [90.0, 60.0, 10.0, 100.0], [135.0, 25.0, 20.0, 60.0], [90.0, 60.0, 0.0, 0.0]] {
+        kinds.extend([(false, false), (true, false), (true, true)].map(|(only, masked)| shadow(look, only, masked)));
+    }
+    for first in &kinds {
+        for second in &kinds {
+            let effects = vec![first.clone(), second.clone()];
+            assert_picture_is_clickable(effects.clone());
+            if effects.iter().all(|effect| effect.masks.is_empty()) {
+                assert_clicks_hit_the_picture(effects);
+            }
+        }
+    }
+}
+
+fn assert_clicks_hit_the_picture(effects: Vec<EffectInstance>) {
+    let (project, clip, picture) = square(effects);
+    for (x, y) in (0..picture.h).flat_map(|y| (0..picture.w).map(move |x| (x, y))) {
+        let clickable = shows_at(&project, &clip, CLICK, Vec2::new(x as f64 + 0.5, y as f64 + 0.5));
+        assert!(!clickable || picture.get(x, y)[3] > 0.0, "clickable at {x},{y}, where nothing is drawn: {:?}", clip.effects);
+    }
+}
+
+/// Outside its mask Corner Pin leaves the square in its place, which the callers don't trace back.
+#[test]
+fn a_masked_corner_pin_reacts_on_the_whole_frame() {
+    let mut pin = find_effect("corner_pin").unwrap().instance();
+    pin.masks.push(Mask::new("Mask 1", MaskPath::rect(0.0, 0.0, 45.0, 90.0)));
+    let (project, clip, _) = square([pin]);
+    assert!(shows_at(&project, &clip, CLICK, Vec2::new(120.0, 70.0)));
 }
