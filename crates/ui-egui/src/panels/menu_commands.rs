@@ -42,6 +42,31 @@ pub(crate) fn selected_timeline_items(session: &filmcraft_engine::Session) -> Ve
     out
 }
 
+/// What Edit Original and Reveal in Finder work on when the call names no items: with the Timeline focused, the items of
+/// its selected clips. `None` leaves the choice to the engine, which takes the Project panel's selection first.
+fn focused_timeline_items(app: &FilmcraftApp) -> Option<Vec<u64>> {
+    if app.ui.focused != crate::dock::PanelKind::Timeline {
+        return None;
+    }
+    let items = selected_timeline_items(&app.session);
+    (!items.is_empty()).then_some(items)
+}
+
+/// Whether any of `items` has a media file to open or reveal.
+pub(crate) fn any_has_file(session: &filmcraft_engine::Session, items: &[u64]) -> bool {
+    items.iter().any(|&id| {
+        session.project.resolve_media(filmcraft_project::ItemId(id)).is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
+    })
+}
+
+/// Whether Edit Original and Reveal in Finder can run: asked of the items [`route`] would hand them.
+pub(crate) fn can_open_original(app: &FilmcraftApp, id: &str) -> bool {
+    match focused_timeline_items(app) {
+        Some(items) => any_has_file(&app.session, &items),
+        None => app.session.is_enabled(id),
+    }
+}
+
 /// The check mark of a menu command, when it has one.
 pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match id {
@@ -137,15 +162,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         }
         "edit.editOriginal" | "file.reveal" => {
             let reveal = id == "file.reveal";
-            let params = if params.get("items").is_none()
-                && params.get("item").is_none()
-                && app.ui.focused == crate::dock::PanelKind::Timeline
-                && !app.session.state.selection.is_empty()
-            {
-                let items = selected_timeline_items(&app.session);
-                if items.is_empty() { params.clone() } else { json!({"items": items}) }
-            } else {
-                params.clone()
+            let named = params.get("items").is_some() || params.get("item").is_some();
+            let params = match focused_timeline_items(app).filter(|_| !named) {
+                Some(items) => json!({"items": items}),
+                None => params.clone(),
             };
             Some(app.session.execute(id, params).map_err(|e| e.to_string()).map(|v| {
                 for p in v["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {

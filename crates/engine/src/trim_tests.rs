@@ -275,6 +275,22 @@ fn select_first_cut(s: &mut Session, kind: &str) -> (u64, Tick) {
     (c[0].0, c[0].2)
 }
 
+/// Reveal in Finder has a shortcut but edits nothing: pressed during a dynamic trim, it leaves the trim to be cancelled.
+#[test]
+fn reveal_leaves_a_dynamic_trim_pending() {
+    let mut s = demo();
+    select_first_cut(&mut s, "roll");
+    let (before, undo) = (v1(&s), s.history.undo.len());
+    s.execute("trim.shuttle", json!({"direction": "forward", "clock": 0.0})).unwrap();
+    s.execute("trim.tick", json!({"clock": 0.5})).unwrap();
+    // the demo's media are generators, so there is nothing to reveal and the command fails
+    assert!(s.execute("file.reveal", json!({})).is_err());
+    assert!(s.trim_play.dynamic.is_some());
+    assert_eq!(s.history.undo.len(), undo);
+    s.execute("trim.cancelDynamic", json!({})).unwrap();
+    assert_eq!(v1(&s), before);
+}
+
 #[test]
 fn dynamic_roll_forward_is_one_undo_step() {
     let mut s = demo();

@@ -615,6 +615,19 @@ fn reveal_in_finder_from_timeline_prefers_selected_timeline_clip() {
     assert_eq!(r["paths"][0], tl_path.to_string_lossy().as_ref());
     assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if *p == tl_path)));
 
+    // The menu state follows the same target: a Project selection without a file doesn't grey what the Timeline has.
+    let matte = d.exec("file.newColorMatte", json!({"width": 64, "height": 36, "color": "#ff0000"}))["item"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("project.select", json!({"items": [matte]}));
+    let edit_original = |d: &mut Driver, focused| {
+        d.app().ui.focused = focused;
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|row| row["id"] == "edit.editOriginal").unwrap()["enabled"].clone()
+    };
+    assert_eq!(edit_original(&mut d, filmcraft_ui_egui::dock::PanelKind::Timeline), true);
+    assert_eq!(edit_original(&mut d, filmcraft_ui_egui::dock::PanelKind::Project), false);
+    d.exec("project.select", json!({"items": [bin_item]}));
+
     // With the Project panel focused, Reveal in Finder still reveals the Project panel selection.
     d.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Project;
     let r = d.ok("ui.menu.invoke", json!({"id": "file.reveal"}));

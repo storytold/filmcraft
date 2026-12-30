@@ -302,12 +302,7 @@ fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
                     "file.reveal" | "edit.editOriginal" => {
                         let key = format!("timeline.clipMenu.{cmd}");
                         let items = crate::panels::menu_commands::selected_timeline_items(&app.session);
-                        let can_open = items.iter().any(|&id| {
-                            app.session
-                                .project
-                                .resolve_media(filmcraft_project::ItemId(id))
-                                .is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
-                        });
+                        let can_open = crate::panels::menu_commands::any_has_file(&app.session, &items);
                         let item = Item::new(CommandRef::with_params(cmd, json!({"items": items})), I18N.t(lang(), label).to_string()).key(key);
                         Node::from(item.enabled(any && can_open))
                     }
