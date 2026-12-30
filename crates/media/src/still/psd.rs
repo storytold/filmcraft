@@ -148,6 +148,15 @@ pub fn geometry(b: &[u8]) -> Option<(u32, u32, Orientation)> {
     Some((header.width, header.height, Orientation::NoTransforms))
 }
 
+/// The ICC profile resource (1039) of an RGB document, from its head alone.
+pub fn icc_profile(b: &[u8]) -> Option<Vec<u8>> {
+    let head = craft_psd::head::HeadView::from_bytes(b).ok()?;
+    if head.header.color_mode != ColorMode::Rgb {
+        return None;
+    }
+    head.resources().map_while(|r| r.ok()).find(|r| r.id == ids::ICC_PROFILE).map(|r| r.data.to_vec())
+}
+
 pub fn decode(name: &str, b: &[u8]) -> Result<Raster> {
     if !sniff(b) {
         return Err(err(name, "not a Photoshop document"));
