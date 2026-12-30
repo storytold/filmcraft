@@ -152,6 +152,7 @@ fn importing_a_project_remaps_the_editable_relationships_between_sequences_and_a
         duration: span.duration,
         text: "A caption".into(),
         speaker: None,
+        style: None,
         cue_id: None,
         settings: String::new(),
     });

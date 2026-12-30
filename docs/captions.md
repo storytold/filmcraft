@@ -16,7 +16,24 @@ version 2; version 1 projects open with no caption tracks).
   line spacing.
 - **Caption**: in/out in exact `Tick`s, text (lines separated by `\n`; `<i>`, `<b>`, `<u>` kept
   as written), optional speaker, and the WebVTT cue id and cue settings, kept for round trips.
-  Captions on a track never overlap.
+  Captions on a track never overlap. A caption can also store its own style.
+
+## Style one caption
+
+Select one caption on the displayed track in **Text ▸ Captions** and turn on **Separate style**.
+The controls now edit a copy of the track style for just that caption. Later track changes leave
+every setting in the copy alone. Turn off **Separate style** to discard the copy and follow the
+current track style again. Undo restores the copy. Track presets still apply to the track.
+
+A split or duplicate keeps the style on both copies. Merging keeps the first caption's style.
+The project, Program monitor and burned-in video use these styles. Exporting a caption sidecar
+does not encode the independent appearance.
+
+For automation, pass the caption id to `captions.setStyle`, for example
+`{"caption":42,"color":"#ffa500","anchor":"top"}`. If you also supply a track, the caption
+must belong to it. `{"caption":42,"reset":true}` restores inheritance. In `captions.list`
+only independent captions have their own `style` object. The checkbox id is
+`text.captions.style.separate`.
 
 ## Files
 
@@ -84,7 +101,7 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `edit.copy` / `edit.cut` / `edit.paste` / `edit.pasteInsert` | ⌘C / ⌘X / ⌘V / ⇧⌘V with only captions selected | captions paste at the playhead on the tracks they came from, overwriting (Paste Insert pushes later captions on); Paste places whichever of clips or captions was copied last |
 | `captions.select`, `captions.goTo` | click / number button | `captions`, `add` / `caption` |
 | `captions.setTrack` | caption track header (eye, lock) | `track`, `name`, `format`, `language`, `enabled`, `locked`, `syncLock` |
-| `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `reset` |
+| `captions.setStyle` | Text panel style strip | `track`, optional `caption`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `reset` |
 | `captions.deleteTrack` | | `track` |
 | `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`; import: `name`, `language` (default: the file's TTML `xml:lang`, else `en`); export: `format`, `track`, `dropFrame`, `everyFrame` (MCC). TTML and DFXP exports write the track's language as `xml:lang` |
 | `captions.list` | (query) | `track` — tracks, styles and captions with timecodes (a `track` that names no caption track is an error) |
@@ -112,7 +129,7 @@ also splits captions.
 
 The Program monitor shows the visible caption tracks. On export, `file.exportMedia`
 `{"burnCaptions": true}` (Export mode: **Burn Captions Into Video**) draws them into every frame.
-Captions are set in the track's font and font style (Inter SemiBold by default, OFL, bundled) by the text engine (`crates/text`: shaping,
+Captions use their own or the track's font and font style (Inter SemiBold by default, OFL, bundled) by the text engine (`crates/text`: shaping,
 kerning, bidi); italics/bold markup is not yet drawn differently. The captions of a nested sequence
 are part of the nest's picture: they are drawn wherever the nest is shown, in the Program monitor
 and in every export, whether or not the outer sequence shows or burns in its own.

@@ -944,3 +944,54 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
 }
+
+#[test]
+fn an_independent_caption_keeps_its_style_across_track_edits_and_reopening() {
+    let mut s = demo();
+    for at in [0, 2, 4] {
+        s.execute("captions.add", json!({"seconds": at, "durationSeconds": 1, "text": "Same words"})).unwrap();
+    }
+    let track = &s.active_sequence().unwrap().caption_tracks[0];
+    let id = track.captions[1].id.0;
+    let original = track.style.clone();
+    s.execute("captions.setStyle", json!({"caption": id, "color": "#ffa500", "anchor": "top"})).unwrap();
+    s.execute("captions.setStyle", json!({"color": "#00ff00", "size": original.size + 10.0})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("style.fcproj");
+    s.execute("file.saveAs", json!({"path": file})).unwrap();
+    s.execute("file.open", json!({"path": file})).unwrap();
+
+    let list = s.execute("captions.list", json!({})).unwrap();
+    let track = &list["tracks"][0];
+    let cues = &track["captions"];
+    assert_eq!(track["style"]["color"], "#00ff00ff");
+    assert!(cues[0].get("style").is_none() && cues[2].get("style").is_none());
+    assert_eq!(cues[1]["style"]["color"], "#ffa500ff");
+    assert_eq!(cues[1]["style"]["size"], original.size);
+    s.execute("playhead.set", json!({"seconds": 2.5})).unwrap();
+    let separate = s.render_program(0.25).unwrap();
+    s.execute("captions.setStyle", json!({"caption": id, "reset": true})).unwrap();
+    assert!(s.active_sequence().unwrap().caption_tracks[0].captions[1].style.is_none());
+    let inherited = s.render_program(0.25).unwrap();
+    let half = separate.w * 4 * (separate.h / 2);
+    assert!(separate.px[..half] != inherited.px[..half], "separate caption at the top");
+    assert!(separate.px[half..] != inherited.px[half..], "track caption at the bottom");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("captions.list", json!({})).unwrap(), list);
+}
+
+#[test]
+fn a_bad_or_locked_caption_target_cannot_change_the_track_style() {
+    let mut s = demo();
+    let track = s.execute("captions.newTrack", json!({})).unwrap()["track"].clone();
+    let id = s.execute("captions.add", json!({"track": track})).unwrap()["caption"].clone();
+    let other = s.execute("captions.newTrack", json!({})).unwrap()["track"].clone();
+    let original = s.active_sequence().unwrap().caption_tracks.clone();
+    for target in [json!({"caption": "wrong", "size": 73}), json!({"caption": id, "track": other, "size": 73})] {
+        assert!(s.execute("captions.setStyle", target).is_err());
+    }
+    assert_eq!(s.active_sequence().unwrap().caption_tracks, original);
+    s.execute("captions.setTrack", json!({"track": track, "locked": true})).unwrap();
+    assert!(s.execute("captions.setStyle", json!({"caption": id, "size": 73})).is_err());
+    assert!(s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| &t.captions).all(|c| c.style.is_none()));
+}

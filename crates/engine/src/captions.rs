@@ -419,11 +419,21 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
 
+fn style_json(style: &CaptionStyle) -> Value {
+    json!({
+            "font": style.font, "size": style.size, "color": hex(style.color),
+            "background": style.background, "backgroundColor": hex(style.background_color),
+            "align": format!("{:?}", style.align).to_lowercase(), "anchor": format!("{:?}", style.anchor).to_lowercase(),
+            "margin": style.margin, "lineSpacing": style.line_spacing, "outline": style.outline, "outlineColor": hex(style.outline_color),
+            "fontStyle": style.font_style,
+    })
+}
+
 fn caption_json(s: &Session, c: &filmcraft_project::Caption) -> Value {
     let q = s.active_sequence();
     let (rate, df) = q.map(|q| (q.settings.frame_rate, q.settings.drop_frame)).unwrap_or_default();
     let tc = |t: Tick| format_time(t, rate, df, TimeDisplay::Timecode, 48_000);
-    json!({
+    let mut cue = json!({
         "id": c.id.0,
         "start": c.start.0,
         "end": c.end().0,
@@ -433,7 +443,11 @@ fn caption_json(s: &Session, c: &filmcraft_project::Caption) -> Value {
         "text": c.text,
         "speaker": c.speaker,
         "settings": c.settings,
-    })
+    });
+    if let Some(style) = &c.style {
+        cue["style"] = style_json(style);
+    }
+    cue
 }
 
 fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
@@ -446,13 +460,7 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
         "enabled": t.enabled,
         "locked": t.locked,
         "syncLock": t.sync_lock,
-        "style": {
-            "font": t.style.font, "size": t.style.size, "color": hex(t.style.color),
-            "background": t.style.background, "backgroundColor": hex(t.style.background_color),
-            "align": format!("{:?}", t.style.align).to_lowercase(), "anchor": format!("{:?}", t.style.anchor).to_lowercase(),
-            "margin": t.style.margin, "lineSpacing": t.style.line_spacing, "outline": t.style.outline, "outlineColor": hex(t.style.outline_color),
-            "fontStyle": t.style.font_style,
-        },
+        "style": style_json(&t.style),
         "captions": t.captions.iter().map(|c| caption_json(s, c)).collect::<Vec<_>>(),
     })
 }
@@ -623,26 +631,44 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
+            r##"{"track":id|"C1"?,"caption":id? (independent style, reset restores the track style),"font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
             has_caption_track,
             |s, p| {
-                let tid = track_param(s, p).ok_or_else(|| {
-                    bad(
-                        "captions.setStyle",
-                        format!(
-                            "no such caption track ({}) — pass the track id from captions.list, or \"C1\"…",
-                            p.get("track").map(|v| v.to_string()).unwrap_or_else(|| "no `track` given".into())
-                        ),
-                    )
-                })?;
+                let cue = p.get("caption").map(|v| v.as_u64().map(ClipId).ok_or_else(|| bad("captions.setStyle", "need a caption id"))).transpose()?;
+                let tid = if let Some(id) = cue.filter(|_| p.get("track").is_none()) {
+                    s.active_sequence().and_then(|q| q.find_caption(id)).map(|(tid, _)| tid).ok_or_else(|| bad("captions.setStyle", "no such caption"))?
+                } else {
+                    track_param(s, p).ok_or_else(|| {
+                        bad(
+                            "captions.setStyle",
+                            format!(
+                                "no such caption track ({}) — pass the track id from captions.list, or \"C1\"…",
+                                p.get("track").map(|v| v.to_string()).unwrap_or_else(|| "no `track` given".into())
+                            ),
+                        )
+                    })?
+                };
                 let p = p.clone();
                 s.edit("Caption Style", |pr, st| {
                     let seq = st.active_sequence.ok_or(EngineError::NoSequence)?;
                     let t = pr.sequence_mut(seq).and_then(|q| q.caption_track_mut(tid)).ok_or(EngineError::NoSequence)?;
-                    let y = &mut t.style;
-                    if bool_p(&p, "reset").unwrap_or(false) {
-                        *y = CaptionStyle::default();
-                    }
+                    let reset = bool_p(&p, "reset").unwrap_or(false);
+                    let y = if let Some(id) = cue {
+                        if t.locked {
+                            return Err(bad("captions.setStyle", "caption track is locked"));
+                        }
+                        let c = t.captions.iter_mut().find(|c| c.id == id).ok_or_else(|| bad("captions.setStyle", "no such caption on this track"))?;
+                        if reset {
+                            c.style = None;
+                            return Ok(());
+                        }
+                        c.style.get_or_insert_with(|| Box::new(t.style.clone())).as_mut()
+                    } else {
+                        if reset {
+                            t.style = CaptionStyle::default();
+                        }
+                        &mut t.style
+                    };
                     if let Some(v) = str_p(&p, "font") {
                         y.font = v.to_string();
                     }

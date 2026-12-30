@@ -129,6 +129,9 @@ pub struct Caption {
     /// Speaker name (WebVTT `<v Name>` voice span).
     #[serde(default)]
     pub speaker: Option<String>,
+    /// Independent style for this caption. Without one it follows the track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Box<CaptionStyle>>,
     /// WebVTT cue identifier, kept for round trips.
     #[serde(default)]
     pub cue_id: Option<String>,
@@ -342,6 +345,7 @@ mod tests {
                 duration: Tick(50),
                 text: format!("c{i}"),
                 speaker: None,
+                style: None,
                 cue_id: None,
                 settings: String::new(),
             });
@@ -363,6 +367,7 @@ mod tests {
                 duration: Tick(50),
                 text: String::new(),
                 speaker: None,
+                style: None,
                 cue_id: None,
                 settings: String::new(),
             });

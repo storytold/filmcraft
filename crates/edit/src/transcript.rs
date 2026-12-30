@@ -535,6 +535,7 @@ pub fn blocks_to_captions(blocks: &[CaptionBlock], ctx: &mut EditCtx) -> Vec<Cap
             duration: b.end - b.start,
             text: b.text.clone(),
             speaker: b.speaker.clone(),
+            style: None,
             cue_id: None,
             settings: String::new(),
         })

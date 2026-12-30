@@ -952,7 +952,7 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
     let mut jobs = Vec::new();
     for tr in &seq.caption_tracks {
         for c in tr.captions.iter().filter(|c| ids.contains(&c.id)) {
-            jobs.push((c.clone(), tr.style.clone()));
+            jobs.push((c.clone(), c.style.as_deref().unwrap_or(&tr.style).clone()));
         }
     }
     if jobs.is_empty() {
@@ -1160,8 +1160,10 @@ pub fn fonts_used(s: &Session) -> Vec<(String, String, usize)> {
     for q in s.project.sequences() {
         if let ItemKind::Sequence(sq) = &q.kind {
             for t in &sq.caption_tracks {
-                let st = if t.style.font_style.trim().is_empty() { "SemiBold" } else { t.style.font_style.trim() };
-                add(t.style.font.clone(), st.into());
+                for style in std::iter::once(&t.style).chain(t.captions.iter().filter_map(|c| c.style.as_deref())) {
+                    let st = if style.font_style.trim().is_empty() { "SemiBold" } else { style.font_style.trim() };
+                    add(style.font.clone(), st.into());
+                }
             }
         }
     }
@@ -1217,13 +1219,15 @@ fn replace_fonts(s: &mut Session, p: &Value) -> Result<Value> {
         for id in ids {
             if let Some(sq) = pr.sequence_mut(id) {
                 for t in &mut sq.caption_tracks {
-                    let st = if t.style.font_style.trim().is_empty() { "SemiBold" } else { t.style.font_style.trim() };
-                    if matches(&t.style.font, st) {
-                        t.style.font = to.clone();
-                        if let Some(ts) = &to_style {
-                            t.style.font_style = ts.clone();
+                    for style in std::iter::once(&mut t.style).chain(t.captions.iter_mut().filter_map(|c| c.style.as_deref_mut())) {
+                        let st = if style.font_style.trim().is_empty() { "SemiBold" } else { style.font_style.trim() };
+                        if matches(&style.font, st) {
+                            style.font = to.clone();
+                            if let Some(ts) = &to_style {
+                                style.font_style = ts.clone();
+                            }
+                            n += 1;
                         }
-                        n += 1;
                     }
                 }
             }

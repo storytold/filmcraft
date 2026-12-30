@@ -4,7 +4,7 @@ use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, egui_rect, painted_texts, pointer_drag_path, reveal_in_panel, start};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -299,4 +299,30 @@ fn caption_style_strip_keeps_its_groups_whole_in_a_narrow_panel() {
             );
         }
     }
+}
+
+#[test]
+fn separate_style_follows_the_selected_caption_and_can_return_to_the_track() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let track = d.exec("captions.newTrack", json!({}))["track"].as_u64().unwrap();
+    for at in [0, 2] {
+        d.exec("captions.add", json!({"track": track, "seconds": at, "durationSeconds": 1, "text": "Hello"}));
+    }
+    d.click("text.tab.Captions");
+    let before = d.track(track);
+    d.harness.get_by_role_and_label(Role::CheckBox, "Separate style").focus();
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(3);
+    assert_eq!(d.harness.get_by_role_and_label(Role::CheckBox, "Separate style").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    d.click("text.captions.style.outline");
+    d.frames(2);
+    let after = d.track(track);
+    assert_eq!(after["style"], before["style"]);
+    assert_eq!(after["captions"][0], before["captions"][0]);
+    assert!(after["captions"][1]["style"]["outline"].as_f64().unwrap() > 0.0);
+    d.click("text.captions.style.separate");
+    d.frames(2);
+    assert_eq!(d.track(track), before);
 }

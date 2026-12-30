@@ -53,6 +53,7 @@ pub fn track_from_document(doc: &Document, id: TrackId, name: &str, format: Capt
             duration: filmcraft_time::Tick((c.end - c.start).0),
             text: c.text.clone(),
             speaker: c.speaker.clone(),
+            style: None,
             cue_id: c.id.clone(),
             settings: c.settings.clone(),
         })
