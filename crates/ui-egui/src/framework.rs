@@ -106,7 +106,8 @@ pub fn install(ctx: &Context, app_id: &str, services: HostServices, frame: Decis
         .system(SystemReader::start(move || wake.request_repaint()))
         .clipboard(clipboard)
         .app_id(app_id)
-        .frame(frame);
+        .frame(frame)
+        .looks(appearance::looks());
     embed::install(ctx, spec, &UiFonts::new(&I18nScripts))?;
     dialog_look(ctx);
     Ok(())
@@ -118,7 +119,10 @@ pub fn install_web(ctx: &Context, services: HostServices) {
     let HostServices { files, clipboard } = services;
     install_host(ctx, files);
     let wake = ctx.clone();
-    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).system(SystemReader::start(move || wake.request_repaint())).clipboard(clipboard);
+    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows))
+        .system(SystemReader::start(move || wake.request_repaint()))
+        .clipboard(clipboard)
+        .looks(appearance::looks());
     // the page holds a dropped file by reference until import resolves it
     spec.drops_by_reference = true;
     install_runtime(ctx, spec);
@@ -182,7 +186,7 @@ pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, ser
     let HostServices { files, clipboard } = services;
     start_font_catalog(craft::font_catalog::app::AppFonts::default());
     install_host(ctx, files);
-    let mut spec = InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard).open_links(headless_link);
+    let mut spec = InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard).open_links(headless_link).looks(appearance::looks());
     if let Some(frame) = frame {
         spec = spec.frame(frame);
     }

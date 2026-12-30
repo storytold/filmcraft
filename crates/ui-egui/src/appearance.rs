@@ -8,17 +8,21 @@
 
 use std::sync::{Arc, LazyLock};
 
-use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, SuiteChoice, ThemeId, ThemePair};
+use craft::text::ui::editor::TextEditorStyle;
+use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Opacity, Rgba, Size, SuiteChoice, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, Scope, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
+use craft::ui::canvas::{LockedZeroMark, RulersStyle};
 use craft::ui::choice::ChoiceLook;
-use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
+use craft::ui::contract::{FormControls, HeadCaptionColon, Looks, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogHeaderLook, DialogTitleAlign, PromptLook, RevertAnswerLook, SaveQuestionLook};
+use craft::ui::display::StatusCardStyle;
+use craft::ui::docking::SplitterStyle;
 use craft::ui::fonts::{EmbeddedFace, Family, FontFetcher, FontRef, I18nScripts, SEMIBOLD, ServedFace, UiFonts};
-use craft::ui::list::{ChosenOption, CommandHighlight};
+use craft::ui::list::{ChosenOption, CommandHighlight, EventListStyle, FindingsListStyle};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
@@ -27,7 +31,7 @@ use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
 use craft::ui::runtime::focus::DialogFocus;
 use craft::ui::sections::{DialogButtonLook, DialogFooterLook, SectionHeaderLook};
-use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
+use craft::ui::style::{Adjust, HandleHover, InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
 use craft::ui::value_drag::DialLook;
@@ -124,10 +128,6 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::notices::NoticeCardLook::Window);
     // The status bar's message reads small and quiet under the panels.
     env.values.set(craft::ui::bars::StatusMessageLook::Caption);
-    // Production's Events rows lay straight on the panel, with no well under them.
-    env.values.set(craft::ui::list::LogListLook::Plain);
-    // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
-    env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
     // Production wrote a space before its percent and degree signs, as before its other units ("100 %", "0.0 °").
     env.values.set(SignSpacing::Spaced);
@@ -254,8 +254,6 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::patterns::presets::NamedPresetIconOrder::DeleteLast);
     // Production drew a disabled primary button (Add to timeline with no text) as a disabled plain one (q836).
     env.values.set(craft::ui::style::DisabledSolidLook::Neutral);
-    // Production's voice-over card said its phase words ('● Recording', 'Post-roll') at 20 px, the 14 px title at 143%.
-    env.values.set(craft::ui::display::StatusCardTitleSize::new(143));
     // Production's Progress panel ended a running job's bar with a cross a tool glyph wide, in the icon ink.
     env.values.set(craft::timeline::ui::JobCancelGlyph::Large);
     // Production's job status read 'Exporting… 40%' before its bar, then the cancel cross.
@@ -297,13 +295,36 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::timeline::ui::TimecodeLook::Video);
     // Production's canvases drew the lines a transform box snapped to themselves, over the picture.
     env.values.set(craft::draw::ui::transform::BoxSnapLines::Canvas);
-    // Production's monitor rulers, their zero point locked, showed no "+" in the corner.
-    env.values.set(craft::ui::canvas::LockedZeroMark::Hidden);
     // A monitor's picture holds no momentary Hand: Space reaches Play.
     env.values.set(craft::ui::canvas::MomentaryKeys::PassedOn);
-    // Production's title editor filled its selection translucent over the canvas text, the letters reading through it.
-    env.values.set(craft::text::ui::editor::EditorSelectionFill::ReadThrough);
     env
+}
+
+/// Production's Events rows lay straight on the panel, with no well under them.
+static EVENTS: Adjust<EventListStyle> = Adjust::new("filmcraft.events", |style, _| style.surface = None);
+
+/// A list of findings lies on the panel as the Events rows do.
+static FINDINGS: Adjust<FindingsListStyle> = Adjust::new("filmcraft.findings", |style, _| style.surface = None);
+
+/// Production's gap between docked panels was plain at rest, its line showing only under the pointer.
+static SPLITTER: Adjust<SplitterStyle> = Adjust::new("filmcraft.splitter", |style, _| style.line = style.edge_line.clone());
+
+/// Production's voice-over card said its phase words ('● Recording', 'Post-roll') at 20 px, the 14 px title at 143%.
+static STATUS_CARD: Adjust<StatusCardStyle> = Adjust::new("filmcraft.status-card", |style, _| style.title_scale = 1.43);
+
+/// Production's monitor rulers, their zero point locked, showed no "+" in the corner.
+static RULERS: Adjust<RulersStyle> = Adjust::new("filmcraft.rulers", |style, _| style.locked_mark = LockedZeroMark::Hidden);
+
+/// Production's title editor filled its selection translucent over the canvas text, the letters reading through it.
+static TITLE_EDITOR: Adjust<TextEditorStyle> = Adjust::new("filmcraft.title-editor", |style, cx| {
+    style.selection = cx.color(cx.tokens.color.state.text_selection.faded(Opacity::SELECTION_OVER));
+});
+
+/// FilmCraft's own changes to the shared components' styles, in every window. They hold in high contrast too.
+pub(crate) fn looks() -> Looks {
+    let mut looks = Looks::new();
+    looks.adjust(&EVENTS).adjust(&FINDINGS).adjust(&SPLITTER).adjust(&STATUS_CARD).adjust(&RULERS).adjust(&TITLE_EDITOR);
+    looks
 }
 
 /// The accent seed the saved highlight colour (`appearance.highlightColor`, `#rrggbb`) asks for:
