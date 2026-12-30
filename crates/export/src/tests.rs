@@ -180,22 +180,23 @@ fn wav_export_rejects_a_refused_nested_mixer_without_delivering_silence() {
 
     // Keep the graph small at 8 kHz. The 39 FFT filters account for 79,872 samples.
     // The reference Graphic EQ adds 238, taking only the inner mixer past ten seconds.
+    // A submix may only feed a submix after it in the list, so the chain runs forward:
+    // each strip feeds the next and the last falls to the master, which is what
+    // accumulates the latency the refusal counts.
     let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
-    let mut output = None;
-    for i in 0..8 {
-        let id = filmcraft_project::TrackId(p.alloc_id());
-        let mut strip = filmcraft_project::Track::new(id, TrackKind::Audio, format!("S{i}"));
+    let ids: Vec<filmcraft_project::TrackId> = (0..8).map(|_| filmcraft_project::TrackId(p.alloc_id())).collect();
+    for (i, id) in ids.iter().enumerate() {
+        let mut strip = filmcraft_project::Track::new(*id, TrackKind::Audio, format!("S{i}"));
         strip.effects = vec![fft.clone(); filmcraft_project::mixer::MAX_INSERTS];
         if i == 0 {
             strip.effects[0] = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
         }
-        strip.mixer.output = output;
+        strip.mixer.output = ids.get(i + 1).copied();
         p.sequence_mut(inner).unwrap().submix_tracks.push(strip);
-        output = Some(id);
     }
     let seq = p.sequence_mut(inner).unwrap();
     seq.settings.sample_rate = 8_000;
-    seq.audio_tracks[0].mixer.output = output;
+    seq.audio_tracks[0].mixer.output = Some(ids[0]);
 
     let written = Arc::new(AtomicBool::new(false));
     let sink = written.clone();
