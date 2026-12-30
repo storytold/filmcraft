@@ -279,6 +279,35 @@ impl Ctx<'_> {
         }
         after
     }
+    fn fill(&mut self, ui: &mut egui::Ui) {
+        let mut fill_on = self.value("fill").as_bool().unwrap_or(false);
+        Field::new(tl!("Fill")).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                fill_on = self.check(ui, "fill", "");
+                self.color(ui, "fill_color");
+                if fill_on {
+                    self.choice_in(ui, "fill_kind", tl!("Fill Type"), graphic::FILL_KIND_OPTS);
+                }
+            });
+        });
+        let fill_kind = match self.value("fill_kind") {
+            ParamValue::Choice(c) => c,
+            _ => 0,
+        };
+        // A switched part's own rows stand indented under it, so they read as its rows, not the section's.
+        if fill_on && fill_kind == 1 {
+            Stack::new().indent(1).fill_width().show(ui, |ui, _| {
+                Field::new(tl!("Gradient")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        self.color(ui, "gradient_start");
+                        self.color(ui, "gradient_end");
+                    });
+                });
+                self.number(ui, tl!("Angle"), NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" });
+                self.number(ui, tl!("Gradient Position"), NumericSpec { id: "gradient_offset", speed: 0.5, range: (-100.0, 100.0), decimals: 0, unit: " %" });
+            });
+        }
+    }
     fn color(&mut self, vui: &mut egui::Ui, id: &str) {
         let [r, g, b, a] = self.value(id).as_color().unwrap_or([1.0; 4]);
         let color = Srgba::new(r, g, b, a);
@@ -551,51 +580,6 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let range = session::selection(app, clip.0, l);
                     let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
-                    // ---- align and transform
-                    show_section(ui, app, "Align and Transform", |ui| {
-                        Row::new().show(ui, |ui, _| {
-                            for (how, glyph, tip) in [
-                                ("left", "align_edge_left", tl!("Align Left")),
-                                ("hcenter", "align_edge_hcenter", tl!("Align Center Horizontally")),
-                                ("right", "align_edge_right", tl!("Align Right")),
-                                ("top", "align_edge_top", tl!("Align Top")),
-                                ("vcenter", "align_edge_vcenter", tl!("Align Center Vertically")),
-                                ("bottom", "align_edge_bottom", tl!("Align Bottom")),
-                            ] {
-                                if IconButton::new(IconSpec::svg(IconId::new(glyph)))
-                                    .label(tip.to_owned())
-                                    .glyphs(GlyphRole::Tool)
-                                    .automation_key(format!("graphics.align.{how}"))
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    cx.actions.push(("graphics.align".into(), json!({"clip": clip.0, "align": how})));
-                                }
-                            }
-                            for (glyph, axis, tip) in [
-                                ("distribute_horizontal", "horizontal", tl!("Distribute Horizontally")),
-                                ("distribute_vertical", "vertical", tl!("Distribute Vertically")),
-                            ] {
-                                if IconButton::new(IconSpec::svg(IconId::new(glyph)))
-                                    .label(tip.to_owned())
-                                    .glyphs(GlyphRole::Tool)
-                                    .automation_key(format!("graphics.distribute.{axis}"))
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    cx.actions.push((
-                                        "graphics.distribute".into(),
-                                        json!({"clip": clip.0, "axis": axis, "layers": (0..idx.len()).collect::<Vec<_>>()}),
-                                    ));
-                                }
-                            }
-                        });
-                        cx.point(ui, tl!("Position"), "position");
-                        cx.point(ui, tl!("Anchor point"), "anchor");
-                        cx.number(ui, tl!("Scale"), NumericSpec { id: "scale", speed: 0.5, range: (0.0, 100_000.0), decimals: 0, unit: " %" });
-                        cx.number(ui, tl!("Rotation"), NumericSpec { id: "rotation", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 1, unit: " °" });
-                        cx.number(ui, tl!("Opacity"), NumericSpec { id: "opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
-                    });
                     // ---- text
                     if e.effect == graphic::TEXT_LAYER {
                         let key = "gfx:Text".to_owned();
@@ -674,6 +658,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         }
                                     });
                                     cx.number(ui, tl!("Font Size"), NumericSpec { id: "size", speed: 0.5, range: (1.0, 2000.0), decimals: 0, unit: "" });
+                                    cx.fill(ui);
                                     let align = match pv(e, "align", mt) {
                                         ParamValue::Choice(c) => c,
                                         _ => 0,
@@ -761,6 +746,51 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             super::text_properties::open(app, ui.ctx(), clip.0, l, e, mt);
                         }
                     }
+                    // ---- align and transform
+                    show_section(ui, app, "Align and Transform", |ui| {
+                        Row::new().show(ui, |ui, _| {
+                            for (how, glyph, tip) in [
+                                ("left", "align_edge_left", tl!("Align Left")),
+                                ("hcenter", "align_edge_hcenter", tl!("Align Center Horizontally")),
+                                ("right", "align_edge_right", tl!("Align Right")),
+                                ("top", "align_edge_top", tl!("Align Top")),
+                                ("vcenter", "align_edge_vcenter", tl!("Align Center Vertically")),
+                                ("bottom", "align_edge_bottom", tl!("Align Bottom")),
+                            ] {
+                                if IconButton::new(IconSpec::svg(IconId::new(glyph)))
+                                    .label(tip.to_owned())
+                                    .glyphs(GlyphRole::Tool)
+                                    .automation_key(format!("graphics.align.{how}"))
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    cx.actions.push(("graphics.align".into(), json!({"clip": clip.0, "align": how})));
+                                }
+                            }
+                            for (glyph, axis, tip) in [
+                                ("distribute_horizontal", "horizontal", tl!("Distribute Horizontally")),
+                                ("distribute_vertical", "vertical", tl!("Distribute Vertically")),
+                            ] {
+                                if IconButton::new(IconSpec::svg(IconId::new(glyph)))
+                                    .label(tip.to_owned())
+                                    .glyphs(GlyphRole::Tool)
+                                    .automation_key(format!("graphics.distribute.{axis}"))
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    cx.actions.push((
+                                        "graphics.distribute".into(),
+                                        json!({"clip": clip.0, "axis": axis, "layers": (0..idx.len()).collect::<Vec<_>>()}),
+                                    ));
+                                }
+                            }
+                        });
+                        cx.point(ui, tl!("Position"), "position");
+                        cx.point(ui, tl!("Anchor point"), "anchor");
+                        cx.number(ui, tl!("Scale"), NumericSpec { id: "scale", speed: 0.5, range: (0.0, 100_000.0), decimals: 0, unit: " %" });
+                        cx.number(ui, tl!("Rotation"), NumericSpec { id: "rotation", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 1, unit: " °" });
+                        cx.number(ui, tl!("Opacity"), NumericSpec { id: "opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
+                    });
                     if e.effect == graphic::SHAPE_LAYER {
                         show_section(ui, app, "Shape", |ui| {
                             Field::new(tl!("Shape")).show(ui, |ui, _| {
@@ -773,40 +803,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                     // ---- appearance
                     show_section(ui, app, "Appearance", |ui| {
-                        let mut fill_on = cx.value("fill").as_bool().unwrap_or(false);
-                        Field::new(tl!("Fill")).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
-                                fill_on = cx.check(ui, "fill", "");
-                                cx.color(ui, "fill_color");
-                                if fill_on {
-                                    cx.choice_in(ui, "fill_kind", tl!("Fill Type"), graphic::FILL_KIND_OPTS);
-                                }
-                            });
-                        });
-                        let fill_kind = match pv(e, "fill_kind", mt) {
-                            ParamValue::Choice(c) => c,
-                            _ => 0,
-                        };
-                        // A switched part's own rows stand indented under it, so they read as its rows, not the section's.
-                        if fill_on && fill_kind == 1 {
-                            Stack::new().indent(1).fill_width().show(ui, |ui, _| {
-                                Field::new(tl!("Gradient")).show(ui, |ui, _| {
-                                    Row::new().show(ui, |ui, _| {
-                                        cx.color(ui, "gradient_start");
-                                        cx.color(ui, "gradient_end");
-                                    });
-                                });
-                                cx.number(
-                                    ui,
-                                    tl!("Angle"),
-                                    NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" },
-                                );
-                                cx.number(
-                                    ui,
-                                    tl!("Gradient Position"),
-                                    NumericSpec { id: "gradient_offset", speed: 0.5, range: (-100.0, 100.0), decimals: 0, unit: " %" },
-                                );
-                            });
+                        if e.effect != graphic::TEXT_LAYER {
+                            cx.fill(ui);
                         }
                         for (on, col, w, kind, label, width_label, type_label) in [
                             ("stroke", "stroke_color", "stroke_width", "stroke_type", tl!("Stroke"), tl!("Stroke Width"), tl!("Stroke Type")),
