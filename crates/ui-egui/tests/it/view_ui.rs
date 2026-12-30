@@ -440,6 +440,22 @@ fn wheel_zooms_about_the_pointer_and_the_middle_button_pans() {
     assert!(source["zoom"].is_null() && source["pan"] == json!([0.0, 0.0]), "{source}");
 }
 
+/// With the rulers shown the picture lies inside them: scrolled to an edge it stays there while nothing moves it.
+#[test]
+fn a_magnified_monitor_with_rulers_keeps_its_edge() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"program": {"showRulers": true}}));
+    d.menu("view.magnification.400");
+    d.frames(2);
+    let at = centre_of(d.rect("program.picture"));
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 100_000.0, "dy": 100_000.0}));
+    let edge = pan_of(&d.program());
+    assert!(edge.0 > 0.0 && edge.1 > 0.0, "{edge:?}");
+    d.frames(5);
+    let later = pan_of(&d.program());
+    assert!((later.0 - edge.0).abs() < 0.1 && (later.1 - edge.1).abs() < 0.1, "from {edge:?} to {later:?} with no input");
+}
+
 /// #2685: past Fit a monitor's picture can be moved off centre. Scroll bars show along the axes
 /// the magnified picture overflows; the wheel scrolls it (vertically, sideways with Shift, both
 /// ways on a trackpad), the bars drag and page, the pan stays within the picture whatever sets

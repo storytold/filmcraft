@@ -240,7 +240,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let scheme = Env::of_root(&ctx).view().get::<ZoomScheme>();
     let force_fit = reference || cinema || mv.display == DisplayMode::Comparison;
     let mut held = if force_fit { craft::ui::dialog::FullWindowView::new() } else { runtime(app, which).view };
-    held = held.settled(area, size, ppp, &scheme).fitting(ViewFit::EdgeToEdge);
+    let ruled = mv.show_rulers && !reference && !cinema;
+    // the view lies inside the rulers, so the saved pan is clamped to what is left of the area
+    let shown = if ruled { Rulers::content_rect(&craft::ui::style::StyleCx::of_env(&ctx, &Env::of(ui)), area) } else { area };
+    held = held.settled(shown, size, ppp, &scheme).fitting(ViewFit::EdgeToEdge);
     if !force_fit {
         sync_held_view(&mut held, mv, doc);
     }
@@ -265,7 +268,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     navigation.wheel = WheelScheme::Scroll;
     navigation.flick_panning = false;
     let mut zero = Point::ZERO;
-    let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
+    let rulers = ruled.then(|| {
         // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.
         Rulers::new(tl!("Rulers"), Bind::bound(&mut zero))
             .origin_locked(true)
