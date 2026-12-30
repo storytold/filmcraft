@@ -480,6 +480,76 @@ fn what_media_took_from_another_items_read_comes_back_at_the_next_history_change
     assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
 }
 
+/// Media brought back by a history change takes what was read of its file also where no item on the path held it at the
+/// history changes between: deleted, then the file replaced and imported as an item of its own, and both steps taken back,
+/// the media gets the new length at the second undo, though at the first nothing on the path took anything. It keeps its
+/// own identity, and no look needs to read the file again for it.
+#[test]
+fn media_deleted_before_a_replacement_was_imported_takes_what_was_read_when_both_are_undone() {
+    let a = tmp_dir("watch-history-deleted-first").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let mut s = Session::default();
+    let import = |s: &mut Session| ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    // the only item on the file, in no sequence, so the delete takes it
+    let item = import(&mut s);
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let old = s.project.item(item).unwrap().duration();
+    s.execute("project.delete", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    import(&mut s);
+    assert!(s.undo().is_some(), "the import is taken back");
+    assert!(s.project.item(item).is_none(), "premise: the media is still deleted");
+    assert!(s.undo().is_some(), "the delete is taken back");
+    let m = s.project.item(item).unwrap();
+    assert!(m.duration() > old, "the new length");
+    assert_eq!(m.as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
+/// A history change that brings back an item holding what was read of a file gives it to the other items on the path too,
+/// though the project before the change had no such item: a replacement imported and deleted, and the delete undone.
+#[test]
+fn an_item_a_history_change_brings_back_gives_what_it_read_to_the_other_items_on_the_file() {
+    let a = tmp_dir("watch-history-donor-restored").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let old = s.project.item(item).unwrap().duration();
+    rerender(&a, DemoScene::CityNight, 24);
+    let c = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    s.execute("project.delete", json!({"items": [c.0]})).unwrap();
+    assert!(s.undo().is_some(), "the delete is taken back");
+    let m = s.project.item(item).unwrap();
+    assert!(m.duration() > old, "the new length");
+    assert_eq!(m.duration(), s.project.item(c).unwrap().duration());
+    assert_eq!(m.as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
+/// What an import of a replacement read comes to the other items on the file at any later history change, though the item
+/// that held it was deleted by an edit before any history change saw it: imported, deleted, then another step taken back.
+#[test]
+fn what_a_deleted_import_read_comes_to_the_other_items_on_the_file_at_a_later_history_change() {
+    let a = tmp_dir("watch-history-donor-deleted").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let old = s.project.item(item).unwrap().duration();
+    rerender(&a, DemoScene::CityNight, 24);
+    let c = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    let new = s.project.item(c).unwrap().duration();
+    s.execute("project.delete", json!({"items": [c.0]})).unwrap();
+    s.execute("markers.add", json!({"time": 0, "name": "After"})).unwrap();
+    assert!(s.undo().is_some(), "the marker is taken back");
+    let m = s.project.item(item).unwrap();
+    assert!(new > old, "premise");
+    assert_eq!(m.duration(), new, "the new length");
+    assert_eq!(m.as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
 /// Two items reading one file differently (an image sequence at 24 fps beside the same sequence at 30 fps, or beside its first
 /// frame as a still) each get back what was read their way at every history change: what one took from another item's read
 /// doesn't push out what the other took, though both items that held the new read are gone by then. Neither takes the

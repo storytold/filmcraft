@@ -249,11 +249,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   its identity (an image sequence only from a sequence at the same rate; a sequence's and a still's
   own rate stays), and Motion anchors keep their spot in a picture of another size, as at a relink.
   The identity comes along only from the item itself: Make Offline deletes by it, and another
-  item's read may have opened a replacement the item was never linked to. Where no item of the
-  project before holds that read with its identity any more, the media info such an item held at
-  an earlier history change comes (`Seen::found`, kept for each way of reading the file: a
-  sequence at each rate, and the file read as no sequence), so an item given another item's
-  details passes them on, and items at two sequence rates each keep their own. The start timecode does not come along: the clips brought back
+  item's read may have opened a replacement the item was never linked to. Where the item itself
+  doesn't hold it in the project before, the media info comes from what the session kept of that
+  read (`Seen::found`): the info of any item that held the read with its identity, kept as an
+  import, a link or the watcher gave it the read and, at each history change, from the items of
+  both projects, one for each way of reading the file (a sequence at each rate, and the file read
+  as no sequence). So it comes though every item that held it was deleted by an edit, or is only
+  in the project brought back, and again at every later history change. The start timecode does not come along: the clips brought back
   were placed against their own, which Align Timecode compares with a linked file's. It keeps its
   label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
   the read found, only the record comes; a later history change brings the rest once an item
