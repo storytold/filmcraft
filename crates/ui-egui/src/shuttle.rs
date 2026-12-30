@@ -28,12 +28,45 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
         // Reverse playback: device runs at `rate` == `device_rate`; `reverse_wrap` walks the
         // timeline backward from the playhead, interpolating each frame from a forward render.
         let inner = super::playback_mix(session, seq_id, rate);
-        return Some((rate, Box::new(reverse_wrap(inner, speed.abs()))));
+        return Some((rate, Box::new(reverse_wrap(inner, speed.abs(), reverse_window(session, seq_id)))));
     }
     if !session.prefs.audio.maintain_pitch_shuttling || rate == device_rate || device_rate > MAX_DEVICE_RATE {
         return Some((rate, Box::new(super::playback_mix(session, seq_id, rate))));
     }
     Some((rate, Box::new(corrected(super::playback_mix(session, seq_id, device_rate), device_rate, rate))))
+}
+
+// A backwards seek restarts stateful effects, which can require seconds of pre-roll.
+// Keep amortizing those restarts across blocks, including when a nest might contain effects.
+const EFFECT_WINDOW: usize = 32_768;
+
+/// Minimum refill size for the current snapshot. Plain mixes need just the samples
+/// requested by this callback. Recheck only when a live edit changes the project.
+fn reverse_window(session: &Session, seq_id: ItemId) -> impl FnMut() -> usize + Send + 'static {
+    let live = session.previews.live.clone();
+    let mut project = session.project.clone();
+    let mut window = None;
+    move || {
+        if let Some(next) = live.project()
+            && !std::sync::Arc::ptr_eq(&project, &next)
+        {
+            project = next;
+            window = None;
+        }
+        *window.get_or_insert_with(|| {
+            let Some(seq) = project.sequence(seq_id) else { return EFFECT_WINDOW };
+            if !seq.master_effects.is_empty()
+                || seq.audio_tracks.iter().chain(&seq.submix_tracks).any(|track| {
+                    !track.effects.is_empty()
+                        || track.items.iter().any(|clip| project.sequence(clip.item).is_some() || filmcraft_render::audio_fx::has_effects(clip))
+                })
+            {
+                EFFECT_WINDOW
+            } else {
+                0
+            }
+        })
+    }
 }
 
 /// Wraps a forward mixer so the device hears it playing backward.
@@ -51,16 +84,13 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 /// callbacks. A stateful effect chain can still differ, because where a cache refill starts
 /// depends on the callback that triggered it.
 ///
-/// **Caching**: the inner `mix` renders `WINDOW` timeline frames per call rather than one output
-/// block's worth, so a run of output blocks is served from one render. Each refill starts earlier
-/// on the timeline than the last, so a stateful effect chain restarts with its full pre-roll on
-/// every refill; effects whose pre-roll exceeds the window (reverb, delays, dereverb, denoise)
-/// pay more than the window they return.
-fn reverse_wrap(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, abs_speed: f64) -> impl FnMut(i64, &mut [f32], usize) + Send {
-    // Forward-render this many timeline frames per refill (about 0.68 s at 48 kHz). Larger than
-    // speech enhance's pre-roll, but smaller than denoise, dereverb, reverb and delay pre-rolls.
-    const WINDOW: usize = 32_768;
-
+/// The first block runs on the UI thread on desktop. Web mixes in the device
+/// callback. Avoid speculative work there unless it amortizes effect pre-roll.
+fn reverse_wrap(
+    mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static,
+    abs_speed: f64,
+    mut min_window: impl FnMut() -> usize + Send,
+) -> impl FnMut(i64, &mut [f32], usize) + Send {
     let mut start: Option<i64> = None;
     // Forward-rendered cache covering timeline [cache_start, cache_start + cache_frames).
     // Successive reverse output blocks are sliced from this cache without re-invoking `mix`.
@@ -104,11 +134,9 @@ fn reverse_wrap(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, ab
         let need_end = newest.floor() as i64 + 2;
 
         // Refill the forward-rendered cache when it no longer covers [need_start, need_end).
-        // Each refill renders WINDOW frames in one mixer call, paying pre-roll cost once and
-        // then serving many successive reverse output blocks from the same rendered data.
         let cache_end = cache_start + cache_frames as i64;
         if ch != cache_ch || cache_frames == 0 || need_start < cache_start || need_end > cache_end {
-            let window_frames = WINDOW.max((need_end - need_start) as usize);
+            let window_frames = min_window().max((need_end - need_start) as usize);
             let new_start = need_end.saturating_sub(window_frames as i64).max(0);
             let new_frames = (need_end - new_start) as usize;
             cache.resize(new_frames * ch, 0.0);
@@ -506,11 +534,49 @@ mod tests {
     }
 
     #[test]
+    fn reverse_refills_follow_callback_demand_on_a_plain_timeline() {
+        use std::sync::{Arc, Mutex};
+        let lengths = Arc::new(Mutex::new(Vec::new()));
+        let calls = lengths.clone();
+        let inner = move |_: i64, buf: &mut [f32], ch: usize| {
+            calls.lock().unwrap().push(buf.len() / ch);
+            buf.fill(0.5);
+        };
+        let mut session = Session::default();
+        let id = Arc::make_mut(&mut session.project).new_sequence("audio", Default::default(), 0, 1, None);
+        let mut rev = reverse_wrap(inner, 1.0, reverse_window(&session, id));
+        let mut cursor = 480_000;
+        for frames in [1024, 512, 512, 1024] {
+            let mut out = vec![0.0; frames * 2];
+            rev(cursor, &mut out, 2);
+            assert!(out.iter().all(|v| *v == 0.5));
+            cursor += frames as i64;
+        }
+        {
+            let lengths = lengths.lock().unwrap();
+            assert!(lengths[0] <= 1024 + 1, "blocking startup rendered {lengths:?}");
+            assert!(lengths.iter().sum::<usize>() <= 3072 + 4, "refills rendered {lengths:?}");
+        }
+
+        // A live edit adds a processor with pre-roll. Consecutive callbacks must now
+        // share one forward render, so they don't restart the processor each time.
+        let seq = Arc::make_mut(&mut session.project).sequence_mut(id).unwrap();
+        seq.audio_tracks[0].effects.push(filmcraft_project::find_effect("denoise").unwrap().instance());
+        session.previews.live.publish_project(session.project.clone());
+        lengths.lock().unwrap().clear();
+        for _ in 0..4 {
+            rev(cursor, &mut [0.0; 1024], 2);
+            cursor += 512;
+        }
+        assert_eq!(lengths.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn reverse_wrap_produces_audio_and_is_finite() {
         let sr = 48_000u32;
         let tones = vec![440.0, 660.0];
         let inner = tone_mix(sr, tones, false);
-        let mut rev = reverse_wrap(inner, 1.0);
+        let mut rev = reverse_wrap(inner, 1.0, || EFFECT_WINDOW);
         // At cursor=48000 (1 second in), there should be reversed audio.
         let mut buf = vec![0.0f32; 2048];
         rev(sr as i64, &mut buf, 2);
@@ -522,7 +588,7 @@ mod tests {
     fn reverse_wrap_at_start_of_timeline_produces_silence() {
         let sr = 48_000u32;
         let inner = tone_mix(sr, vec![440.0], false);
-        let mut rev = reverse_wrap(inner, 1.0);
+        let mut rev = reverse_wrap(inner, 1.0, || EFFECT_WINDOW);
         // cursor=0: timeline_end=0, so we've hit the start — must output silence.
         let mut buf = vec![1.0f32; 512];
         rev(0, &mut buf, 1);
@@ -542,7 +608,7 @@ mod tests {
         };
         // Start 4 seconds in so 2× retreat won't hit timeline zero within two blocks.
         let start_cursor: i64 = sr as i64 * 4;
-        let mut rev = reverse_wrap(ramp_mix, 2.0);
+        let mut rev = reverse_wrap(ramp_mix, 2.0, || EFFECT_WINDOW);
 
         // First call.
         let mut buf1 = vec![0.0f32; block * 2]; // stereo
@@ -574,7 +640,7 @@ mod tests {
             }
         };
         let start_cursor: i64 = sr as i64 * 10;
-        let mut rev = reverse_wrap(sine_mix, 1.0);
+        let mut rev = reverse_wrap(sine_mix, 1.0, || EFFECT_WINDOW);
         let mut buf1 = vec![0.0f32; block];
         let mut buf2 = vec![0.0f32; block];
         rev(start_cursor, &mut buf1, 1);
@@ -597,7 +663,7 @@ mod tests {
         };
         let start_cursor = 10_000i64;
         let play = |sizes: &[usize]| {
-            let mut rev = reverse_wrap(ramp_mix, 0.5);
+            let mut rev = reverse_wrap(ramp_mix, 0.5, || EFFECT_WINDOW);
             let mut out = Vec::new();
             let mut cursor = start_cursor;
             for &n in sizes {
@@ -631,7 +697,7 @@ mod tests {
             }
         };
         let start_cursor: i64 = sr as i64 * 10; // 10 seconds in
-        let mut rev = reverse_wrap(ramp_mix, 1.0);
+        let mut rev = reverse_wrap(ramp_mix, 1.0, || EFFECT_WINDOW);
         // First call plays timeline frames start-1 down to start-block, so buf1[0] ≈ start/sr.
         let mut buf1 = vec![0.0f32; block];
         rev(start_cursor, &mut buf1, 1);
