@@ -557,6 +557,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "gaussian_blur_legacy" => alias(img, "gaussian_blur"),
         "directional_blur_legacy" => alias(img, "directional_blur"),
         // Distort / Transform / Utility geometry
+        "mirror_mask" => distort::mirror_mask(img, e, cx),
         "corner_pin" => distort::corner_pin(img, e, cx),
         "magnify" | "magnify_legacy" => distort::magnify(img, e, cx),
         "spherize" => distort::spherize(img, e, cx),

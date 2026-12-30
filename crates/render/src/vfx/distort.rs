@@ -462,6 +462,44 @@ fn round_rect_alpha(img: &mut Image, x0: f64, y0: f64, x1: f64, y1: f64, r: f32,
     });
 }
 
+/// Mirror Mask keeps the upper half of a band and reflects it across the band's
+/// horizontal axis. Inverting cuts the band out of the original picture.
+pub fn mirror_mask(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let center = pv(e, "position", cx, img);
+    let half_w = img.w as f32 * fv(e, "scale_width", cx).max(0.0) / 200.0;
+    let half_h = img.h as f32 * fv(e, "scale_height", cx).max(0.0) / 200.0;
+    let (sin, cos) = e.f64_at("rotation", cx.t).to_radians().sin_cos();
+    let feather = fv(e, "feather", cx) * cx.px_scale;
+    let invert = e.f64_at("invert", cx.t) != 0.0;
+    let source = (!invert).then(|| img.clone());
+    img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
+            let (dx, dy) = (x - center.x, y - center.y);
+            let (u, v) = (cos * dx + sin * dy, cos * dy - sin * dx);
+            let d = round_rect_sdf(u as f32, v as f32, -half_w, -half_h, half_w, half_h, 0.0);
+            let coverage = if half_w == 0.0 || half_h == 0.0 {
+                0.0
+            } else if feather > 0.0 {
+                (-d / feather).clamp(0.0, 1.0)
+            } else {
+                (0.5 - d).clamp(0.0, 1.0)
+            };
+            if let Some(src) = &source
+                && coverage > 0.0
+                && v > 0.0
+            {
+                // Reflection subtracts twice the signed distance along the band's normal.
+                p.copy_from_slice(&src.sample_bilinear((x + 2.0 * sin * v) as f32, (y - 2.0 * cos * v) as f32));
+            }
+            let alpha = if invert { 1.0 - coverage } else { coverage };
+            for channel in p {
+                *channel *= alpha;
+            }
+        }
+    });
+}
+
 /// Rounded Crop: crop edges with rounded corners, feather and an optional border.
 pub fn rounded_crop(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (w, h) = (img.w as f32, img.h as f32);

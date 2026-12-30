@@ -355,6 +355,19 @@ pub(super) fn defs() -> Vec<EffectDef> {
         ),
         // ---- Distort ----
         video(
+            "mirror_mask",
+            "Mirror Mask",
+            DISTORT,
+            vec![
+                pt("position", "Position", f64::NAN, f64::NAN),
+                fs("scale_width", "Width", 80.0, (0.0, 10000.0), (0.0, 200.0), "%", 1),
+                fs("scale_height", "Height", 40.0, (0.0, 10000.0), (0.0, 200.0), "%", 1),
+                ang("rotation", "Rotation", 0.0),
+                px("feather", "Feather", 0.0, 2000.0, 200.0),
+                ParamDef { animatable: true, ..b("invert", "Invert", false) },
+            ],
+        ),
+        video(
             "corner_pin",
             "Corner Pin",
             DISTORT,
@@ -1177,6 +1190,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "video_limiter"
                 | "vignette"
                 | "magnify"
+                | "mirror_mask"
                 | "twirl"
                 | "gradient"
                 | "fill"
@@ -1200,6 +1214,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         ) || folder == "Lights & Glows";
         let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
         let accel = match e.category.first().copied() {
+            Some("Video Effects") if id == "mirror_mask" => false,
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
             _ => !matches!(id, "clone" | "stroke" | "fill"),
@@ -1301,6 +1316,10 @@ mod tests {
 
     #[test]
     fn premiere_26_video_effects_catalogue() {
+        let band = find_effect_by_name("Mirror Mask").unwrap();
+        assert_eq!(band.kind, EffectKind::Video);
+        assert_eq!(band.category, &["Video Effects", "Distort"]);
+        assert_eq!((band.accelerated, band.float32, band.yuv), (false, true, false));
         let mut n = 0;
         for (folder, names) in CATALOGUE {
             for name in *names {
@@ -1320,7 +1339,7 @@ mod tests {
         assert_eq!((fill.accelerated, fill.float32, fill.yuv), (false, true, false));
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
-            if f == "Obsolete" {
+            if f == "Obsolete" || d.id == band.id {
                 continue;
             }
             let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
