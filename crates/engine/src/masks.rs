@@ -4,7 +4,7 @@
 //! out the clip itself). Commands address it with `clip` (default: the selected mask's clip, else
 //! the first selected video clip), `effect` (default: the selected mask's effect, else `opacity`)
 //! and `mask` (index, default: the selected mask). Path geometry is in clip pixels. Edits at the
-//! playhead add/replace a keyframe when the parameter is animated, like every effect parameter;
+//! playhead add/replace a keyframe when animated, except segment splits which subdivide all keys;
 //! keyframe commands (`effects.addKeyframe`, `effects.toggleAnimation`, …) take `"mask": n` to
 //! address `path` / `feather` / `opacity` / `expansion`. Every edit is one undo step (`merge`: a
 //! key folds a continuous drag into one step).
@@ -30,7 +30,7 @@ pub struct MaskSel {
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: has_seq, run, journal: true }
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: has_seq, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -55,7 +55,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             move_vertex,
         ),
         spec("masks.translate", "Move Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?,"delta":[dx,dy],"merge":key?}"#, translate),
-        spec("masks.addVertex", "Add Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"after":n,"at":[x,y]}"#, add_vertex),
+        spec("masks.addVertex", "Add Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"after":n,"at":[x,y] | "split":t}"#, add_vertex),
         spec("masks.removeVertex", "Delete Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n}"#, remove_vertex),
         spec(
             "masks.track",
@@ -74,6 +74,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: select,
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "masks.list",
@@ -84,6 +85,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: list,
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
     ]
 }
@@ -154,20 +156,12 @@ fn effect_index(effects: &[EffectInstance], v: Option<&Value>, sel: Option<MaskS
     }
 }
 
-/// Clip pixel size of a track item's source.
+/// Clip pixel size of a track item's source ([`filmcraft_project::Project::source_size`], a subclip
+/// its media's through any chain of subclips); the sequence's frame when it shows no picture.
 fn source_size(s: &Session, clip: ClipId) -> (f64, f64) {
     let seq = s.active_sequence();
     let it = seq.and_then(|q| q.find_item(clip)).map(|(_, i)| i);
-    let dims = it.and_then(|i| s.project.item(i.item)).and_then(|pi| match &pi.kind {
-        filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
-        filmcraft_project::ItemKind::Sequence(q) => Some((q.settings.width, q.settings.height)),
-        filmcraft_project::ItemKind::AdjustmentLayer { width, height, .. } | filmcraft_project::ItemKind::Graphic { width, height, .. } => {
-            Some((*width, *height))
-        }
-        filmcraft_project::ItemKind::Subclip { parent, .. } => {
-            s.project.item(*parent).and_then(|pp| pp.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height))
-        }
-    });
+    let dims = it.and_then(|i| s.project.source_size(i.item));
     let (w, h) = dims.or_else(|| seq.map(|q| (q.settings.width, q.settings.height))).unwrap_or((1920, 1080));
     (w as f64, h as f64)
 }
@@ -177,26 +171,68 @@ fn source_size(s: &Session, clip: ClipId) -> (f64, f64) {
 fn edit_mask<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut Mask, Tick) -> Result<R>) -> Result<R> {
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
+    let (at, ph) = (time_p(s, p, ""), s.playhead());
     let eff = p.get("effect").cloned();
     let mask_i = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask));
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let body = move |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<R> {
         let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+        let t = mask_time(it, at, ph, rate);
+        let (mt, tail) = (it.effect_time_at(t), crate::commands::tail_end_time(it, at, t, rate));
         let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad(label, "no such effect on clip"))?;
         let e = &mut it.effects[ei];
         let mi = mask_i.ok_or_else(|| bad(label, "need `mask`"))?;
         let m = e.masks.get_mut(mi).ok_or_else(|| bad(label, format!("no mask {mi}")))?;
-        f(m, mt)
+        let had_key = MASK_PARAMS.map(|id| m.param_mut(id).is_some_and(|prm| prm.keyframes.iter().any(|k| k.time == mt)));
+        let out = f(m, mt)?;
+        // a parameter the edit gave a new key on the last frame takes over from one saved on the last tick
+        for (id, had) in MASK_PARAMS.into_iter().zip(had_key) {
+            if !had && let Some(prm) = m.param_mut(id) {
+                replace_tail_key(prm, mt, tail);
+            }
+        }
+        Ok(out)
     };
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
     match str_p(p, "merge") {
         Some(k) => {
             let key = format!("mask:{k}");
             s.edit_merged(label, &key, body)
         }
         None => s.edit(label, body),
+    }
+}
+
+/// The parameters of a mask that can be animated ([`Mask::param_mut`]).
+const MASK_PARAMS: [&str; 4] = ["path", "feather", "opacity", "expansion"];
+
+/// The timeline time a mask edit or read uses on `it`: the explicit time `at` (held inside the
+/// clip), else the playhead `ph` held on one of the clip's frames, where the stopwatch keys.
+fn mask_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    match at {
+        Some(t) => t.clamp(it.start, (it.end() - Tick(1)).max(it.start)),
+        None => it.playhead_edit_time(ph, rate),
+    }
+}
+
+/// When there is a key at `mt` and another between it and `tail` (saved on the clip's last tick, see
+/// [`crate::commands::tail_end_time`]), the key at `mt` takes that one's place and interpolation.
+fn replace_tail_key(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<Tick>) {
+    let Some(tail) = tail else { return };
+    let (lo, hi) = if mt <= tail { (mt, tail) } else { (tail, mt) };
+    if !prm.keyframes.iter().any(|k| k.time == mt) {
+        return;
+    }
+    let Some(i) = prm.keyframes.iter().position(|k| k.time != mt && (lo..=hi).contains(&k.time)) else { return };
+    let mut saved = prm.keyframes.remove(i);
+    if let Some(k) = prm.keyframes.iter_mut().find(|k| k.time == mt) {
+        saved.time = mt;
+        std::mem::swap(&mut saved.value, &mut k.value);
+        *k = saved;
     }
 }
 
@@ -254,6 +290,16 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
+    // a mask that is named must be readable: an unreadable name never deletes the selected mask
+    if p.get("clip").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`clip` must be an integer clip id"));
+    }
+    if p.get("effect").is_some_and(|v| !v.is_u64() && !v.is_string()) {
+        return Err(bad("masks.remove", "`effect` must be an effect index or id"));
+    }
+    if p.get("mask").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`mask` must be a mask index"));
+    }
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
     let eff = p.get("effect").cloned();
@@ -402,13 +448,59 @@ fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Split in clip space at the overlay's curve parameter. Applying the same linear
+/// construction to every key preserves interpolated curves without adding a key.
+fn split_segment(value: &mut ParamValue, after: usize, t: f64, animated: bool) -> Result<()> {
+    let ParamValue::Path(path) = value else {
+        return Err(bad("masks.addVertex", "expected a mask path"));
+    };
+    let n = path.vertices.len();
+    if n < 2 || after >= n || (!path.closed && after == n - 1) {
+        return Err(bad("masks.addVertex", "no such mask segment"));
+    }
+    let next = (after + 1) % n;
+    let (a, b) = (path.vertices[after], path.vertices[next]);
+    let (p, q) = (a.p + a.t_out, b.p + b.t_in);
+    // Keep unanimated polygon edges handle-free. Animated edges may be curved at
+    // another key, so their controls must interpolate with the same subdivision.
+    let vertex = if !animated && a.t_out == Vec2::ZERO && b.t_in == Vec2::ZERO {
+        MaskVertex::corner(filmcraft_project::mask::cubic(a.p, p, q, b.p, t))
+    } else {
+        let (ab, bc, cd) = (a.p.lerp(p, t), p.lerp(q, t), q.lerp(b.p, t));
+        let (left, right) = (ab.lerp(bc, t), bc.lerp(cd, t));
+        let point = left.lerp(right, t);
+        path.vertices[after].t_out = ab - a.p;
+        path.vertices[next].t_in = cd - b.p;
+        MaskVertex { p: point, t_in: left - point, t_out: right - point }
+    };
+    path.vertices.insert(after + 1, vertex);
+    Ok(())
+}
+
 fn add_vertex(s: &mut Session, p: &Value) -> Result<Value> {
-    let after = u64_p(p, "after").ok_or_else(|| bad("masks.addVertex", "need `after`"))? as usize;
+    let after = u64_p(p, "after").and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("masks.addVertex", "need `after`"))?;
+    if let Some(split) = p.get("split") {
+        let t = split.as_f64().filter(|t| *t > 0.0 && *t < 1.0).ok_or_else(|| bad("masks.addVertex", "need 0 < split < 1"))?;
+        if p.get("at").is_some() {
+            return Err(bad("masks.addVertex", "specify either at or split"));
+        }
+        edit_mask(s, p, "Add Mask Vertex", move |m, _| {
+            if m.path.is_animated() {
+                for key in &mut m.path.keyframes {
+                    split_segment(&mut key.value, after, t, true)?;
+                }
+            } else {
+                split_segment(&mut m.path.value, after, t, false)?;
+            }
+            Ok(())
+        })?;
+        return Ok(Value::Null);
+    }
     let at = p.get("at").and_then(pt).ok_or_else(|| bad("masks.addVertex", "need `at`"))?;
     edit_mask(s, p, "Add Mask Vertex", move |m, t| {
         let n = m.path_at(t).vertices.len();
         // clamp against the length before any insertion, so the index stays valid in the grown path
-        let i = (after + 1).min(n);
+        let i = after.saturating_add(1).min(n);
         if m.path.is_animated() && m.path.keyframes.len() > 1 {
             if n == 0 {
                 return Err(bad("masks.addVertex", "the animated mask path has no vertices to insert after"));
@@ -549,7 +641,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 /// Masks of a clip (or every clip with masks) evaluated at the playhead.
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
+    let (at, ph) = (time_p(s, p, ""), s.playhead());
     let only = clip_p(p, "clip");
     let mut out = Vec::new();
     for tr in &seq.video_tracks {
@@ -557,7 +649,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
             if only.is_some_and(|c| c != it.id) {
                 continue;
             }
-            let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+            let mt = it.effect_time_at(mask_time(it, at, ph, seq.settings.frame_rate));
             for (ei, e) in it.effects.iter().enumerate() {
                 for (mi, m) in e.masks.iter().enumerate() {
                     out.push(json!({
@@ -584,9 +676,12 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The parameter a keyframe / setParam command addresses: a mask parameter when `mask` is given.
+/// An effect's own parameter must be declared on its definition, so a hidden flag such as
+/// `reference_sign` can't be set or keyframed.
 pub(crate) fn target_param<'a>(e: &'a mut EffectInstance, p: &Value, pid: &str) -> Option<&'a mut filmcraft_project::Param> {
     match u64_p(p, "mask") {
         Some(mi) => e.masks.get_mut(mi as usize)?.param_mut(pid),
+        None if e.def().is_some_and(|d| d.param(pid).is_none()) => None,
         None => e.params.get_mut(pid),
     }
 }
@@ -603,6 +698,11 @@ pub struct PendingTrack {
     /// (media time, path) in tracking order.
     pub keys: Arc<Mutex<Vec<(Tick, MaskPath)>>>,
     applied: usize,
+    /// When tracking starts on the clip's last frame, the media time of its last tick: a Mask Path
+    /// key saved there is the start frame's key.
+    tail: Option<Tick>,
+    /// `Session::document_epoch` when the job started; a different value means the project was replaced.
+    epoch: u64,
 }
 
 /// Longest side of the frames the tracker works on (speed; the result is in clip pixels).
@@ -633,10 +733,14 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         "backward" => true,
         d => return Err(bad("masks.track", format!("direction `{d}`: forward or backward"))),
     };
-    let rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(seq.settings.frame_rate);
+    // tracking steps through the media's frames: a subclip's are those of the media its chain ends in
+    let rate = s.project.item_rate(it.item);
     let fd = rate.frame_duration();
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
-    let mt0 = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let at = time_p(s, p, "");
+    let seq_rate = s.sequence_rate();
+    let t0 = mask_time(&it, at, s.playhead(), seq_rate);
+    let mt0 = it.source_time_at(t0);
+    let tail = crate::commands::on_last_frame(&it, at, t0, seq_rate).then(|| it.source_time_at(it.end() - Tick(1)));
     let (a, b) = (it.source_time_at(it.start), it.source_time_at(it.end() - Tick(1)));
     let (lo, hi) = (a.min(b), a.max(b));
     let room = if backward { (mt0 - lo).0 / fd.0.max(1) } else { (hi - mt0).0 / fd.0.max(1) };
@@ -651,9 +755,9 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let src = s.source(it.item).ok_or_else(|| EngineError::Other("the clip has no media to track".into()))?;
     let size = filmcraft_render::source_size(&s.project, it.item).ok_or_else(|| bad("masks.track", "the clip has no picture"))?;
     let scale = (TRACK_MAX_WIDTH / size.0.max(1) as f64).min(1.0) as f32;
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let id = s.next_job_id();
     let label = format!("Track {} ({})", mask.name, if backward { "backward" } else { "forward" });
-    let job = crate::Job { id, label: label.clone(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, label.clone(), crate::JobKind::Other);
     job.progress.total.store(steps as u64, std::sync::atomic::Ordering::Relaxed);
     let keys: Arc<Mutex<Vec<(Tick, MaskPath)>>> = Arc::default();
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), keys.clone());
@@ -710,7 +814,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                 seconds: secs,
                 bytes: 0,
                 render_fps: done as f64 / secs.max(1e-6),
-                extra_files: Vec::new(),
+                ..Default::default()
             }),
         };
         *lock(&prog.status) = match &err {
@@ -722,13 +826,13 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.mask_jobs.push(PendingTrack { job: id, target: MaskSel { clip, effect: ei, mask: mi }, seq: seq_id, keys, applied: 0 });
+    s.mask_jobs.push(PendingTrack { job: id, target: MaskSel { clip, effect: ei, mask: mi }, seq: seq_id, keys, applied: 0, tail, epoch: s.document_epoch });
     let wait = crate::commands::bool_p(p, "wait").unwrap_or(false);
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
     } else {
-        std::thread::Builder::new().name("filmcraft-mask-track".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        crate::export_tools::spawn_job(s, id, "filmcraft-mask-track", run)?;
     }
     let st = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json).unwrap_or(Value::Null);
     Ok(json!({"job": id, "frames": steps, "status": st}))
@@ -738,13 +842,33 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Cancel and drop every pending tracking job. Called when the project is replaced, so a job started
+/// on the old project can never write its result into the new one.
+pub fn discard_jobs(s: &mut Session) {
+    use std::sync::atomic::Ordering;
+    for pj in std::mem::take(&mut s.mask_jobs) {
+        if let Some(j) = s.jobs.iter().find(|j| j.id == pj.job) {
+            j.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Write newly tracked paths as Mask Path keyframes (one merged undo step per tracking job) and
-/// drop finished jobs. Called from [`Session::poll_persistence`] (once per UI frame) and after
-/// synchronous runs.
+/// drop finished jobs. Called from [`Session::poll_persistence`] (once per UI frame), before each
+/// top-level [`Session::execute`] (headless sessions) and after synchronous runs.
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
     while i < s.mask_jobs.len() {
+        if s.mask_jobs[i].epoch != s.document_epoch {
+            // the project was replaced under the job: its result belongs to a document that is gone
+            s.error_toast("masks.track", "the project was replaced; mask tracking stopped");
+            if let Some(j) = s.jobs.iter().find(|j| j.id == s.mask_jobs[i].job) {
+                j.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            s.mask_jobs.remove(i);
+            continue;
+        }
         let finished = s.jobs.iter().find(|j| j.id == s.mask_jobs[i].job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
         let new: Vec<(Tick, MaskPath)> = {
             let pj = &s.mask_jobs[i];
@@ -754,10 +878,15 @@ pub fn poll(s: &mut Session) {
             let n_new = new.len();
             let pj = &s.mask_jobs[i];
             let (target, seq_id, key) = (pj.target, pj.seq, format!("mask-track-{}", pj.job));
+            // only the first batch holds the start frame
+            let tail = pj.tail.filter(|_| pj.applied == 0);
             let r = s.edit_merged("Track Mask", &key, move |pr, _| {
                 let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
                 let (_, it) = q.find_item_mut(target.clip).ok_or(filmcraft_edit::EditError::NoItem(target.clip))?;
                 let m = it.effects.get_mut(target.effect).and_then(|e| e.masks.get_mut(target.mask)).ok_or_else(|| bad("masks.track", "the mask is gone"))?;
+                if let Some((t0, _)) = new.first() {
+                    crate::commands::move_tail_key_to(&mut m.path, *t0, tail);
+                }
                 for (t, path) in new {
                     m.path.put_keyframe(t, ParamValue::Path(path));
                 }

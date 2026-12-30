@@ -34,7 +34,58 @@ pub struct CraftFont {
     pub bytes: &'static [u8],
 }
 
+pub use craft_fonts_build::ServedFace;
+
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
+
+/// The craft-fonts faces the web build's interface font stack fetches on demand from `fonts/ui/`
+/// when text needs them (empty unless built with `CRAFT_FONTS_DIR`).
+#[cfg(target_arch = "wasm32")]
+pub static SERVED_FONTS: &[ServedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts_served.rs"));
+
+#[cfg(test)]
+#[path = "../build/served_faces.rs"]
+mod served_faces_rules;
+
+#[cfg(test)]
+mod craft_wasm_tests {
+    use super::*;
+
+    /// The web build embeds BIZ UDPGothic Regular and serves Devanagari, any other Indic faces,
+    /// and the other small script fallbacks on demand under `fonts/ui/`.
+    /// Skipped without craft-fonts.
+    #[test]
+    fn web_build_embeds_the_ui_font_and_serves_script_fallbacks() {
+        if CRAFT_FONTS.is_empty() {
+            eprintln!("skipped: built without craft-fonts");
+            return;
+        }
+        assert!(CRAFT_WASM_FACES.contains(&("BIZ UDPGothic", "Regular")), "{CRAFT_WASM_FACES:?}");
+        for (family, style) in CRAFT_WASM_FACES {
+            assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+        }
+        assert!(CRAFT_WASM_SERVED_FACES.contains(&("Noto Sans Devanagari", "Regular")), "{CRAFT_WASM_SERVED_FACES:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for (family, style) in CRAFT_WASM_SERVED_FACES {
+                assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+            }
+            assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            for (family, style) in CRAFT_WASM_SERVED_FACES {
+                assert!(SERVED_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+            }
+            assert!(SERVED_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        }
+        for font in CRAFT_FONTS {
+            let expected = served_faces_rules::is_served_face(font.family, font.style, font.scripts);
+            let actual = CRAFT_WASM_SERVED_FACES.contains(&(font.family, font.style));
+            assert_eq!(actual, expected, "{} {}", font.family, font.style);
+        }
+    }
+}
 
 /// The craft-fonts entries for Japanese (`Jpan`), in [`CRAFT_FONTS`] order. Empty when the app was
 /// built without craft-fonts.
@@ -89,16 +140,23 @@ impl DirectorySource {
     pub fn system() -> Self {
         let mut dirs: Vec<PathBuf> = Vec::new();
         let home = std::env::var_os("HOME").map(PathBuf::from);
+        // Fonts activated through Adobe Fonts (Creative Cloud) live in a CoreSync folder that the
+        // OS font manager lists but the standard folders don't hold (#1878); on Windows the files
+        // there have no extension.
         if cfg!(target_os = "macos") {
             dirs.extend(["/System/Library/Fonts", "/Library/Fonts"].map(PathBuf::from));
             if let Some(h) = &home {
                 dirs.push(h.join("Library/Fonts"));
+                dirs.push(h.join("Library/Application Support/Adobe/CoreSync/plugins/livetype"));
             }
         } else if cfg!(windows) {
             let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
             dirs.push(win.join("Fonts"));
             if let Some(l) = std::env::var_os("LOCALAPPDATA") {
                 dirs.push(PathBuf::from(l).join("Microsoft\\Windows\\Fonts"));
+            }
+            if let Some(a) = std::env::var_os("APPDATA") {
+                dirs.push(PathBuf::from(a).join("Adobe\\CoreSync\\plugins\\livetype"));
             }
         } else if cfg!(unix) && !cfg!(target_arch = "wasm32") {
             dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
@@ -124,8 +182,21 @@ fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
             if depth < 4 {
                 walk(&p, depth + 1, out);
             }
-        } else if is_file && p.extension().and_then(OsStr::to_str).is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc")) {
+        } else if is_file && is_font_file(&p) {
             out.push(p);
+        }
+    }
+}
+
+/// A font file by extension, or an extensionless file that starts with an OpenType / TrueType /
+/// collection tag (Adobe Fonts stores its files without an extension on Windows).
+fn is_font_file(p: &std::path::Path) -> bool {
+    match p.extension().and_then(OsStr::to_str) {
+        Some(x) => matches!(x.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"),
+        None => {
+            let mut tag = [0u8; 4];
+            std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut tag)).is_ok()
+                && matches!(&tag, [0, 1, 0, 0] | b"OTTO" | b"ttcf" | b"true")
         }
     }
 }
@@ -201,7 +272,7 @@ impl FaceBytes {
 }
 
 /// Vertical metrics at a pixel size (all positive distances, y down from the baseline for the
-/// underline position).
+/// underline and strikethrough positions, which are the top edges of their strokes).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VMetrics {
     pub ascent: f32,
@@ -211,6 +282,8 @@ pub struct VMetrics {
     pub x_height: f32,
     pub underline_pos: f32,
     pub underline_thickness: f32,
+    pub strikethrough_pos: f32,
+    pub strikethrough_thickness: f32,
 }
 
 impl Face {
@@ -284,18 +357,27 @@ impl Face {
                 x_height: px * 0.5,
                 underline_pos: px * 0.1,
                 underline_thickness: px * 0.06,
+                strikethrough_pos: -px * 0.28,
+                strikethrough_thickness: px * 0.06,
                 ..Default::default()
             };
         };
         let m = f.metrics(Size::new(px), LocationRef::default());
+        let x_height = m.x_height.unwrap_or(m.ascent * 0.5);
+        // OS/2 strikeout: offset of the stroke's top above the baseline. Fonts that leave it zero
+        // (or put it below the baseline) get a stroke centred on half the x-height.
+        let strike_t = m.strikeout.map_or(px * 0.06, |d| d.thickness).max(px * 0.03);
+        let strike_top = m.strikeout.map(|d| d.offset).filter(|o| *o > 0.0 && o.is_finite()).unwrap_or(x_height * 0.5 + strike_t * 0.5);
         VMetrics {
             ascent: m.ascent,
             descent: -m.descent,
             line_gap: m.leading,
             cap_height: m.cap_height.unwrap_or(m.ascent * 0.7),
-            x_height: m.x_height.unwrap_or(m.ascent * 0.5),
+            x_height,
             underline_pos: m.underline.map_or(px * 0.1, |u| -u.offset),
             underline_thickness: m.underline.map_or(px * 0.06, |u| u.thickness.max(px * 0.03)),
+            strikethrough_pos: -strike_top,
+            strikethrough_thickness: strike_t,
         }
     }
     /// Whether the face's GSUB offers an OpenType feature (e.g. `smcp`).
@@ -310,13 +392,25 @@ impl Face {
 
 struct Db {
     faces: Vec<Arc<Face>>,
+    /// Served by [`face`] if no face is registered (the bundled faces always are).
+    fallback: Arc<Face>,
     scanned: bool,
 }
 
 fn db() -> &'static RwLock<Db> {
     static DB: OnceLock<RwLock<Db>> = OnceLock::new();
     DB.get_or_init(|| {
-        let mut db = Db { faces: Vec::new(), scanned: false };
+        let info = FaceInfo {
+            family: "Inter".into(),
+            style: "Regular".into(),
+            weight: 400,
+            italic: false,
+            index: 0,
+            data: FaceData::Static(INTER_REGULAR),
+            origin: "bundled",
+        };
+        let fallback = Arc::new(Face { id: 0, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
+        let mut db = Db { faces: Vec::new(), fallback, scanned: false };
         for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR] {
             for n in read_faces_bytes(b) {
                 push(&mut db, info_from(n, FaceData::Static(b), "bundled"));
@@ -339,6 +433,101 @@ fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     id
 }
 
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic counter incremented whenever new font faces are added to the database.
+/// Layout and raster caches include this in their keys so newly registered fonts take effect.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Callback invoked when [`fallback_for`] finds no registered face covering a character.
+type MissingCharHook = Box<dyn Fn(char) + Send + Sync>;
+
+fn missing_char_hook() -> &'static OnceLock<MissingCharHook> {
+    static HOOK: OnceLock<MissingCharHook> = OnceLock::new();
+    &HOOK
+}
+
+/// Register a callback invoked when [`fallback_for`] finds no registered face covering a character
+/// (used by the web build to trigger on-demand downloads of served fallback fonts).
+pub fn set_missing_char_hook(hook: impl Fn(char) + Send + Sync + 'static) {
+    let _ = missing_char_hook().set(Box::new(hook));
+}
+
+/// Per-face retry state with exponential backoff for on-demand font fetches.
+/// Keeps requests deduplicated while in flight, suppresses re-fetching once loaded,
+/// and retries failed faces after `2s, 4s, 8s, ...` capped at `600s`.
+#[derive(Debug)]
+pub struct FetchRetry<K> {
+    states: std::collections::HashMap<K, FetchState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FetchState {
+    InFlight { attempts: u32 },
+    Loaded,
+    Failed { attempts: u32, retry_at: f64 },
+}
+
+impl<K> Default for FetchRetry<K> {
+    fn default() -> Self {
+        Self { states: std::collections::HashMap::new() }
+    }
+}
+
+impl<K: Eq + std::hash::Hash> FetchRetry<K> {
+    /// Initial retry delay after a failed fetch (seconds).
+    pub const RETRY_FIRST_SECS: f64 = 2.0;
+    /// Maximum retry delay after repeated failures (seconds).
+    pub const RETRY_MAX_SECS: f64 = 600.0;
+    const MAX_DOUBLINGS: u32 = 16;
+
+    /// Returns `true` and marks `key` as in flight if it should be fetched at time `now` (seconds).
+    /// Returns `false` if already in flight, already loaded, or waiting for its retry backoff.
+    pub fn begin(&mut self, key: K, now: f64) -> bool {
+        let attempts = match self.states.get(&key) {
+            Some(FetchState::InFlight { .. } | FetchState::Loaded) => return false,
+            Some(FetchState::Failed { retry_at, .. }) if now < *retry_at => return false,
+            Some(FetchState::Failed { attempts, .. }) => *attempts,
+            None => 0,
+        };
+        self.states.insert(key, FetchState::InFlight { attempts });
+        true
+    }
+
+    /// Mark `key` as successfully loaded so it is not requested again.
+    pub fn finish_ok(&mut self, key: K) {
+        self.states.insert(key, FetchState::Loaded);
+    }
+
+    /// Record a failed fetch for `key` at time `now` (seconds) and return the backoff delay before
+    /// the next retry is allowed.
+    pub fn finish_err(&mut self, key: K, now: f64) -> f64 {
+        let prev = match self.states.get(&key) {
+            Some(FetchState::InFlight { attempts } | FetchState::Failed { attempts, .. }) => *attempts,
+            _ => 0,
+        };
+        let attempts = prev.saturating_add(1);
+        let exp = i32::try_from(attempts.saturating_sub(1).min(Self::MAX_DOUBLINGS)).unwrap_or(0);
+        let delay = (Self::RETRY_FIRST_SECS * 2f64.powi(exp)).min(Self::RETRY_MAX_SECS);
+        self.states.insert(key, FetchState::Failed { attempts, retry_at: now + delay });
+        delay
+    }
+}
+
+/// Whether any face in the font file bytes covers every character of `text`.
+pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
+    for index in 0..64u32 {
+        let Ok(font) = FontRef::from_index(bytes, index) else { break };
+        let charmap = font.charmap();
+        if text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Add faces from a source (skipping family+style pairs already present). Returns how many were
 /// added.
 pub fn add_source(src: &dyn FontSource) -> usize {
@@ -352,6 +541,9 @@ pub fn add_source(src: &dyn FontSource) -> usize {
             n += 1;
         }
     }
+    if n > 0 {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
     n
 }
 
@@ -360,7 +552,11 @@ pub fn add_font_data(data: Vec<u8>) -> Vec<FaceId> {
     let data = Arc::new(data);
     let names = read_faces_bytes(&data);
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
-    names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect()
+    let ids: Vec<FaceId> = names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect();
+    if !ids.is_empty() {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+    ids
 }
 
 /// Scan the system font folders once (native only; a no-op on wasm). Returns the number of faces
@@ -384,11 +580,10 @@ pub fn system_scanned() -> bool {
 
 /// A face by id (unknown ids give the default face).
 // The bundled faces are compiled in (`include_bytes!`) and registered when the database is
-// created, so `faces` is never empty.
-#[allow(clippy::expect_used)]
+// created, so `faces` is never empty; the fallback only covers a corrupt bundle.
 pub fn face(id: FaceId) -> Arc<Face> {
     let d = db().read().unwrap_or_else(PoisonError::into_inner);
-    d.faces.get(id).or_else(|| d.faces.first()).cloned().expect("bundled fonts present")
+    d.faces.get(id).or_else(|| d.faces.first()).unwrap_or(&d.fallback).clone()
 }
 
 /// All faces (bundled first).
@@ -411,6 +606,13 @@ pub fn families() -> Vec<(String, Vec<String>)> {
             (k, v.into_iter().map(|(_, _, s)| s).collect())
         })
         .collect()
+}
+
+/// `families()` for a picker: scans the system fonts first (once), so the list taken on the first
+/// opening already holds the installed families.
+pub fn picker_families() -> Vec<(String, Vec<String>)> {
+    scan_system();
+    families()
 }
 
 /// The face chosen for a family/style request, plus synthetic emboldening / slant when the family
@@ -452,35 +654,47 @@ fn style_wants(style: &str) -> (u16, bool) {
 /// Resolve a family + style name. Family matching is case-insensitive; a style that the family
 /// lacks picks the nearest weight and synthesises bold (≥ 600 requested, ≤ 500 found) or italic.
 pub fn resolve(family: &str, style: &str) -> Resolved {
-    if let Some(r) = resolve_in(family, style) {
-        return r;
-    }
-    if !system_scanned() && !family.is_empty() && !family.eq_ignore_ascii_case(DEFAULT_FAMILY) {
+    resolve_with(family, style, system_scanned(), || {
         scan_system();
-        if let Some(r) = resolve_in(family, style) {
+    })
+}
+
+fn resolve_with(family: &str, style: &str, scanned: bool, scan: impl FnOnce()) -> Resolved {
+    if let Some((r, exact)) = resolve_in(family, style) {
+        if exact || scanned || family.is_empty() {
+            return r;
+        }
+        // A bundled family may ship only a subset of weights while the system has more installed.
+        scan();
+        return resolve_in(family, style).map_or(r, |(r2, _)| r2);
+    }
+    if !scanned && !family.is_empty() && !family.eq_ignore_ascii_case(DEFAULT_FAMILY) {
+        scan();
+        if let Some((r, _)) = resolve_in(family, style) {
             return r;
         }
     }
-    let mut r = resolve_in(DEFAULT_FAMILY, style).unwrap_or(Resolved { face: 0, synth_bold: false, synth_italic: false, missing: true });
+    let mut r = resolve_in(DEFAULT_FAMILY, style).map_or(Resolved { face: 0, synth_bold: false, synth_italic: false, missing: true }, |(r, _)| r);
     r.missing = !family.is_empty() && !family.eq_ignore_ascii_case(DEFAULT_FAMILY);
     r
 }
 
-fn resolve_in(family: &str, style: &str) -> Option<Resolved> {
+fn resolve_in(family: &str, style: &str) -> Option<(Resolved, bool)> {
     let faces = all_faces();
     let fam: Vec<&Arc<Face>> = faces.iter().filter(|f| f.info.family.eq_ignore_ascii_case(family)).collect();
     if fam.is_empty() {
         return None;
     }
     if let Some(f) = fam.iter().find(|f| f.info.style.eq_ignore_ascii_case(style)) {
-        return Some(Resolved { face: f.id, synth_bold: false, synth_italic: false, missing: false });
+        return Some((Resolved { face: f.id, synth_bold: false, synth_italic: false, missing: false }, true));
     }
     let (w, it) = style_wants(style);
     let best = fam.iter().min_by_key(|f| {
         let italic_pen = if f.info.italic == it { 0 } else { 1000 };
         italic_pen + (f.info.weight as i32 - w as i32).unsigned_abs()
     })?;
-    Some(Resolved { face: best.id, synth_bold: w >= 600 && best.info.weight <= 500, synth_italic: it && !best.info.italic, missing: false })
+    let exact = best.info.italic == it && best.info.weight == w;
+    Some((Resolved { face: best.id, synth_bold: w >= 600 && best.info.weight <= 500, synth_italic: it && !best.info.italic, missing: false }, exact))
 }
 
 /// Whether a family name reads as a serif face (Noto Serif, Shippori Mincho, …), to pick a Mincho
@@ -518,12 +732,30 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
             return f.id;
         }
     }
+    if let Some(hook) = missing_char_hook().get() {
+        hook(c);
+    }
     prefer
+}
+
+/// Whether `bytes` is a font file that maps every character of `sample` to a glyph. The web build
+/// checks a language font it fetched before installing it.
+pub fn font_bytes_cover(bytes: &[u8], sample: &str) -> bool {
+    let Ok(font) = FontRef::from_index(bytes, 0) else { return false };
+    let charmap = font.charmap();
+    sample.chars().all(|ch| charmap.map(ch).is_some_and(|glyph| glyph.to_u32() != 0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fetched_font_must_parse_and_cover_its_sample() {
+        assert!(!font_bytes_cover(b"not a font", "中文"));
+        assert!(!font_bytes_cover(INTER_REGULAR, "中文"));
+        assert!(font_bytes_cover(INTER_REGULAR, "FilmCraft"));
+    }
 
     #[test]
     fn bundled_families_and_resolution() {
@@ -544,6 +776,19 @@ mod tests {
         // Inter Bold Italic: nearest is Italic (400) → synth bold
         let bi = resolve("Inter", "Bold Italic");
         assert!(face(bi.face).info.italic && bi.synth_bold && !bi.synth_italic);
+    }
+
+    #[test]
+    fn bundled_family_scans_system_before_synthesising() {
+        // Exact bundled match must stay lazy and not scan.
+        let mut scanned = false;
+        let exact = resolve_with("Inter", "Bold", false, || scanned = true);
+        assert!(!scanned);
+        assert!(!exact.synth_bold);
+        // A missing style on a bundled family scans before falling back to synthetic weights.
+        let mut scanned = false;
+        let _ = resolve_with("Noto Serif", "Black Italic", false, || scanned = true);
+        assert!(scanned);
     }
 
     #[test]
@@ -614,6 +859,32 @@ mod tests {
     }
 
     #[test]
+    fn adobe_fonts_folders_are_scanned() {
+        // #1878: macOS keeps activated fonts as hidden `.r/.<id>.otf`, Windows as `r/<id>` without an extension
+        let root = std::env::temp_dir().join(format!("filmcraft-livetype-{}", std::process::id()));
+        for d in [".r", "r"] {
+            std::fs::create_dir_all(root.join(d)).expect("temp dir");
+        }
+        std::fs::write(root.join(".r/.12345.otf"), INTER_REGULAR).expect("write");
+        std::fs::write(root.join("r/12346"), INTER_REGULAR).expect("write");
+        std::fs::write(root.join("r/12347"), b"not a font").expect("write");
+        let faces = DirectorySource { dirs: vec![root.clone()] }.faces();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(faces.iter().filter(|f| f.family == "Inter").count(), 2, "{:?}", faces.iter().map(|f| &f.data).collect::<Vec<_>>());
+        // and the system scan includes the whole CoreSync path
+        let expected = if cfg!(target_os = "macos") {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Application Support/Adobe/CoreSync/plugins/livetype"))
+        } else if cfg!(windows) {
+            std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("Adobe\\CoreSync\\plugins\\livetype"))
+        } else {
+            None
+        };
+        if let Some(expected) = expected {
+            assert!(DirectorySource::system().dirs.contains(&expected), "{expected:?}");
+        }
+    }
+
+    #[test]
     fn covers_text_does_not_keep_file_bytes() {
         let path = std::env::temp_dir().join(format!("filmcraft-covers-text-{}.ttf", std::process::id()));
         std::fs::write(&path, INTER_REGULAR).expect("write temp font");
@@ -633,5 +904,69 @@ mod tests {
         assert!(f.data().is_some());
         assert!(f.bytes.get().is_some());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fetch_retry_deduplicates_in_flight_and_backs_off_after_failure() {
+        let mut retry = FetchRetry::default();
+        let hindi = "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf";
+        let thai = "fonts/ui/noto-sans-thai/NotoSansThai.ttf";
+
+        // Deduplicated while in flight.
+        assert!(retry.begin(hindi, 0.0));
+        assert!(!retry.begin(hindi, 0.5));
+        assert!(retry.begin(thai, 0.5));
+        assert!(!retry.begin(thai, 0.6));
+
+        // First failure waits 2s before retry.
+        assert_eq!(retry.finish_err(hindi, 1.0), 2.0);
+        assert!(!retry.begin(hindi, 2.9));
+        assert!(retry.begin(hindi, 3.0));
+        assert!(!retry.begin(hindi, 3.1));
+
+        // Recovery succeeds and prevents further fetches.
+        retry.finish_ok(hindi);
+        assert!(!retry.begin(hindi, 100.0));
+
+        // Thai backs off cleanly (2s, 4s, ... capped at 600s) then recovers.
+        assert_eq!(retry.finish_err(thai, 1.0), 2.0);
+        assert!(!retry.begin(thai, 2.5));
+        assert!(retry.begin(thai, 3.0));
+        assert_eq!(retry.finish_err(thai, 3.0), 4.0);
+        assert!(!retry.begin(thai, 6.9));
+        assert!(retry.begin(thai, 7.0));
+        retry.finish_ok(thai);
+        assert!(!retry.begin(thai, 1000.0));
+    }
+
+    #[test]
+    fn adding_a_font_source_bumps_generation_and_invalidates_layout_cache() {
+        let before = generation();
+        let style = crate::TextStyle { family: "Inter".into(), size: 24.0, ..Default::default() };
+        let para = crate::ParagraphStyle::default();
+        let first = crate::layout("नमस्ते दुनिया", &style, &para);
+
+        // Register a unique face name so `add_source` adds an entry and bumps `generation()`.
+        let unique = format!("TestGenBump-{}", std::process::id());
+        struct OneFace(String);
+        impl FontSource for OneFace {
+            fn faces(&self) -> Vec<FaceInfo> {
+                vec![FaceInfo {
+                    family: self.0.clone(),
+                    style: "Regular".into(),
+                    weight: 400,
+                    italic: false,
+                    index: 0,
+                    data: FaceData::Static(INTER_REGULAR),
+                    origin: "test",
+                }]
+            }
+        }
+        assert_eq!(add_source(&OneFace(unique)), 1);
+        assert!(generation() > before, "expected generation to bump after add_source");
+
+        // The unchanged text produces a fresh Arc<Layout> instead of reusing the pre-registration entry.
+        let second = crate::layout("नमस्ते दुनिया", &style, &para);
+        assert!(!Arc::ptr_eq(&first, &second), "expected layout cache miss after font registration");
     }
 }

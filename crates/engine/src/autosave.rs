@@ -10,7 +10,11 @@
 //! and at least every *N* seconds while edits keep coming). Each running app holds an OS lock on
 //! `<session>/lock`; when the process dies (crash, `kill -9`, power cut) the lock is released, so on
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
-//! recovery candidate ("Recover unsaved changes from <time>?").
+//! recovery candidate ("Recover unsaved changes from `<time>`?").
+//!
+//! For an experimental folder the snapshot is a versioned pointer to an append-only local
+//! checkpoint. It is independent of the live folder. Keeping the same publication path
+//! means an older editor sees an unreadable snapshot, never an empty journal to delete.
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
@@ -20,6 +24,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -84,6 +89,10 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
+    /// Lead-in for Lined Script mark and row cues in the Source monitor.
+    pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -102,10 +111,19 @@ pub struct PlaybackPrefs {
     pub hardware_decoding: String,
 }
 
+impl PlaybackPrefs {
+    /// Bound even manually constructed preferences before using the wait.
+    pub fn start_wait(&self) -> f64 {
+        if self.start_wait_seconds.is_finite() { self.start_wait_seconds.clamp(0.1, 2.0) } else { 0.5 }
+    }
+}
+
 impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            start_wait_seconds: 0.5,
+            lined_script_preroll_seconds: 0.5,
             postroll_seconds: 2.0,
             step_many_frames: 5,
             pause_encoder_queue: true,
@@ -181,6 +199,13 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
+    /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the
+    /// control port they connect on, the folders they open from and save to, and what
+    /// `filmcraft-cli mcp` does while the app is closed. Only the person changes them: `prefs.set`
+    /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
+    /// way in).
+    pub integrations: Integrations,
 }
 
 impl Default for Preferences {
@@ -208,7 +233,37 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            integrations: Default::default(),
         }
+    }
+}
+
+/// Settings ▸ AI Integrations: the framework's agent settings, saved flat in the `integrations`
+/// section (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and
+/// FilmCraft's own consent, `connectAgents`, as PhotoCraft saves them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Integrations {
+    #[serde(flatten)]
+    pub agents: craft::control::agents::AgentSettings,
+    /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
+    /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
+    /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
+    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
+    /// the ArtCraft Launcher's switch decides instead.
+    pub connect_agents: bool,
+}
+
+impl std::ops::Deref for Integrations {
+    type Target = craft::control::agents::AgentSettings;
+    fn deref(&self) -> &Self::Target {
+        &self.agents
+    }
+}
+
+impl std::ops::DerefMut for Integrations {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.agents
     }
 }
 
@@ -245,7 +300,7 @@ pub struct MediaPrefs {
     pub timecode: String,
     /// "Frame Count": `startAt0` | `startAt1` | `timecodeConversion`.
     pub frame_count: String,
-    /// "Default Media Scaling": `none` | `scaleToFrameSize` | `setToFrameSize`.
+    /// "Default Media Scaling": `fitOversized` | `none` | `scaleToFrameSize` | `setToFrameSize`.
     pub default_media_scaling: String,
     pub write_xmp_id: bool,
     pub validate_content_credentials: bool,
@@ -264,6 +319,9 @@ pub struct MediaPrefs {
     pub growing_refresh_seconds: u32,
     pub hardware_decoding: bool,
     pub prores_hardware_encoding: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
+    pub find_media: String,
 }
 
 impl Default for MediaPrefs {
@@ -272,7 +330,7 @@ impl Default for MediaPrefs {
             indeterminate_timebase: "29.97df".into(),
             timecode: "useMediaSource".into(),
             frame_count: "startAt0".into(),
-            default_media_scaling: "none".into(),
+            default_media_scaling: "fitOversized".into(),
             write_xmp_id: false,
             validate_content_credentials: true,
             write_clip_markers_to_xmp: false,
@@ -288,6 +346,7 @@ impl Default for MediaPrefs {
             growing_refresh_seconds: 60,
             hardware_decoding: true,
             prores_hardware_encoding: true,
+            find_media: "relativeFirst".into(),
         }
     }
 }
@@ -353,7 +412,7 @@ impl Default for AudioPrefs {
             switch_to_touch_after_write: true,
             mixdown_type: "frontRear".into(),
             sum_to_mono_in_source: true,
-            scrub_audio: true,
+            scrub_audio: false,
             maintain_pitch_shuttling: true,
             mute_input_during_recording: false,
             generate_waveforms_on_import: true,
@@ -400,6 +459,7 @@ impl Preferences {
         self.auto_save.clamp();
         self.audio.clamp();
         let secs = |v: f64| if v.is_finite() { v.clamp(0.0, 60.0) } else { 0.0 };
+        self.playback.start_wait_seconds = self.playback.start_wait();
         self.playback.preroll_seconds = secs(self.playback.preroll_seconds);
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
@@ -412,7 +472,10 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
-        let mut p: Preferences = serde_json::from_value(v).unwrap_or_default();
+        let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
+            log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
+            Preferences::default()
+        });
         p.clamp();
         p
     }
@@ -479,7 +542,20 @@ impl Preferences {
     }
 
     pub fn load(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(Self::from_value).unwrap_or_default()
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                log_io("read preferences", Err::<(), _>(e));
+                return Self::default();
+            }
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Self::from_value(v),
+            Err(e) => {
+                log::warn!("parse preferences failed: {:?}, using defaults", e.classify());
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -499,11 +575,37 @@ pub fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
     exe_dir.join(PORTABLE_MARKER).is_file().then(|| exe_dir.join("data"))
 }
 
-/// The data directory. `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next
-/// to the executable) uses `<exe dir>/data`; otherwise the per-user directory:
+/// The private data directory a hosted (Nightly) start selected before its first write.
+///
+/// One place, so every root derived from the data directory follows it: preferences, workspaces,
+/// presets and shortcuts, auto-save and recovery, the media cache and the model downloads, and
+/// (in the desktop app) the log folder. The launcher installs it once, before anything reads a
+/// data path; nothing else may replace it.
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Install the data directory for this process. Fails when one is already selected, so a second,
+/// different root cannot silently take over the session.
+pub fn set_data_dir_override(root: PathBuf) -> Result<(), String> {
+    if root.as_os_str().is_empty() || !root.is_absolute() {
+        return Err("the selected data root must be an absolute path".into());
+    }
+    DATA_DIR_OVERRIDE.set(root).map_err(|_| "the data directory was already selected".to_owned())
+}
+
+/// The data directory in use, when one is selected (see [`set_data_dir_override`]).
+pub fn data_dir_override() -> Option<&'static Path> {
+    DATA_DIR_OVERRIDE.get().map(PathBuf::as_path)
+}
+
+/// The data directory. A selected private root ([`set_data_dir_override`]) wins; otherwise
+/// `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next to the executable)
+/// uses `<exe dir>/data`; otherwise the per-user directory:
 /// macOS `~/Library/Application Support/FilmCraft`, Windows `%APPDATA%\FilmCraft`,
 /// elsewhere `$XDG_DATA_HOME/filmcraft` or `~/.local/share/filmcraft`.
 pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(root) = data_dir_override() {
+        return Some(root.to_path_buf());
+    }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(d) = env("FILMCRAFT_DATA_DIR") {
         return Some(d);
@@ -518,6 +620,31 @@ pub fn default_data_dir() -> Option<PathBuf> {
         return env("APPDATA").map(|h| h.join("FilmCraft"));
     }
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
+}
+
+fn log_io<T>(what: &str, r: io::Result<T>) {
+    if let Err(e) = r
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("{what} failed: {:?}", e.kind());
+    }
+}
+
+fn read_meta(path: &Path) -> Option<JournalMeta> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            log_io("read journal meta", Err::<(), _>(e));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("parse journal meta failed: {:?}", e.classify());
+            None
+        }
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -562,6 +689,17 @@ pub fn recovery_root(data_dir: &Path) -> PathBuf {
     data_dir.join("Recovery")
 }
 
+/// Create `dir` and any missing parent. On Unix every folder made here is owner-only (`0o700`):
+/// the recovery journal holds unsaved projects, and with the default mode other accounts on the
+/// machine could read them. A folder that already exists keeps its mode.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// Is the session directory's lock free (owner gone)?
 fn lock_is_stale(dir: &Path) -> bool {
     let Ok(f) = File::options().read(true).write(true).open(dir.join(LOCK)) else { return true };
@@ -587,21 +725,59 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
         let snap = dir.join(SNAPSHOT);
         if !snap.is_file() {
             // Empty leftover dirs (clean exit, or a crash before the first snapshot).
-            let _ = fs::remove_dir_all(&dir);
+            log_io("remove empty recovery dir", fs::remove_dir_all(&dir));
             continue;
         }
         // Keep the snapshot even when session.json is missing or unreadable: the project
         // is still recoverable. Meta fields fall back to defaults.
-        let meta = fs::read(dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()).unwrap_or_default();
+        let meta = read_meta(&dir.join(META)).unwrap_or_default();
         out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, meta });
     }
     out.sort_by(|a, b| b.meta.saved_unix.cmp(&a.meta.saved_unix).then(b.id.cmp(&a.id)));
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    filmcraft_format::atomic_write_no_follow(path, pointer)?;
+    // A rename alone cannot authorize deleting the last recoverable generation.
+    confirm()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn failed_pointer_sync_keeps_both_checkpoint_generations() {
+    use filmcraft_format::project_folder::{CheckpointStore, load_checkpoint};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join(SNAPSHOT);
+    let write = |name: &str, confirm: fn() -> io::Result<()>| {
+        // Starting a new store forces a new file, just like compaction.
+        CheckpointStore::new(dir)
+            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, confirm))
+    };
+    let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    write("Previous", || Ok(())).unwrap();
+    let previous = read();
+    assert!(write("New", || Err(io::Error::other("directory sync failed"))).is_err());
+    assert_eq!(load_checkpoint(dir, &previous).unwrap().project.name, "Previous");
+    assert_eq!(load_checkpoint(dir, &read()).unwrap().project.name, "New");
+    write("Retry", || Ok(())).unwrap();
+    assert!(load_checkpoint(dir, &previous).is_err());
+}
+
 /// Load a candidate's snapshot.
 pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded, String> {
-    let b = fs::read(c.dir.join(SNAPSHOT)).map_err(|e| format!("{}: {e}", c.dir.display()))?;
+    let b = filmcraft_media::reader::read_regular_file_bounded(&c.dir.join(SNAPSHOT), filmcraft_format::MAX_PROJECT_BYTES)
+        .map_err(|e| format!("{}: {e}", c.dir.display()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pointer) = b.strip_prefix(CHECKPOINT) {
+        let checkpoint = serde_json::from_slice(pointer).map_err(|e| e.to_string())?;
+        return filmcraft_format::project_folder::load_checkpoint(&c.dir, &checkpoint).map_err(|e| e.to_string());
+    }
     filmcraft_format::decode(&b).map_err(|e| e.to_string())
 }
 
@@ -637,6 +813,8 @@ pub(crate) struct Sent {
 
 struct Snapshot {
     project: Arc<Project>,
+    /// The media pool the project's stored paths resolve through ([`crate::doc_path`]).
+    media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
 }
@@ -648,7 +826,7 @@ enum Msg {
     Clean,
     Prefs(AutoSavePrefs),
     AutoSaveNow(Sender<Result<PathBuf, String>>),
-    Flush(Sender<()>),
+    Flush(Sender<Result<Option<u64>, String>>),
     Stop,
 }
 
@@ -676,6 +854,25 @@ pub enum WorkerEvent {
         revision: u64,
     },
     Error(String),
+}
+
+const WORKER_STOPPED: &str =
+    "Auto-save worker stopped; automatic saving and recovery journaling are unavailable. Use File > Save or Save As to save your changes.";
+
+/// Shared by the thread boundary and callers: a stopped worker is one failure, even when
+/// several queued requests or subsequent edits discover the disconnected channel.
+struct WorkerFailure {
+    reported: AtomicBool,
+    events: Sender<WorkerEvent>,
+}
+
+impl WorkerFailure {
+    fn report(&self) {
+        if !self.reported.swap(true, Ordering::AcqRel) {
+            log::error!("{WORKER_STOPPED}");
+            let _ = self.events.send(WorkerEvent::Error(WORKER_STOPPED.into()));
+        }
+    }
 }
 
 /// Last activity, for `file.autoSaveStatus` and the UI.
@@ -707,6 +904,7 @@ pub struct Persistence {
     tx: Sender<Msg>,
     events: Receiver<WorkerEvent>,
     thread: Option<JoinHandle<()>>,
+    failure: Arc<WorkerFailure>,
 }
 
 impl Persistence {
@@ -714,20 +912,21 @@ impl Persistence {
     /// dead sessions, and start the worker thread.
     pub fn start(cfg: &AutosaveConfig, prefs: AutoSavePrefs) -> io::Result<Self> {
         let root = recovery_root(&cfg.data_dir);
-        fs::create_dir_all(&root)?;
+        create_private_dir(&root)?;
         let started = unix_now();
         let pid = std::process::id();
         // Unique even for several sessions in one process within a second (tests, future multi-window).
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let session_dir = root.join(if seq == 0 { format!("{started}-{pid}") } else { format!("{started}-{pid}-{seq}") });
-        fs::create_dir_all(&session_dir)?;
+        create_private_dir(&session_dir)?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(session_dir.join(LOCK))?;
         // Unsupported locking only weakens stale detection; it must not stop the app.
         let _ = lock.try_lock();
         let candidates = scan_candidates(&cfg.data_dir, Some(&session_dir));
         let (tx, rx) = channel();
         let (etx, events) = channel();
+        let failure = Arc::new(WorkerFailure { reported: AtomicBool::new(false), events: etx.clone() });
         let mut w = Worker {
             data_dir: cfg.data_dir.clone(),
             session_dir: session_dir.clone(),
@@ -737,6 +936,9 @@ impl Persistence {
             events: etx,
             latest: None,
             journaled: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            checkpoints: None,
+            space_retry: Default::default(),
             autosaved: 0,
             first_pending: None,
             last_change: Instant::now(),
@@ -744,7 +946,12 @@ impl Persistence {
             meta: JournalMeta { pid, started_unix: started, generator: filmcraft_format::generator(), ..Default::default() },
         };
         w.next_autosave = Instant::now() + w.autosave_interval();
-        let thread = std::thread::Builder::new().name("filmcraft-autosave".into()).spawn(move || w.run(rx))?;
+        let worker_failure = failure.clone();
+        let thread = std::thread::Builder::new().name("filmcraft-autosave".into()).spawn(move || {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.run(rx))).is_err() {
+                worker_failure.report();
+            }
+        })?;
         Ok(Self {
             data_dir: cfg.data_dir.clone(),
             session_dir,
@@ -756,38 +963,61 @@ impl Persistence {
             tx,
             events,
             thread: Some(thread),
+            failure,
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, revision: u64, path: Option<String>) {
-        let _ = self.tx.send(Msg::Dirty(Snapshot { project, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
     }
 
     pub(crate) fn send_clean(&self) {
-        let _ = self.tx.send(Msg::Clean);
+        self.send(Msg::Clean);
     }
 
     pub fn set_prefs(&self, p: AutoSavePrefs) {
-        let _ = self.tx.send(Msg::Prefs(p));
+        self.send(Msg::Prefs(p));
     }
 
-    /// Write any pending journal now and wait for it.
-    pub fn flush(&self) {
-        let (tx, rx) = channel();
-        if self.tx.send(Msg::Flush(tx)).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(30));
+    fn send(&self, msg: Msg) {
+        if self.tx.send(msg).is_err() {
+            self.failure.report();
         }
+    }
+
+    fn stopped_error(&self) -> String {
+        self.failure.report();
+        WORKER_STOPPED.into()
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        !self.failure.reported.load(Ordering::Acquire) && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Write any pending journal now and return its confirmed revision (`None` when clean).
+    /// Disabled journaling, failed writes and a stopped/unresponsive worker are errors.
+    pub fn flush(&self) -> Result<Option<u64>, String> {
+        let (tx, rx) = channel();
+        self.tx.send(Msg::Flush(tx)).map_err(|_| self.stopped_error())?;
+        rx.recv_timeout(Duration::from_secs(30)).map_err(|e| match e {
+            RecvTimeoutError::Timeout => "recovery journal flush timed out".to_string(),
+            RecvTimeoutError::Disconnected => {
+                self.failure.report();
+                "auto-save worker stopped before confirming the recovery journal".to_string()
+            }
+        })?
     }
 
     /// Write an auto-save now (if there are unsaved changes) and wait for the result.
     pub fn auto_save_now(&self) -> Result<Option<PathBuf>, String> {
         let (tx, rx) = channel();
-        self.tx.send(Msg::AutoSaveNow(tx)).map_err(|_| "auto-save worker stopped".to_string())?;
+        self.tx.send(Msg::AutoSaveNow(tx)).map_err(|_| self.stopped_error())?;
         match rx.recv_timeout(Duration::from_secs(60)) {
             Ok(Ok(p)) => Ok(Some(p)),
             Ok(Err(e)) if e.is_empty() => Ok(None),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err("auto-save timed out".into()),
+            Err(RecvTimeoutError::Timeout) => Err("auto-save timed out".into()),
+            Err(RecvTimeoutError::Disconnected) => Err(self.stopped_error()),
         }
     }
 
@@ -818,32 +1048,40 @@ impl Persistence {
     /// directory — marked as a clean exit — so the changes are offered next time; otherwise the
     /// directory is removed.
     pub fn close(mut self) {
-        self.flush();
+        if let Err(e) = self.flush() {
+            log::warn!("auto-save at shutdown: {e}");
+        }
         self.stop_worker();
         let snap = self.session_dir.join(SNAPSHOT);
         self.lock.take();
         if snap.is_file() {
-            if let Some(mut m) = fs::read(self.session_dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()) {
+            let meta_path = self.session_dir.join(META);
+            if let Some(mut m) = read_meta(&meta_path) {
                 m.clean_exit = true;
-                let _ = filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&m).unwrap_or_default());
+                match serde_json::to_vec_pretty(&m) {
+                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&meta_path, &b)),
+                    Err(e) => log::warn!("serialise journal meta failed: {:?}", e.classify()),
+                }
             }
         } else {
-            let _ = fs::remove_dir_all(&self.session_dir);
+            log_io("remove session dir", fs::remove_dir_all(&self.session_dir));
         }
     }
 
     /// Stop the worker and release the lock *without* cleaning up — what a crash leaves behind.
     #[doc(hidden)]
     pub fn simulate_crash(mut self) {
-        self.flush();
+        let _ = self.flush();
         self.stop_worker();
         self.lock.take();
     }
 
     fn stop_worker(&mut self) {
         let _ = self.tx.send(Msg::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            self.failure.report();
         }
     }
 
@@ -872,6 +1110,39 @@ impl Drop for Persistence {
     }
 }
 
+#[derive(Default)]
+struct SpaceRetry {
+    deadline: Option<Instant>,
+    delay: Duration,
+}
+
+impl SpaceRetry {
+    // Explicit flush still tries immediately. Avoid repeated notifications while full.
+    fn report(&mut self, kind: io::ErrorKind, now: Instant) -> bool {
+        if kind != io::ErrorKind::StorageFull {
+            *self = Self::default();
+            return true;
+        }
+        let first = self.deadline.is_none();
+        self.delay = if first { Duration::from_secs(2) } else { (self.delay * 2).min(Duration::from_secs(60)) };
+        self.deadline = Some(now + self.delay);
+        first
+    }
+}
+
+#[test]
+fn full_volume_retries_slow_down_without_hiding_a_different_error() {
+    let mut retry = SpaceRetry::default();
+    let now = Instant::now();
+    assert!(retry.report(io::ErrorKind::StorageFull, now));
+    let first = retry.deadline.unwrap();
+    assert!(!retry.report(io::ErrorKind::StorageFull, first));
+    assert!(retry.deadline.unwrap() - first > first - now);
+    assert!(retry.report(io::ErrorKind::PermissionDenied, now));
+    assert!(retry.deadline.is_none());
+    assert!(retry.report(io::ErrorKind::StorageFull, now));
+}
+
 struct Worker {
     data_dir: PathBuf,
     session_dir: PathBuf,
@@ -883,6 +1154,9 @@ struct Worker {
     latest: Option<Snapshot>,
     /// Revision currently in the journal (0 = none) / last auto-saved revision.
     journaled: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    checkpoints: Option<filmcraft_format::project_folder::CheckpointStore>,
+    space_retry: SpaceRetry,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -901,7 +1175,8 @@ impl Worker {
             return None;
         }
         let max = self.first_pending.unwrap_or(self.last_change) + Duration::from_secs(self.prefs.recovery_interval_seconds as u64);
-        Some((self.last_change + self.debounce).min(max))
+        let due = (self.last_change + self.debounce).min(max);
+        Some(self.space_retry.deadline.map_or(due, |retry| due.max(retry)))
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
@@ -946,17 +1221,21 @@ impl Worker {
                     let _ = reply.send(r);
                 }
                 Some(Msg::Flush(ack)) => {
-                    if self.journal_due().is_some() {
-                        self.write_journal();
-                    }
-                    let _ = ack.send(());
+                    let result = match self.latest.as_ref() {
+                        None => Ok(None),
+                        Some(_) if !self.prefs.recovery_journal => Err("recovery journal is disabled".to_string()),
+                        Some(s) if s.revision == self.journaled => Ok(Some(self.journaled)),
+                        Some(_) => self.write_journal().map(Some),
+                    };
+                    let _ = ack.send(result);
                 }
                 Some(Msg::Stop) => return,
                 None => {}
             }
             let now = Instant::now();
             if self.journal_due().is_some_and(|d| d <= now) {
-                self.write_journal();
+                // The worker reports write failures through its event channel.
+                let _ = self.write_journal();
             }
             if self.prefs.enabled && self.next_autosave <= now {
                 if self.latest.as_ref().is_some_and(|s| s.revision != self.autosaved) {
@@ -972,41 +1251,79 @@ impl Worker {
         let _ = self.events.send(WorkerEvent::Error(e));
     }
 
-    fn write_journal(&mut self) {
-        let Some(s) = &self.latest else { return };
-        let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
-        let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t1 = Instant::now();
+    fn write_journal(&mut self) -> Result<u64, String> {
+        let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let unix = unix_now();
         let mut meta = self.meta.clone();
         meta.saved_unix = unix;
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
-        meta.bytes = bytes.len();
-        // Snapshot first, then the meta that makes it a candidate.
-        let r = filmcraft_format::atomic_write(&self.session_dir.join(SNAPSHOT), &bytes)
-            .and_then(|_| filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta).unwrap_or_default()));
-        let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let mut serialize_ms = 0.0;
+        let r = (|| -> io::Result<usize> {
+            let path = self.session_dir.join(SNAPSHOT);
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+                let store = self.checkpoints.get_or_insert_with(|| filmcraft_format::project_folder::CheckpointStore::new(&self.session_dir));
+                // The record file is durable before publication. Serialization is interleaved
+                // with appends, so its elapsed time is included in write_ms.
+                let written = store.write(&s.project, |checkpoint| {
+                    let mut pointer = CHECKPOINT.to_vec();
+                    serde_json::to_writer(&mut pointer, checkpoint)?;
+                    publish_pointer(&path, &pointer, || {
+                        #[cfg(unix)]
+                        File::open(&self.session_dir)?.sync_all()?;
+                        Ok(())
+                    })
+                })?;
+                return Ok(written as usize);
+            }
+            let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+            let bytes = filmcraft_format::encode(&stored, false);
+            serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
+            filmcraft_format::atomic_write(&path, &bytes)?;
+            Ok(bytes.len())
+        })()
+        .and_then(|bytes| {
+            meta.bytes = bytes;
+            filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta)?)?;
+            Ok(bytes)
+        });
+        let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
         match r {
-            Ok(()) => {
+            Ok(bytes) => {
+                self.space_retry = Default::default();
                 self.journaled = s.revision;
                 self.first_pending = None;
-                let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes });
+                Ok(s.revision)
             }
             Err(e) => {
                 // Try again at the next interval rather than spinning.
                 self.first_pending = Some(Instant::now());
                 self.last_change = Instant::now();
-                self.error(format!("recovery journal: {e}"));
+                let message = format!("recovery journal: {e}");
+                if self.space_retry.report(e.kind(), self.last_change) {
+                    self.error(message.clone());
+                }
+                Err(message)
             }
         }
     }
 
     fn clear_journal(&mut self) {
-        let _ = fs::remove_file(self.session_dir.join(META));
-        let _ = fs::remove_file(self.session_dir.join(SNAPSHOT));
+        for name in [META, SNAPSHOT] {
+            let path = self.session_dir.join(name);
+            log_io("remove journal file", fs::remove_file(&path));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.session_dir.join(SNAPSHOT).try_exists(), Ok(false))
+            && let Some(mut store) = self.checkpoints.take()
+        {
+            log_io("clear checkpoint records", store.clear());
+        }
+        self.space_retry = Default::default();
         self.journaled = 0;
     }
 
@@ -1025,21 +1342,29 @@ impl Worker {
             }
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
+        let unix = unix_now();
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
+        // Stored paths are relative to the file holding them: the timestamped copy in the
+        // auto-save directory, and the project file when Auto Save also saves the project (#3067).
+        let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
+        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let unix = unix_now();
         let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                // An ordinary version is a complete .fcproj. Only a checked folder
+                // revision can replace the manifest.
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
+                    && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
-                    match filmcraft_format::atomic_write(Path::new(p), &bytes) {
+                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }
@@ -1054,5 +1379,184 @@ impl Worker {
                 Err(m)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_keeps_original_when_worker_has_stopped() {
+        let d = std::env::temp_dir().join(format!("fc-recover-worker-stopped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let old_dir = recovery_root(&d).join("1-1");
+        fs::create_dir_all(&old_dir).unwrap();
+        let bytes = filmcraft_format::encode(&Project::default(), false);
+        let original = old_dir.join(SNAPSHOT);
+        fs::write(&original, &bytes).unwrap();
+        let mut session = crate::Session::default();
+        session.start_autosave(AutosaveConfig::new(&d)).unwrap();
+        session.persistence.as_mut().unwrap().stop_worker();
+        let result = session.execute("file.recover", json!({"id": "1-1"}));
+        assert!(original.is_file(), "a stopped worker must not consume the original snapshot");
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        assert_eq!(session.recovery_candidates().len(), 1);
+        assert!(result.unwrap_err().to_string().contains("worker stopped"));
+        session.shutdown();
+        fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod worker_failure_tests {
+    use super::*;
+    use crate::{Event, Session};
+
+    fn session(tag: &str, offset: fn(i64) -> i32) -> (Session, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fc-worker-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut prefs = Preferences::default();
+        prefs.auto_save.recovery_journal = false;
+        prefs.save(&dir.join("preferences.json")).unwrap();
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let mut cfg = AutosaveConfig::new(&dir);
+        cfg.local_offset = offset;
+        s.start_autosave(cfg).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 0.5})).unwrap();
+        (s, dir)
+    }
+
+    fn failure_toasts(s: &mut Session) -> usize {
+        s.drain_events().into_iter().filter(|e| matches!(e, Event::Toast { error: true, .. })).count()
+    }
+
+    fn verify_report_and_foreground_save(s: &mut Session, dir: &Path) {
+        s.poll_persistence();
+        assert_eq!(s.execute("file.autoSaveStatus", json!({})).unwrap()["running"], false);
+        let message = s.persistence.as_ref().unwrap().status.last_error.as_deref().unwrap();
+        assert!(message.contains("stopped") && message.contains("Save"), "{message}");
+        assert_eq!(failure_toasts(s), 1, "worker failure must be visible exactly once");
+        let log: Vec<_> = s.log.entries.iter().filter(|e| e.source == "autosave").collect();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].count, 1);
+        let before = s.revision;
+        s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+        assert!(s.revision > before && s.is_dirty(), "the edit was applied despite autosave failure");
+        s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 7})).unwrap();
+        s.poll_persistence();
+        s.poll_persistence();
+        assert_eq!(failure_toasts(s), 0, "later handoffs must not repeat the failure");
+        let path = dir.join("manual.fcproj");
+        s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+        assert!(!s.is_dirty());
+        let loaded = filmcraft_format::decode(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded.project, *s.project);
+        s.poll_persistence();
+        assert_eq!(failure_toasts(s), 0);
+    }
+
+    #[test]
+    fn worker_panic_is_contained_and_reported() {
+        fn broken_clock(_: i64) -> i32 {
+            panic!("synthetic worker clock failure")
+        }
+        let (mut s, dir) = session("panic", broken_clock);
+        let error = s.execute("file.autoSaveNow", json!({})).unwrap_err().to_string();
+        let start = Instant::now();
+        while !s.persistence.as_ref().unwrap().thread.as_ref().unwrap().is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(10), "worker did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let joined = s.persistence.as_mut().unwrap().thread.take().unwrap().join();
+        assert!(joined.is_ok(), "panic escaped the autosave worker boundary");
+        assert!(error.contains("stopped") && !error.contains("timed out"), "{error}");
+        verify_report_and_foreground_save(&mut s, &dir);
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn disconnected_handoff(tag: &str) {
+        let (mut s, dir) = session(tag, |_| 0);
+        s.persistence.as_mut().unwrap().stop_worker();
+        match tag {
+            "dirty" => {
+                s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+            }
+            "clean" => {
+                s.execute("file.saveAs", json!({"path": dir.join("initial.fcproj").to_string_lossy()})).unwrap();
+            }
+            "prefs" => {
+                s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 3})).unwrap();
+            }
+            "flush" => {
+                assert!(s.persistence.as_ref().unwrap().flush().unwrap_err().contains("worker stopped"));
+            }
+            "request" => {
+                assert!(s.execute("file.autoSaveNow", json!({})).unwrap_err().to_string().contains("stopped"));
+            }
+            _ => panic!("unknown test handoff"),
+        }
+        verify_report_and_foreground_save(&mut s, &dir);
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn worker_disconnect_dirty_reports_once() {
+        disconnected_handoff("dirty");
+    }
+    #[test]
+    fn worker_disconnect_clean_reports_once() {
+        disconnected_handoff("clean");
+    }
+    #[test]
+    fn worker_disconnect_preferences_reports_once() {
+        disconnected_handoff("prefs");
+    }
+    #[test]
+    fn worker_disconnect_flush_reports_once() {
+        disconnected_handoff("flush");
+    }
+    #[test]
+    fn worker_disconnect_flush_reply_reports_once() {
+        let (mut s, dir) = session("flush-reply", |_| 0);
+        s.persistence.as_mut().unwrap().stop_worker();
+        let (tx, rx) = channel();
+        s.persistence.as_mut().unwrap().tx = tx;
+        let worker = std::thread::spawn(move || match rx.recv().unwrap() {
+            Msg::Flush(reply) => drop(reply),
+            _ => panic!("expected a flush request"),
+        });
+        let error = s.persistence.as_ref().unwrap().flush().unwrap_err();
+        worker.join().unwrap();
+        assert!(error.contains("worker stopped"), "{error}");
+        verify_report_and_foreground_save(&mut s, &dir);
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn worker_disconnect_request_reports_once() {
+        disconnected_handoff("request");
+    }
+
+    #[test]
+    fn worker_remains_available_after_an_ordinary_write_error() {
+        let (mut s, dir) = session("write-error", |_| 0);
+        let blocked = dir.join(names::AUTO_SAVE_DIR);
+        fs::write(&blocked, b"occupied directory path").unwrap();
+        assert!(s.execute("file.autoSaveNow", json!({})).is_err());
+        s.poll_persistence();
+        assert_eq!(s.execute("file.autoSaveStatus", json!({})).unwrap()["running"], true);
+        assert!(s.persistence.as_ref().unwrap().status.last_error.as_deref().unwrap().contains("auto-save to"));
+        assert_eq!(failure_toasts(&mut s), 1);
+        fs::remove_file(&blocked).unwrap();
+        let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
+        assert!(Path::new(saved["path"].as_str().unwrap()).is_file());
+        assert!(s.is_dirty(), "auto-save should not mark the foreground project saved");
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
     }
 }

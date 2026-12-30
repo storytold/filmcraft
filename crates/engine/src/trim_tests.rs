@@ -17,6 +17,73 @@ fn linked_cut() -> (Session, [(ClipId, ClipId); 2]) {
     (s, clips)
 }
 
+#[test]
+fn shortened_fades_leave_the_neighbour_or_gap_visible_and_undo_together() {
+    use filmcraft_project::{Transition, TransitionId};
+    use filmcraft_render::{RenderOptions, plan};
+
+    for ripple in [true, false] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Fade routing", "width": 64, "height": 36, "fps": 24, "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        for (frame, color) in [(0, "#ff0000"), (8, "#00ff00")] {
+            let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": color})).unwrap()["item"].as_u64().unwrap();
+            s.execute("timeline.place", json!({"item": matte, "track": "V1", "frame": frame, "duration": rate.tick_of(8).0})).unwrap();
+        }
+        let track = &s.active_sequence().unwrap().video_tracks[0];
+        let (track, red, green) = (track.id, track.items[0].id, track.items[1].id);
+        s.edit_sequence("Add fade", |seq, ctx, _| {
+            filmcraft_edit::add_transition(
+                seq,
+                track,
+                Transition {
+                    id: TransitionId(0),
+                    effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+                    start: Tick::ZERO,
+                    duration: rate.tick_of(6),
+                    from: None,
+                    to: Some(red),
+                    align: Default::default(),
+                    reverse: false,
+                },
+                ctx,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let rgb = |s: &Session, frame| -> [u8; 3] {
+            let plan = plan::plan_frame(
+                &s.project,
+                s.state.active_sequence.unwrap(),
+                rate.tick_of(frame),
+                RenderOptions::default(),
+                plan::DeviceCaps::ALL,
+                &s.media.provider(s.project.clone(), s.services.clone()),
+            );
+            let image = plan::execute_cpu(&plan);
+            let center = 4 * (image.w * (image.h / 2) + image.w / 2);
+            image.over_black_rgba8()[center..center + 3].try_into().unwrap()
+        };
+        let green_rgb = rgb(&s, 8);
+        assert!(green_rgb[1] > 200 && green_rgb[0] < 10, "the neighbour must render green: {green_rgb:?}");
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        if ripple {
+            s.execute("timeline.trim", json!({"clip": red.0, "edge": "out", "mode": "ripple", "deltaFrames": -5})).unwrap();
+        } else {
+            s.execute("timeline.rateStretch", json!({"clip": red.0, "edge": "out", "deltaFrames": -5})).unwrap();
+        }
+        let seq = s.active_sequence().unwrap();
+        assert_eq!(seq.find_item(red).unwrap().1.end(), rate.tick_of(3));
+        assert_eq!(seq.find_item(green).unwrap().1.start, rate.tick_of(if ripple { 3 } else { 8 }));
+        assert_eq!(rgb(&s, 3), if ripple { green_rgb } else { [0; 3] }, "first frame outside the shortened clip, ripple={ripple}");
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+
 /// #3085: selecting either side of a picture cut also selects its linked sound edge.
 #[test]
 fn linked_edit_point_selection_and_shift_toggle() {
@@ -301,6 +368,30 @@ fn dynamic_ripple_backward_shortens_and_stops_at_a_limit() {
     assert_eq!(v1_end(&s), dur0);
 }
 
+/// Each trim's undo step records its trim kind's id, which gives its History icon: from a Trim
+/// Monitor nudge, a dynamic trim and a direct `timeline.trim`.
+#[test]
+fn trim_steps_record_their_trim_kind() {
+    let last = |s: &Session| s.history.undo.last().and_then(|h| h.2.clone());
+    for (kind, origin) in [("ripple", crate::trim::RIPPLE_TRIM_ORIGIN), ("roll", "timeline.roll"), ("trim", "timeline.trim")] {
+        let mut s = demo();
+        select_first_cut(&mut s, kind);
+        s.execute("trim.nudge", json!({"frames": -2})).unwrap();
+        assert_eq!(last(&s).as_deref(), Some(origin), "{kind} nudge");
+        s.execute("trim.shuttle", json!({"direction": "reverse", "clock": 0.0})).unwrap();
+        s.execute("trim.tick", json!({"clock": 0.25})).unwrap();
+        assert_eq!(s.execute("trim.shuttleStop", json!({})).unwrap()["committed"], json!(true));
+        assert_eq!(last(&s).as_deref(), Some(origin), "{kind} dynamic trim");
+    }
+    let mut s = demo();
+    let clip = v1(&s)[0].0;
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "ripple", "deltaFrames": -2})).unwrap();
+    assert_eq!(last(&s).as_deref(), Some(crate::trim::RIPPLE_TRIM_ORIGIN), "a ripple drag");
+    assert_eq!(s.command_origin, None, "the ripple id is not left behind");
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": -2})).unwrap();
+    assert_eq!(last(&s).as_deref(), Some("timeline.trim"), "a regular drag");
+}
+
 #[test]
 fn another_command_commits_first_and_cancel_restores() {
     let mut s = demo();
@@ -461,4 +552,60 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let small = s.sequence_rate().frame_duration();
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
+}
+
+#[test]
+fn standalone_audio_timeline_trim_preserves_sample_handles() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Audio trim", "fps": 24.0, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let sample = filmcraft_time::TICKS_PER_SECOND / 48_000;
+    let sound_only = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let with_picture = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let media_end = rate.tick_of(10) + Tick(100 * sample);
+    std::sync::Arc::make_mut(&mut s.project).item_mut(sound_only).unwrap().as_media_mut().unwrap().info.duration = media_end;
+
+    // Standalone audio clip placed on A1 at frame 0, 10 frames long (100 samples of tail left)
+    s.execute("timeline.place", json!({"item": sound_only.0, "frame": 0, "duration": rate.tick_of(10).0})).unwrap();
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let r = s.execute("timeline.trim", json!({"clip": audio.0, "edge": "out", "mode": "regular", "delta": sample})).unwrap();
+    assert_eq!(r["delta"], json!(sample));
+    assert_eq!(s.active_sequence().unwrap().find_item(audio).unwrap().1.duration, rate.tick_of(10) + Tick(sample));
+    let rem = commands::trim_delta(&s, audio, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, rate.tick_of(10)).unwrap();
+    assert_eq!(rem, Tick(99 * sample));
+
+    // Linked A/V pair where audio has 100 samples left past Out while video has plenty
+    s.execute("timeline.place", json!({"item": with_picture.0, "frame": 30, "duration": rate.tick_of(10).0})).unwrap();
+    let seq_id = s.state.active_sequence.unwrap();
+    let (v_clip, a_clip) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[1].id)
+    };
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().find_item_mut(a_clip).unwrap().1.item = sound_only;
+
+    let preview = commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, rate.tick_of(5)).unwrap();
+    assert_eq!(preview, Tick::ZERO, "linked picture stays on frame grid");
+    let linked = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "deltaFrames": 5})).unwrap();
+    assert_eq!(linked["delta"], json!(0));
+
+    let exact = Tick(100 * sample);
+    assert_eq!(
+        commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact).unwrap(),
+        Tick::ZERO,
+        "exact sub-frame audio media boundary aligns to video frame grid"
+    );
+    assert_eq!(commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact + Tick(1)).unwrap(), Tick::ZERO);
+    let exact_regular = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "delta": exact.0})).unwrap();
+    assert_eq!(exact_regular["delta"], json!(0));
+    assert_eq!(commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Ripple, exact).unwrap(), Tick::ZERO);
+    let exact_ripple = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "ripple", "delta": exact.0})).unwrap();
+    assert_eq!(exact_ripple["delta"], json!(0));
+    assert_eq!(
+        commands::trim_delta_linked(&s, a_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact, false).unwrap(),
+        exact,
+        "unlinked audio keeps exact-tick media boundary"
+    );
+
+    let unlinked = s.execute("timeline.trim", json!({"clip": a_clip.0, "edge": "out", "mode": "regular", "delta": sample, "linked": false})).unwrap();
+    assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
 }
