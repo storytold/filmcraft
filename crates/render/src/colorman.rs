@@ -59,7 +59,9 @@ pub fn input_transform(cs: ColorSpace, range: Range, pipe: &ColorPipeline, peak_
 /// whose working → monitor transform is the identity. None for log media (camera-gamut
 /// compression), RGB frames and other pipelines, which [`decode`] converts on the CPU.
 pub fn gpu_input(project: &Project, item: ItemId, pipe: &ColorPipeline, cs: ColorSpace, frame: &VideoFrame) -> Option<Arc<InputTransform>> {
-    if !pipe.is_plain() || !matches!(frame.data, filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. }) {
+    if !pipe.is_plain()
+        || !matches!(frame.data, filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. } | filmcraft_frame::PixelData::Nv12(_))
+    {
         return None;
     }
     let t = input_transform(cs, frame.color.range, pipe, source_peak_nits(project, item));
@@ -91,14 +93,16 @@ pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pip
 
 /// Working space → monitor (SDR BT.709) for a non-plain pipeline; no-op otherwise.
 pub fn to_display(img: &mut Image, pipe: &ColorPipeline) {
-    if pipe.is_plain() {
+    if display_is_identity(pipe) {
         return;
     }
     let o = display_transform(pipe);
-    if o.is_identity() {
-        return;
-    }
     img.map_rgb(|c, _, _| o.apply(c));
+}
+
+/// Whether [`to_display`] leaves every picture as it is.
+pub fn display_is_identity(pipe: &ColorPipeline) -> bool {
+    pipe.is_plain() || display_transform(pipe).is_identity()
 }
 
 pub fn display_transform(pipe: &ColorPipeline) -> Arc<OutputTransform> {
@@ -143,9 +147,11 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             };
-            let id = p.add_item("hdr", Label::Iris, ItemKind::Media(clip), None);
+            let id = p.add_item("hdr", Label::Iris, ItemKind::Media(Box::new(clip)), None);
             (p, id)
         };
         let out = |hdr: Option<HdrMetadata>, nits: f32| {

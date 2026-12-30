@@ -59,12 +59,13 @@ impl Rig {
                 audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: ch as u32, codec: "test".into(), bits_per_sample: Some(32) }],
                 container: "test".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: None,
             };
             let id = p.add_item(
                 &info.name.clone(),
                 Label::Iris,
-                ItemKind::Media(MediaClip {
+                ItemKind::Media(Box::new(MediaClip {
                     media: MediaRef::File { path: format!("/sig{k}.wav") },
                     info: info.clone(),
                     interpret: Default::default(),
@@ -73,8 +74,10 @@ impl Rig {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
-                }),
+                    last_read: None,
+                })),
                 None,
             );
             map.0.insert(id, Arc::new(FnSource { info, f: *f, ch }));
