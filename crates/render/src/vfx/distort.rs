@@ -582,12 +582,15 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     // tile index as in the original Mosaic (pixel x belongs to tile floor(x / bw))
     let tile_x = |x: usize| ((x as f32 / bw) as usize).min(sw - 1);
     let tile_y = |y: usize| ((y as f32 / bh) as usize).min(sh - 1);
-    let centre = |i: usize, j: usize| img.sample_bilinear_clamped((i as f32 + 0.5) * bw, (j as f32 + 0.5) * bh);
+    let centre = |i: usize, j: usize| ((i as f32 + 0.5) * bw, (j as f32 + 0.5) * bh);
     if bv(e, "sharp") {
         for j in 0..sh {
             for i in 0..sw {
                 let k = (j * sw + i) * 4;
-                small.px[k..k + 4].copy_from_slice(&centre(i, j));
+                // Pixel centres are at +0.5. Take the pixel containing the block centre,
+                // so a centre on a hard edge cannot blend the two sides into a stripe.
+                let (x, y) = centre(i, j);
+                small.px[k..k + 4].copy_from_slice(&img.get_clamped(x as isize, y as isize));
             }
         }
     } else {
@@ -621,7 +624,8 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             for (i, ((o, s), &n)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&sum).zip(&count).enumerate() {
                 *o = if n == 0 {
                     // a float-rounded extra tile holds no pixels: its centre sample keeps Softness smooth
-                    centre(i, j)
+                    let (x, y) = centre(i, j);
+                    img.sample_bilinear_clamped(x, y)
                 } else if s[3] <= 1e-12 {
                     [0.0; 4]
                 } else {
