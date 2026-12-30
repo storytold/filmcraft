@@ -112,6 +112,54 @@ fn frame_ticks((num, den): (i64, i64)) -> i64 {
 }
 
 #[test]
+fn glass_panes_keep_inactive_values_and_reset_one_row_at_a_time() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    let cut = d.crossing();
+    let clip = d.transition(cut.id).unwrap()["from"].clone();
+    let applied = d.exec("sequence.applyVideoTransition", json!({"effect":"Glass","clip":clip,"edge":"out","params":{"cell_size":63}}));
+    let id = applied["transition"].as_u64().unwrap();
+    d.frames(4);
+    d.click(&format!("timeline.transition.{id}"));
+    let field = |name| format!("effectControls.transition.param.{name}");
+    assert!(d.has(&field("cell_size")));
+    assert!(!d.has(&field("columns")));
+    let defaults = d.transition(id).unwrap()["params"].clone();
+    d.exec(
+        "sequence.setTransition",
+        json!({"transition":id,"params":{
+            "layout":"Panes","columns":12.6,"rows":4,"angle":45,"reverse_sweep":true,"edge_feather":30
+        }}),
+    );
+    d.frames(4);
+    assert!(!d.has(&field("cell_size")));
+    let params = |d: &mut Driver| d.transition(id).unwrap()["params"].clone();
+    let before = params(&mut d);
+    assert_eq!(before["columns"], json!({"Float":13.0}));
+    d.click(&field("columns.reset"));
+    let mut expected = before.clone();
+    expected["columns"] = defaults["columns"].clone();
+    assert_eq!(params(&mut d), expected);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(params(&mut d), before);
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"sweep":"Center Out"}}));
+    d.frames(4);
+    for name in ["angle", "reverse_sweep"] {
+        assert_eq!(d.find_element(&field(name)).unwrap()["enabled"], false);
+    }
+    assert_eq!(d.find_element(&field("edge_feather")).unwrap()["enabled"], true);
+    assert!(d.harness.get_by_label("Reset Sweep Angle").accesskit_node().is_disabled());
+    d.snapshot("transition-glass-panes");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"sweep":"Linear"}}));
+    d.frames(4);
+    assert_eq!(params(&mut d), before);
+    assert_eq!(d.find_element(&field("angle")).unwrap()["enabled"], true);
+    d.click(&field("reverse_sweep.reset"));
+    assert_eq!(params(&mut d)["reverse_sweep"], defaults["reverse_sweep"]);
+}
+
+#[test]
 fn mosaic_radial_edit_uses_the_rendered_center_on_the_other_axis() {
     let mut d = Driver::demo();
     let cut = d.crossing();

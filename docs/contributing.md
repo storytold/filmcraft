@@ -234,6 +234,16 @@ in `params` for a radial reveal centred on a 1280 × 720 sequence. **Linear** us
 instead. Reset Tile Count restores eight without clearing the other settings. Randomize Colors
 changes enabled tint and outline colors in one edit. Transition parameters are static.
 
+Glass starts with **Shards**, including in saved projects without a layout setting.
+Choose **Panes** for a rectangular grid of 16 columns and 9 rows. For example, pass
+`{"layout":"Panes","columns":12,"rows":1,"sweep":"Linear","angle":0,"reverse_sweep":true}`
+in `params` to reveal the incoming shot from right to left. Columns accept 1–192 and
+rows 1–108. **Center Out** and **Edges In** ignore the angle and sweep reversal.
+Edge Feather smooths the joins between panes. Softness controls how long each pane
+takes to reveal the next shot. Distortion bends the picture toward the pane centre
+and Color Fringing separates the red and blue channels. Reset beside a control
+restores that control alone.
+
 ### A codec or container crate
 
 1. **Spec first.** Work only from the public specification (ITU-T, ISO/IEC, IETF RFCs, SMPTE,

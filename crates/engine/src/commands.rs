@@ -5604,7 +5604,8 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
             // Counts are discrete. Other zero-decimal controls can still have meaningful fractions.
             (K::Float { min, max, .. }, V::Float(f))
-                if k == "seed" || matches!((e.effect.as_str(), k.as_str()), ("flicker", "hold_frames") | ("roll_3d", "rolls")) =>
+                if k == "seed"
+                    || matches!((e.effect.as_str(), k.as_str()), ("flicker", "hold_frames") | ("roll_3d", "rolls") | ("glass", "columns" | "rows")) =>
             {
                 V::Float(f.round().clamp(*min, *max))
             }

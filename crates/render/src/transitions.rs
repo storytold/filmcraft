@@ -197,6 +197,20 @@ impl Tx<'_> {
         let (dx, dy) = self.dir();
         (dx.abs() * self.wf + dy.abs() * self.hf).max(1.0)
     }
+    /// Project a cell centre onto the sweep, from the first corner to the last.
+    fn linear_sweep(&self, (dx, dy): (f32, f32)) -> impl Fn(f32, f32) -> f32 {
+        let (w, h) = (self.wf, self.hf);
+        let extent = dx.abs() * w + dy.abs() * h;
+        let (dx, dy) = (dx * w / extent, dy * h / extent);
+        move |x, y| 0.5 + dx * (x / w - 0.5) + dy * (y / h - 0.5)
+    }
+
+    fn radial_sweep(&self, (cx, cy): (f32, f32)) -> impl Fn(f32, f32) -> f32 {
+        let radius = cx.abs().max((self.wf - cx).abs()).hypot(cy.abs().max((self.hf - cy).abs())).max(1.0);
+        // An extremely distant origin can overflow both lengths. Every cell
+        // then lies at the farthest corner's distance to f32 precision.
+        move |x, y| if radius.is_infinite() { 1.0 } else { (x - cx).hypot(y - cy) / radius }
+    }
     /// Reference size for resolution-independent defaults (1 at 1080p height).
     pub fn unit(&self) -> f32 {
         self.hf / 1080.0

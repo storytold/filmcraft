@@ -36,19 +36,14 @@ fn reveal(t: &Tx) -> impl Fn(f32, f32, f32) -> f32 {
     };
     let wipe = t.choice("wipe");
     let dissolve = t.flag("dissolve");
-    let (cx, cy) = t.center();
-    let radius = cx.abs().max((t.wf - cx).abs()).hypot(cy.abs().max((t.hf - cy).abs())).max(1.0);
-    let (dx, dy) = t.dir();
-    let (w, h) = (t.wf, t.hf);
+    let linear = t.linear_sweep(t.dir());
+    let radial = t.radial_sweep(t.center());
     let width = t.frac("overlap").max(0.001);
     let variation = t.frac("variation");
     move |x, y, random| {
         let rank = match wipe {
-            1 => 0.5 + dx * (x / w - 0.5) + dy * (y / h - 0.5),
-            // At this distance every cell is as far as the farthest corner
-            // to f32 precision. Avoid dividing two overflowing lengths.
-            2 if radius.is_infinite() => 1.0,
-            2 => (x - cx).hypot(y - cy) / radius,
+            1 => linear(x, y),
+            2 => radial(x, y),
             _ if dissolve => return smoothstep(random, random + 0.3, 1.3 * p),
             _ => return p,
         };

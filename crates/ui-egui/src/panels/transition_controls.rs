@@ -270,7 +270,13 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         let roll = x.effect.effect == "roll_3d";
+        let glass = x.effect.effect == "glass";
+        let panes = glass && matches!(x.effect.param("layout").map(|p| &p.value), Some(Choice(1)));
+        let radial_sweep = panes && matches!(x.effect.param("sweep").map(|p| &p.value), Some(Choice(1 | 2)));
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if glass && pd.id != "layout" && matches!(pd.id, "cell_size" | "refraction" | "seed") == panes {
+                continue;
+            }
             if roll && pd.id != "style" && cube_field(pd.id) == repeated_roll(&x.effect) {
                 continue;
             }
@@ -308,6 +314,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 || (x.effect.effect == "liquid_distortion" && pd.id == "dissolve_duration")
                 || (iris && matches!(pd.id, "center" | "roundness"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
+                || glass
             {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
@@ -320,7 +327,8 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         > 0;
                 });
             }
-            let disabled = (plateau || roll) && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
+            let disabled = ((plateau || roll) && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false))))
+                || (radial_sweep && matches!(pd.id, "angle" | "reverse_sweep"));
             let draw = |ui: &mut egui::Ui| {
                 field.show(ui, |ui, _| {
                     let target = super::effect_controls::values::ParamTarget::Transition { id, key, bound_center: iris };
@@ -333,7 +341,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 draw(ui);
             }
             if reset {
-                let default = if pd.id == "center" { json!(center) } else { json!(pd.default.as_f64()) };
+                let default = match &pd.default {
+                    Choice(index) => json!(index),
+                    Bool(value) => json!(value),
+                    _ if pd.id == "center" => json!(center),
+                    _ => json!(pd.default.as_f64()),
+                };
                 if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): default}})) {
                     app.ui.status = error.to_string();
                 }
