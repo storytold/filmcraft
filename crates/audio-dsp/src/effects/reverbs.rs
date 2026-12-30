@@ -40,6 +40,39 @@ fn ir_len(spec: &IrSpec, sr: f32) -> usize {
     ((spec.rt60 * 1.1 + spec.er_ms * 0.001) * sr) as usize + 1
 }
 
+/// Shape the generated late reverb without changing early reflection times.
+/// The decay trend was tuned to aggregate observations on generated impulses (#6466).
+struct RoomEnvelope {
+    early_seconds: f32,
+    decay_scale: f32,
+    extra_decay: f32,
+    gain: f32,
+}
+
+impl RoomEnvelope {
+    fn new(spec: &IrSpec, size: f32) -> Self {
+        let decay_scale = size.powf(0.35);
+        Self {
+            early_seconds: spec.er_ms.max(spec.onset_ms) * 0.001,
+            decay_scale,
+            extra_decay: 6.907_755 * (decay_scale.recip() - 1.0) / spec.rt60,
+            gain: size.powf(-0.15),
+        }
+    }
+
+    fn duration(&self, base: f32) -> f32 {
+        self.early_seconds + (base - self.early_seconds).max(0.0) * self.decay_scale
+    }
+}
+
+/// Approximate history required by the generated impulse for a fresh render.
+pub fn convolution_room_preroll(preset: usize, room_size: f32) -> f64 {
+    let spec = &IR_SPECS[preset.min(IR_SPECS.len() - 1)];
+    let base = spec.rt60 * 1.1 + spec.er_ms * 0.001;
+    let size = (room_size / 100.0).clamp(0.1, 1.0);
+    f64::from(RoomEnvelope::new(spec, size).duration(base))
+}
+
 /// Fill `out` (stereo, equal lengths) with a synthetic impulse response: sparse early
 /// reflections plus exponentially decaying noise whose bandwidth narrows over time (high
 /// frequencies decay faster), fading in over the onset, each channel normalised to unit energy.
@@ -71,7 +104,10 @@ fn generate_ir(index: usize, sr: f32, out: [&mut [f32]; 2]) {
     }
 }
 
-/// Convolution reverb with generated impulses (mono-summed input, decorrelated stereo IR).
+/// Convolution reverb with generated impulses and a decorrelated stereo IR. The input is summed to
+/// mono by default; with `stereo_in` on, each input channel is convolved with its own impulse
+/// channel (left input with the left impulse, right with the right), so a channel feeds only its
+/// own output. That mode costs one more FFT per block.
 pub struct ConvolutionReverb {
     pv: ParamValues,
     sr: f32,
@@ -82,20 +118,35 @@ pub struct ConvolutionReverb {
     /// Partition spectra (B+1 bins, re/im interleaved per partition): `h[ch][p * 2(B+1) ..]`.
     h: [Vec<f32>; 2],
     parts: usize,
+    /// The previous partition set, still audible until the next block crossfades from it to `h`.
+    h_prev: [Vec<f32>; 2],
+    parts_prev: usize,
+    xfade: bool,
+    /// A block has been convolved since construction or reset, so an impulse change can click.
+    primed: bool,
     /// Frequency-domain delay line of input spectra (same layout), ring of `max_parts`.
     fdl: Vec<f32>,
+    /// The right input's delay line, filled only in stereo-input mode.
+    fdl_r: Vec<f32>,
+    /// Convolve the two input channels separately (`stereo_in` with at least two channels).
+    split: bool,
     head: usize,
     max_parts: usize,
     /// Time-domain input history (2B) and block in/out buffers.
     hist: Vec<f32>,
     inbuf: Vec<f32>,
+    hist_r: Vec<f32>,
+    inbuf_r: Vec<f32>,
     out: [Vec<f32>; 2],
     pos: usize,
     re: Vec<f32>,
     im: Vec<f32>,
     pre: DelayLine,
+    pre_r: DelayLine,
     dry_delay: Vec<DelayLine>,
-    key: (usize, f32, f32, f32),
+    key: (usize, f32, f32, f32, bool),
+    /// Impulse, size or damping changed since the last rebuild; rebuilt at the next `process`.
+    dirty: bool,
     mix: Smoothed,
     gain: Smoothed,
     width: Smoothed,
@@ -112,6 +163,8 @@ impl ConvolutionReverb {
         ParamSpec::new("predelay", "Pre-Delay", 0.0, 500.0, 0.0, Unit::Milliseconds),
         ParamSpec::new("width", "Width", 0.0, 100.0, 100.0, Unit::Percent),
         ParamSpec::new("gain", "Gain", -24.0, 12.0, 0.0, Unit::Decibels),
+        ParamSpec::toggle("stereo_in", "Stereo Input", false),
+        ParamSpec::toggle("convolution_room_decay", "Room Size Shapes Decay", false),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -126,18 +179,28 @@ impl ConvolutionReverb {
             base_len: 0,
             h: [vec![0.0; max_parts * bins2], vec![0.0; max_parts * bins2]],
             parts: 0,
+            h_prev: [vec![0.0; max_parts * bins2], vec![0.0; max_parts * bins2]],
+            parts_prev: 0,
+            xfade: false,
+            primed: false,
             fdl: vec![0.0; max_parts * bins2],
+            fdl_r: vec![0.0; max_parts * bins2],
+            split: false,
             head: 0,
             max_parts,
             hist: vec![0.0; 2 * PART],
             inbuf: vec![0.0; PART],
+            hist_r: vec![0.0; 2 * PART],
+            inbuf_r: vec![0.0; PART],
             out: [vec![0.0; PART], vec![0.0; PART]],
             pos: 0,
             re: vec![0.0; 2 * PART],
             im: vec![0.0; 2 * PART],
             pre: DelayLine::new((0.5 * sample_rate) as usize + 2),
+            pre_r: DelayLine::new((0.5 * sample_rate) as usize + 2),
             dry_delay: vec![DelayLine::new(PART + 2); channels.max(1)],
-            key: (usize::MAX, 0.0, 0.0, 0.0),
+            key: (usize::MAX, 0.0, 0.0, 0.0, false),
+            dirty: false,
             mix: Smoothed::with_ms(0.0, sample_rate, 20.0),
             gain: Smoothed::with_ms(1.0, sample_rate, 20.0),
             width: Smoothed::with_ms(1.0, sample_rate, 20.0),
@@ -147,28 +210,41 @@ impl ConvolutionReverb {
         s
     }
 
-    /// Rebuild the partition spectra (only when the impulse, size or damping changed).
+    /// Rebuild the partition spectra (only when the impulse, size or damping changed). Once audio
+    /// has run, the audible set is kept in `h_prev` and the next block crossfades to the new one.
     fn rebuild(&mut self) {
-        let key = (self.pv.idx("impulse"), self.pv.v("room_size"), self.pv.v("damping_lf"), self.pv.v("damping_hf"));
+        let key = (self.pv.idx("impulse"), self.pv.v("room_size"), self.pv.v("damping_lf"), self.pv.v("damping_hf"), self.pv.on("convolution_room_decay"));
         if key == self.key {
             return;
         }
+        if self.primed && !self.xfade {
+            std::mem::swap(&mut self.h, &mut self.h_prev);
+            self.parts_prev = self.parts;
+            self.xfade = true;
+        }
+        let spec = &IR_SPECS[key.0.min(IR_SPECS.len() - 1)];
         if key.0 != self.key.0 {
-            let len = ir_len(&IR_SPECS[key.0.min(IR_SPECS.len() - 1)], self.sr).min(self.base[0].len());
+            let len = ir_len(spec, self.sr).min(self.base[0].len());
             let [a, b] = &mut self.base;
             generate_ir(key.0, self.sr, [&mut a[..len], &mut b[..len]]);
             self.base_len = len;
         }
         self.key = key;
-        // Room size shortens the impulse by resampling it (linear interpolation).
+        // Saved instances still shorten the entire impulse by resampling.
         let scale = (key.1 / 100.0).clamp(0.1, 1.0);
-        let len = ((self.base_len as f32 * scale) as usize).max(1);
+        let envelope = (key.4 && scale < 1.0).then(|| RoomEnvelope::new(spec, scale));
+        let len =
+            envelope.as_ref().map_or((self.base_len as f32 * scale) as usize, |room| (room.duration(self.base_len as f32 / self.sr) * self.sr).ceil() as usize);
+        let len = len.clamp(1, self.base_len.max(1));
+        let early_samples = envelope.as_ref().map_or(0, |room| (room.early_seconds * self.sr).ceil() as usize);
+        let decay_step = envelope.as_ref().map_or(1.0, |room| (-room.extra_decay / self.sr).exp());
         self.parts = len.div_ceil(PART).min(self.max_parts);
         let (alf, ahf) = (OnePole::alpha(key.2, self.sr), OnePole::alpha(key.3, self.sr));
         let bins2 = 2 * (PART + 1);
         for c in 0..2 {
             let mut hp = OnePole::default();
             let mut lp = OnePole::default();
+            let mut gain = envelope.as_ref().map_or(1.0, |room| room.gain);
             for p in 0..self.parts {
                 for k in 0..2 * PART {
                     self.re[k] = 0.0;
@@ -179,13 +255,20 @@ impl ConvolutionReverb {
                     if i >= len {
                         break;
                     }
-                    let src = i as f32 / scale;
-                    let i0 = src as usize;
-                    let fr = src - i0 as f32;
                     let b = &self.base[c];
-                    let v0 = b.get(i0).copied().unwrap_or(0.0);
-                    let v1 = b.get(i0 + 1).copied().unwrap_or(0.0);
-                    let mut v = (v0 + (v1 - v0) * fr) * scale.sqrt().recip();
+                    let mut v = if envelope.is_some() {
+                        if i >= early_samples {
+                            gain *= decay_step;
+                        }
+                        b.get(i).copied().unwrap_or(0.0) * gain
+                    } else {
+                        let src = i as f32 / scale;
+                        let i0 = src as usize;
+                        let fr = src - i0 as f32;
+                        let v0 = b.get(i0).copied().unwrap_or(0.0);
+                        let v1 = b.get(i0 + 1).copied().unwrap_or(0.0);
+                        (v0 + (v1 - v0) * fr) * scale.sqrt().recip()
+                    };
                     if key.2 > 10.5 {
                         v = hp.hp(alf, v);
                     }
@@ -205,7 +288,11 @@ impl ConvolutionReverb {
     }
 
     fn apply_params(&mut self, snap: bool) {
-        self.rebuild();
+        if snap {
+            self.rebuild();
+        } else {
+            self.dirty = true;
+        }
         self.mix.set(self.pv.v("mix") / 100.0);
         self.gain.set(db_to_gain(self.pv.v("gain")));
         self.width.set(self.pv.v("width") / 100.0);
@@ -218,57 +305,94 @@ impl ConvolutionReverb {
         }
     }
 
-    /// Convolve the collected block (`inbuf`) and fill `out`.
-    fn block(&mut self) {
+    /// Transform the collected block of the left (or right) input into the head slot of its delay line.
+    fn push_spectrum(&mut self, right: bool) {
         let bins2 = 2 * (PART + 1);
-        self.hist.copy_within(PART.., 0);
-        self.hist[PART..].copy_from_slice(&self.inbuf);
-        self.re.copy_from_slice(&self.hist);
+        let (hist, inbuf, fdl) = if right { (&mut self.hist_r, &self.inbuf_r, &mut self.fdl_r) } else { (&mut self.hist, &self.inbuf, &mut self.fdl) };
+        hist.copy_within(PART.., 0);
+        hist[PART..].copy_from_slice(inbuf);
+        self.re.copy_from_slice(hist);
         self.im.iter_mut().for_each(|v| *v = 0.0);
         self.fft.forward(&mut self.re, &mut self.im);
+        let slot = &mut fdl[self.head * bins2..(self.head + 1) * bins2];
+        for k in 0..=PART {
+            slot[2 * k] = self.re[k];
+            slot[2 * k + 1] = self.im[k];
+        }
+    }
+
+    /// Convolve the collected block (`inbuf`) and fill `out`, crossfading linearly over the block
+    /// from the previous partition set when the impulse changed.
+    fn block(&mut self) {
+        self.primed = true;
         self.head = (self.head + self.max_parts - 1) % self.max_parts;
-        {
-            let slot = &mut self.fdl[self.head * bins2..(self.head + 1) * bins2];
-            for k in 0..=PART {
-                slot[2 * k] = self.re[k];
-                slot[2 * k + 1] = self.im[k];
+        self.push_spectrum(false);
+        if self.split {
+            self.push_spectrum(true);
+        }
+        let split = self.split;
+        let fdls = [&self.fdl[..], if split { &self.fdl_r[..] } else { &self.fdl[..] }];
+        if std::mem::take(&mut self.xfade) {
+            let mut prev = [[0.0f32; PART]; 2];
+            convolve(&self.fft, fdls, self.head, self.max_parts, &self.h_prev, self.parts_prev, &mut self.re, &mut self.im);
+            for k in 0..PART {
+                prev[0][k] = self.re[PART + k];
+                prev[1][k] = self.im[PART + k];
             }
-        }
-        // Accumulate Y_L and Y_R (half spectra) then pack Z = Y_L + j·Y_R for one inverse FFT.
-        let mut yl = [0.0f32; 2 * (PART + 1)];
-        let mut yr = [0.0f32; 2 * (PART + 1)];
-        for p in 0..self.parts {
-            let xi = ((self.head + p) % self.max_parts) * bins2;
-            let x = &self.fdl[xi..xi + bins2];
-            let hl = &self.h[0][p * bins2..(p + 1) * bins2];
-            let hr = &self.h[1][p * bins2..(p + 1) * bins2];
-            for k in 0..=PART {
-                let (xr, xim) = (x[2 * k], x[2 * k + 1]);
-                yl[2 * k] += xr * hl[2 * k] - xim * hl[2 * k + 1];
-                yl[2 * k + 1] += xr * hl[2 * k + 1] + xim * hl[2 * k];
-                yr[2 * k] += xr * hr[2 * k] - xim * hr[2 * k + 1];
-                yr[2 * k + 1] += xr * hr[2 * k + 1] + xim * hr[2 * k];
+            convolve(&self.fft, fdls, self.head, self.max_parts, &self.h, self.parts, &mut self.re, &mut self.im);
+            for k in 0..PART {
+                let g = (k + 1) as f32 / PART as f32;
+                self.re[PART + k] = prev[0][k] + g * (self.re[PART + k] - prev[0][k]);
+                self.im[PART + k] = prev[1][k] + g * (self.im[PART + k] - prev[1][k]);
             }
+        } else {
+            convolve(&self.fft, fdls, self.head, self.max_parts, &self.h, self.parts, &mut self.re, &mut self.im);
         }
-        let n = 2 * PART;
-        for k in 0..n {
-            let (lr, li, rr, ri) = if k <= PART {
-                (yl[2 * k], yl[2 * k + 1], yr[2 * k], yr[2 * k + 1])
-            } else {
-                let m = n - k;
-                (yl[2 * m], -yl[2 * m + 1], yr[2 * m], -yr[2 * m + 1])
-            };
-            // Z = Y_L + j·Y_R
-            self.re[k] = lr - ri;
-            self.im[k] = li + rr;
-        }
-        self.fft.inverse(&mut self.re, &mut self.im);
-        let s = 1.0 / n as f32;
+        let s = 1.0 / (2 * PART) as f32;
         for k in 0..PART {
             self.out[0][k] = self.re[PART + k] * s;
             self.out[1][k] = self.im[PART + k] * s;
         }
     }
+}
+
+/// Multiply the input spectra in the delay lines (`fdl[0]` feeds the left output, `fdl[1]` the right;
+/// the same line for a mono-summed input) with the first `parts` partitions of `h`; the unscaled
+/// left and right outputs land in `re[PART..]` and `im[PART..]`.
+#[allow(clippy::too_many_arguments)]
+fn convolve(fft: &Fft, fdl: [&[f32]; 2], head: usize, max_parts: usize, h: &[Vec<f32>; 2], parts: usize, re: &mut [f32], im: &mut [f32]) {
+    let bins2 = 2 * (PART + 1);
+    // Accumulate Y_L and Y_R (half spectra) then pack Z = Y_L + j·Y_R for one inverse FFT.
+    let mut yl = [0.0f32; 2 * (PART + 1)];
+    let mut yr = [0.0f32; 2 * (PART + 1)];
+    for p in 0..parts {
+        let xi = ((head + p) % max_parts) * bins2;
+        let x = &fdl[0][xi..xi + bins2];
+        let xr_ = &fdl[1][xi..xi + bins2];
+        let hl = &h[0][p * bins2..(p + 1) * bins2];
+        let hr = &h[1][p * bins2..(p + 1) * bins2];
+        for k in 0..=PART {
+            let (xr, xim) = (x[2 * k], x[2 * k + 1]);
+            yl[2 * k] += xr * hl[2 * k] - xim * hl[2 * k + 1];
+            yl[2 * k + 1] += xr * hl[2 * k + 1] + xim * hl[2 * k];
+            let (rr, rim) = (xr_[2 * k], xr_[2 * k + 1]);
+            yr[2 * k] += rr * hr[2 * k] - rim * hr[2 * k + 1];
+            yr[2 * k + 1] += rr * hr[2 * k + 1] + rim * hr[2 * k];
+        }
+    }
+    let n = 2 * PART;
+    for k in 0..n {
+        let (lr, li, rr, ri) = if k <= PART {
+            (yl[2 * k], yl[2 * k + 1], yr[2 * k], yr[2 * k + 1])
+        } else {
+            let m = n - k;
+            (yl[2 * m], -yl[2 * m + 1], yr[2 * m], -yr[2 * m + 1])
+        };
+        // Z = Y_L + j·Y_R
+        re[k] = lr - ri;
+        im[k] = li + rr;
+    }
+    fft.inverse(re, im);
 }
 
 impl AudioEffect for ConvolutionReverb {
@@ -277,13 +401,16 @@ impl AudioEffect for ConvolutionReverb {
         PART
     }
     fn reset(&mut self) {
-        self.fdl.iter_mut().for_each(|v| *v = 0.0);
-        self.hist.iter_mut().for_each(|v| *v = 0.0);
-        self.inbuf.iter_mut().for_each(|v| *v = 0.0);
+        for v in [&mut self.fdl, &mut self.fdl_r, &mut self.hist, &mut self.hist_r, &mut self.inbuf, &mut self.inbuf_r] {
+            v.iter_mut().for_each(|x| *x = 0.0);
+        }
         self.out.iter_mut().for_each(|o| o.iter_mut().for_each(|v| *v = 0.0));
         self.head = 0;
         self.pos = 0;
+        self.primed = false;
+        self.xfade = false;
         self.pre.reset();
+        self.pre_r.reset();
         self.dry_delay.iter_mut().for_each(DelayLine::reset);
         self.mix.snap();
         self.gain.snap();
@@ -296,10 +423,31 @@ impl AudioEffect for ConvolutionReverb {
         if nch == 0 {
             return;
         }
+        if self.dirty {
+            self.dirty = false;
+            self.rebuild();
+        }
+        // Only a pair is kept apart; any other channel count (5.1 strips are six wide) is summed.
+        let split = self.pv.idx("stereo_in") == 1 && nch == 2;
+        if split && !self.split {
+            // coming from the mono sum: the right line starts empty, not with an old tail
+            for v in [&mut self.fdl_r, &mut self.hist_r, &mut self.inbuf_r] {
+                v.iter_mut().for_each(|x| *x = 0.0);
+            }
+            self.pre_r.reset();
+        }
+        self.split = split;
         for i in 0..n {
             let (mix, gain, width, pd) = (self.mix.tick(), self.gain.tick(), self.width.tick(), self.predelay.tick());
-            let mono = channels[..nch].iter().map(|c| c[i]).sum::<f32>() / nch as f32;
-            self.pre.push(mono);
+            // Stereo input: each channel keeps its own line. Otherwise the input is summed to mono.
+            if split {
+                self.pre.push(channels[0][i]);
+                self.pre_r.push(channels[1][i]);
+                self.inbuf_r[self.pos] = self.pre_r.read(pd);
+            } else {
+                let mono = channels[..nch].iter().map(|c| c[i]).sum::<f32>() / nch as f32;
+                self.pre.push(mono);
+            }
             self.inbuf[self.pos] = self.pre.read(pd);
             let (wl, wr) = (self.out[0][self.pos], self.out[1][self.pos]);
             self.pos += 1;
@@ -469,6 +617,230 @@ impl AudioEffect for SurroundReverb {
                 }
             }
             start += len;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Rng;
+
+    #[test]
+    fn set_param_defers_the_impulse_rebuild_to_process() {
+        let mut fx = ConvolutionReverb::new(48_000.0, 2);
+        let key = fx.key;
+        fx.set_param("damping_hf", 8000.0);
+        fx.set_param("room_size", 60.0);
+        assert_eq!(fx.key, key, "set_param rebuilt the impulse");
+        fx.process(&mut [&mut [0.0; 16][..], &mut [0.0; 16][..]]);
+        assert_eq!(fx.key, (key.0, 60.0, key.2, 8000.0, key.4));
+        assert!(!fx.dirty);
+    }
+
+    #[test]
+    fn deferred_rebuild_output_is_identical() {
+        let changes: &[&[(&str, f32)]] = &[
+            &[("room_size", 70.0)],
+            &[],
+            &[("damping_lf", 200.0), ("damping_hf", 6000.0)],
+            &[("impulse", 2.0), ("mix", 80.0)],
+            &[("room_size", 30.0), ("room_size", 90.0)],
+            &[("impulse", 4.0), ("damping_hf", 20_000.0), ("damping_lf", 10.0)],
+        ];
+        let mut eager = ConvolutionReverb::new(48_000.0, 2);
+        let mut deferred = ConvolutionReverb::new(48_000.0, 2);
+        let mut rng = Rng::new(5);
+        for (block, set) in changes.iter().cycle().take(24).enumerate() {
+            for &(id, v) in *set {
+                eager.set_param(id, v);
+                eager.rebuild();
+                deferred.set_param(id, v);
+            }
+            let n = 300 + 37 * block;
+            let l: Vec<f32> = (0..n).map(|_| rng.uniform()).collect();
+            let r: Vec<f32> = (0..n).map(|_| rng.uniform()).collect();
+            let (mut l1, mut r1, mut l2, mut r2) = (l.clone(), r.clone(), l, r);
+            eager.process(&mut [&mut l1, &mut r1]);
+            deferred.process(&mut [&mut l2, &mut r2]);
+            for (a, b) in l1.iter().chain(&r1).zip(l2.iter().chain(&r2)) {
+                assert_eq!(a.to_bits(), b.to_bits(), "block {block}");
+            }
+        }
+    }
+
+    /// Run `fx` over `l`/`r` in calls of `step` samples, applying `set` before the call that
+    /// starts at sample `at`; returns the left output.
+    fn run(fx: &mut ConvolutionReverb, l: &[f32], r: &[f32], step: usize, set: &mut dyn FnMut(&mut ConvolutionReverb, usize)) -> Vec<f32> {
+        let (mut l, mut r) = (l.to_vec(), r.to_vec());
+        let mut at = 0;
+        for (a, b) in l.chunks_mut(step).zip(r.chunks_mut(step)) {
+            set(fx, at);
+            at += a.len();
+            fx.process(&mut [a, b]);
+        }
+        l
+    }
+
+    fn sine(n: usize) -> Vec<f32> {
+        (0..n).map(|i| 0.5 * (std::f32::consts::TAU * 200.0 * i as f32 / 48_000.0).sin()).collect()
+    }
+
+    fn wet() -> ConvolutionReverb {
+        let mut fx = ConvolutionReverb::new(48_000.0, 2);
+        fx.set_param("mix", 100.0);
+        fx
+    }
+
+    /// Apply `changes` at once without a crossfade (the old instant swap).
+    fn snap(fx: &mut ConvolutionReverb, changes: &[(&str, f32)]) {
+        for &(id, v) in changes {
+            fx.set_param(id, v);
+        }
+        fx.primed = false;
+        fx.rebuild();
+        fx.primed = true;
+    }
+
+    fn max_jump(y: &[f32]) -> f32 {
+        y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn impulse_change_crossfades_within_one_partition() {
+        let n = 48_000 * 5 / 2;
+        let at = 188 * 512;
+        let x = sine(n);
+        for change in [("impulse", 3.0), ("damping_lf", 800.0), ("room_size", 40.0)] {
+            let faded = run(&mut wet(), &x, &x, 512, &mut |fx, i| {
+                if i == at {
+                    fx.set_param(change.0, change.1);
+                }
+            });
+            let instant = run(&mut wet(), &x, &x, 512, &mut |fx, i| {
+                if i == at {
+                    snap(fx, &[change]);
+                }
+            });
+            // The latency is unchanged and the new impulse is fully in after one partition.
+            let (fade_from, fade_to) = (at + PART, at + 2 * PART);
+            for (i, (a, b)) in faded.iter().zip(&instant).enumerate() {
+                if !(fade_from..fade_to).contains(&i) {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{change:?}: sample {i}");
+                }
+            }
+            assert!(faded[fade_from..fade_to].iter().zip(&instant[fade_from..fade_to]).any(|(a, b)| a != b));
+            let steady = max_jump(&faded[at - 4096..at]);
+            let around = at - PART..at + 4 * PART;
+            let (jf, ji) = (max_jump(&faded[around.clone()]), max_jump(&instant[around]));
+            assert!(jf < 1.5 * steady, "{change:?}: jump {jf} vs steady {steady}");
+            assert!(ji > 4.0 * jf, "{change:?}: instant jump {ji} vs faded {jf}");
+        }
+    }
+
+    #[test]
+    fn repeated_changes_before_the_crossfade_fade_from_the_audible_impulse() {
+        let n = 48_000 * 2;
+        let at = 256 * 300;
+        let x = sine(n);
+        let mut fx = wet();
+        let faded = run(&mut fx, &x, &x, 64, &mut |fx, i| {
+            if i == at {
+                fx.set_param("impulse", 3.0);
+            }
+            if i == at + 64 {
+                assert!(fx.xfade);
+                fx.set_param("damping_lf", 800.0);
+            }
+            if i == at + 128 {
+                fx.set_param("room_size", 50.0);
+            }
+        });
+        assert_eq!(fx.key, (3, 50.0, 800.0, 20_000.0, false));
+        assert!(!fx.xfade);
+        let instant = run(&mut wet(), &x, &x, 64, &mut |fx, i| {
+            if i == at {
+                snap(fx, &[("impulse", 3.0), ("damping_lf", 800.0), ("room_size", 50.0)]);
+            }
+        });
+        let (fade_from, fade_to) = (at + PART, at + 2 * PART);
+        for (i, (a, b)) in faded.iter().zip(&instant).enumerate() {
+            if !(fade_from..fade_to).contains(&i) {
+                assert_eq!(a.to_bits(), b.to_bits(), "sample {i}");
+            }
+        }
+        let steady = max_jump(&faded[at - 4096..at]);
+        let jf = max_jump(&faded[at - PART..at + 4 * PART]);
+        assert!(jf < 1.5 * steady, "jump {jf} vs steady {steady}");
+    }
+
+    #[test]
+    fn unchanged_impulse_does_not_crossfade() {
+        let mut rng = Rng::new(9);
+        let x: Vec<f32> = (0..48_000).map(|_| rng.uniform()).collect();
+        let plain = run(&mut ConvolutionReverb::new(48_000.0, 2), &x, &x, 512, &mut |_, _| {});
+        let touched = run(&mut ConvolutionReverb::new(48_000.0, 2), &x, &x, 512, &mut |fx, i| {
+            fx.set_param("room_size", 100.0);
+            fx.set_param("damping_hf", 20_000.0);
+            fx.set_param("mix", 30.0);
+            assert!(!fx.xfade, "sample {i}");
+        });
+        assert!(plain.iter().zip(&touched).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    /// Wet output of a fully wet reverb over `l`/`r`, with the input convolved per channel or summed.
+    fn wet_pair(stereo_in: bool, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let mut fx = wet();
+        fx.set_param("stereo_in", if stereo_in { 1.0 } else { 0.0 });
+        let (mut a, mut b) = (l.to_vec(), r.to_vec());
+        fx.process(&mut [&mut a, &mut b]);
+        (a, b)
+    }
+
+    fn energy(x: &[f32]) -> f64 {
+        x.iter().map(|&v| (v as f64) * (v as f64)).sum()
+    }
+
+    /// #6503: with stereo input, a left-only source reaches only the left output, and louder there
+    /// than when the input is summed to mono; a centred source sounds the same either way.
+    #[test]
+    fn stereo_input_keeps_the_channels_apart() {
+        let mut rng = Rng::new(7);
+        let n = 48_000;
+        let burst: Vec<f32> = (0..n).map(|i| if i < 2_000 { rng.uniform() } else { 0.0 }).collect();
+        let silent = vec![0.0f32; n];
+        let (sl, sr) = wet_pair(true, &burst, &silent);
+        let (ml, _) = wet_pair(false, &burst, &silent);
+        assert!(energy(&sl) > 1e-3, "no reverb at all");
+        assert!(energy(&sr) < energy(&sl) * 1e-9, "the left source leaked into the right output");
+        assert!(energy(&sl) > energy(&ml) * 2.0, "the left wet is not louder than with the mono sum");
+        let (cl, cr) = wet_pair(true, &burst, &burst);
+        let (nl, nr) = wet_pair(false, &burst, &burst);
+        for (a, b) in cl.iter().chain(&cr).zip(nl.iter().chain(&nr)) {
+            assert!((a - b).abs() <= 1e-6, "a centred source changed with the mode");
+        }
+    }
+
+    /// #6503: only a pair is kept apart. A six-wide (5.1) strip is summed as before, so a centre-only
+    /// source still gets reverb and the flag changes nothing.
+    #[test]
+    fn stereo_input_on_a_surround_strip_keeps_the_mono_sum() {
+        let mut rng = Rng::new(9);
+        let n = 24_000;
+        let burst: Vec<f32> = (0..n).map(|i| if i < 2_000 { rng.uniform() } else { 0.0 }).collect();
+        let run = |stereo_in: bool| {
+            let mut fx = ConvolutionReverb::new(48_000.0, 6);
+            fx.set_param("mix", 100.0);
+            fx.set_param("stereo_in", if stereo_in { 1.0 } else { 0.0 });
+            let mut ch: Vec<Vec<f32>> = (0..6).map(|c| if c == 2 { burst.clone() } else { vec![0.0; n] }).collect();
+            let mut refs: Vec<&mut [f32]> = ch.iter_mut().map(|c| c.as_mut_slice()).collect();
+            fx.process(&mut refs);
+            ch
+        };
+        let (on, off) = (run(true), run(false));
+        assert!(on.iter().map(|c| energy(c)).sum::<f64>() > 1e-3, "a centre-only source got no reverb");
+        for (a, b) in on.iter().flatten().zip(off.iter().flatten()) {
+            assert_eq!(a.to_bits(), b.to_bits());
         }
     }
 }

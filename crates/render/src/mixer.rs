@@ -41,7 +41,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
@@ -63,6 +63,12 @@ pub const PARAM_BLOCK: i64 = 64;
 /// Longest pre-roll for a fresh graph (seconds).
 const MAX_PREROLL_S: f64 = 3.0;
 
+/// Most latency (seconds) the inserts of one graph may add up to, and most samples its route
+/// compensation delays may hold together. Real graphs are milliseconds; a project can chain
+/// thousands of latency-bearing inserts, each with its own delay ring and warm-up window.
+const MAX_GRAPH_LATENCY_S: usize = 10;
+const MAX_COMPENSATION_SAMPLES: usize = 1 << 25;
+
 // ------------------------------------------------------------------------------------- live state
 
 /// A control held (or just released) on the mixer while playing.
@@ -78,6 +84,8 @@ pub struct Override {
 pub struct LiveMix {
     overrides: Mutex<HashMap<(TrackId, String), Override>>,
     active: AtomicBool,
+    /// Moves on every change to the overrides.
+    revision: AtomicU64,
     meters: Mutex<HashMap<TrackId, Vec<f32>>>,
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
@@ -96,6 +104,7 @@ impl LiveMix {
     pub fn hold(&self, strip: TrackId, lane: &str, value: f64) {
         lock(&self.overrides).insert((strip, lane.to_string()), Override { value, release: None });
         self.active.store(true, Ordering::Release);
+        self.changed();
     }
     /// Release a held control at `at`: playback ramps from the held value back to the automation
     /// over `ramp` (zero = jump back immediately).
@@ -107,15 +116,26 @@ impl LiveMix {
             o.release = Some((at, ramp));
         }
         self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
     }
     pub fn clear(&self, strip: TrackId, lane: &str) {
         let mut g = lock(&self.overrides);
         g.remove(&(strip, lane.to_string()));
         self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
     }
     pub fn clear_all(&self) {
         lock(&self.overrides).clear();
         self.active.store(false, Ordering::Release);
+        self.changed();
+    }
+    /// A number that moves whenever a control is held, released or cleared: what a view caches its reading of the
+    /// overrides against.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
     /// Whether any control is overridden (rendered audio previews are bypassed then).
     pub fn is_active(&self) -> bool {
@@ -384,7 +404,8 @@ impl<'a> Plan<'a> {
             let id = s.track.id;
             for ins in s.pre.iter_mut().chain(s.post.iter_mut()) {
                 let slot = ins.slot;
-                let pids: Vec<String> = ins.effect.params.keys().cloned().collect();
+                // declared parameters only: a hidden flag has no lane
+                let pids: Vec<String> = ins.effect.params.keys().filter(|k| ins.effect.def().is_none_or(|d| d.param(k).is_some())).cloned().collect();
                 for pid in pids {
                     if let Some(o) = ovs.get(&(id, fx_lane(slot, &pid))) {
                         let e = ins.effect.to_mut();
@@ -474,6 +495,12 @@ impl<'a> Plan<'a> {
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    if i.effect.effect == "convolution_reverb" {
+                        i.effect.uses_convolution_room_decay().hash(&mut h);
+                    }
+                    if i.effect.effect == "fft_filter" {
+                        i.effect.uses_linear_fft_hz().hash(&mut h);
+                    }
                 }
             }
         }
@@ -543,7 +570,8 @@ struct GraphState {
     latency: usize,
 }
 
-fn build_state(plan: &Plan, sr: u32) -> GraphState {
+/// The graph's state, or None when its latency or compensation delays are past the limits above.
+fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
     let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> {
         v.iter().filter_map(|i| filmcraft_audio_dsp::create_effect(i.map.dsp, sr as f32, w)).collect()
     };
@@ -560,17 +588,30 @@ fn build_state(plan: &Plan, sr: u32) -> GraphState {
         .collect();
     let tap_lat = |s: &StripState, tap: Tap| s.in_lat + if tap == Tap::Pre { s.lat_pre } else { s.lat_pre + s.lat_post };
     // strips are in topological order (routes only go forward)
+    let max_latency = (sr as usize).saturating_mul(MAX_GRAPH_LATENCY_S);
     for i in 0..strips.len() {
         let in_lat = plan.routes.iter().filter(|r| r.target == i).map(|r| tap_lat(&strips[r.src], r.tap)).max().unwrap_or(0);
         strips[i].in_lat = in_lat;
+        if in_lat.saturating_add(strips[i].lat_pre).saturating_add(strips[i].lat_post) > max_latency {
+            return None;
+        }
+    }
+    // the whole compensation is checked before any ring is allocated, so a refused graph costs nothing
+    let delay_of = |strips: &[StripState], r: &RouteSpec| strips[r.target].in_lat - tap_lat(&strips[r.src], r.tap);
+    let mut compensation = 0usize;
+    for r in &plan.routes {
+        compensation = compensation.saturating_add(delay_of(&strips, r).saturating_mul(plan.strips[r.target].width));
+        if compensation > MAX_COMPENSATION_SAMPLES {
+            return None;
+        }
     }
     for r in &plan.routes {
-        let d = strips[r.target].in_lat - tap_lat(&strips[r.src], r.tap);
+        let d = delay_of(&strips, r);
         strips[r.src].delays.push(DelayLine::new(d, plan.strips[r.target].width));
     }
     let m = strips.len() - 1;
     let latency = strips[m].in_lat + strips[m].lat_pre + strips[m].lat_post;
-    GraphState { next_out: 0, strips, latency }
+    Some(GraphState { next_out: 0, strips, latency })
 }
 
 fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
@@ -578,11 +619,17 @@ fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
     C.get_or_init(Default::default)
 }
 
+/// Keys of graphs [`build_state`] refused (same key and sample rate: same refusal).
+fn refused_graphs() -> &'static Mutex<std::collections::HashSet<u64>> {
+    static R: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
 /// Total latency (samples) of the sequence's mixer graph: how far ahead of the timeline the graph
 /// is read so its output lines up.
 pub fn graph_latency(seq: &Sequence) -> usize {
     let plan = Plan::build(seq, &HashMap::new());
-    build_state(&plan, seq.settings.sample_rate).latency
+    build_state(&plan, seq.settings.sample_rate).map_or(0, |st| st.latency)
 }
 
 // ------------------------------------------------------------------------------------- processing
@@ -737,8 +784,16 @@ fn pan51(buf: &Bus, layout: Layout, tr: &Track, id: TrackId, ovs: &HashMap<(Trac
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, x0: i64, skip: usize, sr: u32, ovs: &HashMap<(TrackId, String), Override>) -> StripOut {
+/// Where in time a strip is run: first sample, samples to skip, sample rate and live overrides.
+struct StripRun<'a> {
+    x0: i64,
+    skip: usize,
+    sr: u32,
+    ovs: &'a HashMap<(TrackId, String), Override>,
+}
+
+fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: StripRun<'_>) -> StripOut {
+    let StripRun { x0, skip, sr, ovs } = run;
     let s = &plan.strips[si];
     let tr: &Track = &s.track;
     let id = tr.id;
@@ -840,6 +895,25 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, x0: i64,
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
+    // The desktop mix-ahead thread must not queue its track work behind video
+    // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
+    // offline work on the caller's pool and web playback on its single thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    if live.is_some() {
+        static PLAYBACK: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+        let pool = PLAYBACK.get_or_init(|| {
+            // Share a bounded pair of workers across plays, including scrubbing.
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|i| format!("filmcraft-audio-track-{i}"))
+                .build()
+                .inspect_err(|e| log::warn!("Live mixer using shared workers: {e}"))
+                .ok()
+        });
+        if let Some(pool) = pool {
+            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, 0));
+        }
+    }
     mix_graph_at(project, seq, start, frames, sources, live, 0)
 }
 
@@ -854,7 +928,9 @@ pub(crate) fn mix_graph_at(
     live: Option<&LiveMix>,
     depth: u32,
 ) -> AudioBuffer {
-    let sr = seq.settings.sample_rate.max(1);
+    // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
+    // would otherwise multiply every nested request by the clamp at each level
+    let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
@@ -865,7 +941,20 @@ pub(crate) fn mix_graph_at(
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => {
-            let st = build_state(&plan, sr);
+            // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
+            let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
+            // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
+            if lock(refused_graphs()).contains(&key) {
+                return refused();
+            }
+            let Some(st) = build_state(&plan, sr) else {
+                let mut r = lock(refused_graphs());
+                if r.len() >= 64 {
+                    r.clear();
+                }
+                r.insert(key);
+                return refused();
+            };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
             (st, pre)
         }
@@ -894,13 +983,13 @@ pub(crate) fn mix_graph_at(
                 return None;
             }
             let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, x0, total, sr, sources, &ovs, depth).channels;
+                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
                 v.resize(s.width, vec![0.0; total]);
                 v
             } else {
                 silent(s.width, total)
             };
-            Some(run_strip(&plan, si, ss, input, x0, skip, sr, &ovs))
+            Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
         })
         .collect();
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
@@ -931,7 +1020,7 @@ pub(crate) fn mix_graph_at(
             continue;
         }
         let input = bus[si].take().unwrap_or_else(|| silent(s.width, total));
-        let o = run_strip(&plan, si, ss, input, x0, skip, sr, &ovs);
+        let o = run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs });
         if let Some(fin) = deliver(o, si, &mut bus, &mut meters) {
             out = fin;
         }
