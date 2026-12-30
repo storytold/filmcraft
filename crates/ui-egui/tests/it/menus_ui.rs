@@ -621,6 +621,8 @@ fn reveal_in_finder_from_timeline_prefers_selected_timeline_clip() {
     d.exec("project.select", json!({"items": [matte]}));
     let edit_original = |d: &mut Driver, focused| {
         d.app().ui.focused = focused;
+        // the menu bar is laid out on each pass, and the list reads the one it holds
+        d.frames(2);
         let menus = d.ok("ui.menu.list", json!({}));
         menus.as_array().unwrap().iter().find(|row| row["id"] == "edit.editOriginal").unwrap()["enabled"].clone()
     };
