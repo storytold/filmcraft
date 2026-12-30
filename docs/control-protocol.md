@@ -229,7 +229,9 @@ near-neutral pixels, exposure towards 18 % grey, whites and blacks stretched, Co
 Shadows reset; see `filmcraft_render::auto_tone`. Every target clip in one undo step. A value it writes
 replaces that parameter's keyframes and turns the effect and Basic Correction on. The result lists the
 stored values per clip, null for one left alone: Temperature and Tint with `whiteBalance: false`, Whites
-in HDR. Clips with offline media or almost no picture are skipped; none left is an error),
+in HDR. Effects after the clip's Color Grading are part of the picture it is solved from, as for Apply
+Match. Clips that show offline media, in a nested sequence too, or almost no picture are skipped; none
+left is an error, and so is a picture that is still loading (nothing is written)),
 `lumetri.exportCube {clip?, path, size?=33}` (the clip's Color Grading grade, an Apply Match result too,
 sampled on a 2..65 lattice in the sequence's output encoding and written as a 3D `.cube`; the
 result's `leftOut` names what a LUT cannot hold: vignette, sharpen, HSL Secondary denoise and blur,

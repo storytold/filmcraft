@@ -19,7 +19,7 @@ use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackK
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, has_seq, item_p, str_p, time_p};
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -533,7 +533,8 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
 /// them into the clip's Color Grading (added when missing), one undo step for all clips.
 ///
 /// A value it writes replaces that parameter's keyframes, as Apply Match does. A clip with too
-/// little picture to judge, or whose media is offline, is left as it was.
+/// little picture to judge, or whose picture shows offline media, is left as it was; a picture that
+/// is still loading fails the command and nothing is written.
 fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "lumetri.autoBasic";
     let seq_id = s.state.active_sequence.ok_or_else(|| bad(CMD, "no active sequence"))?;
@@ -558,7 +559,7 @@ fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let working = q.settings.color.working;
     let graded = |it: &filmcraft_project::TrackItem| it.effects.iter().position(|e| e.effect == "lumetri");
-    // the shots as Color Grading sees them: each clip with the instance Auto sets switched off
+    // the shots without the instance Auto sets; effects after it still count, as for Apply Match
     let mut probe = (*s.project).clone();
     if let Some(pq) = probe.sequence_mut(seq_id) {
         for it in &targets {
@@ -567,17 +568,26 @@ fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let provider = s.media.provider(s.project.clone(), s.services.clone());
     let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
     let fresh = filmcraft_project::find_effect("lumetri").ok_or_else(|| bad(CMD, "no Color Grading"))?.instance();
     let ph = s.playhead();
     // Each clip and the values it gets, rounded as they are stored; None keeps the clip's own.
     let mut solved: Vec<(ClipId, [(&'static str, Option<f64>); 8])> = Vec::new();
+    let mut loading = false;
+    let _ = filmcraft_media::pending::take();
     for it in targets {
         let t = if it.range().contains(ph) { ph } else { it.start + filmcraft_time::Tick(it.duration.0 / 2) };
-        let Some(img) = filmcraft_render::render_clip(&probe, seq_id, it.id, t, opts, &provider) else { continue };
-        // the offline slate is not the clip's picture
-        if s.project.resolve_media(it.item).is_some_and(|(id, _, _)| s.media.offline_status(id).is_some()) {
+        let provider = s.media.provider(s.project.clone(), s.services.clone()).recording();
+        let img = filmcraft_render::render_clip(&probe, seq_id, it.id, t, opts, &provider);
+        // On the web a file's bytes can still be loading, and the picture is then a slate or lacks a layer. Go on, so
+        // the other clips' reads start too, and write nothing, as `file.exportFrame` does.
+        if filmcraft_media::pending::take() {
+            loading = true;
+            continue;
+        }
+        let Some(img) = img else { continue };
+        // the offline slate is not the clip's picture, nor that of a nested sequence that shows it
+        if !provider.offline_used().is_empty() {
             continue;
         }
         let base = graded(it).map_or(&fresh, |i| &it.effects[i]);
@@ -597,6 +607,9 @@ fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
                 ("blacks", Some(r1(a.blacks))),
             ],
         ));
+    }
+    if loading {
+        return Err(EngineError::Other("the picture is still loading; use Auto Color Correction again in a moment".into()));
     }
     if solved.is_empty() {
         return Err(bad(CMD, "none of the clips has enough picture to correct"));

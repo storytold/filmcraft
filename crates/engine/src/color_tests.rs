@@ -704,3 +704,51 @@ fn auto_basic_leaves_an_offline_clip_alone() {
     assert!(r.is_err(), "nothing to correct: {r:?}");
     assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effects, before);
 }
+
+/// #2378 review: a nested sequence has no media of its own, and shows the slate of what is offline inside it.
+#[test]
+fn auto_basic_leaves_a_nest_with_offline_media_alone() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.item;
+    s.execute("clip.nest", json!({"name": "Inner"})).unwrap();
+    let ph = s.playhead();
+    let nest = s.active_sequence().unwrap().video_tracks[0].item_at(ph).unwrap().clone();
+    assert!(s.project.sequence(nest.item).is_some(), "the premise: the clip is a nested sequence");
+    s.state.selection = vec![nest.id];
+    assert_eq!(s.execute("lumetri.autoBasic", json!({})).unwrap()["count"], 1, "the premise: Auto grades it while its media is there");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.edit("lose the file", |p, _| {
+        if let filmcraft_project::ItemKind::Media(m) = &mut p.item_mut(item).unwrap().kind {
+            m.media = filmcraft_project::MediaRef::File { path: "/no/such/shot.mov".into() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("lumetri.autoBasic", json!({}));
+    assert!(r.is_err(), "nothing to correct: {r:?}");
+    assert_eq!(s.active_sequence().unwrap().find_item(nest.id).unwrap().1.effects, nest.effects);
+}
+
+/// #2378 review: on the web a file can still be loading. Auto then writes nothing, also not to the clips whose picture
+/// is there, and says so; a deferred read from before does not count.
+#[test]
+fn auto_basic_waits_for_a_picture_that_is_still_loading() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let q = s.active_sequence().unwrap();
+    let item = q.find_item(clip).unwrap().1.item;
+    let other = q.video_tracks[0].items.iter().find(|it| it.item != item && s.project.source_size(it.item).is_some()).unwrap().id;
+    s.state.selection = vec![other, clip];
+    let effects = |s: &Session| [other, clip].map(|c| s.active_sequence().unwrap().find_item(c).unwrap().1.effects.clone());
+    let before = effects(&s);
+    let there = s.source(item).unwrap();
+    let media = s.project.resolve_media(item).unwrap().0;
+    s.media.insert(media, std::sync::Arc::new(crate::frame_export_tests::Loading(there.info().clone())));
+    let err = s.execute("lumetri.autoBasic", json!({})).unwrap_err().to_string();
+    assert!(err.contains("still loading"), "{err}");
+    assert_eq!(effects(&s), before);
+    s.media.insert(media, there);
+    filmcraft_media::pending::mark();
+    assert_eq!(s.execute("lumetri.autoBasic", json!({})).unwrap()["count"], 2);
+}

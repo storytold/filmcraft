@@ -62,10 +62,15 @@ fn percentile(sorted: &[f32], q: f32) -> f32 {
     sorted[i.min(sorted.len() - 1)]
 }
 
+/// The effect's white-balance gains for Temperature and Tint (slider / 100).
+fn balance(temperature: f32, tint: f32) -> [f32; 3] {
+    [1.0 + 0.35 * temperature, 1.0 - 0.3 * tint, 1.0 - 0.35 * temperature]
+}
+
 /// Solve Auto for `img` (the clip's picture before its Color Grading, working linear light). `base`
 /// is the clip's Color Grading instance: its Input LUT and its HDR White at `t`, the effect-local
-/// time of `img`, are part of the picture the sliders work on. `None` when there is too little
-/// picture to judge.
+/// time of `img`, are part of the picture the sliders work on, and so are its Temperature and Tint
+/// without `white_balance`. `None` when there is too little picture to judge.
 pub fn solve(img: &Image, base: &EffectInstance, t: Tick, working: WorkingSpace, project: Option<&Project>, white_balance: bool) -> Option<AutoTone> {
     let img = shrink(img, 192);
     let gs = GradeSpace::new(working, base.f64_at("hdr_white", t) as f32);
@@ -93,7 +98,11 @@ pub fn solve(img: &Image, base: &EffectInstance, t: Tick, working: WorkingSpace,
 
     // 1. white balance: grey world over pixels that are neither clipped nor near black
     let mut gains = [1.0f32; 3];
-    if white_balance {
+    if !white_balance {
+        // the clip keeps its own Temperature and Tint, and the exposure and range are solved on top of them
+        let own = |k: &str| base.f64_at(k, t) as f32 / 100.0;
+        gains = balance(own("temperature"), own("tint"));
+    } else {
         let peak = if hdr { f32::INFINITY } else { 0.95 };
         let (mut s, mut n) = ([0f64; 3], 0usize);
         for c in &px {
@@ -109,13 +118,13 @@ pub fn solve(img: &Image, base: &EffectInstance, t: Tick, working: WorkingSpace,
         if n >= 16 && n * 10 >= px.len() {
             let [r, g, b] = s.map(|v| (v / n as f64) as f32);
             if r > 1e-4 && g > 1e-4 && b > 1e-4 {
-                // gains [1 + 0.35 t, 1 − 0.3 ti, 1 − 0.35 t] (t, ti = slider / 100)
+                // solved for the gains of `balance`
                 let t = ((b - r) / (0.35 * (r + b))).clamp(-MAX_WB / 100.0, MAX_WB / 100.0);
                 let m = 0.5 * (r * (1.0 + 0.35 * t) + b * (1.0 - 0.35 * t));
                 let ti = ((1.0 - m / g) / 0.3).clamp(-MAX_WB / 100.0, MAX_WB / 100.0);
                 out.temperature = t * 100.0;
                 out.tint = ti * 100.0;
-                gains = [1.0 + 0.35 * t, 1.0 - 0.3 * ti, 1.0 - 0.35 * t];
+                gains = balance(t, ti);
             }
         }
     }
@@ -245,6 +254,19 @@ mod tests {
         let a = solve(&dull_blue_ramp(), &lumetri(), Tick::ZERO, WorkingSpace::Rec709, None, false).unwrap();
         assert_eq!((a.temperature, a.tint), (0.0, 0.0));
         assert!(a.exposure > 0.3);
+    }
+
+    /// #2378 review: a balance the clip keeps changes how bright the graded picture is.
+    #[test]
+    fn a_kept_balance_counts_for_the_exposure() {
+        let mut grey = Image::new(16, 16);
+        grey.px.as_chunks_mut::<4>().0.fill([0.18, 0.18, 0.18, 1.0]);
+        let mut e = lumetri();
+        let exposure = |e: &EffectInstance| solve(&grey, e, Tick::ZERO, WorkingSpace::Rec709, None, false).unwrap().exposure;
+        assert!(exposure(&e).abs() < 1e-3, "18 % grey is where it should be");
+        // Tint 100 takes 30 % of the green, so the grey is graded to a luminance of 0.1414
+        e.params.get_mut("tint").unwrap().value = ParamValue::Float(100.0);
+        assert!((exposure(&e) - 0.174).abs() < 0.01, "{}", exposure(&e));
     }
 
     #[test]

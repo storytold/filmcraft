@@ -140,7 +140,7 @@ fn frame_export_snapshots_are_independent_of_later_monitor_selection() {
 }
 
 /// A source whose pictures are still on their way, as a WebCodecs decode or a Blob read on the web.
-struct Loading(filmcraft_media::MediaInfo);
+pub(crate) struct Loading(pub(crate) filmcraft_media::MediaInfo);
 
 impl filmcraft_media::MediaSource for Loading {
     fn info(&self) -> &filmcraft_media::MediaInfo {
