@@ -57,7 +57,7 @@ fn quick_file(app: &FilmcraftApp, default_dir: std::path::PathBuf, seq_name: &st
     };
     let (dir, uses_default) = match dir {
         Some(dir) => (dir.to_path_buf(), false),
-        None if !app.ui.export.quick_folder_uses_default && super::usable_folder(&app.session.prefs.export.location) => {
+        None if super::usable_folder(&app.session.prefs.export.location) => {
             (filmcraft_engine::export_tools::expand_home(app.session.prefs.export.location.trim()).into(), false)
         }
         None => (default_dir, true),

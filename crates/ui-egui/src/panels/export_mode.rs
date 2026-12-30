@@ -80,6 +80,10 @@ pub struct ExportUi {
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
     /// the state, so a `ui.set` of other export fields keeps it (and a chosen Range stays).
     pub range_for: Option<(u64, Option<i64>, Option<i64>)>,
+    /// The remembered folder and range are in the session but could not be written to disk, so the next export writes
+    /// them again even when they are the same.
+    #[serde(skip)]
+    prefs_unsaved: bool,
     /// The Export page's render queue selection.
     #[serde(skip)]
     pub queue_selection: craft::behavior::Selection<craft::timeline::ui::RenderItemId>,
@@ -134,6 +138,7 @@ impl ExportUi {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
         self.picker = old.picker;
+        self.prefs_unsaved = old.prefs_unsaved;
     }
 }
 
@@ -143,12 +148,14 @@ pub(super) fn usable_folder(location: &str) -> bool {
 }
 
 fn save_export_prefs(app: &mut FilmcraftApp, export: ExportPrefs) {
-    if export == app.session.prefs.export {
+    if export == app.session.prefs.export && !app.ui.export.prefs_unsaved {
         return;
     }
     let mut prefs = app.session.prefs.clone();
     prefs.export = export;
-    if let Err(e) = app.session.set_prefs(prefs) {
+    let saved = app.session.set_prefs(prefs);
+    app.ui.export.prefs_unsaved = saved.is_err();
+    if let Err(e) = saved {
         app.ui.status = e.to_string();
     }
 }
@@ -181,8 +188,12 @@ pub(super) fn remember_quick_folder(app: &mut FilmcraftApp, path: &str) {
 fn remembered_range(app: &FilmcraftApp, seq: filmcraft_engine::project::ItemId) -> Option<String> {
     let range = &app.session.prefs.export.range;
     let known = preview::RANGES.iter().any(|(k, _)| *k == range);
-    let usable = range != "workArea" || app.session.project.sequence(seq).is_some_and(|q| q.work_area.is_some());
-    (known && usable).then(|| range.clone())
+    (known && range_exists(app, seq, range)).then(|| range.clone())
+}
+
+/// Whether the sequence has what `range` exports: Work Area needs one.
+fn range_exists(app: &FilmcraftApp, seq: filmcraft_engine::project::ItemId, range: &str) -> bool {
+    range != "workArea" || app.session.project.sequence(seq).is_some_and(|q| q.work_area.is_some())
 }
 
 /// Escape in Export mode goes back to Edit when nothing else took it: an open dropdown, popover,
@@ -225,6 +236,7 @@ impl Default for ExportUi {
             default_dir: None,
             quick_preset: String::new(),
             range_for: None,
+            prefs_unsaved: false,
             queue_selection: Default::default(),
             manager_dialog: None,
             picker: Default::default(),
@@ -304,10 +316,11 @@ fn sync_sequence(app: &mut FilmcraftApp) {
         app.ui.export.location_uses_default = true;
     }
     // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.
-    // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays.
+    // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays, or
+    // when the work area the Range named is gone.
     let marks = app.session.project.sequence(seq).map(|q| (q.mark_in.map(|t| t.0), q.mark_out.map(|t| t.0))).unwrap_or_default();
     let now = Some((seq.0, marks.0, marks.1));
-    if app.ui.export.range_for != now {
+    if app.ui.export.range_for != now || !range_exists(app, seq, &app.ui.export.range) {
         app.ui.export.range_for = now;
         // the last export's Range wins over the marks
         app.ui.export.range = remembered_range(app, seq).unwrap_or_else(|| if marks.0.is_some() || marks.1.is_some() { "inOut" } else { "entire" }.into());

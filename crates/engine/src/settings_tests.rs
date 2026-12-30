@@ -1475,3 +1475,15 @@ fn a_failed_agent_settings_save_changes_nothing() {
     assert!(s.set_agent_settings(mine).is_err());
     assert_eq!(s.prefs.integrations, before);
 }
+
+/// A malformed Export section costs only its own bad values: the rest of the file still loads.
+#[test]
+fn a_bad_export_preference_leaves_the_others_alone() {
+    let load = |export: Value| Preferences::from_value(json!({"playback": {"prerollSeconds": 4.0}, "export": export}));
+    let p = load(json!({"location": "/kept", "range": 7, "customStart": "bad", "customEnd": null}));
+    assert_eq!(p.playback.preroll_seconds, 4.0);
+    assert_eq!((p.export.location.as_str(), p.export.range.as_str(), p.export.custom_start), ("/kept", "", 0.0));
+    let p = load(json!("not a section"));
+    assert_eq!(p.playback.preroll_seconds, 4.0);
+    assert_eq!(p.export, crate::export_tools::ExportPrefs::default());
+}

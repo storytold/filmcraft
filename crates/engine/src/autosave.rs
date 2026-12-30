@@ -200,6 +200,7 @@ pub struct Preferences {
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
     /// Export mode: the folder and range of the last export.
+    #[serde(deserialize_with = "crate::export_tools::lenient")]
     pub export: crate::export_tools::ExportPrefs,
     /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
     /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the

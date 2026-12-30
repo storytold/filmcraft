@@ -443,12 +443,26 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
 #[serde(rename_all = "camelCase", default)]
 pub struct ExportPrefs {
     /// The output folder; empty until something has been exported.
+    #[serde(deserialize_with = "lenient")]
     pub location: String,
     /// `entire` | `inOut` | `workArea` | `custom`; empty until something has been exported from
     /// Export mode, and the Range then follows the sequence's In/Out marks.
+    #[serde(deserialize_with = "lenient")]
     pub range: String,
+    #[serde(deserialize_with = "lenient")]
     pub custom_start: f64,
+    #[serde(deserialize_with = "lenient")]
     pub custom_end: f64,
+}
+
+/// Reads a value, or its type's default where the file holds something else: a bad entry in this section must not cost
+/// the user every other preference. The UI checks what it gets (a zero-length custom range is not used).
+pub(crate) fn lenient<'de, D, T>(from: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
 }
 
 impl Default for ExportPrefs {
