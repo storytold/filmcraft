@@ -307,6 +307,26 @@ fn the_queue_stops_before_an_export_whose_file_was_made_while_it_waited() {
     assert!(std::fs::read(&second).unwrap().starts_with(b"RIFF"));
 }
 
+/// A retry the window asked about without starting the queue is noted too: a file made at its name before a later
+/// start without `asked` stops the queue before it.
+#[test]
+fn a_retry_asked_about_without_start_stops_before_a_file_made_since() {
+    let dir = Scratch::new("retried-while-stopped");
+    let mut s = demo();
+    let path = dir.path("retried.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range, "asked": true})).unwrap();
+    let id = s.export_queue.items[0].id;
+    s.execute("export.queue.cancel", json!({"id": id})).unwrap();
+    s.execute("export.queue.retry", json!({"id": id, "asked": true})).unwrap();
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    s.drain_events();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"made meanwhile");
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Ready);
+    assert!(s.drain_events().contains(&crate::Event::ExportQueueHeld(id)));
+}
+
 /// A retry need not ask about the stills and the caption file its own run wrote.
 #[test]
 fn a_retried_export_does_not_ask_about_its_stills_and_caption_file() {

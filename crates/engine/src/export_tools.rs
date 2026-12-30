@@ -1533,9 +1533,11 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     it.job = None;
     // what was agreed to for the old run may name another path
     it.agreed = None;
-    if bool_p(p, "start").unwrap_or(false) {
-        // the queue runs the ones that wait too
-        note_asked(s, p, None);
+    let id = it.id;
+    let start = bool_p(p, "start").unwrap_or(false);
+    // the queue runs the ones that wait too; without `start` this one is agreed to now, as export.queue.add does
+    note_asked(s, p, (!start).then_some(&[id][..]));
+    if start {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
     }
