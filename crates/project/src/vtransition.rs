@@ -297,7 +297,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("vr_gradient_wipe", "VR Gradient Wipe", IMMERSIVE, m, vec![num("softness", "Softness", 20.0, 100.0, "%"), b("invert", "Invert Gradient", false)]),
         tr("vr_iris_wipe", "VR Iris Wipe", IMMERSIVE, m, with(vec![centre(), feather(8.0)], border())),
         tr("vr_light_leaks", "VR Light Leaks", IMMERSIVE, m, vec![amount(70.0), seed()]),
-        tr("vr_light_rays", "VR Light Rays", IMMERSIVE, m, vec![centre(), amount(70.0)]),
+        tr("vr_light_rays", "VR Light Rays", IMMERSIVE, m, vec![ch("style", "Style", &["Star Rays", "Center Burst"], 1), centre(), amount(70.0)]),
         tr("vr_mobius_zoom", "VR Mobius Zoom", IMMERSIVE, m, vec![num("zoom", "Zoom", 60.0, 100.0, "%"), angle("twist", "Twist", 180.0)]),
         tr(
             "vr_random_blocks",
