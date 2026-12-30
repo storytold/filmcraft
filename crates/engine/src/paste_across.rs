@@ -430,7 +430,7 @@ fn collect_effect_luts(effects: &[EffectInstance], out: &mut BTreeSet<String>) {
 }
 
 fn lut_text<'a>(project: &'a Project, id: &str) -> Option<&'a str> {
-    project.luts.iter().find(|l| l.id == id).map(|l| l.text.as_str())
+    project.luts.iter().find(|l| l.id == id).map(|l| &*l.text)
 }
 
 fn collect_kind_luts(kind: &ItemKind, out: &mut BTreeSet<String>) {
