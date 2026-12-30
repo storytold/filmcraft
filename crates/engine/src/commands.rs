@@ -6174,7 +6174,11 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
         let _ = per.flush();
     }
     let dir = auto_save_dir(s);
-    if s.path.as_deref().is_some_and(|p| dir == filmcraft_format::autosave::auto_save_dir(std::path::Path::new(p))) {
+    // the same test the worker makes: a folder approved under Scratch Disks is not the default beside the project
+    let beside = s.path.is_some()
+        && crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders)
+            .is_none();
+    if beside {
         crate::autosave::refuse_linked_auto_save_dir(&dir)
             .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
     }
