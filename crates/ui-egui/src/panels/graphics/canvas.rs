@@ -54,24 +54,20 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
     out
 }
 
-/// Whether clip `it` has a picture at the document point `p`, which is `at` in its own pixels: a graphic only where its
-/// layers are seen, any other clip everywhere.
-pub(crate) fn shows_at(app: &FilmcraftApp, it: &TrackItem, at: Vec2, p: Vec2) -> bool {
-    let Some(ItemKind::Graphic { width, height, .. }) = app.session.project.item(it.item).map(|item| &item.kind) else { return true };
-    if it.has_standard_effects() {
-        return rendered_near(app, it, p);
-    }
-    let layers = item_layer_specs(it, it.effect_time_at(app.session.playhead()), (*width, *height));
-    layers.iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at))
+/// Whether a visible layer of the graphic clip `it` is drawn at `at` (graphic pixels).
+pub(crate) fn layers_drawn_at(app: &FilmcraftApp, it: &TrackItem, size: (u32, u32), at: Vec2) -> bool {
+    item_layer_specs(it, it.effect_time_at(app.session.playhead()), size).iter().any(|(_, spec)| spec.enabled && layer_drawn_at(spec, at))
 }
 
 /// Whether clip `it`, rendered with its effects, shows something at the document point `p` or close to it. Effects can move
 /// the layers, repeat them or fill the frame, so only the picture tells.
-fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
-    const RENDER_HEIGHT: f32 = 540.0;
+pub(crate) fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
+    // Small, because Echo holds up to 31 pictures at once.
+    const RENDER_HEIGHT: f32 = 180.0;
     // Wide enough for the gaps in and between letters.
-    const REACH: f64 = 9.0;
-    const VISIBLE_ALPHA: f32 = 0.1;
+    const REACH: f64 = 3.0;
+    // One step of an 8-bit alpha: a faint layer still shows.
+    const VISIBLE_ALPHA: f32 = 1.0 / 255.0;
     let (Some(seq), Some(seq_id)) = (app.session.active_sequence(), app.session.state.active_sequence) else { return false };
     let scale = (RENDER_HEIGHT / seq.settings.height.max(1) as f32).min(1.0);
     let sources = app.session.media.provider(app.session.project.clone(), app.session.services.clone());
@@ -79,7 +75,7 @@ fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
     let Some(picture) = render_clip(&app.session.project, seq_id, it.id, app.session.playhead(), options, &sources) else { return false };
     let center = p * f64::from(scale);
     let pixels = |middle: f64, len: usize| (middle - REACH).max(0.0) as usize..((middle + REACH).max(0.0) as usize).min(len);
-    pixels(center.y, picture.h).any(|y| pixels(center.x, picture.w).any(|x| picture.get(x, y)[3] > VISIBLE_ALPHA))
+    pixels(center.y, picture.h).any(|y| pixels(center.x, picture.w).any(|x| picture.get(x, y)[3] >= VISIBLE_ALPHA))
 }
 
 /// Whether the text or shape box of a layer, with its background and strokes, or its shadow covers `at` (graphic pixels).

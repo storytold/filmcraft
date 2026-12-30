@@ -25,12 +25,12 @@ use craft::draw::ui::transform::{ApplyBy, HandlePlacement, RotateZone, Transform
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::pointer::with_pass_pointer;
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectDef, EffectInstance, TrackItem};
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, ItemKind, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::panels::graphics::unscale;
+use crate::panels::graphics::{layers_drawn_at, rendered_near, unscale};
 use crate::state::Tool;
 
 /// The `merge` key of a drag's changes: one undo step, whichever parameters the drag changes.
@@ -513,6 +513,10 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     let frame = (seq.settings.width, seq.settings.height);
     let project = &app.session.project;
     seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
+        let graphic = project.item(it.item).is_some_and(|item| matches!(item.kind, ItemKind::Graphic { .. }));
+        if graphic && it.has_standard_effects() {
+            return rendered_near(app, it, p).then_some(it.id);
+        }
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
         let mt = it.effect_time_at(t);
         let m = filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), mt);
@@ -520,7 +524,8 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
         if !(0.0..=f64::from(size.0)).contains(&at.x) || !(0.0..=f64::from(size.1)).contains(&at.y) {
             return None;
         }
-        (pin_picture_at(&it.effects, mt, size, at) && crate::panels::graphics::shows_at(app, it, at, p)).then_some(it.id)
+        let shows = if graphic { layers_drawn_at(app, it, size, at) } else { pin_picture_at(&it.effects, mt, size, at) };
+        shows.then_some(it.id)
     })
 }
 

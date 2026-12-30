@@ -780,6 +780,15 @@ fn double_click_picks_the_top_picture_after_corner_pin() {
     }
 }
 
+/// The clips selected by a double click at `x, y` of the picture `pic` (0 to 1), with nothing selected before.
+fn double_click_at(d: &mut Driver, pic: [f64; 4], [x, y]: [f64; 2]) -> Vec<u64> {
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("effects.select", json!({"none": true}));
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
+    d.frames(20);
+    d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect()
+}
+
 /// A graphic's picture is its visible layers (#7364): a double click on the empty rest of its frame selects the Motion
 /// of the clip below, or nothing, and one on a shape selects the graphic's own Motion, also after Corner Pin moved it.
 #[test]
@@ -792,11 +801,8 @@ fn a_double_click_beside_a_graphics_layers_goes_through_it() {
     let pic = d.rect("program.picture");
     // Which of the two a double click leaves selected, with nothing selected before.
     let double_click = |d: &mut Driver, x: f64, y: f64| {
-        d.exec("timeline.select", json!({"clips": []}));
-        d.exec("effects.select", json!({"none": true}));
-        d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
-        d.frames(20);
-        d.harness.state().session.state.selection.iter().map(|clip| clip.0).filter(|clip| [graphic, video].contains(clip)).collect::<Vec<_>>()
+        let selected = double_click_at(d, pic, [x, y]).into_iter();
+        selected.filter(|clip| [graphic, video].contains(clip)).collect::<Vec<_>>()
     };
     assert_eq!(double_click(&mut d, 0.22, 0.22), [graphic], "on the shape");
     assert_eq!(double_click(&mut d, 0.75, 0.75), [video], "beside it");
@@ -855,6 +861,8 @@ fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
     let shadow = |softness: f64, only: bool| json!({"direction": 90.0, "distance": 960.0, "softness": softness, "opacity": 100.0, "only": only});
     let (on_shape, near_it, right, middle, corner) = ([0.25, 0.25], [0.335, 0.25], [0.75, 0.25], [0.5, 0.25], [0.9, 0.9]);
     let flip = ("horizontal_flip", json!({}));
+    // Squeezes the frame into its left half: the shape is then around x 0.125.
+    let pin = ("corner_pin", json!({"upper_right": [960.0, 0.0], "lower_right": [960.0, 1080.0]}));
     for (effects, on, beside) in [
         (vec![("gaussian_blur", json!({"blurriness": 100.0}))], near_it, right),
         (vec![flip.clone()], right, on_shape),
@@ -864,6 +872,8 @@ fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
         (vec![("drop_shadow", shadow(40.0, true))], right, on_shape),
         (vec![("drop_shadow", shadow(0.0, true)), flip], on_shape, right),
         (vec![("drop_shadow", json!({"distance": 960.0, "direction": 90.0, "opacity": 0.0}))], on_shape, right),
+        (vec![pin.clone(), ("horizontal_flip", json!({}))], [0.875, 0.25], [0.125, 0.25]),
+        (vec![pin, ("drop_shadow", shadow(0.0, false))], [0.625, 0.25], [0.375, 0.25]),
     ] {
         for (effect, params) in &effects {
             d.exec("effects.apply", json!({"clips": [graphic], "effect": effect}));
@@ -872,19 +882,19 @@ fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
             }
         }
         d.frames(3);
-        for ([x, y], expected) in [(on, graphic), (beside, video)] {
-            d.exec("timeline.select", json!({"clips": []}));
-            d.exec("effects.select", json!({"none": true}));
-            d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
-            d.frames(20);
-            let selected = &d.app().session.state.selection;
-            assert!(selected.contains(&ClipId(expected)), "{effects:?} at {x}, {y}: {selected:?}, not {expected}");
+        for (at, expected) in [(on, graphic), (beside, video)] {
+            let selected = double_click_at(&mut d, pic, at);
+            assert!(selected.contains(&expected), "{effects:?} at {at:?}: {selected:?}, not {expected}");
         }
         for (effect, _) in &effects {
             let index = d.app().session.active_sequence().unwrap().find_item(ClipId(graphic)).unwrap().1.effects.iter().position(|e| e.effect == *effect);
             d.exec("effects.remove", json!({"clip": graphic, "index": index}));
         }
     }
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "graphic_shape", "param": "opacity", "value": 3.0}));
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "horizontal_flip"}));
+    d.frames(3);
+    assert!(double_click_at(&mut d, pic, right).contains(&graphic), "on a faint shape");
 }
 
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the
