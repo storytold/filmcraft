@@ -136,14 +136,14 @@ pub struct Output {
 
 /// The caption path specified by the caller. Keep the file if only a remote preset identifies it.
 fn requested_sidecar(params: &Value) -> Option<PathBuf> {
-    let path = Path::new(params.get("path")?.as_str()?);
+    let path = filmcraft_engine::export_tools::expand_home(params.get("path")?.as_str()?);
     let kind = params.get("captionSidecar").or_else(|| params.pointer("/settings/captionSidecar"))?.as_str()?.to_ascii_lowercase();
     let ext = match kind.as_str() {
         "webvtt" => "vtt",
         "srt" | "vtt" | "scc" | "mcc" | "stl" | "ttml" | "dfxp" => &kind,
         _ => return None,
     };
-    Some(path.with_extension(ext))
+    Some(Path::new(&path).with_extension(ext))
 }
 
 /// What a started `file.exportMedia` writes, from its result: for an image sequence the name in
@@ -244,6 +244,8 @@ mod tests {
         out.path = "previews/clip.mov".into();
         assert!(!is_export_output("clip.vtt", &out));
         assert_eq!(requested_sidecar(&json!({"path": "renders/clip.mov"})), None);
+        let home = json!({"path": "~/clip.mp4", "captionSidecar": "srt"});
+        assert_eq!(requested_sidecar(&home), Some(PathBuf::from(filmcraft_engine::export_tools::expand_home("~/clip.srt"))));
     }
 
     #[test]
