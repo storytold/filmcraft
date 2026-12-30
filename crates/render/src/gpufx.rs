@@ -272,6 +272,80 @@ fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
     Resample { inv: Some(inv), rect: [x0 as u32, x1 as u32, y0.min(y1) as u32, y1 as u32], opacity }
 }
 
+/// Number of evenly spaced shutter samples used by Transform motion blur.
+pub(crate) const TRANSFORM_BLUR_SAMPLES: usize = 7;
+
+/// Shutter span in seconds when Transform enables its own motion-blur shutter override.
+pub(crate) fn transform_blur_span(e: &EffectInstance, cx: &FxCtx) -> Option<f64> {
+    if !crate::vfx::bv(e, "shutter_override") {
+        return None;
+    }
+    let angle = crate::vfx::fv(e, "shutter_angle", cx);
+    (angle.is_finite() && angle > 0.5).then(|| (angle as f64 / 360.0) / cx.frame_rate.max(1.0))
+}
+
+/// Evaluate Transform's affine matrix and opacity at `cx` for a `w`×`h` image.
+pub(crate) fn transform_matrix_opacity(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> (Affine, f32) {
+    let img = Image { w, h, px: Vec::new() };
+    let anchor = point(e, "anchor", cx, &img);
+    let pos = point(e, "position", cx, &img);
+    let sh = f(e, "scale_height", cx) as f64 / 100.0;
+    let sw = if b(e, "uniform_scale") { sh } else { f(e, "scale_width", cx) as f64 / 100.0 };
+    let rot = f(e, "rotation", cx) as f64;
+    let skew = (f(e, "skew", cx) as f64).to_radians().tan();
+    let skew_axis = f(e, "skew_axis", cx) as f64;
+    let op = f(e, "opacity", cx) / 100.0;
+    let sk = Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
+    let m = Affine::translate(pos.x, pos.y)
+        .then_apply(&Affine::rotate_deg(rot))
+        .then_apply(&sk)
+        .then_apply(&Affine::scale(sw, sh))
+        .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+    (m, op)
+}
+
+/// Context shifted by `dt` seconds inside a shutter interval.
+pub(crate) fn shift_ctx<'a>(cx: &FxCtx<'a>, dt: f64) -> FxCtx<'a> {
+    FxCtx {
+        t: cx.t + filmcraft_time::Tick::from_seconds_f64(dt),
+        px_scale: cx.px_scale,
+        mask_scale: cx.mask_scale,
+        seconds: cx.seconds + dt,
+        timecode: cx.timecode,
+        clip_name: cx.clip_name,
+        project: cx.project,
+        env: cx.env,
+        frame_rate: cx.frame_rate,
+        working: cx.working,
+    }
+}
+
+/// Whether all shutter samples produce the same Transform matrix and opacity (no motion blur).
+pub(crate) fn transform_is_static(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize, span: f64) -> bool {
+    let (m0, op0) = transform_matrix_opacity(e, cx, w, h);
+    let fin_m = |m: &Affine| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite());
+    if !fin_m(&m0) || !op0.is_finite() {
+        return false;
+    }
+    let same = |m: &Affine, op: f32| {
+        fin_m(m)
+            && op.is_finite()
+            && (m.a - m0.a).abs() <= 1e-6
+            && (m.b - m0.b).abs() <= 1e-6
+            && (m.c - m0.c).abs() <= 1e-6
+            && (m.d - m0.d).abs() <= 1e-6
+            && (m.e - m0.e).abs() <= 1e-6
+            && (m.f - m0.f).abs() <= 1e-6
+            && (op - op0).abs() <= 1e-6
+    };
+    (0..TRANSFORM_BLUR_SAMPLES).all(|i| {
+        let k = i as f64 / (TRANSFORM_BLUR_SAMPLES - 1) as f64 - 0.5;
+        let cx2 = shift_ctx(cx, k * span);
+        let (m, op) = transform_matrix_opacity(e, &cx2, w, h);
+        same(&m, op)
+    })
+}
+
 /// Whether `Image::transformed` would take its mip (downsample) path for `m` on a `w`×`h` image.
 fn minifies(m: &Affine, w: usize, h: usize) -> bool {
     let sx = (m.a * m.a + m.b * m.b).sqrt();
@@ -468,28 +542,15 @@ impl FxOp {
             }
             "transform" => {
                 // With its own shutter angle the CPU blurs the motion over seven samples
-                // (`vfx::distort::transform_fx`, under the same condition); the GPU op places one
-                // picture, so this stays on the CPU rather than losing the blur
-                if crate::vfx::bv(e, "shutter_override") && crate::vfx::fv(e, "shutter_angle", cx) > 0.5 {
+                // (`vfx::distort::transform_fx`, under the same condition); when every sample
+                // evaluates to the same matrix and opacity there is no blur to lose, so a static
+                // frame stays on the GPU.
+                if let Some(span) = transform_blur_span(e, cx)
+                    && !transform_is_static(e, cx, w, h, span)
+                {
                     return None;
                 }
-                let img = Image { w, h, px: Vec::new() };
-                let anchor = point(e, "anchor", cx, &img);
-                let pos = point(e, "position", cx, &img);
-                let sh = f(e, "scale_height", cx) as f64 / 100.0;
-                let sw = if b(e, "uniform_scale") { sh } else { f(e, "scale_width", cx) as f64 / 100.0 };
-                let rot = f(e, "rotation", cx) as f64;
-                let skew = (f(e, "skew", cx) as f64).to_radians().tan();
-                let skew_axis = f(e, "skew_axis", cx) as f64;
-                let op = f(e, "opacity", cx) / 100.0;
-                let sk = Affine::rotate_deg(skew_axis)
-                    .then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 })
-                    .then_apply(&Affine::rotate_deg(-skew_axis));
-                let m = Affine::translate(pos.x, pos.y)
-                    .then_apply(&Affine::rotate_deg(rot))
-                    .then_apply(&sk)
-                    .then_apply(&Affine::scale(sw, sh))
-                    .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+                let (m, op) = transform_matrix_opacity(e, cx, w, h);
                 if minifies(&m, w, h) {
                     // the CPU's mip path (`Image::transformed` with the forward map; `rect`
                     // u32::MAX marks it): CPU only
@@ -1272,15 +1333,15 @@ mod tests {
     }
 
     /// Transform with its own shutter angle blurs the motion on the CPU
-    /// (`vfx::distort::transform_fx`). The GPU op has no such blur, so that effect must leave
-    /// the GPU chain instead of silently losing its blur in the Program monitor and GPU exports.
+    /// (`vfx::distort::transform_fx`). Animated frames leave the GPU chain instead of losing
+    /// their blur, while static frames (including outside keyframes) stay on the GPU.
     #[test]
     fn transform_with_its_own_shutter_angle_stays_on_the_cpu() {
-        let cx = FxCtx {
-            t: Tick::ZERO,
+        let cx_at = |t: Tick| FxCtx {
+            t,
             px_scale: 1.0,
             mask_scale: 1.0,
-            seconds: 0.0,
+            seconds: t.seconds(),
             timecode: "",
             clip_name: "",
             project: None,
@@ -1288,16 +1349,24 @@ mod tests {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
         };
-        let on_gpu = |e: &EffectInstance| FxOp::eval(e, &cx, 64, 36).is_some_and(|op| op.gpu_ok());
+        let on_gpu = |e: &EffectInstance, t: Tick| FxOp::eval(e, &cx_at(t), 64, 36).is_some_and(|op| op.gpu_ok());
         let mut e = find_effect("transform").unwrap().instance();
         e.params.get_mut("position").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(40.0, 20.0));
-        assert!(on_gpu(&e), "a plain transform runs on the GPU");
+        assert!(on_gpu(&e, Tick::ZERO), "a plain transform runs on the GPU");
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(true);
-        assert!(!on_gpu(&e), "the default 180° shutter blurs the motion: CPU");
+        assert!(on_gpu(&e, Tick::ZERO), "a static transform with shutter override has no blur and stays on the GPU");
+        // Animate scale_height over the first second: inside the animation it leaves the GPU,
+        // and well past the last keyframe it returns to the GPU.
+        e.params.get_mut("scale_height").unwrap().keyframes = vec![
+            filmcraft_project::Keyframe::new(Tick::ZERO, ParamValue::Float(125.0)),
+            filmcraft_project::Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(100.0)),
+        ];
+        assert!(!on_gpu(&e, Tick::from_seconds_f64(0.5)), "an animated transform with shutter override blurs on the CPU");
+        assert!(on_gpu(&e, Tick::from_seconds_f64(2.0)), "past the keyframes the transform is static again and stays on the GPU");
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(0.0);
-        assert!(on_gpu(&e), "a closed shutter blurs nothing");
+        assert!(on_gpu(&e, Tick::from_seconds_f64(0.5)), "a closed shutter blurs nothing");
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
-        assert!(on_gpu(&e), "the angle counts only with the override");
+        assert!(on_gpu(&e, Tick::from_seconds_f64(0.5)), "the angle counts only with the override");
     }
 }

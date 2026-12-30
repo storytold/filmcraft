@@ -4,9 +4,7 @@ use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use super::{
-    Affine, FxCtx, Image, Tick, Vec2, affine_warp, blend_simple, bv, chv, clip_progress, cv, ease, fbm, fv, lin, noise1, offv, over, place, pv, smoothstep,
-};
+use super::{Affine, FxCtx, Image, Vec2, affine_warp, blend_simple, bv, chv, clip_progress, cv, ease, fbm, fv, lin, noise1, offv, over, place, pv, smoothstep};
 use crate::effects::{warp, warp_opt};
 
 /// 3×3 projective matrix, row-major, mapping (x, y, 1).
@@ -264,39 +262,15 @@ pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let fps = cx.frame_rate.max(1.0);
-    let angle = fv(e, "shutter_angle", cx);
-    let n = if bv(e, "shutter_override") && angle > 0.5 { 7 } else { 1 };
-    let span = (angle as f64 / 360.0) / fps;
+    let span = crate::gpufx::transform_blur_span(e, cx);
+    let n = match span {
+        Some(span) if !crate::gpufx::transform_is_static(e, cx, img.w, img.h, span) => crate::gpufx::TRANSFORM_BLUR_SAMPLES,
+        _ => 1,
+    };
+    let span = span.unwrap_or(0.0);
     motion_blurred(img, n, |im, k| {
-        let t = cx.t + Tick::from_seconds_f64(k * span);
-        let cx2 = FxCtx {
-            t,
-            px_scale: cx.px_scale,
-            mask_scale: cx.mask_scale,
-            seconds: cx.seconds + k * span,
-            timecode: cx.timecode,
-            clip_name: cx.clip_name,
-            project: cx.project,
-            env: cx.env,
-            frame_rate: cx.frame_rate,
-            working: cx.working,
-        };
-        let anchor = crate::effects::point(e, "anchor", &cx2, im);
-        let pos = crate::effects::point(e, "position", &cx2, im);
-        let sh = crate::effects::f(e, "scale_height", &cx2) as f64 / 100.0;
-        let sw = if crate::effects::b(e, "uniform_scale") { sh } else { crate::effects::f(e, "scale_width", &cx2) as f64 / 100.0 };
-        let rot = crate::effects::f(e, "rotation", &cx2) as f64;
-        let skew = (crate::effects::f(e, "skew", &cx2) as f64).to_radians().tan();
-        let skew_axis = crate::effects::f(e, "skew_axis", &cx2) as f64;
-        let op = crate::effects::f(e, "opacity", &cx2) / 100.0;
-        let sk =
-            Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
-        let m = Affine::translate(pos.x, pos.y)
-            .then_apply(&Affine::rotate_deg(rot))
-            .then_apply(&sk)
-            .then_apply(&Affine::scale(sw, sh))
-            .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+        let cx2 = crate::gpufx::shift_ctx(cx, k * span);
+        let (m, op) = crate::gpufx::transform_matrix_opacity(e, &cx2, im.w, im.h);
         affine_warp(im, &m);
         if op < 1.0 - 1e-5 {
             im.px.par_chunks_mut(4).for_each(|p| {
