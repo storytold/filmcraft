@@ -1,4 +1,4 @@
-//! Video transition definitions: the Effects-panel folders (85 transitions in 10 folders, plus
+//! Video transition definitions: the Effects-panel folders (86 transitions in 10 folders, plus
 //! the Legacy folder) and each transition's Effect Controls parameters.
 //!
 //! Transition parameters are not animatable (as in Premiere). Pixel implementations live in
@@ -225,6 +225,22 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         // ---- Grunge & Distort ----
         tr("chaos", "Chaos", GRUNGE, m, vec![amount(60.0), seed()]),
+        tr(
+            "distressed_overlap",
+            "Distressed Overlap",
+            GRUNGE,
+            m,
+            vec![
+                num("intensity", "Intensity", 100.0, 100.0, "%"),
+                num("overlap", "Overlap Duration", 75.0, 100.0, "%"),
+                num("outgoing_motion", "Outgoing Motion", 8.0, 100.0, "%"),
+                num("incoming_motion", "Incoming Motion", 12.0, 100.0, "%"),
+                num("wear", "Wear", 60.0, 100.0, "%"),
+                num("scratches", "Scratches", 40.0, 100.0, "%"),
+                num("flash", "Flash", 0.0, 100.0, "%"),
+                seed(),
+            ],
+        ),
         tr(
             "earthquake",
             "Earthquake",
@@ -604,8 +620,8 @@ mod tests {
     fn premiere_26_transition_tree() {
         let tree = video_transition_tree();
         let counts: Vec<usize> = tree.iter().map(|(_, v)| v.len()).collect();
-        assert_eq!(counts, vec![8, 11, 10, 8, 16, 8, 4, 2, 8, 10, 21], "{tree:?}");
-        assert_eq!(counts[..10].iter().sum::<usize>(), 85);
+        assert_eq!(counts, vec![8, 11, 11, 8, 16, 8, 4, 2, 8, 10, 21], "{tree:?}");
+        assert_eq!(counts[..10].iter().sum::<usize>(), 86);
         // every transition is in a known folder, ids and names are unique per kind
         let mut names = std::collections::HashSet::new();
         for d in crate::effect::effect_defs().iter().filter(|d| d.kind == EffectKind::VideoTransition) {

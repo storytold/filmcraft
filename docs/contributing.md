@@ -226,6 +226,14 @@ stream is cut into blocks (there are tests for this).
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
 
+**Distressed Overlap** in Grunge & Distort superimposes two moving shots under
+procedural wear and scratches. Grunge keeps its seeded patch wipe. To hold the
+outgoing shot still and move the incoming shot up, use
+`sequence.applyVideoTransition {"effect":"distressed_overlap","params":{"outgoing_motion":0,"incoming_motion":15}}`.
+Overlap Duration sets the share of the transition spent blending around the cut.
+Intensity at zero gives a plain dissolve. Wear, Scratches and Flash control the
+darkening, streaks and brief highlight separately.
+
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**
 to set 1–100 tiles across the frame. For example, pass
