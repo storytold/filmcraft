@@ -20,6 +20,11 @@ impl StftChannel {
         self.output.iter_mut().for_each(|v| *v = 0.0);
         self.pos = 0;
     }
+    /// The last frame's pending output, including the part of its first hop already read.
+    /// The pitch shifter restores the overlap here when it leaves a plain delay.
+    pub(super) fn pending_frame(&mut self) -> &mut [f32] {
+        &mut self.output
+    }
     /// Push one sample and pop one output sample. Every `hop` samples `frame` is called with the
     /// last `n` input samples and must write an `n`-sample (windowed) frame that is overlap-added.
     #[inline]
