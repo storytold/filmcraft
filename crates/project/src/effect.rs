@@ -299,6 +299,9 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            ("fold_motion", "timing") => &ParamValue::Choice(0),
+            ("fold_motion", "perspective") => &ParamValue::Float(50.0),
+            ("fold_motion", "motion_blur") => &ParamValue::Float(0.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
