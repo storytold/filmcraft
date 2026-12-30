@@ -1,9 +1,12 @@
 //! Distort and Transform effects (geometry).
 
+use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use super::*;
+use super::{
+    Affine, FxCtx, Image, Tick, Vec2, affine_warp, blend_simple, bv, chv, clip_progress, cv, ease, fbm, fv, lin, noise1, offv, over, place, pv, smoothstep,
+};
 use crate::effects::{warp, warp_opt};
 
 /// 3×3 projective matrix, row-major, mapping (x, y, 1).
@@ -44,19 +47,44 @@ pub(crate) fn h_apply(m: &H3, x: f64, y: f64) -> Option<(f64, f64)> {
     Some(((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
 }
 
+/// The map from the pinned picture back to the unit square. An identity pin or a singular matrix
+/// returns `None` and skips the warp. A non-finite inverse produces no samples.
+fn corner_pin_inverse(q: [Vec2; 4], w: f64, h: f64) -> Option<H3> {
+    let ident = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
+    if q.iter().zip(&ident).all(|(a, b)| (*a - *b).length() < 1e-6) {
+        return None;
+    }
+    h_inverse(&square_to_quad(q))
+}
+
+/// Maps an output point to the source sample, allowing the renderer's tolerance at the pin edges.
+fn corner_pin_sample(inv: &H3, x: f64, y: f64, w: f64, h: f64) -> Option<(f64, f64)> {
+    let (u, v) = h_apply(inv, x, y)?;
+    let edge = -1e-3..=1.0 + 1e-3;
+    (edge.contains(&u) && edge.contains(&v)).then_some((u * w, v * h))
+}
+
+/// The source point Corner Pin draws at `at`, within the clip's own bounds. The pins go from upper
+/// left clockwise. Identity and degenerate pins that skip the warp leave the point in place.
+/// Degenerate pins that clear the layer return `None`, as do points outside the drawn picture.
+pub fn corner_pin_source(pins: [Vec2; 4], size: (u32, u32), at: Vec2) -> Option<Vec2> {
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    if !(0.0..w).contains(&at.x) || !(0.0..h).contains(&at.y) {
+        return None;
+    }
+    let Some(inv) = corner_pin_inverse(pins, w, h) else { return Some(at) };
+    let (x, y) = corner_pin_sample(&inv, at.x, at.y, w, h)?;
+    // A bilinear sample at least half a pixel past the source is transparent.
+    let (sx, sy) = (x as f32 - 0.5, y as f32 - 0.5);
+    (sx > -1.0 && sx < w as f32 && sy > -1.0 && sy < h as f32).then_some(Vec2::new(x, y))
+}
+
 /// Corner Pin: the layer's corners moved to four points (a projective warp).
 pub fn corner_pin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (w, h) = (img.w as f64, img.h as f64);
     let q = [pv(e, "upper_left", cx, img), pv(e, "upper_right", cx, img), pv(e, "lower_right", cx, img), pv(e, "lower_left", cx, img)];
-    let ident = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
-    if q.iter().zip(&ident).all(|(a, b)| (*a - *b).length() < 1e-6) {
-        return;
-    }
-    let Some(inv) = h_inverse(&square_to_quad(q)) else { return };
-    warp_opt(img, |x, y| {
-        let (u, v) = h_apply(&inv, x, y)?;
-        (u >= -1e-3 && v >= -1e-3 && u <= 1.0 + 1e-3 && v <= 1.0 + 1e-3).then_some((u * w, v * h))
-    });
+    let Some(inv) = corner_pin_inverse(q, w, h) else { return };
+    warp_opt(img, |x, y| corner_pin_sample(&inv, x, y, w, h));
 }
 
 /// Magnify (and Magnify (Legacy)): a circular or square loupe.
@@ -179,6 +207,9 @@ pub fn turbulent_displace(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 /// 3D Rotate: rotates the layer about its centre in 3-D (X, then Y, then Z) with perspective.
 pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (ax, ay, az) = ((fv(e, "rot_x", cx) as f64).to_radians(), (fv(e, "rot_y", cx) as f64).to_radians(), (fv(e, "rot_z", cx) as f64).to_radians());
+    // As in the reference (#6331), a positive X tilts the top edge away and a positive Y the right
+    // edge; instances saved before that keep the opposite tilt.
+    let (ax, ay) = if bv(e, filmcraft_project::effect::REFERENCE_SIGN) { (-ax, -ay) } else { (ax, ay) };
     let z = fv(e, "z", cx) as f64 * cx.px_scale as f64;
     if ax.abs() < 1e-9 && ay.abs() < 1e-9 && az.abs() < 1e-9 && z.abs() < 1e-9 {
         return;
@@ -242,6 +273,7 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         let cx2 = FxCtx {
             t,
             px_scale: cx.px_scale,
+            mask_scale: cx.mask_scale,
             seconds: cx.seconds + k * span,
             timecode: cx.timecode,
             clip_name: cx.clip_name,
@@ -531,35 +563,84 @@ pub fn auto_align(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     affine_warp(img, &Affine::translate(dx.round(), dy.round()));
 }
 
-/// Mosaic (and Mosaic (Legacy)): solid blocks; Softness blends towards a smooth interpolation of
-/// the block colours.
+/// Mosaic (and Mosaic (Legacy)): solid blocks, each the average of its pixels' sRGB-encoded
+/// colours, or with Sharp Colors the colour at the block's centre; Softness blends towards a
+/// smooth interpolation of the block colours.
 pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bx = fv(e, "horizontal", cx).max(1.0) as usize;
     let by = fv(e, "vertical", cx).max(1.0) as usize;
     let soft = (fv(e, "softness", cx) / 100.0).clamp(0.0, 1.0);
     let (w, h) = (img.w, img.h);
+    if w == 0 || h == 0 {
+        return;
+    }
     let bw = (w as f32 / bx as f32).max(1.0);
     let bh = (h as f32 / by as f32).max(1.0);
     let (nx, ny) = ((w as f32 / bw).ceil() as usize, (h as f32 / bh).ceil() as usize);
     let mut small = Image::new(nx.max(1), ny.max(1));
-    for j in 0..small.h {
-        for i in 0..small.w {
-            let p = img.sample_bilinear_clamped((i as f32 + 0.5) * bw, (j as f32 + 0.5) * bh);
-            let k = (j * small.w + i) * 4;
-            small.px[k..k + 4].copy_from_slice(&p);
+    let (sw, sh) = (small.w, small.h);
+    // tile index as in the original Mosaic (pixel x belongs to tile floor(x / bw))
+    let tile_x = |x: usize| ((x as f32 / bw) as usize).min(sw - 1);
+    let tile_y = |y: usize| ((y as f32 / bh) as usize).min(sh - 1);
+    let centre = |i: usize, j: usize| img.sample_bilinear_clamped((i as f32 + 0.5) * bw, (j as f32 + 0.5) * bh);
+    if bv(e, "sharp") {
+        for j in 0..sh {
+            for i in 0..sw {
+                let k = (j * sw + i) * 4;
+                small.px[k..k + 4].copy_from_slice(&centre(i, j));
+            }
         }
+    } else {
+        // the mean of the block's sRGB-encoded colours, weighted by alpha, and its mean alpha. The
+        // pixels are encoded in parallel, then summed in one pass: the pixel rows of a tile row are
+        // contiguous, so each tile row sums its own rows in order.
+        let encoded: Vec<[f32; 4]> = img
+            .px
+            .as_chunks::<4>()
+            .0
+            .par_iter()
+            .map(|p| {
+                let c = Image::unpremul(*p);
+                [linear_to_srgb(c[0]) * p[3], linear_to_srgb(c[1]) * p[3], linear_to_srgb(c[2]) * p[3], p[3]]
+            })
+            .collect();
+        let tx: Vec<usize> = (0..w).map(tile_x).collect();
+        let ty: Vec<usize> = (0..h).map(tile_y).collect();
+        small.px.par_chunks_mut(sw * 4).enumerate().for_each(|(j, out)| {
+            let rows = ty.partition_point(|&t| t < j)..ty.partition_point(|&t| t <= j);
+            let mut sum = vec![[0.0f64; 4]; sw];
+            let mut count = vec![0u64; sw];
+            for row in encoded.chunks_exact(w).take(rows.end).skip(rows.start) {
+                for (&i, p) in tx.iter().zip(row) {
+                    if let (Some(s), Some(n)) = (sum.get_mut(i), count.get_mut(i)) {
+                        *n += 1;
+                        s.iter_mut().zip(p).for_each(|(s, &v)| *s += f64::from(v));
+                    }
+                }
+            }
+            for (i, ((o, s), &n)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&sum).zip(&count).enumerate() {
+                *o = if n == 0 {
+                    // a float-rounded extra tile holds no pixels: its centre sample keeps Softness smooth
+                    centre(i, j)
+                } else if s[3] <= 1e-12 {
+                    [0.0; 4]
+                } else {
+                    let a = (s[3] / n as f64) as f32;
+                    let c = [0, 1, 2].map(|k| srgb_to_linear((s[k] / s[3]) as f32) * a);
+                    [c[0], c[1], c[2], a]
+                };
+            }
+        });
     }
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let (u, v) = ((x as f32 + 0.5) / bw, (y as f32 + 0.5) / bh);
-            // tile index as in the original Mosaic (pixel x belongs to tile floor(x / bw))
-            let (ti, tj) = ((x as f32 / bw) as usize, (y as f32 / bh) as usize);
-            let sharp = small.get(ti.min(small.w - 1), tj.min(small.h - 1));
+            let tile = small.get(tile_x(x), tile_y(y));
             let p = if soft > 0.0 {
                 let sm = small.sample_bilinear_clamped(u, v);
-                [0, 1, 2, 3].map(|k| sharp[k] + (sm[k] - sharp[k]) * soft)
+                [0, 1, 2, 3].map(|k| tile[k] + (sm[k] - tile[k]) * soft)
             } else {
-                sharp
+                tile
             };
             row[x * 4..x * 4 + 4].copy_from_slice(&p);
         }
