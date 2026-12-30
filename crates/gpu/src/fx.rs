@@ -267,8 +267,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                     }
                 }
                 Soft::Boxes { rx, ry } => {
-                    boxes(rx, false, true, &mut out);
-                    boxes(ry, true, true, &mut out);
+                    boxes(rx, w, false, true, &mut out);
+                    boxes(ry, h, true, true, &mut out);
                 }
             }
             for s in &mut out[first..] {
