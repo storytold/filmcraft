@@ -514,6 +514,49 @@ mod tests {
         assert!(fx.analysis.is_none());
     }
 
+    /// Cursor events stored on the Cursor Effects effect survive a save and reopen at the same
+    /// schema version (an optional field needs no schema step); a file without them still opens.
+    #[test]
+    fn cursor_track_round_trips_without_a_schema_step() {
+        use filmcraft_project::{CursorEvent, CursorTrack, ItemKind, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        let mut p = Project::new("Cursor");
+        let rate = FrameRate::FPS_25;
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
+        let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
+        let mut fx = filmcraft_project::find_effect("cursor_effects").expect("Cursor Effects is a built-in effect").instance();
+        let track = CursorTrack::from_events(&[
+            CursorEvent { time: 10, kind: "move".into(), x: 0.25, y: 0.5 },
+            CursorEvent { time: 20, kind: "down".into(), x: 0.3, y: 0.6 },
+        ]);
+        fx.cursor = Some(Box::new(track.clone()));
+        item.effects.push(fx);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let bytes = encode(&p, false);
+        let loaded = decode(&bytes).expect("a project with cursor events opens");
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert!(!loaded.migrated());
+        let fx = loaded.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "cursor_effects").unwrap();
+        assert_eq!(fx.cursor.as_deref(), Some(&track));
+        let mut doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(serde_json::to_string(&doc).unwrap().contains("\"cursor\""), "cursor events are written with the effect");
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(o) => {
+                    o.remove("cursor");
+                    o.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut doc);
+        let older = decode(&serde_json::to_vec(&doc).unwrap()).expect("a file without cursor events opens");
+        let fx = older.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "cursor_effects").unwrap();
+        assert!(fx.cursor.is_none());
+    }
+
     #[test]
     fn roundtrip_current() {
         let p = Project::new("Round Trip");

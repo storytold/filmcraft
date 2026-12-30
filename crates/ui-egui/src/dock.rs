@@ -24,6 +24,7 @@ pub enum PanelKind {
     Metadata,
     Program,
     Timeline,
+    Capture,
     Tools,
     AudioMeters,
     AudioTrackMixer,
@@ -46,7 +47,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 30] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -60,6 +61,7 @@ impl PanelKind {
         PanelKind::Metadata,
         PanelKind::Program,
         PanelKind::Timeline,
+        PanelKind::Capture,
         PanelKind::Tools,
         PanelKind::AudioMeters,
         PanelKind::AudioTrackMixer,
@@ -96,6 +98,7 @@ impl PanelKind {
             PanelKind::Metadata => "Metadata",
             PanelKind::Program => "Program",
             PanelKind::Timeline => "Timeline",
+            PanelKind::Capture => "Capture",
             PanelKind::Tools => "Tools",
             PanelKind::AudioMeters => "Audio Meters",
             PanelKind::AudioTrackMixer => "Audio Track Mixer",
@@ -181,8 +184,8 @@ pub fn display_name(name: &str) -> &str {
     filmcraft_engine::shortcuts::panel_label(name)
 }
 
-pub const WORKSPACES: [&str; 11] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Vertical", "Learning", "Review", "All Panels"];
+pub const WORKSPACES: [&str; 12] =
+    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Capture", "Vertical", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -898,6 +901,9 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             tabs(&[Program], 0),
         ),
+        // Capture: screen recording over the timeline, with the capture panel across the top
+        // (the Program monitor is a tab beside it for checking the sequence while recording).
+        "Capture" => vsplit(Ratio(0.58), tabs(&[Capture, Program], 0), bottom_editing()),
         "All Panels" => vsplit(
             Ratio(0.5),
             hsplit(

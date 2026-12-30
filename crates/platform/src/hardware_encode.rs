@@ -171,7 +171,7 @@ fn open_with(config: VtConfig, rgba: impl FnOnce(VtConfig) -> Result<VtEncoder, 
 }
 
 /// The `hvcC` configuration of an HEVC stream: VideoToolbox's own record when it wrote one.
-fn hevc_config(p: &ParamSets) -> Result<HevcConfig, String> {
+pub(crate) fn hevc_config(p: &ParamSets) -> Result<HevcConfig, String> {
     let record = p.hvcc.as_deref().ok_or("VideoToolbox wrote no hvcC record for the stream")?;
     let cfg = HevcConfig::parse(record).map_err(|e| format!("unreadable hvcC record: {e}"))?;
     if cfg.vps().is_empty() || cfg.sps().is_empty() || cfg.pps().is_empty() || cfg.length_size != 4 {

@@ -439,6 +439,18 @@ fn no_such_channel(name: &str, n: usize) -> String {
     format!("{name} has {n} audio channel{} (channels count from 0)", if n == 1 { "" } else { "s" })
 }
 
+/// Reads a media item's mono 16 kHz audio over `range` (used by silence detection and the
+/// assisted capture edit; not for transcription, which reads through its cache).
+pub(crate) fn read_mono_audio(s: &Session, item: ItemId, range: TimeRange) -> Result<(Vec<f32>, Tick)> {
+    let src =
+        audio_source(s, item, Channel::Mix, &[range]).map_err(EngineError::Other)?.ok_or_else(|| EngineError::Other("the media item has no audio".into()))?;
+    read_audio(&src, range, Channel::Mix, &|| false).map_err(|e| match e {
+        RangeError::Read(m) => EngineError::Other(m),
+        RangeError::Speech(e) => EngineError::Other(e.to_string()),
+        RangeError::Stopped => EngineError::Other("the audio read was stopped".into()),
+    })
+}
+
 /// Mono 16 kHz audio of `channel` over the media range `range` of a checked source, read in
 /// pieces, and the media time of its first sample. `Err` when a read fails or was deferred.
 fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn() -> bool) -> std::result::Result<(Vec<f32>, Tick), RangeError> {

@@ -75,6 +75,7 @@ remain in effect; implementation differences are not exceptions to those rules.
 | 64-bit Linux | [`nvenc::gpu`](../../crates/platform/src/nvenc/gpu.rs) | Vulkan device creation with external memory and semaphores, and CUDA import of the exported buffer for NVENC's GPU input. |
 | Linux | [`driver_order`](../../crates/platform/src/driver_order.rs) | Loads `libcuda.so.1` and calls `cuInit` once per process, after the VA-API driver, so NVIDIA's two drivers never start at the same time. |
 | macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
+| macOS | [`active_app`](../../crates/platform/src/active_app.rs) | Reads the frontmost normal window title from `CGWindowListCopyWindowInfo` for capture scene triggers (window metadata only; no pixels or input). |
 
 The media allowances are on module declarations in
 [`lib.rs`](../../crates/platform/src/lib.rs) and the backend module files

@@ -3806,3 +3806,67 @@
 	bin must be a Project bin id, not {value}	La bandeja debe ser un id de bandeja del proyecto, no {value}
 	The clip's effects changed while the LUT was chosen; the LUT was not set.	Los efectos del clip cambiaron mientras se elegía la LUT; la LUT no se aplicó.
 	Eyedropper: the clip's effects changed; arm it again	Cuentagotas: los efectos del clip cambiaron; vuelva a activarlo
+
+# Capture panel
+	Capture preview	Vista previa de la captura
+	Capture settings	Ajustes de captura
+	Start recording	Iniciar grabación
+	Pause	Pausa
+	Resume	Reanudar
+	Frame rate	Fotogramas por segundo
+	Capture failed: {error}	Error de captura: {error}
+	Last take: {name} · {seconds} s	Última toma: {name} · {seconds} s
+	Capture saved: {seconds} s, {frames} frames	Captura guardada: {seconds} s, {frames} fotogramas
+	No screen picture yet: allow Screen Recording in System Settings.	Aún no hay imagen: permita la grabación de pantalla en Ajustes del Sistema.
+	Preparing the preview…	Preparando la vista previa…
+	Resolution	Resolución
+	Recording	Grabación
+	Paused	En pausa
+	Starting in {seconds}…	Comenzando en {seconds}…
+	Recording in progress: settings are locked until the take stops.	Grabación en curso: los ajustes están bloqueados hasta que termine la toma.
+	Pause, Mark or Stop from the transport bar; switch scenes here or from the Scenes list.	Pausa, Marca o Detén desde la barra de transporte; cambia de escena aquí o desde la lista de escenas.
+	{count} check(s) need attention	{count} comprobación(es) requieren atención
+	Open the setting to fix this warning	Abrir el ajuste para corregir esta advertencia
+	Setup	Configuración
+	Layer	Capa
+	Camera	Cámara
+	Source & region	Fuente y región
+	Timeline placement	Ubicación en la línea de tiempo
+	Cursor effects	Efectos de cursor
+	Encoding	Codificación
+	Assisted edit	Edición asistida
+	Recording shortcuts	Atajos de grabación
+	Capture presets	Ajustes preestablecidos de captura
+	Trim & take	Recorte y toma
+	Overlays & annotations	Superposiciones y anotaciones
+	Overlays	Superposiciones
+	Annotations	Anotaciones
+	Layout templates	Plantillas de diseño
+	Retouch audio	Retocar audio
+	Take review	Revisión de la toma
+	Take	Toma
+	Apply trim	Aplicar recorte
+	Export GIF	Exportar GIF
+	Save thumbnail	Guardar miniatura
+	Set poster thumbnail	Definir miniatura de póster
+	Reset trim fields	Restablecer campos de recorte
+	Trim in (s)	Inicio del recorte (s)
+	Trim out (s)	Fin del recorte (s)
+	No microphone	Sin micrófono
+	Capture source	Fuente de captura
+	Region	Región
+	Select region	Seleccionar región
+	Countdown	Cuenta atrás
+	Microphone	Micrófono
+	Take preview	Vista previa de la toma
+	Take filmstrip	Tira de miniaturas de la toma
+	Add privacy blur	Añadir desenfoque de privacidad
+	Add spotlight	Añadir foco
+	Rounded frame	Marco redondeado
+	Remove overlay	Eliminar superposición
+	Remove annotation	Eliminar anotación
+	Layout name	Nombre del diseño
+	Save layout	Guardar diseño
+	Reduce noise	Reducir ruido
+	Normalize levels	Normalizar niveles
+	Duck music under capture	Bajar la música bajo la captura

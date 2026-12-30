@@ -721,6 +721,7 @@ pub(crate) fn pending_for_test(
                 essential: false,
                 layer: None,
                 analysis: None,
+                cursor: None,
             }
         });
     s.stabilizer_jobs.push(PendingStabilizer {

@@ -34,6 +34,7 @@ mod audio_in;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+mod capture_backend;
 mod control_server;
 #[cfg(target_os = "linux")]
 mod dev_icon;
@@ -644,6 +645,8 @@ fn app_creator(
         }
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
+        // the Capture workspace's screen recording reads the main display through CoreGraphics
+        capture_backend::install(&mut session);
         let launch_files = os_requests.launch_files(&cc.egui_ctx);
         // a window that takes control input only takes no files from outside
         if !control_input_only {

@@ -3789,3 +3789,67 @@
 	{added} added to the export queue	{added} ajoutés à la file d'attente d'exportation
 	{added} added to the export queue, {skipped} skipped: {details}	{added} ajoutés à la file d'attente d'exportation, {skipped} ignorés : {details}
 	bin must be a Project bin id, not {value}	Le chutier doit être un identifiant de chutier du projet, et non {value}
+
+# Capture panel
+	Capture preview	Aperçu de la capture
+	Capture settings	Réglages de capture
+	Start recording	Démarrer l'enregistrement
+	Pause	Pause
+	Resume	Reprendre
+	Frame rate	Cadence
+	Capture failed: {error}	Échec de la capture : {error}
+	Last take: {name} · {seconds} s	Dernière prise : {name} · {seconds} s
+	Capture saved: {seconds} s, {frames} frames	Capture enregistrée : {seconds} s, {frames} images
+	No screen picture yet: allow Screen Recording in System Settings.	Pas encore d'image : autorisez l'enregistrement de l'écran dans Réglages Système.
+	Preparing the preview…	Préparation de l'aperçu…
+	Resolution	Résolution
+	Recording	Enregistrement
+	Paused	En pause
+	Starting in {seconds}…	Démarrage dans {seconds}…
+	Recording in progress: settings are locked until the take stops.	Enregistrement en cours : les réglages sont verrouillés jusqu’à la fin de la prise.
+	Pause, Mark or Stop from the transport bar; switch scenes here or from the Scenes list.	Mettez en pause, marquez ou arrêtez depuis la barre de transport ; changez de scène ici ou depuis la liste Scenes.
+	{count} check(s) need attention	{count} vérification(s) à corriger
+	Open the setting to fix this warning	Ouvrir le réglage pour corriger cet avertissement
+	Setup	Configuration
+	Layer	Calque
+	Camera	Caméra
+	Source & region	Source et zone
+	Timeline placement	Placement sur la timeline
+	Cursor effects	Effets de curseur
+	Encoding	Encodage
+	Assisted edit	Montage assisté
+	Recording shortcuts	Raccourcis d’enregistrement
+	Capture presets	Préréglages de capture
+	Trim & take	Découpe et prise
+	Overlays & annotations	Incrustations et annotations
+	Overlays	Incrustations
+	Annotations	Annotations
+	Layout templates	Modèles de mise en page
+	Retouch audio	Retoucher l’audio
+	Take review	Révision de la prise
+	Take	Prise
+	Apply trim	Appliquer la découpe
+	Export GIF	Exporter en GIF
+	Save thumbnail	Enregistrer la miniature
+	Set poster thumbnail	Définir la miniature d’affiche
+	Reset trim fields	Réinitialiser les champs de découpe
+	Trim in (s)	Début de découpe (s)
+	Trim out (s)	Fin de découpe (s)
+	No microphone	Aucun microphone
+	Capture source	Source de capture
+	Region	Zone
+	Select region	Sélectionner une zone
+	Countdown	Compte à rebours
+	Microphone	Microphone
+	Take preview	Aperçu de la prise
+	Take filmstrip	Bande de vignettes de la prise
+	Add privacy blur	Ajouter un flou de confidentialité
+	Add spotlight	Ajouter un projecteur
+	Rounded frame	Cadre arrondi
+	Remove overlay	Supprimer l’incrustation
+	Remove annotation	Supprimer l’annotation
+	Layout name	Nom de la mise en page
+	Save layout	Enregistrer la mise en page
+	Reduce noise	Réduire le bruit
+	Normalize levels	Normaliser les niveaux
+	Duck music under capture	Baisser la musique sous la capture

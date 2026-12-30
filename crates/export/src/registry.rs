@@ -140,6 +140,21 @@ pub(crate) fn audio_factories() -> &'static RwLock<Vec<AudioEncoderFactory>> {
     F.get_or_init(|| RwLock::new(vec![aac_factory]))
 }
 
+/// Open the first registered encoder factory that takes this format and settings (for capture
+/// recording, which encodes live frames rather than rendering a sequence).
+pub fn open_encoder(format: Format, width: u32, height: u32, rate: FrameRate, settings: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    let factories = video_factories().read().unwrap_or_else(PoisonError::into_inner).clone();
+    let mut first_failure = None;
+    for fac in factories {
+        match fac(format, width, height, rate, settings) {
+            Some(Ok(enc)) => return Some(Ok(enc)),
+            Some(Err(e)) if first_failure.is_none() => first_failure = Some(e),
+            _ => {}
+        }
+    }
+    first_failure.map(Err)
+}
+
 /// Register a video encoder factory (tried before the built-in ones and those registered earlier).
 /// Registering the same factory twice is harmless.
 pub fn register_encoder(f: EncoderFactory) {

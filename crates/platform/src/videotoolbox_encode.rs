@@ -751,6 +751,30 @@ impl VtEncoder {
         Ok((self.encode_picture(index, &buffer)?, copied))
     }
 
+    /// Submit an existing BGRA pixel buffer as picture number `index`, without copying its pixels
+    /// into a pool buffer (the capture pipeline's GPU-composited IOSurface-backed output).
+    pub fn encode_pixel_buffer(&mut self, index: u64, buffer: &CVImageBuffer) -> Result<Vec<VtPacket>, String> {
+        if self.input != VtInput::Bgra {
+            return Err("this session takes Y'CbCr planes, not BGRA pictures".into());
+        }
+        // SAFETY: reading immutable framework constants.
+        let (primaries_key, transfer_key, primaries, transfer): (&CFString, &CFString, &CFString, &CFString) = unsafe {
+            (
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferColorPrimaries_ITU_R_709_2,
+                kCVImageBufferTransferFunction_ITU_R_709_2,
+            )
+        };
+        // SAFETY: `buffer` is a live pixel buffer; the keys are framework constants and the values
+        // the CFStrings CoreVideo documents for them.
+        unsafe {
+            buffer.set_attachment(primaries_key, primaries.as_ref(), CVAttachmentMode::ShouldPropagate);
+            buffer.set_attachment(transfer_key, transfer.as_ref(), CVAttachmentMode::ShouldPropagate);
+        }
+        self.encode_picture(index, buffer)
+    }
+
     /// The format pictures go in as.
     pub fn input(&self) -> VtInput {
         self.input

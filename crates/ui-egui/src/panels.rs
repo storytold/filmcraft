@@ -6,6 +6,7 @@ mod attributes_dialog;
 pub mod audio_fx_editor;
 pub mod caption_export;
 pub mod caption_import;
+pub mod capture;
 pub(crate) mod chooser;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
@@ -187,6 +188,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
             }
         }
         PanelKind::Timeline => timeline::show(app, ui, rect),
+        PanelKind::Capture => capture::show(app, ui, rect),
         PanelKind::Project => project::show(app, ui, project::Panel::Main),
         PanelKind::Bin(n) => project::show(app, ui, project::Panel::Bin(n)),
         PanelKind::Tools => tools::show(app, ui),

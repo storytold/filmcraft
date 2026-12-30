@@ -96,6 +96,70 @@ pub fn burn_text(img: &mut Image, text: &str, family: &str, pos: Vec2, px: f32, 
     paint_mask(img, &m, x0, y0, [1.0, 1.0, 1.0, 1.0], 1.0);
 }
 
+/// One text burn-in callout: anchor `pos` (layer pixels), alignment (0 left, 1 centre, 2 right),
+/// text pixel size `px`, box style (0 box, 1 pill, 2 text only), opacity and sRGB straight colour.
+#[derive(Clone, Copy)]
+pub(crate) struct Callout<'a> {
+    pub text: &'a str,
+    pub family: &'a str,
+    pub pos: Vec2,
+    pub px: f32,
+    pub align: u32,
+    pub style: u32,
+    pub opacity: f32,
+    pub color: [f32; 4],
+}
+
+/// Draw a text callout described by `c`.
+pub(crate) fn burn_callout(img: &mut Image, c: Callout<'_>) {
+    let Callout { text, family, pos, px, align, style, opacity, color } = c;
+    if text.is_empty() || !pos.x.is_finite() || !pos.y.is_finite() || !px.is_finite() || px <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    let al = match align {
+        0 => Align::Left,
+        2 => Align::Right,
+        _ => Align::Center,
+    };
+    let st = TextStyle { family: family.into(), style: "SemiBold".into(), size: px, ..Default::default() };
+    let l = layout(text, &st, &ParagraphStyle { align: al, ..Default::default() });
+    let vm = filmcraft_text::fonts::face(filmcraft_text::resolve(family, "SemiBold").face).metrics(px);
+    let (bx, by) = (pos.x as f32, pos.y as f32 + vm.cap_height / 2.0);
+    let b = l.bounds;
+    const MAX_DEVICE_COORD: f32 = (1u32 << 29) as f32;
+    if ![bx + b[0], by + b[1], bx + b[2], by + b[3]].iter().all(|v| v.is_finite() && v.abs() < MAX_DEVICE_COORD) {
+        return;
+    }
+    let opacity = opacity.clamp(0.0, 1.0);
+    if style != 2 {
+        let pad = px * 0.28;
+        let (x0, y0, x1, y1) = (bx + b[0] - pad, by - vm.cap_height - pad, bx + b[2] + pad, by + vm.descent * 0.6 + pad);
+        let path =
+            if style == 1 { filmcraft_text::Path::round_rect(x0, y0, x1, y1, ((y1 - y0) * 0.5).max(0.0)) } else { filmcraft_text::Path::rect(x0, y0, x1, y1) };
+        if let Some(bb) = path.bounds() {
+            let rx0 = bb.0.floor() as i32;
+            let ry0 = bb.1.floor() as i32;
+            if let Some((w, h)) = bounded_raster_size(bb.2.ceil() - rx0 as f32, bb.3.ceil() - ry0 as f32) {
+                let m = filmcraft_text::raster::fill(&path, w, h, -rx0 as f32, -ry0 as f32);
+                paint_mask(img, &m, rx0, ry0, [0.0, 0.0, 0.0, 1.0], 0.72 * opacity);
+            }
+        }
+    }
+    let db = render::device_bounds(&l, &render::at(bx, by.round()));
+    let (rx0, ry0) = (f64::from(db[0]).floor() - 1.0, f64::from(db[1]).floor() - 1.0);
+    if bounded_raster_size((f64::from(db[2]).ceil() + 1.0 - rx0).max(1.0) as f32, (f64::from(db[3]).ceil() + 1.0 - ry0).max(1.0) as f32).is_none() {
+        return;
+    }
+    let (m, x0, y0) = render::rasterize(&l, &render::at(bx, by.round()));
+    let text_color = [
+        srgb_to_linear(color[0].clamp(0.0, 1.0)) * color[3].clamp(0.0, 1.0),
+        srgb_to_linear(color[1].clamp(0.0, 1.0)) * color[3].clamp(0.0, 1.0),
+        srgb_to_linear(color[2].clamp(0.0, 1.0)) * color[3].clamp(0.0, 1.0),
+        color[3].clamp(0.0, 1.0),
+    ];
+    paint_mask(img, &m, x0, y0, text_color, opacity);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

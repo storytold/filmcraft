@@ -34,12 +34,21 @@
 
 // Used by the Windows (and, for `biplanar`, Linux) decoders; compiled everywhere so their tests run
 // on every system.
+#[cfg_attr(target_os = "macos", allow(unsafe_code))]
+pub mod active_app;
 #[cfg(target_os = "windows")]
 pub mod amf;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
+#[cfg_attr(target_os = "macos", allow(unsafe_code))]
+pub mod camera_capture;
+pub mod camera_matte;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod capture_gpu;
+pub mod capture_support;
 pub mod display_color;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
@@ -56,6 +65,11 @@ pub mod nvdec;
 pub mod nvenc;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod qsv;
+#[cfg_attr(target_os = "macos", allow(unsafe_code))]
+pub mod screen_capture;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod system_audio;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;

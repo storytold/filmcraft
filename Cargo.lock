@@ -2125,10 +2125,13 @@ dependencies = [
  "craft-i18n",
  "craft-tracked",
  "craft-ui-macros",
+ "craft-win32",
  "craft-xml",
  "egui",
+ "global-hotkey",
  "serde",
  "serde_json",
+ "x11rb",
 ]
 
 [[package]]
@@ -4074,6 +4077,7 @@ dependencies = [
  "filmcraft-project",
  "filmcraft-text",
  "filmcraft-time",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4402,7 +4406,9 @@ name = "filmcraft-platform"
 version = "0.21.1"
 dependencies = [
  "ash",
+ "block2 0.6.2",
  "craft-video",
+ "dispatch2",
  "filmcraft-bitstream",
  "filmcraft-codecs",
  "filmcraft-color",
@@ -4420,11 +4426,16 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-av-foundation",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
  "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-screen-capture-kit",
  "objc2-video-toolbox",
  "pollster 1.0.1",
  "tempfile",
@@ -5158,6 +5169,23 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "global-hotkey"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adda8c76a5139df3bae0eb0413c2cd746f66594e0bb66231a4daa0be3172da70"
+dependencies = [
+ "crossbeam-channel",
+ "keyboard-types",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "once_cell",
+ "thiserror 2.0.21",
+ "windows-sys 0.59.0",
+ "x11rb",
+ "xkeysym",
+]
 
 [[package]]
 name = "glow"
@@ -6824,6 +6852,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-image 0.3.2",
+ "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-image-io",
@@ -7176,6 +7205,21 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "objc2-screen-capture-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

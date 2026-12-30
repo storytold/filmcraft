@@ -81,6 +81,97 @@ For `ui.click` and `ui.drag`, omitted or null counts/steps use the defaults. Out
 non-integer values return `{"ok": false, "error": "…"}` before queuing any pointer input.
 These limits also apply to the MCP bridge's `ui_click`, `ui_drag` and `ui_control` tools.
 
+**Screen capture.** The Capture workspace (`window.workspace.capture`) records a display, region or
+the synthetic test pattern, with optional audio, camera, cursor effects, segments and encoding, and
+opens a sequence with it: `capture.sources`, `capture.settings` (`source`, `width`, `height`, `fps`,
+`quality`, `autoSequence`, `region`, `microphone`, `systemAudio`, `micGain`, `systemGain`,
+`countdownSeconds`, `countdownSound`, `targetSequence`, `targetTrack`, `cursorVisible`, `cursorScale`, `clickHighlight`, `zoomMode`,
+`zoomFactor`, `zoomDuration`, `zoomActionKeys`, `cursorSmoothing`, `cursorIdleHide`, `keystrokeCallouts`, `keystrokeStyle`, `keystrokePosition`, `keystrokeSize`, `keystrokeOpacity`, `keystrokeShortcutsOnly`, `camera`, `cameraDevice`, `cameraWidth`, `cameraHeight`, `cameraQuality`, `cameraSize`, `cameraCorner`, `cameraMatte`, `cameraMatteBackground`, `cameraMatteBlur`, `cameraMatteFeather`, `segmentSeconds`, `codec`,
+`hardwareEncoding`, `gpuCompositing`, `bitrateKbps`, `assistCutSilences`, `assistSilenceSeconds`, `assistCaptions`,
+`assistCaptionStyle`, `assistHighlightColor`, `assistVertical`, `assistVerticalWidth`,
+`assistVerticalHeight`, `assistChapters`, `assistDenoise`, `assistDenoiseAmount`, `assistDenoiseOn`, `assistNormalize`), `capture.start` (same fields plus `dir`), `capture.pause`,
+`capture.resume`, `capture.stop` (`discard`), `capture.status`. With no host screen backend
+(headless sessions) `source: "synthetic"` records a generated test pattern. On macOS `capture.sources` lists displays (`screen:<id>`) and titled windows (`window:<id>`) that `source` accepts. `capture.status` reports
+`phase` (`idle`/`countdown`/`recording`/`paused`), `countdown`, `frames`, elapsed wall-clock time,
+`levels`, `audioTracks`, `camera`, `eventCount`, `keystrokes`, `markers`, `markerList`,
+`activeScene`/`sceneReason` (including automatic active-application switches), `matteAvailable` /
+`matteReason`, actual `codec`/`encoder`/`hardware`/`fallbackReason`,
+the active compositor (`pipeline`: `"gpu"` or `"cpu"`, with `pipelineReason` when a host GPU path
+could not start or failed during the take and the CPU fallback is used), load (`frameMs`, smoothed frame work in
+milliseconds; `droppedFrames`, target slots missed behind the cadence; `overload`, whether frame
+work exceeds the budget), the last take (`last`) and the recent finished takes newest first
+(`recent`, at most 8). Each take reports `path`, `frames`, `width`, `height`, `fps`, `duration`
+(ticks), `item`, `sequence`, `clip`, `audio`, `events` and the `settings` it was recorded with;
+answers do not claim features that could not start. `capture.shortcuts` / `.get`
+save the system-wide start/pauseResume/stop/discard chords. `capture.recoveries` (`dir`) lists
+interrupted takes from their recovery manifests (`partial` and `partialFrames` report an open
+segment) and `capture.recover` (`manifest`, `discard`) imports their complete segments and rebuilds
+the unfinished trailing segment from its journal. `capture.assist` runs the assisted edit on the active capture
+sequence, cutting pauses (`sequence.detectPauses`/`sequence.removePauses` with `minSeconds`,
+`keepSeconds`, `motionThreshold`, `audioThresholdDb`), cutting silences, cleaning audio
+(denoise/normalize), creating captions, adding chapter markers and a vertical sequence;
+`capture.vertical` (`width`, `height`) makes a vertical sequence from the active one directly.
+`sequence.detectSilence` and `sequence.removeSilence` (`minSeconds`, `thresholdDb`, `keepSeconds`)
+detect or ripple-delete silent spans in the active sequence's audio. `capture.scenes` reads the
+capture scenes and active scene (`{"scenes":[…],"activeScene":id,"usingDefaultScene":bool}`), or
+replaces them: `{"scenes":[scene],"activeScene":id}`. A scene is
+`{"id","name","background":[r,g,b,a],"layers":[{"id","name","visible","locked","source","transform":{"x","y","width","height","rotation"},"opacity","crop"}]}`
+(`locked` defaults to `false`);
+a layer source is `{"type":"capture","source":"screen:1"}` / `"window:12"` / `"synthetic"`,
+`{"type":"camera","device":"synthetic"}`, `{"type":"color","rgba":[r,g,b,a]}` or
+`{"type":"text","text":"…","size":0.7,"color":[r,g,b,a],"background":[r,g,b,a]?,"align":0|1|2,"bold":false,"shadow":true,"font":"Inter"}`
+(size is relative to the layer box height). An empty `scenes` list returns to the default scene
+built from the capture settings; invalid scenes and unknown active scene ids are refused, and
+scenes cannot be edited while recording. `capture.scene.activate` takes `scene` (id) or `delta`
+(+1 next, -1 previous, wrapping) and works while recording, switching the recorded picture on the
+next frame. `capture.shortcuts` also accepts `nextScene` and `previousScene`. With `autoSequence` on,
+`targetSequence` and `targetTrack` append the recording to an existing timeline's chosen video
+track at its end instead of creating a new sequence (the camera goes on the track above; audio
+reuses or adds tracks; assisted edit is skipped). Takes also expose `capture.overlay.list {clip?}`, `capture.overlay.add {clip?, kind:"privacy"|"spotlight"}`,
+`capture.overlay.set {clip?, effect, x?, y?, width?, height?, feather?, opacity?, dim?, strength?, style?, shape?}`,
+`capture.overlay.remove {clip?, effect}`, `capture.take.trim {clip?, inSeconds?, outSeconds?, ripple?}`
+(ripple trim of the take's aligned video, camera and audio clips in one undo step), timed tutorial
+annotations `capture.annotation.list {clip?}`, `capture.annotation.add {clip?, kind:"arrow"|"box"|
+"ellipse"|"text"|"step", x?, y?, width?, height?, start?, duration?, fade?, text?, color?,
+thickness?, fontSize?}`, `capture.annotation.set {clip?, id, …}` and `capture.annotation.remove
+{clip?, id}`, and `capture.marker {label?}` (queued while recording, returned as `markerCount` /
+`markerList` and converted into sequence markers at the clip start + take time on stop/recover).
+Capture presets persist in preferences: `capture.presets` lists them, `capture.preset.save {name,
+id?}` saves or replaces, `capture.preset.apply {id}` applies and `capture.preset.remove {id}`
+deletes; save/apply/remove are refused while recording. `capture.layouts` lists the built-in
+layouts (`screen-camera-corner`, `side-by-side`, `vertical-camera`, `clean-full-screen`) and user
+layouts; `capture.layout.save {name}` saves the active sequence's placement, `capture.layout.apply
+{layout|id, sequence?}` places and resizes the Screen/Camera clips in one undo step and
+`capture.layout.remove {id}` deletes a user layout (built-ins are kept). `capture.exportGif {clip?,
+inSeconds?, outSeconds?, fps?, width?, height?, path?, wait?}` starts a GIF export job through
+`file.exportMedia`; `capture.thumbnail {clip?, timeSeconds?, path?, width?, format?, setAsPoster?}`
+writes a PNG/JPEG still and optionally sets the media poster frame. `capture.audio.cleanup {clip?,
+denoise?, amount?, normalize?, on?, target?}` adds DeNoise and/or loudness normalization to the
+take's audio clips in one undo step; `capture.audio.duckMusic {clip?}` lowers overlapping
+Music/Ambience clips under the capture with `essentialSound.generateDucking`. `capture.camera.matte
+{clip?, mode?, color?, blur?, feather?, shrink?}` adds/updates the `camera_background` effect using
+the `<camera movie>.matte` sidecar; recording with `cameraMatte` requires a host matte backend and
+refuses with its reason otherwise. `capture.scenes` scenes accept optional `triggers:[{"app":str?,
+"windowTitleContains":str?}]` (at most 8, editable only while not recording) and the recorder
+switches scene automatically when the active application changes and matches a trigger.
+`capture.recovery.inspect {manifest}` reports each segment (`complete`, `partial`, `unreadable`,
+`recoverable`, frames, duration, reason) read-only; `capture.recover {manifest, segments?:[i],
+partial?:bool, discard?:bool}` recovers only the chosen segments (indices from `inspect`,
+0-based), skips the partial when `partial:false`, recalculates marker/cursor/key times and still
+does the import in one undo step. `capture.audio.cleanup` and the new assist steps are listed in
+`capture.assist` reports (`cleanup`). A finished take's Screen clip
+carries an editable `cursor_effects` effect with the recorded pointer and key events (`cursorVisible` (`cursorVisible`,
+`cursorScale`, `clickHighlight`, `zoomMode` — `off`, `click`, `follow`, `action` or `manual` —, `zoom_action_keys`,
+`zoomFactor`, `zoomDuration`, `cursor_smoothing`, `cursor_idle_hide`, `keystroke_callouts`, `keystroke_duration` as effect parameters),
+so `effects.setParam` changes the cursor, click highlight, zoom and keystroke callouts without re-encoding the movie.
+The cursor track is edited with `capture.cursor.track {clip?}` (events, keys, manual zooms and
+parameters), `capture.cursor.remove {clip?, at?|from?, to?, kinds?}` (kinds: `move`, `down`, `up`,
+`drag`, `key`, `zoom`), `capture.cursor.move {clip?, kind, from, to}`, `capture.cursor.smooth
+{clip?, amount}`, `capture.cursor.idleHide {clip?, seconds}`, `capture.cursor.zoom.add {clip?, at,
+x?, y?, factor?, duration?}` and `capture.cursor.zoom.remove {clip?, at}`; `clip` defaults to the
+Timeline selection, then the last capture clip, and times are clip-local seconds.
+See [capture.md](capture.md).
+
 **Timeline thumbnails.** `ui.set {timeline: {thumbnails}}` sets the Timeline wrench menu's Show Video
 Thumbnails: `off`, `head`, `headAndTail` or `continuous`.
 

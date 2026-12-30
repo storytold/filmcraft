@@ -99,6 +99,19 @@ impl Registry {
     }
 }
 
+/// Register a raw `ui.interact` response as a labelled button with automation key `id`: AccessKit
+/// activation (`ui.click {id}`) reaches the response, and `ui.elements` reports its rect, label and
+/// enabled state. Use this for interactive painted surfaces (filmstrip frames, markers, boxes).
+pub(crate) fn access_widget(response: &egui::Response, id: &str, label: &str) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label));
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_author_id(id.to_owned());
+        if node.label().is_none_or(|current| current.trim().is_empty()) {
+            node.set_label(label.to_owned());
+        }
+    });
+}
+
 /// An automation id over `rect` with no widget of its own (a painted mark, a region of a component): an access node
 /// that `ui.click {id}` and `ui.elements` find, as they find a widget's automation key.
 pub(crate) fn access_region(ui: &egui::Ui, id: &str, rect: Rect, label: &str) {

@@ -4,6 +4,7 @@ use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
+pub(crate) mod capture_hotkeys;
 pub(crate) mod control;
 mod files;
 mod frame;
@@ -164,6 +165,8 @@ impl FilmcraftApp {
             gpu: None,
             watched_render: None,
             steady_texts: Default::default(),
+            capture_hotkeys: None,
+            capture_hotkeys_synced: None,
             applied_prefs: None,
             hindi_pref_save_error: None,
             applied_ui_scale: None,
@@ -458,6 +461,7 @@ impl FilmcraftApp {
         self.theme.sync();
         appearance::save_accepted(self);
         self.drain_control(ctx);
+        self.poll_capture_hotkeys(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();

@@ -467,6 +467,10 @@ pub struct FilmcraftApp {
     watched_render: Option<(u64, Tick)>,
     /// Running jobs' texts in the export queue and the Progress panel as last shown.
     steady_texts: panels::SteadyTexts,
+    /// The system-wide Capture shortcuts currently registered (none while all are unset).
+    pub(crate) capture_hotkeys: Option<craft::keymap::global::GlobalHotkeys>,
+    /// The Capture shortcut settings last registered.
+    pub(crate) capture_hotkeys_synced: Option<filmcraft_engine::capture::CaptureShortcuts>,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
     /// A Hindi preference write failed after changing the in-memory value. Consumed on application.

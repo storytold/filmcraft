@@ -119,6 +119,13 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if !e.enabled || img.w == 0 || img.h == 0 {
         return;
     }
+    if e.effect == "cursor_effects" {
+        crate::cursor::apply(img, e, cx);
+        return;
+    }
+    if crate::capture_overlays::apply(img, e, cx) {
+        return;
+    }
     if crate::vfx::apply(img, e, cx) {
         return;
     }

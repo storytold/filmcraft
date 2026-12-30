@@ -74,6 +74,10 @@ pub trait FxEnv: Sync {
     fn source_size(&self) -> (u32, u32);
     /// Identity of the clip and its source range (cache key for analyses).
     fn clip_key(&self) -> u64;
+    /// The media file backing the clip, when it is a file on disk (camera matte sidecar lookup).
+    fn media_path(&self) -> Option<String> {
+        None
+    }
     /// Output pixels per full-resolution sequence pixel (the render's scale), the unit of
     /// [`Self::layer_to_output`].
     fn output_scale(&self) -> f64 {
@@ -203,6 +207,12 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn clip_key(&self) -> u64 {
         clip_key(self.item)
+    }
+    fn media_path(&self) -> Option<String> {
+        self.project.resolve_media(self.item.item).and_then(|(_, media, _)| match &media.media {
+            filmcraft_project::MediaRef::File { path } => Some(path.clone()),
+            filmcraft_project::MediaRef::Generator(_) => None,
+        })
     }
     fn output_scale(&self) -> f64 {
         f64::from(self.opts.scale)
@@ -611,4 +621,60 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::{FxEnv, Image};
+    use filmcraft_geom::Affine;
+    use filmcraft_project::EffectInstance;
+
+    pub(crate) struct TestEnv {
+        pub path: String,
+    }
+
+    impl FxEnv for TestEnv {
+        fn frame(&self, _dt: f64, _upto: &EffectInstance) -> Option<Image> {
+            None
+        }
+        fn source_frame(&self, _dt: f64, _scale: f32) -> Option<Image> {
+            None
+        }
+        fn track(&self, _index: usize) -> Option<Image> {
+            None
+        }
+        fn layer_to_output(&self) -> Affine {
+            Affine::translate(0.0, 0.0)
+        }
+        fn clip_seconds(&self) -> f64 {
+            10.0
+        }
+        fn clip_offset(&self) -> f64 {
+            0.0
+        }
+        fn frame_rate(&self) -> f64 {
+            30.0
+        }
+        fn media_timecode(&self) -> String {
+            String::new()
+        }
+        fn file_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_name(&self) -> String {
+            String::new()
+        }
+        fn sequence_size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn source_size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn clip_key(&self) -> u64 {
+            1
+        }
+        fn media_path(&self) -> Option<String> {
+            Some(self.path.clone())
+        }
+    }
 }

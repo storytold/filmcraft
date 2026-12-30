@@ -1204,3 +1204,58 @@ Test: `crates/ui-egui/tests/it/scrub_stop_ui.rs` — a press that only moves the
 stream, and a press while playing still stops the transport. `apps/filmcraft` (`audio::tests`) —
 the device default rate needs no configuration search.
 
+
+
+## Capture GPU pipeline (macOS)
+
+`cargo run --release -p filmcraft-platform --example capture_bench -- --seconds 3` drives the
+zero-copy capture pipeline on the main display (ScreenCaptureKit) with a composition matching the
+Capture panel's scene: full-canvas display layer, translucent colour band and a cached RGBA title
+strip (the example adds a camera layer when a camera device is connected). Options:
+`--width/--height/--fps` benchmark one custom profile, `--scenes 1080p30,1080p60,4K30` selects the
+profile list, `--codec h264|hevc` chooses the encoder, `--camera-device ID|none` chooses or
+disables the camera layer (an unknown device is refused with the available list),
+`--matte off|blur` requests the camera matte (the example prints clearly that the Vision
+segmentation pass is unavailable in this build rather than claiming a matte cost), and `--json`
+prints one JSON array with the measured fields for scripts. Without `--json` the example prints
+the available cameras and the per-stage mean timings. Per-stage times are the
+means reported by `capture_gpu::GpuCapturePipeline::last_timings`; work is the end-to-end time of
+`encode` (source lookup, Metal composition/wait, optional preview readback, VideoToolbox submit).
+Measured on macOS (Apple silicon) with a 3-second run per configuration, release build:
+
+| configuration | frames | dropped | work mean | p50 | p95 | max | GPU compose | VideoToolbox submit |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1080p30 (1920×1080) | 90 | 0 | 1.17 ms | 1.07 ms | 2.09 ms | 3.08 ms | 1.09 ms | 0.04 ms |
+| 1080p60 (1920×1080) | 180 | 0 | 1.84 ms | 1.49 ms | 3.37 ms | 5.02 ms | 1.73 ms | 0.05 ms |
+| 4K30 (3840×2160) | 90 | 0 | 3.61 ms | 3.22 ms | 5.93 ms | 7.30 ms | 3.36 ms | 0.11 ms |
+
+The measurement host had no camera device (`camera_capture::cameras()` and `system_profiler
+SPCameraDataType` returned none), so the camera layer was not exercised in that run; the example
+uses the same `CVPixelBuffer` → `CVMetalTextureCache` → Metal → IOSurface → VideoToolbox path for
+a connected camera. The earlier CPU 4K profile (synthetic source + colour band + text, dev profile)
+was about 73 ms/frame; the CPU compositor remains the fallback and its 1080p/4K performance is
+unchanged. The GPU path keeps source and output frames on IOSurface-backed CoreVideo buffers; the
+only CPU readback in the pipeline is the optional 640×360 preview (0.03–0.05 ms in the table).
+
+
+### Real-camera measurement checklist (open)
+
+The development host for the numbers above had no physical camera, so the camera path (capture,
+camera encoding, matte/blur, camera-overlay compositing) has **no measured numbers yet**; this
+section tracks what to run when a machine with a camera is available. Do not add invented camera
+numbers here.
+
+1. Build release (`cargo build --release -p filmcraft-platform --example capture_bench`) and list
+   cameras with `--seconds 1 --json`; grant Camera permission when macOS prompts.
+2. Run `cargo run --release -p filmcraft-platform --example capture_bench -- --seconds 5 --camera-device <id> --codec h264 --json`
+   (repeat with `hevc`, and with display profiles `1080p30`, `1080p60`, `4K30`). Record machine
+   model, OS version, average load, display and camera model.
+3. Check dropped frames, camera/display alignment (first/last sample time), camera file size and
+   duration, and per-stage work p50/p95/max. Copy the JSON and a summary table here.
+4. Camera matte: once a platform matte backend is linked, run `--matte blur --camera-device <id>`
+   and record matte pass cost and whether the GPU path fell back to CPU (`pipelineReason`).
+5. Manual checks in the Capture workspace: permission prompt, unplugging the camera mid-take gives
+   a clear error/clean stop, pause/resume, segment rotation (`segmentSeconds`), and recovery of an
+   unfinished camera segment/journal; record results here and in the issue/PR.
+6. Current automated coverage: synthetic camera and synthetic matte backend tests in
+   `filmcraft-engine`/`filmcraft-render`/`filmcraft-platform`; no physical device is required in CI.

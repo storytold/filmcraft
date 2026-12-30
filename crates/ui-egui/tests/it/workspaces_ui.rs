@@ -205,6 +205,7 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Assembly",
             "Audio",
             "Captions and Graphics",
+            "Capture",
             "Color",
             "Cutting",
             "Editing",

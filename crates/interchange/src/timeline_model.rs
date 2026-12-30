@@ -109,6 +109,7 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         essential: ext.get("essential").and_then(serde_json::Value::as_bool).unwrap_or(false),
         layer: ext.get("layer").and_then(|v| serde_json::from_value(v.clone()).ok()),
         analysis: ext.get("analysis").and_then(|v| serde_json::from_value(v.clone()).ok()),
+        cursor: ext.get("cursor").and_then(|v| serde_json::from_value(v.clone()).ok()),
     })
 }
 
@@ -1700,6 +1701,7 @@ mod tests {
             essential: false,
             layer: None,
             analysis: None,
+            cursor: None,
         };
         effect.post_fader = true;
         let mut param = film::Param::new(film::ParamValue::Curve(vec![[0.25, 0.75]]));

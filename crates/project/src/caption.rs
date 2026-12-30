@@ -70,6 +70,182 @@ pub enum CaptionAnchor {
     Bottom,
 }
 
+/// How an animated caption (one with a highlight colour) moves through its words as it plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptionAnimation {
+    /// The word being spoken is drawn in the highlight colour.
+    #[default]
+    Highlight,
+    /// The highlight sweeps through each line like a karaoke fill.
+    Karaoke,
+    /// The spoken word grows briefly and settles back.
+    Pop,
+    /// Words appear one by one as they are spoken; words not yet spoken are hidden.
+    Reveal,
+    /// The spoken word pulses in opacity.
+    Pulse,
+    /// The spoken word bounces up as it is spoken.
+    Bounce,
+    /// A rounded highlight-coloured pill sits behind the spoken word.
+    Pill,
+    /// Characters appear one by one, the newest in the highlight colour.
+    Typewriter,
+    /// The spoken word slides in from `animation_direction`, fading in.
+    Slide,
+    /// The spoken word grows while it is spoken.
+    Zoom,
+    /// The spoken word jitters horizontally and vertically.
+    Shake,
+    /// A soft halo in the highlight colour glows behind the spoken word.
+    Glow,
+    /// An underline grows beneath the spoken word.
+    Underline,
+    /// The spoken word rocks around its centre.
+    Spin,
+    /// The caption text cycles through the colour wheel along the line.
+    Rainbow,
+}
+
+impl CaptionAnimation {
+    pub const ALL: [CaptionAnimation; 15] = [
+        CaptionAnimation::Highlight,
+        CaptionAnimation::Karaoke,
+        CaptionAnimation::Pop,
+        CaptionAnimation::Reveal,
+        CaptionAnimation::Pulse,
+        CaptionAnimation::Bounce,
+        CaptionAnimation::Pill,
+        CaptionAnimation::Typewriter,
+        CaptionAnimation::Slide,
+        CaptionAnimation::Zoom,
+        CaptionAnimation::Shake,
+        CaptionAnimation::Glow,
+        CaptionAnimation::Underline,
+        CaptionAnimation::Spin,
+        CaptionAnimation::Rainbow,
+    ];
+
+    /// The name `captions.setStyle` takes and `captions.list` reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptionAnimation::Highlight => "highlight",
+            CaptionAnimation::Karaoke => "karaoke",
+            CaptionAnimation::Pop => "pop",
+            CaptionAnimation::Reveal => "reveal",
+            CaptionAnimation::Pulse => "pulse",
+            CaptionAnimation::Bounce => "bounce",
+            CaptionAnimation::Pill => "pill",
+            CaptionAnimation::Typewriter => "typewriter",
+            CaptionAnimation::Slide => "slide",
+            CaptionAnimation::Zoom => "zoom",
+            CaptionAnimation::Shake => "shake",
+            CaptionAnimation::Glow => "glow",
+            CaptionAnimation::Underline => "underline",
+            CaptionAnimation::Spin => "spin",
+            CaptionAnimation::Rainbow => "rainbow",
+        }
+    }
+
+    /// The name shown in the interface before translation.
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptionAnimation::Highlight => "Word highlight",
+            CaptionAnimation::Karaoke => "Karaoke",
+            CaptionAnimation::Pop => "Pop",
+            CaptionAnimation::Reveal => "Reveal",
+            CaptionAnimation::Pulse => "Pulse",
+            CaptionAnimation::Bounce => "Bounce",
+            CaptionAnimation::Pill => "Pill",
+            CaptionAnimation::Typewriter => "Typewriter",
+            CaptionAnimation::Slide => "Slide in",
+            CaptionAnimation::Zoom => "Zoom",
+            CaptionAnimation::Shake => "Shake",
+            CaptionAnimation::Glow => "Glow",
+            CaptionAnimation::Underline => "Animated underline",
+            CaptionAnimation::Spin => "Spin",
+            CaptionAnimation::Rainbow => "Rainbow",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<CaptionAnimation> {
+        let n = s.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
+        Self::ALL.iter().copied().find(|a| a.name() == n)
+    }
+}
+
+/// The side a sliding word enters from (or moves toward as an accent).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptionDirection {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl CaptionDirection {
+    pub const ALL: [CaptionDirection; 4] = [CaptionDirection::Bottom, CaptionDirection::Top, CaptionDirection::Left, CaptionDirection::Right];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptionDirection::Bottom => "bottom",
+            CaptionDirection::Top => "top",
+            CaptionDirection::Left => "left",
+            CaptionDirection::Right => "right",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptionDirection::Bottom => "From bottom",
+            CaptionDirection::Top => "From top",
+            CaptionDirection::Left => "From left",
+            CaptionDirection::Right => "From right",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<CaptionDirection> {
+        let n = s.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
+        Self::ALL.iter().copied().find(|d| n == d.name() || n.strip_prefix("from") == Some(d.name()))
+    }
+}
+
+/// Whether a word's animation runs across its whole spoken time or only as it enters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptionAnimationMode {
+    /// The animation plays over the word's whole duration.
+    #[default]
+    Continuous,
+    /// The animation plays during the word's first moments, then rests in its final pose.
+    Entry,
+}
+
+impl CaptionAnimationMode {
+    pub const ALL: [CaptionAnimationMode; 2] = [CaptionAnimationMode::Continuous, CaptionAnimationMode::Entry];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptionAnimationMode::Continuous => "continuous",
+            CaptionAnimationMode::Entry => "entry",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptionAnimationMode::Continuous => "Continuous",
+            CaptionAnimationMode::Entry => "Entry",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<CaptionAnimationMode> {
+        let n = s.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
+        Self::ALL.iter().copied().find(|m| m.name() == n)
+    }
+}
+
 /// Track-level caption style (Premiere's caption track style / Essential Graphics text settings).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -96,6 +272,29 @@ pub struct CaptionStyle {
     /// Font style within the family (`Regular`, `Medium`, `SemiBold`, `Bold Italic`…), resolved
     /// like graphic text: the nearest weight when the family has no face of that name.
     pub font_style: String,
+    /// Animated captions: the word being spoken is drawn in this colour (sRGB + alpha) as the
+    /// caption plays, each word timed in proportion to its length. None: plain captions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 4]>,
+    /// How an animated caption (one with a highlight colour) moves through its words.
+    #[serde(default)]
+    pub animation: CaptionAnimation,
+    /// Strength of the animation (1 = the style's default; 0 turns the motion off).
+    #[serde(default = "one")]
+    pub animation_intensity: f32,
+    /// Rate of the animation (1 = the style's default; pulses, shakes, spins and hue turns).
+    #[serde(default = "one")]
+    pub animation_speed: f32,
+    /// Side a sliding word enters from.
+    #[serde(default)]
+    pub animation_direction: CaptionDirection,
+    /// Whether a word's animation runs over its whole duration or only on entry.
+    #[serde(default)]
+    pub animation_mode: CaptionAnimationMode,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Default for CaptionStyle {
@@ -113,6 +312,12 @@ impl Default for CaptionStyle {
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
             font_style: "SemiBold".into(),
+            highlight: None,
+            animation: CaptionAnimation::Highlight,
+            animation_intensity: 1.0,
+            animation_speed: 1.0,
+            animation_direction: CaptionDirection::Bottom,
+            animation_mode: CaptionAnimationMode::Continuous,
         }
     }
 }
@@ -314,6 +519,40 @@ mod tests {
         let st: CaptionStyle = serde_json::from_str(old).unwrap();
         assert_eq!(st, CaptionStyle::default());
         assert_eq!(st.font_style, "SemiBold");
+    }
+
+    #[test]
+    fn every_animation_name_parses_and_round_trips() {
+        for animation in CaptionAnimation::ALL {
+            assert_eq!(CaptionAnimation::from_name(animation.name()), Some(animation), "{}", animation.name());
+            let json = serde_json::to_string(&animation).unwrap();
+            assert_eq!(serde_json::from_str::<CaptionAnimation>(&json).unwrap(), animation, "{json}");
+            let style = CaptionStyle { animation, ..Default::default() };
+            let saved = serde_json::to_string(&style).unwrap();
+            assert_eq!(serde_json::from_str::<CaptionStyle>(&saved).unwrap(), style);
+        }
+        assert_eq!(CaptionAnimation::from_name("Karaoke"), Some(CaptionAnimation::Karaoke));
+        assert_eq!(CaptionAnimation::from_name("no such style"), None);
+        for direction in CaptionDirection::ALL {
+            assert_eq!(CaptionDirection::from_name(direction.name()), Some(direction));
+            assert_eq!(CaptionDirection::from_name(&format!("from{}", direction.name())), Some(direction));
+            let saved = serde_json::to_string(&direction).unwrap();
+            assert_eq!(serde_json::from_str::<CaptionDirection>(&saved).unwrap(), direction);
+        }
+        for mode in CaptionAnimationMode::ALL {
+            assert_eq!(CaptionAnimationMode::from_name(mode.name()), Some(mode));
+            let saved = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<CaptionAnimationMode>(&saved).unwrap(), mode);
+        }
+        assert_eq!(CaptionDirection::from_name("diagonal"), None);
+        assert_eq!(CaptionAnimationMode::from_name("loop"), None);
+    }
+
+    /// A style saved before animations were selectable plays as the word highlight.
+    #[test]
+    fn styles_saved_without_an_animation_highlight_word_by_word() {
+        let old: CaptionStyle = serde_json::from_str(r#"{"font":"Inter"}"#).unwrap();
+        assert_eq!(old.animation, CaptionAnimation::Highlight);
     }
 
     #[test]

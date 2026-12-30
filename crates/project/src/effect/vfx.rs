@@ -1323,7 +1323,10 @@ mod tests {
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            // Cursor Effects is FilmCraft's own capture overlay, beyond Premiere's list.
+            let listed = d.id == fill.id
+                || matches!(d.id, "cursor_effects" | "capture_privacy" | "capture_spotlight" | "capture_frame" | "capture_annotations" | "camera_background")
+                || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {

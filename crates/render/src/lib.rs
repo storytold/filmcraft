@@ -12,8 +12,11 @@
 pub mod audio;
 pub mod audio_fx;
 pub mod blend;
+mod camera_matte;
+mod capture_overlays;
 pub mod color_match;
 pub mod colorman;
+mod cursor;
 pub mod effects;
 mod exact;
 pub mod flow;

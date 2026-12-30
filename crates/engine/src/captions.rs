@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 use filmcraft_captions::{Document, Format};
 use filmcraft_edit as edit;
 use filmcraft_edit::Edge;
-use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat, CaptionStyle, CaptionTrack, ClipId, SequenceSettings, TrackId};
+use filmcraft_project::{
+    CaptionAlign, CaptionAnchor, CaptionAnimation, CaptionAnimationMode, CaptionDirection, CaptionFormat, CaptionStyle, CaptionTrack, ClipId, SequenceSettings,
+    TrackId,
+};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
@@ -159,6 +162,8 @@ fn normalize_style(mut style: CaptionStyle) -> Option<CaptionStyle> {
         || !style.margin.is_finite()
         || !style.line_spacing.is_finite()
         || !style.outline.is_finite()
+        || !style.animation_intensity.is_finite()
+        || !style.animation_speed.is_finite()
     {
         return None;
     }
@@ -166,6 +171,8 @@ fn normalize_style(mut style: CaptionStyle) -> Option<CaptionStyle> {
     style.margin = style.margin.clamp(0.0, 0.45);
     style.line_spacing = style.line_spacing.clamp(0.8, 4.0);
     style.outline = style.outline.clamp(0.0, 40.0);
+    style.animation_intensity = style.animation_intensity.clamp(0.0, 3.0);
+    style.animation_speed = style.animation_speed.clamp(0.1, 5.0);
     Some(style)
 }
 
@@ -452,6 +459,12 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
             "align": format!("{:?}", t.style.align).to_lowercase(), "anchor": format!("{:?}", t.style.anchor).to_lowercase(),
             "margin": t.style.margin, "lineSpacing": t.style.line_spacing, "outline": t.style.outline, "outlineColor": hex(t.style.outline_color),
             "fontStyle": t.style.font_style,
+            "highlight": t.style.highlight.map(hex),
+            "animation": t.style.animation.name(),
+            "animationIntensity": t.style.animation_intensity,
+            "animationSpeed": t.style.animation_speed,
+            "animationDirection": t.style.animation_direction.name(),
+            "animationMode": t.style.animation_mode.name(),
         },
         "captions": t.captions.iter().map(|c| caption_json(s, c)).collect::<Vec<_>>(),
     })
@@ -623,7 +636,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
+            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"highlight":"#rrggbb[aa]"|"none"? (animated captions: the spoken word in this colour),"animation":"highlight|karaoke|pop|reveal|pulse|bounce|pill|typewriter|slide|zoom|shake|glow|underline|spin|rainbow"?,"animationIntensity":0..3?,"animationSpeed":0.1..5?,"animationDirection":"bottom|top|left|right"?,"animationMode":"continuous|entry"?,"reset":bool?}"##,
             has_caption_track,
             |s, p| {
                 let tid = track_param(s, p).ok_or_else(|| {
@@ -663,6 +676,40 @@ pub fn commands() -> Vec<CommandSpec> {
                     }
                     if let Some(c) = p.get("outlineColor").and_then(parse_color) {
                         y.outline_color = c;
+                    }
+                    // animated captions: a colour turns the spoken-word highlight on, "none" (or
+                    // false / null) off; anything else is refused rather than ignored
+                    match p.get("highlight") {
+                        None => {}
+                        Some(Value::Null | Value::Bool(false)) => y.highlight = None,
+                        Some(Value::String(v)) if v.eq_ignore_ascii_case("none") => y.highlight = None,
+                        // only the documented "#rrggbb[aa]" string: an array would drop entries it
+                        // cannot read and still pass
+                        Some(v @ Value::String(h)) if h.starts_with('#') => {
+                            y.highlight = Some(parse_color(v).ok_or_else(|| bad("captions.setStyle", "`highlight` must be a colour (#rrggbb) or \"none\""))?)
+                        }
+                        Some(_) => return Err(bad("captions.setStyle", "`highlight` must be a colour (#rrggbb) or \"none\"")),
+                    }
+                    if let Some(a) = str_p(&p, "animation") {
+                        y.animation = CaptionAnimation::from_name(a).ok_or_else(|| {
+                            bad("captions.setStyle", format!("unknown animation `{a}` (highlight, karaoke, pop, reveal, pulse, bounce, pill, typewriter, slide, zoom, shake, glow, underline, spin or rainbow)"))
+                        })?;
+                    }
+                    if let Some(v) = p.get("animationIntensity") {
+                        let n = v.as_f64().ok_or_else(|| bad("captions.setStyle", "`animationIntensity` must be a number from 0 to 3"))?;
+                        y.animation_intensity = (n as f32).clamp(0.0, 3.0);
+                    }
+                    if let Some(v) = p.get("animationSpeed") {
+                        let n = v.as_f64().ok_or_else(|| bad("captions.setStyle", "`animationSpeed` must be a number from 0.1 to 5"))?;
+                        y.animation_speed = (n as f32).clamp(0.1, 5.0);
+                    }
+                    if let Some(d) = str_p(&p, "animationDirection") {
+                        y.animation_direction = CaptionDirection::from_name(d)
+                            .ok_or_else(|| bad("captions.setStyle", format!("unknown animation direction `{d}` (bottom, top, left or right)")))?;
+                    }
+                    if let Some(m) = str_p(&p, "animationMode") {
+                        y.animation_mode = CaptionAnimationMode::from_name(m)
+                            .ok_or_else(|| bad("captions.setStyle", format!("unknown animation mode `{m}` (continuous or entry)")))?;
                     }
                     if let Some(v) = f64_p(&p, "outline") {
                         y.outline = (v as f32).clamp(0.0, 40.0);

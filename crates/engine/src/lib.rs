@@ -13,6 +13,7 @@
 pub mod aaf_omf;
 pub mod autosave;
 pub mod captions;
+pub mod capture;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
@@ -709,6 +710,8 @@ pub struct Session {
     pub mcrec: multicam::Recorder,
     /// Voice-over recording: the input device and the take in progress.
     pub voiceover: voiceover::VoiceOver,
+    /// Screen capture: the backend, settings and take in progress.
+    pub capture: capture::Capture,
     /// The last `tts.preview` result, for the host to play (Text to Speech ▸ Preview).
     pub tts_preview: Option<Arc<filmcraft_tts::Audio>>,
     /// Synthesized narrations (`tts.render` fills it from a background job).
@@ -904,6 +907,7 @@ impl Session {
             mixrec: Default::default(),
             mcrec: Default::default(),
             voiceover: Default::default(),
+            capture: Default::default(),
             tts_preview: None,
             tts_cache: Default::default(),
             trim_play: Default::default(),
@@ -972,6 +976,10 @@ impl Session {
         self.prefs = autosave::Preferences::load(&prefs_path);
         // a restart restores the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
+        // and the Capture panel's settings (resolution, cadence, codec, camera, cursor, …)
+        self.capture.settings = self.prefs.capture.settings.clone().checked();
+        self.capture.scenes = self.prefs.capture.scenes.iter().filter_map(|scene| scene.clone().checked().ok()).collect();
+        self.capture.active_scene = self.prefs.capture.active_scene;
         self.prefs.apply_hardware_decoding();
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
@@ -1901,6 +1909,8 @@ mod audio_placement_tests;
 mod autosave_tests;
 #[cfg(test)]
 mod avi_import_tests;
+#[cfg(test)]
+mod capture_tests;
 #[cfg(test)]
 mod clip_mismatch_tests;
 #[cfg(test)]

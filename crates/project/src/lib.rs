@@ -36,8 +36,13 @@ use filmcraft_media::{Generator, MediaInfo};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 
-pub use caption::{Caption, CaptionAlign, CaptionAnchor, CaptionFormat, CaptionStyle, CaptionTrack, plain_text};
-pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, effect_defs, find_effect, interchange_name, search_aliases};
+pub use caption::{
+    Caption, CaptionAlign, CaptionAnchor, CaptionAnimation, CaptionAnimationMode, CaptionDirection, CaptionFormat, CaptionStyle, CaptionTrack, plain_text,
+};
+pub use effect::{
+    CaptureAnnotation, CursorEvent, CursorTrack, EffectDef, EffectInstance, EffectKind, KeyEvent, ParamDef, ParamKind, ZoomEvent, effect_defs, find_effect,
+    interchange_name, pack_key_events, pack_zoom_events, search_aliases, unpack_key_events, unpack_zoom_events,
+};
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};

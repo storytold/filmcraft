@@ -112,6 +112,7 @@ impl EffectDef {
             essential: false,
             layer: None,
             analysis: None,
+            cursor: None,
         }
     }
 }
@@ -178,6 +179,277 @@ pub struct EffectInstance {
     /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<StabilizerAnalysis>,
+    /// Cursor Effects only: the pointer samples recorded with the take, in the clip's media time,
+    /// so the cursor, click highlight and click zoom can be edited and re-rendered afterwards
+    /// without re-encoding the movie. Optional, so no schema step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Box<CursorTrack>>,
+}
+
+/// One pointer sample or button event, in normalized source coordinates (0..1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorEvent {
+    /// Media ticks from the start of the recording.
+    pub time: i64,
+    /// `move`, `down`, `up` or `drag`.
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One key press recorded with a take for the Cursor Effects keystroke callouts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyEvent {
+    /// Media ticks from the start of the recording.
+    pub time: i64,
+    /// Display label such as `A`, `Return` or `Cmd+C`.
+    pub text: String,
+}
+
+fn default_annotation_duration() -> i64 {
+    2 * filmcraft_time::TICKS_PER_SECOND
+}
+fn default_annotation_fade() -> i64 {
+    filmcraft_time::TICKS_PER_SECOND * 15 / 100
+}
+fn default_annotation_color() -> [f32; 4] {
+    [1.0, 0.78, 0.1, 1.0]
+}
+fn default_annotation_thickness() -> f32 {
+    0.008
+}
+fn default_annotation_font_size() -> f32 {
+    0.06
+}
+
+/// One timed tutorial annotation on a capture clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureAnnotation {
+    pub id: u64,
+    /// `arrow`, `box`, `ellipse`, `text` or `step`.
+    pub kind: String,
+    /// Clip-local media ticks.
+    #[serde(default)]
+    pub start: i64,
+    #[serde(default = "default_annotation_duration")]
+    pub duration: i64,
+    #[serde(default = "default_annotation_fade")]
+    pub fade: i64,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default = "default_annotation_color")]
+    pub color: [f32; 4],
+    #[serde(default)]
+    pub text: String,
+    /// Stroke thickness as a fraction of the frame height.
+    #[serde(default = "default_annotation_thickness")]
+    pub thickness: f32,
+    /// Text size as a fraction of the frame height.
+    #[serde(default = "default_annotation_font_size")]
+    pub font_size: f32,
+}
+
+/// One manual zoom pulse added after the take, centred on `(x, y)` in normalized coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoomEvent {
+    /// Media ticks from the start of the recording.
+    pub time: i64,
+    pub x: f32,
+    pub y: f32,
+    pub factor: f32,
+    /// Pulse length in seconds.
+    pub duration: f32,
+}
+
+/// Packed pointer and key samples for the Cursor Effects effect. Pointer samples are sorted by
+/// time and packed as 17-byte records (time i64, x f32, y f32, kind u8) in base64, so a long take
+/// adds little to the project file. Key presses live in `keys` as time + length + UTF-8 records,
+/// absent in projects from before keystroke callouts. Manual zooms live in `zooms` as 24-byte
+/// records, absent from older projects.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorTrack {
+    pub samples: String,
+    /// FNV-1a identity of the packed samples, keys and zooms, so the renderer caches the unpacked data.
+    #[serde(default)]
+    pub identity: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keys: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zooms: String,
+}
+
+impl CursorTrack {
+    pub fn from_events(events: &[CursorEvent]) -> Self {
+        Self::from_parts(events, &[], &[])
+    }
+
+    /// Builds a track carrying pointer samples and key presses.
+    pub fn from_events_and_keys(events: &[CursorEvent], keys: &[KeyEvent]) -> Self {
+        Self::from_parts(events, keys, &[])
+    }
+
+    /// Builds a track carrying pointer samples, key presses and manual zooms.
+    pub fn from_parts(events: &[CursorEvent], keys: &[KeyEvent], zooms: &[ZoomEvent]) -> Self {
+        let samples = pack_cursor_events(events);
+        let keys = pack_key_events(keys);
+        let zooms = pack_zoom_events(zooms);
+        let identity =
+            if keys.is_empty() && zooms.is_empty() { cursor_events_identity(&samples) } else { steps_identity(&format!("{samples}\n{keys}\n{zooms}")) };
+        Self { samples, identity, keys, zooms }
+    }
+
+    /// The unpacked manual zooms, empty when the track has none, or `None` for damaged data.
+    pub fn zoom_events(&self) -> Option<Vec<ZoomEvent>> {
+        if self.zooms.is_empty() { Some(Vec::new()) } else { unpack_zoom_events(&self.zooms) }
+    }
+
+    /// The unpacked key presses, empty when the track has none, or `None` for damaged data.
+    pub fn key_events(&self) -> Option<Vec<KeyEvent>> {
+        if self.keys.is_empty() { Some(Vec::new()) } else { unpack_key_events(&self.keys) }
+    }
+    /// The unpacked events, or `None` for a damaged string.
+    pub fn events(&self) -> Option<Vec<CursorEvent>> {
+        unpack_cursor_events(&self.samples)
+    }
+}
+
+/// FNV-1a identity of a packed cursor-events string.
+pub fn cursor_events_identity(samples: &str) -> u64 {
+    steps_identity(samples)
+}
+
+/// Pack pointer events into [`CursorTrack::samples`], stably sorted by time.
+pub fn pack_cursor_events(events: &[CursorEvent]) -> String {
+    let mut sorted: Vec<&CursorEvent> = events.iter().collect();
+    sorted.sort_by_key(|e| e.time);
+    let mut bytes = Vec::with_capacity(sorted.len() * 17);
+    for e in sorted {
+        bytes.extend_from_slice(&e.time.to_le_bytes());
+        bytes.extend_from_slice(&e.x.to_le_bytes());
+        bytes.extend_from_slice(&e.y.to_le_bytes());
+        bytes.push(match e.kind.as_str() {
+            "down" => 1,
+            "up" => 2,
+            "drag" => 3,
+            _ => 0,
+        });
+    }
+    crate::gtemplate::base64_encode(&bytes)
+}
+
+/// Unpack [`CursorTrack::samples`]. A damaged string or a partial record yields `None`.
+pub fn unpack_cursor_events(samples: &str) -> Option<Vec<CursorEvent>> {
+    let bytes = crate::gtemplate::base64_decode(samples)?;
+    if !bytes.len().is_multiple_of(17) {
+        return None;
+    }
+    let (records, _) = bytes.as_chunks::<17>();
+    let mut out = Vec::with_capacity(records.len());
+    for c in records {
+        let time = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let x = f32::from_le_bytes([c[8], c[9], c[10], c[11]]);
+        let y = f32::from_le_bytes([c[12], c[13], c[14], c[15]]);
+        let kind = match c[16] {
+            0 => "move",
+            1 => "down",
+            2 => "up",
+            3 => "drag",
+            _ => return None,
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        out.push(CursorEvent { time, kind: kind.into(), x, y });
+    }
+    Some(out)
+}
+
+/// Pack key presses into [`CursorTrack::keys`], stably sorted by time. Labels are trimmed and
+/// bounded to 128 UTF-8 bytes.
+pub fn pack_key_events(keys: &[KeyEvent]) -> String {
+    let mut sorted: Vec<&KeyEvent> = keys.iter().collect();
+    sorted.sort_by_key(|e| e.time);
+    let mut bytes = Vec::with_capacity(sorted.len() * 16);
+    for e in sorted {
+        let text = e.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let mut end = text.len().min(128);
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let text = &text.as_bytes()[..end];
+        bytes.extend_from_slice(&e.time.to_le_bytes());
+        bytes.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(text);
+    }
+    crate::gtemplate::base64_encode(&bytes)
+}
+
+/// Unpack [`CursorTrack::keys`]. Damaged base64, a partial record or invalid UTF-8 yields `None`.
+pub fn unpack_key_events(samples: &str) -> Option<Vec<KeyEvent>> {
+    let bytes = crate::gtemplate::base64_decode(samples)?;
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let head = bytes.get(pos..pos + 10)?;
+        let time = i64::from_le_bytes([head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7]]);
+        let n = u16::from_le_bytes([head[8], head[9]]) as usize;
+        pos += 10;
+        let text = bytes.get(pos..pos + n)?;
+        pos += n;
+        out.push(KeyEvent { time, text: String::from_utf8(text.to_vec()).ok()? });
+    }
+    Some(out)
+}
+
+/// Pack manual zooms into [`CursorTrack::zooms`], stably sorted by time. Each record is 24 bytes:
+/// time i64, x f32, y f32, factor f32, duration f32, little-endian.
+pub fn pack_zoom_events(zooms: &[ZoomEvent]) -> String {
+    let mut sorted: Vec<&ZoomEvent> = zooms.iter().collect();
+    sorted.sort_by_key(|e| e.time);
+    let mut bytes = Vec::with_capacity(sorted.len() * 24);
+    for e in sorted {
+        if !e.x.is_finite() || !e.y.is_finite() || !e.factor.is_finite() || !e.duration.is_finite() || e.duration <= 0.0 {
+            continue;
+        }
+        bytes.extend_from_slice(&e.time.to_le_bytes());
+        bytes.extend_from_slice(&e.x.clamp(0.0, 1.0).to_le_bytes());
+        bytes.extend_from_slice(&e.y.clamp(0.0, 1.0).to_le_bytes());
+        bytes.extend_from_slice(&e.factor.clamp(1.0, 4.0).to_le_bytes());
+        bytes.extend_from_slice(&e.duration.min(5.0).to_le_bytes());
+    }
+    crate::gtemplate::base64_encode(&bytes)
+}
+
+/// Unpack [`CursorTrack::zooms`]. Damaged base64, a partial record or a non-finite value yields `None`.
+pub fn unpack_zoom_events(samples: &str) -> Option<Vec<ZoomEvent>> {
+    let bytes = crate::gtemplate::base64_decode(samples)?;
+    if !bytes.len().is_multiple_of(24) {
+        return None;
+    }
+    let (records, _) = bytes.as_chunks::<24>();
+    let mut out = Vec::with_capacity(records.len());
+    for r in records {
+        let time = i64::from_le_bytes([r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]);
+        let x = f32::from_le_bytes([r[8], r[9], r[10], r[11]]);
+        let y = f32::from_le_bytes([r[12], r[13], r[14], r[15]]);
+        let factor = f32::from_le_bytes([r[16], r[17], r[18], r[19]]);
+        let duration = f32::from_le_bytes([r[20], r[21], r[22], r[23]]);
+        if !x.is_finite() || !y.is_finite() || !factor.is_finite() || !duration.is_finite() || duration <= 0.0 {
+            return None;
+        }
+        out.push(ZoomEvent { time, x: x.clamp(0.0, 1.0), y: y.clamp(0.0, 1.0), factor: factor.clamp(1.0, 4.0), duration: duration.clamp(0.1, 5.0) });
+    }
+    Some(out)
 }
 
 /// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).
@@ -492,6 +764,8 @@ const PERSPECTIVE: &[&str] = &["Video Effects", "Perspective"];
 const STYLIZE: &[&str] = &["Video Effects", "Stylize"];
 const TRANSFORM: &[&str] = &["Video Effects", "Transform"];
 const VIDEO: &[&str] = &["Video Effects", "Video"];
+/// FilmCraft's own capture effects live in their own folder, away from the third-party catalogue.
+const CAPTURE: &[&str] = &["Capture", "Video"];
 const A_AMP: &[&str] = &["Audio Effects", "Amplitude and Compression"];
 const A_DELAY: &[&str] = &["Audio Effects", "Delay and Echo"];
 const A_FILTER: &[&str] = &["Audio Effects", "Filter and EQ"];
@@ -1078,6 +1352,119 @@ fn build_effects() -> Vec<EffectDef> {
             vec![pt("position", "Position", f64::NAN, f64::NAN), fs("size", "Size", 15.0, (1.0, 100.0), (1.0, 50.0), "%", 1)],
         ),
         video("simple_text", "Simple Text", vfx::UTILITY, vec![]),
+        EffectDef {
+            id: "cursor_effects",
+            name: "Cursor Effects",
+            kind: EffectKind::Video,
+            category: CAPTURE,
+            params: vec![
+                b("cursor_visible", "Show Cursor", true),
+                fs("cursor_scale", "Cursor Size", 1.0, (0.25, 4.0), (0.5, 3.0), "", 2),
+                b("click_highlight", "Highlight Clicks", true),
+                ch("zoom_mode", "Zoom", &["Off", "On Click", "Follow Cursor", "On Action", "Manual"], 0),
+                b("zoom_action_keys", "Zoom on Keystrokes", false),
+                fs("zoom_factor", "Zoom Factor", 1.8, (1.0, 4.0), (1.0, 4.0), "", 2),
+                fs("zoom_duration", "Zoom Duration", 0.6, (0.1, 5.0), (0.1, 5.0), "s", 2),
+                fs("cursor_smoothing", "Cursor Smoothing", 0.0, (0.0, 1.0), (0.0, 0.5), "s", 2),
+                fs("cursor_idle_hide", "Hide Idle Cursor", 0.0, (0.0, 10.0), (0.0, 2.0), "s", 2),
+                b("keystroke_callouts", "Show Keystrokes", false),
+                fs("keystroke_duration", "Keystroke Duration", 1.2, (0.2, 5.0), (0.2, 5.0), "s", 2),
+                ch("keystroke_style", "Keystroke Style", &["Box", "Pill", "Text"], 0),
+                ch("keystroke_position", "Keystroke Position", &["Bottom Center", "Bottom Left", "Bottom Right", "Top Left", "Top Right"], 0),
+                fs("keystroke_size", "Keystroke Size", 1.0, (0.5, 2.5), (0.5, 2.0), "", 2),
+                fs("keystroke_opacity", "Keystroke Opacity", 80.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
+                b("keystroke_shortcuts_only", "Shortcuts Only", false),
+            ],
+            intrinsic: false,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
+        EffectDef {
+            id: "capture_privacy",
+            name: "Capture Privacy",
+            kind: EffectKind::Video,
+            category: CAPTURE,
+            params: vec![
+                fs("x", "X", 0.3, (0.0, 1.0), (0.0, 1.0), "", 3),
+                fs("y", "Y", 0.3, (0.0, 1.0), (0.0, 1.0), "", 3),
+                fs("width", "Width", 0.4, (0.01, 1.0), (0.05, 1.0), "", 3),
+                fs("height", "Height", 0.4, (0.01, 1.0), (0.05, 1.0), "", 3),
+                ch("style", "Style", &["Blur", "Mosaic"], 0),
+                fs("strength", "Strength", 16.0, (1.0, 80.0), (4.0, 48.0), "px", 1),
+                fs("feather", "Feather", 0.1, (0.0, 0.5), (0.0, 0.25), "", 2),
+                fs("opacity", "Opacity", 100.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
+            ],
+            intrinsic: false,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
+        EffectDef {
+            id: "capture_spotlight",
+            name: "Capture Spotlight",
+            kind: EffectKind::Video,
+            category: CAPTURE,
+            params: vec![
+                ch("shape", "Shape", &["Rectangle", "Ellipse"], 1),
+                fs("x", "X", 0.25, (0.0, 1.0), (0.0, 1.0), "", 3),
+                fs("y", "Y", 0.25, (0.0, 1.0), (0.0, 1.0), "", 3),
+                fs("width", "Width", 0.5, (0.01, 1.0), (0.05, 1.0), "", 3),
+                fs("height", "Height", 0.5, (0.01, 1.0), (0.05, 1.0), "", 3),
+                fs("feather", "Feather", 0.12, (0.0, 0.5), (0.0, 0.3), "", 2),
+                fs("dim", "Dim", 55.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
+                col("color", "Color", [0.0, 0.0, 0.0, 1.0]),
+            ],
+            intrinsic: false,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
+        EffectDef {
+            id: "capture_frame",
+            name: "Capture Frame",
+            kind: EffectKind::Video,
+            category: CAPTURE,
+            params: vec![
+                fs("radius", "Corner Radius", 24.0, (0.0, 200.0), (0.0, 80.0), "px", 1),
+                fs("margin", "Margin", 0.0, (0.0, 160.0), (0.0, 60.0), "px", 1),
+                col("background", "Background", [0.0, 0.0, 0.0, 0.0]),
+                fs("border_width", "Border Width", 0.0, (0.0, 24.0), (0.0, 12.0), "px", 1),
+                col("border_color", "Border Color", [1.0, 1.0, 1.0, 1.0]),
+            ],
+            intrinsic: false,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
+        EffectDef {
+            id: "camera_background",
+            name: "Camera Background",
+            kind: EffectKind::Video,
+            category: CAPTURE,
+            params: vec![
+                ch("mode", "Mode", &["Blur", "Remove", "Keep"], 0),
+                col("background_color", "Background Color", [0.06, 0.08, 0.12, 1.0]),
+                fs("blur_strength", "Blur Strength", 30.0, (0.0, 100.0), (0.0, 60.0), "px", 1),
+                fs("edge_feather", "Edge Feather", 5.0, (0.0, 50.0), (0.0, 30.0), "%", 1),
+                fs("shrink", "Shrink", 0.0, (-20.0, 20.0), (-10.0, 10.0), "%", 1),
+            ],
+            intrinsic: false,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
+        EffectDef {
+            id: "capture_annotations",
+            name: "Capture Annotations",
+            kind: EffectKind::Video,
+            category: CAPTURE,
+            params: vec![txt("items", "Items")],
+            intrinsic: false,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
         // ---- audio effects ----
         // (defined in effect/audio.rs; appended below)
         EffectDef {
@@ -1260,6 +1647,46 @@ mod tests {
         assert!(unpack_steps(&a.steps).unwrap().is_empty());
         let json = serde_json::to_string(&a).unwrap();
         assert_eq!(serde_json::from_str::<StabilizerAnalysis>(&json).unwrap(), a);
+    }
+
+    #[test]
+    fn cursor_events_pack_round_trip_and_reject_damage() {
+        let events = vec![
+            CursorEvent { time: 100, kind: "move".into(), x: 0.25, y: 0.5 },
+            CursorEvent { time: 50, kind: "down".into(), x: 0.2, y: 0.4 },
+            CursorEvent { time: 100, kind: "up".into(), x: 0.25, y: 0.5 },
+        ];
+        let track = CursorTrack::from_events(&events);
+        let back = track.events().unwrap();
+        assert_eq!(back.iter().map(|e| e.time).collect::<Vec<_>>(), vec![50, 100, 100], "sorted stably by time");
+        assert_eq!(back[0].kind, "down");
+        assert_eq!(back[1].kind, "move");
+        assert_eq!(back[2].kind, "up");
+        assert_eq!(back[0].x, 0.2);
+        assert_eq!(track.identity, cursor_events_identity(&track.samples));
+        assert!(unpack_cursor_events("not base64!!").is_none());
+        assert!(unpack_cursor_events(&track.samples[..track.samples.len() - 4]).is_none());
+        assert!(CursorTrack::from_events(&[]).events().unwrap().is_empty());
+
+        let keys = vec![KeyEvent { time: 90, text: "Cmd+C".into() }, KeyEvent { time: 20, text: "A".into() }, KeyEvent { time: 40, text: "  ".into() }];
+        let track = CursorTrack::from_events_and_keys(&events, &keys);
+        let back = track.key_events().unwrap();
+        assert_eq!(back, vec![KeyEvent { time: 20, text: "A".into() }, KeyEvent { time: 90, text: "Cmd+C".into() }], "keys sort by time and drop blanks");
+        assert_ne!(track.identity, cursor_events_identity(&track.samples), "keys contribute to the cache identity");
+        assert!(unpack_key_events("not base64!!").is_none());
+        assert!(unpack_key_events(&track.keys[..track.keys.len() - 2]).is_none());
+
+        let drag = vec![CursorEvent { time: 30, kind: "drag".into(), x: 0.4, y: 0.5 }];
+        let zooms =
+            vec![ZoomEvent { time: 200, x: 0.7, y: 0.6, factor: 2.0, duration: 0.7 }, ZoomEvent { time: 10, x: 0.2, y: 0.3, factor: 1.5, duration: 0.4 }];
+        let track = CursorTrack::from_parts(&drag, &[], &zooms);
+        assert_eq!(track.events().unwrap()[0].kind, "drag", "drag events round-trip");
+        let back = track.zoom_events().unwrap();
+        assert_eq!(back[0].time, 10, "zooms sort by time");
+        assert!((back[0].factor - 1.5).abs() < 1e-6 && (back[1].duration - 0.7).abs() < 1e-6);
+        assert!(unpack_zoom_events("not base64!!").is_none());
+        assert!(unpack_zoom_events(&track.zooms[..track.zooms.len() - 2]).is_none());
+        assert_ne!(track.identity, CursorTrack::from_parts(&drag, &[], &[]).identity, "zooms contribute to the cache identity");
     }
 
     #[test]
