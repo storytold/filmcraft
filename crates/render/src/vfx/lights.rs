@@ -3,7 +3,10 @@
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use super::*;
+use super::{
+    Affine, FxCtx, Image, add_light, alpha_of, blend_simple, blur_plane, bv, chv, cv, fbm, fv, generate, hash01, highlights, lerp3, lin, luma, over, pv,
+    smoothstep,
+};
 use crate::effects::gaussian;
 
 fn blurred(src: &Image, sigma: f32) -> Image {
@@ -115,11 +118,12 @@ pub fn edge_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 }
 
 /// Sum of `a^k · src(p − k·d)` for k = 0…len (an exponentially decaying streak), by doubling.
-fn streak(src: &Image, dir: (f32, f32), len: f32) -> Image {
+/// `len` sets the decay and normalisation; `reach` (at most `len`) bounds how far the passes go.
+fn streak(src: &Image, dir: (f32, f32), len: f32, reach: f32) -> Image {
     let a = (-1.0 / len.max(1.0)).exp();
     let mut s = src.clone();
     let mut n = 1.0f32;
-    while n < len * 3.0 {
+    while n < reach * 3.0 {
         let prev = s.clone();
         let k = a.powf(n);
         let (dx, dy) = (dir.0 * n, dir.1 * n);
@@ -144,6 +148,8 @@ pub fn glint(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let hi = highlights(img, fv(e, "threshold", cx) / 100.0, 0.08);
     let rays = [2usize, 4, 6, 8][chv(e, "rays").min(3) as usize];
     let len = fv(e, "length", cx) * cx.px_scale;
+    // past the picture's extent a longer streak adds nothing but more full-image passes (its weighting still uses `len`)
+    let reach = len.clamp(0.0, (hi.w + hi.h) as f32);
     let rot = fv(e, "rotation", cx).to_radians();
     let inten = fv(e, "intensity", cx) / 100.0 * 3.0;
     let col = lin(cv(e, "color", cx));
@@ -152,7 +158,7 @@ pub fn glint(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         .into_par_iter()
         .map(|i| {
             let a = rot + std::f32::consts::TAU * i as f32 / rays as f32;
-            streak(&hi, (a.cos(), a.sin()), len * 0.35)
+            streak(&hi, (a.cos(), a.sin()), len * 0.35, reach * 0.35)
         })
         .collect();
     let mut acc = Image::new(img.w, img.h);
@@ -163,10 +169,20 @@ pub fn glint(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &acc, [inten * col[0].max(0.2), inten * col[1].max(0.2), inten * col[2].max(0.2)], false);
 }
 
-/// Light Leaks: drifting warm coloured light washes (procedural, seeded, animated by Speed).
+/// Light Leaks: seeded, animated light washes and streaks.
 pub fn light_leaks(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let c1 = lin(cv(e, "c1", cx));
-    let c2 = lin(cv(e, "c2", cx));
+    if e.uses_light_leak_washes() {
+        light_leak_washes(img, e, cx);
+        return;
+    }
+    let saved_color = |id: &str| {
+        e.param(id)
+            .and_then(|p| p.value_at(cx.t).as_color())
+            .or_else(|| e.def().and_then(|d| d.param(id)).and_then(|p| e.missing_value(p).as_color()))
+            .unwrap_or([1.0; 4])
+    };
+    let c1 = lin(saved_color("c1"));
+    let c2 = lin(saved_color("c2"));
     let inten = fv(e, "intensity", cx) / 100.0;
     let scale = (fv(e, "scale", cx) / 100.0).max(0.05) * img.w.max(img.h) as f32 * 0.6;
     let dir = fv(e, "direction", cx).to_radians();
@@ -192,6 +208,50 @@ pub fn light_leaks(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         };
         let a = p[3] + (1.0 - p[3]) * k.min(1.0);
         [o[0] * a, o[1] * a, o[2] * a, a]
+    });
+}
+
+/// Full-frame coloured washes, a diagonal streak and a soft central falloff. The model was tuned
+/// to private aggregate observations made by a separate observer on generated neutral plates (#6370).
+fn light_leak_washes(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let intensity = (fv(e, "intensity", cx) / 100.0).clamp(0.0, 1.0);
+    if intensity == 0.0 {
+        return;
+    }
+    let (left, right) = (lin(cv(e, "c1", cx)), lin(cv(e, "c2", cx)));
+    let direction = fv(e, "direction", cx).to_radians();
+    let (sine, cosine) = direction.sin_cos();
+    let (half_width, half_height) = (img.w as f32 * 0.5, img.h as f32 * 0.5);
+    let size = half_width.max(half_height).max(1.0) * (fv(e, "scale", cx) / 100.0).clamp(0.1, 10.0);
+    let elapsed = cx.seconds * f64::from(fv(e, "speed", cx));
+    let travel = (elapsed * 0.45).sin() as f32;
+    let seed = fv(e, "seed", cx).max(0.0) as u64;
+    let variation = if seed == 0 { 0.0 } else { (hash01(0, 0, 0, seed) - 0.5) * 0.5 };
+    let mode = chv(e, "mode");
+
+    generate(img, |x, y, p| {
+        let x = (x - half_width) / size;
+        let y = (y - half_height) / size;
+        let along = x * cosine - y * sine;
+        let across = x * sine + y * cosine;
+        let wash = smoothstep(-0.3, 0.46, across + variation);
+        let mut color = lerp3(left, right, wash);
+        // A broad band crosses the dim side as the leak drifts.
+        let drift = (1.0 - smoothstep(0.0, 0.46, (across + 0.47 - travel * 0.22).abs())) * travel.abs() * 0.38;
+        color = lerp3(color, [left[0], (left[1] + right[1]) * 0.5, left[2] * 0.55], drift);
+        let streak = 1.0 - smoothstep(0.006, 0.029, (across + variation - travel * 0.018).abs());
+        color = lerp3(color, right.map(|v| v * 1.35), streak * smoothstep(0.06, 0.28, along.abs()) * 0.7);
+        let falloff = smoothstep(0.012, 0.23, x.hypot(y));
+        let coverage = falloff * intensity;
+        let light = color.map(|v| v * coverage);
+        let base = Image::unpremul(p);
+        let rgb = match mode {
+            1 => blend_simple(1, base, light),
+            2 => lerp3(base, blend_simple(4, base, color), coverage),
+            _ => blend_simple(2, base, light),
+        };
+        let alpha = p[3] + (1.0 - p[3]) * coverage * color.into_iter().fold(0.0, f32::max).clamp(0.0, 1.0);
+        [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha]
     });
 }
 

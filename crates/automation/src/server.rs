@@ -12,11 +12,23 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::live::{Live, LiveConfig, Target};
 use crate::{AutomationError, BridgeClient, png_rgba};
 
 pub enum Backend {
     Headless(Arc<Mutex<Session>>),
     Bridge(Arc<BridgeClient>),
+    /// The open window while agents may use it, otherwise a headless session ([`crate::live`]).
+    Live(Arc<Live>),
+}
+
+/// Where one tool call runs, found once per call ([`FilmcraftMcp::on`]). A call made of several
+/// requests (a batch, a long export's polls, a frame render) keeps it, so a live session that finds
+/// the app gone halfway doesn't finish the call in another session.
+#[derive(Clone)]
+pub(crate) enum On {
+    Session(Arc<Mutex<Session>>),
+    App(Arc<BridgeClient>),
 }
 
 /// A panic payload as text.
@@ -35,6 +47,9 @@ fn join_error(e: tokio::task::JoinError) -> AutomationError {
 #[derive(Clone)]
 pub struct FilmcraftMcp {
     backend: Arc<Backend>,
+    /// Bridge `render_frame` moves the app's one playhead and screenshots the one Program monitor, so
+    /// calls (which MCP clients may send in parallel) take turns instead of seeing each other's frame.
+    render_lock: Arc<tokio::sync::Mutex<()>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -108,7 +123,7 @@ pub struct ClickParams {
     /// left | right | middle
     #[serde(default)]
     pub button: Option<String>,
-    /// 2 for double-click.
+    /// Number of clicks (0–10; defaults to 1). Use 2 for double-click. Larger values are rejected.
     #[serde(default)]
     pub count: Option<u32>,
     /// {"shift":bool,"alt":bool,"command":bool,"ctrl":bool}
@@ -122,6 +137,7 @@ pub struct DragParams {
     pub from: Value,
     /// End point, same forms.
     pub to: Value,
+    /// Movement steps (0–1024; defaults to 12; 0 or 1 uses 2). Larger values are rejected.
     #[serde(default)]
     pub steps: Option<u32>,
     #[serde(default)]
@@ -196,10 +212,14 @@ fn wrap(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpError> {
 
 impl FilmcraftMcp {
     pub fn headless(session: Session) -> Self {
-        Self { backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))), tool_router: Self::tool_router() }
+        Self { backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
     }
     pub fn bridge(addr: &str) -> Result<Self, AutomationError> {
-        Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), tool_router: Self::tool_router() })
+        Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
+    }
+    /// Plain `mcp`: the open window while agents may use it, otherwise headless ([`crate::live`]).
+    pub fn live(config: LiveConfig) -> Self {
+        Self { backend: Arc::new(Backend::Live(Arc::new(Live::new(config)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
     }
 
     pub async fn serve_stdio(self) -> Result<(), AutomationError> {
@@ -208,61 +228,48 @@ impl FilmcraftMcp {
 
     /// Serve MCP over any line stream. A line that isn't JSON gets a JSON-RPC parse error
     /// (`-32700`, id null) instead of being dropped silently; the rest go to the rmcp service. One
-    /// writer task owns `output`, so replies never interleave.
+    /// writer task owns `output`, so replies never interleave. Parse errors wait for room in a
+    /// small queue before more input is read: a client that sends junk and never reads its output
+    /// stalls its own input instead of growing the server's memory.
     pub async fn serve_io(
         self,
         input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
         output: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
     ) -> Result<(), AutomationError> {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let (mut to_service, service_in) = tokio::io::duplex(1 << 20);
-        let (service_out, from_service) = tokio::io::duplex(1 << 20);
-        let (err_tx, mut err_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let reader = tokio::spawn(async move {
-            let mut lines = BufReader::new(input).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Value>(&line) {
-                    Ok(_) => {
-                        if to_service.write_all(format!("{line}\n").as_bytes()).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        let reply = json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}});
-                        let _ = err_tx.send(reply.to_string());
-                    }
-                }
-            }
-            // EOF: closing the pipe ends the service
-            let _ = to_service.shutdown().await;
-        });
-        let writer = tokio::spawn(async move {
-            let mut output = output;
-            let mut replies = BufReader::new(from_service).lines();
-            loop {
-                let line = tokio::select! {
-                    l = replies.next_line() => match l { Ok(Some(l)) => l, _ => break },
-                    Some(e) = err_rx.recv() => e,
-                };
-                if output.write_all(format!("{line}\n").as_bytes()).await.is_err() || output.flush().await.is_err() {
-                    break;
-                }
-            }
-        });
+        // A full-size 268M-pixel RGBA PNG encoded as base64 can exceed 1 GiB.
+        // Bound both directions without imposing the internal duplex pipe's 1 MiB capacity.
+        const MAX_MCP_LINE: usize = 2 * 1024 * 1024 * 1024;
+        let craft::jsonrpc::async_lines::Adapter { service_in, service_out, tasks } =
+            craft::jsonrpc::async_lines::spawn(input, output, MAX_MCP_LINE, MAX_MCP_LINE);
         let running = self.serve((service_in, service_out)).await.map_err(|e| AutomationError::Other(format!("MCP init: {e}")))?;
         let r = running.waiting().await.map_err(|e| AutomationError::Other(e.to_string()));
-        reader.abort();
-        let _ = writer.await;
+        tasks.finish().await;
         r.map(|_| ())
+    }
+
+    /// Where the next call runs. A live session looks for the app first (or applies the closed-app
+    /// choice); its error tells the agent what to do.
+    pub(crate) async fn on(&self) -> Result<On, AutomationError> {
+        match &*self.backend {
+            Backend::Headless(s) => Ok(On::Session(s.clone())),
+            Backend::Bridge(b) => Ok(On::App(b.clone())),
+            Backend::Live(live) => match live.resolve().await.map_err(AutomationError::Other)? {
+                Target::Window(b) => Ok(On::App(b)),
+                Target::Headless(h) => Ok(On::Session(h.session.clone())),
+            },
+        }
     }
 
     /// Run an engine command on whichever backend.
     pub async fn run(&self, id: &str, params: Value) -> Result<Value, AutomationError> {
-        match &*self.backend {
-            Backend::Headless(s) => {
+        let on = self.on().await?;
+        self.run_on(&on, id, params).await
+    }
+
+    /// Run an engine command where `on` says.
+    pub(crate) async fn run_on(&self, on: &On, id: &str, params: Value) -> Result<Value, AutomationError> {
+        match on {
+            On::Session(s) => {
                 let s = s.clone();
                 let id = id.to_string();
                 tokio::task::spawn_blocking(move || {
@@ -273,7 +280,7 @@ impl FilmcraftMcp {
                 .await
                 .map_err(join_error)?
             }
-            Backend::Bridge(b) => b.execute(id, params).await,
+            On::App(b) => b.execute(id, params).await,
         }
     }
 
@@ -286,30 +293,45 @@ impl FilmcraftMcp {
     /// `project.inspect` just reported keeps the pair consistent: the returned `sequence`, when
     /// not null, always describes the sequence the returned `project.activeSequence` names.
     async fn document(&self) -> Result<Value, AutomationError> {
-        let project = self.run("project.inspect", json!({})).await?;
+        let on = self.on().await?;
+        let project = self.run_on(&on, "project.inspect", json!({})).await?;
         // `ItemId` is a u64 (`item_p` parses the `item` param with `u64_p`): read it as one too,
         // not `as_i64`, so an id above `i64::MAX` is still looked up instead of silently going null.
         let active = project.get("activeSequence").and_then(Value::as_u64);
         let sequence = match active {
-            Some(id) => self.run("sequence.inspect", json!({"item": id})).await.ok(),
+            Some(id) => self.run_on(&on, "sequence.inspect", json!({"item": id})).await.ok(),
             None => None,
         };
         Ok(json!({"project": project, "sequence": sequence}))
     }
 
-    fn bridge_client(&self) -> Option<Arc<BridgeClient>> {
+    /// The open app this call goes to, or why there is none.
+    async fn app(&self) -> Result<Arc<BridgeClient>, String> {
+        match self.on().await.map_err(|e| e.to_string())? {
+            On::App(b) => Ok(b),
+            On::Session(_) => Err(self.no_window()),
+        }
+    }
+
+    /// Why a tool that needs the open window has none in this session.
+    fn no_window(&self) -> String {
         match &*self.backend {
-            Backend::Bridge(b) => Some(b.clone()),
-            Backend::Headless(_) => None,
+            Backend::Live(_) => "this tool needs the open FilmCraft window, and this MCP session works without one: agents aren't turned on \
+                 for FilmCraft (Settings ▸ AI Integrations, or with the suite's AI-MCP flag the ArtCraft Launcher's AI agents switch), \
+                 or FilmCraft was closed and Settings ▸ AI Integrations ▸ When FilmCraft \
+                 Is Closed is set to work without a window (or `--when-closed headless`). The session stays without a window; start a new \
+                 MCP session once FilmCraft is open"
+                .into(),
+            _ => "this tool needs the open FilmCraft window: turn on agents in FilmCraft's Settings ▸ AI Integrations (with the suite's \
+                 AI-MCP flag: ArtCraft Launcher › Settings › AI agents) and run plain `filmcraft-cli mcp` (without --headless)"
+                .into(),
         }
     }
 
     async fn ui(&self, method: &str, params: Value) -> Result<CallToolResult, McpError> {
-        match self.bridge_client() {
-            Some(b) => wrap(b.call(method, params).await),
-            None => Ok(fail(
-                "this tool drives the live app: run `filmcraft-cli mcp --bridge 127.0.0.1:<port>` with the app started as `filmcraft --control <port>`",
-            )),
+        match self.app().await {
+            Ok(b) => wrap(b.call(method, params).await),
+            Err(e) => Ok(fail(e)),
         }
     }
 }
@@ -357,9 +379,13 @@ impl FilmcraftMcp {
     )]
     async fn command_batch(&self, Parameters(p): Parameters<BatchParams>) -> Result<CallToolResult, McpError> {
         let stop = p.stop_on_error.unwrap_or(true);
+        let on = match self.on().await {
+            Ok(on) => on,
+            Err(e) => return Ok(fail(e)),
+        };
         let (mut completed, mut failed, mut results) = (0u32, 0u32, Vec::new());
         for st in p.steps {
-            match self.run(&st.id, st.params.unwrap_or(json!({}))).await {
+            match self.run_on(&on, &st.id, st.params.unwrap_or(json!({}))).await {
                 Ok(v) => {
                     completed += 1;
                     results.push(json!({"ok": true, "result": v}));
@@ -429,9 +455,12 @@ impl FilmcraftMcp {
     )]
     async fn render_frame(&self, Parameters(p): Parameters<RenderParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(960);
-        match &*self.backend {
-            Backend::Headless(s) => {
-                let s = s.clone();
+        let on = match self.on().await {
+            Ok(on) => on,
+            Err(e) => return Ok(fail(e)),
+        };
+        match on {
+            On::Session(s) => {
                 let r = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AutomationError> {
                     let g = s.lock().unwrap_or_else(PoisonError::into_inner);
                     // read-only: render at `seconds` without moving the playhead (#114)
@@ -449,30 +478,33 @@ impl FilmcraftMcp {
                     Err(e) => fail(e),
                 })
             }
-            Backend::Bridge(b) => {
+            On::App(b) => {
+                // held until the playhead is back, also for the no-`seconds` screenshot, which must not catch another call's seek
+                let _turn = self.render_lock.lock().await;
                 let Some(sec) = p.seconds else {
                     return self.screenshot(&b.clone(), Some("Program".into()), max).await;
                 };
+                let on = On::App(b.clone());
                 // The Program monitor shows the playhead's frame, so the live playhead has to move
                 // for the screenshot; put it (and the selection, which may follow it) back after,
                 // so the tool stays read-only (#114).
-                let before = match self.run("sequence.inspect", json!({})).await {
+                let before = match self.run_on(&on, "sequence.inspect", json!({})).await {
                     Ok(v) => v,
                     Err(e) => return Ok(fail(e)),
                 };
-                if let Err(e) = self.run("playhead.set", json!({"seconds": sec})).await {
+                if let Err(e) = self.run_on(&on, "playhead.set", json!({"seconds": sec})).await {
                     return Ok(fail(e));
                 }
                 let shot = self.screenshot(&b.clone(), Some("Program".into()), max).await;
                 if let Some(t) = before.get("playhead").and_then(Value::as_i64) {
-                    let _ = self.run("playhead.set", json!({"time": t})).await;
+                    let _ = self.run_on(&on, "playhead.set", json!({"time": t})).await;
                 }
                 // only when it changed: selecting also leaves trim mode
-                let now = self.run("sequence.inspect", json!({})).await.ok();
+                let now = self.run_on(&on, "sequence.inspect", json!({})).await.ok();
                 if let Some(sel) = before.get("selection").filter(|v| v.is_array())
                     && now.as_ref().and_then(|n| n.get("selection")) != Some(sel)
                 {
-                    let _ = self.run("timeline.select", json!({"clips": sel})).await;
+                    let _ = self.run_on(&on, "timeline.select", json!({"clips": sel})).await;
                 }
                 shot
             }
@@ -497,6 +529,7 @@ impl FilmcraftMcp {
         self.ui("ui.elements", json!({"prefix": p.prefix.unwrap_or_default()})).await
     }
 
+    /// Forward a click to the live editor; an omitted count is sent as null and uses its default.
     #[tool(
         title = "Live app: click",
         description = "Live app: click an element by id or at x,y (points). Supports right/middle button, double-click (count=2) and modifiers.",
@@ -513,6 +546,7 @@ impl FilmcraftMcp {
         self.ui("ui.click", v).await
     }
 
+    /// Forward a drag to the live editor, which applies the step default and validates its bounds.
     #[tool(
         title = "Live app: drag",
         description = "Live app: press-drag-release from one point/element to another (move clips, trim edges, scrub, resize panels, drop project items onto tracks).",
@@ -546,9 +580,9 @@ impl FilmcraftMcp {
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn ui_screenshot(&self, Parameters(p): Parameters<ShotParams>) -> Result<CallToolResult, McpError> {
-        match self.bridge_client() {
-            Some(b) => self.screenshot(&b, p.panel, p.max_side.unwrap_or(1600)).await,
-            None => Ok(fail("ui_screenshot needs bridge mode")),
+        match self.app().await {
+            Ok(b) => self.screenshot(&b, p.panel, p.max_side.unwrap_or(1600)).await,
+            Err(e) => Ok(fail(e)),
         }
     }
 
@@ -560,11 +594,55 @@ impl FilmcraftMcp {
     async fn ui_control(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
         self.ui(&p.method, p.params.unwrap_or(json!({}))).await
     }
+
+    #[tool(
+        title = "Agent folders",
+        description = "Where FilmCraft opens and saves files for agents. Put files FilmCraft should open in read_folder (or a folder below it) and find what it saves in write_folder. Both are usually FilmCraft's agent folder in Documents/ArtCraft/Agents; the person may have set others in Settings > AI Integrations. null means there is no such folder now. `confined` says whether FilmCraft holds agents to these folders.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn agent_folders(&self) -> Result<CallToolResult, McpError> {
+        let folders = match &*self.backend {
+            Backend::Live(live) => match live.current() {
+                Some(Target::Headless(h)) => craft::control::agents::folders_answer(&headless_folders(&h.folders)),
+                _ => match live.window_folders().await {
+                    Ok(folders) => craft::control::agents::folders_answer(&folders),
+                    Err(e) => return Ok(fail(e)),
+                },
+            },
+            Backend::Headless(_) | Backend::Bridge(_) => json!({"read_folder": null, "write_folder": null}),
+        };
+        Ok(ok_json(&folders_reply(folders)))
+    }
+}
+
+/// A headless session's folders in the shape of the window's: the first read folder.
+fn headless_folders(f: &craft::control::agents::HeadlessFolders) -> craft::control::agents::AgentFolders {
+    let mut folders = craft::control::agents::AgentFolders::default();
+    folders.read = f.read.first().cloned();
+    folders.write = f.write.clone();
+    folders
+}
+
+/// `agent_folders`' answer: the folders, and that FilmCraft does not hold agents to them yet, so the
+/// agent is not told a limit is enforced that isn't.
+fn folders_reply(mut folders: Value) -> Value {
+    folders["confined"] = json!(false);
+    folders["note"] = json!(
+        "Use these folders for the files you give FilmCraft and the files you ask it to save. FilmCraft does not yet refuse paths outside them, so stay inside them yourself."
+    );
+    folders
 }
 
 impl FilmcraftMcp {
     async fn screenshot(&self, b: &BridgeClient, panel: Option<String>, max: u32) -> Result<CallToolResult, McpError> {
-        let path = std::env::temp_dir().join(format!("filmcraft-mcp-{}.png", std::process::id()));
+        // The desktop bridge needs a pathname, so use a freshly-created,
+        // owner-only directory rather than exposing image bytes at a
+        // predictable shared-temp filename.
+        let dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(e) => return Ok(fail(format!("screenshot: {e}"))),
+        };
+        let path = dir.path().join("screenshot.png");
         if let Err(e) = b.call("ui.screenshot", json!({"path": path.to_string_lossy(), "panel": panel})).await {
             return Ok(fail(e));
         }
@@ -572,7 +650,6 @@ impl FilmcraftMcp {
             Ok(b) => b,
             Err(e) => return Ok(fail(format!("screenshot: {e}"))),
         };
-        let _ = tokio::fs::remove_file(&path).await;
         let bytes = match image::load_from_memory(&bytes) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
@@ -597,7 +674,7 @@ impl FilmcraftMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result. In bridge mode the `ui_*` tools drive the live app: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
+const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
 
 /// Resources: the project (as `doc_inspect`) and the command catalog (as `command_list`).
 const DOCUMENT_URI: &str = "filmcraft://document";
@@ -693,391 +770,4 @@ fn render_scale(max_side: u32, w: u32, h: u32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn render_scale_zero_means_no_limit() {
-        assert_eq!(render_scale(0, 1920, 1080), 1.0);
-        assert_eq!(render_scale(960, 1920, 1080), 0.5);
-        assert_eq!(render_scale(960, 640, 360), 1.0);
-        assert_eq!(render_scale(960, 0, 0), 1.0);
-    }
-
-    #[tokio::test]
-    async fn headless_commands_and_render() {
-        let mut s = Session::default();
-        s.execute("file.openDemoProject", json!({})).unwrap();
-        let m = FilmcraftMcp::headless(s);
-        let v = m.run("sequence.addEditAllTracks", json!({"seconds": 2.0})).await.unwrap();
-        assert!(v["cuts"].as_u64().unwrap() >= 2);
-        let r = m.render_frame(Parameters(RenderParams { seconds: Some(1.0), max_side: Some(320) })).await.unwrap();
-        assert_ne!(r.is_error, Some(true));
-    }
-
-    /// `render_frame` / `render_preview` are annotated read-only (#114): rendering at `seconds`
-    /// leaves the playhead, and the selection that follows it, where they were, and still renders
-    /// the frame at `seconds`.
-    #[tokio::test]
-    async fn rendering_at_a_time_does_not_move_the_playhead() {
-        let m = FilmcraftMcp::headless(demo());
-        m.run("sequence.selectionFollowsPlayhead", json!({"on": true})).await.unwrap();
-        m.run("playhead.set", json!({"seconds": 1.0})).await.unwrap();
-        let before = m.run("sequence.inspect", json!({})).await.unwrap();
-        let png = |r: CallToolResult| serde_json::to_string(&r.content).unwrap();
-        let at_playhead = png(m.render_frame(Parameters(RenderParams { seconds: None, max_side: Some(64) })).await.unwrap());
-        for seconds in [5.0, 8.0] {
-            let r = m.render_frame(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(64) })).await.unwrap();
-            assert_ne!(png(r), at_playhead, "renders the frame at {seconds} s");
-            m.render_preview(Parameters(RenderParams { seconds: Some(seconds), max_side: Some(64) })).await.unwrap();
-        }
-        let after = m.run("sequence.inspect", json!({})).await.unwrap();
-        assert_eq!(after["playhead"], before["playhead"]);
-        assert_eq!(after["selection"], before["selection"]);
-    }
-
-    /// One request/response exchange over `serve_io`, as an MCP client sees it.
-    struct Client {
-        tx: tokio::io::DuplexStream,
-        rx: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
-    }
-
-    impl Client {
-        fn start(s: Session) -> Self {
-            use tokio::io::AsyncBufReadExt;
-            let (tx, server_in) = tokio::io::duplex(1 << 22);
-            let (server_out, rx) = tokio::io::duplex(1 << 22);
-            tokio::spawn(FilmcraftMcp::headless(s).serve_io(server_in, server_out));
-            Self { tx, rx: tokio::io::BufReader::new(rx).lines() }
-        }
-        async fn send(&mut self, line: &str) {
-            use tokio::io::AsyncWriteExt;
-            self.tx.write_all(format!("{line}\n").as_bytes()).await.unwrap();
-        }
-        async fn next(&mut self) -> Value {
-            serde_json::from_str(&self.rx.next_line().await.unwrap().unwrap()).unwrap()
-        }
-        async fn ask(&mut self, msg: Value) -> Value {
-            self.send(&msg.to_string()).await;
-            self.next().await
-        }
-        async fn init(&mut self) -> Value {
-            let r = self.ask(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}})).await;
-            self.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string()).await;
-            r
-        }
-        async fn call(&mut self, id: u64, name: &str, arguments: Value) -> Value {
-            self.ask(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await
-        }
-    }
-
-    /// #499: `media_import` takes `paths` (a required array), and forwards `bin` / `image_sequence` to `file.import`.
-    #[test]
-    fn media_import_schema_and_params() {
-        let m = FilmcraftMcp::headless(Session::default());
-        let def = m.tool_router.get("media_import").unwrap();
-        let schema = Value::Object((*def.input_schema).clone());
-        assert_eq!(schema["properties"]["paths"]["type"], "array", "{schema}");
-        assert!(schema["required"].as_array().unwrap().iter().any(|r| r == "paths"), "{schema}");
-        let p: MediaImportParams = serde_json::from_value(json!({"paths": ["/a.png"], "bin": 7, "image_sequence": true})).unwrap();
-        assert_eq!(media_import_params(p), json!({"paths": ["/a.png"], "bin": 7, "imageSequence": true}));
-        let p: MediaImportParams = serde_json::from_value(json!({"paths": ["/a.wav"]})).unwrap();
-        assert_eq!(media_import_params(p), json!({"paths": ["/a.wav"]}));
-        assert!(serde_json::from_value::<MediaImportParams>(json!({"text": "/a.wav"})).is_err());
-    }
-
-    fn demo() -> Session {
-        let mut s = Session::default();
-        s.execute("file.openDemoProject", json!({})).unwrap();
-        s
-    }
-
-    /// Every listed tool has a title and the four hints, and the core tools are listed.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn tools_are_titled_and_annotated() {
-        let mut c = Client::start(demo());
-        let init = c.init().await;
-        assert_eq!(init["result"]["serverInfo"]["name"], "filmcraft");
-        let tools = c.ask(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await["result"]["tools"].as_array().cloned().unwrap();
-        for t in &tools {
-            assert!(t["title"].is_string(), "{} has no title", t["name"]);
-            for h in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
-                assert!(t["annotations"][h].is_boolean(), "{} lacks {h}", t["name"]);
-            }
-        }
-        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        for want in ["command_list", "command_run", "command_batch", "doc_inspect", "render_preview", "project_inspect", "render_frame", "ui_click"] {
-            assert!(names.contains(&want), "{want} not listed");
-        }
-        let ro = |n: &str| tools.iter().find(|t| t["name"] == n).map(|t| t["annotations"]["readOnlyHint"].clone());
-        assert_eq!((ro("command_list"), ro("command_run")), (Some(json!(true)), Some(json!(false))));
-    }
-
-    /// Strict arguments, malformed JSON, batch, doc_inspect and render_preview over the raw line
-    /// protocol.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn strict_arguments_and_parse_errors() {
-        let mut c = Client::start(demo());
-        c.init().await;
-        let r = c.call(1, "command_list", json!({"filter": "razor", "enabled_only": true})).await;
-        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("timeline.razor"), "{r}");
-        // an unknown argument names itself and the accepted ones
-        let r = c.call(2, "command_list", json!({"filtr": "x"})).await;
-        assert_eq!(r["error"]["code"], -32602, "{r}");
-        let m = r["error"]["message"].as_str().unwrap();
-        assert!(m.contains("\"filtr\"") && m.contains("filter") && m.contains("enabled_only"), "{m}");
-        let r = c.call(3, "doc_inspect", json!({"verbose": true})).await;
-        assert_eq!(r["error"]["code"], -32602, "{r}");
-        // command params stay free-form
-        let r = c.call(4, "command_run", json!({"id": "playhead.set", "params": {"seconds": 0.5}})).await;
-        assert_eq!(r["result"]["isError"], false, "{r}");
-        // malformed JSON: a parse error, and the server keeps serving
-        c.send("{\"jsonrpc\": \"2.0\", \"id\": 5, BROKEN").await;
-        let r = c.next().await;
-        assert_eq!((r["error"]["code"].as_i64(), r["id"].is_null()), (Some(-32700), true), "{r}");
-        let r = c.ask(json!({"jsonrpc":"2.0","id":6,"method":"ping"})).await;
-        assert!(r["result"].is_object(), "{r}");
-        // batch: stops at the first failure and reports both
-        let r =
-            c.call(7, "command_batch", json!({"steps": [{"id": "playhead.set", "params": {"seconds": 0.5}}, {"id": "no.such"}, {"id": "playhead.set"}]})).await;
-        assert_eq!(r["result"]["isError"], true, "{r}");
-        let v: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!((v["completed"].as_u64(), v["failed"].as_u64(), v["results"].as_array().map(Vec::len)), (Some(1), Some(1), Some(2)), "{v}");
-        let r = c.call(8, "doc_inspect", json!({})).await;
-        let v: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(v["project"].is_object() && v["sequence"].is_object(), "{v}");
-        let r = c.call(9, "render_preview", json!({"max_side": 64})).await;
-        assert_eq!(r["result"]["content"][0]["type"], "image", "{r}");
-    }
-
-    /// `filmcraft://document` and `filmcraft://commands` are listed and readable as JSON.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn resources_document_and_commands() {
-        let mut c = Client::start(demo());
-        let init = c.init().await;
-        assert!(init["result"]["capabilities"]["resources"].is_object(), "{init}");
-        assert!(init["result"]["instructions"].as_str().unwrap().contains("doc_inspect"), "{init}");
-        let r = c.ask(json!({"jsonrpc":"2.0","id":1,"method":"resources/list"})).await;
-        let uris: Vec<&str> = r["result"]["resources"].as_array().unwrap().iter().filter_map(|x| x["uri"].as_str()).collect();
-        assert_eq!(uris, [DOCUMENT_URI, COMMANDS_URI], "{r}");
-        let r = c.ask(json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":DOCUMENT_URI}})).await;
-        assert_eq!(r["result"]["contents"][0]["mimeType"], "application/json", "{r}");
-        let v: Value = serde_json::from_str(r["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(v["project"].is_object() && v["sequence"].is_object(), "{v}");
-        let r = c.ask(json!({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":COMMANDS_URI}})).await;
-        assert!(r["result"]["contents"][0]["text"].as_str().unwrap().contains("timeline.razor"), "{r}");
-        let r = c.ask(json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"filmcraft://nope"}})).await;
-        assert!(r["error"]["code"].is_i64(), "{r}");
-    }
-
-    /// MCP 2026-07-28 clients (current Claude Code) negotiate per request and reject list and read
-    /// results without `resultType`, `ttlMs` and `cacheScope`; sessions that negotiated an older
-    /// revision through `initialize` get the old shape.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn modern_clients_get_result_type_and_cache_hints() {
-        let mut c = Client::start(Session::default());
-        let meta = json!({
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
-            "io.modelcontextprotocol/clientCapabilities": {},
-        });
-        let r = c.ask(json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":meta}})).await;
-        assert!(r["result"]["supportedVersions"].as_array().unwrap().contains(&json!("2026-07-28")), "{r}");
-        for (id, method, params) in [
-            (2, "tools/list", json!({"_meta": meta})),
-            (3, "resources/list", json!({"_meta": meta})),
-            (4, "resources/read", json!({"_meta": meta, "uri": DOCUMENT_URI})),
-        ] {
-            let r = c.ask(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
-            assert_eq!(r["result"]["resultType"], "complete", "{method}: {r}");
-            assert!(r["result"]["ttlMs"].is_u64(), "{method}: {r}");
-            assert!(matches!(r["result"]["cacheScope"].as_str(), Some("public" | "private")), "{method}: {r}");
-        }
-        let mut c = Client::start(Session::default());
-        c.init().await;
-        for (id, method, params) in [(2, "tools/list", json!({})), (3, "resources/list", json!({})), (4, "resources/read", json!({"uri": DOCUMENT_URI}))] {
-            let r = c.ask(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await;
-            assert!(r["result"].is_object() && r["result"].get("resultType").is_none() && r["result"].get("ttlMs").is_none(), "{method}: {r}");
-        }
-    }
-
-    /// docs/agents.md § Long exports: a blocking export reports `notifications/progress` for its
-    /// token (none without one), answers `ping` meanwhile, and `notifications/cancelled` stops
-    /// it, deletes the partial file and sends no response.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn export_progress_and_cancel() {
-        let dir = std::env::temp_dir().join(format!("filmcraft-mcp-progress-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut c = Client::start(demo());
-        c.init().await;
-        let export = |id: u64, name: &str, token: Option<Value>, seconds: f64| {
-            let path = dir.join(name).to_string_lossy().to_string();
-            let params = json!({"path": path, "format": "h264", "width": 640, "height": 360, "audio": false, "range": "custom", "startSeconds": 0, "endSeconds": seconds, "wait": true});
-            let mut call =
-                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"file.exportMedia","params":params}}});
-            if let Some(t) = token {
-                call["params"]["_meta"] = json!({"progressToken": t});
-            }
-            call.to_string()
-        };
-        // no token: no notifications, the same response as before
-        c.send(&export(1, "quiet.mp4", None, 0.5)).await;
-        let m = c.next().await;
-        assert_eq!((m["id"].as_u64(), &m["result"]["isError"]), (Some(1), &json!(false)), "{m}");
-        // progress, strictly increasing, with a total; ping answered while the export runs. The
-        // job is polled every 100 ms, so a fast machine finishes a short export within one poll:
-        // a longer one is tried until the export outlasts a few polls.
-        let (mut notes, mut pong) = (0, false);
-        for (attempt, seconds) in [1.0, 4.0, 16.0].into_iter().enumerate() {
-            let (id, ping, name) = (20 + attempt as u64, 30 + attempt as u64, format!("a{attempt}.mp4"));
-            c.send(&export(id, &name, Some(json!("tok")), seconds)).await;
-            let (mut last, mut pinged) = (-1.0, false);
-            (notes, pong) = (0, false);
-            let done = loop {
-                let m = c.next().await;
-                if m["method"] == "notifications/progress" {
-                    assert_eq!(m["params"]["progressToken"], "tok", "{m}");
-                    let p = m["params"]["progress"].as_f64().unwrap();
-                    assert!(p > last && m["params"]["total"].as_f64().unwrap() >= p, "{m}");
-                    last = p;
-                    notes += 1;
-                    if !pinged {
-                        pinged = true;
-                        c.send(&json!({"jsonrpc": "2.0", "id": ping, "method": "ping"}).to_string()).await;
-                    }
-                } else if m["id"] == ping {
-                    pong = true;
-                } else if m["id"] == id {
-                    break m;
-                }
-            };
-            assert_eq!(done["result"]["isError"], false, "{done}");
-            assert!(notes >= 1, "a finished export reports its progress at least once");
-            assert!(dir.join(&name).exists());
-            if notes >= 2 && pong {
-                break;
-            }
-            // the ping's answer is still on its way: read it so it cannot be taken for a later reply
-            while pinged && !pong {
-                pong = c.next().await["id"] == ping;
-            }
-            pong = false;
-        }
-        assert!(notes >= 2 && pong, "{notes} notifications, ping answered during the export: {pong}");
-        // cancel after the first notification: no response, no partial file
-        c.send(&export(4, "b.mp4", Some(json!(7)), 20.0)).await;
-        loop {
-            let m = c.next().await;
-            assert_ne!(m["id"], 4, "finished before the cancel: {m}");
-            if m["method"] == "notifications/progress" {
-                break;
-            }
-        }
-        c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}}"#).await;
-        let t0 = std::time::Instant::now();
-        while dir.join("b.mp4").exists() || t0.elapsed() < std::time::Duration::from_millis(500) {
-            assert!(t0.elapsed().as_secs() < 30, "partial file still there");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        c.send(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"jobs.list"}}}"#).await;
-        let m = loop {
-            let m = c.next().await;
-            assert_ne!(m["id"], 4, "no response for a cancelled request: {m}");
-            if m["id"] == 5 {
-                break m;
-            }
-        };
-        let jobs: Value = serde_json::from_str(m["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        let last = jobs.as_array().and_then(|a| a.last()).cloned().unwrap_or_default();
-        assert_eq!(last["result"]["error"], "cancelled", "{jobs}");
-        assert!(!dir.join("b.mp4").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A command that panicked used to poison the session lock, and every later call failed with
-    /// "session lock poisoned" until the server was restarted.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_poisoned_session_lock_keeps_serving() {
-        let m = FilmcraftMcp::headless(demo());
-        let Backend::Headless(s) = &*m.backend else { panic!("headless backend") };
-        let s = s.clone();
-        let _ = std::thread::spawn(move || {
-            let _g = s.lock().unwrap();
-            panic!("a command panicked");
-        })
-        .join();
-        let v = m.run("sequence.inspect", json!({})).await.unwrap();
-        assert!(v.is_object(), "{v}");
-        let r = m.render_frame(Parameters(RenderParams { seconds: Some(0.5), max_side: Some(64) })).await.unwrap();
-        assert_ne!(r.is_error, Some(true));
-    }
-
-    /// `doc_inspect` composes `project.inspect` and `sequence.inspect` as two separate round
-    /// trips to the app. If the active sequence changes between them (another client, or the
-    /// app's own UI, switching tabs in that window), an unscoped `sequence.inspect` answers for
-    /// whichever sequence is active *now*, not the one `project.inspect` just reported, so the
-    /// pair comes back inconsistent (#1477, reproduced with a real bridge client and a flipping
-    /// `sequence.open` in `race_test.py`: ~300/300 calls mismatched). Pinning the second call to
-    /// the id the first one reported keeps `sequence`, when not null, always describing the
-    /// sequence `project.activeSequence` names.
-    #[tokio::test]
-    async fn doc_inspect_pins_the_sequence_to_the_reported_active_id() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        tokio::spawn(async move {
-            let (s, _) = listener.accept().await.unwrap();
-            let (r, mut w) = s.into_split();
-            let mut lines = tokio::io::BufReader::new(r).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let req: Value = serde_json::from_str(&line).unwrap();
-                let result = match req["params"]["command"].as_str().unwrap_or_default() {
-                    "project.inspect" => json!({"activeSequence": 21}),
-                    // The app's own active sequence has since moved on to 54; only an explicit
-                    // `item` still gets 21's data (an unscoped call would wrongly answer for 54).
-                    "sequence.inspect" => json!({"id": req["params"]["params"]["item"].as_i64().unwrap_or(54)}),
-                    _ => Value::Null,
-                };
-                let line = format!("{}\n", json!({"id": req["id"], "ok": true, "result": result}));
-                w.write_all(line.as_bytes()).await.unwrap();
-            }
-        });
-        let m = FilmcraftMcp::bridge(&addr).unwrap();
-        let v = m.document().await.unwrap();
-        assert_eq!(v["project"]["activeSequence"], json!(21), "{v}");
-        assert_eq!(v["sequence"]["id"], json!(21), "sequence must describe the reported active id, not whatever is active now: {v}");
-    }
-
-    /// `activeSequence` is a `u64` (`ItemId`'s representation; `item_p` parses the `item` param
-    /// with `u64_p`), so an id above `i64::MAX` must still round-trip through `document()`:
-    /// reading it with `as_i64` would silently return `None` and make `sequence` go null instead
-    /// of inspecting the (valid) id project.inspect reported.
-    #[tokio::test]
-    async fn doc_inspect_handles_an_active_sequence_id_above_i64_max() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        const HUGE: u64 = i64::MAX as u64 + 1;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        tokio::spawn(async move {
-            let (s, _) = listener.accept().await.unwrap();
-            let (r, mut w) = s.into_split();
-            let mut lines = tokio::io::BufReader::new(r).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let req: Value = serde_json::from_str(&line).unwrap();
-                let result = match req["params"]["command"].as_str().unwrap_or_default() {
-                    "project.inspect" => json!({"activeSequence": HUGE}),
-                    // Echoes back whatever `item` it was actually asked for, so the test can
-                    // check that `document()` asked for `HUGE` rather than nothing at all.
-                    "sequence.inspect" => json!({"id": req["params"]["params"]["item"]}),
-                    _ => Value::Null,
-                };
-                let line = format!("{}\n", json!({"id": req["id"], "ok": true, "result": result}));
-                w.write_all(line.as_bytes()).await.unwrap();
-            }
-        });
-        let m = FilmcraftMcp::bridge(&addr).unwrap();
-        let v = m.document().await.unwrap();
-        assert_eq!(v["project"]["activeSequence"].as_u64(), Some(HUGE), "{v}");
-        assert_eq!(v["sequence"]["id"].as_u64(), Some(HUGE), "an id above i64::MAX must still be inspected, not dropped to a null sequence: {v}");
-    }
-}
+mod tests;
