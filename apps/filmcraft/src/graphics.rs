@@ -8,6 +8,8 @@ pub fn label(mode: Mode) -> String {
     match mode {
         Mode::Default => "default graphics",
         Mode::Dx12 => "DirectX 12 only",
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        Mode::OpenGl => "OpenGL",
         Mode::LowPower => "integrated GPU",
         Mode::Software => "software rendering",
     }

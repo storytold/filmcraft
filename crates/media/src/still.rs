@@ -1,4 +1,4 @@
-//! Still images (PNG, JPEG, GIF, WebP, TIFF, BMP, Targa, DPX, OpenEXR, Radiance HDR, DNG camera raw, PSD, PhotoCraft) as media
+//! Still images (PNG, JPEG, GIF, WebP, native AVIF, TIFF, BMP, Targa, DPX, OpenEXR, Radiance HDR, DNG camera raw, PSD, PhotoCraft) as media
 //! sources. Animated PNG and GIF files open as movies instead ([`crate::animated`]); here they would
 //! show their first frame.
 //!
@@ -16,6 +16,7 @@ use image::metadata::Orientation;
 
 use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
 
+pub mod avif;
 pub mod dng;
 pub mod exr;
 pub mod hdr;
@@ -32,6 +33,7 @@ pub fn sniff(name: &str, b: &[u8]) -> bool {
         || hdr::sniff(b)
         || pcraft::sniff(name, b)
         || psd::sniff(b)
+        || avif::sniff(b)
         || crate::tga::sniff(name, b)
         || b.starts_with(b"\x89PNG")
         || b.starts_with(&[0xFF, 0xD8, 0xFF])
@@ -57,6 +59,9 @@ pub struct Raster {
 
 /// Decode a still image file. Targa and PhotoCraft bundles also use the file name.
 pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
+    if avif::sniff(bytes) {
+        return avif::decode(name, bytes);
+    }
     if crate::dpx::sniff(bytes) {
         return crate::dpx::decode(name, bytes);
     }
@@ -121,6 +126,10 @@ fn transposes(orientation: Orientation) -> bool {
 /// only miss a file that changed size on disk after it was imported. PhotoCraft's dimensions
 /// come from its embedded PNG, which requires opening the bundle.
 pub fn probe_geometry(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
+    if avif::sniff(bytes) {
+        let (w, h) = craft_image_codecs::probe_size(bytes).ok()?;
+        return (u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h, Orientation::NoTransforms));
+    }
     if exr::sniff(bytes) {
         return exr::geometry(name, bytes);
     }
@@ -222,6 +231,7 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
         return None;
     }
     if exr::sniff(&prefix)
+        || avif::sniff(&prefix)
         || dng::sniff(&prefix)
         || crate::dpx::sniff(&prefix)
         || crate::tga::sniff(name, &prefix)
@@ -232,6 +242,16 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
         if cap > prefix.len() {
             prefix.resize(cap, 0);
             r.read_at(0, &mut prefix).ok()?;
+        }
+        if len > HEADER_PREFIX_MAX && avif::sniff(&prefix) {
+            // The shared size probe validates every box in its input. Keep complete
+            // metadata when the read budget ends partway through a sized media payload.
+            for entry in craft_media::isobmff::boxes::boxes(&prefix).allow_truncated() {
+                let entry = entry.ok()?;
+                if entry.truncated && entry.kind == b"mdat" {
+                    return probe_geometry(name, &prefix[..entry.offset]);
+                }
+            }
         }
         return probe_geometry(name, &prefix);
     }

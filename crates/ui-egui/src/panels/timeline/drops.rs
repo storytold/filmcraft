@@ -197,6 +197,7 @@ fn transition_kind(effect: &str) -> Option<TrackKind> {
 
 /// A transition dropped over a clip's edge: the command parameters and what the preview shows.
 struct TransitionPlan {
+    command: &'static str,
     params: Value,
     range: TimeRange,
     cut: Tick,
@@ -209,6 +210,28 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     let kind = transition_kind(effect)?;
     if kind != l.kind || l.locked {
         return None;
+    }
+    // Hit-test the existing span before inferring the nearest edge. A custom
+    // transition can extend past the middle of a short clip.
+    let track = seq.track(TrackId(l.track.0))?;
+    // Picture-only multicam cuts can split the audio under a single fade.
+    // The fade still names only its first or last piece.
+    let mut hits = track.transitions.iter().filter(|tr| {
+        tr.range().contains(at) && (tr.from == Some(l.clip) || tr.to == Some(l.clip) || track.multicam_fade_span(tr).is_some_and(|span| span.contains(at)))
+    });
+    if let Some(tr) = hits.next() {
+        if hits.next().is_some() {
+            return None;
+        }
+        let (_, cut, _) = filmcraft_edit::transitions::bounds(track, tr)?;
+        let alignment = filmcraft_edit::transitions::alignment(tr, cut, seq.settings.frame_rate.frame_duration());
+        return Some(TransitionPlan {
+            command: "sequence.setTransition",
+            params: json!({"transition":tr.id.0,"effect":effect}),
+            range: tr.range(),
+            cut,
+            label: crate::i18n::I18N.t(crate::i18n::lang(), alignment.label()).to_string(),
+        });
     }
     let edge = if at - l.start < l.end - at { "in" } else { "out" };
     let mut params = json!({"effect": effect, "clip": l.clip.0, "edge": edge});
@@ -227,7 +250,7 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     let label = crate::i18n::I18N
         .t(crate::i18n::lang(), filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label())
         .to_string();
-    Some(TransitionPlan { params, range: TimeRange::new(tr.start, tr.duration), cut, label })
+    Some(TransitionPlan { command: "effects.apply", params, range: TimeRange::new(tr.start, tr.duration), cut, label })
 }
 
 fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str) -> Option<DropPreview> {
@@ -509,7 +532,7 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         let Some(l) = landing(seq, spot) else { return };
         let transition = if transition_kind(effect).is_some() {
             let Some(plan) = transition_plan(app, seq, effect, &l, spot.at) else { return };
-            Some(plan.params)
+            Some((plan.command, plan.params))
         } else {
             None
         };
@@ -519,8 +542,8 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
         app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
-    } else if let Some(params) = transition {
-        app.session.execute("effects.apply", params)
+    } else if let Some((command, params)) = transition {
+        app.session.execute(command, params)
     } else {
         app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
     };

@@ -536,7 +536,8 @@ fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
     let current =
         filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
     let reference = filmcraft_render::render_sequence(&s.project, seq_id, reference_t, opts, &provider);
-    let m = filmcraft_render::color_match::solve(&current, &reference, &base, skin);
+    // the grade as the preview shows it at the playhead: keyframed settings (curves) at that time
+    let m = filmcraft_render::color_match::solve(&current, &reference, &base, it.effect_time_at(t), skin);
     let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new(a[0] as f64, a[1] as f64));
     let values = [
         ("wheel_shadows", v2(m.shadows)),

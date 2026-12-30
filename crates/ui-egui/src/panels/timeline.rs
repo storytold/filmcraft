@@ -47,6 +47,7 @@ pub struct TlState {
     bar: craft_preview_policy::snapshot::Snapshot<(ItemId, u64), filmcraft_engine::previews::BarSpan>,
     /// The active sequence's clip metadata and lazily sampled volume lines.
     clip_index: std::cell::RefCell<Option<std::sync::Arc<model::ClipIndex>>>,
+    waveforms: std::cell::RefCell<waveforms::Meshes>,
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
     /// The Duplicate Frame Markers.
@@ -78,6 +79,7 @@ impl TlState {
         self.bar.clear();
         *self.clip_index.get_mut() = None;
         self.peaks.clear();
+        self.waveforms.get_mut().clear();
         self.duplicates.clear();
         self.thumbs.clear();
     }
@@ -365,5 +367,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
     edits::apply(app, &ctx, output.edits);
+    if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
+        super::time_display::menu(app, ui, &time, "timeline.timecode");
+    }
     menus::show(app, ui, &response);
 }

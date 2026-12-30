@@ -72,3 +72,5 @@ jobs:
         pkgs=(-p filmcraft -p filmcraft-platform -p filmcraft-media -p filmcraft-engine -p filmcraft-gpu -p filmcraft-text -p filmcraft-ui-egui)
         cargo clippy "${pkgs[@]}" --all-targets --locked --keep-going -- -D warnings
         cargo nextest run "${pkgs[@]}" --locked --lib --bins --tests --no-fail-fast
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

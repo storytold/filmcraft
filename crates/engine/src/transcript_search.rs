@@ -464,9 +464,7 @@ mod tests {
         // ordinary words still cost one each
         let s = transcribed(&vec!["internationalization".to_string(); 2 * budget]);
         let mut scan = Scan::new(&s.project, "needle", 10).unwrap();
-        while scan.report.scanned_words == 0 {
-            assert!(!scan.step(&s.project, budget));
-        }
+        assert!(!scan.step(&s.project, budget), "one step cannot finish two budgets of ordinary words");
         assert!(scan.report.scanned_words > budget * 9 / 10, "{} words in a step", scan.report.scanned_words);
     }
 

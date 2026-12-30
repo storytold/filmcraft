@@ -800,6 +800,23 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
     out
 }
 
+/// Give the "auto" (NaN) points of instantiated preset effects the positions `effects.apply` gives
+/// a new instance: a preset that leaves a point out (a reference preset without it) means the
+/// effect's default. A standard effect's points are measured in the clip's `source` picture, an
+/// intrinsic one's in the sequence `frame`. `anchor` stays "auto", centred by the renderer in the
+/// media's real size even when that is not known yet.
+fn resolve_new_points(effects: &mut [EffectInstance], frame: (u32, u32), source: (u32, u32)) {
+    for e in effects {
+        let Some(def) = e.def() else { continue };
+        // a point the preset leaves out entirely starts "auto" too, as on a new instance
+        for p in def.params.iter().filter(|p| matches!(p.default, ParamValue::Vec2(_))) {
+            e.params.entry(p.id.to_string()).or_insert_with(|| Param::new(p.default.clone()));
+        }
+        let intrinsic = def.intrinsic;
+        filmcraft_project::resolve_frame_auto_points(e, if intrinsic { frame } else { source });
+    }
+}
+
 /// Keep `old`'s keyframes that lie outside the span `new` animates, so presets keyframing the same
 /// parameter at different times (Fade In, then Fade Out) add up instead of replacing each other.
 fn merge_keyframes(new: &mut EffectInstance, old: &EffectInstance) {
@@ -958,6 +975,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let label = format!("Apply Preset {}", preset.name);
     let n = s.edit_sequence(&label, |q, _, _| {
         let mut n = 0;
+        let frame = (q.settings.width, q.settings.height);
         for t in q.all_tracks_mut() {
             let is_audio_track = t.kind == TrackKind::Audio;
             if (is_audio_track && !has_audio) || (!is_audio_track && !has_video) {
@@ -965,10 +983,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let fx: Vec<_> = instantiate(&preset, it, size)
+                let mut fx: Vec<_> = instantiate(&preset, it, size)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
+                resolve_new_points(&mut fx, frame, size);
                 if !fx.is_empty() {
                     put_effects(it, fx);
                     n += 1;
@@ -1014,11 +1033,11 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| bad("presets.applyEffect", "index must be a nonnegative integer"))?;
     let preset = s.presets.find(name).ok_or_else(|| bad("presets.applyEffect", format!("no preset `{name}`")))?;
-    let (target, is_audio_track) = {
+    let (target, is_audio_track, frame) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         let (track, it) = seq.find_item(clip).ok_or_else(|| bad("presets.applyEffect", "no such clip"))?;
         let is_audio = seq.track(track).is_some_and(|t| t.kind == TrackKind::Audio);
-        (it.clone(), is_audio)
+        (it.clone(), is_audio, (seq.settings.width, seq.settings.height))
     };
     let current = target.effects.get(index).ok_or_else(|| bad("presets.applyEffect", "no such effect on the clip"))?;
     let effect = current.effect.clone();
@@ -1028,14 +1047,14 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     // the type clicked and let the rest be added like `presets.apply`
     // An imported preset can carry effects of the other kind (audio on a video clip): drop them
     // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
-    let effects: Vec<_> = instantiate(&preset, &target, size)
+    let mut effects: Vec<_> = instantiate(&preset, &target, size)
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
+    resolve_new_points(&mut effects, frame, size);
     let Some(pos) = effects.iter().position(|e| e.effect == effect) else {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
     };
-    let mut effects = effects;
     let replacement = effects.remove(pos);
     // A preset that repeats the clicked intrinsic effect would send the extra copy through
     // `put_effects`, which replaces the same intrinsic slot and undoes the enabled state kept

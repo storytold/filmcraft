@@ -790,6 +790,30 @@ impl MediaPool {
         }
     }
 
+    /// [`Self::source_for`], with the identity of the file supplying its audio, from that one
+    /// lookup: the proxy path cached by the open just made (or the original's, when a proxy's
+    /// audio is read instead, or the proxy could not be opened and the source fell back to the
+    /// original), never a second open that could succeed where the first fell back.
+    pub fn source_and_audio_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, String)> {
+        let src = self.source_for(p, item, services)?;
+        let (root, media, _) = p.resolve_media(item)?;
+        if let Some(path) = proxy_in_use(media, self.use_proxies()) {
+            let key = format!("proxy:{path}");
+            if let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+                && *cached == key
+            {
+                return Some((src, self.follow(audio_path).unwrap_or_else(|_| audio_path.clone())));
+            }
+            // No cached proxy for the path just asked for: the open fell back to the original.
+        }
+        let audio = match &media.media {
+            MediaRef::File { path } if !media.offline => self.follow(path).unwrap_or_else(|_| path.clone()),
+            MediaRef::Generator(generator) => format!("generator:{generator:?}"),
+            _ => media_key(media),
+        };
+        Some((src, audio))
+    }
+
     /// Resolve the full-resolution source for an item (never a proxy).
     pub fn full_res_source(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
         self.resolve(p, item, services, false)
@@ -1219,6 +1243,9 @@ impl MediaSource for SlateSource {
         {
             return Ok(Arc::new((**f).clone().with_pts(req.time)));
         }
+        if u64::from(w) * u64::from(h) > MAX_PROXY_RESAMPLE_PIXELS {
+            return Err(MediaError::Decode(format!("offline slate dimensions {w}x{h} exceed the picture limit")));
+        }
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
         *last = Some(f.clone());
@@ -1450,6 +1477,9 @@ impl MediaSource for DamagedAsSlate {
     }
 }
 
+/// Most pixels of a proxy picture resampled to its original's aspect (the largest still the importer takes, 2^28).
+const MAX_PROXY_RESAMPLE_PIXELS: u64 = 1 << 28;
+
 /// A proxy standing in for its full-resolution media: reports the full-resolution info and hands
 /// out the proxy's (smaller) frames. A proxy whose aspect ratio differs from the original is
 /// resampled to the original's aspect so it lines up exactly.
@@ -1475,8 +1505,16 @@ impl MediaSource for ProxySource {
             return Ok(f);
         }
         // different aspect: resample (nearest) to the original's aspect at the proxy's width
-        let src = f.to_rgba8();
+        // The original's size is the project's word: a proxy a few pixels wide beside an original of extreme
+        // proportions would ask for a picture of any height.
         let (w, h) = (f.width as usize, want_h.max(1) as usize);
+        if (w as u64).saturating_mul(h as u64) > MAX_PROXY_RESAMPLE_PIXELS {
+            return Err(MediaError::Decode(format!(
+                "a {}x{} proxy cannot stand in for a {}x{} original: the resampled picture would be over {MAX_PROXY_RESAMPLE_PIXELS} pixels",
+                f.width, f.height, full.width, full.height
+            )));
+        }
+        let src = f.to_rgba8();
         let mut out = vec![0u8; w * h * 4];
         for y in 0..h {
             let sy = ((y as f64 + 0.5) * f.height as f64 / h as f64) as usize;
@@ -1603,6 +1641,18 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
     }
 
+    /// The combined lookup hands back the very source the pool caches for the item, with the
+    /// path of the file supplying its audio from that same lookup.
+    #[test]
+    fn source_and_audio_path_names_the_opened_sources_file() {
+        let movie = crate::media_test_util::tmp_dir("source-and-audio-path").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let (src, audio) = s.source_and_audio_path(items[0]).expect("the imported file opens");
+        assert!(Arc::ptr_eq(&src, &s.source(items[0]).unwrap()), "the pool's cached source, opened once");
+        assert_eq!(audio, movie.to_string_lossy(), "its own file supplies the audio");
+    }
+
     /// A background job reads its own copy of a file, so the monitors' source keeps its decoder
     /// and frames wherever the job reads. What cannot be copied is shared, as before.
     #[test]
@@ -1705,6 +1755,33 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// A proxy of another aspect than its original is resampled to the original's; the original's proportions
+    /// are the project's word, so an extreme one is refused, not allocated.
+    #[test]
+    fn a_proxy_resample_to_an_extreme_original_aspect_is_refused() {
+        struct Small(MediaInfo);
+        impl MediaSource for Small {
+            fn info(&self) -> &MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                Ok(Arc::new(VideoFrame::rgba8(4, 4, vec![9; 64])))
+            }
+            fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                Ok(AudioBuffer::silence(sample_rate, 2, frames))
+            }
+        }
+        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        let mut full = info.clone();
+        let v = full.video.as_mut().unwrap();
+        (v.width, v.height) = (1, u32::MAX / 2);
+        let src = ProxySource { proxy: Arc::new(Small(info)), info: full, audio_from: None };
+        let err = src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 }).unwrap_err();
+        assert!(matches!(err, MediaError::Decode(m) if m.contains("proxy")));
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.

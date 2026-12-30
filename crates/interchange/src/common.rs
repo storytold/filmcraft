@@ -436,11 +436,6 @@ impl Builder {
         self.media.get(key).copied()
     }
 
-    #[cfg(test)]
-    pub fn register_media(&mut self, key: &str, id: ItemId) {
-        self.media.insert(key.to_string(), id);
-    }
-
     /// File media deduplicated by `key` (normally the resolved path).
     pub fn file_media(&mut self, key: &str, name: &str, path: &str, spec: &MediaSpec, bin: Option<BinId>) -> ItemId {
         if let Some(id) = self.media.get(key) {
@@ -448,19 +443,6 @@ impl Builder {
         }
         let info = media_info(name, spec);
         let id = self.p.add_item(name, Label::Iris, ItemKind::Media(Box::new(media_clip(MediaRef::File { path: path.to_string() }, info))), bin);
-        self.media.insert(key.to_string(), id);
-        id
-    }
-
-    #[cfg(test)]
-    pub fn generator_media(&mut self, key: &str, name: &str, g: Generator, spec: &MediaSpec, bin: Option<BinId>) -> ItemId {
-        if let Some(id) = self.media.get(key) {
-            return *id;
-        }
-        let mut spec = spec.clone();
-        spec.kind = Some(MediaKind::Synthetic);
-        let info = media_info(name, &spec);
-        let id = self.p.add_item(name, Label::Lavender, ItemKind::Media(Box::new(media_clip(MediaRef::Generator(g), info))), bin);
         self.media.insert(key.to_string(), id);
         id
     }

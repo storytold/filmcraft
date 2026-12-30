@@ -127,6 +127,29 @@ pub trait VideoSamples: Sync {
         None
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>>;
+    /// The decoder for a request for exact pictures ([`filmcraft_media::cancel::with_exact`]):
+    /// never one registered with a tolerance ([`VideoDecoder::tolerance`]). A reader that makes
+    /// its decoder with [`crate::make_video_decoder`] makes this one with
+    /// [`crate::exact_video_decoder`]; one that always makes our own decoders keeps this default.
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.make_decoder()
+    }
+}
+
+/// The decoder a request gets from `s`: one with exact pictures when the request asks for them.
+/// A reader that offers a decoder with a tolerance for such a request (it makes its decoders from
+/// the registry and lacks a [`VideoSamples::make_exact_decoder`]) fails the request, as a picture
+/// that cannot be decoded does: the mistake shows, and its pictures never reach an export.
+fn decoder_for(s: &dyn VideoSamples, exact: bool) -> crate::Result<Box<dyn VideoDecoder>> {
+    if !exact {
+        return s.make_decoder();
+    }
+    let d = s.make_exact_decoder()?;
+    if d.tolerance() {
+        log::error!("{}: the reader offered a decoder with a tolerance for a request for exact pictures", d.name());
+        return Err(CodecError::Decode("no exact decoder for this video".into()));
+    }
+    Ok(d)
 }
 
 /// The track time (units of `num / den` s) to look up the frame shown at `t` by, for a track whose
@@ -222,6 +245,19 @@ struct State {
     /// used the decoder since it was made: it is given up as soon as another background request
     /// is done, whatever the caches' recency.
     background: bool,
+    /// A decoder with a tolerance ([`VideoDecoder::tolerance`]) may have decoded some of the
+    /// cached frames, or be the decoder or one of the spares. While this is false none has: a
+    /// request for exact pictures empties the cache and gives the decoders up to make it so.
+    inexact: bool,
+    /// Whether the decoder the reader last made for a request that did not ask for exact pictures
+    /// had a tolerance: what the monitors decode with. `None` until the reader has made one.
+    preferred: Option<bool>,
+    /// The decoder (and the spares) were made for a request for exact pictures, and the monitors
+    /// would get another (one with a tolerance), or have not asked yet. The next request that is
+    /// not for exact pictures and has to decode replaces them, as a monitor replaces a
+    /// thumbnail's decoder: an exported frame must not leave the clip playing on the slower
+    /// decoder. Never set once the reader has made the monitors an exact decoder.
+    for_exact: bool,
 }
 
 impl State {
@@ -715,6 +751,9 @@ impl GopCache {
                 last_used: Instant::now(),
                 pin: i64::MIN,
                 background: false,
+                inexact: false,
+                preferred: None,
+                for_exact: false,
             }),
             pool: pool.clone(),
         });
@@ -809,11 +848,13 @@ impl GopCache {
         let i = s.sample_at(target.max(0)).or_else(|| (n > 0).then(|| n - 1)).ok_or_else(|| CodecError::Decode(cause.to_owned()))?;
         log::warn!("Downloading the NVDEC picture failed, decoding again: {cause}");
         let want_pts = s.pts(i);
-        let recovered = filmcraft_frame::with_resident_nv12(false, || self.private_frame(s, i, want_pts, n))?;
+        let (recovered, tolerance) = filmcraft_frame::with_resident_nv12(false, || self.private_decode(s, i, want_pts, n))?;
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         // Keep both a cached stand-in and a later request's replacement under their own timestamps.
         if recovered.pts == want_pts && want_pts == t.pts && st.frames.get(&t.pts).is_some_and(|f| Arc::ptr_eq(f, &t.frame)) {
             let draft = st.drafts.contains(&t.pts);
+            // the picture it replaces may have come from an exact decoder
+            st.inexact |= tolerance;
             self.store_finished(&mut st, t.pts, recovered.frame.clone(), draft);
         }
         Ok(recovered.frame)
@@ -976,6 +1017,7 @@ impl GopCache {
             return self.private_frame(s, i, want_pts, n);
         }
         let draft = filmcraft_media::cancel::draft();
+        let exact = filmcraft_media::cancel::exact();
         // Idle caches' decoders released below. Declared before the lock guard, so it is dropped
         // after the guard on every return path: dropping a decoder can block (a hardware session
         // waits for its frames in flight) and must not hold this cache's lock.
@@ -984,6 +1026,13 @@ impl GopCache {
         let _decoding = DecodingGuard::enter(me);
         st.last_used = Instant::now();
         st.pin = want_pts;
+        if exact && st.inexact {
+            // An export never takes a picture from a decoder with a tolerance (#6446): what such
+            // a decoder cached goes, and so does the decoder.
+            released.extend(st.release_decoder(&self.shared.pool));
+            st.release_frames(&self.shared.pool, || true);
+            st.inexact = false;
+        }
         let background = filmcraft_media::cancel::background();
         if let Some(frame) = st.cached(want_pts, draft).cloned() {
             HITS.fetch_add(1, Ordering::Relaxed);
@@ -1001,9 +1050,18 @@ impl GopCache {
             // made for a thumbnail (few threads): a monitor gets a full one
             released.extend(st.release_decoder(&self.shared.pool));
         }
+        if !exact && st.for_exact {
+            // made for an export, in place of the decoder with a tolerance: a monitor gets that one back
+            released.extend(st.release_decoder(&self.shared.pool));
+        }
         if st.decoder.is_none() {
-            let d = s.make_decoder()?;
+            let d = decoder_for(s, exact)?;
             st.intra = d.intra_only();
+            st.inexact |= d.tolerance();
+            if !exact {
+                st.preferred = Some(d.tolerance());
+            }
+            st.for_exact = exact && st.preferred != Some(false);
             st.decoder = Some(d);
             st.next = usize::MAX;
             self.shared.pool.decoders.fetch_add(1, Ordering::Relaxed);
@@ -1015,7 +1073,7 @@ impl GopCache {
             return Err(CodecError::Cancelled);
         }
         if st.intra {
-            return self.intra_frame(st, s, i, want_pts);
+            return self.intra_frame(st, s, i, want_pts, exact);
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
@@ -1107,7 +1165,12 @@ impl GopCache {
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
     /// without touching the shared state.
     fn private_frame(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<Taken> {
-        let mut d = s.make_decoder()?;
+        self.private_decode(s, i, want_pts, n).map(|(taken, _)| taken)
+    }
+
+    /// [`Self::private_frame`], and whether its decoder had a tolerance.
+    fn private_decode(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<(Taken, bool)> {
+        let mut d = decoder_for(s, filmcraft_media::cancel::exact())?;
         let mut next = usize::MAX;
         let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
         let picture = out.into_iter().filter(|p| p.pts <= want_pts).max_by_key(|p| p.pts).ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
@@ -1116,12 +1179,12 @@ impl GopCache {
             // A lost device fails the download: decode this request again with CPU-backed output.
             Err(cause) if filmcraft_frame::wants_resident_nv12() => {
                 log::warn!("Downloading the NVDEC picture failed, decoding again: {cause}");
-                return filmcraft_frame::with_resident_nv12(false, || self.private_frame(s, i, want_pts, n));
+                return filmcraft_frame::with_resident_nv12(false, || self.private_decode(s, i, want_pts, n));
             }
             Err(cause) => return Err(CodecError::Decode(cause)),
         };
         let frame = Arc::new(self.finish(pixels));
-        Ok(Taken { pts: picture.pts, frame, raw: false })
+        Ok((Taken { pts: picture.pts, frame, raw: false }, d.tolerance()))
     }
 
     /// Decode with `d` (positioned at `next`) until the picture with `want_pts` (sample `i`) comes out.
@@ -1167,13 +1230,15 @@ impl GopCache {
 
     /// Intra-only streams: decode the one sample outside the lock, so several frame workers
     /// decode different frames of the same source at once.
-    fn intra_frame(&self, st: std::sync::MutexGuard<'_, State>, s: &dyn VideoSamples, i: usize, want_pts: i64) -> crate::Result<Taken> {
+    fn intra_frame(&self, st: std::sync::MutexGuard<'_, State>, s: &dyn VideoSamples, i: usize, want_pts: i64, exact: bool) -> crate::Result<Taken> {
         let mut st = st;
+        // an exact request finds no spare with a tolerance here: the caller emptied them under this lock
         let spare = st.spare.pop();
         drop(st);
+        let made = spare.is_none();
         let mut dec = match spare {
             Some(d) => d,
-            None => s.make_decoder()?,
+            None => decoder_for(s, exact)?,
         };
         let res = s.read(i).and_then(|data| {
             DECODED.fetch_add(1, Ordering::Relaxed);
@@ -1181,7 +1246,15 @@ impl GopCache {
         });
         let res = res.inspect(|out| count_frames(out));
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.spare.len() < 16 {
+        // said before its picture is cached and it becomes a spare: other requests decode at the
+        // same time, and an exact one that arrives next has to see this
+        st.inexact |= dec.tolerance();
+        if made && !exact && dec.tolerance() {
+            st.preferred = Some(true);
+        }
+        // An export's decoder is not kept for the monitors once they have theirs back: it would
+        // decode every few of their pictures, slowly.
+        if st.spare.len() < 16 && (!exact || st.decoder.as_ref().is_none_or(|d| !d.tolerance())) {
             st.spare.push(dec);
         }
         // cached raw: the request that takes a frame crops and turns it off the lock, or leaves
@@ -1194,6 +1267,11 @@ impl GopCache {
             if d.pts <= want_pts && mine.as_ref().is_none_or(|m| d.pts > m.pts) {
                 mine = Some(t);
             }
+        }
+        if exact {
+            // other requests may have cached pictures decoded with a tolerance while this one
+            // decoded off the lock: only this decode's own picture will do
+            return mine.ok_or_else(|| CodecError::Decode("frame not produced".into()));
         }
         match (st.at_or_before(want_pts, true), mine) {
             // a closer frame of this decode beats an older cached one

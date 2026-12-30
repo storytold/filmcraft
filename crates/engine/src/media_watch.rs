@@ -485,17 +485,14 @@ impl Session {
             *res.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
         };
         let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
-        let (progress, result) = (job.progress.clone(), job.result.clone());
         self.jobs.push(job);
         self.pending_reads.jobs.push(ReadJob { job: id, epoch: self.document_epoch, asked, reads });
         if cfg!(target_arch = "wasm32") {
             run();
-        } else if let Err(e) = std::thread::Builder::new().name("filmcraft-read-anew".into()).spawn(run) {
-            // the job fails, saying why; the items keep the records their stats gave, so their
-            // proxies prove nothing and the originals play
-            *progress.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.to_string());
-            progress.finished.store(true, Ordering::Relaxed);
-            *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err(e.to_string()));
+        } else {
+            // a thread that can't start fails the job, saying why; the items keep the records
+            // their stats gave, so their proxies prove nothing and the originals play
+            let _ = crate::export_tools::spawn_job(self, id, "filmcraft-read-anew", run);
         }
     }
 

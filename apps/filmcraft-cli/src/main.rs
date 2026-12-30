@@ -68,11 +68,13 @@ USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
 
 SUBCOMMANDS
-  exec <id> [key=value ...]     run one command; prints its result as JSON
+  exec <id> [key=value ...]     run one command; prints its result as JSON. A command that starts
+                                a background job (export, export queue, proxies, scene detection…)
+                                waits for it unless its params say \"wait\": false
   exec <id> '<json params>'     same, params as one JSON object
   run <script.jsonl | ->        run commands, one {\"id\",\"params\"} per line (# comments ok), in
-                                order: file.exportMedia waits for its file before the next line
-                                (and before exit) unless its params say \"wait\": false
+                                order: a command that starts a background job waits for it before
+                                the next line (and before exit) unless its params say \"wait\": false
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
@@ -82,7 +84,7 @@ SUBCOMMANDS
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
-                                a format (h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
+                                a format (h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
                                 from the extension); --range entire|inOut|workArea, or a custom
                                 range in seconds; --settings is ExportSettings JSON merged over the
                                 preset; --scale renders at a fraction of the frame size (0.5 =
@@ -179,6 +181,12 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+/// Whether command `id` has a `wait` parameter: it can return while its job still runs in the
+/// background.
+fn takes_wait(id: &str) -> bool {
+    filmcraft_engine::find_command(id).is_some_and(|c| c.params.contains("\"wait\""))
+}
+
 /// Where commands go: an in-process session, or the desktop app's control channel.
 enum Backend {
     Local(Box<Session>),
@@ -210,15 +218,19 @@ impl Backend {
 
     async fn exec(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         match self {
-            // this process exits after the command, so a background export would never be written:
-            // long commands wait unless the caller says otherwise (#2342)
+            // this process exits after the command, so a background job (an export, mask tracking,
+            // scene detection, proxies, Project Manager, the export queue…) would never finish:
+            // commands that take `wait` wait unless the caller says otherwise (#2342, #3302, #4143)
             Backend::Local(s) => {
-                // mask tracking is applied when its job finishes, which this process never sees (#3302)
-                if (filmcraft_automation::long_job::LONG_COMMANDS.contains(&id) || id == "masks.track")
-                    && let Some(p) = params.as_object_mut()
-                {
-                    // anything but an explicit `false` (missing, null, a typo'd value) waits
-                    if p.get("wait").and_then(Value::as_bool) != Some(false) {
+                if takes_wait(id) {
+                    // `"params": null` in a script is no params, as `{}` is
+                    if params.is_null() {
+                        params = json!({});
+                    }
+                    if let Some(p) = params.as_object_mut()
+                        // anything but an explicit `false` (missing, null, a typo'd value) waits
+                        && p.get("wait").and_then(Value::as_bool) != Some(false)
+                    {
                         p.insert("wait".into(), json!(true));
                     }
                 }
@@ -304,11 +316,50 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     ) -> Option<(usize, usize, Vec<u8>)> {
         self.0.render_rgba8(project, seq, t, opts, sources)
     }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn render_gpu_rgba8(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<filmcraft_export::GpuRgba8Render> {
+        Some(match self.0.render_gpu_rgba8(project, seq, t, opts, sources)? {
+            filmcraft_gpu::ExportPicture::Resident { device, queue, texture } => {
+                filmcraft_export::GpuRgba8Render::Resident(Box::new(NvencFrame(filmcraft_platform::nvenc::gpu::Frame { device, queue, texture })))
+            }
+            filmcraft_gpu::ExportPicture::Host(w, h, rgba) => filmcraft_export::GpuRgba8Render::Host(w, h, rgba),
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+struct NvencFrame(filmcraft_platform::nvenc::gpu::Frame);
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl filmcraft_export::GpuRgba8Frame for NvencFrame {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.0.texture.width(), self.0.texture.height())
+    }
+
+    fn encoder_input(&self) -> &dyn std::any::Any {
+        &self.0
+    }
+
+    fn read_rgba8(&self) -> Option<Vec<u8>> {
+        filmcraft_gpu::ExportRenderer::read_rgba8_texture(&self.0.device, &self.0.queue, &self.0.texture)
+    }
 }
 
 fn register_gpu_frame_renderer() {
     filmcraft_export::register_frame_renderer(|| {
-        filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(GpuFrameRenderer(r)) as Box<dyn filmcraft_export::FrameRenderer>)
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let renderer = filmcraft_gpu::ExportRenderer::new()?;
+        Some(Box::new(GpuFrameRenderer(renderer)))
     });
 }
 
@@ -796,6 +847,28 @@ mod format_tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+
+    /// #4143: commands that can leave a job running take `wait`, so a one-shot run waits for them.
+    #[test]
+    fn background_job_commands_wait() {
+        let jobs = [
+            "file.exportMedia",
+            "masks.track",
+            "clip.sceneEditDetection",
+            "media.createProxies",
+            "file.projectManager",
+            "sequence.renderInToOut",
+            "export.queue.start",
+            "export.quick",
+            "tts.render",
+        ];
+        for id in jobs {
+            assert!(super::takes_wait(id), "{id}");
+        }
+        for id in ["file.save", "sequence.inspect", "no.such.command"] {
+            assert!(!super::takes_wait(id), "{id}");
+        }
     }
 
     #[test]

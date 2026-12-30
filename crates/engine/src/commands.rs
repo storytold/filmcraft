@@ -448,6 +448,179 @@ pub(crate) fn clip_p(p: &Value, k: &str) -> Option<ClipId> {
     u64_p(p, k).map(ClipId)
 }
 
+/// The value another clip's parameter takes when one clip's changes from `old` to `new` (#4603):
+/// a number or point moves by the same amount, so several clips keep their arrangement; a point
+/// coordinate whose shift can't be computed (either clip's coordinate is NaN, "auto", or the sum
+/// overflows) stays as the other clip had it. Any other kind of value is copied. `None` when the
+/// result would not be a finite number of `other`'s kind.
+fn shifted_param(old: &ParamValue, new: &ParamValue, other: &ParamValue) -> Option<ParamValue> {
+    let shift = |o: f64, n: f64, x: f64| Some(x + (n - o)).filter(|moved| moved.is_finite());
+    match (old, new, other) {
+        (ParamValue::Float(o), ParamValue::Float(n), ParamValue::Float(x)) => shift(*o, *n, *x).map(ParamValue::Float),
+        (ParamValue::Vec2(o), ParamValue::Vec2(n), ParamValue::Vec2(x)) => {
+            Some(ParamValue::Vec2(filmcraft_geom::Vec2 { x: shift(o.x, n.x, x.x).unwrap_or(x.x), y: shift(o.y, n.y, x.y).unwrap_or(x.y) }))
+        }
+        (_, ParamValue::Float(_) | ParamValue::Vec2(_), _) => None,
+        _ => (std::mem::discriminant(new) == std::mem::discriminant(other)).then(|| new.clone()),
+    }
+}
+
+/// The `nth` instance of effect `effect_id` on `it`. Matching companions by `(effect_id, nth)`
+/// keeps an indexed `effects.setParam` on the same effect across clips, even when clips hold
+/// different effects at the same slot index (#4817).
+fn nth_effect<'a>(it: &'a filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<&'a filmcraft_project::EffectInstance> {
+    it.effects.iter().filter(|e| e.effect == effect_id).nth(nth)
+}
+
+fn nth_effect_mut<'a>(it: &'a mut filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<&'a mut filmcraft_project::EffectInstance> {
+    it.effects.iter_mut().filter(|e| e.effect == effect_id).nth(nth)
+}
+
+/// The value `pid` of the `nth` instance of `effect_id` on clip `c` in `seq` has at `at` (or the
+/// playhead, pinned to the clip), when the clip and that effect instance are there. Used to read a
+/// drag's starting values from the project before it began (#4817). A parameter an older instance
+/// lacks reads as its definition's default: that is the value the drag's first update inserts, so
+/// the snapshot's silence must not be mistaken for "no baseline" and fall back to the already-edited
+/// value.
+fn effect_param_value_at(
+    seq: &filmcraft_project::Sequence,
+    c: ClipId,
+    effect_id: &str,
+    nth: usize,
+    pid: &str,
+    at: Option<Tick>,
+    ph: Tick,
+) -> Option<ParamValue> {
+    let (_, it) = seq.find_item(c)?;
+    effect_param_value_in(it, seq.settings.frame_rate, effect_id, nth, pid, at, ph)
+}
+
+/// [`effect_param_value_at`] for a clip already in hand, so a caller with many clips can visit the
+/// tracks once instead of searching the sequence for each.
+fn effect_param_value_in(
+    it: &filmcraft_project::TrackItem,
+    rate: filmcraft_time::FrameRate,
+    effect_id: &str,
+    nth: usize,
+    pid: &str,
+    at: Option<Tick>,
+    ph: Tick,
+) -> Option<ParamValue> {
+    let mt = it.effect_time_at(at.unwrap_or_else(|| it.playhead_edit_time(ph, rate)));
+    let e = nth_effect(it, effect_id, nth)?;
+    e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
+}
+
+/// Ultra Key's Setting writes the preset's dependent parameters onto the effect, so the matte the
+/// setting names is the one the clip shows (#4817). Custom leaves them as they are.
+fn apply_ultra_key_setting(e: &mut filmcraft_project::EffectInstance, pid: &str, v: &ParamValue) {
+    if e.effect == "ultra_key"
+        && pid == "setting"
+        && let ParamValue::Choice(setting) = v
+        && let Some(rows) = filmcraft_project::effect::ultra_key_setting(*setting)
+    {
+        for (id, value) in rows {
+            if let Some(p) = e.param_mut(id) {
+                p.value = ParamValue::Float(*value);
+                p.keyframes.clear();
+            } else {
+                e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
+            }
+        }
+    }
+}
+
+/// Whether an edit at timeline time `t_edit`, with no explicit time `at`, is on the clip's last
+/// frame (the playhead on that frame or past the out point). It then stands for the whole frame.
+pub(crate) fn on_last_frame(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> bool {
+    at.is_none() && it.duration > Tick::ZERO && t_edit == it.playhead_edit_time(it.end(), rate)
+}
+
+/// On the clip's last frame ([`on_last_frame`]), the media time of the clip's last tick: the other
+/// end of the span a key saved there (before the frame mapping, `end - 1`) can sit in. `None`
+/// anywhere else.
+pub(crate) fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    on_last_frame(it, at, t_edit, rate).then(|| it.effect_time_at(it.end() - Tick(1)))
+}
+
+/// Before a value edit at `mt` on the clip's last frame: a key of `prm` between `mt` and `tail` (the
+/// last frame's start and the clip's last tick, see [`tail_end_time`]) is that frame's key, so it
+/// moves to `mt` (keeping its interpolation) and the edit replaces it there instead of adding a
+/// second one less than a frame away. The panels read the value at `mt`, so with the key there they
+/// show the value that was written, not a blend with the key before it. A key already at `mt` stays.
+/// Returns whether a key moved.
+pub(crate) fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<Tick>) -> bool {
+    let Some(tail) = tail else { return false };
+    let (lo, hi) = if mt <= tail { (mt, tail) } else { (tail, mt) };
+    if let Some(k) = prm.keyframes.iter_mut().filter(|k| (lo..=hi).contains(&k.time)).min_by_key(|k| k.time.0.abs_diff(mt.0))
+        && k.time != mt
+    {
+        // only keys between `lo` and `hi` can be crossed, and the others between them keep their order
+        k.time = mt;
+        prm.keyframes.sort_by_key(|k| k.time);
+        return true;
+    }
+    false
+}
+
+/// What `effects.setParam` does to each clip in `with` (#4603).
+struct CompanionEdit<'a> {
+    effect_id: &'a str,
+    nth: usize,
+    pid: &'a str,
+    keyframe: bool,
+    /// the value the edit wrote on the named clip
+    new: &'a ParamValue,
+    /// the named clip's value before the edit (before the drag, for a merged drag)
+    old: &'a ParamValue,
+}
+
+impl CompanionEdit<'_> {
+    /// Move `it`'s parameter by the edit's change at `omt`, the value `baseline` it had before the
+    /// drag when known. Nothing is touched unless the whole edit can be made, so a clip that
+    /// can't take it keeps its effect switched off too; `Err` says why it was left alone.
+    fn apply(
+        &self,
+        it: &mut filmcraft_project::TrackItem,
+        omt: Tick,
+        tail: Option<Tick>,
+        baseline: Option<ParamValue>,
+    ) -> std::result::Result<(), &'static str> {
+        let oe = nth_effect_mut(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
+        let odef = oe.def().and_then(|d| d.param(self.pid)).cloned();
+        if self.keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
+            return Err("the parameter cannot be animated");
+        }
+        let now = match oe.params.get(self.pid) {
+            Some(prm) => prm.value_at(omt),
+            None => odef.as_ref().ok_or("it has no such parameter")?.default.clone(),
+        };
+        let shifted = shifted_param(self.old, self.new, &baseline.unwrap_or(now)).ok_or("its value is of another kind or cannot take the change")?;
+        let ov = match (odef.as_ref().map(|d| &d.kind), shifted) {
+            (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) if min <= max => ParamValue::Float(x.clamp(*min, *max)),
+            (_, ov) => ov,
+        };
+        if matches!(self.effect_id, "opacity" | "motion") {
+            oe.enabled = true;
+        }
+        // instances saved before a parameter existed get it from the definition
+        if !oe.params.contains_key(self.pid)
+            && let Some(d) = &odef
+        {
+            oe.params.insert(self.pid.to_string(), filmcraft_project::Param::new(d.default.clone()));
+        }
+        let prm = oe.params.get_mut(self.pid).ok_or("it has no such parameter")?;
+        move_tail_key_to(prm, omt, tail);
+        if self.keyframe {
+            prm.put_keyframe(omt, ov);
+        } else {
+            prm.set_at(omt, ov);
+        }
+        apply_ultra_key_setting(oe, self.pid, self.new);
+        Ok(())
+    }
+}
+
 fn resolve_effect_alias(name: &str) -> Option<&'static str> {
     let lower = name.trim().to_ascii_lowercase();
     match lower.as_str() {
@@ -532,6 +705,27 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
         return Err(bad(cmd, format!("no clip {missing} in the active sequence (clip ids are the `clip` numbers of the items in sequence.inspect)")));
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
+}
+/// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
+/// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
+/// back to the selection, or to every item it acts on). A key that is present must be readable:
+/// `null`, a wrong type, an empty list, non-integer elements, or both keys together are errors, so
+/// a malformed target never silently acts on everything. Whether each id names an item is left to
+/// the caller.
+pub(crate) fn target_items_p(p: &Value, cmd: &str) -> Result<Option<Vec<ItemId>>> {
+    let ids: Vec<u64> = match (p.get("item"), p.get("items")) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(bad(cmd, "give either `item` or `items`, not both")),
+        (Some(i), None) => vec![i.as_u64().ok_or_else(|| bad(cmd, "`item` must be an integer item id"))?],
+        (None, Some(items)) => {
+            let arr = items.as_array().ok_or_else(|| bad(cmd, "`items` must be an array of item ids"))?;
+            if arr.is_empty() {
+                return Err(bad(cmd, "`items` must name at least one item id"));
+            }
+            arr.iter().map(|v| v.as_u64().ok_or_else(|| bad(cmd, "`items` elements must be integer item ids"))).collect::<Result<_>>()?
+        }
+    };
+    Ok(Some(ids.into_iter().map(ItemId).collect()))
 }
 /// The track parameter `k` names: a track id, or "V1" / "A2" (kind and 1-based number).
 /// `Ok(None)` when the parameter is absent. Naming a track the active sequence does not have is
@@ -959,26 +1153,10 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
 }
 
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
-/// clamped by each one's media and neighbours.
+/// clamped by each one's media and neighbours, then pulled back onto the video clip's frame grid
+/// when the group links picture with a non-video partner.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
-    let mut d = delta;
-    let mut any = false;
-    for c in clips {
-        match edit::clamp_trim(q, *c, edge, mode, d, ctx) {
-            Err(edit::EditError::Locked) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(x) => {
-                any = true;
-                if x.abs() < d.abs() {
-                    d = x;
-                }
-            }
-        }
-    }
-    if !any {
-        return Err(edit::EditError::Locked.into());
-    }
-    Ok(d)
+    Ok(edit::clamp_trim_group(q, clips, edge, mode, delta, ctx)?)
 }
 
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's
@@ -1829,8 +2007,7 @@ fn build() -> Vec<CommandSpec> {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
-            s.project_instance = std::sync::Arc::new(());
-            s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.begin_document();
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
@@ -2234,7 +2411,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt|scc|mcc|stl|ttml|dfxp"?,"captionSidecarEveryFrame":bool=false,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"uncompressedPixelFormat":"uyvy8|v210|rgb24"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2370,7 +2547,7 @@ fn build() -> Vec<CommandSpec> {
             // group trim moves every member's in point by one delta and shifts the synced
             // tracks once). The playhead past every member's out point deletes the group whole.
             let ph = s.playhead();
-            let clips = with_links(s, &clips_p(s, p));
+            let clips = with_links(s, &target_clips_p(s, p, "edit.rippleDeleteHead")?.unwrap_or_else(|| s.state.selection.clone()));
             // groups keyed by link id (unlinked clips: their own id)
             let mut groups: Vec<(u64, Vec<ClipId>)> = Vec::new();
             {
@@ -2406,10 +2583,11 @@ fn build() -> Vec<CommandSpec> {
                         continue;
                     }
                     let start = live.iter().map(|(_, s, _)| *s).min().unwrap_or(ph);
-                    edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
+                    // the group trim may apply less than `head` (media limits, video frame grid)
+                    let applied = edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
                     if st.ripple_sequence_markers {
-                        // the head [start, start + head) closes: later markers move back by it
-                        crate::sequence_tools::ripple_markers(&mut q.markers, start + head, Tick::ZERO - head);
+                        // the head [start, start + applied) closes: later markers move back by it
+                        crate::sequence_tools::ripple_markers(&mut q.markers, start + applied, Tick::ZERO - applied);
                     }
                 }
                 Ok(())
@@ -2437,17 +2615,12 @@ fn build() -> Vec<CommandSpec> {
             let ids = s.edit("Duplicate", |p, st| {
                 let mut out = Vec::new();
                 for id in sel {
-                    if let Some(it) = p.item(id).cloned() {
-                        let bin = p.root.parent_of(id);
-                        // the copy's tracks, clips and markers get ids of their own: shared ones
-                        // let a selection or edit meant for one reach the other
-                        let mut kind = it.kind;
-                        kind.reassign_ids(&mut || p.alloc_id());
-                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
-                        if let Some(copy) = p.item_mut(nid) {
-                            copy.custom_label_color = it.custom_label_color;
-                        }
-                        out.push(nid);
+                    if let Some(copy) = p.duplicate_item(id) {
+                        copy.name.push_str(" Copy");
+                        // in Freeform view the copy gets a card of its own, not one on top of its
+                        // source's or in its source's stack
+                        copy.metadata.retain(|k, _| !crate::project_panel::is_freeform_key(k));
+                        out.push(copy.id);
                     }
                 }
                 st.project_selection = out.clone();
@@ -2577,7 +2750,11 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
-                let speed = f64_p(p, "speed").unwrap_or(100.0) / 100.0;
+                // a `speed` that is present but not a number is an error, not "100 %"
+                let speed = match p.get("speed") {
+                    None | Some(Value::Null) => 100.0,
+                    Some(v) => v.as_f64().ok_or_else(|| bad("clip.speedDuration", format!("`speed` must be a number (percent), got {v}")))?,
+                } / 100.0;
                 let reverse = bool_p(p, "reverse").unwrap_or(false);
                 let ripple = bool_p(p, "ripple").unwrap_or(false);
                 let maintain_pitch = bool_p(p, "maintainPitch");
@@ -2788,15 +2965,11 @@ fn build() -> Vec<CommandSpec> {
         // select the item in the Project panel and show it there
         cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?}"#, has_seq, |s, p| {
             let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let t = s.playhead();
-            let tg = s.targeting().targeted;
             // the named or first selected clip, else the topmost clip under the playhead on a targeted track
             let item = clips_p(s, p)
                 .iter()
                 .find_map(|c| seq.find_item(*c).map(|(_, i)| i.item))
-                .or_else(|| {
-                    seq.video_tracks.iter().rev().chain(seq.audio_tracks.iter()).filter(|tr| tg.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|i| i.item))
-                })
+                .or_else(|| s.targeted_clip_at_playhead().map(|(_, clip)| clip.item))
                 .ok_or_else(|| EngineError::Other("select a clip to reveal".into()))?;
             reveal_in_project(s, item)
         }),
@@ -2849,24 +3022,26 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"index": to}))
         }),
         cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            // a time between frames cuts on the nearest frame, as the playhead (always on one) does
+            let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             // Like Premiere: selected clips under the playhead are cut, and only they (#164);
             // with none, the targeted tracks are.
             let sel = s.state.selection.clone();
             let selected_here =
                 s.active_sequence().is_some_and(|q| sel.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start < t && t < it.start + it.duration)));
             let n = if selected_here {
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor_items(q, &sel, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |_, c| sel.contains(&c))))?
             } else {
                 let tg = s.targeting().targeted;
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor(q, &tg, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |tr, _| tg.is_empty() || tg.contains(&tr))))?
             };
             Ok(json!({"cuts": n.len()}))
         }),
         cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            // a time between frames cuts on the nearest frame, as in sequence.addEdit
+            let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-                let mut n = edit::razor(q, &[], t, ctx);
+                let mut n = add_edit(q, t, ctx, |_, _| true);
                 n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
                 Ok(n)
             })?;
@@ -2924,7 +3099,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -3028,11 +3203,15 @@ fn build() -> Vec<CommandSpec> {
                 }
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let p = p.clone();
-                let scaled = s.edit("Sequence Settings", |pr, _| {
+                let scaled = s.edit_with_display_flag("Sequence Settings", |pr, _| {
+                    let mut renamed = false;
                     if let Some(n) = str_p(&p, "name") {
-                        pr.item_mut(id).ok_or(EngineError::NoSequence)?.name = n.to_string();
+                        let item = pr.item_mut(id).ok_or(EngineError::NoSequence)?;
+                        renamed = item.name != n;
+                        item.name = n.to_string();
                     }
                     let q = pr.sequence_mut(id).ok_or(EngineError::NoSequence)?;
+                    let mut previous = q.settings.clone();
                     let old_size = (q.settings.width, q.settings.height);
                     if let Some(w) = checked_u32_p(&p, "width", CMD)? {
                         q.settings.width = w;
@@ -3074,7 +3253,10 @@ fn build() -> Vec<CommandSpec> {
                     q.settings.working_space = q.settings.color.working.label().into();
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
                     let new_size = (q.settings.width, q.settings.height);
-                    Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 })
+                    let scaled = if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 };
+                    let display_changed = previous.display != q.settings.display;
+                    previous.display = q.settings.display;
+                    Ok((scaled, display_changed && !renamed && scaled == 0 && previous == q.settings))
                 })?;
                 Ok(json!({"scaledClips": scaled}))
             }
@@ -3954,7 +4136,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, or whose value cannot take the change is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -3962,6 +4144,31 @@ fn build() -> Vec<CommandSpec> {
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
+                // `with`: other clips that take the same change (#4603), each once and never `clip`
+                let with_ids: Vec<u64> = match p.get("with") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|v| v.as_u64().ok_or_else(|| bad("effects.setParam", "`with` elements must be integer clip ids")))
+                        .collect::<Result<_>>()?,
+                    Some(_) => return Err(bad("effects.setParam", "`with` must be an array of clip ids")),
+                };
+                if !with_ids.is_empty() {
+                    // one pass over the sequence finds every id
+                    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                    let wanted: std::collections::HashSet<u64> = with_ids.iter().copied().collect();
+                    let present: std::collections::HashSet<u64> =
+                        seq.all_tracks().flat_map(|t| t.items.iter()).map(|i| i.id.0).filter(|id| wanted.contains(id)).collect();
+                    if let Some(missing) = with_ids.iter().find(|id| !present.contains(id)) {
+                        return Err(bad("effects.setParam", format!("`with` names clip {missing}, which is not in the active sequence")));
+                    }
+                }
+                let mut seen = std::collections::HashSet::from([c]);
+                let with: Vec<ClipId> = with_ids.into_iter().map(ClipId).filter(|oc| seen.insert(*oc)).collect();
+                if !with.is_empty() && p.get("mask").is_some_and(|m| !m.is_null()) {
+                    return Err(bad("effects.setParam", "`with` cannot be combined with `mask`"));
+                }
+                let with_set: std::collections::HashSet<ClipId> = with.iter().copied().collect();
                 let interp = str_p(p, "interp").map(parse_interpolation);
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
@@ -3977,6 +4184,15 @@ fn build() -> Vec<CommandSpec> {
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }
+                // #4817: a drag's first write pushes the project as the drag found it, and the rest
+                // fold into that step, so the companions move by the whole drag's change from where
+                // they started. Dragging down and back up then leaves them where they were, even
+                // where they clamped on the way: Opacity 10 % beside 100 % goes to 0 % and back.
+                let merged = merge
+                    .as_deref()
+                    .is_some_and(|k| s.history.merge_key.as_deref() == Some(k) && s.history.undo.last().is_some_and(|u| u.0 == "Change Effect Parameter"));
+                let before = if merged { s.history.undo.last().map(|u| u.1.clone()) } else { None };
+                let start_seq = before.as_deref().and_then(|p| s.state.active_sequence.and_then(|id| p.sequence(id)));
                 // where the effect is, to stop a running Warp Stabilizer analysis if another of its
                 // parameters changes (the analysis flag itself was cleared by the edit)
                 let effect_at = match &eff {
@@ -3993,8 +4209,9 @@ fn build() -> Vec<CommandSpec> {
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
                 let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
-                let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
-                    let fps = q.settings.frame_rate.as_f64();
+                let (keyframes, value, skipped) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                    let rate = q.settings.frame_rate;
+                    let fps = rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                     let ready = |it: &filmcraft_project::TrackItem, idx: usize| {
                         let e = &it.effects[idx];
@@ -4015,13 +4232,24 @@ fn build() -> Vec<CommandSpec> {
                             return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
                         }
                     }
-                    let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
-                    let e = match &eff {
-                        Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
-                        Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
+                    let t_edit = at.unwrap_or_else(|| it.playhead_edit_time(ph, rate));
+                    let mt = it.effect_time_at(t_edit);
+                    let tail = tail_end_time(it, at, t_edit, rate);
+                    let idx = match &eff {
+                        Value::Number(n) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|&i| i < it.effects.len()),
+                        Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    let eff_id = it.effects.get(idx).ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?.effect.clone();
+                    let eff_nth = it.effects.get(..idx).map_or(0, |before| before.iter().filter(|e| e.effect == eff_id).count());
+                    let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.setParam",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
@@ -4052,7 +4280,8 @@ fn build() -> Vec<CommandSpec> {
                     if keyframe && def.is_some_and(|d| !d.animatable) {
                         return Err(bad("effects.setParam", format!("`{pid}` cannot be animated")));
                     }
-                    if eff == json!("opacity") || eff == json!("motion") {
+                    // by the resolved effect, so an index switches Motion and Opacity on as their names do
+                    if matches!(eff_id.as_str(), "opacity" | "motion") {
                         e.enabled = true;
                     }
                     // instances saved before a parameter existed get it from the definition
@@ -4061,7 +4290,7 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
-                    let (keyframes, v) = {
+                    let (keyframes, v, old) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
                         // the parameter's hard range, which `effects.list` publishes: a value outside it
@@ -4071,6 +4300,8 @@ fn build() -> Vec<CommandSpec> {
                         {
                             return Err(bad("effects.setParam", format!("`{pid}` must be between {min} and {max}, got {x}")));
                         }
+                        let old = prm.value_at(mt);
+                        move_tail_key_to(prm, mt, tail);
                         let before = prm.keyframes.len();
                         if keyframe {
                             // the stopwatch and the value in one step
@@ -4084,25 +4315,46 @@ fn build() -> Vec<CommandSpec> {
                         {
                             prm.keyframes[i].interp = interp;
                         }
-                        (prm.keyframes.len(), v)
+                        (prm.keyframes.len(), v, old)
                     };
                     let accepted_value = param_value_to_json(&v);
-
-                    if e.effect == "ultra_key"
-                        && pid == "setting"
-                        && let ParamValue::Choice(setting) = v
-                        && let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting)
-                    {
-                        for (id, value) in rows {
-                            if let Some(p) = e.param_mut(id) {
-                                p.value = ParamValue::Float(*value);
-                                p.keyframes.clear();
-                            } else {
-                                e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
+                    apply_ultra_key_setting(e, &pid, &v);
+                    // the value each clip started the drag with (#4817); the current value when this
+                    // is not a drag that folds into an earlier step
+                    let p0 = start_seq.and_then(|seq| effect_param_value_at(seq, c, &eff_id, eff_nth, &pid, at, ph)).unwrap_or(old);
+                    // #4603: the other selected clips change by the same amount, in the same step.
+                    // The tracks are visited once, for the clips and for the drag's starting values.
+                    let mut skipped: Vec<(ClipId, &'static str)> = Vec::new();
+                    if !with_set.is_empty() {
+                        let baselines: std::collections::HashMap<ClipId, ParamValue> = start_seq
+                            .map(|seq| {
+                                seq.all_tracks()
+                                    .flat_map(|t| t.items.iter())
+                                    .filter(|i| with_set.contains(&i.id))
+                                    .filter_map(|i| effect_param_value_in(i, seq.settings.frame_rate, &eff_id, eff_nth, &pid, at, ph).map(|b| (i.id, b)))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
+                        for t in q.all_tracks_mut() {
+                            let locked = t.locked;
+                            for oit in t.items.iter_mut().filter(|i| with_set.contains(&i.id)) {
+                                let oc = oit.id;
+                                if locked {
+                                    skipped.push((oc, "its track is locked"));
+                                    continue;
+                                }
+                                let o_edit = at.unwrap_or_else(|| oit.playhead_edit_time(ph, rate));
+                                let omt = oit.effect_time_at(o_edit);
+                                let otail = tail_end_time(oit, at, o_edit, rate);
+                                if let Err(why) = edit.apply(oit, omt, otail, baselines.get(&oc).cloned()) {
+                                    skipped.push((oc, why));
+                                }
                             }
                         }
+                        skipped.sort_by_key(|(oc, _)| oc.0);
                     }
-                    Ok((keyframes, accepted_value))
+                    Ok((keyframes, accepted_value, skipped))
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
                 // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
@@ -4112,7 +4364,12 @@ fn build() -> Vec<CommandSpec> {
                     crate::stabilizer::cancel(s, c, idx);
                 }
                 // 0 keyframes: the value is static (`time` was not used)
-                Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
+                let mut result = json!({"keyframes": keyframes, "param": pid, "value": value});
+                if !with.is_empty() {
+                    // the clips of `with` that were left alone, and why
+                    result["skipped"] = skipped.into_iter().map(|(oc, why)| json!({"clip": oc.0, "reason": why})).collect();
+                }
+                Ok(result)
             }
         ),
         cmd!(
@@ -4129,23 +4386,35 @@ fn build() -> Vec<CommandSpec> {
                 let interp = str_p(p, "interp").map(parse_interpolation);
                 let ph = s.playhead();
                 s.edit_sequence("Toggle Animation", |q, _, _| {
+                    let rate = q.settings.frame_rate;
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                    let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                    let mt = it.effect_time_at(it.playhead_edit_time(ph, rate));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                    // a parameter an older instance lacks (added to the effect later) starts from its
-                    // default, as the UI shows it, without touching an existing one
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.toggleAnimation",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
+                    // a parameter an older instance lacks (added to the effect later) starts from the
+                    // value it renders with (`missing_value`), without touching an existing one
                     if p.get("mask").is_none_or(Value::is_null)
                         && !e.params.contains_key(&pid)
-                        && let Some(d) = e.def().and_then(|d| d.param(&pid))
+                        && let Some(v) = e.def().and_then(|d| d.param(&pid)).map(|d| e.missing_value(d).clone())
                     {
-                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
+                    // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
+                    let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    if fill_alpha && !prm.is_animated() {
+                        return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
+                    }
                     prm.toggle_animation(mt);
                     if let Some(interp) = interp
                         && let Some(key) = prm.keyframes.first_mut()
@@ -4176,10 +4445,12 @@ fn build() -> Vec<CommandSpec> {
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
             s.edit_sequence("Reset Effect", |q, _, _| {
+                let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                let t_edit = it.playhead_edit_time(ph, rate);
+                let (mt, tail) = (it.effect_time_at(t_edit), tail_end_time(it, None, t_edit, rate));
                 if let Some(e) = it.effects.get_mut(idx) {
-                    reset_params(e, None, frame, source, mt);
+                    reset_params(e, None, frame, source, mt, tail);
                 }
                 Ok(())
             })?;
@@ -4199,15 +4470,17 @@ fn build() -> Vec<CommandSpec> {
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
             s.edit_sequence("Reset Parameter", |q, _, _| {
+                let rate = q.settings.frame_rate;
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                let t_edit = it.playhead_edit_time(ph, rate);
+                let (mt, tail) = (it.effect_time_at(t_edit), tail_end_time(it, None, t_edit, rate));
                 let e = match &eff {
                     Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                     Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
-                if !reset_params(e, Some(&pid), frame, source, mt) {
+                if !reset_params(e, Some(&pid), frame, source, mt, tail) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
                 }
                 Ok(())
@@ -4273,6 +4546,15 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "set")
+        ),
+        cmd!(
+            "effects.setVolumes",
+            "Change Volume",
+            [],
+            None,
+            r#"{"levels":[{"clip":id,"mediaTime":ticks?,"value":dB}],"merge":bool|key?,"begin":bool?} (the Volume level of several clips as one undo step: the keyframe at `mediaTime`, or without it the level of a clip that is not animated)"#,
+            has_seq,
+            set_volumes
         ),
         // ================= Project panel =================
         cmd!("project.select", "Select Project Items", [], None, r#"{"items":[id]}"#, always, |s, p| {
@@ -4499,6 +4781,44 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
     v.extend(crate::stabilizer::commands());
+    #[cfg(not(target_arch = "wasm32"))]
+    v.extend([
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoveryVersions", "Sequence Recovery…", r#"{"before":int?}"#, Session::recovery_versions)
+        },
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoverySequences", "List Saved Sequences", r#"{"revision":str}"#, Session::recovery_sequences)
+        },
+        cmd!(
+            "project.restoreSequenceCopy",
+            "Restore Copy",
+            [],
+            None,
+            r#"{"revision":str,"sequence":id}"#,
+            crate::folder_recovery::available,
+            Session::restore_sequence_copy
+        ),
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoveryRetention", "Bin Backup Limits…", "{}", Session::recovery_retention)
+        },
+        cmd!(
+            "project.configureRetention",
+            "Apply Backup Limits",
+            [],
+            None,
+            r#"{"previous":object,"policy":object}"#,
+            crate::folder_recovery::available,
+            Session::configure_retention
+        ),
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.previewCleanup", "Preview Backup Cleanup…", "{}", Session::preview_cleanup)
+        },
+        cmd!("project.cleanUpBackups", "Clean Up Backups", [], None, r#"{"confirmation":str}"#, crate::folder_recovery::available, Session::clean_up_backups),
+    ]);
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
@@ -4527,21 +4847,40 @@ fn build() -> Vec<CommandSpec> {
 
 /// Put `e`'s parameters (all of them, or only `only`) back to their defaults, as Premiere's reset
 /// buttons do: a parameter that is not animated gets its default as its static value, and an
-/// animated one keeps its keyframes and gets the default as a keyframe at media time `mt`.
+/// animated one keeps its keyframes and gets the default as a keyframe at media time `mt` (on the
+/// clip's last frame, `tail` also names a key to replace, see [`move_tail_key_to`]).
 /// Masks are left alone. Returns whether any parameter was reset. "Auto" points are centred as
 /// when the effect was added: a standard effect's in the clip's `source` picture it runs on.
-fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
+fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick, tail: Option<Tick>) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
+        for pd in &d.params {
+            if let Some(param) = fresh.params.get_mut(pd.id) {
+                param.value = e.missing_value(pd).clone();
+            }
+        }
+    }
+    if e.effect == "fft_filter"
+        && !e.uses_linear_fft_hz()
+        && let Some(pd) = d.param("interp")
+        && let Some(param) = fresh.params.get_mut(pd.id)
+    {
+        param.value = e.missing_value(pd).clone();
+    }
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
     for (id, prm) in fresh.params {
-        if only.is_some_and(|o| o != id) {
+        // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
+        if only.is_some_and(|o| o != id) || d.param(&id).is_none() || !e.param_applies(&id) {
             continue;
         }
         any = true;
         match e.params.get_mut(&id) {
-            Some(old) if old.is_animated() => old.set_at(mt, prm.value),
+            Some(old) if old.is_animated() => {
+                move_tail_key_to(old, mt, tail);
+                old.set_at(mt, prm.value);
+            }
             _ => {
                 e.params.insert(id, prm);
             }
@@ -4574,9 +4913,10 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
-/// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
+/// the playhead fallback is held on the clip's last frame (`TrackItem::playhead_edit_time`). `add` replies `{added, mediaTime}`:
 /// whether it added the keyframe or (it is a toggle) removed the one there, and the media time of
-/// that keyframe. `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
+/// that keyframe. On the clip's last frame, adding beside a key saved on the last tick moves that key
+/// to the frame's start instead (also `added`). `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
 fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let c = clip_p(p, "clip").ok_or_else(|| bad("keyframe", "need `clip`"))?;
     let pid = str_p(p, "param").ok_or_else(|| bad("keyframe", "need `param`"))?.to_string();
@@ -4599,8 +4939,10 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-        let mt_now = it.effect_time_at(at.unwrap_or_else(|| playhead.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+        let t_edit = at.unwrap_or_else(|| it.playhead_edit_time(playhead, rate));
+        let (mt_now, tail) = (it.effect_time_at(t_edit), tail_end_time(it, at, t_edit, rate));
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4616,13 +4958,22 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
+        let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                // toggle: remove if a keyframe sits at the playhead, else add
-                let added = !prm.remove_keyframe_at(mt_now);
+                // a key saved on the last tick is this frame's key: it comes to where the panels read
+                let moved = move_tail_key_to(prm, mt_now, tail);
+                // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
+                if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                    return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
+                // Fill Alpha takes no keys, so a moved one is toggled off like any other
+                let added = (moved && !fill_alpha) || !prm.remove_keyframe_at(mt_now);
                 if added {
-                    prm.add_keyframe(mt_now);
+                    if !moved {
+                        prm.add_keyframe(mt_now);
+                    }
                     let value = p.get("value");
                     let interp = str_p(p, "interp").map(parse_interpolation);
                     if (value.is_some() || interp.is_some())
@@ -4683,6 +5034,46 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
         }
         Ok(reply)
+    })
+}
+
+/// `effects.setVolumes`: several clips' Volume levels as one edit, all or nothing.
+fn set_volumes(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "effects.setVolumes";
+    let levels = p.get("levels").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `levels`"))?;
+    let levels: Vec<(ClipId, Option<Tick>, f64)> = levels
+        .iter()
+        .map(|l| {
+            let clip = clip_p(l, "clip").ok_or_else(|| bad(CMD, "each level needs `clip`"))?;
+            let time = match l.get("mediaTime") {
+                None | Some(Value::Null) => None,
+                Some(t) => Some(Tick(t.as_i64().ok_or_else(|| bad(CMD, "`mediaTime` must be ticks"))?)),
+            };
+            Ok((clip, time, f64_p(l, "value").ok_or_else(|| bad(CMD, "each level needs `value`"))?))
+        })
+        .collect::<Result<_>>()?;
+    let merge = merge_key_p(p, || "setVolumes".to_owned());
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    s.edit_sequence_as("Change Volume", merge.as_deref(), |q, _, _| {
+        for (clip, time, value) in levels {
+            let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+            let effect = it.effect_mut("volume").ok_or_else(|| bad(CMD, format!("clip {} has no Volume", clip.0)))?;
+            if let Some(filmcraft_project::ParamKind::Float { min, max, .. }) = effect.def().and_then(|d| d.param("level")).map(|d| &d.kind)
+                && !(*min..=*max).contains(&value)
+            {
+                return Err(bad(CMD, format!("`value` must be between {min} and {max}, got {value}")));
+            }
+            let level = effect.param_mut("level").ok_or_else(|| bad(CMD, format!("clip {} has no Volume", clip.0)))?;
+            let slot = match time {
+                Some(at) => level.keyframes.iter_mut().find(|k| k.time == at).map(|k| &mut k.value).ok_or_else(|| bad(CMD, "no keyframe at that time"))?,
+                None if level.is_animated() => return Err(bad(CMD, format!("the Volume of clip {} is animated: name a keyframe with `mediaTime`", clip.0))),
+                None => &mut level.value,
+            };
+            *slot = ParamValue::Float(value);
+        }
+        Ok(Value::Null)
     })
 }
 
@@ -4846,6 +5237,8 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
+    st.clipboard_copies += 1;
+    st.attribute_choice = None;
 }
 
 /// Put a Lift or Extract cut on the clipboard; returns how many clips it holds (0 leaves the
@@ -4855,6 +5248,23 @@ fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let copied = cut.0.len();
     set_clipboard(&mut s.state, cut);
     copied
+}
+
+/// Add Edit at `t`, a time on a frame, on the clips `wanted` accepts. A video clip whose own edge
+/// is between frames stays whole when the cut would leave less than a frame of it on either side.
+/// Audio is cut anyway: its pieces may be shorter than a frame.
+fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCtx, wanted: impl Fn(TrackId, ClipId) -> bool) -> Vec<ClipId> {
+    let rate = q.settings.frame_rate;
+    let frame = rate.frame_at(t);
+    let (before, after) = (rate.tick_of(frame.saturating_sub(1)), rate.tick_of(frame.saturating_add(1)));
+    let clips: Vec<ClipId> = q
+        .all_tracks()
+        .filter_map(|tr| {
+            let i = tr.item_at(t).filter(|i| wanted(tr.id, i.id))?;
+            (tr.kind == TrackKind::Audio || (i.start <= before && after <= i.end())).then_some(i.id)
+        })
+        .collect();
+    edit::razor_items(q, &clips, t, ctx)
 }
 
 /// What Lift and Extract put on the clipboard, as in Premiere (#3019): the clips of the unlocked
@@ -5182,6 +5592,9 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
     for (k, v) in obj {
         let pd = def.param(k).ok_or_else(|| bad(cmd, format!("`{}` has no param `{k}`", def.name)))?;
         let val = match (&pd.kind, v) {
+            (K::Float { .. }, Value::Number(n)) if k == "tile_count" && e.effect == "mosaic_transition" => {
+                V::Float(n.as_f64().ok_or_else(|| bad(cmd, "invalid tile count"))?.round())
+            }
             (K::Choice(opts), Value::String(sv)) => {
                 V::Choice(opts.iter().position(|o| o.eq_ignore_ascii_case(sv)).ok_or_else(|| bad(cmd, format!("`{k}` must be one of {opts:?}")))? as u32)
             }
@@ -5189,6 +5602,12 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
         };
         let val = match (&pd.kind, val) {
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
+            // Counts are discrete. Other zero-decimal controls can still have meaningful fractions.
+            (K::Float { min, max, .. }, V::Float(f))
+                if k == "seed" || matches!((e.effect.as_str(), k.as_str()), ("flicker", "hold_frames") | ("roll_3d", "rolls")) =>
+            {
+                V::Float(f.round().clamp(*min, *max))
+            }
             (K::Float { min, max, .. }, V::Float(f)) => V::Float(f.clamp(*min, *max)),
             (_, v) => v,
         };
@@ -5354,7 +5773,8 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
 }
 
 /// `sequence.setTransition`: edit an applied transition (Effect Controls, the Timeline): its
-/// settings, Reverse, and where it sits. `duration` / `frames` resize it the way its alignment
+/// settings, Reverse, and where it sits. `effect` replaces the effect with fresh defaults on
+/// the existing span. `duration` / `frames` resize it the way its alignment
 /// says (Center at Cut and Custom Start: both ends; Start at Cut: the end; End at Cut: the
 /// beginning), `align` re-aligns it on its cut, `start` moves it (dragging it over the cut; with
 /// `duration`, dragging one edge). One undo step; with `merge`, a drag's steps share one.
@@ -5368,6 +5788,18 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    if let Some(name) = str_p(p, "effect") {
+        if track.locked {
+            return Err(edit::EditError::Locked.into());
+        }
+        let kind = match track.kind {
+            TrackKind::Video => filmcraft_project::EffectKind::VideoTransition,
+            TrackKind::Audio => filmcraft_project::EffectKind::AudioTransition,
+        };
+        let def = filmcraft_project::vtransition::find_transition(name, kind).ok_or_else(|| bad(CMD, format!("unknown transition `{name}` for this track")))?;
+        cur.effect = def.instance();
+        cur.reverse = false;
+    }
     let (lo, cut, hi) = edit::transitions::bounds(track, &cur).ok_or_else(|| bad(CMD, "the transition's clips are gone"))?;
     // times outside the clips it joins are refused before any frame arithmetic (hostile input)
     let room = Tick(hi.0.saturating_sub(lo.0));
@@ -5671,6 +6103,13 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::folder_edit::is_manifest(path) {
+        if adopt && s.path.as_deref() == Some(path) {
+            return s.save_folder(path);
+        }
+        return Err(EngineError::Other("Save a standard copy as .fcproj, outside the project folder".into()));
+    }
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
     let mut renamed_from = None;
     if adopt
@@ -5710,6 +6149,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         return Err(e);
     }
     if adopt {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            s.folder = None;
+        }
         s.path = Some(path.to_string());
         s.previews_follow_path();
         s.note_recent_project();
@@ -5728,6 +6171,10 @@ fn parent_folder(path: &str) -> String {
 /// that exists. The open project stays until that file is written.
 fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").map(str::to_string);
+    #[cfg(not(target_arch = "wasm32"))]
+    if path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+        return Err(bad("file.newProject", "create a standard .fcproj first"));
+    }
     let name = match &path {
         Some(path) => project_name_for(path).ok_or_else(|| bad("file.newProject", "`path` needs a file name"))?,
         None => str_p(p, "name").unwrap_or("Untitled").to_string(),
@@ -5762,8 +6209,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         s.note_recent_project();
     } else {
         s.project = std::sync::Arc::new(project);
-        s.project_instance = std::sync::Arc::new(());
-        s.document_epoch = s.document_epoch.wrapping_add(1);
+        s.begin_document();
         s.history = Default::default();
         s.history.limit = 200;
         s.state = crate::Session::default().state;
@@ -5784,7 +6230,11 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
-pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+pub(crate) fn install_project(s: &mut Session, proj: Project, path: Option<String>, clean: bool) {
+    install_with_migration(s, proj, path, clean, |_| {});
+}
+
+fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<String>, clean: bool, before_change: impl FnOnce(&Project)) {
     // analyses of the project that was open must not outlive it
     filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
@@ -5798,10 +6248,9 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.media.add_stored(&proj, path.as_deref());
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
-    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services);
+    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
     s.project = std::sync::Arc::new(proj);
-    s.project_instance = std::sync::Arc::new(());
-    s.document_epoch = s.document_epoch.wrapping_add(1);
+    s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
     // The new pool opens every file anew: what is there now is what the project reads. Reads
@@ -5831,7 +6280,26 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::folder_edit::is_manifest(path) {
+        if !s.project_folders {
+            return Err(EngineError::Other("Opening a project folder requires --experimental-project-folders".into()));
+        }
+        let (folder, loaded) =
+            filmcraft_format::project_folder::FolderSnapshot::open(std::path::Path::new(path)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        // Compare against resolved media paths, but never treat an in-memory repair
+        // as published. Only a project needing migration requires a separate baseline.
+        let mut baseline = None;
+        let mut result = install_loaded(s, path, discard, loaded, |p| baseline = Some(p.clone()))?;
+        result["folderRevision"] = json!(folder.revision());
+        s.attach_folder(folder, baseline);
+        return Ok(result);
+    }
     let loaded = crate::project_import::read(&*s.services, path)?;
+    install_loaded(s, path, discard, loaded, |_| {})
+}
+
+fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_format::Loaded, before_change: impl FnOnce(&Project)) -> Result<Value> {
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
     let snapshot = snapshot_if_dirty(s, discard)?;
@@ -5839,7 +6307,7 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
     // and it stays unsaved
     let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
-    install_project(s, loaded.project, Some(path.to_string()), backed);
+    install_with_migration(s, loaded.project, Some(path.to_string()), backed, before_change);
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -5867,6 +6335,12 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    // Resolve media against the source first. Recovery owns no live folder revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+        s.path = None;
+        s.previews.reset_temp();
+    }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }
@@ -5882,6 +6356,13 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     if per.flush().map_err(preserve)? != Some(s.revision) {
         return Err(preserve("journal revision does not match the recovered project".into()));
     }
+    // The worker has published both files, but atomic_write only syncs directories
+    // best-effort. Confirm both the entries and their new session directory before
+    // retiring the last recoverable copy. Ordinary autosaves need no extra I/O.
+    #[cfg(unix)]
+    for dir in [&per.session_dir, &crate::autosave::recovery_root(&per.data_dir)] {
+        std::fs::File::open(dir).and_then(|file| file.sync_all()).map_err(|e| preserve(format!("syncing {}: {e}", dir.display())))?;
+    }
     crate::autosave::discard_candidate(&c).map_err(|e| {
         EngineError::Other(format!(
             "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying; if the original recovery copy remains intact, running recovery again can overwrite unsaved edits."
@@ -5889,7 +6370,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": s.path, "savedAt": saved_at, "revision": c.meta.revision}))
 }
 
 /// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was

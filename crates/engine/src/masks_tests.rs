@@ -575,3 +575,70 @@ fn a_subclip_of_a_subclip_draws_a_new_mask_in_its_media_picture() {
         assert_eq!(mask(&mut s, item, track), movie, "{item:?}");
     }
 }
+
+#[test]
+fn splitting_an_animated_closing_curve_preserves_the_path_between_keys_and_undo() {
+    let (mut s, clip) = demo();
+    let seq = s.active_sequence().unwrap();
+    let start = seq.find_item(clip).unwrap().1.start;
+    let frame = seq.settings.frame_rate;
+    let times = [start, start + frame.tick_of(5), start + frame.tick_of(10)];
+    s.set_playhead(start);
+    s.execute("masks.add", json!({"shape":"ellipse", "center":[400,300], "size":[300,200]})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip":clip.0, "effect":"opacity", "mask":0, "param":"path"})).unwrap();
+    s.set_playhead(times[2]);
+    s.execute("masks.moveVertex", json!({"vertex":0,"delta":[50,30]})).unwrap();
+    s.set_playhead(times[1]);
+    let paths = |s: &mut Session| {
+        times.map(|time| {
+            let list = s.execute("masks.list", json!({"time":time.0})).unwrap();
+            let m = &list["masks"][0];
+            assert_eq!(m["pathKeyframes"].as_array().unwrap().len(), 2);
+            crate::masks::path_from_json(&m["path"]).unwrap()
+        })
+    };
+    let before = paths(&mut s);
+    s.execute("masks.addVertex", json!({"after":3,"split":0.25})).unwrap();
+    for (old, new) in before.iter().zip(paths(&mut s)) {
+        let (a, b) = (old.segments(), new.segments());
+        assert_eq!(b.len(), 5);
+        assert_eq!(a[..3], b[..3]);
+        let eval = |[p, q, r, s]: [filmcraft_geom::Vec2; 4], t| filmcraft_project::mask::cubic(p, q, r, s, t);
+        for i in 0..=100 {
+            let t = f64::from(i) / 100.0;
+            let actual = if t <= 0.25 { eval(b[3], t / 0.25) } else { eval(b[4], (t - 0.25) / 0.75) };
+            assert!((actual - eval(a[3], t)).length() < 1e-8);
+        }
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(paths(&mut s), before);
+}
+
+/// #4817: with the playhead past the out point, a mask edit keys the start of the last frame, as
+/// the stopwatch does, and replaces a key saved on the last tick: one key either way.
+#[test]
+fn a_mask_edit_past_the_out_point_leaves_one_key_in_the_last_frame() {
+    let (mut s, clip) = demo();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let rate = s.sequence_rate();
+    let last_tick = it.end() - Tick(1);
+    let mt = it.effect_time_at(rate.snap(last_tick));
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "opacity"})).unwrap();
+    s.set_playhead(it.end() + rate.tick_of(3));
+    let target = json!({"clip": clip.0, "effect": "opacity", "mask": 0, "param": "feather"});
+    let times = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        q.find_item(clip).unwrap().1.effect("opacity").unwrap().masks[0].feather.keyframes.iter().map(|k| k.time).collect::<Vec<_>>()
+    };
+    let set = json!({"clip": clip.0, "effect": "opacity", "mask": 0, "feather": 25});
+    s.execute("effects.toggleAnimation", target.clone()).unwrap();
+    s.execute("masks.set", set.clone()).unwrap();
+    assert_eq!(times(&s), vec![mt], "the edit replaces the stopwatch's key");
+    s.execute("effects.toggleAnimation", target.clone()).unwrap();
+    let mut saved = target.clone();
+    saved["time"] = json!(last_tick.0);
+    s.execute("effects.addKeyframe", saved).unwrap();
+    s.execute("masks.set", set).unwrap();
+    assert_eq!(times(&s), vec![mt], "the key saved on the last tick is replaced");
+    assert_eq!(s.execute("masks.list", json!({"clip": clip.0})).unwrap()["masks"][0]["feather"], 25.0);
+}
