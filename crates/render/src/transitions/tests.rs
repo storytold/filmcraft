@@ -1069,6 +1069,44 @@ fn kaleidoscope_samples_a_movable_center_independent_of_rotation() {
 }
 
 #[test]
+fn legacy_whip_shades_and_blurs_the_join_in_the_direction_of_travel() {
+    let a = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("whip_legacy").unwrap().instance();
+    for dir in 0..4 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        let mut saved = e.clone();
+        saved.params.remove("style");
+        let coverage = |e: &EffectInstance, p| apply(e, &a, &b, p).px.chunks_exact(4).filter(|px| px[2] > px[0]).count();
+        assert!(coverage(&e, 0.25) > coverage(&saved, 0.25));
+        assert!(coverage(&e, 0.75) < coverage(&saved, 0.75));
+        assert!(coverage(&e, 29.0 / 30.0) < W * H);
+
+        let cut = apply(&e, &a, &b, 0.5);
+        let along = |i| match dir {
+            0 => cut.get(W / 2, i),
+            1 => cut.get(W - 1 - i, H / 2),
+            2 => cut.get(W / 2, H - 1 - i),
+            _ => cut.get(i, H / 2),
+        };
+        let span = if dir % 2 == 0 { H } else { W };
+        assert!(along(0)[2] > 0.99 && along(span - 1)[0] > 0.99);
+        let mut shaded = 0;
+        for i in 0..span {
+            let [r, _, b, alpha] = along(i);
+            assert!((alpha - 1.0).abs() < 1e-5);
+            if r > 0.05 && b > 0.05 && r + b < 0.95 {
+                shaded += 1;
+            }
+        }
+        assert!(shaded > span / 10);
+        let mut eased = e.clone();
+        eased.param_mut("style").unwrap().value = ParamValue::Choice(0);
+        assert_eq!(apply(&saved, &a, &b, 0.35), apply(&eased, &a, &b, 0.35));
+    }
+}
+
+#[test]
 fn modern_and_legacy_ids_are_distinct_renders() {
     let (a, b) = (frame_a(), frame_b());
     for (modern, legacy) in [("push", "push_legacy"), ("clock_wipe", "clock_wipe_legacy"), ("cross_zoom", "cross_zoom_legacy"), ("whip", "whip_legacy")] {

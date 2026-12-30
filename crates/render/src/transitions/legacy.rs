@@ -61,6 +61,9 @@ pub(super) fn apply(t: &Tx) -> Option<Image> {
     if id == "push_legacy" && (t.choice("antialias") != 0 || t.px("border_width") > 0.0) {
         return Some(push(t));
     }
+    if id == "whip_legacy" && t.choice("style") == 1 {
+        return Some(trailing_whip(t));
+    }
     let base = id.strip_suffix("_legacy").unwrap_or(id);
     let known = matches!(
         id,
@@ -133,6 +136,37 @@ fn push(t: &Tx) -> Image {
         // Extend the two moving edges underneath the seam to avoid transparent gaps.
         wipe_px(&style, t.sac(ax, ay), t.sbc(ax + dx, ay + dy), d)
     })
+}
+
+/// Move at a steady speed with a shutter biased towards where the join was.
+fn trailing_whip(t: &Tx) -> Image {
+    let (dx, dy) = t.dir();
+    let span = t.travel();
+    let strength = super::bell(t.p);
+    let radius = span * 0.12 * strength;
+    // Three quarters of the blur trails the moving edge, one quarter leads it.
+    let shift = span * t.p - radius * 0.5;
+    let strip = paint(t.w, t.h, |x, y| {
+        let along = (x - t.wf * 0.5) * dx + (y - t.hf * 0.5) * dy + span * 0.5;
+        let d = along - shift;
+        let a = || t.sac(x - dx * shift, y - dy * shift);
+        let b = || t.sbc(x + dx * (span - shift), y + dy * (span - shift));
+        let mut c = if d >= 0.5 {
+            a()
+        } else if d <= -0.5 {
+            b()
+        } else {
+            super::mix(b(), a(), d + 0.5)
+        };
+        // Shade both edges without punching a hole in the alpha channel.
+        let shade = 1.0 - 0.65 * strength * (1.0 - d.abs() / radius.max(0.5)).max(0.0);
+        for channel in &mut c[..3] {
+            *channel *= shade;
+        }
+        c
+    });
+    let samples = (2.0 * radius).ceil() as usize + 1;
+    super::line_frame(&strip, dx * radius, dy * radius, samples, |x, y| (x, y))
 }
 
 fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
