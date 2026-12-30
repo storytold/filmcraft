@@ -109,6 +109,39 @@ fn demo() -> Session {
     s
 }
 
+/// #6194: WhatsApp refuses a movie dated 1904. An export says when it was made: a queued one when it
+/// starts, not when it was queued, and the queue keeps no time in the item's settings.
+#[test]
+fn an_export_is_dated_when_it_starts() {
+    let now = || web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs();
+    let made = |path: &str| {
+        let bytes = std::fs::read(path).unwrap();
+        let time = filmcraft_isobmff::open(bytes.as_slice()).unwrap().read_creation_time(bytes.as_slice()).unwrap();
+        time.expect("a dated movie") - filmcraft_isobmff::SECONDS_FROM_1904_TO_1970
+    };
+    let mut s = demo();
+    let dir = Scratch::new("dated");
+    let params = |path: &str| {
+        let settings = json!({"scale": 0.1});
+        json!({"path": path, "format": "h264", "settings": settings, "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "wait": true})
+    };
+
+    let direct = dir.path("direct.mp4");
+    let before = now();
+    s.execute("file.exportMedia", params(&direct)).unwrap();
+    assert!((before..=now()).contains(&made(&direct)), "{} is not from {before} on", made(&direct));
+
+    let queued = dir.path("queued.mp4");
+    s.execute("export.queue.add", params(&queued)).unwrap();
+    let added = now();
+    while now() == added {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!((added + 1..=now()).contains(&made(&queued)), "{} is not after {added}", made(&queued));
+    assert_eq!(s.export_queue.items[0].settings.creation_time, None);
+}
+
 #[test]
 fn each_job_reports_the_kind_that_started_it() {
     use filmcraft_media::{Generator, generators::GeneratorSource};

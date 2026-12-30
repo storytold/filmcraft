@@ -791,8 +791,11 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
 - **Reproducible.** The same project and settings give the same file on every machine. Frames render
   in batches of one per core, but the muxer gets them in fixed groups of 16 output frames
   (`INTERLEAVE` in `crates/export/src/job.rs`), each followed by its audio, and H.264 uses one slice
-  per four macroblock rows instead of one per core. MXF files are the exception: their UMIDs and
-  modification date come from the clock, as SMPTE ST 330 / ST 377 expect.
+  per four macroblock rows instead of one per core. The creation time in the headers of MP4, MOV and
+  M4A files (`mvhd`, `tkhd`, `mdhd`) is an input too, `ExportSettings::creation_time`: the engine
+  sets it to the current time as an export starts (some services refuse a file without one), and no
+  preset or project stores it. MXF files are the exception: their UMIDs and modification date come
+  from the clock, as SMPTE ST 330 / ST 377 expect.
 - **Settings.** `ExportSettings` (serde, camelCase, every field optional) holds Video (frame size or
   Match Source, frame rate, Scale to Fit / Fill / Stretch, pixel aspect, field order — progressive
   only, profile / level, bitrate encoding, target / maximum / adaptive bitrate, keyframe distance,

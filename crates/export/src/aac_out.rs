@@ -109,6 +109,7 @@ pub(crate) fn export(
         let mut opts = WriterOptions::new(Brand::Mp4);
         opts.metadata = settings.metadata.udta();
         let mut mux = Mp4Writer::new(Out::create(settings)?, opts).map_err(|e| ExportError::Io(e.to_string()))?;
+        mux.set_creation_time(settings.mp4_creation_time());
         let mut track = TrackConfig::new(entry, a.sr);
         track.media_start = Some(i64::from(enc.priming()));
         let track = mux.add_track(track).map_err(|e| ExportError::Io(e.to_string()))?;
