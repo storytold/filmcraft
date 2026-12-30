@@ -134,6 +134,11 @@ edit reports the value written at the requested time, rather than the static fal
 For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
 
+For the Circle effect (`circle`), set `mode` (Blending Mode) to `"Crop to Circle"` to keep the
+picture inside the radius or `"Cut Out Circle"` to punch a hole. Both use Center, Radius and
+Opacity. At lower Opacity the crop fades the retained picture and the cutout removes less of it.
+The other modes paint with Color, using Normal (the original fill), Add, Screen, Multiply or Overlay.
+
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;
