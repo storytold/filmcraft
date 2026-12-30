@@ -20,6 +20,10 @@ sequence (the BT.2408 SDR-in-HDR mapping), HDR highlights are values above 1.0, 
 decodes to scene-linear reflectance (18 % grey = 0.18). Working primaries are BT.709 for a Rec. 709
 sequence and BT.2020 for Rec. 2100 PQ/HLG sequences or when "wide gamut" is on.
 
+Rec. 709 footage in PQ and HLG sequences uses BT.1886 with zero black (display gamma 2.4).
+For example, a 10% grey signal maps to about 0.004 in working light. Tagged sRGB stills
+keep their sRGB curve. Rec. 709 sequences retain the matching sRGB decode and encode.
+
 ## Camera log curves
 
 Each curve is implemented from the manufacturer's published document. "Domain" is the normalisation
