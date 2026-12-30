@@ -206,6 +206,12 @@ export CARGO_TARGET_DIR=target/agent-hevc     # separate build dir, no lock figh
    its passes to `crates/gpu/src/fx.rs` and its math to `fx.wgsl`, and a parity case to
    `crates/gpu/src/fx_tests.rs`.
 
+VR Plane to Sphere has two independent rotations. **Source Rotation** turns the flat
+picture about its own center. A plane seen edge-on disappears, and its back shows the
+picture mirrored. **Projection Rotation** positions the result on the sphere. The
+`effects.setParam` IDs are `source_pan`, `source_tilt` and `source_roll` for the picture
+and `pan`, `tilt` and `roll` for the projection. All angles are in degrees.
+
 Audio effects implement `AudioEffect` in `crates/audio-dsp` and register in its `effects()`
 registry. Then add an `audio(…)` definition in `effect.rs` and a `Mapping` from project parameters
 to DSP parameters in `crates/render/src/audio_fx.rs`. The DSP must give the same output however the
