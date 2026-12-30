@@ -547,13 +547,19 @@ fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Resu
             let e = &it.effects[ei];
             if e.effect == graphic::TEXT_LAYER {
                 let name = layer_display_name(e, i);
+                let inherited = it
+                    .graphic
+                    .as_ref()
+                    .and_then(|m| m.template.as_ref())
+                    .and_then(|link| link.controls.iter().find(|c| c.layer == layer_uid(&layers[i]) && c.param == "text"));
                 out.push(TemplateControl {
                     id: format!("text{}", out.len() + 1),
                     name,
                     kind: ControlKind::Text,
                     layer: layer_uid(&layers[i]),
                     param: "text".into(),
-                    default: default_control_value(&layers[i], ControlKind::Text, "text"),
+                    group: inherited.and_then(|c| c.group.clone()),
+                    default: inherited.and_then(|c| c.default.clone()).or_else(|| default_control_value(&layers[i], ControlKind::Text, "text")),
                     ..Default::default()
                 });
             }
@@ -594,7 +600,16 @@ fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Resu
                 max = max.or(Some(soft_max));
             }
         }
-        let group = str_p(c, "group").map(str::trim).filter(|g| !g.is_empty()).map(str::to_string);
+        let inherited = it
+            .graphic
+            .as_ref()
+            .and_then(|m| m.template.as_ref())
+            .and_then(|link| link.controls.iter().find(|c| c.layer == layer_uid(layer) && c.param == param));
+        let group = match c.get("group") {
+            Some(Value::String(g)) => Some(g.trim()).filter(|g| !g.is_empty()).map(str::to_string),
+            Some(_) => return Err(bad("graphics.template.export", "`group` must be a string")),
+            None => inherited.and_then(|c| c.group.clone()),
+        };
         let options = if kind == ControlKind::Choice {
             match c.get("options") {
                 Some(Value::Array(arr)) => {
@@ -618,19 +633,22 @@ fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Resu
                     opts
                 }
                 Some(_) => return Err(bad("graphics.template.export", "choice `options` must be an array")),
-                None => match filmcraft_project::find_effect(&layer.effect).and_then(|d| d.param(&param)).map(|d| &d.kind) {
-                    Some(filmcraft_project::ParamKind::Choice(opts)) => {
-                        opts.iter().enumerate().map(|(i, label)| ControlOption { value: i as u32, label: (*label).to_string() }).collect()
+                None => inherited.filter(|c| !c.options.is_empty()).map(|c| c.options.clone()).unwrap_or_else(|| {
+                    match filmcraft_project::find_effect(&layer.effect).and_then(|d| d.param(&param)).map(|d| &d.kind) {
+                        Some(filmcraft_project::ParamKind::Choice(opts)) => {
+                            opts.iter().enumerate().map(|(i, label)| ControlOption { value: i as u32, label: (*label).to_string() }).collect()
+                        }
+                        _ => Vec::new(),
                     }
-                    _ => Vec::new(),
-                },
+                }),
             }
         } else {
             Vec::new()
         };
         let default = match c.get("default") {
+            Some(Value::Null) => None,
             Some(v) => Some(v.clone()),
-            None => default_control_value(layer, kind, &param),
+            None => inherited.and_then(|c| c.default.clone()).or_else(|| default_control_value(layer, kind, &param)),
         };
         let control = TemplateControl { id, name, kind, layer: layer_uid(layer), param, min, max, group, options, default };
         if let Some(v) = &control.default
@@ -695,7 +713,24 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let controls = export_controls(&it, &layers, p)?;
-    let presets = export_presets(p)?;
+    let (presets, inherited_presets) = if p.get("presets").is_some() {
+        (export_presets(p)?, false)
+    } else {
+        // keep the presets of the placed template unless the export gives its own
+        (it.graphic.as_ref().and_then(|m| m.template.as_ref()).map(|link| link.presets.clone()).unwrap_or_default(), true)
+    };
+    // a partial re-export keeps only the values of presets whose controls are still exposed
+    let presets: Vec<TemplatePreset> = if inherited_presets {
+        presets
+            .into_iter()
+            .filter_map(|mut preset| {
+                preset.values.retain(|key, _| find_control(&controls, key).is_some());
+                (!preset.values.is_empty()).then_some(preset)
+            })
+            .collect()
+    } else {
+        presets
+    };
     let mut meta = it.graphic.as_deref().cloned().unwrap_or_default();
     meta.template = None;
     if meta.has_responsive_time() {

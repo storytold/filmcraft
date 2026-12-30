@@ -11,8 +11,9 @@
 //!
 //! Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`,
 //! `gfxTemplates.category`, `gfxTemplates.item.<template id>`, `gfxTemplates.apply`,
-//! `gfxTemplates.install`, `gfxTemplates.remove`; Edit tab: `gfxTemplates.control.<control id>`,
-//! `gfxTemplates.preset`, `gfxTemplates.reset`, `gfxTemplates.group.<group slug>`,
+//! `gfxTemplates.install`, `gfxTemplates.remove`, `gfxTemplates.browsePreset`; Edit tab:
+//! `gfxTemplates.control.<control id>`, `gfxTemplates.preset`, `gfxTemplates.reset`,
+//! `gfxTemplates.group.<group slug>`, `graphics.styles.*`, `graphics.palettes.*`,
 //! `graphics.roll.mode`, `graphics.roll.<startOffScreen|endOffScreen|preroll|easeIn|easeOut|postroll>`,
 //! `graphics.time.intro|outro`, `graphics.pin.to`, `graphics.pin.<left|top|right|bottom>`;
 //! dialogs: `exportTemplate.name|category|control.<n>|ok|cancel`, `replaceFonts.from|to|ok|cancel`.
@@ -60,6 +61,16 @@ pub struct GfxTemplatesState {
     /// Category filter ("" = all).
     pub category: String,
     pub selected: Option<String>,
+    /// Preset selected in Browse for the next Apply ("" = the template's defaults).
+    pub browse_preset: String,
+    /// Style selected in the Styles section ("" = none).
+    pub style: String,
+    /// Name typed for Save Graphic Style.
+    pub style_name: String,
+    /// Palette selected in the Palette section ("" = none).
+    pub palette: String,
+    /// Name typed for New Palette from Layer.
+    pub palette_name: String,
 }
 
 const THUMB_W: u32 = 192;
@@ -229,16 +240,42 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let selected = app.ui.gfx_templates.selected.clone();
     let selected_entry = selected.as_ref().and_then(|id| library.iter().find(|entry| entry.template.id == *id));
     let user = selected_entry.is_some_and(|entry| entry.path.is_some());
+    let template_presets = selected_entry.map(|entry| entry.template.presets.as_slice()).unwrap_or(&[]);
+    let committed_preset = app.ui.gfx_templates.browse_preset.clone();
+    let mut preset_choice = committed_preset.clone();
+    if !template_presets.iter().any(|preset| preset.id == preset_choice) {
+        preset_choice.clear();
+    }
+    let mut preset_changed: Option<String> = None;
     let mut remove = false;
     Row::new().show(ui, |ui, _| {
         if Button::new(tl!("Apply").to_string()).enabled(selected.is_some()).automation_key("gfxTemplates.apply").show(ui).clicked() {
             apply = selected.clone();
+        }
+        if !template_presets.is_empty() {
+            let mut entries = vec![Entry::new(String::new(), tl!("Default").to_string()).key("default")];
+            entries.extend(
+                template_presets
+                    .iter()
+                    .map(|preset| Entry::new(preset.id.clone(), crate::i18n::I18N.t(crate::i18n::lang(), &preset.name).to_string()).key(preset.id.clone())),
+            );
+            let out = Select::new(tl!("Preset").to_string(), Bind::bound(&mut preset_choice), &entries).automation_key("gfxTemplates.browsePreset").show(ui);
+            for event in &out.events {
+                let picked = event.value().cloned().unwrap_or_else(|| preset_choice.clone());
+                if picked != committed_preset {
+                    preset_choice = picked.clone();
+                    preset_changed = Some(picked);
+                }
+            }
         }
         remove = Button::new(tl!("Remove").to_string()).enabled(user).automation_key("gfxTemplates.remove").show(ui).clicked();
         if let Some(entry) = selected_entry {
             Text::new(tlf!("{n} editable properties", n = entry.template.controls.len())).shade(Shade::Faint).show(ui);
         }
     });
+    if let Some(preset) = preset_changed {
+        app.ui.gfx_templates.browse_preset = preset;
+    }
     if install && let Some(Err(error)) = route(app, ui.ctx(), "graphics.template.install", &json!({})) {
         app.ui.status = error;
     }
@@ -249,7 +286,13 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.ui.status = error.to_string();
     }
     if let Some(id) = apply {
-        match app.session.execute("graphics.template.apply", json!({"template": id})) {
+        let preset =
+            template_presets.iter().find(|preset| preset.id == app.ui.gfx_templates.browse_preset && !preset.id.is_empty()).map(|preset| preset.id.clone());
+        let params = match preset {
+            Some(preset) => json!({"template": id, "preset": preset}),
+            None => json!({"template": id}),
+        };
+        match app.session.execute("graphics.template.apply", params) {
             Ok(_) => app.ui.gfx_templates.tab = "edit".into(),
             Err(error) => app.ui.status = error.to_string(),
         }
@@ -708,5 +751,7 @@ pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, cli
     section_sync(app, key, open);
 }
 
+mod styles;
 mod template_dialogs;
+pub(crate) use styles::{palette_section, styles_section};
 pub(crate) use template_dialogs::route;

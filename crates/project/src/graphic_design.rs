@@ -41,11 +41,14 @@ pub struct LayerExtra {
     /// Responsive Design – Position.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
+    /// Colour parameters linked to a slot of a project palette (parameter id -> palette slot).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub palette_links: BTreeMap<String, crate::graphic_style::PaletteLink>,
 }
 
 impl LayerExtra {
     pub fn is_empty(&self) -> bool {
-        self.uid == 0 && self.runs.is_empty() && self.pin.is_none()
+        self.uid == 0 && self.runs.is_empty() && self.pin.is_none() && self.palette_links.is_empty()
     }
 }
 

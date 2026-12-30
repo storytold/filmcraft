@@ -551,6 +551,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let range = session::selection(app, clip.0, l);
                     let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
+                    crate::panels::graphics_templates::styles_section(app, ui, clip, l, e);
+                    crate::panels::graphics_templates::palette_section(app, ui, clip, l, e);
                     // ---- align and transform
                     show_section(ui, app, "Align and Transform", |ui| {
                         Row::new().show(ui, |ui, _| {

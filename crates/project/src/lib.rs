@@ -15,6 +15,7 @@ pub mod essential;
 pub mod find;
 pub mod graphic;
 pub mod graphic_design;
+pub mod graphic_style;
 pub mod gtemplate;
 pub mod keyframe;
 mod marker_color;
@@ -46,6 +47,7 @@ pub use effect::{
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
+pub use graphic_style::{ColorPalette, GraphicStyle, PaletteColor, PaletteLink};
 pub use keyframe::{Interpolation, Keyframe, Param, ParamValue};
 pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
@@ -140,6 +142,12 @@ pub struct Project {
     /// that don't know it ignore it, which costs only the fallback.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+    /// Reusable graphic styles (Graphics ▸ Styles). Optional field: older builds ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphic_styles: Vec<GraphicStyle>,
+    /// Linked colour palettes that graphic layers can follow. Optional field: older builds ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palettes: Vec<ColorPalette>,
 }
 
 /// The absolute paths a project file keeps beside a media item's relative ones
@@ -180,6 +188,8 @@ impl Project {
             narrations: BTreeMap::new(),
             notes: String::new(),
             saved_media_paths: BTreeMap::new(),
+            graphic_styles: Vec::new(),
+            palettes: Vec::new(),
         }
     }
 

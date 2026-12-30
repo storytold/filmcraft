@@ -112,6 +112,15 @@ read the item as a plain sequence and ignore its layers; newer builds keep it th
 undo and project import. FCPXML/OTIO/EDL interchange does not carry the document (only the
 sequence's tracks).
 
+### Graphic styles and linked palettes
+
+`project.graphic_styles` (`[{id, name, kind, params}]`) and `project.palettes`
+(`[{id, name, colors: [{id, name, color}]}]`) hold reusable graphic styles and colour palettes;
+`EffectInstance::layer.palette_links` maps a layer colour parameter to a palette slot. All are
+optional fields skipped when absent, with no schema step: older builds ignore them and their
+files drop them, while this build keeps them through undo, autosave and project folder mode.
+See [graphics.md](graphics.md#graphic-styles-and-linked-palettes).
+
 ### Releases
 
 Which released FilmCraft reads which schema. A release refuses a project written in a newer schema

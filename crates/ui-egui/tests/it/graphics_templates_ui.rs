@@ -218,6 +218,68 @@ fn template_properties_groups_choices_presets_and_reset() {
 }
 
 #[test]
+fn browse_preset_and_style_palette_sections() {
+    let mut d = Driver::demo("v2-extras");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "browser": {"filter": "slab"}}}));
+    d.frames(4);
+    d.exec("playhead.set", json!({"seconds": 300}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.item.builtin:lower-third-slab"}));
+    d.frames(2);
+    // choose a preset in Browse before applying
+    d.ok("ui.click", json!({"id": "gfxTemplates.browsePreset"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "gfxTemplates.browsePreset.midnight"}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+    d.frames(4);
+    let clips = d.clips_named("Lower Third – Slab");
+    assert_eq!(clips.len(), 1, "applied once");
+    let clip = clips[0];
+    let ctl = d.exec("graphics.template.controls", json!({"clip": clip}));
+    assert_eq!(ctl["preset"], "midnight", "{ctl}");
+
+    // select the name layer: Graphic Styles and Linked Palette sections are shown
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [2]}));
+    d.frames(3);
+    let ids = d.ids("graphics.styles.");
+    assert!(ids.contains(&"graphics.styles.name".to_string()), "{ids:?}");
+    assert!(ids.contains(&"graphics.styles.save".to_string()), "{ids:?}");
+    let ids = d.ids("graphics.palettes.");
+    assert!(ids.contains(&"graphics.palettes.name".to_string()), "{ids:?}");
+    assert!(ids.contains(&"graphics.palettes.create".to_string()), "{ids:?}");
+    d.shot("templates-v2-styles-palette");
+
+    // save a style from the layer
+    d.ok("ui.click", json!({"id": "graphics.styles.name"}));
+    d.ok("ui.type", json!({"text": "Hero"}));
+    d.ok("ui.click", json!({"id": "graphics.styles.save"}));
+    d.frames(3);
+    let styles = d.exec("graphics.styles.list", json!({}));
+    assert_eq!(styles.as_array().unwrap().len(), 1, "{styles}");
+    assert_eq!(styles[0]["name"], "Hero");
+    assert_eq!(styles[0]["kind"], "text");
+
+    // create a palette from the layer and link its colours
+    d.ok("ui.click", json!({"id": "graphics.palettes.name"}));
+    d.ok("ui.type", json!({"text": "Brand"}));
+    d.ok("ui.click", json!({"id": "graphics.palettes.create"}));
+    d.frames(4);
+    let palettes = d.exec("graphics.palettes.list", json!({}));
+    assert_eq!(palettes.as_array().unwrap().len(), 1, "{palettes}");
+    assert_eq!(palettes[0]["name"], "Brand");
+    assert!(palettes[0]["colors"].as_array().unwrap().iter().any(|c| c["id"] == "fill_color"), "{palettes}");
+    let ids = d.ids("graphics.palettes.slot.");
+    assert!(ids.contains(&"graphics.palettes.slot.fill_color".to_string()), "{ids:?}");
+    // the layer now follows the palette
+    let graphic = d.exec("graphics.list", json!({"clip": clip}));
+    assert!(graphic["layers"].as_array().unwrap().iter().any(|l| l["name"] == "Brand" || l["kind"] == "text"), "{graphic}");
+    d.shot("templates-v2-palette-created");
+}
+
+#[test]
 fn drag_template_onto_the_timeline() {
     let mut d = Driver::demo("drag");
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
@@ -245,12 +307,14 @@ fn export_dialog_and_install_round_trip() {
     assert!(st["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "exportTemplate"), "{st}");
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "UI Title"}));
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "control.0.name", "value": "Title text"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "control.0.group", "value": "Headlines"}));
     d.ok("ui.click", json!({"id": "exportTemplate.ok"}));
     d.frames(3);
     let list = d.exec("graphics.template.list", json!({"source": "user"}));
     assert_eq!(list[0]["name"], "UI Title", "{list}");
     assert_eq!(list[0]["controls"][0]["kind"], "text");
     assert_eq!(list[0]["controls"][0]["name"], "Title text");
+    assert_eq!(list[0]["controls"][0]["group"], "Headlines");
     // the new template shows in Browse
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
     d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));

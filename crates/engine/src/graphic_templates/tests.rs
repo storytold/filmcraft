@@ -357,6 +357,44 @@ fn template_v2_apply_with_value_override_is_custom() {
 }
 
 #[test]
+fn reexport_keeps_groups_options_defaults_and_presets_unless_overridden() {
+    let mut s = demo("gt-v2-export");
+    let (_, path) = export_v2_template(&mut s);
+    let mut s2 = demo("gt-v2-reexport");
+    s2.execute("graphics.template.install", json!({"path": path})).unwrap();
+    let a = s2.execute("graphics.template.apply", json!({"template": "V2 Show", "preset": "Light"})).unwrap();
+    let clip = clip_of(&a);
+    let out = tmp_dir("gt-v2-reexport-out").join("copy.fcgt");
+    s2.execute(
+        "graphics.template.export",
+        json!({
+            "clip": clip.0, "name": "Copy", "path": out.to_string_lossy(),
+            "controls": [{"layer": 0, "param": "text", "name": "Headline"}],
+        }),
+    )
+    .unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(file["controls"][0]["group"], "Text", "group inherited from the placed template");
+    assert_eq!(file["controls"][0]["default"], "Default Headline", "default inherited");
+    assert_eq!(file["presets"][0]["id"], "light", "presets kept when the export gives none");
+    // explicit values override the inherited metadata; an empty group or presets list clears it
+    let out2 = tmp_dir("gt-v2-reexport-out2").join("copy.fcgt");
+    s2.execute(
+        "graphics.template.export",
+        json!({
+            "clip": clip.0, "name": "Copy", "path": out2.to_string_lossy(),
+            "controls": [{"layer": 0, "param": "text", "name": "Headline", "group": "", "default": null}],
+            "presets": [],
+        }),
+    )
+    .unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(&out2).unwrap()).unwrap();
+    assert!(file["controls"][0].get("group").is_none(), "{file}");
+    assert!(file["controls"][0].get("default").is_none(), "{file}");
+    assert!(file.get("presets").is_none(), "{file}");
+}
+
+#[test]
 fn builtin_templates_carry_groups_presets_and_choices() {
     let mut s = demo("gt-v2-builtin");
     let list = s.execute("graphics.template.list", json!({"source": "builtin"})).unwrap();

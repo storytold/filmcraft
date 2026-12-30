@@ -18,11 +18,13 @@ struct ExportControl {
     layer: usize,
     param: &'static str,
     name: String,
+    group: String,
     on: bool,
 }
 
 const ENABLED: ColumnKey = ColumnKey::new("on");
 const NAME: ColumnKey = ColumnKey::new("name");
+const GROUP: ColumnKey = ColumnKey::new("group");
 const PROPERTY: ColumnKey = ColumnKey::new("property");
 const FAMILY: ColumnKey = ColumnKey::new("family");
 const STYLE: ColumnKey = ColumnKey::new("style");
@@ -32,6 +34,7 @@ struct ExportRows<'a> {
     controls: &'a [ExportControl],
     enabled: Vec<bool>,
     names: Vec<String>,
+    groups: Vec<String>,
 }
 
 impl DisplayOrder<usize> for ExportRows<'_> {
@@ -77,6 +80,7 @@ impl FormOwner for ExportForm {
                     "layer": control.layer,
                     "param": control.param,
                     "name": fields.text(&format!("control.{index}.name")).unwrap_or(&control.name),
+                    "group": fields.text(&format!("control.{index}.group")).unwrap_or_default(),
                 })
             })
             .collect();
@@ -121,6 +125,7 @@ fn build_export(ctx: &egui::Context, name: String, controls: Vec<ExportControl>)
     for (index, control) in controls.iter().enumerate() {
         fields.set(format!("control.{index}.on"), control.on);
         fields.set(format!("control.{index}.name"), control.name.clone());
+        fields.set(format!("control.{index}.group"), control.group.clone());
     }
     HostedParamDialog::command(ctx, "exportTemplate", fields, move |fields| {
         let mut params = vec![
@@ -130,18 +135,26 @@ fn build_export(ctx: &egui::Context, name: String, controls: Vec<ExportControl>)
             Param::section(tl!("Editable properties").to_string()),
         ];
         let rows = controls.clone();
-        let companions: Vec<_> = (0..rows.len()).flat_map(|index| [format!("control.{index}.on"), format!("control.{index}.name")]).collect();
+        let companions: Vec<_> =
+            (0..rows.len()).flat_map(|index| [format!("control.{index}.on"), format!("control.{index}.name"), format!("control.{index}.group")]).collect();
         params.push(
             Param::custom("controls", tl!("Editable properties").to_string(), move |ui, fields, context| {
                 let source = ExportRows {
                     controls: &rows,
                     enabled: rows.iter().enumerate().map(|(index, row)| fields.bool(&format!("control.{index}.on")).unwrap_or(row.on)).collect(),
                     names: rows.iter().enumerate().map(|(index, row)| fields.text(&format!("control.{index}.name")).unwrap_or(&row.name).to_owned()).collect(),
+                    groups: rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| fields.text(&format!("control.{index}.group")).unwrap_or(&row.group).to_owned())
+                        .collect(),
                 };
                 let edits = std::cell::RefCell::new(Vec::new());
+                let group_edits = std::cell::RefCell::new(Vec::new());
                 let columns = vec![
                     ColumnSpec::toggle(ENABLED, "", ToggleColumn::default()),
                     ColumnSpec::new(NAME, tl!("Name").to_string(), ColumnWidth::fill(1.0)),
+                    ColumnSpec::new(GROUP, tl!("Group").to_string(), ColumnWidth::fill(1.0)),
                     ColumnSpec::new(PROPERTY, tl!("Property").to_string(), ColumnWidth::Content),
                 ];
                 let out = Table::<usize>::new(tl!("Editable properties").to_string(), columns).max_rows(8).show_items(ui, &source, &mut |index, icx| {
@@ -151,13 +164,19 @@ fn build_export(ctx: &egui::Context, name: String, controls: Vec<ExportControl>)
                     if let Some(key) = context.part_key(&format!("control.{index}.name")) {
                         input = input.automation_key(key);
                     }
+                    let mut group_input = TextField::new(tl!("Group").to_string(), Bind::given(source.groups[index].clone()));
+                    if let Some(key) = context.part_key(&format!("control.{index}.group")) {
+                        group_input = group_input.automation_key(key);
+                    }
                     let edits = &edits;
+                    let group_edits = &group_edits;
                     let mut row = ListRow::new(control.name.clone())
                         .cells(icx.cells())
                         .striped(icx.row.striped)
                         .toggle(ToggleCell::check(ENABLED, ToggleState::of(source.enabled[index]), tl!("Include {row}").to_string()))
                         .cell(PROPERTY, control.param.replace('_', " "))
-                        .cell_field(NAME, input, move |out| edits.borrow_mut().push((index, out)));
+                        .cell_field(NAME, input, move |out| edits.borrow_mut().push((index, out)))
+                        .cell_field(GROUP, group_input, move |out| group_edits.borrow_mut().push((index, out)));
                     if let Some(key) = context.part_key(&format!("control.{index}")) {
                         row = row.automation_key(key);
                     }
@@ -179,6 +198,12 @@ fn build_export(ctx: &egui::Context, name: String, controls: Vec<ExportControl>)
                     context.gesture(&edit.events);
                     if let Some(value) = edit.events.landed() {
                         fields.set(format!("control.{index}.name"), value.clone());
+                    }
+                }
+                for (index, edit) in group_edits.into_inner() {
+                    context.gesture(&edit.events);
+                    if let Some(value) = edit.events.landed() {
+                        fields.set(format!("control.{index}.group"), value.clone());
                     }
                 }
                 out.response
@@ -290,11 +315,19 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let Some(item) = app.session.active_sequence().and_then(|sequence| sequence.find_item(clip)).map(|(_, item)| item) else {
                 return Some(Err("select a graphic clip".into()));
             };
+            let link = item.graphic.as_ref().and_then(|meta| meta.template.as_ref());
             let mut controls = Vec::new();
             for (layer, &index) in layer_indices(&item.effects).iter().enumerate() {
                 let effect = &item.effects[index];
                 let name = layer_display_name(effect, layer);
-                let mut add = |param, name, on| controls.push(ExportControl { layer, param, name, on });
+                let uid = filmcraft_project::gtemplate::layer_uid(effect);
+                let mut add = |param, name, on| {
+                    let group = link
+                        .and_then(|link| link.controls.iter().find(|control| control.layer == uid && control.param == param))
+                        .and_then(|control| control.group.clone())
+                        .unwrap_or_default();
+                    controls.push(ExportControl { layer, param, name, group, on });
+                };
                 if effect.effect == graphic::TEXT_LAYER {
                     add("text", name.clone(), true);
                     add("font", tlf!("{n} Font", n = name), false);

@@ -26,6 +26,7 @@ pub mod export_tools;
 mod folder_edit;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_recovery;
+pub mod graphic_styles;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
