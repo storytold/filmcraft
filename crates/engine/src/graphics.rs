@@ -214,6 +214,7 @@ fn param_id(k: &str) -> &str {
         "fauxItalic" => "faux_italic",
         "boxWidth" => "box_width",
         "boxHeight" => "box_height",
+        "verticalAlign" => "vertical_align",
         "anchorPoint" => "anchor",
         "cornerRadius" => "corner_radius",
         other => other,
@@ -225,6 +226,7 @@ pub(crate) fn to_param(template: &ParamValue, id: &str, v: &Value) -> Option<Par
     if let (ParamValue::Choice(_), Value::String(name)) = (template, v) {
         let opts: &[&str] = match id {
             "align" => graphic::ALIGN_OPTS,
+            "vertical_align" => graphic::VERTICAL_ALIGN_OPTS,
             "caps" => graphic::CAPS_OPTS,
             "stroke_type" | "stroke2_type" => graphic::STROKE_OPTS,
             "fill_kind" => graphic::FILL_KIND_OPTS,
@@ -405,10 +407,14 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         let h = (boxed.bounds[3].ceil() + 1.0).clamp(1.0, 100_000.0);
         props.insert("box_width".into(), json!(w));
         props.insert("box_height".into(), json!(h));
-        (origin_x(w), boxed.lines.first().map_or(0.0, |l| l.baseline))
+        // The small amount of slack in the fitted box can move a middle or bottom baseline.
+        let fitted = if tp.vertical_align == 0 { boxed } else { text_layout(&graphic::TextProps { box_width: w, box_height: h, ..tp.clone() }) };
+        (origin_x(w), fitted.lines.first().map_or(0.0, |l| l.baseline))
     } else {
-        // every line, also those the box hides
-        let all = text_layout(&graphic::TextProps { box_height: 0.0, ..tp.clone() });
+        // Use the visible baseline for the anchor, but keep even the lines the box hides.
+        let shown = text_layout(tp);
+        let baseline = shown.lines.first().map_or(0.0, |l| l.baseline);
+        let all = if shown.overflow { text_layout(&graphic::TextProps { box_height: 0.0, ..tp.clone() }) } else { shown };
         let mut text = String::with_capacity(tp.text.len());
         for (i, l) in all.lines.iter().enumerate() {
             let line = tp.text.get(l.range.clone()).unwrap_or_default();
@@ -422,7 +428,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         props.insert("text".into(), json!(text));
         props.insert("box_width".into(), json!(0.0));
         props.insert("box_height".into(), json!(0.0));
-        (-origin_x(tp.box_width), -all.lines.first().map_or(0.0, |l| l.baseline))
+        (-origin_x(tp.box_width), -baseline)
     };
     s.edit_sequence("Text Layer Type", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;

@@ -152,6 +152,30 @@ fn a_click_on_the_monitor_with_the_vertical_type_tool_creates_vertical_text() {
     assert!(d.harness.state().ui.gfx_edit.is_some(), "the new layer is open for editing");
 }
 
+#[test]
+fn the_vertical_alignment_row_is_for_sized_paragraphs_and_moves_only_the_text() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace":"Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text":"First\nSecond","size":52,"position":[200,100]}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip":clip,"layers":[0]}));
+    d.frames(3);
+    d.reveal("graphics.prop.align.0");
+    let bottom = "graphics.prop.vertical_align.2";
+    assert!(!d.has(bottom));
+    d.exec("graphics.set", json!({"clip":clip,"props":{"boxWidth":500,"boxHeight":450}}));
+    d.frames(3);
+    d.reveal(bottom);
+    let picture = |d: &mut Driver| d.app().session.render_program_working(0.25).unwrap().px;
+    let top = picture(&mut d);
+    d.click(bottom);
+    assert!(top != picture(&mut d));
+    d.exec("edit.undo", json!({}));
+    assert!(top == picture(&mut d));
+    d.exec("graphics.set", json!({"clip":clip,"props":{"boxHeight":0}}));
+    d.frames(3);
+    assert!(!d.has(bottom));
+}
+
 /// A drag of a property in the Properties panel is one undo step, so one Cmd+Z restores the
 /// original value (a drag was committing one undo step per frame, so undo only stepped back one
 /// frame's worth; the shadow color picker showed it as "sometimes undo works, sometimes not").

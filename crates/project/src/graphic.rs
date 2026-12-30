@@ -20,6 +20,7 @@ use crate::keyframe::{Param, ParamValue};
 pub const TEXT_LAYER: &str = "graphic_text";
 pub const SHAPE_LAYER: &str = "graphic_shape";
 
+pub const VERTICAL_ALIGN_OPTS: &[&str] = &["Top", "Middle", "Bottom"];
 pub const ALIGN_OPTS: &[&str] = &["Left", "Center", "Right", "Justify"];
 pub const CAPS_OPTS: &[&str] = &["Normal", "All Caps", "Small Caps"];
 pub const STROKE_OPTS: &[&str] = &["Outer", "Center", "Inner"];
@@ -162,6 +163,7 @@ pub(crate) fn layer_defs() -> Vec<EffectDef> {
                 tx("font_style", "Font Style", "Regular", false, X),
                 fl("size", "Font Size", 100.0, (1.0, 2000.0), (6.0, 400.0), "", X),
                 chc("align", "Alignment", ALIGN_OPTS, 0, X),
+                chc("vertical_align", "Vertical Alignment", VERTICAL_ALIGN_OPTS, 0, X),
                 fl("tracking", "Tracking", 0.0, (-1000.0, 10_000.0), (-200.0, 1000.0), "", X),
                 bo("kerning", "Metrics Kerning", true, X),
                 bo("ligatures", "Ligatures", true, X),
@@ -279,6 +281,8 @@ pub struct TextProps {
     pub size: f32,
     /// 0 left, 1 centre, 2 right, 3 justify.
     pub align: u32,
+    /// Inside a fixed-height paragraph box, 0 top, 1 middle, 2 bottom.
+    pub vertical_align: u32,
     pub tracking: f32,
     pub kerning: bool,
     pub ligatures: bool,
@@ -379,6 +383,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
                 style: ss(e, "font_style", t),
                 size: ff(e, "size", t).max(0.1),
                 align: ch(e, "align", t),
+                vertical_align: ch(e, "vertical_align", t),
                 tracking: ff(e, "tracking", t),
                 kerning: bb(e, "kerning", t),
                 ligatures: bb(e, "ligatures", t),

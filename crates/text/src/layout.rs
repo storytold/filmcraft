@@ -42,6 +42,15 @@ pub enum Align {
     Justify,
 }
 
+/// Placement of horizontal lines inside a fixed-height paragraph box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VerticalAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
 /// Character formatting.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
@@ -87,6 +96,7 @@ impl Default for TextStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParagraphStyle {
     pub align: Align,
+    pub vertical_align: VerticalAlign,
     /// Extra line spacing in pixels added to the font's natural line height (Premiere's Leading).
     pub leading: f32,
     /// Wrap width (area text); None = point text.
@@ -119,6 +129,7 @@ impl Hash for TextStyle {
 impl Hash for ParagraphStyle {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.align.hash(h);
+        self.vertical_align.hash(h);
         hf(h, self.leading);
         self.width.map(f32::to_bits).hash(h);
         self.height.map(f32::to_bits).hash(h);
@@ -896,6 +907,23 @@ pub fn layout_rich_uncached(text: &str, style: &TextStyle, runs: &[StyleRun], pa
         lay.bounds = [x0, first.baseline - first.ascent, x1.max(x0), last.baseline + last.descent];
     }
     if let Some(h) = box_h {
+        // Position the block only after wrapping and overflow are settled. Carets, selections
+        // and hit testing use the line baselines, while rasterization uses glyphs and decorations.
+        if para.vertical_align != VerticalAlign::Top && !lay.overflow && h.is_finite() {
+            let bottom = lay.lines.iter().map(|l| l.baseline + l.descent).fold(0.0, f32::max);
+            let spare = (h - bottom).max(0.0);
+            let dy = if para.vertical_align == VerticalAlign::Middle { spare * 0.5 } else { spare };
+            for line in &mut lay.lines {
+                line.baseline += dy;
+            }
+            for glyph in &mut lay.glyphs {
+                glyph.y += dy;
+            }
+            for rect in &mut lay.underlines {
+                rect[1] += dy;
+                rect[3] += dy;
+            }
+        }
         // a sized box is its own bounds, however much text it holds
         lay.bounds[1] = 0.0;
         lay.bounds[3] = h.max(0.0);

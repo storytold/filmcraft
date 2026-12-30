@@ -16,7 +16,7 @@ use filmcraft_project::graphic::{LayerContent, LayerSpec, LinearGradient, ShapeP
 use filmcraft_project::graphic_design::{GraphicMeta, PinNode, remap_time, resolve_pins, roll_offset};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_text::raster::{Xform, apply, fill_into, xform_scale};
-use filmcraft_text::{Align, Caps, Layout, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, layout_rich, mask, render};
+use filmcraft_text::{Align, Caps, Layout, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, VerticalAlign, layout_rich, mask, render};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
@@ -57,6 +57,11 @@ pub fn text_styles(t: &TextProps) -> (TextStyle, ParagraphStyle) {
                 2 => Align::Right,
                 3 => Align::Justify,
                 _ => Align::Left,
+            },
+            vertical_align: match t.vertical_align {
+                1 => VerticalAlign::Middle,
+                2 => VerticalAlign::Bottom,
+                _ => VerticalAlign::Top,
             },
             leading: t.leading,
             width: (t.box_width > 0.0 && !t.vertical).then_some(t.box_width),
