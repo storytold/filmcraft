@@ -149,6 +149,12 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
         .then(|| NavigatorState::new(param.prev_keyframe(mt).is_some(), param.next_keyframe(mt).is_some(), param.keyframes.iter().any(|k| k.time == mt)));
     let content = RowContent::Param { effect: idx, mask, param: pd.id };
     let key = row_key(clip, &content);
+    if !enabled && animated && e.effect == "noise" {
+        b.infos.push(PropertyRowInfo::new(key, RowKind::Plain, param_label(pd)).depth(1).automation_key(format!("effectControls.noise.{pkey}.row")));
+        b.content.push(content);
+        b.lanes.push(LaneKeys::default());
+        return;
+    }
     let row = PropertyRowInfo::new(
         key,
         RowKind::property(pd.animatable.then_some(animated), (animated && graphable).then_some(open), navigator, mask.is_none()),
@@ -174,6 +180,43 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
 /// Whether a value has a graph: the one statement of which values are graphable.
 pub(crate) fn is_graphable(value: &ParamValue) -> bool {
     matches!(value, ParamValue::Float(_) | ParamValue::Vec2(_))
+}
+
+/// The standard row disables all three navigator buttons together. Inactive Noise
+/// keys can still be visited. Show their stored value without offering a draggable lane.
+pub(super) fn inactive_noise_keys(app: &mut FilmcraftApp, ui: &mut egui::Ui, at: ParamAt<'_>, p: &filmcraft_project::Param, mt: Tick) {
+    use super::values;
+    use craft::behavior::IconId;
+    use craft::ui::buttons::IconButton;
+    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, clicked};
+    use craft::ui::layout_components::{Row, Stack};
+
+    let ParamAt { clip, it, idx, pd, .. } = at;
+    let key = format!("effectControls.noise.{}", pd.id);
+    let at_key = p.keyframes.iter().any(|k| k.time == mt);
+    Row::new().show(ui, |ui, _| {
+        Stack::new().enabled(false).show(ui, |ui, _| {
+            values::show(app, ui, &values::ParamTarget::Effect { clip, idx, mask: None }, pd, &p.value_at(mt));
+        });
+        for (part, icon, name, target) in [
+            ("prevKeyframe", "key_previous", tl!("Go to previous keyframe"), p.prev_keyframe(mt)),
+            ("addKeyframe", if at_key { "key_linear_filled" } else { "diamond" }, tl!("Add/Remove Keyframe"), None),
+            ("nextKeyframe", "key_next", tl!("Go to next keyframe"), p.next_keyframe(mt)),
+        ] {
+            let button = IconButton::new(IconId::new(icon))
+                .label(format!("{name} ({})", param_label(pd)))
+                .tooltip(name)
+                .size(craft::theme::ControlSize::Sm)
+                .automation_key(format!("{key}.{part}"))
+                .enabled(target.is_some());
+            if clicked(&button.show(ui))
+                && let Some(t) = target
+                && let Err(err) = app.session.execute("playhead.set", json!({"time": super::timeline_time_of(it, t).0}))
+            {
+                app.ui.status = err.to_string();
+            }
+        }
+    });
 }
 
 /// The expansion key shared by effect and mask parameter graphs.

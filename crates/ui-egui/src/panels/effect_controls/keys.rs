@@ -299,6 +299,15 @@ pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }
+    if e.effect == "noise" {
+        let uniform = e.param("uniform").and_then(|p| p.value.as_bool()).unwrap_or(true);
+        return match param {
+            "shadows" | "midtones" | "highlights" => uniform,
+            "amount" => !uniform,
+            "saturation" => e.param("color").and_then(|p| p.value.as_bool()) == Some(false),
+            _ => false,
+        };
+    }
     uniform_scale_ignores(it, e, param, mt)
 }
 

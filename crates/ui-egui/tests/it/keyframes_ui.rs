@@ -739,6 +739,39 @@ fn the_zoom_bar_zooms_and_scrolls_the_keyframes() {
     assert!((d.key_x(&ids[0]) - first).abs() < 1.0);
 }
 
+#[test]
+fn uniform_noise_keeps_shadow_keys_navigable_but_protects_the_edit() {
+    let (mut d, clip) = Driver::demo();
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": "noise"}));
+    let uniform = "effectControls.noise.uniform";
+    d.reveal("effectControls.noise.shadows");
+    d.click(uniform);
+    let start = d.seek(0.0);
+    d.click("effectControls.noise.shadows.stopwatch");
+    let end = d.seek(2.0);
+    for (time, value) in [(start, 0), (end, 100)] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": "noise", "param": "shadows", "time": time, "value": value}));
+    }
+    let bands = |d: &Driver| ["shadows", "midtones", "highlights"].map(|id| d.parameter(&clip, "noise", id));
+    let before = bands(&d);
+    assert_eq!(before[0].keyframes.len(), 2);
+    d.click(uniform);
+    d.seek(1.0);
+    let history = d.undo_len();
+    d.click("effectControls.noise.shadows.addKeyframe");
+    assert_eq!(d.undo_len(), history);
+    d.click("effectControls.noise.shadows.nextKeyframe");
+    assert_eq!(d.playhead(), end);
+    d.click(uniform);
+    for command in ["edit.undo", "edit.redo"] {
+        d.exec(command, json!({}));
+        assert_eq!(bands(&d), before);
+    }
+    d.seek(1.0);
+    d.click("effectControls.noise.shadows.addKeyframe");
+    assert_eq!(bands(&d)[0].keyframes.len(), 3);
+}
+
 /// #1533: with the keyframe area in use, Zoom In and Zoom Out zoom it, about the playhead, and leave the Timeline alone.
 #[test]
 fn zoom_in_and_out_zoom_the_keyframes_about_the_playhead() {
