@@ -1251,8 +1251,8 @@
 	10 Bit Black Point	Punkt czerni 10-bit
 	10 Bit White Point	Punkt bieli 10-bit
 	105mm Prime	Stałoogniskowy 105 mm
-	29.97 fps Drop-Frame	29,97 kl./s z pomijaniem klatek
-	29.97 fps Non Drop-Frame	29,97 kl./s bez pomijania klatek
+	29.97 fps Drop-Frame	29,97 kl./s, kod czasowy z pomijaniem numerów klatek (DF)
+	29.97 fps Non Drop-Frame	29,97 kl./s, kod czasowy bez pomijania numerów klatek (NDF)
 	35mm Prime	Stałoogniskowy 35 mm
 	3D Roll	Przewrót 3D
 	3D Rotate	Obrót 3D
@@ -1262,8 +1262,8 @@
 	5.1 Media	Multimedia 5.1
 	5.1 Mixdown Type	Typ miksu 5.1
 	50-300mm Zoom	Zoom 50–300 mm
-	59.94 fps Drop-Frame	59,94 kl./s z pomijaniem klatek
-	59.94 fps Non Drop-Frame	59,94 kl./s bez pomijania klatek
+	59.94 fps Drop-Frame	59,94 kl./s, kod czasowy z pomijaniem numerów klatek (DF)
+	59.94 fps Non Drop-Frame	59,94 kl./s, kod czasowy bez pomijania numerów klatek (NDF)
 	ASC CDL	ASC CDL
 	Accessible color contrast	Dostępny kontrast kolorów
 	Action-Safe Margin	Margines bezpieczny akcji
@@ -3526,8 +3526,8 @@
 	No Fields (Progressive Scan)	Bez pól (skanowanie progresywne)
 	Custom ({ratio})	Niestandardowe ({ratio})
 	{rate} frames/second	{rate} kl./s
-	{rate} fps Drop-Frame Timecode	{rate} kl./s, kod czasowy z pomijaniem klatek
-	{rate} fps Non Drop-Frame Timecode	{rate} kl./s, kod czasowy bez pomijania klatek
+	{rate} fps Drop-Frame Timecode	{rate} kl./s, kod czasowy z pomijaniem numerów klatek (DF)
+	{rate} fps Non Drop-Frame Timecode	{rate} kl./s, kod czasowy bez pomijania numerów klatek (NDF)
 	{rate} fps Timecode	{rate} kl./s, kod czasowy
 	horizontal	poziomo
 	vertical	pionowo
