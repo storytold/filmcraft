@@ -206,6 +206,12 @@ export CARGO_TARGET_DIR=target/agent-hevc     # separate build dir, no lock figh
    its passes to `crates/gpu/src/fx.rs` and its math to `fx.wgsl`, and a parity case to
    `crates/gpu/src/fx_tests.rs`.
 
+**Diffusion** in Video Effects ▸ Lights & Glows (`diffusion`) scatters a share of the
+picture's light across nearby pixels. Strength controls that share, Size sets the spread
+in sequence pixels and Highlight Bias keeps darker details sharp. At zero bias and
+white Color, the veil softens contrast while preserving mean luminance. Color tints
+the scattered light. The original opacity is unchanged. Diffusion runs on the CPU.
+
 Audio effects implement `AudioEffect` in `crates/audio-dsp` and register in its `effects()`
 registry. Then add an `audio(…)` definition in `effect.rs` and a `Mapping` from project parameters
 to DSP parameters in `crates/render/src/audio_fx.rs`. The DSP must give the same output however the

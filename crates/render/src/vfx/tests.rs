@@ -99,6 +99,7 @@ const NEW_IDS: &[&str] = &[
     "light_leaks",
     "rgb_split",
     "volumetric_rays",
+    "diffusion",
     "wonder_glow",
     "long_shadow",
     "brush_strokes",
@@ -216,6 +217,7 @@ fn neutral_parameters_are_identity() {
     let img = picture(32, 24);
     let cases: Vec<(&str, Vec<(&str, ParamValue)>)> = vec![
         ("asc_cdl", vec![]),
+        ("diffusion", vec![("strength", ParamValue::Float(0.0))]),
         ("channel_mix", vec![]),
         ("vignette", vec![("amount", ParamValue::Float(0.0))]),
         ("corner_pin", vec![]),
@@ -870,6 +872,68 @@ fn colour_replace_and_cineon() {
         let back = color::cineon_value(l, &color::CineonParams { mode: 1, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
         assert!(close(back, v, 2e-3), "{v} → {l} → {back}");
     }
+}
+
+#[test]
+fn diffusion_redistributes_light_even_at_the_frame_boundary() {
+    let mut e = inst("diffusion");
+    setf(&mut e, "strength", 100.);
+    setf(&mut e, "highlight_bias", 0.);
+    let mut img = solid(96, 64, [0.; 3]);
+    img.px[..4].copy_from_slice(&[1.; 4]);
+    let veil = run("diffusion", &e, &img, &cx());
+    let energy = |i: &Image| i.px.as_chunks::<4>().0.iter().map(|p| f64::from(luma([p[0], p[1], p[2]]))).sum::<f64>();
+    assert!(veil.get(0, 0)[0] < img.get(0, 0)[0]);
+    assert!(veil.get(1, 0)[0] > veil.get(60, 0)[0]);
+    assert!((energy(&veil) - energy(&img)).abs() < 1e-4);
+    // Bias protects dim sources. Tint affects the scattered light.
+    img.px[..3].fill(0.25);
+    let even = run("diffusion", &e, &img, &cx());
+    setf(&mut e, "highlight_bias", 100.);
+    set(&mut e, "color", ParamValue::Color([1., 0., 0., 1.]));
+    let red = run("diffusion", &e, &img, &cx());
+    assert!(red.get(1, 0)[0] < even.get(1, 0)[0]);
+    assert!(red.get(1, 0)[0] > red.get(1, 0)[1]);
+}
+
+#[test]
+fn diffusion_preserves_coverage_and_scales_with_the_preview() {
+    let mut img = Image::filled(160, 96, [0., 0., 0., 0.5]);
+    for y in 32..64 {
+        for x in 64..96 {
+            let at = (y * img.w + x) * 4;
+            img.px[at..at + 4].fill(1.);
+        }
+    }
+    let mut e = inst("diffusion");
+    setf(&mut e, "size", 32.);
+    let full = run("diffusion", &e, &img, &cx());
+    assert!(full.px.chunks_exact(4).zip(img.px.chunks_exact(4)).all(|(p, q)| p[3] == q[3]));
+    let half = run("diffusion", &e, &img.downsample2(), &FxCtx { px_scale: 0.5, ..cx() });
+    let expected = full.downsample2();
+    assert!(max_diff(&expected, &half) < 0.02);
+    assert!(half.get(31, 24)[0] > 0.);
+}
+
+#[test]
+fn diffusion_handles_invalid_settings_and_transparent_pixels() {
+    let mut img = picture(3, 5);
+    img.px[..4].fill(0.);
+    for value in [f64::NAN, f64::INFINITY, -1., f64::MAX] {
+        for id in ["size", "strength", "highlight_bias", "color"] {
+            let mut e = inst("diffusion");
+            if id == "color" {
+                set(&mut e, id, ParamValue::Color([value as f32; 4]));
+            } else {
+                setf(&mut e, id, value);
+            }
+            let out = run("diffusion", &e, &img, &cx());
+            assert!(out.px.iter().all(|v| v.is_finite()), "{id}={value}");
+            assert_eq!(out.get(0, 0), [0.; 4]);
+        }
+    }
+    let one = Image::filled(1, 1, [0.2, 0.1, 0.4, 0.5]);
+    assert!(max_diff(&one, &run("diffusion", &inst("diffusion"), &one, &cx())) < 1e-6);
 }
 
 #[test]

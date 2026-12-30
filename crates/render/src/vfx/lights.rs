@@ -332,6 +332,54 @@ pub fn volumetric_rays(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &rays, col.map(|v| v * inten * 2.5), false);
 }
 
+/// Exchange light between covered pixels. A wider halo surrounds a tighter core.
+/// Each level is processed separately so the three blurred pictures never coexist.
+pub fn diffusion(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let fraction = |id| (fv(e, id, cx) / 100.).clamp(0., 1.);
+    let strength = fraction("strength");
+    if !strength.is_finite() || strength == 0. {
+        return;
+    }
+    let size = fv(e, "size", cx).clamp(1., 400.) * cx.px_scale;
+    let bias = fraction("highlight_bias");
+    if !size.is_finite() || size <= 0. || !bias.is_finite() {
+        return;
+    }
+    let tint = lin(cv(e, "color", cx).map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 1. }));
+    let mut scattered = img.clone();
+    scattered.px.par_chunks_mut(4).for_each(|p| {
+        let lightness = (luma([p[0], p[1], p[2]]) / p[3].max(f32::EPSILON)).clamp(0., 1.);
+        let share = 1. - bias * (1. - lightness);
+        for channel in &mut p[..3] {
+            *channel *= share;
+        }
+    });
+    for (radius, weight) in [(0.125, 0.45), (0.5, 0.35), (1.5, 0.2)] {
+        let sigma = size * radius;
+        let (mut rx, mut ry) = crate::effects::gaussian_boxes(img.w, img.h, sigma, sigma);
+        // The three boxes use at most two radii. Put the equal passes on the
+        // outside so the kernel is symmetric even where the frame cuts it off.
+        for radii in [&mut rx, &mut ry] {
+            if let [a, b, c] = radii.as_mut_slice() {
+                if a == b {
+                    std::mem::swap(b, c);
+                } else {
+                    std::mem::swap(a, b);
+                }
+            }
+        }
+        let mut veil = scattered.clone();
+        crate::effects::box_blur(&mut veil, &rx, &ry, false);
+        img.px.par_chunks_mut(4).zip(scattered.px.par_chunks(4)).zip(veil.px.par_chunks(4)).for_each(|((p, src), v)| {
+            // Light that would have gone outside the picture or into a hole stays at
+            // its source. With white tint each exchange has equal gain and loss.
+            for k in 0..3 {
+                p[k] += strength * weight * (v[k] * p[3] * tint[k] - src[k] * v[3]);
+            }
+        });
+    }
+}
+
 /// Wonder Glow: a rich multi-scale glow (three radii) with saturation and colour controls.
 pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let mut hi = highlights(img, fv(e, "threshold", cx) / 100.0, 0.15);

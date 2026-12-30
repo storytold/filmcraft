@@ -519,6 +519,17 @@ pub(super) fn defs() -> Vec<EffectDef> {
         ),
         // ---- Lights & Glows ----
         video(
+            "diffusion",
+            "Diffusion",
+            LIGHTS,
+            vec![
+                pct("strength", "Strength", 30.0),
+                f("size", "Size", 40.0, 1.0, 400.0, "px"),
+                pct("highlight_bias", "Highlight Bias", 60.0),
+                col("color", "Color", [1.0; 4]),
+            ],
+        ),
+        video(
             "echo_glow",
             "Echo Glow",
             LIGHTS,
@@ -1202,7 +1213,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke" | "fill"),
+            _ => !matches!(id, "clone" | "stroke" | "fill" | "diffusion"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1313,17 +1324,21 @@ mod tests {
         }
         assert_eq!(n, 93);
         assert_eq!(CATALOGUE.len(), 16);
-        // Keep the 26 baseline above intact and check the additional Generate effect separately.
+        // Keep the 26 baseline above intact and check extra effects separately.
         let fill = find_effect_by_name("Fill").unwrap();
         assert_eq!(fill.kind, EffectKind::Video);
         assert_eq!(fill.category, &["Video Effects", "Generate"]);
         assert_eq!((fill.accelerated, fill.float32, fill.yuv), (false, true, false));
+        let diffusion = find_effect_by_name("Diffusion").unwrap();
+        assert_eq!(diffusion.kind, EffectKind::Video);
+        assert_eq!(diffusion.category, &["Video Effects", "Lights & Glows"]);
+        assert_eq!((diffusion.accelerated, diffusion.float32, diffusion.yuv), (false, true, false));
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || d.id == diffusion.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {

@@ -575,6 +575,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "mosaic" | "mosaic_legacy" => distort::mosaic(img, e, cx),
         "twirl_legacy" => alias(img, "twirl"),
         // Lights & Glows
+        "diffusion" => lights::diffusion(img, e, cx),
         "echo_glow" => lights::echo_glow(img, e, cx),
         "edge_glow" => lights::edge_glow(img, e, cx),
         "glint" => lights::glint(img, e, cx),
