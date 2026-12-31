@@ -1948,12 +1948,19 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let before = frames(&s);
     assert!(mean_abs_diff(&before[0], &before[3]) > 0.01);
     for frame in [54, 66] {
-        s.execute("timeline.razor", json!({"frame": frame})).unwrap();
+        let split = s.execute("timeline.razor", json!({"frame": frame})).unwrap();
+        assert_eq!(split["cuts"], 1);
+        assert_eq!(v1(&s).len(), 3);
         assert_eq!(transitions(&s), 1);
         for (old, new) in before.iter().zip(frames(&s)) {
             assert_eq!(mean_abs_diff(old, &new), 0.0);
         }
-        s.execute("edit.undo", json!({})).unwrap();
+        let id = s.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
+        s.execute("sequence.setTransition", json!({"transition": id, "frames": 20})).unwrap();
+        let resized = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
+        assert_eq!((resized.start, resized.end()), (rate.tick_of(50), rate.tick_of(70)));
+        s.execute("edit.undo", json!({})).unwrap(); // resize
+        s.execute("edit.undo", json!({})).unwrap(); // razor
         assert_eq!(v1(&s).len(), 2);
     }
     // a clip inserted on the cut pushes b away from a

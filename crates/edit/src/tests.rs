@@ -167,6 +167,13 @@ fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
         let t = fx.seq.track_mut(track).unwrap();
         remove_orphan_transitions(t);
         assert_eq!(t.transitions, [expected]);
+        let tr = &t.transitions[0];
+        let (lo, _, hi) = transitions::bounds(t, tr).unwrap();
+        assert_eq!(if cut < 10 { lo } else { hi }, if cut < 10 { f(8) } else { f(12) });
+        // A different shot beside the split cannot supply the old handles.
+        t.items[if cut < 10 { 0 } else { 2 }].item = ItemId(99);
+        let (lo, _, hi) = transitions::bounds(t, &t.transitions[0]).unwrap();
+        assert_eq!(if cut < 10 { lo } else { hi }, f(cut));
     }
 }
 
