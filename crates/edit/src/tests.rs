@@ -96,6 +96,25 @@ impl Fx {
 }
 
 #[test]
+fn overlay_gaps_use_the_union_of_shots_and_reject_a_locked_title_atomically() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 192, 0);
+    x.put(x.v(1), 0, 48, 0);
+    x.put(x.v(1), 96, 48, 0);
+    x.put(x.v(2), 24, 48, 0);
+    x.put(x.v(2), 108, 24, 0);
+    let span = TimeRange::from_bounds(f(0), f(192));
+    x.seq.video_tracks[2].locked = true;
+    let before = x.seq.clone();
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Err(EditError::Locked));
+    assert_eq!(x.seq, before);
+    x.seq.video_tracks[2].locked = false;
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Ok((1, f(24))));
+    assert_eq!(x.spans(x.v(1)), [(0, 48), (72, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(24, 48), (84, 24)]);
+}
+
+#[test]
 fn move_rejects_repeated_clip_ids_without_mutation() {
     for insert_mode in [false, true] {
         let mut fx = Fx::new();
