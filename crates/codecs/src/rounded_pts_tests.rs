@@ -493,3 +493,31 @@ fn mp4_one_unit_offset_across_dropped_frames_keeps_its_times() {
     }
     assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
 }
+
+/// Stamps rounded twice, by a program that wrote the frame times to a fine clock: in every five frames one starts a unit
+/// late and one a unit early. So small a part of a frame is no intention: every frame shows at its own grid point, where
+/// the late ones repeated the frame before. 29.97 over 2997 lasts a hair under a hundred units a frame.
+#[test]
+fn mp4_with_frames_a_unit_off_a_fine_clock_shows_every_frame_once() {
+    let mut failures = Vec::new();
+    let thousand = [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60].map(|r| (r, 1000 * r.num as u32, 1000));
+    for (rate, clock, per_frame) in thousand.into_iter().chain([(FrameRate::FPS_29_97, 2997, 100)]) {
+        let durations: Vec<u32> = (0..frame_count(rate)).map(|k| [per_frame - 1, per_frame + 1, per_frame, per_frame + 1, per_frame - 1][k % 5]).collect();
+        let src = crate::open_bytes("synthetic.mov", mp4_durations(clock, &durations)).unwrap();
+        for p in problems(src.as_ref(), rate).into_iter().take(3) {
+            failures.push(format!("{rate}: {p}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same where the grid falls between two units (23.976 fps over 90000), stamped with the unit after it.
+#[test]
+fn mp4_with_frame_times_rounded_up_on_a_fine_clock_shows_every_frame_once() {
+    let rate = FrameRate::FPS_23_976;
+    let start = |k: usize| (k as u64 * 90_000 * rate.den as u64).div_ceil(rate.num as u64) as u32;
+    let durations: Vec<u32> = (0..frame_count(rate)).map(|k| start(k + 1) - start(k)).collect();
+    let src = crate::open_bytes("synthetic.mov", mp4_durations(90_000, &durations)).unwrap();
+    let failures = problems(src.as_ref(), rate);
+    assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
