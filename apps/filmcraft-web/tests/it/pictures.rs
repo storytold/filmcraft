@@ -67,3 +67,30 @@ fn collecting_for_a_distant_thumbnail_preserves_the_pending_predecessor() {
     assert_eq!(frames.len(), 40);
     assert_eq!(frames[&100].answer(), Some(99));
 }
+
+#[test]
+fn a_distant_request_keeps_the_latest_lookahead_even_without_a_target() {
+    let mut frames: BTreeMap<_, _> = (61..=104).map(|p| (p, Picture::Decoded(p))).collect();
+    trim(&mut frames, 0, None, 40);
+    assert_eq!(frames.len(), 40);
+    assert!(finish(&mut frames, Attempt { pts: 105, latest: 106, ..first_group() }));
+    assert_eq!(frames[&105].answer(), Some(104));
+}
+
+#[test]
+fn a_later_skipped_entry_may_hold_the_best_earlier_picture() {
+    let mut frames = BTreeMap::from([(10, Picture::Decoded(10)), (100, Picture::Skipped(Some((90, 90)))), (103, Picture::Skipped(Some((99, 99))))]);
+    assert!(finish(&mut frames, Attempt { start: 92, start_pts: 92, sample: 95, pts: 95, next: 104, latest: 103, ..first_group() }));
+    assert_eq!(frames[&95].answer(), Some(90));
+}
+
+#[test]
+fn a_run_of_skipped_samples_reaches_the_next_picture_or_the_flush() {
+    let end = rules::feed_end(10, 0, 31, true);
+    assert_eq!(end, 19);
+    assert_eq!(rules::feed_end(10, end, 31, false), end, "give queued copies time to finish");
+    let more = rules::feed_end(10, end, 31, true);
+    assert_eq!(more, 27);
+    assert_eq!(rules::feed_end(10, more, 31, true), 31);
+    assert_eq!(rules::feed_end(usize::MAX, 0, 31, true), 31);
+}

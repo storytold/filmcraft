@@ -50,8 +50,6 @@ struct Transfers {
     reasons: BTreeMap<&'static str, u64>,
 }
 
-/// Samples fed past the wanted one (decoders hold pictures for reordering).
-const LOOKAHEAD: usize = 8;
 /// Decoded frames kept per source.
 const CACHE_FRAMES: usize = 40;
 /// Chunks allowed in the decoder's queue before feeding pauses.
@@ -548,8 +546,9 @@ impl WcSource {
             } else if s.target.is_none() {
                 s.target = Some((i, want));
             }
-            let upto = (i + LOOKAHEAD).min(n - 1);
-            while s.next <= upto && s.queue().saturating_add(s.copying.get()) < MAX_QUEUE {
+            let waiting = s.queue() == 0 && s.copying.get() == 0 && s.out_max.get() < want;
+            let end = pictures::feed_end(i, s.next, n, waiting);
+            while s.next < end && s.queue().saturating_add(s.copying.get()) < MAX_QUEUE {
                 let smp = &t.samples[s.next];
                 // the sample table is the file's claim: check it against the bytes that exist first
                 let size = match sample_len(smp.offset, smp.size, self.reader.len()) {

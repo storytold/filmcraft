@@ -51,11 +51,12 @@ pub(super) fn finish<T: Clone>(frames: &mut BTreeMap<i64, Picture<T>>, a: Attemp
 /// refer to an older picture whose own entry has already been evicted.
 fn nearest_before<T>(frames: &BTreeMap<i64, Picture<T>>, target: i64) -> Option<(i64, i64, &T)> {
     frames
-        .range(..target)
+        .iter()
         .filter_map(|(&key, picture)| match picture {
             Picture::Decoded(f) => Some((key, key, f)),
             Picture::Skipped(p) => p.as_ref().map(|(pts, f)| (key, *pts, f)),
         })
+        .filter(|(_, pts, _)| *pts < target)
         .max_by_key(|(_, pts, _)| *pts)
 }
 
@@ -67,8 +68,24 @@ pub(super) fn trim<T>(frames: &mut BTreeMap<i64, Picture<T>>, want: i64, target:
     // A thumbnail can collect another request's output while its last copy
     // is pending. Keep the target or its best fallback within the same budget.
     let keep = target.and_then(|pts| if frames.contains_key(&pts) { Some(pts) } else { nearest_before(frames, pts).map(|(key, _, _)| key) });
+    // The next request can continue this session beyond its lookahead
+    // without decoding those pictures again. Reserve its newest output too.
+    let latest = frames.iter().rev().find_map(|(&key, frame)| matches!(frame, Picture::Decoded(_)).then_some(key));
     while frames.len() > limit {
-        let Some(far) = frames.keys().copied().filter(|&p| limit == 0 || Some(p) != keep).max_by_key(|p| p.abs_diff(want)) else { break };
+        let Some(far) =
+            frames.keys().copied().filter(|&p| (limit == 0 || Some(p) != keep) && (limit < 3 || Some(p) != latest)).max_by_key(|p| p.abs_diff(want))
+        else {
+            break;
+        };
         frames.remove(&far);
     }
+}
+
+/// Exclusive end of one feed. When an entire window was consumed without
+/// reaching the target, advance by one more bounded window on the next try.
+pub(super) fn feed_end(sample: usize, next: usize, len: usize, waiting_for_output: bool) -> usize {
+    const LOOKAHEAD: usize = 8;
+    let first_end = sample.saturating_add(LOOKAHEAD + 1);
+    let end = if waiting_for_output && next >= first_end { next.saturating_add(LOOKAHEAD) } else { first_end };
+    end.min(len)
 }
