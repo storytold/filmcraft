@@ -64,7 +64,7 @@ pub(crate) use encoders::FlacAudio;
 use encoders::{aac_factory, h264_factory};
 pub use encoders::{apv_profile, dnx_profile, prores_profile};
 pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
-pub use hardware_watch::{HARDWARE_SILENT, current_cancel, with_cancel};
+pub use hardware_watch::{HARDWARE_BUSY, HARDWARE_SILENT, current_cancel, with_cancel};
 use output::Out;
 pub use output::{OutputSink, path_is_file};
 #[cfg(test)]

@@ -515,7 +515,7 @@ fn silent(why: Silent) -> String {
     match why {
         Silent::Hung => filmcraft_export::HARDWARE_SILENT.into(),
         Silent::Cancelled => CANCELLED.into(),
-        Silent::Busy => "the hardware encoder has not answered a cancelled export yet".into(),
+        Silent::Busy => filmcraft_export::HARDWARE_BUSY.into(),
         Silent::Gone => "the hardware encoder's thread ended".into(),
     }
 }

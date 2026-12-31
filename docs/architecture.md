@@ -342,7 +342,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   BT.709 `colr` box the software encoders write, H.265 is `hvc1`, and groups of pictures are closed. A VideoToolbox session lives on
   a thread of its own, and every call into it is waited for for at most 20 s of time awake, with the export's cancel
   heard meanwhile (`videotoolbox_encode/watched.rs`). Without an answer the export fails with a plain message, the
-  session is left alone and no further hardware session is opened in that run of the app. This is a safety net for a
+  session is left alone and no further hardware session is opened in that run of the app: H.264 is
+  then written by the software encoder, which the report says, and an H.265 export fails with the same message. This is a safety net for a
   hung encoder; with the settings FilmCraft uses none has been seen.
 - **Compositor.** `render` is the reference for monitors, thumbnails and export. `render::plan`
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the

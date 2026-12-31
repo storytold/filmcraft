@@ -8,6 +8,9 @@ use std::sync::atomic::AtomicBool;
 /// The error of an export whose hardware encoder stopped answering.
 pub const HARDWARE_SILENT: &str = "The Mac's video encoder stopped answering. Restart the Mac before using hardware encoding again.";
 
+/// The error of an export that asks for the encoder while a cancelled export's call to it is still out.
+pub const HARDWARE_BUSY: &str = "The Mac's video encoder has not answered the cancelled export yet. Wait half a minute and export again.";
+
 thread_local! {
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
