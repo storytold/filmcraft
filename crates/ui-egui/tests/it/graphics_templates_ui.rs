@@ -147,6 +147,40 @@ fn basic_title_from_browse_creates_one_editable_text_layer() {
     assert_eq!(edited["layers"][0]["text"], "Opening title", "{edited}");
 }
 
+/// The three animated built-in templates apply from Browse and bring their baked entrance
+/// keyframes on every layer.
+#[test]
+fn animated_builtin_templates_apply_from_browse_with_entrance_keyframes() {
+    let mut d = Driver::demo("animated-templates");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    for (index, (id, name, layers, filter)) in [
+        ("builtin:lower-third-reveal", "Lower Third – Reveal", 4, "reveal"),
+        ("builtin:title-reveal", "Title – Reveal", 3, "reveal"),
+        ("builtin:callout-pop", "Callout – Pop", 2, "pop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "browser": {"filter": filter}}}));
+        d.frames(4);
+        let item = format!("gfxTemplates.item.{id}");
+        assert!(d.has(&item), "{item} in filter `{filter}`: {:?}", d.ids("gfxTemplates.item."));
+        d.exec("playhead.set", json!({"seconds": 600 + index * 30}));
+        d.ok("ui.click", json!({"id": item}));
+        d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+        d.frames(4);
+        let clips = d.clips_named(name);
+        assert_eq!(clips.len(), 1, "{name} applied once");
+        let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clips[0])).unwrap().1.clone();
+        let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+        assert_eq!(indices.len(), layers, "{name} layers");
+        for (layer, &ei) in indices.iter().enumerate() {
+            assert!(it.effects[ei].params.values().any(|param| param.is_animated()), "{name} layer {layer} has entrance keyframes");
+        }
+    }
+}
+
 #[test]
 fn template_properties_groups_choices_presets_and_reset() {
     let mut d = Driver::demo("v2");

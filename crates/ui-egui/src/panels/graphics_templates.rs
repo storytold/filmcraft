@@ -129,7 +129,14 @@ fn library_rows(input: &LibraryRows, _: &Env) -> Vec<PresetRow<String>> {
             let translate = |text: &str| crate::i18n::I18N.t(crate::i18n::lang(), text).to_string();
             let category = translate(&template.category);
             let caption = if entry.path.is_some() { tlf!("{category} · My Template", category) } else { category };
-            let mut words = vec![template.category.clone(), translate(&template.category), template.description.clone(), translate(&template.description)];
+            let mut words = vec![
+                template.id.clone(),
+                template.name.clone(),
+                template.category.clone(),
+                translate(&template.category),
+                template.description.clone(),
+                translate(&template.description),
+            ];
             for tag in &template.tags {
                 words.push(tag.clone());
                 words.push(translate(tag));
