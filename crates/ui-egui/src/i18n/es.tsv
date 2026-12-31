@@ -3804,22 +3804,29 @@
 	{added} added to the export queue	{added} añadidos a la cola de exportación
 	{added} added to the export queue, {skipped} skipped: {details}	{added} añadidos a la cola de exportación, {skipped} omitidos: {details}
 	bin must be a Project bin id, not {value}	La bandeja debe ser un id de bandeja del proyecto, no {value}
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	Los efectos del clip cambiaron mientras se elegía la LUT; la LUT no se aplicó.
+	Eyedropper: the clip's effects changed; arm it again	Cuentagotas: los efectos del clip cambiaron; vuelva a activarlo
 	Show Timeline Overview	Mostrar vista general de la línea de tiempo
 	Timeline overview	Vista general de la línea de tiempo
 	Quick Edit	Edición rápida
-	The clip's effects changed while the LUT was chosen; the LUT was not set.	Los efectos del clip cambiaron mientras se elegía la LUT; la LUT no se aplicó.
-	Eyedropper: the clip's effects changed; arm it again	Cuentagotas: los efectos del clip cambiaron; vuelva a activarlo
-
-# Capture panel
+	Capture sources	Fuentes de captura
 	Capture preview	Vista previa de la captura
 	Capture settings	Ajustes de captura
 	Start recording	Iniciar grabación
 	Pause	Pausa
 	Resume	Reanudar
+	Canvas	Lienzo
 	Frame rate	Fotogramas por segundo
+	15 fps	15 f/s
+	30 fps	30 f/s
+	Create the sequence automatically	Crear la secuencia automáticamente
+	REC {time}	REC {time}
+	Paused · {time}	En pausa · {time}
 	Capture failed: {error}	Error de captura: {error}
 	Last take: {name} · {seconds} s	Última toma: {name} · {seconds} s
 	Capture saved: {seconds} s, {frames} frames	Captura guardada: {seconds} s, {frames} fotogramas
+	Microphone, system audio and camera come in a later update.	El micrófono, el audio del sistema y la cámara llegarán en una próxima actualización.
+	Cursor follow, click highlights, zoom and captions come in later updates.	El seguimiento del cursor, los reflejos de clic, el zoom y los subtítulos llegarán en próximas actualizaciones.
 	No screen picture yet: allow Screen Recording in System Settings.	Aún no hay imagen: permita la grabación de pantalla en Ajustes del Sistema.
 	Preparing the preview…	Preparando la vista previa…
 	Resolution	Resolución
@@ -3840,6 +3847,8 @@
 	Pause, Mark or Stop from the transport bar; switch scenes here or from the Scenes list.	Pausa, Marca o Detén desde la barra de transporte; cambia de escena aquí o desde la lista de escenas.
 	{count} check(s) need attention	{count} comprobación(es) requieren atención
 	Open the setting to fix this warning	Abrir el ajuste para corregir esta advertencia
+
+# Capture inspector sections and review accordions
 	Setup	Configuración
 	Layer	Capa
 	Camera	Cámara
@@ -3857,6 +3866,8 @@
 	Layout templates	Plantillas de diseño
 	Retouch audio	Retocar audio
 	Take review	Revisión de la toma
+
+# Capture review actions and setup fields
 	Take	Toma
 	Apply trim	Aplicar recorte
 	Export GIF	Exportar GIF
