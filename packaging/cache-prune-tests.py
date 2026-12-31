@@ -13,7 +13,8 @@ EXPECTED_GUARD = (
     " && github.event.workflow_run.head_repository.full_name == github.repository"
 )
 EXPECTED_HARDEN_RUNNER = "step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a"
-EXPECTED_PRUNE = "storytold/craft-common-actions/actions/cache-prune@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9"
+# Org policy: craft-common-actions is used at @main and never pinned to a commit.
+EXPECTED_PRUNE = "storytold/craft-common-actions/actions/cache-prune@main"
 
 
 class CachePruneWorkflowPolicyTests(unittest.TestCase):
@@ -57,12 +58,16 @@ class CachePruneWorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(steps[0]["uses"], EXPECTED_HARDEN_RUNNER)
         self.assertEqual(steps[1]["uses"], EXPECTED_PRUNE)
 
-    def test_steps_are_pinned_to_full_commit_shas(self) -> None:
+    def test_steps_are_pinned_to_full_commit_shas_or_craft_common_actions_at_main(self) -> None:
         steps = self.doc["jobs"]["cache-prune"]["steps"]
         self.assertEqual(len(steps), 2)
         for step in steps:
             with self.subTest(step=step.get("name")):
-                self.assertRegex(step["uses"].split(" ")[0], SHA_REF_RE)
+                uses = step["uses"].split(" ")[0]
+                if uses.startswith("storytold/craft-common-actions/"):
+                    self.assertTrue(uses.endswith("@main"), uses)
+                else:
+                    self.assertRegex(uses, SHA_REF_RE)
 
 
 if __name__ == "__main__":
