@@ -591,7 +591,14 @@ impl FilmcraftApp {
                 let Some((command, chord)) = run else { continue };
                 let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
                 let mut fired = Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods);
-                fired.place = events.find(|(at, e)| *e == event && !batch.commands.iter().any(|f| f.place == Some(*at))).map(|(at, _)| *at);
+                // egui recomputes the repeat flag after the runtime records the raw event.
+                // Only the delivered event decides the phase.
+                fired.place = events.find_map(|(at, raw)| {
+                    let mut raw = raw.clone();
+                    let egui::Event::Key { repeat: held, .. } = &mut raw else { return None };
+                    *held = repeat;
+                    (raw == event && !batch.commands.iter().any(|f| f.place == Some(*at))).then_some(*at)
+                });
                 batch.commands.push(fired);
             }
         }

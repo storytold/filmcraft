@@ -535,8 +535,13 @@ fn floating_timeline_keeps_steps_and_cuts_in_input_order() {
     let cmd = craft::keymap::Mods::CMD.to_egui(craft::keymap::Platform::current());
     let step = (egui::Key::ArrowRight, egui::Modifiers::NONE);
     let cut = (egui::Key::K, cmd);
-    for (at, order, expected) in [(0, [step, cut], 1), (5, [cut, step], 5)] {
+    for (at, order, held, expected) in [(0, [step, cut], false, 1), (5, [cut, step], false, 5), (8, [step, cut], true, 10)] {
         d.harness.state_mut().session.set_playhead(rate.tick_of(at));
+        if held {
+            // The native integration sends both raw presses without the repeat flag.
+            window_frame(&mut d, vec![key_event(step.0, true, step.1)]);
+            d.frames(1);
+        }
         let events = order.into_iter().flat_map(|(key, mods)| [key_event(key, true, mods), key_event(key, false, mods)]).collect();
         window_frame(&mut d, events);
         d.frames(2);
