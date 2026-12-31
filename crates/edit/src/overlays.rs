@@ -1,27 +1,47 @@
 //! Close internal gaps shared by picture overlays without rippling the underlying sequence.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use filmcraft_project::{ClipId, Sequence, Track, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
 use super::{EditError, Result};
 
-/// Contiguous enabled shots form one base even when they come from several clips.
-fn picture_runs(track: &Track) -> Vec<TimeRange> {
-    let mut runs: Vec<TimeRange> = Vec::new();
-    if track.enabled {
+/// The lowest enabled picture at each instant owns that section. Adjacent cuts
+/// on the same track leave it continuous. Never treat a shifted shot as a second
+/// base for the titles above it.
+fn base_sections(tracks: &[Track]) -> Vec<(usize, TimeRange)> {
+    let mut edges = Vec::new();
+    for (index, track) in tracks.iter().enumerate().filter(|(_, track)| track.enabled) {
         for clip in track.items.iter().filter(|clip| clip.enabled) {
-            if let Some(last) = runs.last_mut()
-                && last.end() == clip.start
-            {
-                last.duration += clip.duration;
-            } else {
-                runs.push(clip.range());
-            }
+            edges.push((clip.start, index, true));
+            edges.push((clip.end(), index, false));
         }
     }
-    runs
+    // Ends precede starts at a cut on the same track. Inspect the active set
+    // only after processing all edges at that time.
+    edges.sort_unstable();
+    let mut active = BTreeSet::new();
+    let mut sections = Vec::new();
+    let mut start = Tick::ZERO;
+    for group in edges.chunk_by(|a, b| a.0 == b.0) {
+        let previous = active.first().copied();
+        for &(_, index, begins) in group {
+            if begins {
+                active.insert(index);
+            } else {
+                active.remove(&index);
+            }
+        }
+        if previous != active.first().copied() {
+            let at = group[0].0;
+            if let Some(index) = previous {
+                sections.push((index, TimeRange::from_bounds(start, at)));
+            }
+            start = at;
+        }
+    }
+    sections
 }
 
 #[derive(Default)]
@@ -79,19 +99,9 @@ impl Plan {
 /// A break in that picture ends the ripple, even if later titles are on the same track.
 pub fn close_gaps(q: &mut Sequence, within: TimeRange) -> Result<(usize, Tick)> {
     let mut plan = Plan::default();
-    let runs: Vec<_> = q.video_tracks.iter().map(picture_runs).collect();
-    for (index, sections) in runs.iter().enumerate() {
-        let upper = &q.video_tracks[index + 1..];
-        for &base in sections {
-            // A continuous overlay on a lower base fills the gap. It cannot also
-            // act as a new base and pack the tracks above it independently.
-            let covered = runs[..index].iter().any(|lower| {
-                let i = lower.partition_point(|r| r.end() <= base.start);
-                lower.get(i).is_some_and(|r| r.start <= base.start && r.end() >= base.end())
-            });
-            if !covered && base.start < within.end() && base.end() > within.start {
-                plan.section(upper, base, within);
-            }
+    for (index, base) in base_sections(&q.video_tracks) {
+        if base.start < within.end() && base.end() > within.start {
+            plan.section(&q.video_tracks[index + 1..], base, within);
         }
     }
     if plan.count > 0 {

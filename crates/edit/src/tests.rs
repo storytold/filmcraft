@@ -159,6 +159,20 @@ fn overlay_gaps_restart_the_shift_after_a_break_in_the_base_picture() {
 }
 
 #[test]
+fn overlay_gaps_do_not_shift_a_title_twice_when_its_track_becomes_the_base() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 192, 0);
+    x.put(x.v(1), 24, 48, 0);
+    x.put(x.v(1), 120, 48, 0);
+    x.put(x.v(1), 168, 72, 0);
+    x.put(x.v(2), 126, 18, 0);
+    x.put(x.v(2), 172, 8, 0);
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(240))), Ok((1, f(48))));
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (72, 48), (168, 72)]);
+    assert_eq!(x.spans(x.v(2)), [(78, 18), (172, 8)]);
+}
+
+#[test]
 fn move_rejects_repeated_clip_ids_without_mutation() {
     for insert_mode in [false, true] {
         let mut fx = Fx::new();
