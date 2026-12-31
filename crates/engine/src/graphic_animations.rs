@@ -581,6 +581,14 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let e = it.effects.get_mut(eidx).ok_or_else(|| bad(cmd, "no such layer"))?;
         for property in &built {
+            if property.id == "text"
+                && matches!(&property.base, ParamValue::Text(text) if !text.is_empty())
+                && let Some(name) = param_mut(e, "name")
+                && matches!(&name.value, ParamValue::Text(text) if text.is_empty())
+            {
+                // Typewriter starts on an empty Source Text keyframe; keep the layer's shown name.
+                name.value = property.base.clone();
+            }
             let param = param_mut(e, property.id).ok_or_else(|| bad(cmd, format!("the layer has no `{}` property", property.id)))?;
             param.value = property.base.clone();
             param.keyframes = property.keys.clone();
@@ -743,6 +751,7 @@ mod tests {
         // Typewriter reveals the characters with Hold keys and ends on the full text.
         let typing = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "typewriter", "duration": 1.0})).unwrap();
         assert_eq!(typing["properties"]["text"], json!(6), "{typing}");
+        assert_eq!(filmcraft_project::graphic::layer_display_name(&layer(&s, clip, 0), 0), "Hello", "the layer keeps its shown name");
         let text = layer(&s, clip, 0).params["text"].clone();
         assert!(text.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
         assert!(matches!(text.value_at(Tick::ZERO), ParamValue::Text(t) if t.is_empty()));
