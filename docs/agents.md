@@ -140,6 +140,10 @@ is, to find it again. An explicit `time` keeps its place, outside the clip too, 
 only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
+Without a `time`, a keyframe that stands between the playhead's frame and the next belongs to that frame:
+an edit (`effects.setParam`, `effects.addKeyframe`, `clipMixer.set`, a reset, a mask, graphic or nudge edit) moves it onto
+the frame and changes it instead of adding a second keyframe beside it.
+
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts
 `linear`, `bezier`, `autoBezier`, `continuousBezier`, `hold`, `easeIn`, and `easeOut`, ignoring case.

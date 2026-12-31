@@ -740,7 +740,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let seq_rate = s.sequence_rate();
     let t0 = mask_time(&it, at, s.playhead(), seq_rate);
     let mt0 = it.source_time_at(t0);
-    let tail = crate::commands::on_last_frame(&it, at, t0, seq_rate).then(|| it.source_time_at(it.end() - Tick(1)));
+    let tail = crate::commands::frame_tail(&it, at, t0, seq_rate, |t| it.source_time_at(t));
     let (a, b) = (it.source_time_at(it.start), it.source_time_at(it.end() - Tick(1)));
     let (lo, hi) = (a.min(b), a.max(b));
     let room = if backward { (mt0 - lo).0 / fd.0.max(1) } else { (hi - mt0).0 / fd.0.max(1) };

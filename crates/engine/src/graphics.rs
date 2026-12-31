@@ -249,15 +249,15 @@ fn param_entry<'a>(e: &'a mut EffectInstance, id: &str) -> Option<&'a mut Param>
 }
 
 /// The media time a graphics or Motion edit of `it` uses: at the explicit timeline time `at` (held
-/// inside the clip), else at the playhead `ph` held on one of the clip's frames. With it, on the
-/// clip's last frame, the tail for [`crate::commands::move_tail_key_to`], so that a key saved on the
-/// last tick is replaced rather than joined by a second one.
+/// inside the clip), else at the playhead `ph` held on one of the clip's frames. With it, at the
+/// playhead, the tail for [`crate::commands::move_tail_key_to`], so that a key standing between
+/// that frame and the next is replaced rather than joined by a second one.
 pub(crate) fn edit_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, ph: Tick, rate: filmcraft_time::FrameRate) -> (Tick, Option<Tick>) {
     let t = match at {
         Some(t) => t.clamp(it.start, (it.end() - Tick(1)).max(it.start)),
         None => it.playhead_edit_time(ph, rate),
     };
-    let tail = crate::commands::on_last_frame(it, at, t, rate).then(|| it.source_time_at(it.end() - Tick(1)));
+    let tail = crate::commands::frame_tail(it, at, t, rate, |t| it.source_time_at(t));
     (it.source_time_at(t), tail)
 }
 
