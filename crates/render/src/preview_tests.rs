@@ -2,7 +2,9 @@
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
-use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
+use filmcraft_project::{
+    ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TimeInterpolation, TrackKind, find_effect,
+};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
@@ -320,4 +322,109 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     }
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
+}
+
+/// One clip of a `size` picture at `rate` in a 1920x1080 sequence of 24 fps, scaled to fill it, set to `method` and
+/// then changed by `change`.
+fn smoothed_clip(
+    size: (u32, u32),
+    rate: FrameRate,
+    method: TimeInterpolation,
+    change: impl FnOnce(&mut filmcraft_project::TrackItem),
+) -> (Project, ItemId, ItemId) {
+    let (mut p, _, _, seq) = setup();
+    let item = add_gen(&mut p, GeneratorSource::new(Generator::ColorMatte { color: [0.0, 1.0, 0.0, 1.0] }, size.0, size.1, rate, Tick(60 * TICKS_PER_SECOND)));
+    let id = place(&mut p, seq, 0, item, 0, 48);
+    let (_, clip) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+    clip.time_interpolation = method;
+    let fit = (1920.0 / f64::from(size.0)).min(1080.0 / f64::from(size.1)) * 100.0;
+    clip.effect_mut("motion").unwrap().params.get_mut("scale").unwrap().value = ParamValue::Float(fit);
+    change(clip);
+    (p, seq, item)
+}
+
+const HD: (u32, u32) = (1920, 1080);
+const UHD: (u32, u32) = (3840, 2160);
+
+fn only_segment((p, seq, _): (Project, ItemId, ItemId)) -> Segment {
+    video_segments(&p, seq).remove(0)
+}
+
+#[test]
+fn a_clip_that_needs_in_between_frames_costs_what_they_take() {
+    use TimeInterpolation::{FrameBlending, FrameSampling, OpticalFlow};
+    let of = |size, method| only_segment(smoothed_clip(size, FrameRate::FPS_30, method, |_| {}));
+    let (whole, blended, flowed) = (of(HD, FrameSampling), of(HD, FrameBlending), of(HD, OpticalFlow));
+    assert!(whole.cost_ms < blended.cost_ms && blended.cost_ms < flowed.cost_ms, "{} {} {}", whole.cost_ms, blended.cost_ms, flowed.cost_ms);
+    assert!(of(UHD, OpticalFlow).cost_ms > flowed.cost_ms, "more pixels to make");
+    // the movement of an upright picture is looked for on more pixels than that of a lying one of the same size
+    assert!(of((1080, 1920), OpticalFlow).cost_ms > flowed.cost_ms);
+    // a heavy one is marked for rendering, the same clip on whole frames is not
+    assert_eq!(of(UHD, OpticalFlow).need, Need::Render);
+    assert_ne!(of(UHD, FrameSampling).need, Need::Render);
+}
+
+#[test]
+fn a_smoothed_clip_inside_a_nest_is_costed_too() {
+    let nest = |method| {
+        let (mut p, inner, _) = smoothed_clip(HD, FrameRate::FPS_30, method, |_| {});
+        let outer = p.new_sequence("o", SequenceSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
+        place(&mut p, outer, 0, inner, 0, 48);
+        video_segments(&p, outer)[0].cost_ms
+    };
+    assert!(nest(TimeInterpolation::OpticalFlow) > nest(TimeInterpolation::FrameSampling));
+}
+
+#[test]
+fn a_clip_that_shows_whole_frames_costs_what_it_did() {
+    use TimeInterpolation::{FrameSampling, OpticalFlow};
+    let cost = |rate, method, change: fn(&mut filmcraft_project::TrackItem)| only_segment(smoothed_clip(UHD, rate, method, change)).cost_ms;
+    // at the sequence's own rate every frame falls on a source frame
+    assert_eq!(cost(FrameRate::FPS_24, OpticalFlow, |_| {}), cost(FrameRate::FPS_24, FrameSampling, |_| {}));
+    // two source frames for each sequence frame: every one falls on a source frame
+    assert_eq!(cost(FrameRate::new(48, 1), OpticalFlow, |_| {}), cost(FrameRate::new(48, 1), FrameSampling, |_| {}));
+    // a held frame is one picture
+    let hold: fn(&mut filmcraft_project::TrackItem) = |c| c.frame_hold = Some(Tick::ZERO);
+    assert_eq!(cost(FrameRate::FPS_30, OpticalFlow, hold), cost(FrameRate::FPS_30, FrameSampling, hold));
+    // at half speed the sequence's own rate needs in-between frames
+    let slow: fn(&mut filmcraft_project::TrackItem) = |c| c.speed = 0.5;
+    assert!(cost(FrameRate::FPS_24, OpticalFlow, slow) > cost(FrameRate::FPS_24, FrameSampling, slow));
+}
+
+/// `cargo test -p filmcraft-render --release -- --ignored interpolation_times --nocapture`: what an in-between frame
+/// costs, by the size it is made at. The estimate's Optical Flow numbers come from here.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn interpolation_times() {
+    // detail that has moved a few pixels
+    let picture = |w: usize, h: usize, shift: usize| {
+        let mut img = crate::Image::new(w, h);
+        for (i, p) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % w) + shift, i / w);
+            let v = (((x / 7) ^ (y / 5)) % 17) as f32 / 17.0;
+            *p = [v, v * 0.8, 1.0 - v, 1.0];
+        }
+        img
+    };
+    // the fastest of fifteen: what else the machine does only makes a frame slower
+    let fastest = |run: &dyn Fn()| {
+        (0..15)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    for (w, h) in [(960, 540), (540, 960), (1920, 1080), (1080, 1920), (3840, 2160), (2160, 3840)] {
+        let (a, b) = (picture(w, h, 0), picture(w, h, 12));
+        let flow = fastest(&|| {
+            std::hint::black_box(crate::flow::interpolate(&a, &b, 0.4));
+        });
+        let blend = fastest(&|| {
+            std::hint::black_box(a.clone().lerp(&b, 0.4));
+        });
+        let work = w.div_ceil(crate::flow::WORK_W);
+        println!("{w}x{h}: flow {flow:.1} ms (worked on at {}x{}), blend {blend:.1} ms", w.div_ceil(work), h.div_ceil(work));
+    }
 }
