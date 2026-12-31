@@ -30,8 +30,11 @@ const MAX_BANK_WEIGHTS: u64 = 1 << 18;
 const MAX_REACH: usize = 8192;
 /// Accumulators of the dot product; a phase's taps are padded with zeros to a multiple of this.
 const LANES: usize = 8;
-/// Kernels [`SincKernel::shared`] and [`VarispeedKernel::shared`] each keep.
+/// Kernels [`SincKernel::shared`] keeps.
 const CACHED_KERNELS: usize = 16;
+/// Kernels [`VarispeedKernel::shared`] keeps, of up to 1 MiB each. Every clip speed above 100 % has its own,
+/// and with more speeds playing at once than this each block would build them again.
+const CACHED_SPEEDS: usize = 64;
 /// Most source frames a [`VarispeedKernel`] reads on each side.
 const MAX_VARISPEED_REACH: usize = 1024;
 /// Most and fewest intervals between a [`VarispeedKernel`]'s bank rows.
@@ -348,7 +351,7 @@ impl VarispeedKernel {
         if let Some(kernel) = find(&mut cache) {
             return kernel;
         }
-        if cache.len() >= CACHED_KERNELS {
+        if cache.len() >= CACHED_SPEEDS {
             cache.remove(0);
         }
         cache.push(built.clone());
@@ -560,6 +563,10 @@ mod tests {
     #[test]
     fn varispeed_kernels_are_bounded_and_shared() {
         assert!(Arc::ptr_eq(&VarispeedKernel::shared(0.25), &VarispeedKernel::shared(-1.0)));
+        // many speeds playing at once keep their kernels from block to block
+        let speeds: Vec<f64> = (0..32).map(|k| 3.0 + f64::from(k) / 100.0).collect();
+        let first: Vec<_> = speeds.iter().map(|s| VarispeedKernel::shared(*s)).collect();
+        assert!(speeds.iter().zip(&first).all(|(s, k)| Arc::ptr_eq(&VarispeedKernel::shared(*s), k)));
         for speed in [1.0, 2.0, 15.0, 16.0, 100.0, 1e300] {
             let kernel = VarispeedKernel::shared(speed);
             assert!(kernel.reach() <= MAX_VARISPEED_REACH && kernel.taps >= 2 * kernel.reach() + 2, "{speed}x");
