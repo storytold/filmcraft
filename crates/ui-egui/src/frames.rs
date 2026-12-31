@@ -2439,7 +2439,7 @@ mod tests {
         server.set_context(&ctx);
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
         let project = app.session.project.clone();
-        let request = |frame| server.request(key(frame), Tick::ZERO, 1.0, &project, 0);
+        let request = |frame| server.request(key(frame), Tick::ZERO, 1.0, &project, 1);
         request(0);
         let active = server.shared.queue.lock().unwrap().pop_front().unwrap();
         super::claim_job(&server.shared, &active);
@@ -2451,6 +2451,7 @@ mod tests {
         eframe::App::on_exit(&mut app);
         assert!(active.cancel.load(Ordering::Relaxed));
         assert_eq!(server.queue_len(), 0);
+        server.set_context(&ctx);
         assert!(!server.wakes_ui());
         request(2);
         assert_eq!(server.queue_len(), 0);
