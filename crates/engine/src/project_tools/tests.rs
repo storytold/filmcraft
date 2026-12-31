@@ -182,6 +182,29 @@ fn timeline_find_matches_decomposed_clip_and_marker_names() {
     assert!(s.execute("edit.find", json!({"scope": "timeline", "in": "markers", "text": "café", "caseSensitive": true})).is_err());
 }
 
+/// Folding can expand one letter or discard a direction mark. Prefixes are
+/// positions in the search key, and a literal search for a discarded mark still works.
+#[test]
+fn timeline_find_checks_folded_prefixes_and_literal_marks() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    for (name, op, text, expected) in [
+        ("İ.mov", "matches", "i\u{307}.mov", true),
+        ("İ.mov", "endsWith", ".mov", true),
+        ("ﬁlm", "beginsWith", "i", false),
+        ("\u{200f}abc", "beginsWith", "\u{200f}abc", true),
+        ("CaféCafe", "beginsWith", "Cafe", false),
+        ("aaa", "endsWith", "aa", true),
+        ("clip.mov", "doesNotContain", "\u{640}", true),
+        ("clip.mov", "contains", "\u{640}", false),
+        ("a\u{640}b", "contains", "\u{640}", true),
+    ] {
+        s.execute("clip.rename", json!({"clip": clip.0, "name": name})).unwrap();
+        let r = s.execute("edit.find", json!({"scope": "timeline", "in": "clips", "operator": op, "text": text}));
+        assert_eq!(r.is_ok_and(|hit| hit["clip"] == clip.0), expected, "{name:?} {op} {text:?}");
+    }
+}
+
 #[test]
 fn close_commands_and_templates() {
     let mut s = demo();

@@ -540,26 +540,35 @@ fn timeline_hits(s: &Session, f: &FindState) -> Vec<Hit> {
     // A file name can be decomposed on disk while the keyboard enters composed
     // syllables. Keep accent distinctions and fold each query once for the whole search.
     let folder = craft::i18n::Folder::new("und").keep_accents();
-    let fold = |text: &str| (!f.query.case_sensitive).then(|| folder.fold(text));
+    let fold = |text: &str| {
+        (!f.query.case_sensitive).then(|| {
+            // Lowercase first so both İ and i + combining dot keep the dot.
+            let lower = text.to_lowercase();
+            let key = folder.fold(&lower);
+            (lower, key)
+        })
+    };
     let rows: Vec<_> = f.query.rows.iter().filter(|r| !r.text.is_empty()).map(|r| (r, fold(&r.text))).collect();
     let test = |text: &str| {
         let folded = fold(text);
         let mut results = rows.iter().map(|(row, needle)| {
-            if let (Some(h), Some(n)) = (&folded, needle) {
-                // A format character alone can fold to nothing. It must not match every clip.
-                if n.as_str().is_empty() {
-                    return false;
-                }
+            // For a query made entirely of ignored marks, use the literal operator below.
+            if let (Some((lower, h)), Some((_, n))) = (&folded, needle)
+                && !n.as_str().is_empty()
+            {
                 // A byte prefix could stop in the middle of an accented letter or Hangul syllable.
                 match row.op {
                     FindOp::Contains => h.find(n).is_some(),
                     FindOp::DoesNotContain => h.find(n).is_none(),
                     FindOp::Matches => h.as_str() == n.as_str(),
-                    FindOp::BeginsWith => h.find(n).is_some_and(|m| m.start == 0),
+                    FindOp::BeginsWith => {
+                        // Source offsets can skip a leading mark or map both halves of ﬁ to zero.
+                        h.as_str().starts_with(n.as_str()) && h.find(n) == Some(h.source_range(0..n.as_str().len()))
+                    }
                     FindOp::EndsWith => h.as_str().strip_suffix(n.as_str()).is_some_and(|prefix| {
                         // Search only the suffix so overlapping matches (aaa ending in aa) count.
                         let span = h.source_range(prefix.len()..h.as_str().len());
-                        text.get(span).is_some_and(|tail| folder.fold(tail).find(n).is_some())
+                        lower.get(span).is_some_and(|tail| folder.fold(tail).find(n).is_some())
                     }),
                 }
             } else {
