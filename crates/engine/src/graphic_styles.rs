@@ -187,6 +187,28 @@ fn resolve_layer(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, usize, us
     Ok((clip, layer, eidx))
 }
 
+/// The selected layer (`layer`) or an explicit list (`layers`) for commands that edit several
+/// layers of one graphic clip in one undo step.
+fn target_layers(s: &Session, clip: ClipId, p: &Value, cmd: &str) -> Result<Vec<usize>> {
+    if let Some(values) = p.get("layers").and_then(Value::as_array) {
+        if values.is_empty() {
+            return Err(bad(cmd, "`layers` is empty"));
+        }
+        let mut out = Vec::with_capacity(values.len());
+        for value in values {
+            let Some(index) = value.as_u64().and_then(|n| usize::try_from(n).ok()) else {
+                return Err(bad(cmd, "`layers` must contain layer indices"));
+            };
+            if !out.contains(&index) {
+                out.push(index);
+            }
+        }
+        return Ok(out);
+    }
+    let (layer, _) = layer_effect_index(s, clip, p)?;
+    Ok(vec![layer])
+}
+
 fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("graphics.styles.save", "need a `name`"))?.to_string();
     let (clip, _layer, eidx) = resolve_layer(s, p, "graphics.styles.save")?;
@@ -241,31 +263,39 @@ fn save_style(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
     let key = str_p(p, "style").ok_or_else(|| bad("graphics.styles.apply", "need `style`"))?;
     let style = find_style(&s.project, key).cloned().ok_or_else(|| bad("graphics.styles.apply", format!("no graphic style `{key}`")))?;
-    let (clip, layer, eidx) = resolve_layer(s, p, "graphics.styles.apply")?;
+    let clip = target_clip(s, p).ok_or_else(|| bad("graphics.styles.apply", "no graphic clip"))?;
+    let layers = target_layers(s, clip, p, "graphics.styles.apply")?;
     let it = s.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| it).ok_or_else(|| bad("graphics.styles.apply", "no such clip"))?;
-    let effect = it.effects.get(eidx).ok_or_else(|| bad("graphics.styles.apply", "no such layer"))?;
-    let kind = layer_kind(effect);
-    if !style.kind.is_empty() && style.kind != kind {
-        return Err(bad("graphics.styles.apply", format!("style `{}` is for a {} layer, not a {} layer", style.name, style.kind, kind)));
-    }
-    let mut props = Map::new();
-    for (k, v) in &style.params {
-        if effect.params.contains_key(k) && filmcraft_project::find_effect(&effect.effect).and_then(|d| d.param(k)).is_some() {
-            props.insert(k.clone(), v.clone());
+    let indices = layer_indices(&it.effects);
+    let mut targets: Vec<(usize, usize, Map<String, Value>)> = Vec::with_capacity(layers.len());
+    for &layer in &layers {
+        let Some(&eidx) = indices.get(layer) else { return Err(bad("graphics.styles.apply", format!("no such layer `{layer}`"))) };
+        let effect = it.effects.get(eidx).ok_or_else(|| bad("graphics.styles.apply", "no such layer"))?;
+        let kind = layer_kind(effect);
+        if !style.kind.is_empty() && style.kind != kind {
+            return Err(bad("graphics.styles.apply", format!("style `{}` is for a {} layer, not a {} layer (layer {layer})", style.name, style.kind, kind)));
         }
-    }
-    if props.is_empty() {
-        return Err(bad("graphics.styles.apply", format!("style `{}` has no property this layer has", style.name)));
+        let mut props = Map::new();
+        for (k, v) in &style.params {
+            if effect.params.contains_key(k) && filmcraft_project::find_effect(&effect.effect).and_then(|d| d.param(k)).is_some() {
+                props.insert(k.clone(), v.clone());
+            }
+        }
+        if props.is_empty() {
+            return Err(bad("graphics.styles.apply", format!("style `{}` has no property this layer has (layer {layer})", style.name)));
+        }
+        targets.push((layer, eidx, props));
     }
     let tl = s.playhead();
-    // one undo step: apply the properties, then unlink colour parameters the style sets
+    // one undo step: apply the properties to every target, then unlink colour parameters the style sets
     let n = s.one_undo_step("Apply Graphic Style", |s| -> Result<usize> {
-        set_props(s, clip, eidx, &props, tl, "Apply Graphic Style", None)?;
-        let seq = active_seq(s)?;
-        let keys: Vec<String> = props.iter().filter(|(k, _)| style.params.contains_key(*k)).map(|(k, _)| k.clone()).collect();
-        if !keys.is_empty() {
+        let mut applied = 0;
+        for (layer, eidx, props) in &targets {
+            set_props(s, clip, *eidx, props, tl, "Apply Graphic Style", None)?;
+            let seq = active_seq(s)?;
+            let keys: Vec<String> = props.keys().cloned().collect();
             s.edit("Apply Graphic Style", |project, _| {
-                if let Some(e) = layer_for(project, seq, clip, layer)
+                if let Some(e) = layer_for(project, seq, clip, *layer)
                     && let Some(extra) = e.layer.as_mut()
                 {
                     extra.palette_links.retain(|param, _| !keys.contains(param));
@@ -275,10 +305,17 @@ fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             })?;
+            applied += props.len();
         }
-        Ok(props.len())
+        Ok(applied)
     })?;
-    Ok(json!({"clip": clip.0, "layer": layer, "style": style.id, "applied": n}))
+    let first = targets.first().map(|(layer, _, _)| *layer).unwrap_or(0);
+    if targets.len() == 1 {
+        Ok(json!({"clip": clip.0, "layer": first, "style": style.id, "applied": n}))
+    } else {
+        let applied_layers: Vec<usize> = targets.iter().map(|(layer, _, _)| *layer).collect();
+        Ok(json!({"clip": clip.0, "layer": first, "layers": applied_layers, "style": style.id, "applied": n}))
+    }
 }
 
 fn remove_style(s: &mut Session, p: &Value) -> Result<Value> {
@@ -386,10 +423,10 @@ fn remove_palette(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn link_palette(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = target_clip(s, p).ok_or_else(|| bad("graphics.palettes.link", "no graphic clip"))?;
-    let (layer, _) = layer_effect_index(s, clip, p)?;
+    let layers = target_layers(s, clip, p, "graphics.palettes.link")?;
     let param = str_p(p, "param").ok_or_else(|| bad("graphics.palettes.link", "need `param`"))?.to_string();
     let seq = active_seq(s)?;
-    // Validate the palette and slot before changing anything.
+    // Validate the palette, slot and every target layer before changing anything.
     let target = match str_p(p, "palette").filter(|key| !key.is_empty()) {
         Some(key) => {
             let palette = find_palette(&s.project, key).cloned().ok_or_else(|| bad("graphics.palettes.link", format!("no palette `{key}`")))?;
@@ -401,44 +438,70 @@ fn link_palette(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => None,
     };
-    let mut applied = Value::Null;
-    let (layer_index, palette_id, slot_id, color) = s.edit("Link Color Palette", |project, _| -> Result<(usize, String, String, [f32; 4])> {
-        let e = layer_for(project, seq, clip, layer).ok_or_else(|| bad("graphics.palettes.link", "no such layer"))?;
-        if !is_color_param(e, &param) {
-            return Err(bad("graphics.palettes.link", format!("`{param}` is not a colour property of this layer")));
-        }
-        match target {
-            Some((palette, slot)) => {
-                apply_color_to_param(e, &param, slot.color);
-                let extra = e.layer.get_or_insert_with(Default::default);
-                extra.palette_links.insert(param.clone(), PaletteLink { palette: palette.id.clone(), slot: slot.id.clone() });
-                Ok((layer, palette.id, slot.id, slot.color))
+    {
+        let (_, it) = s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| bad("graphics.palettes.link", "no such clip"))?;
+        let indices = layer_indices(&it.effects);
+        for &layer in &layers {
+            let Some(&eidx) = indices.get(layer) else { return Err(bad("graphics.palettes.link", format!("no such layer `{layer}`"))) };
+            let e = it.effects.get(eidx).ok_or_else(|| bad("graphics.palettes.link", "no such layer"))?;
+            if !is_color_param(e, &param) {
+                return Err(bad("graphics.palettes.link", format!("`{param}` is not a colour property of layer {layer}")));
             }
-            None => {
-                if let Some(extra) = e.layer.as_mut() {
-                    extra.palette_links.remove(&param);
-                    if extra.is_empty() {
-                        e.layer = None;
+        }
+    }
+    let mut applied = Value::Null;
+    let mut linked_color = [0.0; 4];
+    let (layer_index, palette_id, slot_id) = s.edit("Link Color Palette", |project, _| -> Result<(usize, String, String)> {
+        let mut first = None;
+        for &layer in &layers {
+            let e = layer_for(project, seq, clip, layer).ok_or_else(|| bad("graphics.palettes.link", "no such layer"))?;
+            if !is_color_param(e, &param) {
+                return Err(bad("graphics.palettes.link", format!("`{param}` is not a colour property of layer {layer}")));
+            }
+            match &target {
+                Some((palette, slot)) => {
+                    apply_color_to_param(e, &param, slot.color);
+                    let extra = e.layer.get_or_insert_with(Default::default);
+                    extra.palette_links.insert(param.clone(), PaletteLink { palette: palette.id.clone(), slot: slot.id.clone() });
+                    if first.is_none() {
+                        first = Some((layer, palette.id.clone(), slot.id.clone(), slot.color));
                     }
                 }
-                Ok((layer, String::new(), String::new(), [0.0; 4]))
+                None => {
+                    if let Some(extra) = e.layer.as_mut() {
+                        extra.palette_links.remove(&param);
+                        if extra.is_empty() {
+                            e.layer = None;
+                        }
+                    }
+                    if first.is_none() {
+                        first = Some((layer, String::new(), String::new(), [0.0; 4]));
+                    }
+                }
             }
         }
+        let (layer, palette, slot, color) = first.unwrap_or((layers[0], String::new(), String::new(), [0.0; 4]));
+        linked_color = color;
+        Ok((layer, palette, slot))
     })?;
     if !palette_id.is_empty() {
-        applied = json!(filmcraft_color::to_hex(color));
+        applied = json!(filmcraft_color::to_hex(linked_color));
     } else if let Some(e) = s.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| it).and_then(|it| {
         let idx = layer_indices(&it.effects);
-        idx.get(layer).and_then(|&ei| it.effects.get(ei))
+        idx.get(layer_index).and_then(|&ei| it.effects.get(ei))
     }) {
         applied = e.params.get(&param).map(|prm| json_value(&prm.value)).unwrap_or(Value::Null);
     }
-    Ok(json!({
+    let mut out = json!({
         "clip": clip.0, "layer": layer_index, "param": param,
         "palette": if palette_id.is_empty() { Value::Null } else { json!(palette_id) },
         "slot": if slot_id.is_empty() { Value::Null } else { json!(slot_id) },
         "color": applied,
-    }))
+    });
+    if layers.len() > 1 {
+        out["layers"] = json!(layers);
+    }
+    Ok(out)
 }
 
 fn palette_from_layer(s: &mut Session, p: &Value) -> Result<Value> {

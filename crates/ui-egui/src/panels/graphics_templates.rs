@@ -71,6 +71,8 @@ pub struct GfxTemplatesState {
     pub palette: String,
     /// Name typed for New Palette from Layer.
     pub palette_name: String,
+    /// Name typed for Save Preset in Template Properties.
+    pub preset_name: String,
 }
 
 const THUMB_W: u32 = 192;
@@ -505,6 +507,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     let presets = &link.presets;
     let active_preset = link.preset.clone();
     let has_defaults = link.controls.iter().any(|control| control.default.is_some());
+    let mut preset_name = app.ui.gfx_templates.preset_name.clone();
     super::graphics::property_section(tl!("Template Properties").to_string())
         .automation_key("graphics.section.TemplateProperties")
         .open(Bind::bound(&mut open))
@@ -536,6 +539,28 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                         }
                     }
                 }
+                let mut saved_preset = false;
+                Row::new().show(ui, |ui, _| {
+                    let out = TextField::new(tl!("Preset name").to_string(), Bind::bound(&mut preset_name)).automation_key("gfxTemplates.presetName").show(ui);
+                    for event in &out.events {
+                        preset_name = event.value().cloned().unwrap_or_else(|| preset_name.clone());
+                    }
+                    if Button::new(tl!("Save Preset").to_string())
+                        .enabled(!preset_name.trim().is_empty())
+                        .automation_key("gfxTemplates.savePreset")
+                        .show(ui)
+                        .clicked()
+                    {
+                        match app.session.execute("graphics.template.savePreset", json!({"clip": clip.0, "name": preset_name.trim()})) {
+                            Ok(_) => saved_preset = true,
+                            Err(error) => app.ui.status = error.to_string(),
+                        }
+                    }
+                });
+                if saved_preset {
+                    preset_name.clear();
+                }
+                app.ui.gfx_templates.preset_name = preset_name.clone();
                 if has_defaults {
                     Row::new().show(ui, |ui, _| {
                         if Button::new(tl!("Reset").to_string())

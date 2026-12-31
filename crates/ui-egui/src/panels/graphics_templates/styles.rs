@@ -30,17 +30,24 @@ fn color_params(effect: &EffectInstance) -> Vec<(&'static str, &'static str)> {
         .unwrap_or_default()
 }
 
-/// The selected graphic clip and its selected layer (or none when no layer is selected).
-fn selected_layer(app: &FilmcraftApp) -> Option<(ClipId, usize, EffectInstance)> {
+/// The selected graphic clip and its selected layers (or none when no layer is selected).
+fn selected_layers(app: &FilmcraftApp) -> Option<(ClipId, Vec<(usize, EffectInstance)>)> {
     let (clip, item) = crate::panels::graphics::selected_graphic(app)?;
     let indices = filmcraft_project::graphic::layer_indices(&item.effects);
-    let layer = app.session.state.graphic_layers.iter().copied().find(|layer| *layer < indices.len())?;
-    let effect = item.effects.get(*indices.get(layer)?)?.clone();
-    Some((clip, layer, effect))
+    let mut out: Vec<(usize, EffectInstance)> = Vec::new();
+    for &layer in &app.session.state.graphic_layers {
+        let Some(&ei) = indices.get(layer) else { continue };
+        let Some(effect) = item.effects.get(ei) else { continue };
+        if !out.iter().any(|(seen, _)| *seen == layer) {
+            out.push((layer, effect.clone()));
+        }
+    }
+    (!out.is_empty()).then_some((clip, out))
 }
 
-fn styles_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipId, usize, &EffectInstance)>, prefix: &str) {
-    let kind = target.map(|(_, _, effect)| layer_kind(effect));
+fn styles_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Option<ClipId>, targets: &[(usize, EffectInstance)], prefix: &str) {
+    let clip = clip.filter(|_| !targets.is_empty());
+    let kind = targets.first().map(|(_, effect)| layer_kind(effect));
     let styles: Vec<(String, String)> = app
         .session
         .project
@@ -58,7 +65,7 @@ fn styles_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipId
     let mut save = false;
     let mut remove = false;
     let mut picked = selected.clone();
-    if target.is_none() {
+    if clip.is_none() {
         Text::new(tl!("Select a graphic layer to apply or save a style")).shade(Shade::Muted).show(ui);
     }
     let mut entries = vec![Entry::new(String::new(), tl!("Choose a style").to_string()).key("none")];
@@ -81,15 +88,23 @@ fn styles_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipId
         for event in &out.events {
             style_name = event.value().cloned().unwrap_or_else(|| style_name.clone());
         }
-        save = Button::new(tl!("Save Style").to_string()).enabled(target.is_some()).automation_key(format!("{prefix}.save")).show(ui).clicked();
+        save = Button::new(tl!("Save Style").to_string()).enabled(clip.is_some()).automation_key(format!("{prefix}.save")).show(ui).clicked();
         remove = Button::new(tl!("Remove").to_string()).enabled(!selected.is_empty()).automation_key(format!("{prefix}.remove")).show(ui).clicked();
     });
-    if target.is_none() && !selected.is_empty() && selected != app.ui.gfx_templates.style {
+    if clip.is_none() && !selected.is_empty() && selected != app.ui.gfx_templates.style {
         app.ui.gfx_templates.style = selected.clone();
     }
-    if let Some((clip, layer, _)) = target {
+    if let Some(clip) = clip {
         if let Some(id) = apply {
-            match app.session.execute("graphics.styles.apply", json!({"clip": clip.0, "layer": layer, "style": id})) {
+            let style_kind = app.session.project.graphic_styles.iter().find(|style| style.id == id).map(|style| style.kind.clone()).unwrap_or_default();
+            let layers: Vec<usize> =
+                targets.iter().filter(|(_, effect)| style_kind.is_empty() || layer_kind(effect) == style_kind).map(|(layer, _)| *layer).collect();
+            let params = if layers.len() == 1 {
+                json!({"clip": clip.0, "layer": layers[0], "style": id})
+            } else {
+                json!({"clip": clip.0, "layers": layers, "style": id})
+            };
+            match app.session.execute("graphics.styles.apply", params) {
                 Ok(_) => {
                     app.ui.gfx_templates.style = id;
                 }
@@ -98,6 +113,7 @@ fn styles_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipId
         }
         app.ui.gfx_templates.style_name = style_name.clone();
         if save {
+            let (layer, _) = &targets[0];
             if style_name.trim().is_empty() {
                 app.ui.status = tl!("Enter a style name").to_string();
             } else {
@@ -127,28 +143,30 @@ pub(crate) fn styles_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cl
         .automation_key("graphics.section.GraphicStyles")
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| {
-            super::super::graphics::section_rows(ui, |ui| styles_body(app, ui, Some((clip, layer, effect)), "graphics.styles"));
+            super::super::graphics::section_rows(ui, |ui| styles_body(app, ui, Some(clip), &[(layer, effect.clone())], "graphics.styles"));
         });
     super::section_sync(app, key, open);
 }
 
 /// The Graphic Styles panel: the same styles and actions as the section, in its own dock panel.
 pub(crate) fn styles_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    let target = selected_layer(app);
+    let selected = selected_layers(app);
+    let (clip, layers) = match &selected {
+        Some((clip, layers)) => (Some(*clip), layers.as_slice()),
+        None => (None, &[][..]),
+    };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("graphic-styles-panel"));
     child.set_clip_rect(rect);
     Panel::new(tl!("Graphic Styles").to_string()).show(&mut child, |ui, _| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            super::super::graphics::section_rows(ui, |ui| {
-                let target = target.as_ref().map(|(clip, layer, effect)| (*clip, *layer, effect));
-                styles_body(app, ui, target, "graphicStyles");
-            });
+            super::super::graphics::section_rows(ui, |ui| styles_body(app, ui, clip, layers, "graphicStyles"));
         });
     });
 }
 
-fn palette_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipId, usize, &EffectInstance)>, prefix: &str) {
-    let colors = target.map(|(_, _, effect)| color_params(effect)).unwrap_or_default();
+fn palette_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Option<ClipId>, targets: &[(usize, EffectInstance)], prefix: &str) {
+    let clip = clip.filter(|_| !targets.is_empty());
+    let colors = targets.first().map(|(_, effect)| color_params(effect)).unwrap_or_default();
     let palettes: Vec<(String, String)> = app.session.project.palettes.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
     let mut selected = app.ui.gfx_templates.palette.clone();
     if !palettes.iter().any(|(id, _)| *id == selected) {
@@ -157,7 +175,7 @@ fn palette_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipI
     let mut palette_name = app.ui.gfx_templates.palette_name.clone();
     let palette = selected.clone();
     let palette_data = app.session.project.palettes.iter().find(|p| p.id == palette).cloned();
-    let links = target.and_then(|(_, _, effect)| effect.layer.as_ref().map(|layer| layer.palette_links.clone())).unwrap_or_default();
+    let links = targets.first().and_then(|(_, effect)| effect.layer.as_ref().map(|layer| layer.palette_links.clone())).unwrap_or_default();
     let mut chosen: Option<String> = None;
     let mut set_link: Option<(String, Option<String>)> = None;
     let mut recolor: Option<(String, [f32; 4])> = None;
@@ -170,7 +188,7 @@ fn palette_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipI
             ((*param).to_string(), slot)
         })
         .collect();
-    if target.is_none() {
+    if clip.is_none() {
         Text::new(tl!("Select a graphic layer to link its colours or create a palette")).shade(Shade::Muted).show(ui);
     }
     let mut entries = vec![Entry::new(String::new(), tl!("None").to_string()).key("none")];
@@ -229,7 +247,7 @@ fn palette_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipI
         for event in &out.events {
             palette_name = event.value().cloned().unwrap_or_else(|| palette_name.clone());
         }
-        create = Button::new(tl!("New Palette from Layer").to_string()).enabled(target.is_some()).automation_key(format!("{prefix}.create")).show(ui).clicked();
+        create = Button::new(tl!("New Palette from Layer").to_string()).enabled(clip.is_some()).automation_key(format!("{prefix}.create")).show(ui).clicked();
     });
     app.ui.gfx_templates.palette_name = palette_name.clone();
     if let Some(value) = chosen {
@@ -250,17 +268,25 @@ fn palette_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: Option<(ClipI
             app.ui.status = error.to_string();
         }
     }
-    if let Some((clip, layer, _)) = target {
+    if let Some(clip) = clip {
         if let Some((param, slot)) = set_link {
-            let params = match (palette_data.as_ref(), slot) {
-                (Some(palette), Some(slot)) => json!({"clip": clip.0, "layer": layer, "param": param, "palette": palette.id, "slot": slot}),
-                _ => json!({"clip": clip.0, "layer": layer, "param": param}),
+            let link_layers: Vec<usize> =
+                targets.iter().filter(|(_, effect)| color_params(effect).iter().any(|(id, _)| *id == param)).map(|(layer, _)| *layer).collect();
+            let mut params = if link_layers.len() == 1 {
+                json!({"clip": clip.0, "layer": link_layers[0], "param": param})
+            } else {
+                json!({"clip": clip.0, "layers": link_layers, "param": param})
             };
+            if let (Some(palette), Some(slot)) = (palette_data.as_ref(), slot) {
+                params["palette"] = json!(palette.id);
+                params["slot"] = json!(slot);
+            }
             if let Err(error) = app.session.execute("graphics.palettes.link", params) {
                 app.ui.status = error.to_string();
             }
         }
         if create {
+            let (layer, _) = &targets[0];
             if palette_name.trim().is_empty() {
                 app.ui.status = tl!("Enter a palette name").to_string();
             } else {
@@ -288,22 +314,23 @@ pub(crate) fn palette_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
         .automation_key("graphics.section.LinkedPalette")
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| {
-            super::super::graphics::section_rows(ui, |ui| palette_body(app, ui, Some((clip, layer, effect)), "graphics.palettes"));
+            super::super::graphics::section_rows(ui, |ui| palette_body(app, ui, Some(clip), &[(layer, effect.clone())], "graphics.palettes"));
         });
     super::section_sync(app, key, open);
 }
 
 /// The Palettes panel: palette editing and layer links in their own dock panel.
 pub(crate) fn palettes_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    let target = selected_layer(app);
+    let selected = selected_layers(app);
+    let (clip, layers) = match &selected {
+        Some((clip, layers)) => (Some(*clip), layers.as_slice()),
+        None => (None, &[][..]),
+    };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("graphic-palettes-panel"));
     child.set_clip_rect(rect);
     Panel::new(tl!("Palettes").to_string()).show(&mut child, |ui, _| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            super::super::graphics::section_rows(ui, |ui| {
-                let target = target.as_ref().map(|(clip, layer, effect)| (*clip, *layer, effect));
-                palette_body(app, ui, target, "graphicPalettes");
-            });
+            super::super::graphics::section_rows(ui, |ui| palette_body(app, ui, clip, layers, "graphicPalettes"));
         });
     });
 }

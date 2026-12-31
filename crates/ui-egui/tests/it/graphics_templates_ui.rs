@@ -279,6 +279,60 @@ fn browse_preset_and_style_palette_sections() {
     d.shot("templates-v2-palette-created");
 }
 
+/// A placed template saves its current values as a preset from Template Properties, and a style
+/// chosen in the Graphic Styles panel applies to every selected layer of the graphic.
+#[test]
+fn saved_template_presets_and_styles_apply_to_selected_layers() {
+    let mut d = Driver::demo("v2-ui-multi");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "browser": {"filter": "slab"}}}));
+    d.frames(4);
+    d.exec("playhead.set", json!({"seconds": 300}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.item.builtin:lower-third-slab"}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+    d.frames(3);
+    let clip = d.clips_named("Lower Third – Slab")[0];
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [2]}));
+    d.frames(3);
+    assert!(d.has("gfxTemplates.presetName"), "Preset name field is in Template Properties");
+    assert!(d.has("gfxTemplates.savePreset"), "Save Preset button is in Template Properties");
+    d.ok("ui.click", json!({"id": "gfxTemplates.presetName"}));
+    d.ok("ui.type", json!({"text": "Saved Look"}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.savePreset"}));
+    d.frames(3);
+    let ctl = d.exec("graphics.template.controls", json!({"clip": clip}));
+    assert!(ctl["presets"].as_array().unwrap().iter().any(|p| p["id"] == "saved-look"), "{ctl}");
+    assert_eq!(ctl["preset"], "saved-look", "saving the preset makes it active");
+    assert_eq!(d.ok("ui.elements", json!({"prefix": "gfxTemplates.presetName"})).as_array().unwrap()[0]["value"], json!(""), "the name field clears");
+
+    // A text graphic with two layers: select both and apply a style from the Graphic Styles panel.
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let first = d.exec("graphics.newText", json!({"text": "One"}));
+    let clip2 = first["clip"].as_u64().unwrap();
+    d.exec("graphics.newText", json!({"clip": clip2, "text": "Two"}));
+    d.exec("graphics.styles.save", json!({"clip": clip2, "layer": 0, "name": "Multi UI", "params": {"fill_color": "#00ff00", "size": 33}}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.GraphicStyles"}));
+    d.exec("graphics.selectLayer", json!({"clip": clip2, "layers": [0, 1]}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "graphicStyles.select"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphicStyles.select.multi-ui"}));
+    d.frames(4);
+    let item = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip2)).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&item.effects);
+    assert_eq!(indices.len(), 2, "both text layers are present");
+    for (i, &ei) in indices.iter().enumerate() {
+        let effect = &item.effects[ei];
+        assert_eq!(effect.params["size"].value, filmcraft_project::ParamValue::Float(33.0), "layer {i} got the style size");
+        assert!(
+            matches!(effect.params["fill_color"].value, filmcraft_project::ParamValue::Color(c) if c[1] > 0.9 && c[0] < 0.1),
+            "layer {i} got the style colour"
+        );
+    }
+}
+
 /// The template library, Graphic Styles and Palettes are independent dockable panels: they open
 /// from the Window menu, work on their own, and float/dock like every other panel.
 #[test]

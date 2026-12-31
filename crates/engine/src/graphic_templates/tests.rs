@@ -290,6 +290,51 @@ fn template_v2_presets_edit_by_hand_and_choices() {
 }
 
 #[test]
+fn template_save_preset_captures_current_values_and_updates_by_name() {
+    let mut s = demo("gt-v2-export");
+    let (_, path) = export_v2_template(&mut s);
+    let mut s2 = demo("gt-save-preset");
+    s2.execute("graphics.template.install", json!({"path": path})).unwrap();
+    let a = s2.execute("graphics.template.apply", json!({"template": "V2 Show", "preset": "Light"})).unwrap();
+    let clip = clip_of(&a).0;
+    let controls = |s: &mut Session| s.execute("graphics.template.controls", json!({"clip": clip})).unwrap();
+    // Editing by hand makes a custom variant, then saving it records the current values as a new preset.
+    s2.execute("graphics.template.set", json!({"clip": clip, "control": "Headline", "value": "Saved Heading"})).unwrap();
+    s2.execute("graphics.template.set", json!({"clip": clip, "control": "Headline Size", "value": 120})).unwrap();
+    let undo = s2.history.undo.len();
+    let saved = s2.execute("graphics.template.savePreset", json!({"clip": clip, "name": "My Look"})).unwrap();
+    assert_eq!(saved["preset"], "my-look");
+    assert_eq!(saved["values"]["headline"], "Saved Heading");
+    assert_eq!(saved["values"]["headline_size"], 120.0);
+    assert_eq!(s2.history.undo.len(), undo + 1, "saving a preset is one undo step");
+    let ctl = controls(&mut s2);
+    assert_eq!(ctl["preset"], "my-look", "the new preset is active");
+    assert_eq!(ctl["presets"].as_array().unwrap().len(), 3, "{ctl}");
+
+    // Applying another preset, then this one restores the captured values.
+    s2.execute("graphics.template.applyPreset", json!({"clip": clip, "preset": "Dark"})).unwrap();
+    s2.execute("graphics.template.applyPreset", json!({"clip": clip, "preset": "My Look"})).unwrap();
+    let ctl = controls(&mut s2);
+    assert_eq!(control_value_of(&ctl, "headline"), "Saved Heading");
+    assert_eq!(control_value_of(&ctl, "headline_size"), 120.0);
+
+    // Saving under the same name updates the preset in place instead of adding another.
+    let updated = s2.execute("graphics.template.savePreset", json!({"clip": clip, "name": "my look", "values": {"Headline": "Updated"}})).unwrap();
+    assert_eq!(updated["preset"], "my-look");
+    let ctl = controls(&mut s2);
+    assert_eq!(ctl["presets"].as_array().unwrap().len(), 3);
+    let mine = ctl["presets"].as_array().unwrap().iter().find(|p| p["id"] == "my-look").unwrap();
+    assert_eq!(mine["values"]["headline"], "Updated");
+    assert!(mine["values"].get("headline_size").is_none(), "explicit values replace the preset's values");
+
+    // Invalid values and unknown properties are refused without changing the preset.
+    assert!(s2.execute("graphics.template.savePreset", json!({"clip": clip, "name": "Bad", "values": {"Headline": 3}})).is_err());
+    assert!(s2.execute("graphics.template.savePreset", json!({"clip": clip, "name": "Bad", "values": {"Nope": "x"}})).is_err());
+    assert!(s2.execute("graphics.template.savePreset", json!({"clip": clip, "name": "  "})).is_err());
+    assert_eq!(controls(&mut s2)["presets"].as_array().unwrap().len(), 3);
+}
+
+#[test]
 fn template_v2_reset_restores_defaults() {
     let mut s = demo("gt-v2-export");
     let (_, path) = export_v2_template(&mut s);

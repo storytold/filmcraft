@@ -430,6 +430,72 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "preset": preset_id, "set": set}))
 }
 
+fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "graphics.template.savePreset";
+    let clip = target_clip(s, p).ok_or_else(|| bad(cmd, "no graphic clip"))?;
+    let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "need a `name`"))?.to_string();
+    let it = clip_item(s, clip)?;
+    let link = it.graphic.as_ref().and_then(|m| m.template.as_ref()).ok_or_else(|| bad(cmd, "the graphic was not made from a template"))?;
+    let mut values = std::collections::BTreeMap::new();
+    if let Some(given) = p.get("values") {
+        let Some(obj) = given.as_object() else { return Err(bad(cmd, "`values` must be an object of control values")) };
+        if obj.is_empty() {
+            return Err(bad(cmd, "`values` is empty"));
+        }
+        for (key, value) in obj {
+            let control = find_control(&link.controls, key).ok_or_else(|| bad(cmd, format!("the template has no property `{key}`")))?;
+            if !control_accepts(control, value) {
+                return Err(bad(cmd, format!("`{key}`: value has the wrong type for this property")));
+            }
+            values.insert(control.id.clone(), value.clone());
+        }
+    } else {
+        let mt = mt_at_playhead(s, &it);
+        for control in &link.controls {
+            let value = control_value(&it, control, mt);
+            if !value.is_null() {
+                values.insert(control.id.clone(), value);
+            }
+        }
+        if values.is_empty() {
+            return Err(bad(cmd, "the template has no properties to save"));
+        }
+    }
+    let existing = if let Some(key) = str_p(p, "preset") {
+        Some(find_preset(&link.presets, key).ok_or_else(|| bad(cmd, format!("the template has no preset `{key}`")))?.id.clone())
+    } else {
+        link.presets.iter().find(|preset| preset.name.eq_ignore_ascii_case(&name)).map(|preset| preset.id.clone())
+    };
+    let id = match existing {
+        Some(id) => id,
+        None => {
+            let base = gtemplate::slug(&name);
+            let base = if base.is_empty() { "preset".to_string() } else { base };
+            let mut id = base.clone();
+            let mut n = 2;
+            while link.presets.iter().any(|preset| preset.id == id) {
+                id = format!("{base}_{n}");
+                n += 1;
+            }
+            id
+        }
+    };
+    let preset = TemplatePreset { id: id.clone(), name: name.clone(), values };
+    let saved = preset.clone();
+    s.edit_sequence("Save Template Preset", move |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        if let Some(link) = it.graphic.as_mut().and_then(|m| m.template.as_mut()) {
+            match link.presets.iter_mut().find(|existing| existing.id == preset.id) {
+                Some(existing) => *existing = preset.clone(),
+                None => link.presets.push(preset.clone()),
+            }
+            link.preset = Some(preset.id.clone());
+        }
+        Ok(())
+    })?;
+    Ok(json!({"clip": clip.0, "preset": saved.id, "name": saved.name, "values": saved.values}))
+}
+
 fn reset_template(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = target_clip(s, p).ok_or_else(|| bad("graphics.template.reset", "no graphic clip"))?;
     let only = str_p(p, "control").map(str::to_string);
@@ -1581,6 +1647,14 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"preset":id|name (a preset of the placed template)}"#,
             has_graphic,
             apply_preset,
+        ),
+        spec(
+            "graphics.template.savePreset",
+            "Save Template Preset",
+            &[],
+            r#"{"clip":id?,"name":str,"preset":id|name? (update this preset),"values":{control id or name: value}? (default: current values of every control)}"#,
+            has_graphic,
+            save_preset,
         ),
         spec(
             "graphics.template.reset",

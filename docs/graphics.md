@@ -259,15 +259,16 @@ engine at runtime.
 | `graphics.template.remove` | Browse tab | `template` (user templates) |
 | `graphics.template.set` / `graphics.template.controls` | Essential Graphics ▸ Edit | `clip`, `control`, `value` / `values` (choice controls take an option's value or label); `controls` returns each control with its value, plus `presets` and the active `preset` |
 | `graphics.template.applyPreset` | Essential Graphics ▸ Edit (Preset list) | `clip`, `preset` (id or name): sets the preset's controls in one undo step and records it as the active preset |
+| `graphics.template.savePreset` | Essential Graphics ▸ Edit (Save Preset) | `clip`, `name`, `preset` (id or name, optional: update that preset), `values` (optional: control values to save; default: the graphic's current control values): adds or updates the placed template's preset and records it as active in one undo step |
 | `graphics.template.reset` | Essential Graphics ▸ Edit (Reset) | `clip`, `control` (id or name, optional): restores the control's `default` (all controls with a default when omitted) in one undo step and clears the active preset |
 | `graphics.template.thumbnail` | (query) | `template`, `width`, `path` (PNG) |
 | `graphics.styles.list` | (query) | saved project styles |
 | `graphics.styles.save` | Graphic Styles section (Save Style) | `clip`, `layer`, `name`, `params` (optional subset of styleable properties; default: the layer's style properties) |
-| `graphics.styles.apply` | Graphic Styles section (Style) | `clip`, `layer`, `style` (id or name): applies the style in one undo step, clears palette links on colour properties it sets |
+| `graphics.styles.apply` | Graphic Styles section (Style) | `clip`, `layer` or `layers` (selected layers, same kind), `style` (id or name): applies the style to every target layer in one undo step, clears palette links on colour properties it sets |
 | `graphics.styles.remove` | Graphic Styles section (Remove) | `style` (id or name) |
 | `graphics.palettes.list` / `graphics.palettes.remove` | Linked Palette section | list palettes / `palette` (id or name) |
 | `graphics.palettes.save` | Linked Palette section (colour pickers) | `palette` (existing id or name), `name`, `colors`: `[{id?, name?, color: "#rrggbb"}]`; linked layers follow in the same undo step |
-| `graphics.palettes.link` | Linked Palette section (per-property list) | `clip`, `layer`, `param` (a colour property), `palette`, `slot`; omit `palette` to unlink |
+| `graphics.palettes.link` | Linked Palette section (per-property list) | `clip`, `layer` or `layers` (selected layers with that colour property), `param` (a colour property), `palette`, `slot`; omit `palette` to unlink; all layers change in one undo step |
 | `graphics.palettes.fromLayer` | Linked Palette section (New Palette from Layer) | `clip`, `layer`, `name`: makes a palette from the layer's colour properties and links them |
 
 User templates live in `<data dir>/Graphics Templates/`.
@@ -279,14 +280,16 @@ Apply places the template at the playhead, dragging a card onto a video track pl
 the selected template has presets, a Preset list beside Apply chooses the preset placing it uses
 (Default keeps the template's own values). *Edit* is the graphic editor; for a graphic
 made from a template it starts with **Template Properties**: a Preset list (Custom when a control
-was edited by hand), a Reset button for the defaults, and one editor per control (a drop-down for
-`choice` controls), grouped under collapsible headings when controls share a `group`. Applying a
-preset and Reset are each one undo step; editing a control by hand clears the active preset.
+was edited by hand), Preset name + Save Preset (records the current control values as a new
+preset, or updates an existing preset with the same name, and makes it active), a Reset button
+for the defaults, and one editor per control (a drop-down for `choice` controls), grouped under
+collapsible headings when controls share a `group`. Applying a preset, saving a preset and Reset
+are each one undo step; editing a control by hand clears the active preset.
 With a layer selected, **Graphic Styles** lists the project's saved styles for its kind (a
-`Select` applies one, Style name + Save Style saves the layer's style properties, Remove deletes
-the selected style) and **Linked Palette** chooses or creates a project palette, edits its
-colours (linked layers follow) and links each colour property of the layer to a palette slot (or
-None to unlink).
+`Select` applies one to all selected same-kind layers, Style name + Save Style saves the first
+selected layer's style properties, Remove deletes the selected style) and **Linked Palette**
+chooses or creates a project palette, edits its colours (linked layers follow) and links each
+colour property of the selected layers to a palette slot (or None to unlink).
 With no layer
 selected it shows **Responsive Design – Time** (intro / outro, Roll with its options); with a layer
 selected, **Responsive Design – Position** (Pin To and the pinned edges). With characters selected
@@ -295,8 +298,9 @@ Graphics Template… opens a dialog (name, category, description and a checklist
 expose with editable names and groups); it captures each property's default and derives choices
 for choice parameters. Re-exporting a graphic made from a template keeps that template's groups,
 choice options, defaults and presets unless the export gives its own (`group: ""`, `default: null`
-or `presets: []` clears them); editing presets is done through the `.fcgt` file or
-`graphics.template.export` (the dialog has no preset editor yet). Replace Fonts in Projects…
+or `presets: []` clears them); presets can be saved on a placed graphic in **Template Properties**
+(`graphics.template.savePreset`, Preset name + Save Preset) or defined through the `.fcgt` file
+and `graphics.template.export`. Replace Fonts in Projects…
 lists the fonts in use (missing ones flagged) and replaces one.
 **Separate dockable panels.** The template library, graphic styles and linked palettes are also
 standalone panels: Window ▸ Templates, Window ▸ Graphic Styles and Window ▸ Palettes open
@@ -311,7 +315,7 @@ Essential Graphics, so all three stay visible beside it; in the other workspaces
 menu opens them as tabs beside the Program monitor, ready to be dragged or docked anywhere.
 Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`, `gfxTemplates.category`,
 `gfxTemplates.item.<id>`, `gfxTemplates.apply|install|remove`, `gfxTemplates.browsePreset`,
-`gfxTemplates.control.<control id>`, `gfxTemplates.preset|reset|group.<group slug>`,
+`gfxTemplates.control.<control id>`, `gfxTemplates.preset|presetName|savePreset|reset|group.<group slug>`,
 `graphics.styles.select|name|save|remove`, `graphics.palettes.select|name|create|remove|slot.<param>`,
 `graphics.palettes.color.<slot id>` (sections in Properties / Essential Graphics ▸ Edit).
 The standalone panels use their own ids so both can be visible at once:
@@ -352,9 +356,10 @@ A project can store reusable **graphic styles** (`graphic_styles`: `{id, name, k
 where `kind` is `text` or `shape` and `params` maps a layer property to a value in the
 `graphics.set` shape) and **colour palettes** (`palettes`: `{id, name, colors: [{id, name, color}]}`).
 A style captures appearance, typography, corner styling and opacity/scale/rotation (not text,
-name, position or pinning) and applies to a layer of the same kind; applying it is one undo step
-and clears palette links on the colour properties it sets. A layer colour parameter can link to
-a palette slot (stored in the layer's `paletteLinks` map); editing the palette (`graphics.palettes.save`)
+name, position or pinning) and applies to a layer of the same kind; applying it to one or several
+selected layers is one undo step and clears palette links on the colour properties it sets. A
+layer colour parameter can link to a palette slot (stored in the layer's `paletteLinks` map),
+and several selected layers can be linked in one undo step; editing the palette (`graphics.palettes.save`)
 or creating one from a layer (`graphics.palettes.fromLayer`) updates every linked layer across all
 sequences and source graphics in the same undo step. Removing a palette or unlinking a property
 leaves the layer's current colours. Both project fields are optional; older builds ignore them.
@@ -362,6 +367,6 @@ leaves the layer's current colours. Both project fields are optional; older buil
 ## Not yet
 
 Mask-with-text, per-layer blend modes, Bézier curves in the pen tool (paths are polygons) and
-media layers inside graphics. Preset authoring and editing in the UI (the `.fcgt` file and
-`graphics.template.export` define presets; the UI applies and resets them), and applying a style
-to several selected layers at once.
+media layers inside graphics. Presets can be saved and updated on a placed graphic in Template
+Properties, but there is no preset-delete control or template-wide preset editor for all future
+placements yet (edit the `.fcgt` file or re-export to change the template itself).
