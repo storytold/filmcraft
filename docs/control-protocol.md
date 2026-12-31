@@ -102,7 +102,9 @@ milliseconds; `droppedFrames`, target slots missed behind the cadence; `overload
 work exceeds the budget), the last take (`last`) and the recent finished takes newest first
 (`recent`, at most 8). Each take reports `path`, `frames`, `width`, `height`, `fps`, `duration`
 (ticks), `item`, `sequence`, `clip`, `audio`, `events` and the `settings` it was recorded with;
-answers do not claim features that could not start. `capture.shortcuts` / `.get`
+answers do not claim features that could not start. `capture.panel` reads or saves the Capture
+panel layout (`leftWidth`, `inspectorWidth`, `leftCollapsed`, `inspectorCollapsed`; widths in
+points, 0 uses the default share). `capture.shortcuts` / `.get`
 save the system-wide start/pauseResume/stop/discard chords. `capture.recoveries` (`dir`) lists
 interrupted takes from their recovery manifests (`partial` and `partialFrames` report an open
 segment) and `capture.recover` (`manifest`, `discard`) imports their complete segments and rebuilds

@@ -22,7 +22,9 @@
 //! `capture.layer.down.<id>`, `capture.layer.remove.<id>`, `capture.elapsed`, `capture.error`,
 //! `capture.tab.capture|layer|audio|advanced|take|cursor`,
 //! `capture.section.source|output|audio|camera|timeline|layer|cursorEffects|encoding|assist|shortcuts|presets`,
-//! `capture.review.section.trim|overlays|layout|audio`.
+//! `capture.review.section.trim|overlays|layout|audio`,
+//! `capture.left.toggle`, `capture.inspector.toggle`,
+//! `capture.left.splitter`, `capture.inspector.splitter`.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -46,11 +48,44 @@ use craft::ui::sections::Section;
 use craft::ui::style::{GlyphRole, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use filmcraft_engine::capture::{CaptureScene, LayerSource, LayerTransform, Region, SceneLayer};
 
 use crate::FilmcraftApp;
+
+/// The Capture panel's remembered layout: column widths in points (0 uses the default share) and
+/// whether the scenes/layers column or the inspector is collapsed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CaptureUi {
+    pub left_width: f32,
+    pub inspector_width: f32,
+    pub left_collapsed: bool,
+    pub inspector_collapsed: bool,
+}
+
+impl CaptureUi {
+    pub fn from_prefs(panel: &filmcraft_engine::capture::CapturePanelPrefs) -> Self {
+        let width = |w: f32| if w.is_finite() { w.clamp(0.0, 4096.0) } else { 0.0 };
+        Self {
+            left_width: width(panel.left_width),
+            inspector_width: width(panel.inspector_width),
+            left_collapsed: panel.left_collapsed,
+            inspector_collapsed: panel.inspector_collapsed,
+        }
+    }
+
+    pub fn to_prefs(&self) -> filmcraft_engine::capture::CapturePanelPrefs {
+        filmcraft_engine::capture::CapturePanelPrefs {
+            left_width: self.left_width,
+            inspector_width: self.inspector_width,
+            left_collapsed: self.left_collapsed,
+            inspector_collapsed: self.inspector_collapsed,
+        }
+    }
+}
 
 /// The preview picture's cache, kept on the UI thread: the last texture, when it was grabbed,
 /// the last reason no picture could be grabbed and the region-selection drag.
@@ -284,6 +319,176 @@ fn next_gain(g: f32) -> f32 {
     steps.iter().copied().find(|s| *s > g + 0.001).unwrap_or(0.0)
 }
 
+/// Minimum width of the scenes/layers column and the inspector, and of the preview between them.
+const CAPTURE_LEFT_MIN: f32 = 160.0;
+const CAPTURE_RIGHT_MIN: f32 = 260.0;
+const CAPTURE_CENTER_MIN: f32 = 320.0;
+/// Width of the draggable splitter target on each side of a column boundary.
+const CAPTURE_SPLITTER_HIT: f32 = 8.0;
+
+/// The widths of the Capture panel's columns for the available width, clamped so the preview keeps
+/// room and the two side columns stay usable on narrow windows.
+struct CaptureColumns {
+    left: f32,
+    right: f32,
+    min_left: f32,
+    min_right: f32,
+    min_center: f32,
+}
+
+fn capture_columns(total: f32, layout: &CaptureUi) -> CaptureColumns {
+    let total = total.max(1.0);
+    let min_left = CAPTURE_LEFT_MIN.min(total * 0.25);
+    let min_right = CAPTURE_RIGHT_MIN.min(total * 0.35);
+    let min_center = CAPTURE_CENTER_MIN.min(total * 0.4);
+    let left_open = !layout.left_collapsed;
+    let right_open = !layout.inspector_collapsed;
+    let mut left = if left_open { if layout.left_width > 0.0 { layout.left_width } else { total * 0.25 } } else { 0.0 };
+    let mut right = if right_open { if layout.inspector_width > 0.0 { layout.inspector_width } else { (total - left).max(0.0) * 0.33 } } else { 0.0 };
+    if left_open {
+        let max_left = if right_open { (total - min_right - min_center).max(min_left) } else { (total - min_center).max(min_left) };
+        left = left.clamp(min_left, max_left);
+    }
+    if right_open {
+        let max_right = if left_open { (total - left - min_center).max(min_right) } else { (total - min_center).max(min_right) };
+        right = right.clamp(min_right, max_right);
+    }
+    if left_open && right_open && left + right > total - min_center {
+        let excess = left + right - (total - min_center).max(0.0);
+        let cut_right = excess.min((right - min_right).max(0.0));
+        right -= cut_right;
+        left = (left - (excess - cut_right)).max(min_left);
+    }
+    CaptureColumns { left: left.min(total), right: right.min(total), min_left, min_right, min_center }
+}
+
+fn persist_capture_panel(app: &mut FilmcraftApp) {
+    let panel = app.ui.capture.to_prefs();
+    let _ = run(
+        app,
+        "capture.panel",
+        json!({
+            "leftWidth": panel.left_width,
+            "inspectorWidth": panel.inspector_width,
+            "leftCollapsed": panel.left_collapsed,
+            "inspectorCollapsed": panel.inspector_collapsed,
+        }),
+    );
+}
+
+fn capture_panel_toggle(ui: &mut Ui, automation_key: &str, label: String, icon: &'static str) -> bool {
+    IconButton::new(IconSpec::svg(IconId::new(icon)))
+        .label(label.clone())
+        .tooltip(label)
+        .glyphs(GlyphRole::Tool)
+        .size(ControlSize::Sm)
+        .automation_key(automation_key)
+        .show(ui)
+        .clicked()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureSplitter {
+    Left,
+    Inspector,
+}
+
+/// Handles a draggable boundary between two Capture columns (drag, double-click to reset, or arrow
+/// keys when focused). Returns whether the layout changed in a way worth saving.
+fn capture_splitter(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect, x: f32, side: CaptureSplitter, columns: &CaptureColumns) -> bool {
+    let hit = Rect::from_min_max(pos2(x - CAPTURE_SPLITTER_HIT * 0.5, rect.min.y), pos2(x + CAPTURE_SPLITTER_HIT * 0.5, rect.max.y));
+    let (key, label) = match side {
+        CaptureSplitter::Left => ("capture.left.splitter", tl!("Resize scenes and layers")),
+        CaptureSplitter::Inspector => ("capture.inspector.splitter", tl!("Resize inspector")),
+    };
+    let id = ui.make_persistent_id(("capture.splitter", key));
+    let resp = ui.interact(hit, id, Sense::click_and_drag());
+    crate::automation::access_widget(&resp, key, label);
+    let env = Env::of(ui);
+    let tokens = env.tokens.tokens();
+    let active = resp.hovered() || resp.dragged() || resp.has_focus();
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let color = if active { egui_color(tokens.color.accent.solid) } else { egui_color(tokens.color.line.divider) };
+    ui.painter().vline(x, rect.y_range(), egui::Stroke::new(if active { 2.0 } else { 1.0 }, color));
+    let total = rect.width();
+    let mut persist = false;
+    let left_open = !app.ui.capture.left_collapsed;
+    let right_open = !app.ui.capture.inspector_collapsed;
+    let left_now = columns.left;
+    let right_now = columns.right;
+    if resp.double_clicked() {
+        match side {
+            CaptureSplitter::Left => app.ui.capture.left_width = 0.0,
+            CaptureSplitter::Inspector => app.ui.capture.inspector_width = 0.0,
+        }
+        persist = true;
+    } else if resp.dragged()
+        && let Some(pointer) = resp.interact_pointer_pos()
+    {
+        let next = match side {
+            CaptureSplitter::Left => {
+                let max = if right_open {
+                    (total - right_now - columns.min_center).max(columns.min_left)
+                } else {
+                    (total - columns.min_center).max(columns.min_left)
+                };
+                (pointer.x - rect.min.x).clamp(columns.min_left, max)
+            }
+            CaptureSplitter::Inspector => {
+                let max = if left_open {
+                    (total - left_now - columns.min_center).max(columns.min_right)
+                } else {
+                    (total - columns.min_center).max(columns.min_right)
+                };
+                (rect.max.x - pointer.x).clamp(columns.min_right, max)
+            }
+        };
+        match side {
+            CaptureSplitter::Left => app.ui.capture.left_width = next,
+            CaptureSplitter::Inspector => app.ui.capture.inspector_width = next,
+        }
+    }
+    if resp.drag_stopped() {
+        persist = true;
+    }
+    if resp.has_focus() && !resp.dragged() {
+        let step = if ui.input(|i| i.modifiers.shift) { 32.0 } else { 8.0 };
+        let left_key = ui.input(|i| i.key_pressed(egui::Key::ArrowLeft));
+        let right_key = ui.input(|i| i.key_pressed(egui::Key::ArrowRight));
+        if ui.input(|i| i.key_pressed(egui::Key::Home)) {
+            match side {
+                CaptureSplitter::Left => app.ui.capture.left_width = 0.0,
+                CaptureSplitter::Inspector => app.ui.capture.inspector_width = 0.0,
+            }
+            persist = true;
+        } else if left_key || right_key {
+            let direction = if right_key { 1.0 } else { -1.0 };
+            match side {
+                CaptureSplitter::Left => {
+                    let max = if right_open {
+                        (total - right_now - columns.min_center).max(columns.min_left)
+                    } else {
+                        (total - columns.min_center).max(columns.min_left)
+                    };
+                    app.ui.capture.left_width = (left_now + direction * step).clamp(columns.min_left, max);
+                }
+                CaptureSplitter::Inspector => {
+                    let max = if left_open {
+                        (total - left_now - columns.min_center).max(columns.min_right)
+                    } else {
+                        (total - columns.min_center).max(columns.min_right)
+                    };
+                    app.ui.capture.inspector_width = (right_now - direction * step).clamp(columns.min_right, max);
+                }
+            }
+            persist = true;
+        }
+    }
+    persist
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
     // Keep the preview, timer and countdown live while the Capture panel is visible.
     ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -300,33 +505,60 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
     let settings = app.session.capture.settings.clone();
     let active_scene = app.session.capture.active_scene();
 
-    let (left, rest) = rect.split_left_right_at_fraction(0.25);
-    let (center, right) = rest.split_left_right_at_fraction(0.67);
+    let columns = capture_columns(rect.width(), &app.ui.capture);
+    let left_w = columns.left;
+    let right_w = columns.right;
+    let left = Rect::from_min_max(rect.min, pos2(rect.min.x + left_w, rect.max.y));
+    let right = Rect::from_min_max(pos2(rect.max.x - right_w, rect.min.y), rect.max);
+    let center = Rect::from_min_max(pos2(rect.min.x + left_w, rect.min.y), pos2(rect.max.x - right_w, rect.max.y));
     let border = egui_color(Env::of(ui).tokens.tokens().color.line.divider);
-    ui.painter().vline(left.max.x, rect.y_range(), egui::Stroke::new(1.0, border));
-    ui.painter().vline(center.max.x, rect.y_range(), egui::Stroke::new(1.0, border));
+    if left_w > 0.0 {
+        ui.painter().vline(left.max.x, rect.y_range(), egui::Stroke::new(1.0, border));
+    }
+    if right_w > 0.0 {
+        ui.painter().vline(right.min.x, rect.y_range(), egui::Stroke::new(1.0, border));
+    }
+    let mut panel_changed = false;
 
-    Stack::new().fill().pad(Pad::Regular).show_at(ui, left, |ui, _| {
-        egui::ScrollArea::vertical().id_salt("capture.left").auto_shrink([false, false]).show(ui, |ui| {
-            left_panel(app, ui, &status);
+    if left_w > 0.0 {
+        Stack::new().fill().pad(Pad::Regular).show_at(ui, left, |ui, _| {
+            egui::ScrollArea::vertical().id_salt("capture.left").auto_shrink([false, false]).show(ui, |ui| {
+                left_panel(app, ui, &status);
+            });
         });
-    });
+    }
 
     Stack::new().fill().pad(Pad::Regular).show_at(ui, center, |ui, _| {
         Row::new().fill_width().align(craft::ui::layout::RowAlign::SpaceBetween).show(ui, |ui, _| {
-            Text::new(tl!("Capture preview")).role(TypeRole::Heading).show(ui);
-            if recording {
-                let (badge, tone) = if phase == "countdown" {
-                    (tlf!("Starting in {seconds}…", seconds = countdown), Tone::Warn)
-                } else if paused {
-                    (tl!("Paused").to_string(), Tone::Warn)
+            Row::new().show(ui, |ui, _| {
+                let left_label = if app.ui.capture.left_collapsed { tl!("Show scenes and layers") } else { tl!("Hide scenes and layers") }.to_string();
+                let left_icon = if app.ui.capture.left_collapsed { "chevron_right" } else { "chevron_left" };
+                if capture_panel_toggle(ui, "capture.left.toggle", left_label, left_icon) {
+                    app.ui.capture.left_collapsed = !app.ui.capture.left_collapsed;
+                    panel_changed = true;
+                }
+                Text::new(tl!("Capture preview")).role(TypeRole::Heading).show(ui);
+            });
+            Row::new().show(ui, |ui, _| {
+                if recording {
+                    let (badge, tone) = if phase == "countdown" {
+                        (tlf!("Starting in {seconds}…", seconds = countdown), Tone::Warn)
+                    } else if paused {
+                        (tl!("Paused").to_string(), Tone::Warn)
+                    } else {
+                        (tl!("Recording").to_string(), Tone::Bad)
+                    };
+                    Text::new(badge).role(TypeRole::Heading).tone(tone).automation_key("capture.state").show(ui);
                 } else {
-                    (tl!("Recording").to_string(), Tone::Bad)
-                };
-                Text::new(badge).role(TypeRole::Heading).tone(tone).automation_key("capture.state").show(ui);
-            } else {
-                Text::new(tl!("Ready")).shade(Shade::Muted).automation_key("capture.state").show(ui);
-            }
+                    Text::new(tl!("Ready")).shade(Shade::Muted).automation_key("capture.state").show(ui);
+                }
+                let inspector_label = if app.ui.capture.inspector_collapsed { tl!("Show inspector") } else { tl!("Hide inspector") }.to_string();
+                let inspector_icon = if app.ui.capture.inspector_collapsed { "chevron_left" } else { "chevron_right" };
+                if capture_panel_toggle(ui, "capture.inspector.toggle", inspector_label, inspector_icon) {
+                    app.ui.capture.inspector_collapsed = !app.ui.capture.inspector_collapsed;
+                    panel_changed = true;
+                }
+            });
         });
         Stack::new().surface(SurfaceKind::Panel).pad(Pad::Control).fill_width().show(ui, |ui, _| {
             transport_bar(app, ui, &status);
@@ -361,28 +593,40 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
         }
     });
 
-    Stack::new().fill().pad(Pad::Regular).show_at(ui, right, |ui, _| {
-        if recording {
-            recording_panel(app, ui);
-            return;
-        }
-        inspector_tabs(app, ui);
-        Divider::horizontal().show(ui);
-        let tab = INSPECTOR_TAB.with(|c| *c.borrow());
-        match tab {
-            InspectorTab::Setup => {
-                egui::ScrollArea::vertical().id_salt("capture.setup").auto_shrink([false, false]).show(ui, |ui| {
-                    setup_inspector(app, ui, &settings, recording, &levels);
-                });
+    if right_w > 0.0 {
+        Stack::new().fill().pad(Pad::Regular).show_at(ui, right, |ui, _| {
+            if recording {
+                recording_panel(app, ui);
+                return;
             }
-            InspectorTab::Take => take_tab(app, ui, recording),
-            InspectorTab::Cursor => {
-                egui::ScrollArea::vertical().id_salt("capture.cursor").auto_shrink([false, false]).show(ui, |ui| {
-                    cursor_tab(app, ui, recording);
-                });
+            inspector_tabs(app, ui);
+            Divider::horizontal().show(ui);
+            let tab = INSPECTOR_TAB.with(|c| *c.borrow());
+            match tab {
+                InspectorTab::Setup => {
+                    egui::ScrollArea::vertical().id_salt("capture.setup").auto_shrink([false, false]).show(ui, |ui| {
+                        setup_inspector(app, ui, &settings, recording, &levels);
+                    });
+                }
+                InspectorTab::Take => take_tab(app, ui, recording),
+                InspectorTab::Cursor => {
+                    egui::ScrollArea::vertical().id_salt("capture.cursor").auto_shrink([false, false]).show(ui, |ui| {
+                        cursor_tab(app, ui, recording);
+                    });
+                }
             }
-        }
-    });
+        });
+    }
+
+    if left_w > 0.0 && capture_splitter(app, ui, rect, left.max.x, CaptureSplitter::Left, &columns) {
+        panel_changed = true;
+    }
+    if right_w > 0.0 && capture_splitter(app, ui, rect, right.min.x, CaptureSplitter::Inspector, &columns) {
+        panel_changed = true;
+    }
+    if panel_changed {
+        persist_capture_panel(app);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

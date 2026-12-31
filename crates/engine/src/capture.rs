@@ -10,6 +10,7 @@
 //! | `capture.pause` / `capture.resume` | hold or continue an active recording |
 //! | `capture.stop` | stop, write the movie, import it and (when automatic sequence is on) open a sequence with the recording on its first video track |
 //! | `capture.status` | what is recording now, its frame count and error, and the last finished take |
+//! | `capture.panel` | get / set the panel layout (column widths and collapsed sides) |
 //!
 //! The OS screen is not read from the engine layer: a host installs a [`CaptureBackend`] (the
 //! desktop app installs macOS's CoreGraphics capture) and the engine only drives it from the
@@ -691,6 +692,17 @@ pub struct CapturePreset {
     pub settings: Settings,
 }
 
+/// Capture panel layout saved with the capture preferences: column widths in points (0 uses the
+/// default share) and whether the scenes/layers column or the inspector is collapsed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CapturePanelPrefs {
+    pub left_width: f32,
+    pub inspector_width: f32,
+    pub left_collapsed: bool,
+    pub inspector_collapsed: bool,
+}
+
 /// Capture preferences saved beside the other preference sections.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -707,6 +719,9 @@ pub struct CapturePrefs {
     /// User capture layout templates (the built-in ones live in code).
     #[serde(default)]
     pub layouts: Vec<CaptureLayout>,
+    /// Capture panel layout: remembered column widths and collapsed sides.
+    #[serde(default)]
+    pub panel: CapturePanelPrefs,
 }
 
 const MAX_CAPTURE_PRESETS: usize = 32;
@@ -5173,6 +5188,37 @@ fn shortcuts_get(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(shortcuts_json(&s.prefs.capture))
 }
 
+fn panel_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut panel = s.prefs.capture.panel.clone();
+    let width = |key: &str, value: &mut f32| -> Result<()> {
+        if let Some(v) = p.get(key) {
+            let n = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| bad("capture.panel", format!("`{key}` must be a finite number")))?;
+            *value = (n as f32).clamp(0.0, 4096.0);
+        }
+        Ok(())
+    };
+    width("leftWidth", &mut panel.left_width)?;
+    width("inspectorWidth", &mut panel.inspector_width)?;
+    if let Some(v) = p.get("leftCollapsed") {
+        panel.left_collapsed = v.as_bool().ok_or_else(|| bad("capture.panel", "`leftCollapsed` must be a boolean"))?;
+    }
+    if let Some(v) = p.get("inspectorCollapsed") {
+        panel.inspector_collapsed = v.as_bool().ok_or_else(|| bad("capture.panel", "`inspectorCollapsed` must be a boolean"))?;
+    }
+    if panel != s.prefs.capture.panel {
+        let mut all = s.prefs.clone();
+        all.capture.panel = panel;
+        s.set_prefs(all).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+    }
+    let panel = &s.prefs.capture.panel;
+    Ok(json!({
+        "leftWidth": panel.left_width,
+        "inspectorWidth": panel.inspector_width,
+        "leftCollapsed": panel.left_collapsed,
+        "inspectorCollapsed": panel.inspector_collapsed,
+    }))
+}
+
 fn status_cmd(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(s.capture.status_value())
 }
@@ -7629,6 +7675,14 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("capture.shortcuts.get", "Get Capture Shortcuts", "{}", always, shortcuts_get, false),
+        spec(
+            "capture.panel",
+            "Capture Panel Layout",
+            r#"{"leftWidth":n?,"inspectorWidth":n?,"leftCollapsed":bool?,"inspectorCollapsed":bool?}"#,
+            always,
+            panel_cmd,
+            true,
+        ),
         spec("capture.recoveries", "List Interrupted Captures", r#"{"dir":str?}"#, always, recoveries_cmd, false),
         spec("capture.recovery.inspect", "Inspect Interrupted Capture", r#"{"manifest":str}"#, always, recovery_inspect_cmd, false),
         spec(

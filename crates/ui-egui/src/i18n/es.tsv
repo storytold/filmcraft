@@ -3870,6 +3870,14 @@
 	Reduce noise	Reducir ruido
 	Normalize levels	Normalizar niveles
 	Duck music under capture	Bajar la música bajo la captura
+
+# Capture panel layout
+	Hide scenes and layers	Ocultar escenas y capas
+	Show scenes and layers	Mostrar escenas y capas
+	Hide inspector	Ocultar el inspector
+	Show inspector	Mostrar el inspector
+	Resize scenes and layers	Cambiar el tamaño de escenas y capas
+	Resize inspector	Cambiar el tamaño del inspector
 	Premiere Pro Project	Proyecto de Premiere Pro
 	Selection as Premiere Project…	Selección como proyecto de Premiere…
 	Opened Premiere Pro project; not everything was imported: {notes}	Proyecto de Premiere abierto; no se importó todo: {notes}

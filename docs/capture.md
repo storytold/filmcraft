@@ -112,7 +112,14 @@ GPU compositor and encoder session for the next segment. The GPU path needs the 
 
 The Capture panel has scenes, layers and recent takes on the left, a live preview with its
 toolbar and the Start / Pause / Resume / Stop / Discard controls in the middle, and the capture
-inspector on the right. The inspector keeps the **Setup** shortcuts (**Capture**, **Layer**,
+inspector on the right. The two vertical dividers are draggable to resize the scenes/layers and
+inspector columns (double-click a divider to restore its default width, or focus it and use the
+left/right arrows, Shift for larger steps, Home to reset; automation ids
+`capture.left.splitter` and `capture.inspector.splitter`). The center heading has
+`capture.left.toggle` and `capture.inspector.toggle` buttons to collapse or reopen the left
+column and the inspector, giving the preview the freed room. The column widths and collapsed
+sides are remembered in the UI state and saved in the capture preferences through
+`capture.panel`. The inspector keeps the **Setup** shortcuts (**Capture**, **Layer**,
 **Audio**, **Advanced**; automation keys `capture.tab.capture`, `capture.tab.layer`,
 `capture.tab.audio`, `capture.tab.advanced`) and the **Review** tabs (**Take**, **Cursor**).
 Setup is one scrolling list of collapsible sections in a logical order: **Source & region**

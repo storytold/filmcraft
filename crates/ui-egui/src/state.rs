@@ -721,6 +721,9 @@ pub struct UiState {
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
+    /// Capture panel layout: column widths and collapsed sides.
+    #[serde(default)]
+    pub capture: crate::panels::capture::CaptureUi,
     /// Text panel: active tab ("Transcript" / "Captions" / "Graphics" / "Search").
     #[serde(default = "captions_tab")]
     pub text_tab: String,
@@ -934,6 +937,7 @@ impl Default for UiState {
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),
+            capture: Default::default(),
             text_tab: captions_tab(),
             script: Default::default(),
             caption_search: String::new(),

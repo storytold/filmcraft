@@ -955,3 +955,60 @@ fn capture_review_keeps_the_filmstrip_preview_and_actions_fixed() {
     assert!(!d.has("capture.take.in"), "collapsing Trim & take hides its fields");
     assert!(d.has("capture.take.trim.apply"), "Apply trim stays in the fixed action bar");
 }
+
+#[test]
+fn capture_panel_columns_resize_collapse_and_remember() {
+    let mut session = Session::default();
+    session.prefs.capture.panel.left_width = 300.0;
+    session.prefs.capture.panel.inspector_width = 380.0;
+    let mut d = Driver::open(session, builder());
+    d.ok("ui.set", json!({"workspace": "Capture"}));
+    d.frames(4);
+    for id in ["capture.left.toggle", "capture.inspector.toggle", "capture.left.splitter", "capture.inspector.splitter"] {
+        assert!(d.has(id), "{id} is on screen");
+    }
+    let state = d.ok("ui.inspect", json!({}));
+    assert_eq!(state["ui"]["capture"]["leftWidth"], json!(300.0), "the saved left width is restored");
+    assert_eq!(state["ui"]["capture"]["inspectorWidth"], json!(380.0), "the saved inspector width is restored");
+
+    // Dragging the left splitter moves the boundary and saves the width.
+    let splitter = d.expect_rect("capture.left.splitter");
+    let (x, y) = (splitter[0] + splitter[2] / 2.0, splitter[1] + splitter[3] / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 100.0, "y": y}, "steps": 8}));
+    d.frames(4);
+    let moved = d.expect_rect("capture.left.splitter");
+    assert!(moved[0] > splitter[0] + 50.0, "the left splitter followed the drag: {} -> {}", splitter[0], moved[0]);
+    let state = d.ok("ui.inspect", json!({}));
+    let width = state["ui"]["capture"]["leftWidth"].as_f64().expect("left width");
+    assert!(width > 350.0, "the dragged left width is remembered: {width}");
+    let panel = d.exec("capture.panel", json!({}));
+    assert_eq!(panel["leftWidth"].as_f64().unwrap() as f32, width as f32, "the width is saved in preferences");
+
+    // Dragging the inspector splitter left widens the inspector.
+    let splitter = d.expect_rect("capture.inspector.splitter");
+    let (x, y) = (splitter[0] + splitter[2] / 2.0, splitter[1] + splitter[3] / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x - 80.0, "y": y}, "steps": 8}));
+    d.frames(4);
+    let state = d.ok("ui.inspect", json!({}));
+    assert!(state["ui"]["capture"]["inspectorWidth"].as_f64().unwrap() > 400.0, "the inspector width grew: {state}");
+
+    // Collapsing the left column hides it and its splitter, and the toggle reopens it.
+    d.click("capture.left.toggle");
+    d.frames(3);
+    assert!(!d.has("capture.left.splitter"), "the left splitter hides when the left column is collapsed");
+    assert!(!d.has("capture.scene.add"), "the scenes panel hides when the left column is collapsed");
+    assert_eq!(d.exec("capture.panel", json!({}))["leftCollapsed"], json!(true));
+    d.click("capture.left.toggle");
+    d.frames(3);
+    assert!(d.has("capture.left.splitter"), "the left column reopens");
+
+    // Collapsing the inspector hides the tabs, keeps the toggle reachable, and reopens them.
+    d.click("capture.inspector.toggle");
+    d.frames(3);
+    assert!(!d.has("capture.tab.capture"), "the inspector tabs hide when the inspector is collapsed");
+    assert!(d.has("capture.inspector.toggle"), "the toggle stays reachable to reopen the inspector");
+    assert_eq!(d.exec("capture.panel", json!({}))["inspectorCollapsed"], json!(true));
+    d.click("capture.inspector.toggle");
+    d.frames(3);
+    assert!(d.has("capture.tab.capture"), "the inspector reopens");
+}
