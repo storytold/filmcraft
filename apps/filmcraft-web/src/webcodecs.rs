@@ -3,13 +3,14 @@
 //! WebCodecs decodes asynchronously, and our [`VideoDecoder`] trait is synchronous, so the
 //! WebCodecs path plugs in one level up, as a media source: [`reader_opener`] (registered ahead of
 //! the built-in openers with `filmcraft_codecs::register_reader_opener`) opens H.264, HEVC, VP9 and
-//! AV1 MP4/MOV files as a [`WcSource`]. Its audio and media info come from our own
-//! [`filmcraft_codecs::Mp4Source`]; its video frames from a browser `VideoDecoder`:
+//! AV1 MP4/MOV files as a [`WcSource`]. Its audio, its media info and the video samples it decodes
+//! come from our own [`filmcraft_codecs::Mp4Source`]; its video frames from a browser `VideoDecoder`:
 //!
 //! - A frame request finds the frame in the decoded-frame cache, or (re)starts a decode session at
-//!   the sample's sync sample, feeds samples up to a little past it (read through the Blob chunk
-//!   cache), marks the request [`filmcraft_media::pending`] and returns; the frame server retries
-//!   the job on a later frame, when the decoder's output callback has delivered the picture.
+//!   the sync sample our own decoder starts at for it, feeds samples up to a little past it (read
+//!   through the Blob chunk cache), marks the request [`filmcraft_media::pending`] and returns; the
+//!   frame server retries the job on a later frame, when the decoder's output callback has
+//!   delivered the picture.
 //! - A session that has not delivered the frame it was started for is not restarted by other
 //!   requests (thumbnails and the monitor would otherwise keep resetting each other).
 //! - Native YUV planes feed the desktop frame/compositor contract. Unsupported browser formats or geometry use Canvas RGBA.
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_codecs::MAX_SAMPLE_BYTES;
 use filmcraft_frame::{AudioBuffer, VideoFrame};
-use filmcraft_isobmff::{CodecConfig, Mp4File};
+use filmcraft_isobmff::CodecConfig;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedReader, SharedSource};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -212,38 +213,19 @@ pub fn stats() -> serde_json::Value {
     json!({"sources": SOURCES.with(Cell::get), "framesDecoded": DECODED.with(Cell::get), "fallbacks": FALLBACKS.with(Cell::get), "sessions": sessions,"transfers":transfers})
 }
 
-/// A [`SharedReader`] as the demuxer's byte source.
-struct ReaderSrc(SharedReader);
-
-impl filmcraft_isobmff::ByteSource for ReaderSrc {
-    fn len(&self) -> u64 {
-        self.0.len()
-    }
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_at(offset, buf)
-    }
-}
-
 /// MP4/MOV with a WebCodecs-decodable video track → [`WcSource`].
 pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<Result<SharedSource, MediaError>> {
     if !filmcraft_codecs::mp4::sniff(head) {
         return None;
     }
     let inner = match filmcraft_codecs::Mp4Source::open_reader(name, reader.clone()) {
-        Ok(s) => s,
+        Ok(s) => Arc::new(s),
         Err(e) => return Some(Err(e.into())),
     };
-    // the track Mp4Source plays: it passes over one the file was cut short of
-    let played = inner.video_track();
-    let inner: SharedSource = Arc::new(inner);
-    let file = match filmcraft_isobmff::open(ReaderSrc(reader.clone())) {
-        Ok(f) => f,
-        Err(_) => return Some(Ok(inner)),
-    };
-    let Some(track) = played else { return Some(Ok(inner)) };
-    // the description the samples name for their decoder, as Mp4Source makes its decoder from —
+    let Some(video) = inner.played_video() else { return Some(Ok(inner)) };
+    // the description the samples name for their decoder, as `Mp4Source` makes its decoder from —
     // not necessarily the first in the file
-    let Some(entry) = file.tracks.get(track).and_then(|t| t.decoded_entry()) else { return Some(Ok(inner)) };
+    let Some(entry) = video.description() else { return Some(Ok(inner)) };
     let fourcc = entry.format.to_string();
     let Some((family, codec, description)) = codec_string(&entry.codec, &fourcc) else { return Some(Ok(inner)) };
     if !SUPPORTED.with(|s| s.borrow().contains(&family)) {
@@ -251,7 +233,7 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     }
     let info = inner.info().clone();
     // the decoder wants the coded size; `info` reports the display size after the track's rotation
-    let rotation = file.tracks[track].display_rotation().unwrap_or(0);
+    let rotation = video.rotation();
     let (w, h) = info.video.as_ref().map(|v| if rotation % 2 == 1 { (v.height, v.width) } else { (v.width, v.height) }).unwrap_or((0, 0));
     let id = NEXT_ID.with(|n| {
         let id = n.get();
@@ -266,8 +248,6 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
         inner,
         info,
         reader: reader.clone(),
-        file,
-        track,
         id,
         config: Config { codec, description, width: w, height: h, rotation, color, par },
         state: Mutex::new(Cache::default()),
@@ -473,11 +453,10 @@ impl Drop for Session {
 
 /// An MP4/MOV source whose video is decoded by the browser.
 pub struct WcSource {
-    inner: SharedSource,
+    /// Says which samples to decode, and decodes them itself once the browser's decoder failed.
+    inner: Arc<filmcraft_codecs::Mp4Source>,
     info: MediaInfo,
     reader: SharedReader,
-    file: Mp4File,
-    track: usize,
     id: u32,
     config: Config,
     state: Mutex<Cache>,
@@ -495,8 +474,10 @@ enum Drive {
 impl WcSource {
     /// Make progress towards sample `i` (presentation `want`).
     fn drive(&self, i: usize, want: i64) -> Drive {
-        let t = &self.file.tracks[self.track];
-        let n = t.samples.len();
+        let Some(t) = self.inner.played_video() else { return Drive::Failed };
+        // only the samples the file holds: feeding stops, and the decoder is flushed, where a file
+        // cut short ends
+        let n = t.sample_count();
         SESSIONS.with(|ss| {
             let mut ss = ss.borrow_mut();
             let s = match ss.entry(self.id) {
@@ -515,10 +496,8 @@ impl WcSource {
             if s.flushing.get() {
                 return Drive::Waiting;
             }
-            let key = t.sync_sample_before(i);
-            // The session reaches the frame by feeding on: it has not output it yet (a frame it
-            // already output but the cache dropped needs a restart).
-            let covers = !s.needs_key && s.start <= i && key <= s.next && (i >= s.next || want > s.out_max.get());
+            // A frame it already output but the cache dropped needs a restart too.
+            let covers = !s.needs_key && t.reaches(s.start..s.next, s.out_max.get(), i);
             if !covers {
                 // Don't interrupt a session that is still working towards its own frame, unless it
                 // has gone quiet for STALE_MS (a copyTo that never settles must not wedge it).
@@ -537,8 +516,8 @@ impl WcSource {
                     }
                 }
                 s.out.borrow_mut().clear();
-                s.start = key;
-                s.next = key;
+                s.start = t.sync_before(i);
+                s.next = s.start;
                 s.needs_key = false;
                 s.target = want;
                 s.out_max.set(i64::MIN);
@@ -548,7 +527,7 @@ impl WcSource {
             }
             let upto = (i + LOOKAHEAD).min(n - 1);
             while s.next <= upto && s.queue().saturating_add(s.copying.get()) < MAX_QUEUE {
-                let smp = &t.samples[s.next];
+                let Some(smp) = t.sample(s.next) else { return Drive::Failed };
                 // the sample table is the file's claim: check it against the bytes that exist first
                 let size = match sample_len(smp.offset, smp.size, self.reader.len()) {
                     Ok(n) => n,
@@ -595,12 +574,18 @@ impl WcSource {
 
     /// Move decoded pictures into the cache.
     fn collect(&self, c: &mut Cache, want: i64) {
-        let out = SESSIONS.with(|ss| {
+        let (start, out) = SESSIONS.with(|ss| {
             let ss = ss.borrow();
-            let Some(s) = ss.get(&self.id) else { return Vec::new() };
-            std::mem::take(&mut *s.out.borrow_mut())
+            let Some(s) = ss.get(&self.id) else { return (0, Vec::new()) };
+            (s.start, std::mem::take(&mut *s.out.borrow_mut()))
         });
+        let video = self.inner.played_video();
         for (pts, f) in out {
+            // in the cache, a damaged picture would answer the next request for it, in place of a
+            // session that starts early enough to decode it
+            if video.as_ref().is_some_and(|t| !t.decodes_whole(start, pts)) {
+                continue;
+            }
             let f = if self.config.rotation != 0 { f.rotated(self.config.rotation) } else { f };
             c.frames.insert(pts, Arc::new(f));
         }
@@ -640,12 +625,15 @@ impl MediaSource for WcSource {
             drop(c);
             return self.inner.video_frame(req);
         }
-        let t = &self.file.tracks[self.track];
-        let n = t.samples.len();
-        // nearest, as `Mp4Source` looks frames up (sample times are rounded to the timescale)
-        let target = req.time.max(Tick::ZERO).to_rational_round(1, t.timescale.max(1) as i64);
-        let i = t.sample_at_presentation_time(target).unwrap_or(n - 1).min(n - 1);
-        let want = t.samples[i].pts;
+        // the sample our own decoder would show at this time
+        let Some((i, want)) = self.inner.played_video().and_then(|t| {
+            let n = t.sample_count();
+            let i = t.sample_at(req.time.max(Tick::ZERO)).unwrap_or(n - 1).min(n - 1);
+            t.sample(i).map(|smp| (i, smp.pts))
+        }) else {
+            drop(c);
+            return self.inner.video_frame(req);
+        };
         self.collect(&mut c, want);
         if let Some(f) = c.frames.get(&want) {
             return Ok(f.clone());

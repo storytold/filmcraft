@@ -183,8 +183,8 @@ fn a_file_cut_before_the_part_it_plays_fails_to_open() {
 }
 
 /// A file cut short can lose every picture of its first video track and hold the next one's. The
-/// source plays the next one, and names it, so that a reader that decodes the file's video itself
-/// (the browser's) decodes the same track.
+/// source plays the next one, and names that one's samples to a caller that decodes the video
+/// itself (the browser's decoder).
 #[test]
 fn a_cut_file_plays_and_names_the_first_video_track_it_holds_pictures_of() {
     let frame = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
@@ -197,9 +197,16 @@ fn a_cut_file_plays_and_names_the_first_video_track_it_holds_pictures_of() {
     let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
     let open = |bytes: &[u8]| Mp4Source::open("two.mov", bytes.into()).expect("open");
     let source = open(&whole);
-    assert_eq!(source.video_track(), Some(0), "the whole file");
-    let cut = open(&whole[..source.file.tracks[0].samples[0].offset as usize + 1]);
-    assert_eq!(cut.video_track(), Some(1), "cut inside the first track's only picture");
+    let v = source.played_video().expect("the whole file has a video track to play");
+    let whole_shown = v.sample(v.sample_at(Tick::ZERO).expect("a picture at the start")).expect("a sample the view counts");
+    assert_eq!(whole_shown.offset, source.file.tracks[lost].samples[0].offset, "the whole file plays its first video track");
+    // cut inside the first track's only picture
+    let cut_end = source.file.tracks[lost].samples[0].offset as usize + 1;
+    let cut = open(&whole[..cut_end]);
+    let v = cut.played_video().expect("the cut file has a video track to play");
+    let smp = v.sample(v.sample_at(Tick::ZERO).expect("a picture at the start")).expect("a sample the view counts");
+    assert_eq!(smp.offset, cut.file.tracks[held].samples[0].offset, "plays the next track, the one whose pictures it holds");
+    assert!(smp.offset + u64::from(smp.size) <= u64::try_from(cut_end).expect("a file that fits in memory"), "the sample the view names is one the file holds");
     cut.video_frame(FrameRequest::full(Tick::ZERO)).expect("the second track's picture");
 }
 
@@ -216,15 +223,38 @@ fn unedited_composition_delay_starts_at_the_first_picture() {
         let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&fr).expect("encode");
         mux.write_sample(t, WriteSample { data: &data, duration: 1, composition_offset: 2, is_sync: true }).expect("sample");
     }
-    let src = Mp4Source::open("delay.mov", mux.finish().expect("finish").into_inner().into()).expect("open");
+    let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
+    let open = |bytes: &[u8]| Mp4Source::open("delay.mov", bytes.into()).expect("open");
+    let src = open(&whole);
     assert_eq!(src.info().duration, Tick::from_rational(4, 1, 25));
-    let luma = |k: i64| {
+    let luma = |src: &Mp4Source, k: i64| {
         let f = src.video_frame(FrameRequest::full(Tick::from_rational(k, 1, 25))).expect("frame");
         let l = f.luma8();
         l.iter().map(|&v| u32::from(v)).sum::<u32>() / l.len().max(1) as u32
     };
-    let seen: Vec<u32> = (0..4).map(luma).collect();
+    let seen: Vec<u32> = (0..4).map(|k| luma(&src, k)).collect();
     assert!(seen.windows(2).all(|w| w[0] < w[1]), "one picture per frame, in order: {seen:?}");
+    // a caller that decodes the samples itself is told the same pictures, not the ones at the
+    // composition times the file records
+    let v = src.played_video().expect("a video track to play");
+    for k in 0..4usize {
+        assert_eq!(v.sample_at(Tick::from_rational(k as i64, 1, 25)), Some(k), "the {k}th picture is the one shown at its frame time");
+        assert_eq!(v.sync_before(k), k, "every picture of this file starts at its own sync sample");
+    }
+    // cut inside the fourth picture: the third shows to the end, and that caller is never told to
+    // read the one the file lost
+    let cut_end = src.file.tracks[0].samples[3].offset as usize + 1;
+    let cut = open(&whole[..cut_end]);
+    assert_eq!(luma(&cut, 3), luma(&cut, 2), "the last picture it holds plays to the end");
+    let v = cut.played_video().expect("the cut file has a video track to play");
+    assert_eq!(v.sample_at(Tick::from_rational(3, 1, 25)), Some(2), "the picture shown at the cut's time");
+    assert!(v.sample_count() < src.file.tracks[0].samples.len(), "the file lost at least one picture");
+    let end = u64::try_from(cut_end).expect("a file that fits in memory");
+    for i in 0..v.sample_count() {
+        let smp = v.sample(i).expect("a sample the view counts");
+        assert!(smp.offset + u64::from(smp.size) <= end, "every counted sample lies inside the file");
+    }
+    assert!(v.sample(v.sample_count()).is_none(), "the view ends where the file does");
 }
 
 /// Overwrite the big-endian u32 `skip` bytes after the first `fourcc` box type.
@@ -271,6 +301,8 @@ fn display_matrix_rotates_frames_and_reported_size() {
     let s = Mp4Source::open("id.mov", rotated_mov([ONE, 0, 0, 0, ONE, 0, 0, 0, W])).expect("open");
     let v = s.info().video.as_ref().expect("video");
     assert_eq!((v.width, v.height), (64, 32));
+    // a caller that decodes the samples itself (a browser's) is told this same turn
+    assert_eq!(s.played_video().expect("a video track to play").rotation(), 0);
     let (w, h, top, bottom) = halves(&s);
     assert_eq!((w, h), (64, 32));
     assert!(top.abs_diff(bottom) < 4);
@@ -279,18 +311,21 @@ fn display_matrix_rotates_frames_and_reported_size() {
     let s = Mp4Source::open("cw.mov", rotated_mov([0, ONE, 0, -ONE, 0, 0, 32 * ONE, 0, W])).expect("open");
     let v = s.info().video.as_ref().expect("video");
     assert_eq!((v.width, v.height), (32, 64));
+    assert_eq!(s.played_video().expect("a video track to play").rotation(), 1);
     let (w, h, top, bottom) = halves(&s);
     assert_eq!((w, h), (32, 64));
     assert!(top > bottom + 100, "top {top} bottom {bottom}");
 
     // 270° clockwise: the left half ends up at the bottom
     let s = Mp4Source::open("ccw.mov", rotated_mov([0, -ONE, 0, ONE, 0, 0, 0, 64 * ONE, W])).expect("open");
+    assert_eq!(s.played_video().expect("a video track to play").rotation(), 3);
     let (w, h, top, bottom) = halves(&s);
     assert_eq!((w, h), (32, 64));
     assert!(bottom > top + 100, "top {top} bottom {bottom}");
 
     // 180°: still landscape
     let s = Mp4Source::open("180.mov", rotated_mov([-ONE, 0, 0, 0, -ONE, 0, 64 * ONE, 32 * ONE, W])).expect("open");
+    assert_eq!(s.played_video().expect("a video track to play").rotation(), 2);
     assert_eq!(s.info().video.as_ref().map(|v| (v.width, v.height)), Some((64, 32)));
 }
 

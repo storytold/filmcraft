@@ -578,6 +578,13 @@ fn a_profile_5_description_no_sample_names_does_not_refuse_a_movie_that_shows() 
     let item = import(&mut s, &write(&dir, "plays-8-4.mov", &bytes)).0;
     let video = properties(&mut s, item);
     assert_eq!(video["dolbyVisionLabel"].as_str(), Some("8.4 (HLG base layer)"), "{video}");
+    // The view a browser's decoder is configured from names the same description: the second one.
+    let src = filmcraft_codecs::Mp4Source::open("plays-8-4.mov", bytes.clone().into()).expect("open");
+    assert_eq!(
+        src.played_video().expect("a video track to play").description().map(|e| e.format.to_string()).as_deref(),
+        Some("hvc1"),
+        "the samples name the second description"
+    );
     // The source reports the description the samples name, and no switch between descriptions.
     let probed = serde_json::to_value(filmcraft_codecs::open_bytes("plays-8-4.mov", bytes.into()).unwrap().info()).unwrap();
     assert_eq!(probed["video"]["dolby_vision"]["profile"], 8, "{probed}");

@@ -202,7 +202,7 @@ pub(crate) fn open_gop_sync(mut i: usize, sync: impl Fn(usize) -> usize, leads: 
 /// `i` is a leading picture of an open GOP (stored after its random-access picture, shown before
 /// it, like the RASL pictures after every HEVC CRA of iPhone video). Those are predicted from the
 /// GOP before, so a decoder starting at their random-access picture leaves them out.
-fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
+pub(crate) fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
     let mut key = s.sync_before(i);
     while key > 0 && s.pts(i) < s.pts(key) {
         key = s.sync_before(key - 1).min(key - 1);
