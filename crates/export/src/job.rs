@@ -751,7 +751,15 @@ impl Exporter {
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, accepts_gpu)) {
+                use filmcraft_text::fonts::hosted::{self, Status};
+                let (batch, fonts) = hosted::for_export(|| timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, accepts_gpu)));
+                if fonts == Status::Loading {
+                    return Ok(Step::Pending);
+                }
+                if fonts == Status::Fallback && !self.warnings.iter().any(|w| w == hosted::FALLBACK_WARNING) {
+                    self.warnings.push(hosted::FALLBACK_WARNING.into());
+                }
+                match batch {
                     Some(frames) => (f, frames),
                     None => return Ok(Step::Pending),
                 }

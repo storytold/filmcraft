@@ -25,7 +25,6 @@ thread_local! {
 // in-flight bytes, and charge each retained collection just once.
 #[derive(Default)]
 struct Downloads {
-    retry: FetchRetry<&'static str>,
     pending: std::collections::VecDeque<(&'static str, [u8; 32])>,
     running: bool,
     retained: usize,
@@ -49,8 +48,11 @@ fn refresh_titles() {
 }
 
 fn load_manifest() {
+    hosted::manifest_pending(true);
     wasm_bindgen_futures::spawn_local(async move {
-        let bytes = match fetch_bytes(MANIFEST, "", FETCH_TIMEOUT_MS).await {
+        let fetched = fetch_bytes(MANIFEST, "", FETCH_TIMEOUT_MS).await;
+        hosted::manifest_pending(false);
+        let bytes = match fetched {
             Ok(bytes) => bytes,
             Err(e) => {
                 log::debug!("Optional font manifest unavailable: {e}");
@@ -69,9 +71,6 @@ fn load_manifest() {
 fn enqueue(path: &'static str, digest: [u8; 32]) {
     let start = HOST.with(|queue| {
         let mut q = queue.borrow_mut();
-        if !q.retry.begin(path, now_secs()) {
-            return false;
-        }
         q.pending.push_back((path, digest));
         !std::mem::replace(&mut q.running, true)
     });
@@ -81,7 +80,17 @@ fn enqueue(path: &'static str, digest: [u8; 32]) {
     wasm_bindgen_futures::spawn_local(async move {
         while let Some((path, digest)) = HOST.with(|q| q.borrow_mut().pending.pop_front()) {
             let sri = format!("sha256-{}", filmcraft_engine::project::gtemplate::base64_encode(&digest));
-            let result = fetch_bytes(path, &sri, FETCH_TIMEOUT_MS).await.and_then(|bytes| {
+            // Retry a transport failure once even if a cached title never resolves
+            // its font again. Keep the request pending throughout the backoff.
+            let fetched = match fetch_attempt(path, &sri, FETCH_TIMEOUT_MS).await {
+                Err(FetchError::Transient(_)) => {
+                    let delay = FetchRetry::<&str>::RETRY_FIRST_SECS;
+                    crate::fs::sleep((delay * 1000.0) as i32).await;
+                    fetch_bytes(path, &sri, FETCH_TIMEOUT_MS).await
+                }
+                result => result.map_err(FetchError::message),
+            };
+            let result = fetched.and_then(|bytes| {
                 let len = bytes.len();
                 if HOST.with(|q| q.borrow().retained.saturating_add(len) > MAX_RETAINED) {
                     return Err("document font byte limit reached".to_owned());
@@ -91,20 +100,12 @@ fn enqueue(path: &'static str, digest: [u8; 32]) {
                 }
                 Ok(len)
             });
-            HOST.with(|q| {
-                let mut state = q.borrow_mut();
-                match result {
-                    Ok(len) => {
-                        state.retained += len;
-                        state.retry.finish_ok(path);
-                        refresh_titles();
-                    }
-                    Err(e) => {
-                        state.retry.finish_err(path, now_secs());
-                        log::warn!("Could not load document font {path}: {e}");
-                    }
-                }
-            });
+            hosted::finish(path, result.is_ok());
+            match result {
+                Ok(len) => HOST.with(|q| q.borrow_mut().retained += len),
+                Err(e) => log::warn!("Could not load document font {path}: {e}"),
+            }
+            refresh_titles();
         }
         HOST.with(|q| q.borrow_mut().running = false);
     });
@@ -189,9 +190,39 @@ impl FontFetcher for BrowserFetcher {
     }
 }
 
+enum FetchError {
+    Transient(String),
+    Rejected(String),
+}
+
+impl FetchError {
+    fn message(self) -> String {
+        match self {
+            Self::Transient(e) | Self::Rejected(e) => e,
+        }
+    }
+    fn network(e: wasm_bindgen::JsValue) -> Self {
+        Self::Transient(js(e))
+    }
+}
+impl From<String> for FetchError {
+    fn from(e: String) -> Self {
+        Self::Rejected(e)
+    }
+}
+impl From<&str> for FetchError {
+    fn from(e: &str) -> Self {
+        Self::Rejected(e.to_owned())
+    }
+}
+
 /// GET `url` (resolved by [`crate::asset_url`]) with Subresource Integrity `integrity`, aborted
 /// after `timeout_ms`.
 async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<u8>, String> {
+    fetch_attempt(url, integrity, timeout_ms).await.map_err(FetchError::message)
+}
+
+async fn fetch_attempt(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<u8>, FetchError> {
     let window = web_sys::window().ok_or("no window")?;
     let abort = web_sys::AbortController::new().map_err(js)?;
     let init = web_sys::RequestInit::new();
@@ -207,16 +238,20 @@ async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<
     let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(on_timeout.as_ref().unchecked_ref(), timeout_ms).map_err(js)?;
     let result = async {
         let response: web_sys::Response =
-            JsFuture::from(window.fetch_with_str_and_init(&crate::asset_url(url), &init)).await.map_err(js)?.dyn_into().map_err(js)?;
+            JsFuture::from(window.fetch_with_str_and_init(&crate::asset_url(url), &init)).await.map_err(FetchError::network)?.dyn_into().map_err(js)?;
         if !response.ok() {
-            return Err(format!("HTTP {} for {url}", response.status()));
+            let message = format!("HTTP {} for {url}", response.status());
+            return Err(match response.status() {
+                408 | 429 | 500..=599 => FetchError::Transient(message),
+                _ => FetchError::Rejected(message),
+            });
         }
         // Enforce the limit on decoded bytes, including chunked or compressed responses.
         let limit = if url == MANIFEST { hosted::MAX_MANIFEST_BYTES } else { MAX_FILE };
         let reader = web_sys::ReadableStreamDefaultReader::new(&response.body().ok_or("missing font body")?).map_err(js)?;
         let mut bytes = Vec::new();
         loop {
-            let part = JsFuture::from(reader.read()).await.map_err(js)?;
+            let part = JsFuture::from(reader.read()).await.map_err(FetchError::network)?;
             if js_sys::Reflect::get(&part, &"done".into()).map_err(js)?.is_truthy() {
                 break;
             }
@@ -224,7 +259,7 @@ async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<
             let len = chunk.length() as usize;
             let start = bytes.len();
             if len == 0 || len > limit - start {
-                return Err("invalid or oversized font response".to_owned());
+                return Err("invalid or oversized font response".into());
             }
             bytes.resize(start + len, 0);
             chunk.copy_to(&mut bytes[start..]);

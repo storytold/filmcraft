@@ -361,7 +361,13 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
         if let Some(font) = font_picker(ui, &st.font) {
             actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "font": font})));
         }
-        let styles: Vec<Entry<String>> = Catalog::global().styles(&st.font).into_iter().map(|face| Entry::new(face.style.clone(), face.style)).collect();
+        let mut names: Vec<_> = Catalog::global().styles(&st.font).into_iter().map(|face| face.style).collect();
+        for style in filmcraft_text::fonts::hosted::styles(&st.font) {
+            if !names.contains(&style) {
+                names.push(style);
+            }
+        }
+        let styles: Vec<_> = names.into_iter().map(|name| Entry::new(name.clone(), name)).collect();
         if let Some(style) =
             Select::new(tl!("Caption font style"), Bind::given(st.font_style.clone()), &styles).automation_key("text.captions.style.fontStyle").show(ui).value()
         {

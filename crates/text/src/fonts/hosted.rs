@@ -3,6 +3,95 @@
 use craft_fonts_build::{ManifestEntry, parse_manifest};
 use std::sync::OnceLock;
 
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
+
+static MANIFEST_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Called while opening the optional manifest, including when the host returns a 404.
+pub fn manifest_pending(pending: bool) {
+    MANIFEST_PENDING.store(pending, Ordering::Release);
+}
+
+/// The fonts needed by one render, independent of unrelated downloads in the same tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    Ready,
+    Fallback,
+    Loading,
+}
+
+pub const FALLBACK_WARNING: &str = "A hosted font could not be loaded. This export uses a fallback font.";
+
+thread_local! {
+    static EXPORT: Cell<Option<Status>> = const { Cell::new(None) };
+}
+
+struct Capture(Option<Status>);
+impl Drop for Capture {
+    fn drop(&mut self) {
+        EXPORT.with(|s| s.set(self.0));
+    }
+}
+
+/// Observe face requests made by this export on the web renderer's thread.
+/// The next step can redraw the batch before encoding any frames with missing fonts.
+pub fn for_export<T>(draw: impl FnOnce() -> T) -> (T, Status) {
+    if MANIFEST_PENDING.load(Ordering::Acquire) {
+        return (draw(), Status::Loading);
+    }
+    if HOST.get().is_none() {
+        return (draw(), Status::Ready);
+    }
+    let _capture = Capture(EXPORT.with(|s| s.replace(Some(Status::Ready))));
+    let output = draw();
+    (output, EXPORT.with(Cell::get).unwrap_or(Status::Ready))
+}
+
+fn note(status: Status) {
+    EXPORT.with(|s| s.set(s.get().map(|prior| prior.max(status))));
+}
+
+/// A cached preview of fallback glyphs would bypass font resolution. On export
+/// check the actual text again while any file is missing, including failed files.
+pub fn recheck_for_export() -> bool {
+    HOST.get().is_some_and(|host| {
+        EXPORT.with(|s| s.get().is_some()) && host.files.lock().unwrap_or_else(PoisonError::into_inner).values().any(|s| *s != Status::Ready)
+    })
+}
+
+fn request(host: &'static Manifest, face: &'static Face) {
+    let path = face.entry.file.as_str();
+    let prior = {
+        let mut files = host.files.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(status) = files.get(path) {
+            Some(*status)
+        } else {
+            files.insert(path, Status::Loading);
+            None
+        }
+    };
+    note(prior.unwrap_or(Status::Loading));
+    if prior.is_none() {
+        (host.request)(path, face.digest);
+    }
+}
+
+/// Record the final outcome once per file, including every face in a collection.
+/// Invalidate fallback layouts on failure too, so another family can cover the script.
+pub fn finish(path: &str, loaded: bool) {
+    let Some(host) = HOST.get() else { return };
+    let mut files = host.files.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(state) = files.get_mut(path) {
+        *state = if loaded { Status::Ready } else { Status::Fallback };
+        super::GENERATION.fetch_add(1, Ordering::Release);
+    }
+}
+
 pub const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 const MAX_FACES: usize = 512;
 
@@ -12,6 +101,7 @@ struct Face {
 }
 
 struct Manifest {
+    files: Mutex<HashMap<&'static str, Status>>,
     faces: Vec<Face>,
     families: Vec<String>,
     request: Box<dyn Fn(&'static str, [u8; 32]) + Send + Sync>,
@@ -62,7 +152,7 @@ pub fn install(text: &str, request: impl Fn(&'static str, [u8; 32]) + Send + Syn
     let mut families: Vec<_> = faces.iter().map(|f| f.entry.family.clone()).collect();
     families.sort();
     families.dedup();
-    HOST.set(Manifest { faces, families, request: Box::new(request) }).map_err(|_| "font manifest already installed")?;
+    HOST.set(Manifest { faces, families, files: Mutex::default(), request: Box::new(request) }).map_err(|_| "font manifest already installed")?;
     super::GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     Ok(())
 }
@@ -94,7 +184,7 @@ pub(super) fn request_family(family: &str, style: &str) {
         (!face.entry.style.eq_ignore_ascii_case(style), italic != i, weight.abs_diff(w))
     });
     if let Some(face) = best {
-        (host.request)(&face.entry.file, face.digest);
+        request(host, face);
     }
 }
 
@@ -117,16 +207,26 @@ pub(super) fn request_char(c: char, loaded: &[std::sync::Arc<super::Face>]) {
     let tag = buffer.script().tag().to_string();
     // A subset for the right script may lack this particular character.
     // If it has already been tried, move to the next matching face.
+    let files = host.files.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut failed = false;
     let best = host
         .faces
         .iter()
         .filter(|f| supports(&f.entry, &tag))
+        .filter(|f| {
+            let unavailable = files.get(f.entry.file.as_str()) == Some(&Status::Fallback);
+            failed |= unavailable;
+            !unavailable
+        })
         .filter(|f| !loaded.iter().any(|g| g.info.family.eq_ignore_ascii_case(&f.entry.family) && g.info.style.eq_ignore_ascii_case(&f.entry.style)))
         .min_by_key(|f| {
             let (weight, italic) = super::style_wants(&f.entry.style);
             (italic, weight.abs_diff(400))
         });
+    drop(files);
     if let Some(face) = best {
-        (host.request)(&face.entry.file, face.digest);
+        request(host, face);
+    } else if failed {
+        note(Status::Fallback);
     }
 }

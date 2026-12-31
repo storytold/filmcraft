@@ -562,6 +562,9 @@ fn raster_cache() -> &'static Cache {
 /// [`raster_layer`] through a small cache (static titles re-composite without re-rasterising).
 pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
     let mut hs = std::collections::hash_map::DefaultHasher::new();
+    if filmcraft_text::fonts::hosted::recheck_for_export() {
+        return raster_layer(spec, m, cw, ch).map(Arc::new);
+    }
     filmcraft_text::fonts::generation().hash(&mut hs);
     format!("{spec:?}").hash(&mut hs);
     m.iter().for_each(|v| v.to_bits().hash(&mut hs));

@@ -44,9 +44,13 @@ and use the digest of the entire file on each row. List the scripts as comma-sep
 
 Reload the page. The font menus and `fonts.list` show the families as soon as the manifest
 loads. A title or caption requests a file when it uses the family or needs a missing glyph
-for a listed script. The browser checks the file using Subresource Integrity. The current
-fallback stays visible if the download or verification fails. A missing manifest keeps the
-usual fonts. No wasm rebuild is needed.
+for a listed script. The browser checks the file using Subresource Integrity. A failed
+network request gets one automatic retry. If a script font is unavailable the app tries
+the next matching face. A missing manifest keeps the usual fonts. No wasm rebuild is needed.
+
+Stepped video exports wait for the required fonts and report a warning if they have to
+use a fallback. For a single frame, an image sequence or a GIF, retry the export once
+the fonts finish loading if the app reports that it is waiting for them.
 
 The manifest is limited to 512 KiB and 512 faces. The app accepts 32 MiB per hosted file
 and keeps up to 96 MiB of hosted files per session. Serve the files from the same asset

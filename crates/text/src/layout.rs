@@ -1016,6 +1016,9 @@ pub fn layout(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Arc<Layou
 /// Lay out `text` with per-character style runs (cached by text, styles and runs).
 pub fn layout_rich(text: &str, style: &TextStyle, runs: &[StyleRun], para: &ParagraphStyle) -> Arc<Layout> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    if crate::fonts::hosted::recheck_for_export() {
+        return Arc::new(layout_rich_uncached(text, style, runs, para));
+    }
     crate::fonts::generation().hash(&mut h);
     text.hash(&mut h);
     style.hash(&mut h);
