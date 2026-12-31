@@ -925,6 +925,24 @@ fn ultra_key_spill_suppression_stays_beside_the_removed_screen() {
     assert!((green(95) - teal[1]).abs() < 2e-3, "an opaque colour keeps its green, also beside the screen: {}", green(95));
 }
 
+/// A hole the source already had counts as removed although Soften fills its matte in.
+#[test]
+fn ultra_key_spill_suppression_works_beside_a_narrow_transparent_hole_with_soften() {
+    let (w, h) = (320usize, 90usize);
+    let fringe = [0.35, 0.65, 0.35];
+    let mut img = solid(w, h, fringe);
+    for y in 0..h {
+        img.px[(y * w + 80) * 4..(y * w + 84) * 4].fill(0.0);
+    }
+    let mut e = inst("ultra_key");
+    set(&mut e, "setting", ParamValue::Choice(3));
+    setf(&mut e, "soften", 100.0);
+    let o = run("ultra_key", &e, &img, &cx());
+    let green = |x: usize| enc_px(&o, x, 45)[1];
+    assert!(green(90) < fringe[1] - 0.03, "spill is taken out beside the hole: {}", green(90));
+    assert!((green(284) - fringe[1]).abs() < 2e-3, "not far from it: {}", green(284));
+}
+
 /// 4-Color Gradient has a position for each colour (#3682); the old fixed ones are the defaults.
 #[test]
 fn four_color_gradient_points_default_to_the_old_positions_and_move() {

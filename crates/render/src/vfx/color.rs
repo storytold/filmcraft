@@ -341,8 +341,9 @@ impl NearRemoved {
                 for y in gy * cell..((gy + 1) * cell).min(img.h) {
                     for x in gx * cell..((gx + 1) * cell).min(img.w) {
                         let i = y * img.w + x;
-                        // the matte of a transparent pixel is 0, so it counts in full
-                        sum += (1.0 - 8.0 * matte[i]).max(0.0);
+                        // a pixel that was transparent already counts in full, whatever Soften
+                        // made of its matte
+                        sum += if img.px[i * 4 + 3] <= 1e-6 { 1.0 } else { (1.0 - 8.0 * matte[i]).max(0.0) };
                         n += 1;
                     }
                 }
