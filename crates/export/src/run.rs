@@ -140,6 +140,8 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             }
         }
     }
+    // a stepped export holds its own
+    let _awake = super::registry::hold_awake();
     let t0 = web_time::Instant::now();
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);

@@ -334,6 +334,26 @@ pub(crate) fn background_thread_start() {
     }
 }
 
+type AwakeHook = fn(&str) -> Box<dyn Send>;
+
+fn awake_hook() -> &'static RwLock<Option<AwakeHook>> {
+    static H: OnceLock<RwLock<Option<AwakeHook>>> = OnceLock::new();
+    H.get_or_init(|| RwLock::new(None))
+}
+
+/// Say how to keep this computer awake while something is exported: `f` is called with the reason as an export
+/// starts, and what it returns is dropped as the export ends, however it ends. A second registration replaces the
+/// first.
+pub fn register_awake_hook(f: AwakeHook) {
+    *awake_hook().write().unwrap_or_else(PoisonError::into_inner) = Some(f);
+}
+
+/// The registered hook's guard, to hold for as long as an export runs. `None` where the host registered none.
+pub(crate) fn hold_awake() -> Option<Box<dyn Send>> {
+    let hook = *awake_hook().read().unwrap_or_else(PoisonError::into_inner);
+    hook.map(|f| f("An export is running"))
+}
+
 fn hdr_probes() -> &'static RwLock<Vec<FormatProbe>> {
     static P: OnceLock<RwLock<Vec<FormatProbe>>> = OnceLock::new();
     P.get_or_init(|| RwLock::new(Vec::new()))

@@ -14,7 +14,7 @@ use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 /// A red matte filling a 320×180 sequence for a second.
-fn project() -> (Arc<Project>, ItemId, SourceMap) {
+pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
     let mut p = Project::new("x");
     let rate = FrameRate::FPS_24;
     let g = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 0.0, 0.0, 1.0] }, 320, 180, rate, Tick(2 * TICKS_PER_SECOND));

@@ -3,7 +3,8 @@
 OS media integration for FilmCraft (layer L5): hardware video decoding through the operating
 system's codecs, behind `filmcraft_codecs::VideoDecoder`, and hardware H.264 and H.265 (HEVC)
 encoding, behind `filmcraft_export::VideoEncoder`. It holds OS media FFI and, on macOS, the call
-that lowers the priority of background job threads, and nothing else. It is the one crate of the
+that lowers the priority of background job threads and the one that keeps the Mac awake during an
+export, and nothing else. It is the one crate of the
 workspace allowed to contain `unsafe`, under the rules of
 [ADR 0001](../../docs/adr/0001-platform-ffi.md), [ADR 0002](../../docs/adr/0002-background-thread-priority.md)
 and [AGENTS.md](../../AGENTS.md) (rule 13, `unsafe` in `## This repository`).
@@ -351,6 +352,13 @@ transform may belong to the other one.
   `qsv/{mod,session,export}.rs` verify safe probing, declined settings, sequence-header / `avcC` /
   `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on any host; live
   hardware MFT encode requires an Intel GPU host with Media Foundation QSV encoder drivers.
+
+## Awake while exporting (macOS)
+
+While an export runs, the Mac does not go to idle sleep (`awake.rs`): `register` gives `filmcraft_export` a hook that
+begins a system activity, and each export drops it when it ends, fails, is cancelled or panics. The display may still
+sleep. A closed lid, a forced restart and a power cut are not prevented. Between two items of the export queue nothing
+is held; the next item takes its own. Windows and Linux register no hook.
 
 ## Background job threads (macOS)
 
