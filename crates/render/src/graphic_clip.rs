@@ -12,7 +12,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::graphic::{LayerContent, LayerSpec, LinearGradient, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer};
+use filmcraft_project::graphic::{
+    LayerContent, LayerSpec, LinearGradient, RevealDirection, RevealMask, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer,
+};
 use filmcraft_project::graphic_design::{GraphicMeta, PinNode, remap_time, resolve_pins, roll_offset};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_text::raster::{Xform, apply, fill_into, xform_scale};
@@ -413,7 +415,7 @@ fn paint_mixed_gradient(input: MixedGradient<'_>) {
 
 /// Rasterise one layer with layer→device transform `m`, clipped to a `cw`×`ch` canvas.
 pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<LayerRaster> {
-    if !spec.enabled || spec.transform.opacity <= 0.0 {
+    if !spec.enabled || spec.transform.opacity <= 0.0 || spec.reveal.is_some_and(|reveal| reveal.progress <= 0.0) {
         return None;
     }
     let s = xform_scale(m).max(1e-6);
@@ -549,7 +551,48 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     if op < 1.0 {
         px.iter_mut().for_each(|v| *v *= op);
     }
+    if let Some(reveal) = spec.reveal
+        && reveal.progress < 1.0
+        && let Some(inv) = invert_xform(m)
+    {
+        let mut pad = stroke_out;
+        if let Some((_, bg_pad, _)) = ap.background {
+            pad = pad.max(bg_pad);
+        }
+        if let Some(sh) = &ap.shadow {
+            pad += sh.size + sh.blur + sh.offset.0.abs().max(sh.offset.1.abs());
+        }
+        let wipe = [lb[0] - pad, lb[1] - pad, lb[2] + pad, lb[3] + pad];
+        apply_reveal_mask(&mut px, (w, h), (x0, y0), &inv, wipe, reveal, s);
+    }
     Some(LayerRaster { x: x0, y: y0, img: Image { w, h, px } })
+}
+
+/// Cut a rasterised layer by its reveal wipe, in layer space so the edge turns and scales with the
+/// layer. Pixels map back through `inv`; `scale` is device pixels per layer pixel, used for the
+/// one-pixel anti-aliased edge.
+fn apply_reveal_mask(px: &mut [f32], size: (usize, usize), origin: (i32, i32), inv: &Xform, bounds: [f32; 4], reveal: RevealMask, scale: f32) {
+    let (w, h) = size;
+    let (x0, y0, x1, y1) = (bounds[0], bounds[1], bounds[2], bounds[3]);
+    let progress = reveal.progress.clamp(0.0, 1.0);
+    for row in 0..h {
+        let device_y = origin.1 as f32 + row as f32 + 0.5;
+        for col in 0..w {
+            let (lx, ly) = apply(inv, origin.0 as f32 + col as f32 + 0.5, device_y);
+            let coverage = match reveal.direction {
+                RevealDirection::Left => ((x0 + progress * (x1 - x0) - lx) * scale + 0.5).clamp(0.0, 1.0),
+                RevealDirection::Right => ((lx - (x1 - progress * (x1 - x0))) * scale + 0.5).clamp(0.0, 1.0),
+                RevealDirection::Top => ((y0 + progress * (y1 - y0) - ly) * scale + 0.5).clamp(0.0, 1.0),
+                RevealDirection::Bottom => ((ly - (y1 - progress * (y1 - y0))) * scale + 0.5).clamp(0.0, 1.0),
+            };
+            if coverage < 1.0 {
+                let p = &mut px[(row * w + col) * 4..(row * w + col) * 4 + 4];
+                for value in p {
+                    *value *= coverage;
+                }
+            }
+        }
+    }
 }
 
 type Cache = Mutex<HashMap<u64, (u64, Option<Arc<LayerRaster>>)>>;

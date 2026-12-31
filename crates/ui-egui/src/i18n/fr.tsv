@@ -4009,7 +4009,7 @@
 	Pulse the layer's scale once and return to its current scale.	Pulse une fois l’échelle du calque puis revient à son échelle actuelle.
 	Rotate and fade the layer into place.	Fait tourner et apparaître le calque jusqu’à sa position.
 	Text animation presets	Préréglages d’animation de texte
-	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin and light sweep presets in Properties, written as editable keyframes in one undo step.	Préréglages fondu, glissement, pop, zoom, machine à écrire, révélation mot par mot, interlettrage, secousse, rebond, pulsation, rotation et balayage lumineux dans Propriétés, écrits en images clés éditables en une étape d’undo.
+	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep and mask reveal presets in Properties, written as editable keyframes in one undo step.	Préréglages fondu, glissement, pop, zoom, machine à écrire, révélation mot par mot, interlettrage, secousse, rebond, pulsation, rotation, balayage lumineux et révélation par masque dans Propriétés, écrits en images clés éditables en une étape d’undo.
 	Lower Third – Reveal	Tiers inférieur – Révélation
 	Title – Reveal	Titre – Révélation
 	Callout – Pop	Légende – Pop
@@ -4023,4 +4023,15 @@
 	Subtitle Color	Couleur du sous-titre
 	Label Size	Taille de l’étiquette
 	Animated built-in templates	Modèles intégrés animés
-	Lower Third Reveal, Title Reveal and Callout Pop built-in templates with baked entrance keyframes and presets.	Modèles intégrés Tiers inférieur – Révélation, Titre – Révélation et Légende – Pop avec keyframes d’entrée préenregistrées et préréglages.
+	Lower Third Reveal, Title Reveal, Callout Pop and Counter Count Up built-in templates with baked keyframes and presets.	Modèles intégrés Tiers inférieur – Révélation, Titre – Révélation, Légende – Pop et Compteur – Incrémentation avec keyframes préenregistrées et préréglages.
+	Mask Reveal	Révélation par masque
+	Wipe the layer in from the chosen side with its own reveal mask.	Fait apparaître le calque par balayage depuis le côté choisi grâce à son masque de révélation.
+	Counter – Count Up	Compteur – Incrémentation
+	A caption and a percentage that counts from 0% to 100% over two seconds.	Une légende et un pourcentage qui compte de 0 % à 100 % en deux secondes.
+	Counters	Compteurs
+	Caption	Légende
+	Caption Size	Taille de la légende
+	Counter Size	Taille du compteur
+	Caption Color	Couleur de la légende
+	Counter Color	Couleur du compteur
+	Reveal Direction	Direction de révélation

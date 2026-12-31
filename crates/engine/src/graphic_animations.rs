@@ -138,6 +138,16 @@ pub const PRESETS: &[AnimationPreset] = &[
         default_direction: None,
     },
     AnimationPreset {
+        id: "mask-reveal",
+        name: "Mask Reveal",
+        description: "Wipe the layer in from the chosen side with its own reveal mask.",
+        placement: AnimationPlacement::Start,
+        default_duration: 0.8,
+        needs_direction: true,
+        text_only: false,
+        default_direction: Some("left"),
+    },
+    AnimationPreset {
         id: "tracking-in",
         name: "Tracking In",
         description: "Tighten the letter spacing from wide to its current tracking.",
@@ -548,6 +558,9 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
                 true,
             );
         }
+        "mask-reveal" => {
+            push("reveal", ParamValue::Float(100.0), timed_keys(start, duration, &[(0.0, ParamValue::Float(0.0)), (1.0, ParamValue::Float(100.0))]), true);
+        }
         "shake" => {
             let amplitude = (frame.0.min(frame.1) as f64 * 0.025).max(1.0);
             let pattern = [
@@ -671,6 +684,17 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
                 param.keyframes.clear();
             }
         }
+        if preset.id == "mask-reveal" {
+            let choice = match direction {
+                Direction::Left => 0,
+                Direction::Right => 1,
+                Direction::Top => 2,
+                Direction::Bottom => 3,
+            };
+            let param = param_mut(e, "reveal_direction").ok_or_else(|| bad(cmd, "the layer has no `reveal_direction` property"))?;
+            param.value = ParamValue::Choice(choice);
+            param.keyframes.clear();
+        }
         for property in &built {
             if property.id == "text"
                 && matches!(&property.base, ParamValue::Text(text) if !text.is_empty())
@@ -784,7 +808,23 @@ mod tests {
         let mut s = demo("ga-list");
         let list = s.execute("graphics.animation.list", json!({})).unwrap();
         let ids: Vec<&str> = list.as_array().unwrap().iter().filter_map(|p| p["id"].as_str()).collect();
-        for id in ["fade-in", "fade-out", "slide-in", "slide-out", "pop-in", "zoom-in", "typewriter", "tracking-in", "shake", "bounce-in", "pulse", "spin-in"] {
+        for id in [
+            "fade-in",
+            "fade-out",
+            "slide-in",
+            "slide-out",
+            "pop-in",
+            "zoom-in",
+            "typewriter",
+            "word-reveal",
+            "light-sweep",
+            "mask-reveal",
+            "tracking-in",
+            "shake",
+            "bounce-in",
+            "pulse",
+            "spin-in",
+        ] {
             assert!(ids.contains(&id), "{id} missing: {ids:?}");
         }
         let typewriter = list.as_array().unwrap().iter().find(|p| p["id"] == "typewriter").unwrap();
@@ -792,6 +832,9 @@ mod tests {
         assert_eq!(typewriter["placement"], json!("start"));
         let slide = list.as_array().unwrap().iter().find(|p| p["id"] == "slide-in").unwrap();
         assert_eq!(slide["needsDirection"], json!(true));
+        let reveal = list.as_array().unwrap().iter().find(|p| p["id"] == "mask-reveal").unwrap();
+        assert_eq!(reveal["needsDirection"], json!(true));
+        assert_eq!(reveal["defaultDirection"], json!("left"));
         assert!(slide["durationSeconds"].as_f64().unwrap() > 0.0);
     }
 
@@ -889,6 +932,29 @@ mod tests {
         assert!(matches!(offset.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(0.5)), ParamValue::Float(v) if (v + 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(1.0)), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn mask_reveal_animates_the_layer_reveal_and_sets_its_direction() {
+        let mut s = demo("ga-mask-reveal");
+        let clip = text_clip(&mut s, "Reveal");
+        let rate = frame_rate(&s);
+        let span = |seconds: f64| rate.tick_of(((seconds * rate.as_f64()).round() as i64).max(1));
+        let one = span(1.0);
+        let undo = s.history.undo.len();
+        let applied = s
+            .execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "mask-reveal", "duration": 1.0, "direction": "top", "easing": "linear"}))
+            .unwrap();
+        assert_eq!(applied["properties"]["reveal"], json!(2), "{applied}");
+        assert_eq!(applied["direction"], json!("top"));
+        assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+        let e = layer(&s, clip, 0);
+        assert_eq!(e.params["reveal_direction"].value, ParamValue::Choice(2));
+        assert!(e.params["reveal_direction"].keyframes.is_empty(), "the direction is static");
+        let reveal = e.params["reveal"].clone();
+        assert!(matches!(reveal.value_at(Tick::ZERO), ParamValue::Float(v) if v.abs() < 1e-6));
+        assert!(matches!(reveal.value_at(Tick(one.0 / 2)), ParamValue::Float(v) if (v - 50.0).abs() < 0.01));
+        assert!(matches!(reveal.value_at(one), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
     }
 
     #[test]

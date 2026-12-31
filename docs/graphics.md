@@ -29,6 +29,7 @@ kerning and ligatures, bidi, line breaking, all drawn as vectors in linear light
 | Text | `text` (Source Text), `font`, `font_style`, `size` (px), `align` (Left/Center/Right/Justify), `tracking` (1/1000 em), `kerning`, `ligatures`, `leading` (px added to the natural line height), `baseline_shift`, `faux_bold`, `faux_italic`, `caps` (Normal/All Caps/Small Caps), `underline`, `strikethrough`, `box_width` (0 = point text, else paragraph text wrapped at that width), `box_height` (paragraph text: lines that do not fit are not shown; 0 = as tall as the text) |
 | Shape | `shape` (Rectangle/Ellipse/Polygon/Path), `size` [w, h], `sides`, `corner_radius` (one radius for all four corners, at most half the shorter side; on the Program monitor, drag one of the four small circles just inside a selected rectangle's corners), `points` (path vertices relative to the layer origin) |
 | Appearance | `fill`, `fill_color`; `stroke`, `stroke_color`, `stroke_width`, `stroke_type` (Outer/Center/Inner) and the same for `stroke2`; `background`, `background_color`, `background_opacity`, `background_size` (padding), `background_radius`; `shadow`, `shadow_color`, `shadow_opacity`, `shadow_angle` (135° = down-right), `shadow_distance`, `shadow_size`, `shadow_blur` |
+| Reveal | `reveal` (0–100% wipe progress, animatable), `reveal_direction` (Left/Right/Top/Bottom: the side the layer is revealed from) |
 | Transform | `position` (graphic canvas px), `anchor` (layer px), `scale`, `scale_width`, `uniform_scale`, `rotation`, `opacity` |
 
 Point text's origin is its alignment point on the first baseline (the click point of the Type
@@ -156,8 +157,8 @@ With a graphic clip selected, the Properties panel (and Essential Graphics) show
 rotation, opacity), **Text** (Source Text field, font family and style, size, paragraph alignment,
 tracking, leading, baseline shift, box width and height, faux bold / faux italic / all caps /
 small caps / underline / strikethrough, kerning and ligatures; the wrench in the section's header opens **Text
-Properties**: Text Layer Type and Ligatures), **Shape**, and **Appearance** (fill, two strokes, background,
-shadow). Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
+Properties**: Text Layer Type and Ligatures), **Shape**, **Appearance** (fill, two strokes, background,
+shadow) and **Reveal** (reveal progress and direction). Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
 `graphics.align.<how>`, `graphics.distribute.<axis>`, `graphics.sourceText`, `graphics.NewTextLayer`,
 `graphics.NewRectangle`, `graphics.NewEllipse`, `graphics.deleteLayer`, `graphics.section.<name>`,
 `graphics.textProperties` (the wrench) and form keys `graphics.textProperties.type`,
@@ -246,9 +247,12 @@ explicit values and keyframes are retained and scaled.
 packages): Install refuses `.mogrt` paths without opening them, and the reader rejects ZIP
 archives. Built-in templates are original designs made for FilmCraft in code (no image, font or
 template files): lower thirds (Slab, Rule, Reveal, Ticker crawl), titles (Centered, Boxed, Reveal),
-end credits (Roll) and callouts (Pointer, Tag, Pop), with the bundled Inter font. **Lower Third –
-Reveal**, **Title – Reveal** and **Callout – Pop** carry entrance keyframes (slide/fade/scale and
-a drawing accent rule) baked into their layers; the animations finish within one second and stay
+end credits (Roll), callouts (Pointer, Tag, Pop) and counters (Count Up), with the bundled Inter
+font. **Lower Third – Reveal**, **Title – Reveal** and **Callout – Pop** carry entrance keyframes
+(slide/fade/scale and a drawing accent rule) baked into their layers; the animations finish within
+one second. **Counter – Count Up** holds a caption and accent rule over a percentage whose Source
+Text counts from 0% to 100% over two seconds with Hold keyframes (one per 1/30 s); the count is
+baked, so change or replace its keys in Effect Controls to use another range. All animations stay
 editable in Effect Controls. Thumbnails are rendered by the engine at runtime.
 
 | Command | Menu | Params |
@@ -363,18 +367,21 @@ tightens letter spacing from +200, **Typewriter** reveals Source Text character 
 Hold keyframes, **Word Reveal** reveals it one word at a time, **Light Sweep** switches the layer
 to a linear gradient (from its current fill colour to a warm highlight, angle 15°) and sweeps its
 Gradient Position +100 → −100 → +100 so a light pass crosses the layer and returns to its fill
-colour, **Shake** jitters position, **Bounce In** drops and bounces into place, **Pulse**
-scales once and returns, and **Spin In** rotates −180° while fading in. The generated keyframes
-appear in Effect Controls like any other animation and can be edited or removed; **Clear
-Animation** removes every keyframe on the selected layer while keeping its value at the playhead.
-Fade, Slide, Pop, Zoom, Shake, Bounce, Pulse and Spin work on any graphic layer; Typewriter and
-Tracking In require a text layer with text.
+colour, **Mask Reveal** wipes the layer in from the chosen side by animating its Reveal parameter
+from 0% to 100% (with Reveal Direction set to the side it comes from), **Shake** jitters position,
+**Bounce In** drops and bounces into place, **Pulse** scales once and returns, and **Spin In**
+rotates −180° while fading in. The generated keyframes appear in Effect Controls like any other
+animation and can be edited or removed; **Clear Animation** removes every keyframe on the selected
+layer while keeping its value at the playhead. Fade, Slide, Pop, Zoom, Light Sweep, Mask Reveal,
+Shake, Bounce, Pulse and Spin work on any graphic layer; Typewriter, Word Reveal and Tracking In
+require a text layer with text. Mask Reveal's Reveal Direction wipes in layer space, so it turns
+and scales with the layer and cuts the whole layer (fill, strokes, background and shadow).
 
 Every preset has a default duration (0.5–1.5 s); the UI and commands accept **Duration** (seconds),
 **Delay** (seconds from the clip start for start-placed presets, or before the clip end for
-end-placed presets), **Direction** for Slide presets (`left`, `right`, `top`, `bottom`) and
-**Easing** (`linear`, `easeIn` = slow start, `easeOut` = slow end, `easeInOut` = both; the
-default). Keyframes are placed relative to the clip's media start and clamped to its length; a
+end-placed presets), **Direction** for Slide and Mask Reveal presets (`left`, `right`, `top`,
+`bottom`) and **Easing** (`linear`, `easeIn` = slow start, `easeOut` = slow end, `easeInOut` =
+both; the default). Keyframes are placed relative to the clip's media start and clamped to its length; a
 delay that leaves no room is refused. Typewriter uses at most one keyframe per frame, revealing
 characters in chunks when the text is longer than the animation has frames.
 

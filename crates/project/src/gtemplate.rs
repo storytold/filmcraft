@@ -1036,6 +1036,7 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         key_animation(&mut title, "scale", &[(0.05, ParamValue::Float(88.0)), (0.80, ParamValue::Float(100.0))], true);
         key_animation(&mut title, "position", &[(0.05, ParamValue::Vec2(Vec2::new(960.0, 544.0))), (0.80, ParamValue::Vec2(Vec2::new(960.0, 520.0)))], true);
         let mut rule = shape(2, "Rule", 0, (960.0, 556.0), (220.0, 4.0), 0xf59e0b);
+        set(&mut rule, "uniform_scale", ParamValue::Bool(false));
         key_animation(&mut rule, "opacity", &[(0.30, ParamValue::Float(0.0)), (0.52, ParamValue::Float(90.0))], true);
         key_animation(&mut rule, "scale_width", &[(0.30, ParamValue::Float(0.0)), (0.85, ParamValue::Float(100.0))], true);
         let mut sub = text(3, "Subtitle", "a story in three parts", (960.0, 628.0), 44.0, "Italic");
@@ -1100,6 +1101,58 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         ];
         v.push(callout);
     }
+    // Animated counter: a caption, a drawing accent rule and a percentage that counts to 100%.
+    {
+        let mut caption = text(1, "Caption", "FUNDED", (960.0, 430.0), 40.0, "Bold");
+        set(&mut caption, "align", ParamValue::Choice(1));
+        set(&mut caption, "tracking", ParamValue::Float(160.0));
+        set(&mut caption, "fill_color", rgb(0x93c5fd));
+        let mut rule = shape(2, "Rule", 0, (960.0, 468.0), (180.0, 5.0), 0xf59e0b);
+        set(&mut rule, "uniform_scale", ParamValue::Bool(false));
+        key_animation(&mut rule, "opacity", &[(0.0, ParamValue::Float(0.0)), (0.5, ParamValue::Float(90.0))], true);
+        key_animation(&mut rule, "scale_width", &[(0.0, ParamValue::Float(0.0)), (0.8, ParamValue::Float(100.0))], true);
+        let mut counter = text(3, "Counter", "0%", (960.0, 620.0), 190.0, "Bold");
+        set(&mut counter, "align", ParamValue::Choice(1));
+        set(&mut counter, "fill_color", rgb(0xffffff));
+        let steps = 60i64;
+        let count_span = Tick(2 * TICKS_PER_SECOND);
+        let keys: Vec<Keyframe> = (0..=steps)
+            .map(|step| {
+                let time = Tick((count_span.0 as i128 * step as i128 / steps as i128) as i64);
+                let mut key = Keyframe::new(time, ParamValue::Text(format!("{}%", 100 * step / steps)));
+                key.interp = Interpolation::Hold;
+                key
+            })
+            .collect();
+        if let Some(param) = counter.params.get_mut("text") {
+            param.value = ParamValue::Text("100%".into());
+            param.keyframes = keys;
+        }
+        let mut t = builtin(
+            "counter-count-up",
+            "Counter – Count Up",
+            "Counters",
+            "A caption and a percentage that counts from 0% to 100% over two seconds.",
+            5,
+            vec![caption, rule, counter],
+            vec![
+                grouped(with_default(ctl("caption", "Caption", 1, "text"), json!("FUNDED")), "Text"),
+                grouped(with_default(ctl("font", "Font", 3, "font"), json!({"family": "Inter", "style": "Bold"})), "Text"),
+                grouped(with_default(slider("caption_size", "Caption Size", 1, "size", 20.0, 80.0), json!(40)), "Text"),
+                grouped(with_default(slider("counter_size", "Counter Size", 3, "size", 80.0, 320.0), json!(190)), "Text"),
+                grouped(with_default(ctl("caption_color", "Caption Color", 1, "fill_color"), json!("#93c5fd")), "Colors"),
+                grouped(with_default(ctl("counter_color", "Counter Color", 3, "fill_color"), json!("#ffffff")), "Colors"),
+                grouped(with_default(ctl("accent_color", "Accent Color", 2, "fill_color"), json!("#f59e0b")), "Colors"),
+                grouped(with_default(ctl("position", "Position", 3, "position"), json!([960, 620])), "Layout"),
+            ],
+        );
+        t.presets = vec![
+            preset("midnight", "Midnight", &[("caption_color", json!("#93c5fd")), ("counter_color", json!("#ffffff")), ("accent_color", json!("#f59e0b"))]),
+            preset("ocean", "Ocean", &[("caption_color", json!("#bae6fd")), ("counter_color", json!("#f0f9ff")), ("accent_color", json!("#38bdf8"))]),
+            preset("forest", "Forest", &[("caption_color", json!("#bbf7d0")), ("counter_color", json!("#f0fdf4")), ("accent_color", json!("#34d399"))]),
+        ];
+        v.push(t);
+    }
     v
 }
 
@@ -1125,7 +1178,7 @@ mod tests {
         let mut ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
         ids.dedup();
         assert_eq!(ids.len(), all.len());
-        for cat in ["Lower Thirds", "Titles", "End Credits", "Callouts"] {
+        for cat in ["Lower Thirds", "Titles", "End Credits", "Callouts", "Counters"] {
             assert!(all.iter().any(|t| t.category == cat), "{cat}");
         }
         for t in all {
@@ -1136,9 +1189,29 @@ mod tests {
     }
 
     #[test]
+    fn counter_builtin_counts_to_a_hundred_percent() {
+        let t = builtin_templates().into_iter().find(|t| t.id == "builtin:counter-count-up").expect("counter built in");
+        let counter = t
+            .layers
+            .iter()
+            .find(|l| matches!(l.params.get("name").map(|p| &p.value), Some(ParamValue::Text(name)) if name == "Counter"))
+            .expect("counter layer");
+        let text_at = |time: Tick| match counter.params["text"].value_at(time) {
+            ParamValue::Text(text) => text,
+            other => panic!("text expected, got {other:?}"),
+        };
+        assert_eq!(text_at(Tick::ZERO), "0%");
+        assert_eq!(text_at(Tick(TICKS_PER_SECOND / 2)), "25%");
+        assert_eq!(text_at(Tick(TICKS_PER_SECOND)), "50%");
+        assert_eq!(text_at(Tick(2 * TICKS_PER_SECOND)), "100%");
+        assert_eq!(text_at(Tick(4 * TICKS_PER_SECOND)), "100%");
+        assert!(counter.params["text"].keyframes.iter().all(|key| key.interp == Interpolation::Hold));
+    }
+
+    #[test]
     fn animated_builtins_carry_entrance_keyframes() {
         let all = builtin_templates();
-        for id in ["builtin:lower-third-reveal", "builtin:title-reveal", "builtin:callout-pop"] {
+        for id in ["builtin:lower-third-reveal", "builtin:title-reveal", "builtin:callout-pop", "builtin:counter-count-up"] {
             let t = all.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id} is built in"));
             assert!(t.layers.iter().any(|layer| layer.params.values().any(|param| param.is_animated())), "{id} animates at least one layer");
             assert!(

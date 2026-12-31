@@ -4007,7 +4007,7 @@
 	Pulse the layer's scale once and return to its current scale.	Pulsa una vez la escala de la capa y vuelve a su escala actual.
 	Rotate and fade the layer into place.	Rota y funde la capa hasta su posición.
 	Text animation presets	Ajustes de animación de texto
-	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin and light sweep presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, revelación palabra por palabra, interletrado, sacudida, rebote, pulso, giro y barrido de luz en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.
+	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep and mask reveal presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, revelación palabra por palabra, interletrado, sacudida, rebote, pulso, giro, barrido de luz y revelación por máscara en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.
 	Lower Third – Reveal	Rótulo inferior – Revelación
 	Title – Reveal	Título – Revelación
 	Callout – Pop	Llamada – Pop
@@ -4021,4 +4021,16 @@
 	Subtitle Color	Color del subtítulo
 	Label Size	Tamaño de la etiqueta
 	Animated built-in templates	Plantillas integradas animadas
-	Lower Third Reveal, Title Reveal and Callout Pop built-in templates with baked entrance keyframes and presets.	Plantillas integradas Rótulo inferior – Revelación, Título – Revelación y Llamada – Pop con fotogramas clave de entrada predefinidos y ajustes.
+	Lower Third Reveal, Title Reveal, Callout Pop and Counter Count Up built-in templates with baked keyframes and presets.	Plantillas integradas Rótulo inferior – Revelación, Título – Revelación, Llamada – Pop y Contador – Incremento con fotogramas clave predefinidos y ajustes.
+	Mask Reveal	Revelación por máscara
+	Wipe the layer in from the chosen side with its own reveal mask.	Barre la capa desde el lado elegido con su propia máscara de revelación.
+	Counter – Count Up	Contador – Incremento
+	A caption and a percentage that counts from 0% to 100% over two seconds.	Un rótulo y un porcentaje que cuenta de 0 % a 100 % en dos segundos.
+	Counters	Contadores
+	Caption	Rótulo
+	Caption Size	Tamaño del rótulo
+	Counter Size	Tamaño del contador
+	Caption Color	Color del rótulo
+	Counter Color	Color del contador
+	Reveal Direction	Dirección de revelación
+	Reveal	Revelación

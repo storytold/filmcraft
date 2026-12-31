@@ -458,6 +458,28 @@ fn rotation_scale_and_opacity() {
 }
 
 #[test]
+fn reveal_mask_wipes_a_layer_from_each_side() {
+    let mut e = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(120.0, 60.0), vec![]);
+    let render = |e: &EffectInstance| {
+        let mut img = Image::new(200, 200);
+        render_graphic_layers(std::slice::from_ref(e), Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut img);
+        img
+    };
+    let full = render(&e);
+    assert!(full.get(50, 100)[3] > 0.9 && full.get(150, 100)[3] > 0.9);
+    set(&mut e, "reveal", ParamValue::Float(50.0));
+    for (direction, shown, hidden) in [(0, (60, 100), (140, 100)), (1, (140, 100), (60, 100)), (2, (100, 80), (100, 120)), (3, (100, 120), (100, 80))] {
+        set(&mut e, "reveal_direction", ParamValue::Choice(direction));
+        let img = render(&e);
+        assert!(img.get(shown.0, shown.1)[3] > 0.9, "direction {direction}: {shown:?} is revealed");
+        assert_eq!(img.get(hidden.0, hidden.1)[3], 0.0, "direction {direction}: {hidden:?} is masked");
+    }
+    set(&mut e, "reveal", ParamValue::Float(0.0));
+    let hidden = render(&e);
+    assert!(hidden.px.iter().all(|v| *v == 0.0), "0% hides the whole layer");
+}
+
+#[test]
 fn tight_image_matches_full_render() {
     let a = new_text_layer("Tight", Vec2::new(50.0, 80.0), 40.0);
     let b = new_shape_layer(1, Vec2::new(150.0, 120.0), Vec2::new(60.0, 60.0), vec![]);

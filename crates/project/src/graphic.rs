@@ -25,6 +25,7 @@ pub const CAPS_OPTS: &[&str] = &["Normal", "All Caps", "Small Caps"];
 pub const STROKE_OPTS: &[&str] = &["Outer", "Center", "Inner"];
 pub const SHAPE_OPTS: &[&str] = &["Rectangle", "Ellipse", "Polygon", "Path"];
 pub const FILL_KIND_OPTS: &[&str] = &["Solid", "Linear Gradient"];
+pub const REVEAL_DIRECTION_OPTS: &[&str] = &["Left", "Right", "Top", "Bottom"];
 
 /// Whether an effect instance is a graphic layer.
 pub fn is_layer_id(id: &str) -> bool {
@@ -97,6 +98,7 @@ fn tx(id: &'static str, label: &'static str, def: &str, animatable: bool, group:
 
 fn appearance() -> Vec<ParamDef> {
     const A: &str = "Appearance";
+    const R: &str = "Reveal";
     vec![
         bo("fill", "Fill", true, A),
         co("fill_color", "Fill Color", [1.0, 1.0, 1.0, 1.0], A),
@@ -125,6 +127,8 @@ fn appearance() -> Vec<ParamDef> {
         fl("shadow_distance", "Shadow Distance", 10.0, (0.0, 1000.0), (0.0, 100.0), "", A),
         fl("shadow_size", "Shadow Size", 0.0, (0.0, 1000.0), (0.0, 100.0), "", A),
         fl("shadow_blur", "Shadow Blur", 40.0, (0.0, 1000.0), (0.0, 200.0), "", A),
+        fl("reveal", "Reveal", 100.0, (0.0, 100.0), (0.0, 100.0), "%", R),
+        chc("reveal_direction", "Reveal Direction", REVEAL_DIRECTION_OPTS, 0, R),
     ]
 }
 
@@ -317,6 +321,35 @@ pub enum LayerContent {
     Shape(ShapeProps),
 }
 
+/// Which side a [`RevealMask`] wipes from. `Left` shows the layer from its left edge toward the
+/// right, `Right` from the right edge toward the left, and `Top` / `Bottom` vertically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RevealDirection {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl RevealDirection {
+    pub fn from_choice(index: u32) -> Self {
+        match index {
+            1 => RevealDirection::Right,
+            2 => RevealDirection::Top,
+            3 => RevealDirection::Bottom,
+            _ => RevealDirection::Left,
+        }
+    }
+}
+
+/// A wipe over the layer's bounds in layer pixels. `progress` runs 0 (hidden) to 1 (fully shown).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevealMask {
+    pub progress: f32,
+    pub direction: RevealDirection,
+}
+
 /// A layer evaluated at one time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerSpec {
@@ -328,6 +361,7 @@ pub struct LayerSpec {
     pub pin: Option<crate::graphic_design::Pin>,
     pub content: LayerContent,
     pub appearance: Appearance,
+    pub reveal: Option<RevealMask>,
     pub transform: LayerTransform,
 }
 
@@ -439,6 +473,9 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
     let position = if pos.x.is_nan() || pos.y.is_nan() { Vec2::new(frame.0 as f64 / 2.0, frame.1 as f64 / 2.0) } else { pos };
     let s = ff(e, "scale", t) as f64 / 100.0;
     let sw = if bb(e, "uniform_scale", t) { s } else { ff(e, "scale_width", t) as f64 / 100.0 };
+    let reveal_progress = (ff(e, "reveal", t) / 100.0).clamp(0.0, 1.0);
+    let reveal =
+        (reveal_progress < 1.0).then_some(RevealMask { progress: reveal_progress, direction: RevealDirection::from_choice(ch(e, "reveal_direction", t)) });
     Some(LayerSpec {
         name: ss(e, "name", t),
         enabled: e.enabled,
@@ -457,6 +494,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
             background,
             shadow,
         },
+        reveal,
         transform: LayerTransform {
             position,
             anchor: vv(e, "anchor", t),
@@ -663,6 +701,20 @@ mod tests {
         let sh = s.appearance.shadow.unwrap();
         assert!(sh.offset.0 > 5.0 && sh.offset.1 > 5.0, "135° casts down-right: {:?}", sh.offset);
         assert_eq!(layer_display_name(&e, 2), "Shape 03");
+    }
+
+    #[test]
+    fn layers_without_reveal_parameters_stay_fully_shown() {
+        let mut e = crate::effect::find_effect(SHAPE_LAYER).unwrap().instance();
+        assert_eq!(eval_layer(&e, Tick::ZERO, (100, 100)).unwrap().reveal, None);
+        e.params.remove("reveal");
+        e.params.remove("reveal_direction");
+        assert_eq!(eval_layer(&e, Tick::ZERO, (100, 100)).unwrap().reveal, None, "old layers default to a full reveal");
+        set(&mut e, "reveal", ParamValue::Float(40.0));
+        set(&mut e, "reveal_direction", ParamValue::Choice(2));
+        let reveal = eval_layer(&e, Tick::ZERO, (100, 100)).unwrap().reveal.unwrap();
+        assert!((reveal.progress - 0.4).abs() < 1e-6);
+        assert_eq!(reveal.direction, RevealDirection::Top);
     }
 
     #[test]

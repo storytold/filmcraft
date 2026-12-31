@@ -181,6 +181,35 @@ fn animated_builtin_templates_apply_from_browse_with_entrance_keyframes() {
     }
 }
 
+/// The counter template applies from Browse with its baked percentage count keyframes.
+#[test]
+fn counter_template_applies_from_browse_with_count_keyframes() {
+    let mut d = Driver::demo("counter-template");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "browser": {"filter": "counter"}}}));
+    d.frames(4);
+    assert!(d.has("gfxTemplates.item.builtin:counter-count-up"), "counter template found: {:?}", d.ids("gfxTemplates.item."));
+    d.exec("playhead.set", json!({"seconds": 600}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.item.builtin:counter-count-up"}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+    d.frames(4);
+    let clips = d.clips_named("Counter – Count Up");
+    assert_eq!(clips.len(), 1, "counter applied once");
+    let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clips[0])).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    assert_eq!(indices.len(), 3, "caption, rule and counter layers");
+    let counter = it
+        .effects
+        .iter()
+        .find(|e| matches!(e.params.get("name").map(|p| &p.value), Some(filmcraft_project::ParamValue::Text(name)) if name == "Counter"))
+        .expect("counter layer");
+    let text = counter.params["text"].clone();
+    assert!(text.keyframes.len() > 10, "the percentage counts through many keys");
+    assert!(text.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
+    assert_eq!(text.value_at(filmcraft_time::Tick::from_seconds_f64(1.0)), filmcraft_project::ParamValue::Text("50%".into()));
+}
+
 #[test]
 fn template_properties_groups_choices_presets_and_reset() {
     let mut d = Driver::demo("v2");
@@ -421,6 +450,21 @@ fn text_animation_presets_apply_from_properties_and_clear() {
     assert!(text.keyframes.len() > 2, "Typewriter writes reveal keys");
     assert!(text.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
     assert!(matches!(text.value_at(filmcraft_time::Tick::ZERO), filmcraft_project::ParamValue::Text(value) if value.is_empty()));
+
+    d.ok("ui.click", json!({"id": "graphics.animation.preset"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "graphics.animation.preset.mask-reveal"}));
+    d.frames(3);
+    assert!(d.has("graphics.animation.direction"), "Mask Reveal shows the direction");
+    d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
+    d.frames(4);
+    let it = item(&mut d);
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let layer = &it.effects[indices[0]];
+    let reveal = layer.params["reveal"].clone();
+    assert_eq!(reveal.keyframes.len(), 2, "Mask Reveal writes two reveal keys");
+    assert!(matches!(reveal.value_at(filmcraft_time::Tick::ZERO), filmcraft_project::ParamValue::Float(value) if value.abs() < 1e-6));
+    assert_eq!(layer.params["reveal_direction"].value, filmcraft_project::ParamValue::Choice(0), "default direction is left");
 
     d.ok("ui.click", json!({"id": "graphics.animation.clear"}));
     d.frames(4);
