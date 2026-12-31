@@ -48,7 +48,7 @@ fn track_sizes(d: &Driver) -> craft::timeline::ui::stack::TrackSizes {
     let themes = craft::theme::builtins();
     let theme = themes.iter().find(|theme| &theme.id == root.theme_id()).expect("the app shows a built-in theme");
     // the headless window installs no app id, so no app's pins
-    let tokens = craft::ui::style::UiTokens::of_theme(theme, root.appearance(ctx), None, &root.sizes);
+    let tokens = craft::ui::style::UiTokens::of_theme(theme, root.appearance(ctx), None, &root.sizes, root.loaded_icon_packs(), root.loaded_app_icon_sets());
     craft::timeline::ui::stack::TrackSizes::of(&tokens)
 }
 

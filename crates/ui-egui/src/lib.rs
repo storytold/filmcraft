@@ -296,6 +296,9 @@ pub struct FilmcraftApp {
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
+    /// The second press of a double click on the Program picture, while the transform box that the first click let go
+    /// of holds it.
+    pub(crate) second_press: Option<panels::transform_handles::SecondPress>,
     /// The armed eyedropper.
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.

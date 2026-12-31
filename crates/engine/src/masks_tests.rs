@@ -684,3 +684,32 @@ fn a_pending_tracking_job_stays_on_its_twin_through_an_undo() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.mask_jobs[0].target.effect, first);
 }
+
+/// #4817: with the playhead past the out point, a mask edit keys the start of the last frame, as
+/// the stopwatch does, and replaces a key saved on the last tick: one key either way.
+#[test]
+fn a_mask_edit_past_the_out_point_leaves_one_key_in_the_last_frame() {
+    let (mut s, clip) = demo();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let rate = s.sequence_rate();
+    let last_tick = it.end() - Tick(1);
+    let mt = it.effect_time_at(rate.snap(last_tick));
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "opacity"})).unwrap();
+    s.set_playhead(it.end() + rate.tick_of(3));
+    let target = json!({"clip": clip.0, "effect": "opacity", "mask": 0, "param": "feather"});
+    let times = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        q.find_item(clip).unwrap().1.effect("opacity").unwrap().masks[0].feather.keyframes.iter().map(|k| k.time).collect::<Vec<_>>()
+    };
+    let set = json!({"clip": clip.0, "effect": "opacity", "mask": 0, "feather": 25});
+    s.execute("effects.toggleAnimation", target.clone()).unwrap();
+    s.execute("masks.set", set.clone()).unwrap();
+    assert_eq!(times(&s), vec![mt], "the edit replaces the stopwatch's key");
+    s.execute("effects.toggleAnimation", target.clone()).unwrap();
+    let mut saved = target.clone();
+    saved["time"] = json!(last_tick.0);
+    s.execute("effects.addKeyframe", saved).unwrap();
+    s.execute("masks.set", set).unwrap();
+    assert_eq!(times(&s), vec![mt], "the key saved on the last tick is replaced");
+    assert_eq!(s.execute("masks.list", json!({"clip": clip.0})).unwrap()["masks"][0]["feather"], 25.0);
+}

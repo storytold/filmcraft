@@ -3,7 +3,7 @@
 use crate::FilmcraftApp;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CollectionEvent, LeadSource, LeastWidth, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::{Row as LayoutRow, Stack};
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
@@ -529,7 +529,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
     }
     // A folder toggles on one event: `Open` from its disclosure, and a click on its row, which either
     // selects the row alone (`Selection`) or finds it already selected alone (`Picked`).
-    for event in out.events {
+    for event in super::without_key_moves(ui.ctx(), &out.shown, out.events) {
         match event {
             CollectionEvent::Open(change) if filter.is_empty() => {
                 if let RowKind::Folder(key, _) = change.key {
@@ -537,7 +537,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 }
             }
             CollectionEvent::Activate(key) => activate(app, ui.ctx(), &key),
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } if keys.len() == 1 => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.len() == 1 => {
                 pick_row(app, ui.ctx(), &keys[0], filter);
             }
             CollectionEvent::Picked { key, .. } => pick_row(app, ui.ctx(), &key, filter),

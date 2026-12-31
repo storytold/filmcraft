@@ -527,6 +527,15 @@ pub struct Eyedropper {
     pub mask: Option<usize>,
 }
 
+/// The Color Matte form an armed eyedropper fills: the form's command, the document it was armed in (a pick of a
+/// replaced project does not sample) and whether Pick center color asked for the middle of the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatteEyedropper {
+    pub command: String,
+    pub document_epoch: u64,
+    pub center: bool,
+}
+
 /// A keyframe selected in the Effect Controls keyframe lane: clip, effect index, parameter (of an
 /// effect mask when `mask` is set) and the keyframe's media time. The panel drops references that
 /// no longer match a keyframe (deleted, moved, another clip selected).
@@ -712,6 +721,12 @@ pub struct UiState {
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
     pub eyedropper: Option<Eyedropper>,
+    /// The Color Matte form an armed eyedropper will fill; never set together with `eyedropper`. Never saved.
+    #[serde(skip)]
+    pub matte_eyedropper: Option<MatteEyedropper>,
+    /// What the last Color Matte pick ended with, until its dialog takes it. Never saved.
+    #[serde(skip)]
+    pub matte_outcome: Option<crate::panels::eyedropper::MatteOutcome>,
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
     #[serde(default)]
     pub keyframe_selection: Vec<KeyframeRef>,
@@ -934,6 +949,8 @@ impl Default for UiState {
             caption_import_warnings: None,
             caption_export_warnings: None,
             eyedropper: None,
+            matte_eyedropper: None,
+            matte_outcome: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),

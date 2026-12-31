@@ -10,7 +10,8 @@
 //! Automation ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|record|output|input|
 //! fx.<slot>|send.<slot>|meter|name>`, popup entries below them (`mixer.A1.mode.Touch`…), the
 //! effects disclosure `mixer.showEffects`, and the footer transport `mixer.transport.<command>`.
-//! The Clip Mixer uses `clipMixer.A1.<fader|value|pan|mute|solo|keyframe|mode>`.
+//! The Clip Mixer uses `clipMixer.A1.<fader|value|pan|mute|solo|keyframe|mode>`. A fader's cap, which a
+//! drag moves, is `<fader>.thumb`.
 //!
 //! Strips feeding a 5.1 submix or Mix show the 5.1 panner instead of the pan knob: a puck in the
 //! listening square (`mixer.A1.pan51`, drag; double-click: front centre) with Center % and LFE
@@ -523,7 +524,7 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
 }
 
 fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId) {
-    use craft::audio::ui::meter::{ChannelLevel, MeterBridge};
+    use craft::audio::ui::meter::MeterBridge;
     use craft::audio::ui::mixer::{ChannelStrip, fader_meter};
     use craft::ui::buttons::{SwitchMeaning, ToggleButton};
     use craft::ui::contract::{Bind, Entry, Live, Props as _, Show as _};
@@ -544,10 +545,10 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
         super::meters::levels(app, id.0).to_vec()
     };
     if levels.is_empty() {
-        levels = vec![ChannelLevel { level: -90.0, peak: -90.0 }; filmcraft_render::mixer::width_of(tr.channels)];
+        levels = vec![super::meters::SILENT; filmcraft_render::mixer::width_of(tr.channels)];
     } else if master {
         // the Mix meter follows the Mix's channel layout, whatever width the last playback fed
-        levels.resize(filmcraft_render::mixer::width_of(tr.channels), ChannelLevel { level: -90.0, peak: -90.0 });
+        levels.resize(filmcraft_render::mixer::width_of(tr.channels), super::meters::SILENT);
     }
     // The mode's box shows its lane writing as the mix records (production's red edge).
     let live = if cx.recording && tr.mixer.mode.writes() { Live::Recording } else { Live::Idle };
@@ -866,7 +867,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     use std::cell::RefCell;
 
     use craft::audio::ui::controls::PanKnob;
-    use craft::audio::ui::meter::{ChannelLevel, MeterBridge};
+    use craft::audio::ui::meter::MeterBridge;
     use craft::audio::ui::mixer::{ChannelStrip, StripKind, fader_meter};
     use craft::behavior::{EditEvent, IconId, Mixed};
     use craft::ui::buttons::{SwitchMeaning, ToggleButton};
@@ -889,7 +890,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     let key = format!("clipMixer.{label}");
     let mut levels = super::meters::levels(app, tr.id.0).to_vec();
     if levels.is_empty() {
-        levels = vec![ChannelLevel { level: -90.0, peak: -90.0 }; filmcraft_render::mixer::width_of(tr.channels)];
+        levels = vec![super::meters::SILENT; filmcraft_render::mixer::width_of(tr.channels)];
     }
     let app = RefCell::new(app);
     // With no clip under the playhead only pan, fader and value are off; mode and the switches stay live.
