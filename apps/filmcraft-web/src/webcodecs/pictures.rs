@@ -41,23 +41,34 @@ pub(super) fn finish<T: Clone>(frames: &mut BTreeMap<i64, Picture<T>>, a: Attemp
     // A leading picture from a later group might still be available by starting
     // at the previous keyframe. A file's first group has no such predecessor.
     if a.start == 0 || a.start_pts <= a.pts {
-        let prior = frames
-            .range(..a.pts)
-            .filter_map(|(&pts, picture)| match picture {
-                Picture::Decoded(f) => Some((pts, f)),
-                Picture::Skipped(p) => p.as_ref().map(|(t, f)| (*t, f)),
-            })
-            .max_by_key(|(pts, _)| *pts)
-            .map(|(pts, f)| (pts, f.clone()));
+        let prior = nearest_before(frames, a.pts).map(|(_, pts, f)| (pts, f.clone()));
         frames.insert(a.pts, Picture::Skipped(prior));
     }
     true
 }
 
+/// Cache key, original presentation time and picture. A skipped entry can
+/// refer to an older picture whose own entry has already been evicted.
+fn nearest_before<T>(frames: &BTreeMap<i64, Picture<T>>, target: i64) -> Option<(i64, i64, &T)> {
+    frames
+        .range(..target)
+        .filter_map(|(&key, picture)| match picture {
+            Picture::Decoded(f) => Some((key, key, f)),
+            Picture::Skipped(p) => p.as_ref().map(|(pts, f)| (key, *pts, f)),
+        })
+        .max_by_key(|(_, pts, _)| *pts)
+}
+
 /// Skipped times and decoded pictures share one budget.
-pub(super) fn trim<T>(frames: &mut BTreeMap<i64, Picture<T>>, want: i64, limit: usize) {
+pub(super) fn trim<T>(frames: &mut BTreeMap<i64, Picture<T>>, want: i64, target: Option<i64>, limit: usize) {
+    if frames.len() <= limit {
+        return;
+    }
+    // A thumbnail can collect another request's output while its last copy
+    // is pending. Keep the target or its best fallback within the same budget.
+    let keep = target.and_then(|pts| if frames.contains_key(&pts) { Some(pts) } else { nearest_before(frames, pts).map(|(key, _, _)| key) });
     while frames.len() > limit {
-        let Some(far) = frames.keys().copied().max_by_key(|p| p.abs_diff(want)) else { break };
+        let Some(far) = frames.keys().copied().filter(|&p| limit == 0 || Some(p) != keep).max_by_key(|p| p.abs_diff(want)) else { break };
         frames.remove(&far);
     }
 }

@@ -612,12 +612,12 @@ impl WcSource {
         }
         // Decide the session's own request, even if a thumbnail collected the
         // output for another timestamp. A failed decoder goes to the fallback.
-        SESSIONS.with(|ss| {
+        let target = SESSIONS.with(|ss| {
             let mut sessions = ss.borrow_mut();
-            let Some(s) = sessions.get_mut(&self.id) else { return };
-            let Some((sample, pts)) = s.target else { return };
+            let s = sessions.get_mut(&self.id)?;
+            let (sample, pts) = s.target?;
             let samples = &self.file.tracks[self.track].samples;
-            let Some(start) = samples.get(s.start) else { return };
+            let start = samples.get(s.start)?;
             let attempt = Attempt {
                 start: s.start,
                 start_pts: start.pts,
@@ -632,8 +632,9 @@ impl WcSource {
             if !s.errored.get() && pictures::finish(&mut c.frames, attempt) {
                 s.target = None;
             }
+            Some(pts)
         });
-        pictures::trim(&mut c.frames, want, CACHE_FRAMES);
+        pictures::trim(&mut c.frames, want, target, CACHE_FRAMES);
     }
 }
 
