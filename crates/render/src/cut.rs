@@ -147,7 +147,7 @@ fn difference(a: &Small, b: &Small, (left, top): (usize, usize), (bw, bh): (usiz
         }
     }
     let block = (left + bw).min(a.w).saturating_sub(left) * (top + bh).min(a.h).saturating_sub(top);
-    (n > 0 && n * 2 >= block).then(|| sum / n as f32)
+    (n > 0 && n * 2 >= block).then_some(sum / n as f32)
 }
 
 /// The offset of `candidates` at which the block differs least; the first of equals.
