@@ -949,3 +949,34 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+/// `transcript.findNext` steps the playhead through the matches after it, wraps at either end,
+/// goes back with `backward`, adds no undo step and refuses a query with no match.
+#[test]
+fn find_next_steps_the_playhead_through_the_matches() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("playhead.set", json!({"time": 0})).unwrap();
+    let undo = s.history.undo.len();
+    // "s" is a prefix of "Second" and "speaker": two matches
+    let step = |s: &mut Session, backward: bool| s.execute("transcript.findNext", json!({"query": "s", "backward": backward})).unwrap();
+
+    let first = step(&mut s, false);
+    assert_eq!((first["index"].as_u64(), first["count"].as_u64(), first["wrapped"].as_bool()), (Some(0), Some(2), Some(false)), "{first}");
+    let at_first = s.playhead();
+    assert!(at_first > Tick::ZERO, "the playhead moved to the first match");
+
+    let second = step(&mut s, false);
+    assert_eq!(second["index"], 1, "{second}");
+    assert!(s.playhead() > at_first, "the next match is later");
+
+    let again = step(&mut s, false);
+    assert_eq!((again["index"].as_u64(), again["wrapped"].as_bool()), (Some(0), Some(true)), "wraps to the first: {again}");
+    assert_eq!(s.playhead(), at_first);
+
+    let back = step(&mut s, true);
+    assert_eq!((back["index"].as_u64(), back["wrapped"].as_bool()), (Some(1), Some(true)), "back from the first wraps to the last: {back}");
+
+    assert_eq!(s.history.undo.len(), undo, "seeking adds no undo step");
+    assert!(s.execute("transcript.findNext", json!({"query": "zebra"})).is_err(), "no match is an error");
+}

@@ -5,6 +5,7 @@ use craft::behavior::fit::FitKeep;
 use craft::keymap::CommandRef;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
+use craft::ui::buttons::IconButton;
 use craft::ui::contract::Politeness;
 use craft::ui::contract::{Bind, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::Progress;
@@ -120,6 +121,15 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     }
     let mut range = selected.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
     let mut actions = Vec::new();
+    // Previous (true) or Next (false) asked for in this pass, by its button or Enter in the search field
+    let mut step: Option<bool> = None;
+    let reveal = app.ui.transcript_reveal;
+    // The glide aims by the heights of the paragraphs it has drawn and estimates for the rest, so it can stop short of a
+    // paragraph far out of view. Asked again each `REAIM_PASSES` passes (asking every pass would restart the glide),
+    // each time aiming by what the last glide drew, until that paragraph is drawn (at most `REVEAL_PASSES`); then it
+    // scrolls to where the paragraph really is.
+    let mut reveal_again = None;
+    let mut reveal_reached = false;
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {
             // Select Find Box focuses the shown tab's search field by the Text panel's find key.
@@ -129,7 +139,34 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             if let Some(key) = crate::panels::keyboard::find_key(PanelKind::Text) {
                 search = search.doc_key(key);
             }
-            search.show(ui);
+            if search.show(ui).submitted {
+                step = Some(false);
+            }
+            // Previous and Next step the playhead through the matches; the place shows once a step landed.
+            if !app.ui.transcript_search.trim().is_empty() {
+                let any = app.transcript_cache.highlights(&app.ui.transcript_search).iter().any(|hit| *hit);
+                if let Some((_, index, count)) = app.ui.transcript_find.as_ref().filter(|(query, ..)| *query == app.ui.transcript_search) {
+                    Text::new(tlf!("{index} of {count}", index = index + 1, count = count))
+                        .shade(Shade::Muted)
+                        .automation_key("text.transcript.search.place")
+                        .show(ui);
+                } else if !any {
+                    Text::new(tl!("No matches")).shade(Shade::Muted).automation_key("text.transcript.search.place").show(ui);
+                }
+                for (backward, icon, label, part) in
+                    [(true, "chevron_up", tl!("Previous match"), "previous"), (false, "chevron_down", tl!("Next match"), "next")]
+                {
+                    let button = IconButton::new(IconSpec::svg(IconId::new(icon)))
+                        .label(label)
+                        .tooltip(label)
+                        .enabled(any)
+                        .automation_key(format!("text.transcript.search.{part}"))
+                        .show(ui);
+                    if button.clicked() {
+                        step = Some(backward);
+                    }
+                }
+            }
             let params = range.as_ref().map_or_else(|| json!({}), |r| json!({"from": r.first(), "to": r.last()}));
             let items = [
                 ("extract", "transcript.extract", true),
@@ -165,7 +202,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             for (pi, paragraph) in content.paragraphs.iter().enumerate() {
                 let characters: usize = paragraph.clone().map(|i| words[i].text.chars().count() + 1).sum();
                 let lines = (characters as f32 * body_size / ui.available_width().max(body_size)).ceil().max(1.0);
-                Lazy::new(pi, heading_line + lines * body_line).show(ui, |ui| {
+                let jumped = reveal.filter(|(word, _)| paragraph.contains(word));
+                let ran = Lazy::new(pi, heading_line + lines * body_line).reveal(jumped.is_some_and(|(_, passes)| passes % REAIM_PASSES == 0)).show(ui, |ui| {
                     let first = &words[paragraph.start];
                     let heading = format!(
                         "{}  {}",
@@ -201,9 +239,57 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         Some(None) => app.ui.transcript_sel = None,
                         None => {}
                     }
+                    // drawn now, it can be scrolled to by where it really is
+                    if jumped.is_some() {
+                        ui.scroll_to_rect(ui.min_rect(), Some(egui::Align::TOP));
+                    }
                 });
+                if let Some((word, passes)) = jumped {
+                    reveal_reached = true;
+                    // once drawn, a few more passes snap to it while the paragraphs around it settle their heights
+                    let left = if ran.is_some() { passes.min(SETTLE_PASSES) } else { passes };
+                    reveal_again = left.checked_sub(1).map(|left| (word, left));
+                }
             }
         });
     });
+    // a pass that skipped the words (one only measuring the panel) leaves the request for the next
+    if reveal_reached {
+        app.ui.transcript_reveal = reveal_again;
+        if reveal_again.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
     super::run(app, ui, actions);
+    if let Some(backward) = step {
+        find(app, ui, backward);
+    }
+}
+
+/// How many passes after a jump wait for the match's paragraph to be drawn, about two seconds.
+const REVEAL_PASSES: u8 = 120;
+/// How many passes keep snapping to a match's paragraph once it is drawn.
+const SETTLE_PASSES: u8 = 8;
+/// How many passes a glide toward a match runs before it is aimed again; `REVEAL_PASSES` is a multiple of it, so the
+/// first pass after a jump aims.
+const REAIM_PASSES: u8 = 30;
+
+/// Moves the playhead to the previous or next match of the search text (`transcript.findNext`), keeps its place
+/// for the toolbar and scrolls its paragraph into view on the next pass.
+fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
+    let query = app.ui.transcript_search.clone();
+    match crate::menus::invoke(app, ui.ctx(), "transcript.findNext", json!({"query": query, "backward": backward})) {
+        Ok(found) => {
+            let place = |key: &str| found.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
+            if let (Some(index), Some(count)) = (place("index"), place("count")) {
+                app.ui.transcript_find = Some((query, index, count));
+            }
+            app.ui.transcript_reveal = place("from").map(|word| (word, REVEAL_PASSES));
+            ui.ctx().request_repaint();
+        }
+        Err(e) => {
+            app.ui.transcript_find = None;
+            app.ui.status = e;
+        }
+    }
 }

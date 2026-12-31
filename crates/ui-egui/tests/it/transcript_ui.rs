@@ -224,3 +224,60 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
     assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }
+
+/// Next steps the playhead to each search match in turn, scrolls a match out of view into it and
+/// shows its place; Previous goes back.
+#[test]
+fn transcript_search_next_and_previous_step_to_each_match() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    // 60 paragraphs of three words; "needle" is the middle word of paragraphs 30 and 59, far out of view
+    let paragraphs = 60usize;
+    let words: Vec<Value> = (0..paragraphs * 3)
+        .map(|i| {
+            let text = if i == 30 * 3 + 1 || i == 59 * 3 + 1 { "needle".to_string() } else { format!("w{i}") };
+            json!({"text": text, "start": tk(0.5 + i as f64 * 0.02), "end": tk(0.51 + i as f64 * 0.02), "speaker": (i / 3) % 2})
+        })
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.ok("engine.execute", json!({"command": "playhead.set", "params": {"time": 0}}));
+    d.frames(4);
+    assert!(d.ids("text.transcript.search.next").is_empty(), "no stepping without search text");
+
+    d.ok("ui.click", json!({"id": "text.transcript.search"}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "needle"}));
+    d.frames(3);
+    let heading = |p: usize| format!("text.transcript.paragraph.{p}.heading");
+    let shown = |d: &mut Driver, p: usize| d.ids(&heading(p)).contains(&heading(p));
+    let place = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "text.transcript.search.place"}))[0]["label"].as_str().unwrap_or_default().to_string();
+    let playhead = |d: &mut Driver| d.harness.state().session.playhead();
+    assert!(!shown(&mut d, 30), "the first match starts out of view");
+    d.snapshot("search-typed");
+
+    let before = playhead(&mut d);
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(90);
+    let first = playhead(&mut d);
+    assert!(first > before, "Next moved the playhead forward");
+    d.snapshot("search-next-1");
+    assert!(shown(&mut d, 30), "the first match's paragraph scrolled into view");
+    assert!(place(&mut d).starts_with('1'), "the place reads 1 of 2: {}", place(&mut d));
+
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(90);
+    assert!(playhead(&mut d) > first, "the second Next moved on to the later match");
+    d.snapshot("search-next-2");
+    assert!(shown(&mut d, 59), "the second match's paragraph scrolled into view");
+    assert!(place(&mut d).starts_with('2'), "the place reads 2 of 2: {}", place(&mut d));
+
+    d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
+    d.frames(90);
+    assert_eq!(playhead(&mut d), first, "Previous went back to the first match");
+}

@@ -55,6 +55,7 @@ the control channel and MCP agents can do the same.
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
 | `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored). `scope`: `sequence` (default; the last word may be a prefix) or `project`, which searches every source's transcript for whole words (see below). `limit` (1–500) caps the matches in both scopes: the project scope defaults to 100, the sequence scope to no cap; `incomplete` says the cap cut matches off. |
+| `transcript.findNext` | Move the playhead to the start of the next match of `query` after it (`backward: true`: the last match before it), wrapping at either end; returns the match's `from`, `to`, `start`, `end`, its place `index` (from 0), the match `count` and whether it `wrapped`. Errors when nothing matches. Changes no marks and adds no undo step. |
 | `transcript.openSearchResult` | Open a project search result's source in the Source monitor at its words. Changes no marks and adds no undo step. |
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
@@ -157,6 +158,13 @@ reference `.txt`) are in `target/fixtures/speech/`; it reports the word error ra
 prints SKIPPED. Measured on 2026-10-01: `whisper-tiny`, English, 12.2 % WER over 797 words of
 the local speech samples (LibriSpeech read speech and dialogue clips) (about 9.5 minutes for the run in a release build on an
 Apple-silicon laptop CPU).
+
+## Step through matches in the sequence transcript
+
+Type in the **Text → Transcript** search field to highlight matching words. **Next match** (or
+Enter in the field) and **Previous match** move the playhead to each match in turn, wrapping at
+either end, and scroll its paragraph into view; the toolbar shows the match's place, such as
+"2 of 7", or "No matches". Both run `transcript.findNext`.
 
 ## Search all project sources
 

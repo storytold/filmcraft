@@ -780,6 +780,14 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Transcript: where the last Previous or Next match landed, as the search text, the match's
+    /// place (from 0) and the match count; the toolbar shows "2 of 7" while the search text is unchanged.
+    #[serde(skip)]
+    pub transcript_find: Option<(String, usize, usize)>,
+    /// Text panel ▸ Transcript: the word whose paragraph the next passes scroll to the top of the view, and how many
+    /// passes may still ask before giving up.
+    #[serde(skip)]
+    pub transcript_reveal: Option<(usize, u8)>,
     /// Text panel ▸ Search: the project-wide source transcript query.
     #[serde(default)]
     pub project_transcript_query: String,
@@ -965,6 +973,8 @@ impl Default for UiState {
             caption_followed: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
+            transcript_find: None,
+            transcript_reveal: None,
             project_transcript_query: String::new(),
             play_after_render: true,
             mixer_fx_open: false,
