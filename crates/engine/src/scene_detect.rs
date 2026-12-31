@@ -201,12 +201,17 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
         let mut err = None;
         'clips: for w in &work {
             let mut det = SceneDetector::new();
+            // a reversed clip's times are the instant before the next frame, where some readers
+            // return that one: ask for the start of the frame shown
+            let backwards = w.frames.first().map(|f| f.1) > w.frames.last().map(|f| f.1);
+            let media_rate = w.src.info().frame_rate();
             for (k, (_, mt)) in w.frames.iter().enumerate() {
                 if prog.cancel.load(Ordering::Relaxed) {
                     err = Some("stopped".to_string());
                     break 'clips;
                 }
-                match w.src.video_frame(filmcraft_media::FrameRequest { time: *mt, scale: w.scale }) {
+                let time = if backwards { media_rate.snap(*mt) } else { *mt };
+                match w.src.video_frame(filmcraft_media::FrameRequest { time, scale: w.scale }) {
                     Ok(f) => {
                         det.push_rgba(&f.to_rgba8(), f.width as usize, f.height as usize);
                     }

@@ -200,7 +200,8 @@ impl filmcraft_media::MediaSource for Moving {
     }
     fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
         let rate = filmcraft_time::FrameRate::FPS_24;
-        let k = rate.frame_at(req.time) as f64;
+        // to the nearest unit of the track's timescale, as the MP4 reader looks a frame up
+        let k = rate.frame_at(Tick::from_rational(req.time.to_rational_round(1, 24_000), 1, 24_000)) as f64;
         let inv = truth(k).inverse().unwrap();
         let (w, h) = (320usize, 240usize);
         let mut px = vec![0u8; w * h * 4];
@@ -301,6 +302,38 @@ fn tracking_follows_known_motion_forward_and_backward() {
     let h = s.execute("history.list", json!({})).unwrap();
     let undo: Vec<&str> = h["undo"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     assert_eq!(&undo[undo.len() - 2..], ["Track Mask", "Track Mask"], "{undo:?}");
+}
+
+/// On a reversed clip each key belongs to the frame shown there: the tracker used to look at the
+/// frame after it, which left the mask a frame of motion off.
+#[test]
+fn tracking_follows_the_shown_frames_of_a_reversed_clip() {
+    let (mut s, clip) = tracking_session();
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    s.execute("clip.speedDuration", json!({"clips": [clip.0], "speed": 100, "reverse": true})).unwrap();
+    // timeline frame 37 of 48 shows media frame 10
+    s.set_playhead(rate.tick_of(37));
+    let c = truth(10.0).apply(filmcraft_geom::Vec2::ZERO);
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let shape = |s: &Session, t: Tick| {
+        let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+        it.effects.iter().find_map(|e| e.masks.first()).unwrap().path_at(it.source_time_at(t))
+    };
+    let inv10 = truth(10.0).inverse().unwrap();
+    let obj: Vec<filmcraft_geom::Vec2> = shape(&s, rate.tick_of(37)).vertices.iter().map(|v| inv10.apply(v.p)).collect();
+    s.execute("masks.track", json!({"direction": "forward", "frames": 12, "wait": true})).unwrap();
+    s.execute("masks.track", json!({"direction": "backward", "frames": 12, "wait": true})).unwrap();
+    let mut worst = 0.0f64;
+    for at in 25i64..=45 {
+        let t = rate.tick_of(at);
+        let shown = rate.frame_at(it.source_time_at(t));
+        assert_eq!(shown, 47 - at);
+        for (v, o) in shape(&s, t).vertices.iter().zip(&obj) {
+            worst = worst.max((v.p - truth(shown as f64).apply(*o)).length());
+        }
+    }
+    assert!(worst < 1.5, "max vertex error {worst} px");
 }
 
 #[test]

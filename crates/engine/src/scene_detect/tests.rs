@@ -209,6 +209,42 @@ fn detects_the_cuts_of_an_ffmpeg_concat_and_cuts_linked_audio() {
     }
 }
 
+/// Looks a frame up at the nearest unit of a 24000 Hz timescale, as the MP4 and MOV reader does
+/// for the files that cameras write.
+struct CameraFile(filmcraft_media::SharedSource);
+
+impl MediaSource for CameraFile {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        let time = Tick::from_rational(req.time.to_rational_round(1, 24_000), 1, 24_000);
+        self.0.video_frame(filmcraft_media::FrameRequest { time, ..req })
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.0.audio(start, frames, sample_rate)
+    }
+}
+
+/// A reversed clip is cut where its picture changes: each cut used to come a frame late, which left
+/// a flash of the next shot.
+#[test]
+fn a_reversed_clip_is_cut_between_its_shots() {
+    let dir = tmp_dir("scene-reversed-cuts");
+    let path = dir.join("cuts.mov");
+    make_cut_movie(&path, &[(DemoScene::OceanSunset, 20), (DemoScene::CityNight, 16), (DemoScene::Forest, 14)], 160, 90);
+    let (mut s, items, _) = session_with(&[&path]);
+    let file = s.source(items[0]).unwrap();
+    s.media.insert(items[0], Arc::new(CameraFile(file)));
+    let rate = s.sequence_rate();
+    let clip = select_v1(&mut s);
+    s.execute("clip.speedDuration", json!({"clips": [clip.0], "speed": 100, "reverse": true})).unwrap();
+    select_v1(&mut s);
+    s.execute("clip.sceneEditDetection", json!({"wait": true})).unwrap();
+    let starts: Vec<Tick> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.start).collect();
+    assert_eq!(starts, [0, 14, 30].map(|f| rate.tick_of(f)));
+}
+
 #[test]
 fn the_frame_budget_spans_all_selected_clips() {
     let fd = Tick(1000);
