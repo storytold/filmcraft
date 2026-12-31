@@ -300,13 +300,18 @@ fn import_image_sequences_setting_detects_a_numbered_still() {
 /// A CinemaDNG frame: 24 × 16 RGGB, 12-bit lossless JPEG behind a preview, a flat grey at `level`
 /// (white balanced by the as-shot neutral), 23.976 fps, time code 01:00:00:00 + `frame`.
 fn cinemadng_frame(level: f64, frame: u8) -> Vec<u8> {
+    dng_frame(level, frame, true)
+}
+
+/// [`cinemadng_frame`], or with `rate` off the same picture as a camera's single raw photo: no frame rate.
+fn dng_frame(level: f64, frame: u8, rate: bool) -> Vec<u8> {
     use filmcraft_dng::tiff::tags;
     use filmcraft_dng::writer::{Compression, Options, Value, write};
     let (w, h) = (24, 16);
     let neutral = [0.6, 1.0, 0.7];
     let px: Vec<u16> =
         (0..w * h).map(|i| (level * [neutral[0], neutral[1], neutral[1], neutral[2]][(i / w % 2) * 2 + i % 2] * 4000.0 + 95.0).round() as u16).collect();
-    let o = Options {
+    let mut o = Options {
         width: w,
         height: h,
         bits: 12,
@@ -320,6 +325,9 @@ fn cinemadng_frame(level: f64, frame: u8) -> Vec<u8> {
         ],
         ..Default::default()
     };
+    if !rate {
+        o.main_tags.retain(|(tag, _)| *tag != tags::FRAME_RATE);
+    }
     write(&px, &o)
 }
 
@@ -597,4 +605,66 @@ fn a_first_frame_with_a_twin_of_another_case_is_the_file_the_item_names() {
             assert_eq!(std::fs::read(&other).unwrap(), png(twin_red), "{case}: the twin is kept");
         }
     }
+}
+
+/// A CinemaDNG recording's frames `numbers` under `dir`, named `<prefix>_<number>.dng`.
+fn recording(dir: &Path, prefix: &str, numbers: &[u8]) {
+    std::fs::create_dir_all(dir).unwrap();
+    for &n in numbers {
+        std::fs::write(dir.join(format!("{prefix}_{n:06}.dng")), cinemadng_frame(0.3, n)).unwrap();
+    }
+}
+
+fn media_kinds(s: &Session) -> Vec<(MediaKind, String)> {
+    let mut kinds: Vec<(MediaKind, String)> = s.project.items.values().filter_map(|i| i.as_media().map(|m| (m.info.kind, i.name.clone()))).collect();
+    kinds.sort_by(|a, b| a.1.cmp(&b.1));
+    kinds
+}
+
+/// The folder a raw recording is written as comes in as one clip at the recording's rate. Photos without that rate and
+/// the sound beside it come in as they are, and one undo takes all of it back.
+#[test]
+fn a_folder_of_a_raw_recording_imports_as_one_clip() {
+    let dir = tmp_dir("import-raw-folder");
+    let take = dir.join("Take");
+    recording(&take, "A001", &[0, 1, 2, 3]);
+    for n in 1..=2u8 {
+        std::fs::write(take.join(format!("IMG_{n:04}.dng")), dng_frame(0.5, n, false)).unwrap();
+    }
+    std::fs::write(take.join("A001.wav"), filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000)).unwrap();
+    let mut s = Session::default();
+    let before = s.project.items.len();
+    let r = s.execute("mediaBrowser.import", json!({"paths": [take], "imageSequence": false})).unwrap();
+    assert!(r["errors"].as_array().is_none_or(Vec::is_empty), "{r}");
+    assert_eq!(r["items"].as_array().map(Vec::len), Some(4), "{r}");
+    assert_eq!(r["imageSequences"][0]["frames"], 4, "{r}");
+    let kinds: Vec<MediaKind> = media_kinds(&s).into_iter().map(|k| k.0).collect();
+    assert_eq!(kinds, [MediaKind::AudioOnly, MediaKind::ImageSequence, MediaKind::Still, MediaKind::Still]);
+    let clip = s.project.items.values().filter_map(|i| i.as_media()).find(|m| m.info.kind == MediaKind::ImageSequence).unwrap();
+    assert_eq!(clip.info.frame_rate(), FrameRate::FPS_23_976);
+    assert_eq!(clip.info.duration, FrameRate::FPS_23_976.tick_of(4));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.items.len(), before, "one step");
+}
+
+/// Two recordings in one folder are two clips, also in a folder below the one chosen; a missing frame is reported.
+/// Frames picked one by one stay photos.
+#[test]
+fn each_recording_of_a_folder_is_a_clip_and_a_missing_frame_is_reported() {
+    let dir = tmp_dir("import-raw-folders");
+    let day = dir.join("Day");
+    recording(&day.join("Raw"), "A001", &[0, 1, 3]);
+    recording(&day.join("Raw"), "A002", &[5, 6]);
+    let mut s = Session::default();
+    let r = s.execute("mediaBrowser.import", json!({"paths": [day], "imageSequence": false})).unwrap();
+    let mut clips: Vec<(u64, String)> =
+        r["imageSequences"].as_array().unwrap().iter().map(|q| (q["frames"].as_u64().unwrap(), q["missing"].to_string())).collect();
+    clips.sort();
+    assert_eq!(clips, [(2, "[]".to_string()), (4, "[2]".to_string())], "{r}");
+    assert_eq!(r["items"].as_array().map(Vec::len), Some(2), "{r}");
+
+    let mut s = Session::default();
+    let frames = [day.join("Raw/A001_000000.dng"), day.join("Raw/A001_000001.dng")];
+    s.execute("mediaBrowser.import", json!({"paths": frames, "imageSequence": false})).unwrap();
+    assert_eq!(media_kinds(&s).iter().map(|k| k.0).collect::<Vec<_>>(), [MediaKind::Still, MediaKind::Still]);
 }

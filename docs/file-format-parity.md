@@ -72,6 +72,11 @@ For CinemaDNG, a valid frame-rate tag on the first imported frame takes preceden
 frames tagged at 23.976 fps import at that rate with a 25 fps preference. Check the imported clip's
 frame rate in the Project panel.
 
+A folder that is imported or dropped needs none of this: in it, and in the folders below it, two or
+more numbered DNG files of one name whose first carries a frame rate come in as one clip, and the sound
+beside them as its own file. Numbers that are missing are listed in the import's answer. DNG files
+without a frame rate are photos, and so are frames you choose one by one.
+
 For EffectCraft, see its [image sequence import guide](https://github.com/storytold/effectcraft/blob/main/docs/user/guides/import-footage.md#import-an-image-sequence).
 
 | Format | Premiere | Read | Write (frame / sequence) | % |
