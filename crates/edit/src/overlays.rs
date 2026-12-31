@@ -60,6 +60,11 @@ impl Plan {
             let first = track.items.partition_point(|c| c.end() <= base.start);
             clips.extend(track.items[first..].iter().take_while(|c| c.start < base.end()));
         }
+        // A shot continuing beyond this section cannot follow the ripple. Moving
+        // earlier shots would only transfer the gap to the cut before that shot.
+        if clips.iter().any(|c| c.end() > base.end()) {
+            return;
+        }
         clips.sort_unstable_by_key(|c| c.start);
         let mut rest = clips.as_slice();
         let mut previous = None;
@@ -75,7 +80,7 @@ impl Plan {
             }
             let (stack, tail) = rest.split_at(len);
             rest = tail;
-            if first.start < base.start || end > base.end() {
+            if first.start < base.start {
                 continue;
             }
             if let Some(start) = previous

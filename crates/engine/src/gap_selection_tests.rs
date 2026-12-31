@@ -392,6 +392,25 @@ fn close_gap_shared_overlays_carry_a_stacked_title_with_its_shot_and_sound() {
 }
 
 #[test]
+fn close_gap_does_not_open_a_gap_at_a_cut_across_the_background_end() {
+    let mut s = layered_clips("V2", false);
+    let rate = s.sequence_rate();
+    s.edit_sequence("Cut to the foreground at frame 192", |q, _, _| {
+        q.video_tracks[0].items.truncate(4);
+        q.audio_tracks[0].items.truncate(4);
+        q.video_tracks[1].items[2].start = rate.tick_of(168);
+        q.audio_tracks[1].items[2].start = rate.tick_of(168);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    assert_eq!(s.history.undo.len(), undo);
+}
+
+#[test]
 fn close_gap_inside_the_marks_does_not_pull_a_later_title_onto_the_base() {
     let mut s = layered_clips("V2", false);
     s.edit_sequence("End the background at frame 192", |q, _, _| {
