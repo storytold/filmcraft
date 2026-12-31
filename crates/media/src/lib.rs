@@ -350,6 +350,8 @@ pub const STILL_EXTENSIONS: &[&str] = &[
     "dng",
     "psd",
     "pcraft",
+    "vectorcraft",
+    "drawcraft",
     #[cfg(not(target_arch = "wasm32"))]
     "avif",
 ];

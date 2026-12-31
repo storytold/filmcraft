@@ -1,4 +1,4 @@
-//! Still images (PNG, JPEG, GIF, WebP, native AVIF, TIFF, BMP, Targa, DPX, OpenEXR, Radiance HDR, DNG camera raw, PSD, PhotoCraft) as media
+//! Still images (PNG, JPEG, GIF, WebP, native AVIF, TIFF, BMP, Targa, DPX, OpenEXR, Radiance HDR, DNG camera raw, PSD, PhotoCraft, VectorCraft) as media
 //! sources. Animated PNG and GIF files open as movies instead ([`crate::animated`]); here they would
 //! show their first frame.
 //!
@@ -22,6 +22,7 @@ pub mod exr;
 pub mod hdr;
 mod pcraft;
 pub mod psd;
+mod vectorcraft;
 mod ycbcr_tiff;
 
 /// Default still duration (Premiere's preference default is 5 seconds).
@@ -32,6 +33,7 @@ pub fn sniff(name: &str, b: &[u8]) -> bool {
     crate::dpx::sniff(b)
         || hdr::sniff(b)
         || pcraft::sniff(name, b)
+        || vectorcraft::sniff(name, b)
         || psd::sniff(b)
         || avif::sniff(b)
         || crate::tga::sniff(name, b)
@@ -76,6 +78,9 @@ pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
     }
     if pcraft::sniff(name, bytes) {
         return pcraft::decode(name, bytes);
+    }
+    if vectorcraft::sniff(name, bytes) {
+        return vectorcraft::decode(name, bytes);
     }
     check_pixel_count(name, bytes)?;
     let orientation = exif_orientation(bytes);
@@ -133,7 +138,7 @@ pub fn probe_geometry(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation
     if exr::sniff(bytes) {
         return exr::geometry(name, bytes);
     }
-    if hdr::sniff(bytes) || pcraft::sniff(name, bytes) {
+    if hdr::sniff(bytes) || pcraft::sniff(name, bytes) || vectorcraft::sniff(name, bytes) {
         return None;
     }
     if dng::sniff(bytes) {
@@ -227,7 +232,7 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
 
     let mut prefix = vec![0u8; SNIFF_MAX as usize];
     r.read_at(0, &mut prefix).ok()?;
-    if hdr::sniff(&prefix) || pcraft::sniff(name, &prefix) {
+    if hdr::sniff(&prefix) || pcraft::sniff(name, &prefix) || vectorcraft::sniff(name, &prefix) {
         return None;
     }
     if exr::sniff(&prefix)

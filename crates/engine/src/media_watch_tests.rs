@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use filmcraft_media::{DemoScene, SharedSource};
+use filmcraft_media::{DemoScene, FrameRequest, SharedSource};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use serde_json::json;
@@ -483,4 +483,72 @@ fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an
     assert!(s.undo().is_some(), "Make Offline is taken back");
     assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the change the look found is read once the media is back: the look left its stamp unspent");
     assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
+}
+
+/// A tiny RGBA PNG encoded with the image crate for PhotoCraft composites and VectorCraft previews.
+fn still_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let pixels = rgba.iter().copied().cycle().take(width as usize * height as usize * 4).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut out), &pixels, width, height, image::ExtendedColorType::Rgba8)
+        .expect("encode test png");
+    out
+}
+
+fn write_pcraft(path: &std::path::Path, rgba: [u8; 4]) {
+    let png = still_png(2, 1, rgba);
+    let mut writer = craft_zip::Writer::new();
+    let manifest =
+        r#"{"format_version":1,"generator":"FilmCraft test","document":{},"composite":"composite/preview.png","full_composite":"composite/full.png"}"#;
+    writer.add("manifest.json", manifest.as_bytes(), craft_zip::Compression::Stored).unwrap();
+    writer.add("composite/preview.png", &png, craft_zip::Compression::Stored).unwrap();
+    writer.add("composite/full.png", &png, craft_zip::Compression::Deflated).unwrap();
+    let bytes = writer.finish().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn write_vectorcraft(path: &std::path::Path, png_base64: &str) {
+    let json = format!(
+        r#"{{"format":"vectorcraft","version":5,"generator":"VectorCraft test","preview":{{"mime":"image/png","data":"{png_base64}"}},"document":{{"artboards":[],"layers":[]}},"images":{{}},"profiles":{{}}}}"#
+    );
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(path, json).unwrap();
+}
+
+const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGO4I6fxH4QBEr8EQ+NfltYAAAAASUVORK5CYII=";
+const BLUE_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGNgMdryH4QBDccD0xctlj4AAAAASUVORK5CYII=";
+
+#[test]
+fn changed_photocraft_and_vectorcraft_files_refresh_in_place() {
+    let root = tmp_dir("watch-craft-docs");
+    let pcraft = root.join("Poster.pcraft");
+    let vectorcraft = root.join("Art.vectorcraft");
+    write_pcraft(&pcraft, [220, 30, 40, 255]);
+    write_vectorcraft(&vectorcraft, RED_PNG_B64);
+    let (mut s, items, _) = session_with(&[&pcraft, &vectorcraft]);
+    let (poster, art) = (items[0], items[1]);
+    let pixel = |s: &Session, item: ItemId| -> Vec<u8> {
+        let source = s.media.source_for(&s.project, item, &*s.services).expect("source");
+        let frame = source.video_frame(FrameRequest::full(filmcraft_time::Tick::ZERO)).expect("frame");
+        match &frame.data {
+            filmcraft_frame::PixelData::Rgba8(rgba) => rgba.to_vec(),
+            other => panic!("expected RGBA still, got {other:?}"),
+        }
+    };
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the first look remembers both files");
+    let before_poster = pixel(&s, poster);
+    assert!(before_poster[0] > 180 && before_poster[1] < 80, "PhotoCraft's red composite is shown: {before_poster:?}");
+    let before_art = pixel(&s, art);
+    assert!(before_art[0] > 180 && before_art[2] < 80, "VectorCraft's red preview is shown: {before_art:?}");
+
+    // Save new versions from PhotoCraft and VectorCraft; the file watcher refreshes both items.
+    write_pcraft(&pcraft, [20, 200, 60, 255]);
+    write_vectorcraft(&vectorcraft, BLUE_PNG_B64);
+    let refreshed = refresh(&mut s);
+    let ids: Vec<u64> = refreshed["refreshed"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).collect();
+    assert!(ids.contains(&poster.0) && ids.contains(&art.0), "both changed originals refresh: {refreshed}");
+    let after_poster = pixel(&s, poster);
+    assert!(after_poster[1] > 150 && after_poster[0] < 80, "the new PhotoCraft composite is shown: {after_poster:?}");
+    let after_art = pixel(&s, art);
+    assert!(after_art[2] > 140 && after_art[0] < 80, "the new VectorCraft preview is shown: {after_art:?}");
 }
