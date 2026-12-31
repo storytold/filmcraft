@@ -1812,9 +1812,10 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
     // With the sequence In and Out both set, the marked span sets the length of a source that leaves an end open: an
     // open Out ends the span after the source In, an open In back-times it from the source Out. With all four marks the
-    // source length wins; a subclip's range counts as marked.
+    // source length wins; a subclip's range counts as marked. Split points set each channel's own range: left as is.
     if let (Some(i), Some(end)) = (mark_in, marked_end(mark_out, s.sequence_rate()))
         && end > i
+        && s.project.item(item).is_some_and(|pi| pi.split.is_empty())
     {
         let span = end - i;
         let (src_in, src_out) = match s.project.item(item).map(|pi| &pi.kind) {

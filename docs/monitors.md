@@ -69,7 +69,7 @@ audioClock and playhead. Test: `cargo test --release -p filmcraft-ui-egui --test
 
 The sequence In says where an edit starts, else the playhead. A sequence Out without an In back-times the edit, so it
 ends on the Out. With both sequence marks, a source that has no Out fills the marked span from its In or its start, and
-a source with an Out but no In fills it backwards from that Out. With all four marks the source length is used.
+a source with an Out but no In fills it backwards from that Out. With all four marks the source length is used, and so it is for a source with split points.
 
 ## Drag a marked Source range to the timeline
 

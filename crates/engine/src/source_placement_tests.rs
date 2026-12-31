@@ -546,3 +546,23 @@ fn program_in_and_out_limit_a_source_edit_without_an_out() {
         }
     }
 }
+
+/// A source with split points keeps its own ranges inside a marked span: no channel shrinks to a single frame.
+#[test]
+fn program_in_and_out_leave_a_source_with_split_points_its_ranges() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
+    let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+    s.execute("source.open", json!({"item": bars})).unwrap();
+    let r = s.sequence_rate();
+    s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": r.tick_of(48).0})).unwrap();
+    s.execute("markers.markIn", json!({"frame": 10, "target": "program"})).unwrap();
+    s.execute("markers.markOut", json!({"frame": 20, "target": "program"})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let picture = q.video_tracks[0].items.first().unwrap();
+    let sound = q.audio_tracks[0].items.first().unwrap();
+    for clip in [picture, sound] {
+        assert!(clip.duration > r.frame_duration(), "{:?}", clip.duration);
+    }
+}
