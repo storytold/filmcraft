@@ -342,7 +342,7 @@ fn hostile_parameters_change_nothing() {
         json!({"items": [id.0], "whiteBalance": "custom"}),
         json!({"items": [id.0], "whiteBalance": "asShot", "temperature": 5000}),
         json!({"items": [id.0], "whiteBalance": "daylight"}),
-        json!({"items": [id.0], "highlights": "recover"}),
+        json!({"items": [id.0], "highlights": "rebuild"}),
         json!({"items": [id.0], "highlights": 3}),
         json!({"items": [id.0], "demosaic": "ultra"}),
         json!({"items": [id.0], "output": "rec2020"}),
@@ -358,6 +358,32 @@ fn hostile_parameters_change_nothing() {
     }
     assert!(s.execute("media.rawInfo", json!({})).is_err());
     assert!(s.execute("media.rawInfo", json!({"item": 999_999})).is_err());
+}
+
+#[test]
+fn highlight_recovery_can_be_chosen_and_brightens_what_the_sensor_clipped() {
+    let dir = tmp_dir("raw-recover");
+    let mut s = demo();
+    // every sample at the sensor's white, seen by a camera whose red and blue have to be doubled
+    let path = dir.join("A001_C009_still.dng");
+    let px = vec![4095u16; W * H];
+    let o = filmcraft_dng::writer::Options {
+        width: W,
+        height: H,
+        bits: 12,
+        raw_tags: vec![(filmcraft_dng::tiff::tags::WHITE_LEVEL, filmcraft_dng::writer::Value::Short(vec![4095]))],
+        main_tags: vec![(filmcraft_dng::tiff::tags::AS_SHOT_NEUTRAL, filmcraft_dng::writer::Value::rationals(&[0.5, 1.0, 0.5]))],
+        ..Default::default()
+    };
+    std::fs::write(&path, filmcraft_dng::writer::write(&px, &o)).unwrap();
+    let id = item_of(&s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap());
+    let clipped = rgb(&s, id, 0);
+    let r = s.execute("clip.sourceSettings", json!({"items": [id.0], "highlights": "recover"})).unwrap();
+    assert_eq!(r["settings"]["highlights"], "recover");
+    let recovered = rgb(&s, id, 0);
+    assert!(recovered[1] > clipped[1] + 0.5 && (recovered[0] - recovered[1]).abs() < 1e-3, "{clipped:?} {recovered:?}");
+    s.execute("clip.sourceSettings", json!({"items": [id.0], "highlights": "clip"})).unwrap();
+    assert_eq!(raw_of(&s, id), None);
 }
 
 #[test]

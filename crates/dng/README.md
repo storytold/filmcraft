@@ -41,8 +41,13 @@ let o = filmcraft_dng::ProcessOptions { exposure: 0.5, ..Default::default() };
 let img = filmcraft_dng::decode_with(&bytes, &o)?;
 ```
 
-`ProcessOptions::default()` develops exactly like `decode`. `Highlights::Recover` is accepted but
-not implemented yet (it develops like `Clip`). `Dng::as_shot_temperature_tint` gives the as-shot
+`ProcessOptions::default()` develops exactly like `decode`. `Highlights::Recover` rebuilds what the
+sensor clipped: a sample that is not clipped keeps its white-balanced value, also above the white
+that `Clip` cuts at; a clipped one is the mean of the unclipped samples of the other colours around
+it (never below its own clip level), so a grey stays grey and keeps rising for as long as one
+colour still measures it; where every other colour is clipped too the result is neutral. With
+`OpcodeList3` applied, what was recovered above 1 is cut again by the opcodes' own range. A
+picture with nothing near white develops bit for bit as with `Clip`. `Dng::as_shot_temperature_tint` gives the as-shot
 white as kelvin and tint, the starting point of a white-balance control; temperature and tint
 are a point on the Planckian locus (Krystek 1985) and a CIE 1960 Δuv (tint 150 = Δuv +0.05, a
 greener white, so a more magenta picture; D65 is about tint +10).
@@ -85,7 +90,7 @@ the raw image in a SubIFD, and arbitrary extra tags.
   anything is allocated.
 - **Output:** scene-linear Rec. 709 floats: a white the sensor clipped is 1.0 × 2^BaselineExposure;
   brighter values are kept (FilmCraft's compositor works in linear float). Negative results of the
-  colour matrix are clipped to 0. Black levels scale per pixel by (white − black).
+  colour matrix are clipped to 0 (kept with `SceneLinearWide`). Black levels scale per pixel by (white − black).
 - **White balance without a ForwardMatrix** follows the specification: the camera matrix takes the
   values to XYZ and a Bradford adaptation moves the as-shot white to D50. Decoders in the dcraw
   tradition (LibRaw included) scale the camera channels instead, so under a white far from D65
@@ -133,6 +138,8 @@ files). Kept for now so the faster pipeline stays bit-identical to the first one
 - `tests/it/lossy.rs`: lossy JPEG tiles and strips with one and three components, samples equal to
   the JPEG decoder's, a LinearizationTable expanding 8-bit codes, CFA and 12-bit lossy files
   refused, a tiny file claiming a huge picture, truncations and 3000 mutations.
+- `tests/it/highlights.rs`: highlight recovery on a made grey ramp through the clip point and on a
+  clipped saturated colour.
 - `tests/it/opcodes.rs`, `tests/it/equivalence.rs`: opcode lists per stage; the faster pipeline
   against the reference.
 - `tests/it/oracle_libraw.rs`: LibRaw's `unprocessed_raw` reads the same samples from our synthetic

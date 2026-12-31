@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use crate::color::{M3, V3};
 use crate::demosaic::Pattern;
 use crate::opcode::{self, Opcode};
-use crate::options::ProcessOptions;
+use crate::options::{Highlights, ProcessOptions};
 use crate::raw::RawImage;
 use crate::{Error, Result};
 
@@ -221,6 +221,60 @@ fn normalise(raw: &RawImage, p: &Params, rect: Rect, neutral: &V3, planes: usize
     normalise_with(raw, p, rect, neutral, planes, true)
 }
 
+/// White balance that rebuilds what the sensor clipped ([`Highlights::Recover`]). `norm` holds
+/// the samples before the white balance, 1 where the sensor clipped, and `gain` the white balance
+/// of the three colours.
+///
+/// A sample that is not clipped keeps its white-balanced value, also above 1. A clipped one is
+/// the mean of the unclipped samples of the other colours around it, never less than its own clip
+/// level: a grey stays grey for as long as one colour still measures it, and a saturated light
+/// keeps its colour. Where every other colour has a clipped sample too, the result is neutral, at
+/// the highest level any colour could have measured.
+fn rebuild(norm: &[f32], (aw, ah, spp): (usize, usize, usize), cfa: Option<&Pattern>, gain: &[f32]) -> Vec<f32> {
+    let gain = |c: usize| gain.get(c).copied().unwrap_or(1.0);
+    let top = gain(0).max(gain(1)).max(gain(2));
+    // a 2 × 2 Bayer pattern has all colours in every 3 × 3; other patterns need a wider look
+    let reach = if cfa.is_none_or(Pattern::is_bayer) { 1 } else { 2 };
+    let colour = |x: usize, y: usize, s: usize| cfa.map_or(s, |c| usize::from(c.color(x, y)));
+    let mut out = vec![0f32; norm.len()];
+    for_rows(&mut out, aw * spp, |y, row| {
+        for (i, out) in row.iter_mut().enumerate() {
+            let (x, s) = (i / spp, i % spp);
+            let c = colour(x, y, s);
+            let Some(&v) = norm.get((y * aw + x) * spp + s) else { continue };
+            if v < 1.0 {
+                *out = v * gain(c);
+                continue;
+            }
+            // the samples of the other colours: this pixel's own, or those around it in a mosaic
+            let near = if cfa.is_some() { reach } else { 0 };
+            let (mut sum, mut n, mut clipped) = (0.0f32, 0u32, [false; 3]);
+            for ny in y.saturating_sub(near)..=(y + near).min(ah.saturating_sub(1)) {
+                for nx in x.saturating_sub(near)..=(x + near).min(aw.saturating_sub(1)) {
+                    for ns in 0..spp {
+                        let k = colour(nx, ny, ns);
+                        let Some(&other) = norm.get((ny * aw + nx) * spp + ns) else { continue };
+                        if k == c {
+                            continue;
+                        }
+                        if other >= 1.0 {
+                            if let Some(seen) = clipped.get_mut(k) {
+                                *seen = true;
+                            }
+                        } else {
+                            sum += other * gain(k);
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            let all = n == 0 || clipped.iter().enumerate().all(|(k, &seen)| k == c || seen);
+            *out = if all { top } else { (sum / n as f32).max(gain(c)) };
+        }
+    });
+    out
+}
+
 /// A developed picture: premultiplied linear Rec. 709 RGBA floats (alpha 1).
 pub struct Developed {
     pub width: usize,
@@ -320,28 +374,37 @@ pub fn develop_with(raw: &RawImage, p: &Params, neutral: &V3, matrix: &M3, o: &P
     let m: [[f32; 3]; 3] = matrix.map(|r| r.map(|v| v as f32));
     let f = reduction(o.target_size, crop.2, crop.3);
     let preview = f > 1 && p.cfa.as_ref().is_none_or(Pattern::is_bayer) && !active(&p.opcodes.list3, true);
+    let inv: Vec<f32> = (0..planes).map(|c| (1.0 / neutral.get(c).copied().unwrap_or(1.0)) as f32).collect();
+    // a grey picture has no other channel to rebuild from
+    let recover = o.highlights == Highlights::Recover && planes == 3;
     let norm = if active(&p.opcodes.list2, preview) {
         // OpcodeList2 works on the linear reference values, before the white balance
         let mut norm = normalise_with(raw, p, active_r, neutral, planes, false)?;
         let mut img =
             opcode::Image { data: &mut norm, width: aw, height: ah, planes: spp, max: 1.0, mosaic: p.cfa.is_some(), allow_trim: false, origin: (0, 0) };
         opcode::apply(&p.opcodes.list2, &mut img, preview)?;
-        let inv: Vec<f32> = (0..planes).map(|c| (1.0 / neutral.get(c).copied().unwrap_or(1.0)) as f32).collect();
-        for_rows(&mut norm, aw * spp, |y, row| {
-            for (i, v) in row.iter_mut().enumerate() {
-                let plane = match &p.cfa {
-                    Some(c) => usize::from(c.color(i, y)),
-                    None => i % spp,
-                };
-                *v = (*v * inv.get(plane).copied().unwrap_or(1.0)).min(1.0);
-            }
-        });
-        norm
+        if recover {
+            rebuild(&norm, (aw, ah, spp), p.cfa.as_ref(), &inv)
+        } else {
+            for_rows(&mut norm, aw * spp, |y, row| {
+                for (i, v) in row.iter_mut().enumerate() {
+                    let plane = match &p.cfa {
+                        Some(c) => usize::from(c.color(i, y)),
+                        None => i % spp,
+                    };
+                    *v = (*v * inv.get(plane).copied().unwrap_or(1.0)).min(1.0);
+                }
+            });
+            norm
+        }
+    } else if recover {
+        let norm = normalise_with(raw, p, active_r, neutral, planes, false)?;
+        rebuild(&norm, (aw, ah, spp), p.cfa.as_ref(), &inv)
     } else {
         normalise(raw, p, active_r, neutral, planes)?
     };
     if preview {
-        return Ok(binned(&norm, aw, spp, p.cfa.as_ref(), crop, f, &m));
+        return Ok(binned(&norm, (aw, spp), p.cfa.as_ref(), crop, f, &m));
     }
     if active(&p.opcodes.list3, false) {
         return with_list3(norm, aw, ah, spp, p, crop, o, &m, neutral);
@@ -481,7 +544,7 @@ fn with_list3(
 
 /// Steps 5–7 at 1/`f` resolution: each output pixel averages every colour over an `f` × `f`
 /// block of the crop (a 2 × 2 Bayer block has all three; no demosaic needed).
-fn binned(norm: &[f32], aw: usize, spp: usize, cfa: Option<&Pattern>, (cx, cy, cw, ch): Rect, f: usize, m: &[[f32; 3]; 3]) -> Developed {
+fn binned(norm: &[f32], (aw, spp): (usize, usize), cfa: Option<&Pattern>, (cx, cy, cw, ch): Rect, f: usize, m: &[[f32; 3]; 3]) -> Developed {
     let mono = cfa.is_none() && spp == 1;
     let (w, h) = ((cw / f).max(1), (ch / f).max(1));
     let mut rgba = vec![0f32; w * h * 4];

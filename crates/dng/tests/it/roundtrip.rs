@@ -384,9 +384,6 @@ fn process_options_default_is_the_files_development() {
     let base = decode(&f).unwrap();
     let same = decode_with(&f, &ProcessOptions::default()).unwrap();
     assert_eq!(base.rgba, same.rgba, "default options change nothing");
-    // highlight recovery is not implemented yet: identical to clipping
-    let rec = decode_with(&f, &ProcessOptions { highlights: Highlights::Recover, ..Default::default() }).unwrap();
-    assert_eq!(base.rgba, rec.rgba);
     // +1 stop doubles every value
     let up = decode_with(&f, &ProcessOptions { exposure: 1.0, ..Default::default() }).unwrap();
     for (a, b) in base.rgba.iter().zip(&up.rgba).filter(|(a, _)| **a != 1.0) {

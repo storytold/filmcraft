@@ -7,7 +7,9 @@
 use std::sync::mpsc::channel;
 use std::{cell::RefCell, rc::Rc};
 
-use crate::support::{Drive, Launch, build, builder, demo_session, disclosure_click, driver, reveal_in_effect_controls, start};
+use crate::support::{
+    Drive, Launch, build, builder, demo_session, disclosure_click, driver, egui_rect, reveal_in_effect_controls, start, step, with_snapshots,
+};
 use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::autosave::Preferences;
@@ -818,6 +820,44 @@ fn source_settings_dialog_for_camera_raw() {
     d.click("sourceSettings.ok");
     assert!(!d.dialog_open());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A press and its release on `id` in different frames, as a hand's are: `ui.click` sends both in one.
+fn press_by_hand(d: &mut Driver, id: &str) {
+    let at = egui_rect(d.expect_rect(id)).center();
+    step(&mut d.harness, |raw| raw.events.push(egui::Event::PointerMoved(at)));
+    for pressed in [true, false] {
+        let button = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        step(&mut d.harness, |raw| raw.events.push(button));
+        d.frames(4);
+    }
+    d.frames(12);
+}
+
+/// Source Settings offers "Recover" beside "Clip", a press of the hand chooses it, and Reset to As
+/// Shot goes back to "Clip".
+#[test]
+fn highlight_recovery_is_chosen_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("A001_C001_still.dng");
+    std::fs::write(&path, dng()).unwrap();
+    let mut session = demo_session();
+    let id = session.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+    session.execute("project.select", json!({"items": [id]})).unwrap();
+    let mut d = Driver::open(session, with_snapshots(builder()));
+    let highlights = |d: &mut Driver| d.app().session.project.item(ItemId(id)).unwrap().as_media().unwrap().interpret.raw.map(|raw| raw.highlights);
+    d.menu("clip.sourceSettings");
+    assert!(d.has("sourceSettings.highlights.clip"));
+    press_by_hand(&mut d, "sourceSettings.highlights.recover");
+    assert_eq!(d.source_settings()["highlights"], "recover");
+    d.snapshot("source-settings-recover", None);
+    press_by_hand(&mut d, "sourceSettings.ok");
+    assert_eq!(highlights(&mut d), Some(filmcraft_dng::Highlights::Recover));
+    d.menu("clip.sourceSettings");
+    assert_eq!(d.source_settings()["highlights"], "recover");
+    press_by_hand(&mut d, "sourceSettings.reset");
+    press_by_hand(&mut d, "sourceSettings.ok");
+    assert_eq!(highlights(&mut d), None);
 }
 
 #[test]
