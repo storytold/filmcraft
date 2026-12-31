@@ -5,6 +5,7 @@
 //! public items are safe and return `Result<_, String>`, no driver pointer leaves this module.
 
 use std::ffi::{CStr, c_void};
+use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 
 use super::device::Device;
@@ -18,7 +19,7 @@ use super::ffi::{
     NV_ENC_BUFFER_FORMAT_YUV420_10BIT, NV_ENC_CAPS_HEIGHT_MAX, NV_ENC_CAPS_HEIGHT_MIN, NV_ENC_CAPS_NUM_MAX_BFRAMES, NV_ENC_CAPS_PARAM, NV_ENC_CAPS_PARAM_VER,
     NV_ENC_CAPS_SUPPORT_10BIT_ENCODE, NV_ENC_CAPS_SUPPORT_LOOKAHEAD, NV_ENC_CAPS_WIDTH_MAX, NV_ENC_CAPS_WIDTH_MIN, NV_ENC_CODEC_AV1_GUID,
     NV_ENC_CODEC_H264_GUID, NV_ENC_CODEC_HEVC_GUID, NV_ENC_CONFIG, NV_ENC_CONFIG_VER, NV_ENC_CREATE_BITSTREAM_BUFFER, NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
-    NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER, NV_ENC_ERR_NEED_MORE_INPUT, NV_ENC_H264_ENTROPY_CODING_MODE_CABAC,
+    NV_ENC_CREATE_INPUT_BUFFER, NV_ENC_CREATE_INPUT_BUFFER_VER, NV_ENC_ERR_ENCODER_BUSY, NV_ENC_ERR_NEED_MORE_INPUT, NV_ENC_H264_ENTROPY_CODING_MODE_CABAC,
     NV_ENC_H264_PROFILE_BASELINE_GUID, NV_ENC_H264_PROFILE_HIGH_GUID, NV_ENC_H264_PROFILE_MAIN_GUID, NV_ENC_HEVC_CUSIZE_AUTOSELECT,
     NV_ENC_HEVC_PROFILE_MAIN_GUID, NV_ENC_HEVC_PROFILE_MAIN10_GUID, NV_ENC_INITIALIZE_PARAMS, NV_ENC_INITIALIZE_PARAMS_VER, NV_ENC_LEVEL_AUTOSELECT,
     NV_ENC_LOCK_BITSTREAM, NV_ENC_LOCK_BITSTREAM_VER, NV_ENC_LOCK_INPUT_BUFFER, NV_ENC_LOCK_INPUT_BUFFER_VER, NV_ENC_MEMORY_HEAP_SYSMEM_CACHED,
@@ -228,8 +229,9 @@ struct Slot {
 pub struct Session {
     api: &'static Api,
     enc: Handle,
-    // Keeps the Direct3D device / retained CUDA context alive through session destruction.
-    _device: Device,
+    // Keeps the Direct3D device / retained CUDA context alive through session destruction. Released at the
+    // end of `drop`, and never once the session is abandoned: the live encoder still uses the context.
+    _device: ManuallyDrop<Device>,
     slots: Vec<Slot>,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     gpu_transfer: Option<super::gpu::Transfer>,
@@ -246,7 +248,8 @@ pub struct Session {
     /// Pictures submitted, and the distance between IDR pictures (to know which pictures get the SEI).
     submitted: u64,
     gop: u64,
-    /// Set by [`abandon`](Self::abandon): the driver may still use the buffers, so nothing is destroyed.
+    /// Set by [`abandon`](Self::abandon): the driver may still use the buffers, so nothing is destroyed
+    /// and neither is the context or the SEI data the encoder refers to.
     abandoned: bool,
 }
 
@@ -310,7 +313,7 @@ impl Session {
         Ok(Session {
             api,
             enc,
-            _device: device,
+            _device: ManuallyDrop::new(device),
             slots: Vec::new(),
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             gpu_transfer: None,
@@ -670,16 +673,22 @@ impl Session {
         }
     }
 
-    /// Tell the encoder the stream ends: every picture it still holds becomes ready.
+    /// Tell the encoder the stream ends: every picture it still holds becomes ready. A busy encoder is
+    /// asked again a few times before the status is reported.
     pub fn end_of_stream(&mut self) -> Result<(), String> {
         let encode = self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?;
-        // SAFETY: a zeroed parameter block with its version and the EOS flag (no input buffer).
-        let st = unsafe {
-            let mut e: NV_ENC_PIC_PARAMS = std::mem::zeroed();
-            e.version = NV_ENC_PIC_PARAMS_VER;
-            e.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
-            encode(self.enc, &mut e)
-        };
+        let st = retry_busy(
+            || {
+                // SAFETY: a zeroed parameter block with its version and the EOS flag (no input buffer).
+                unsafe {
+                    let mut e: NV_ENC_PIC_PARAMS = std::mem::zeroed();
+                    e.version = NV_ENC_PIC_PARAMS_VER;
+                    e.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+                    encode(self.enc, &mut e)
+                }
+            },
+            std::thread::sleep,
+        );
         if st != NV_ENC_SUCCESS {
             return Err(status("ending the stream", st, self.enc, self.api));
         }
@@ -688,7 +697,8 @@ impl Session {
 
     /// Leave the encoder and its buffers to the driver when the session is dropped: pictures that may
     /// still be encoding into them could not be waited for, and freeing them would crash the driver.
-    /// Leaks them, which is the lesser harm.
+    /// Leaks them, together with the device or CUDA context and the SEI data the encoder was given
+    /// pointers to, which is the lesser harm.
     pub fn abandon(&mut self) {
         self.abandoned = true;
     }
@@ -725,9 +735,32 @@ impl Session {
     }
 }
 
+/// Attempts at a call the encoder may answer with `NV_ENC_ERR_ENCODER_BUSY`, and the pause between them.
+const BUSY_ATTEMPTS: u32 = 10;
+const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Run `call` until it answers something other than `NV_ENC_ERR_ENCODER_BUSY`, at most [`BUSY_ATTEMPTS`]
+/// times, pausing with `pause` in between. Returns the last status, so a busy encoder that never frees up
+/// is still reported as busy.
+fn retry_busy(mut call: impl FnMut() -> NvStatus, pause: impl Fn(std::time::Duration)) -> NvStatus {
+    let mut st = call();
+    for _ in 1..BUSY_ATTEMPTS {
+        if st != NV_ENC_ERR_ENCODER_BUSY {
+            break;
+        }
+        pause(BUSY_PAUSE);
+        st = call();
+    }
+    st
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if self.abandoned {
+            // Rust drops the remaining fields after this returns, so leak the SEI data the live encoder
+            // may still read. `_device` is a `ManuallyDrop` and stays untouched.
+            std::mem::forget(std::mem::take(&mut self.sei_payloads));
+            std::mem::forget(std::mem::replace(&mut self.sei_array, Box::new([])));
             return;
         }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -752,5 +785,50 @@ impl Drop for Session {
         });
         #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
         let _ = destroyed;
+        // SAFETY: not abandoned, so the device is released here, once, after the encoder is destroyed.
+        unsafe { ManuallyDrop::drop(&mut self._device) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUSY_ATTEMPTS, BUSY_PAUSE, NV_ENC_ERR_ENCODER_BUSY, NV_ENC_ERR_NEED_MORE_INPUT, NV_ENC_SUCCESS, NvStatus, retry_busy};
+    use std::cell::{Cell, RefCell};
+
+    /// Statuses `retry_busy` is given, in order, with the number of calls and pauses it made.
+    fn run(answers: &[NvStatus]) -> (NvStatus, usize, Vec<std::time::Duration>) {
+        let calls = Cell::new(0);
+        let pauses = RefCell::new(Vec::new());
+        let st = retry_busy(
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                answers[n.min(answers.len() - 1)]
+            },
+            |d| pauses.borrow_mut().push(d),
+        );
+        (st, calls.get(), pauses.into_inner())
+    }
+
+    #[test]
+    fn a_busy_encoder_is_asked_again_until_it_answers() {
+        let (st, calls, pauses) = run(&[NV_ENC_ERR_ENCODER_BUSY, NV_ENC_ERR_ENCODER_BUSY, NV_ENC_SUCCESS]);
+        assert_eq!((st, calls, pauses.len()), (NV_ENC_SUCCESS, 3, 2));
+        assert!(pauses.iter().all(|d| *d == BUSY_PAUSE));
+    }
+
+    #[test]
+    fn an_encoder_that_stays_busy_is_asked_a_bounded_number_of_times_and_reported_busy() {
+        let (st, calls, pauses) = run(&[NV_ENC_ERR_ENCODER_BUSY]);
+        assert_eq!(st, NV_ENC_ERR_ENCODER_BUSY);
+        assert_eq!(calls, BUSY_ATTEMPTS as usize);
+        assert_eq!(pauses.len(), BUSY_ATTEMPTS as usize - 1);
+    }
+
+    #[test]
+    fn any_other_status_is_answered_at_once() {
+        for answer in [NV_ENC_SUCCESS, NV_ENC_ERR_NEED_MORE_INPUT] {
+            assert_eq!(run(&[answer]), (answer, 1, Vec::new()));
+        }
     }
 }

@@ -280,9 +280,15 @@ fn an_export_that_fails_drops_its_encoder_without_crashing() {
     let before = hw_encode_stats();
     let result = export(&p, seq, &settings("/dev/full".into(), HardwareEncoding::Auto), &m, &Progress::default());
     let after = hw_encode_stats();
-    assert!(result.is_err(), "an export to /dev/full succeeded");
+    let error = result.expect_err("an export to /dev/full succeeded");
     assert_eq!(after.sessions - before.sessions, 1, "the export did not go through NVENC");
-    eprintln!("{} pictures through NVENC before: {}", after.frames - before.frames, result.unwrap_err());
+    let submitted = after.frames - before.frames;
+    assert!(submitted > 0, "no picture reached NVENC before the export failed: {error}");
+    assert!(
+        matches!(&error, filmcraft_export::ExportError::Io(message) if message.contains("No space left on device")),
+        "the export failed with something other than the full output: {error:?}"
+    );
+    eprintln!("{submitted} pictures through NVENC before: {error}");
 }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
