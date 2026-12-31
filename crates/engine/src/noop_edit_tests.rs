@@ -44,21 +44,25 @@ fn timeline_edits_that_change_nothing_add_no_undo_step_and_keep_redo() {
     let (undo, redo, revision) = (s.history.undo.len(), s.history.redo.len(), s.revision);
     assert_eq!(redo, 1);
 
-    for (id, params) in [
+    // each case with the reply field that reports the nothing it did (#4907)
+    for (id, params, reply) in [
         // the clip already shows its media from the first frame to the last
-        ("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": 5})),
-        ("timeline.trim", json!({"clip": clip, "edge": "in", "mode": "regular", "deltaFrames": -5})),
-        ("timeline.slip", json!({"clip": clip, "deltaFrames": 3})),
+        ("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": 5}), Some(("delta", json!(0)))),
+        ("timeline.trim", json!({"clip": clip, "edge": "in", "mode": "regular", "deltaFrames": -5}), Some(("delta", json!(0)))),
+        ("timeline.slip", json!({"clip": clip, "deltaFrames": 3}), None),
         // and starts at the beginning of the sequence
-        ("timeline.slide", json!({"clip": clip, "deltaFrames": -3})),
-        ("timeline.razor", json!({"time": 100 * FRAME, "track": "V1"})),
-        ("timeline.razor", json!({"time": 0, "track": "V1"})),
-        ("timeline.roll", json!({"left": left, "right": right, "deltaFrames": 0})),
-        ("timeline.move", json!({"moves": [{"clip": clip, "track": "V1", "time": 0}], "insert": false})),
-        ("clip.speedDuration", json!({"clips": [clip], "speed": 100, "reverse": false, "ripple": false})),
-        ("timeline.rateStretch", json!({"clip": clip, "edge": "out", "delta": 0})),
+        ("timeline.slide", json!({"clip": clip, "deltaFrames": -3}), None),
+        ("timeline.razor", json!({"time": 100 * FRAME, "track": "V1"}), Some(("cuts", json!(0)))),
+        ("timeline.razor", json!({"time": 0, "track": "V1"}), Some(("cuts", json!(0)))),
+        ("timeline.roll", json!({"left": left, "right": right, "deltaFrames": 0}), Some(("delta", json!(0)))),
+        ("timeline.move", json!({"moves": [{"clip": clip, "track": "V1", "time": 0}], "insert": false}), None),
+        ("clip.speedDuration", json!({"clips": [clip], "speed": 100, "reverse": false, "ripple": false}), None),
+        ("timeline.rateStretch", json!({"clip": clip, "edge": "out", "delta": 0}), None),
     ] {
-        s.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+        let r = s.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+        if let Some((field, value)) = reply {
+            assert_eq!(r[field], value, "{id} {params} replies {field} {value}");
+        }
         assert_eq!(*s.project, *project, "{id} {params} changes nothing");
         assert_eq!(s.history.undo.len(), undo, "{id} {params} adds no undo step");
         assert_eq!(s.history.redo.len(), redo, "{id} {params} keeps Redo");
@@ -76,16 +80,28 @@ fn timeline_edits_that_change_nothing_add_no_undo_step_and_keep_redo() {
     assert_eq!(s.history.undo.last().map(|u| u.0.as_str()), Some("Trim"));
 }
 
+/// `timeline.delete` runs `edit.clear`. A clip on a locked track stays, so there is nothing to take
+/// back: no undo step, and Redo and the revision stay. Clear still empties the selection, as it
+/// does for any clip it gets.
 #[test]
 fn clearing_a_clip_on_a_locked_track_adds_no_undo_step() {
-    let (mut s, _, left, _) = fixture();
+    let (mut s, clip, left, _) = fixture();
     s.execute("timeline.setTrack", json!({"track": "V2", "locked": true})).unwrap();
+    s.execute("timeline.select", json!({"clips": [left]})).unwrap();
+    // a real trim, taken back, so Redo holds a step the no-op must keep
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": -10})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>(), vec![left], "the locked clip starts selected");
     let project = s.project.clone();
-    let undo = s.history.undo.len();
-    // the locked clip stays, so there is nothing to take back
+    let (undo, redo, revision) = (s.history.undo.len(), s.history.redo.len(), s.revision);
+    assert_eq!(redo, 1);
     s.execute("timeline.delete", json!({"clips": [left]})).unwrap();
     assert_eq!(*s.project, *project);
-    assert_eq!(s.history.undo.len(), undo);
+    assert!(s.active_sequence().unwrap().all_tracks().flat_map(|t| &t.items).any(|i| i.id.0 == left), "the locked clip stays");
+    assert_eq!(s.history.undo.len(), undo, "no undo step");
+    assert_eq!(s.history.redo.len(), redo, "Redo kept");
+    assert_eq!(s.revision, revision, "the saved state stays");
+    assert!(s.state.selection.is_empty(), "Clear still empties the selection");
 }
 
 /// vangel76 on #4908: a clip whose Motion anchor is still "auto" (NaN, as an interchange import
