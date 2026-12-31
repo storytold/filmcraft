@@ -344,3 +344,40 @@ fn a_gap_closes_past_a_clip_across_it_and_greys_out_when_clips_would_collide() {
     s.execute("edit.rippleDelete", json!({})).unwrap();
     assert_eq!((starts(&s, 0), starts(&s, 1)), (vec![0, 48], vec![24, 72]), "V2, not sync-locked, stays put");
 }
+
+/// A Ripple Delete says once how many captions went away with the time it closed: not the ones that moved, nor the
+/// ones the user had selected for deletion. One undo brings them back.
+#[test]
+fn a_ripple_delete_says_how_many_captions_it_removed() {
+    let caption = |s: &mut Session, frame: i64| {
+        let added = s.execute("captions.add", json!({"frame": frame, "durationSeconds": 0.25, "text": "words"})).unwrap();
+        s.execute("edit.deselectAll", json!({})).unwrap();
+        s.drain_events();
+        added["caption"].as_u64().unwrap()
+    };
+    let told = |s: &mut Session| -> Vec<usize> {
+        let removed = |e| if let crate::Event::CaptionsRemoved(n) = e { Some(n) } else { None };
+        s.drain_events().into_iter().filter_map(removed).collect()
+    };
+    let mut s = Session::default();
+    let clips = clips_at(&mut s, &[0, 96]);
+    let chosen = caption(&mut s, 10);
+    for frame in [30, 100] {
+        caption(&mut s, frame);
+    }
+    let before = s.project.clone();
+    s.execute("edit.rippleDelete", json!({"clips": [clips[0].0.0]})).unwrap();
+    assert_eq!(told(&mut s), [2], "the two on the deleted clip, not the one that moves");
+    s.undo();
+    assert_eq!(*s.project, *before, "one undo brings them back");
+
+    s.state.selection = vec![clips[0].0, clips[0].1];
+    s.state.caption_selection = vec![ClipId(chosen)];
+    s.execute("edit.rippleDelete", json!({})).unwrap();
+    assert_eq!(told(&mut s), [1], "not the selected one");
+
+    // nothing went away: nothing is said
+    s.undo();
+    s.execute("edit.rippleDelete", json!({"clips": [clips[1].0.0]})).unwrap();
+    assert_eq!(told(&mut s), [0usize; 0]);
+}
