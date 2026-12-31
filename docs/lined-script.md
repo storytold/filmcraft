@@ -127,10 +127,13 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   **Previous line** / **Next line** controls step the reading position manually and show the pacing
   alert (`script.teleprompter.gap`) as **Ahead of target**, **Behind target**, **On target** or
   **Over target** with the gap in seconds; **Follow target** resyncs to the clock. **Start/Pause**,
-  **Reset**, **Fullscreen** (maximizes the Script panel) and **Close teleprompter** are available by
-  keyboard and automation. `script.teleprompter {open?, play?, reset?, next?, prev?, follow?,
-  fullscreen?}` controls it headlessly and returns the current `open`, `playing`, `elapsedSeconds`,
-  `totalSeconds`, `line`, `lines`, `followTarget`, `fullscreen`, `pace` and `gapSeconds` state.
+  **Reset**, **Fullscreen** (maximizes the Script panel), **Second display** (opens a separate
+  display-only teleprompter window with the same large lines, clock and pacing alert, synchronized
+  with the main timer; `script.teleprompter.secondDisplay`) and **Close teleprompter** are
+  available by keyboard and automation. `script.teleprompter {open?, play?, reset?, next?, prev?,
+  follow?, fullscreen?, secondDisplay?}` controls it headlessly and returns the current `open`,
+  `playing`, `elapsedSeconds`, `totalSeconds`, `line`, `lines`, `followTarget`, `fullscreen`,
+  `secondDisplay`, `pace` and `gapSeconds` state.
 - Existing takes, candles, marks, search, selection and copy/paste remain available in either mode.
 - Limits: roles are plain text (no retention or scheduling targets); target durations are planning
   estimates, not measured speech timing; generated clips are text graphics rather than spoken-audio

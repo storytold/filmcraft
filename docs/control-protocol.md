@@ -268,10 +268,12 @@ theirs, and manual outputs are untouched. It returns `{sequence, captions: {upda
 removed}, clips: {updated, added, removed, ids?}, totalSeconds}` and refuses when nothing was
 generated from the script, a generated track is locked or retimed outputs would overlap.
 `script.teleprompter {open?, play?, reset?, next?,
-prev?, follow?, fullscreen?}` opens/closes the Script panel's teleprompter, starts or pauses its
-target timer, resets it, steps lines manually, resumes target following or toggles Script-panel
-maximize, and returns `{open, playing, elapsedSeconds, totalSeconds, line, lines, followTarget,
-fullscreen, pace, gapSeconds}` (`pace`: `onTarget`, `ahead`, `behind`, `overTarget`). With no
+prev?, follow?, fullscreen?, secondDisplay?}` opens/closes the Script panel's teleprompter,
+starts or pauses its target timer, resets it, steps lines manually, resumes target following,
+toggles Script-panel maximize or opens/closes the separate display-only second teleprompter
+window (same timer and line, large type), and returns `{open, playing, elapsedSeconds,
+totalSeconds, line, lines, followTarget, fullscreen, secondDisplay, pace, gapSeconds}` (`pace`:
+`onTarget`, `ahead`, `behind`, `overTarget`). With no
 parameters it only reads the state. Workspace `window.workspace.socialmediascript` opens the
 built-in **Social Media Script** layout.
 

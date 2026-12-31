@@ -2491,6 +2491,7 @@ fn teleprompter_scrolls_at_target_pace_and_alerts_gaps() {
         "script.teleprompter.next",
         "script.teleprompter.follow",
         "script.teleprompter.fullscreen",
+        "script.teleprompter.secondDisplay",
         "script.teleprompter.close",
         "script.teleprompter.line.0",
         "script.teleprompter.line.1",
@@ -2544,10 +2545,18 @@ fn teleprompter_scrolls_at_target_pace_and_alerts_gaps() {
     assert_eq!((reset["elapsedSeconds"].as_f64(), reset["line"].as_u64()), (Some(0.0), Some(0)), "{reset}");
     let full = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"fullscreen":true}}));
     assert_eq!(full["fullscreen"], json!(true), "{full}");
+    // The second-display window follows the same state and closes with the teleprompter.
+    let second = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"secondDisplay":true}}));
+    assert_eq!(second["secondDisplay"], json!(true), "{second}");
+    driver.frames(2);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!(state["secondDisplay"], json!(true), "{state}");
     driver.ok("ui.click", json!({"id":"script.teleprompter.close"}));
     driver.frames(3);
     assert!(!driver.harness.state().ui.script.teleprompter, "Close returns to the Script panel");
     assert!(driver.harness.state().ui.keys.maximized.is_none(), "closing the teleprompter restores the layout");
+    let closed = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((&closed["open"], &closed["secondDisplay"]), (&json!(false), &json!(false)), "{closed}");
     let _ = driver.rect("script.toolbar");
     let _ = lines;
 }

@@ -23,6 +23,8 @@ pub(super) struct TeleprompterState {
     pub(super) line: usize,
     pub(super) last_time: Option<f64>,
     pub(super) item: Option<u64>,
+    /// Show the prompter lines in a second OS window for another display.
+    pub(super) second_display: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +135,80 @@ fn reset(state: &mut TeleprompterState) {
     state.last_time = None;
 }
 
+fn line_label(entry: &PrompterLine, current: bool) -> String {
+    match (&entry.label, current) {
+        (Some(role), true) => format!("▶ {role} · {}", entry.text),
+        (Some(role), false) => format!("   {role} · {}", entry.text),
+        (None, true) => format!("▶ {}", entry.text),
+        (None, false) => format!("   {}", entry.text),
+    }
+}
+
+fn egui_color(c: craft::theme::Rgba) -> egui::Color32 {
+    let [r, g, b, a] = c.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecondDisplay {
+    Open,
+    Closed,
+    Unavailable,
+}
+
+/// The second-display window: the same script lines in large type, the current line highlighted
+/// and kept in view, with the same clock and pacing alert. Display only; the main window keeps
+/// the controls and the shared timer drives both.
+fn second_window(ctx: &egui::Context, lines: &[PrompterLine], line: usize, elapsed: f64, total: f64, pace: &Pace) -> SecondDisplay {
+    let mut closed = false;
+    let viewport = egui::ViewportId::from_hash_of("filmcraft-teleprompter-second-display");
+    let builder = crate::os_window::builder().with_title(tl!("Teleprompter")).with_inner_size([1280.0, 720.0]).with_min_inner_size([480.0, 320.0]);
+    let shown = ctx.try_show_viewport_immediate(viewport, builder, |ui, _| {
+        if ui.input(|i| i.viewport().close_requested()) {
+            closed = true;
+        }
+        let env = craft::ui::runtime::env::Env::of(ui);
+        let tokens = env.tokens.tokens();
+        let (bg, fg, muted, accent) = (
+            egui_color(tokens.color.surface.canvas),
+            egui_color(tokens.color.text.normal),
+            egui_color(tokens.color.text.muted),
+            egui_color(tokens.color.accent.solid),
+        );
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(tlf!("Elapsed {elapsed} s of {target} s", elapsed = format!("{elapsed:.1}"), target = format!("{total:.1}")))
+                        .size(20.0)
+                        .color(muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(pace_label(pace)).size(20.0).color(fg));
+                });
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for (index, entry) in lines.iter().enumerate() {
+                    let current = index == line;
+                    let label = line_label(entry, current);
+                    let response = ui.label(egui::RichText::new(label).size(if current { 48.0 } else { 30.0 }).color(if current { accent } else { muted }));
+                    if current {
+                        ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+                    }
+                    ui.add_space(10.0);
+                }
+            });
+        });
+    });
+    if shown.is_none() {
+        SecondDisplay::Unavailable
+    } else if closed {
+        SecondDisplay::Closed
+    } else {
+        SecondDisplay::Open
+    }
+}
+
 pub(super) fn open(app: &mut FilmcraftApp) {
     let was_open = app.ui.script.teleprompter;
     if !was_open {
@@ -146,6 +222,7 @@ pub(super) fn close(app: &mut FilmcraftApp) {
     app.ui.script.teleprompter = false;
     app.ui.script.prompter.playing = false;
     app.ui.script.prompter.last_time = None;
+    app.ui.script.prompter.second_display = false;
     if app.ui.keys.maximized == Some(PanelKind::Script) {
         app.ui.keys.maximized = None;
     }
@@ -214,6 +291,12 @@ pub(super) fn command(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String
     if p.get("fullscreen").and_then(Value::as_bool) == Some(true) {
         toggle_fullscreen(app);
     }
+    if let Some(second) = p.get("secondDisplay").and_then(Value::as_bool) {
+        if second && !app.ui.script.teleprompter {
+            self::open(app);
+        }
+        app.ui.script.prompter.second_display = second;
+    }
 
     let doc = super::document(app);
     let lines = doc.as_ref().map(|doc| prompter_lines(doc)).unwrap_or_default();
@@ -229,6 +312,7 @@ pub(super) fn command(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String
         "lines": lines.len(),
         "followTarget": state.follow,
         "fullscreen": app.ui.keys.maximized == Some(PanelKind::Script),
+        "secondDisplay": state.second_display,
         "pace": pace_name(&pace),
         "gapSeconds": pace_gap(&pace),
     }))
@@ -237,6 +321,7 @@ pub(super) fn command(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String
 /// Draw the teleprompter in the Script panel: controls, timer, pacing alert and script lines with
 /// the current line highlighted and scrolled into view.
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<ScriptDocument>, rect: Rect) {
+    let ctx = ui.ctx().clone();
     let now = ui.input(|input| input.time);
     let item = app.ui.script.item;
     let lines = prompter_lines(doc);
@@ -248,8 +333,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<ScriptDo
     }
     let state = &app.ui.script.prompter;
     let pace = pace_of(state, &lines, total);
-    let (elapsed, playing, follow, line, fullscreen) =
-        (state.elapsed, state.playing, state.follow, state.line, app.ui.keys.maximized == Some(PanelKind::Script));
+    let (elapsed, playing, follow, line, fullscreen, second_display) =
+        (state.elapsed, state.playing, state.follow, state.line, app.ui.keys.maximized == Some(PanelKind::Script), state.second_display);
     let mut body = crate::panels::padded_body(ui, rect);
     Stack::new().fill().show(&mut body, |ui, _| {
         Row::new().fill_width().align(craft::ui::layout::RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -319,6 +404,14 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<ScriptDo
             {
                 toggle_fullscreen(app);
             }
+            if Button::new(tl!("Second display"))
+                .variant(if second_display { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::GHOST })
+                .automation_key("script.teleprompter.secondDisplay")
+                .show(ui)
+                .clicked()
+            {
+                app.ui.script.prompter.second_display = !second_display;
+            }
             if Button::new(tl!("Close teleprompter")).variant(craft::theme::Variant::GHOST).automation_key("script.teleprompter.close").show(ui).clicked() {
                 close(app);
             }
@@ -334,12 +427,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<ScriptDo
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (index, entry) in lines.iter().enumerate() {
                 let current = index == line;
-                let label = match (&entry.label, current) {
-                    (Some(role), true) => format!("▶ {role} · {}", entry.text),
-                    (Some(role), false) => format!("   {role} · {}", entry.text),
-                    (None, true) => format!("▶ {}", entry.text),
-                    (None, false) => format!("   {}", entry.text),
-                };
+                let label = line_label(entry, current);
                 let out = Text::new(label)
                     .role(if current { TypeRole::Heading } else { TypeRole::BodyLarge })
                     .shade(if current { Shade::Normal } else { Shade::Muted })
@@ -351,4 +439,14 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<ScriptDo
             }
         });
     });
+    if app.ui.script.prompter.second_display {
+        match second_window(&ctx, &lines, line, elapsed, total, &pace) {
+            SecondDisplay::Open => {}
+            SecondDisplay::Closed => app.ui.script.prompter.second_display = false,
+            SecondDisplay::Unavailable => {
+                app.ui.script.prompter.second_display = false;
+                app.ui.status = tl!("Second display is not available").to_string();
+            }
+        }
+    }
 }
