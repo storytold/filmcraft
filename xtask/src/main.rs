@@ -1,4 +1,4 @@
-//! Workspace automation: `cargo xtask <layers|wasm|ci>`.
+//! Workspace automation: `cargo xtask <layers|wasm|widgets|ci>`.
 //!
 //! - `layers`: enforces the dependency layering of `docs/architecture.md` §1 (downward-only edges,
 //!   listed same-layer edges, L0 codec crates depend on `bitstream` only, no UI/OS crates below L5).
@@ -527,6 +527,7 @@ fn ci() -> Result<(), String> {
     tested?;
     layers()?;
     assets()?;
+    widgets(&root(), None)?;
     wasm()
 }
 
@@ -573,6 +574,44 @@ fn bench() -> Result<(), String> {
     run(Command::new(env!("CARGO")).args(["run", "--release", "-p", "filmcraft-ui-egui", "--example", "bench", "--"]).args(&extra))
 }
 
+/// The design-lint findings the UI had when the check was added. A count may fall, never rise.
+const DESIGN_BASELINE: &str = "design-lint.baseline.toml";
+
+/// Keeps the UI on the suite's shared widgets, with the suite's own checker (craft-design-lint).
+///
+/// `clippy.toml` must carry the suite's template, which makes `cargo clippy` refuse stock egui
+/// widgets, stock tooltips and raw colour constructors. The sources named in `design-lint.toml`
+/// are then read for literal sizes, named colour constants and style changes, and each file's
+/// count is held at its baseline. `--list` prints every finding. `--write` merges the template
+/// into `clippy.toml` and records the counts again: use it after removing findings, never to
+/// admit one.
+fn widgets(root: &std::path::Path, option: Option<&str>) -> Result<(), String> {
+    use craft_design_lint::{Baseline, Config, check, check_clippy, write_clippy};
+    let config = Config::load(&root.join("design-lint.toml")).map_err(|e| e.to_string())?;
+    let baseline = root.join(DESIGN_BASELINE);
+    match option {
+        Some("--write") => {
+            write_clippy(root).map_err(|e| e.to_string())?;
+            let report = check(&config, root).map_err(|e| e.to_string())?;
+            std::fs::write(&baseline, Baseline::from_report(&report).to_toml()).map_err(|e| format!("{}: {e}", baseline.display()))?;
+            println!("Wrote clippy.toml and {DESIGN_BASELINE}: {}", report.summary_line());
+            Ok(())
+        }
+        Some("--list") => {
+            print!("{}", check(&config, root).map_err(|e| e.to_string())?.render_with_table());
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown option {other}; usage: cargo xtask widgets [--write|--list]")),
+        None => {
+            check_clippy(root).map_err(|e| e.to_string())?;
+            let report = check(&config, root).map_err(|e| e.to_string())?;
+            let result = Baseline::load(&baseline).map_err(|e| e.to_string())?.check(&report);
+            print!("{}", result.render());
+            if result.exit_code() == 0 { Ok(()) } else { Err("design-system findings above the baseline".into()) }
+        }
+    }
+}
+
 /// The workspace root (the parent of `xtask/`).
 fn root() -> std::path::PathBuf {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -586,6 +625,7 @@ fn main() -> ExitCode {
         "layers" => layers(),
         "wasm" => wasm(),
         "assets" => assets(),
+        "widgets" => widgets(&root(), std::env::args().nth(2).as_deref()),
         "fixtures" => fixtures(&std::env::args().skip(2).collect::<Vec<_>>()),
         "ci" => ci(),
         "i18n-report" => {
@@ -608,7 +648,7 @@ fn main() -> ExitCode {
             ico::run(&rest.iter().map(String::as_str).collect::<Vec<_>>())
         }
         _ => Err(
-            "usage: cargo xtask <layers|assets|wasm|web [--dev] [--serve PORT]|fixtures [crate…]|parity [--area menus|effects|transitions] [--reference FILE] [--out FILE] [--min PERCENT]|ico OUT IN…|version [set X.Y.Z]|ci|bench [args]|bench-playback [args]>"
+            "usage: cargo xtask <layers|assets|widgets [--write|--list]|wasm|web [--dev] [--serve PORT]|fixtures [crate…]|parity [--area menus|effects|transitions] [--reference FILE] [--out FILE] [--min PERCENT]|ico OUT IN…|version [set X.Y.Z]|ci|bench [args]|bench-playback [args]>"
                 .into(),
         ),
     };

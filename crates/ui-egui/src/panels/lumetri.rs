@@ -431,6 +431,7 @@ fn param_slider(
     let filmcraft_project::ParamKind::Float { min, max, soft_min, soft_max, decimals, .. } = pd.kind else { return Rect::NOTHING };
     let default = pd.default.as_f64().unwrap_or(0.0);
     let value = e.param(id).map(|p| p.f64_at(mt)).unwrap_or(default);
+    #[expect(clippy::disallowed_methods, reason = "the colours are data: the temperature, tint and hue ramps a grading slider shows")]
     let stops: Vec<DataColor> = match grad {
         Some(Ramp::Temp) => {
             (0..=24).map(|i| DataColor::new(lerp_col(Color32::from_rgb(70, 120, 230), Color32::from_rgb(240, 150, 50), i as f32 / 24.0))).collect()
@@ -477,6 +478,7 @@ fn param_slider(
     output.edit.response.rect
 }
 
+#[expect(clippy::disallowed_methods, reason = "the colour is data: a step between two colours of a grading ramp")]
 fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f) as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))

@@ -574,6 +574,7 @@ pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern) -> Vec<[eg
 }
 
 /// Paint the Centering Grid `pattern` over the picture `pic`.
+#[expect(clippy::disallowed_methods, reason = "the grid is drawn over the picture, alike in every theme")]
 pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPattern) {
     let cp = p.with_clip_rect(pic);
     for line in center_grid_lines(pic, pattern) {

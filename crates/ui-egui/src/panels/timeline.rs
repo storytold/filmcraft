@@ -194,6 +194,7 @@ pub(super) fn timeline_tool(tool: Tool) -> TimelineTool {
 }
 
 /// The user's label colours in `Label::ALL` order, which tracks and clips tint with.
+#[expect(clippy::disallowed_methods, reason = "the colours are data: the user's label colours")]
 fn label_palette(app: &FilmcraftApp) -> LabelPalette {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let prefs = &app.session.prefs.labels;

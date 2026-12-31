@@ -21,6 +21,7 @@ use crate::FilmcraftApp;
 /// The colours of the duplicate frame stripes, one per master clip with duplicate frames, in the order the clips appear
 /// in the sequence. They mark groups of data, as the label colours do, so they are an app palette and no theme role;
 /// the values are production's `draw_clip` table.
+#[expect(clippy::disallowed_methods, reason = "the colours are data: one per group of duplicate frames, alike in every theme")]
 const DUPLICATE_FRAME_COLORS: [Color32; filmcraft_engine::sequence_tools::DUPLICATE_FRAME_COLORS] = [
     Color32::from_rgb(0xe8, 0x4a, 0x4a),
     Color32::from_rgb(0x3d, 0x9b, 0xe9),
@@ -226,6 +227,7 @@ fn stripe_spans(ranges: &[TimeRange], offset: Tick, axis: &Axis, body: Rect, vis
 }
 
 /// 45° hatching over `r` (the empty end of a nested sequence clip).
+#[expect(clippy::disallowed_methods, reason = "the hatching is drawn over a clip's own colour, alike in every theme")]
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
     let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
     let step = 4.0;
@@ -390,6 +392,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         {
             let er = Rect::from_min_max(pos2(axis.x_of(empty.start), body.min.y), pos2(axis.x_of(empty.end()), body.max.y)).intersect(body);
             if er.width() > 0.0 {
+                #[expect(clippy::disallowed_methods, reason = "the shade is drawn over a clip's own colour, alike in every theme")]
                 cx.data_shapes([Shape::rect_filled(er.intersect(visible), 0.0, Color32::from_black_alpha(110))]);
                 paint_hatch(&cx.painter, er);
             }

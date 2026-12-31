@@ -88,6 +88,7 @@ pub struct Rgba {
 impl Rgba {
     /// The frame as a texture image: opaque (the picture over black), or with its alpha, so what
     /// is painted under it shows through its transparent areas.
+    #[expect(clippy::disallowed_methods, reason = "the colours are a frame's own pixels")]
     pub fn color_image(&self, alpha: bool) -> egui::ColorImage {
         let pixels = if alpha {
             self.px.as_chunks::<4>().0.iter().map(|p| gamma_premultiplied(*p)).collect()
@@ -100,6 +101,7 @@ impl Rgba {
 
 /// A frame pixel (sRGB of the linear color premultiplied by alpha) as egui's color, which is the
 /// sRGB of the straight color multiplied by alpha.
+#[expect(clippy::disallowed_methods, reason = "the colour is a frame's own pixel")]
 fn gamma_premultiplied([r, g, b, a]: [u8; 4]) -> egui::Color32 {
     match a {
         255 => egui::Color32::from_rgb(r, g, b),
@@ -2227,6 +2229,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the colours are a frame's own pixels")]
     fn a_frame_goes_up_opaque_or_with_its_alpha() {
         use egui::Color32;
         // opaque red, transparent, and half-transparent white

@@ -15,3 +15,5 @@ filmcraft-testkit = { workspace = true }
 craft-fonts-build = { workspace = true }
 # Scratch folder for the discarded served-faces table written by Embed::serve. Already in Cargo.lock.
 tempfile = "3"
+# The suite's design-system checker behind `cargo xtask widgets`.
+craft-design-lint = { workspace = true }

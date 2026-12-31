@@ -1,0 +1,6 @@
+# What `cargo xtask widgets` reads with the suite's checker (craft-design-lint). The UI's widgets, colours, sizes
+# and tooltips come from craft-ui; a finding that must stay carries a `// design: allow(<reason>)` marker.
+[lint]
+paths = ["crates/ui-egui/src", "apps/filmcraft/src", "apps/filmcraft-web/src"]
+include-tests = false
+deny-unused = true
