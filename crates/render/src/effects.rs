@@ -661,6 +661,13 @@ pub(crate) fn key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         let ycc = filmcraft_color::rgb_to_ycbcr(c[0], c[1], c[2], filmcraft_color::Matrix::Bt709);
         let d = ((ycc[1] - kycc[1]).powi(2) + (ycc[2] - kycc[2]).powi(2)).sqrt() + (ycc[0] - kycc[0]).abs() * 0.15;
         let alpha = ((d - tol) / soft).clamp(0.0, 1.0);
+        if !ultra {
+            // Color Key only takes coverage away: scaling the premultiplied value keeps what stays, above white too
+            for v in p.iter_mut() {
+                *v *= alpha;
+            }
+            return;
+        }
         let mut o = c;
         if spill > 0.0 {
             let others = (o[(dom + 1) % 3] + o[(dom + 2) % 3]) / 2.0;
