@@ -610,6 +610,18 @@ pub trait Drive {
         self.menu_settle(id, 3)
     }
 
+    /// Builds an AccessKit click on an automation element for a caller's input batch.
+    fn requested_click(&mut self, id: &str) -> egui::Event {
+        let element = self.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+        let node = element["widgetId"].as_str().expect("widget id").parse::<u64>().expect("numeric widget id");
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: egui::accesskit::NodeId(node),
+            data: None,
+        })
+    }
+
     /// The `[x, y, w, h]` rect of the element with exactly this id, as `f32`.
     fn element(&mut self, id: &str) -> Option<[f32; 4]> {
         self.element_rect(id).map(f32x4)
