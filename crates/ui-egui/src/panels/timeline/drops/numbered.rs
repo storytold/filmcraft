@@ -286,28 +286,60 @@ fn numbered_drop_queued_on_an_empty_timeline_appends_to_the_first_new_sequence()
 
 #[test]
 fn numbered_drop_queued_behind_a_clip_mismatch_waits_for_the_held_edit() {
-    let ctx = egui::Context::default();
-    crate::framework::install_headless(&ctx);
-    let mut session = filmcraft_engine::Session::default();
-    session.prefs.timeline.clip_mismatch_warning = true;
-    session.execute("file.newSequence", serde_json::json!({"width":640,"height":360})).unwrap();
-    let mut app = FilmcraftApp::new(session, &ctx);
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["first0001.png", "first0002.png", "later.png"] {
-        let path = dir.path().join(name);
-        image::RgbaImage::new(64, 36).save(&path).unwrap();
+    use crate::panels::clip_mismatch;
+    use filmcraft_time::Tick;
+    for cancel in [false, true] {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.prefs.timeline.clip_mismatch_warning = true;
+        session.execute("file.newSequence", serde_json::json!({"width":640,"height":360})).unwrap();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let before = app.session.project.items.len();
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["first0001.png", "first0002.png", "later.png"] {
+            image::RgbaImage::new(64, 36).save(dir.path().join(name)).unwrap();
+        }
+        for (name, at) in [("first0001.png", Tick::ZERO), ("later.png", Tick(filmcraft_time::TICKS_PER_SECOND))] {
+            let dest = Destination::Timeline(Spot { track: None, new_track: None, at, cmd: false });
+            assert!(defer(&mut app, &ctx, &[dir.path().join(name).to_string_lossy().to_string()], dest));
+        }
+        // Supply the finished scan, leaving the queue and both real prompts
+        // to follow the same path as a drop handled by the application.
+        ctx.data_mut(|data| {
+            let head = data.get_temp_mut_or_default::<Queue>(queue_id()).front_mut().unwrap();
+            head.frame = None;
+            head.scan = Some(Arc::new(std::sync::OnceLock::from(head.paths.first().cloned())));
+        });
+        let queued = || ctx.data(|data| data.get_temp::<Queue>(queue_id()).map_or(0, |q| q.len()));
+        let answer = |choice| {
+            dialogs::host(&ctx).with(|host| {
+                host.get_mut::<StandardPrompt>().unwrap().set_choice(choice);
+                assert!(host.confirm::<StandardPrompt>(&ctx));
+            });
+        };
+        poll(&mut app, &ctx);
+        answer(PromptChoice::Proceed);
+        poll(&mut app, &ctx);
+        assert!(clip_mismatch::pending(&ctx));
+        poll(&mut app, &ctx);
+        assert_eq!(queued(), 2);
+        assert_eq!(app.session.project.items.len(), before + 1);
+        assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
+        if cancel {
+            assert!(dialogs::host(&ctx).with(|host| host.cancel::<StandardPrompt>(&ctx)));
+        } else {
+            answer(PromptChoice::Alternate);
+        }
+        clip_mismatch::poll(&mut app, &ctx);
+        assert!(!clip_mismatch::pending(&ctx));
+        poll(&mut app, &ctx);
+        assert_eq!(queued(), 1);
+        poll(&mut app, &ctx);
+        assert_eq!(queued(), 0);
+        assert_eq!(app.session.project.items.len(), before + 2);
+        let clips = &app.session.active_sequence().unwrap().video_tracks[0].items;
+        assert_eq!(clips.len(), if cancel { 1 } else { 2 });
+        assert_eq!(app.session.project.item(clips.last().unwrap().item).unwrap().name, "later.png");
     }
-    let dest = Destination::Timeline(Spot { track: None, new_track: None, at: filmcraft_time::Tick::ZERO, cmd: false });
-    for name in ["first0001.png", "later.png"] {
-        assert!(defer(&mut app, &ctx, &[dir.path().join(name).to_string_lossy().to_string()], dest.clone()));
-    }
-    // Complete the first choice as an image sequence. Its dimensions open
-    // a second prompt before the timeline edit can be committed.
-    let mut first = ctx.data_mut(|data| data.get_temp_mut_or_default::<Queue>(queue_id()).pop_front().unwrap());
-    first.apply(&mut app, &ctx, true);
-    let count = app.session.project.items.len();
-    assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
-    poll(&mut app, &ctx);
-    assert_eq!(app.session.project.items.len(), count, "the second file must still be queued");
-    assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
 }
