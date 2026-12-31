@@ -99,11 +99,14 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
             (r, filmcraft_media::pending::take())
         })
         .await;
-        let failed = match &r {
-            Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
-            Err(_) => true,
+        let again = match &r {
+            Ok(v) => {
+                let count = |key: &str| v.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+                crate::retry::import_again(count("errors"), count("items"), pending)
+            }
+            Err(_) => pending,
         };
-        if failed && pending {
+        if again {
             fs::idle().await;
             continue;
         }

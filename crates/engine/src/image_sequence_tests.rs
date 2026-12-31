@@ -562,3 +562,63 @@ fn a_first_frame_with_a_twin_of_another_case_is_the_file_the_item_names() {
         }
     }
 }
+
+/// Ingest works on single files. A sequence it leaves out is named with what did not happen to it,
+/// so nobody takes its pictures for copied and clears the card.
+#[test]
+fn an_import_says_that_ingest_left_an_image_sequence_out() {
+    let root = tempfile::tempdir().unwrap();
+    let card = root.path().join("Card");
+    std::fs::create_dir_all(&card).unwrap();
+    let shot = write_frames(&card, "shot_", &[1, 2, 3], "png");
+    let plate = write_frames(&card, "plate_", &[1, 2], "png");
+    let still = card.join("slate.png");
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([1, 2, 3, 255])).save(&still).unwrap();
+    let dest = root.path().join("Ingest");
+    let ingest = |action: &str, enabled: bool| {
+        let mut s = Session::default();
+        s.execute("project.ingestSettings", json!({"enabled": enabled, "action": action, "destination": dest.to_string_lossy()})).unwrap();
+        s
+    };
+    let keep = "Keep the original pictures: the project uses them where they are.";
+    for (action, left) in [
+        ("copy", "was not copied"),
+        ("transcode", "was not transcoded"),
+        ("createProxies", "got no proxy"),
+        ("copyAndCreateProxies", "was not copied and got no proxy"),
+    ] {
+        let mut s = ingest(action, true);
+        let r = s.execute("file.importImageSequence", json!({"path": shot[0]})).unwrap();
+        let line = format!("ingest: shot_0001.png {left}, because ingest leaves image sequences out. {keep}");
+        assert_eq!(r["errors"], json!([line]), "{action}");
+        let logged = s.log.entries.iter().filter(|e| (e.level, e.source.as_str(), &e.message) == (crate::panels::Level::Warning, "file.import", &line));
+        assert_eq!(logged.count(), 1, "{action}: the Events panel keeps it");
+        assert_eq!(r["imageSequences"][0]["frames"], 3, "{action}: the sequence is imported all the same");
+        let item = item_of(&r);
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().media, filmcraft_project::MediaRef::File { path: shot[0].clone() }, "{action}");
+        assert!(!dest.exists(), "{action}: nothing was written");
+    }
+
+    // several sequences share one line, and a file that ingest did copy is not in it
+    let mut s = ingest("copy", true);
+    let r = s.execute("file.import", json!({"paths": [shot[0], plate[0]], "imageSequence": true})).unwrap();
+    let both = format!("ingest: shot_0001.png and plate_0001.png were not copied, because ingest leaves image sequences out. {keep}");
+    assert_eq!(r["errors"], json!([both]));
+    let r = s.execute("file.import", json!({"paths": [still.to_string_lossy()]})).unwrap();
+    assert_eq!((r["errors"].clone(), r["ingest"]["copied"].as_array().map(Vec::len)), (json!([]), Some(1)), "{r}");
+
+    // nothing is owed with ingest off, or to a copy of pictures already in the destination
+    let r = ingest("copy", false).execute("file.importImageSequence", json!({"path": shot[0]})).unwrap();
+    assert_eq!(r["errors"], json!([]));
+    let there = write_frames(&dest, "take_", &[1, 2], "png");
+    let r = ingest("copy", true).execute("file.importImageSequence", json!({"path": there[0]})).unwrap();
+    assert_eq!(r["errors"], json!([]));
+    let r = ingest("copyAndCreateProxies", true).execute("file.importImageSequence", json!({"path": there[0]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "it still has no proxy: {r}");
+    // a destination relative to the project is that same folder
+    let mut s = Session::default();
+    s.execute("file.saveAs", json!({"path": root.path().join("film.fcproj").to_string_lossy()})).unwrap();
+    s.execute("project.ingestSettings", json!({"enabled": true, "action": "copy", "destination": "Ingest"})).unwrap();
+    assert_eq!(s.execute("file.importImageSequence", json!({"path": there[0]})).unwrap()["errors"], json!([]));
+    assert_eq!(s.execute("file.importImageSequence", json!({"path": shot[0]})).unwrap()["errors"].as_array().map(Vec::len), Some(1));
+}
