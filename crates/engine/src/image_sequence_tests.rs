@@ -668,3 +668,17 @@ fn each_recording_of_a_folder_is_a_clip_and_a_missing_frame_is_reported() {
     s.execute("mediaBrowser.import", json!({"paths": frames, "imageSequence": false})).unwrap();
     assert_eq!(media_kinds(&s).iter().map(|k| k.0).collect::<Vec<_>>(), [MediaKind::Still, MediaKind::Still]);
 }
+
+/// Ingest copies single files only: while it is on, a recording's frames come in one by one and every frame is copied.
+#[test]
+fn with_ingest_on_every_frame_of_a_recording_is_copied() {
+    let dir = tmp_dir("import-raw-ingest");
+    let take = dir.join("Take");
+    recording(&take, "A001", &[0, 1]);
+    let dest = dir.join("Ingest");
+    let mut s = Session::default();
+    s.execute("project.ingestSettings", json!({"enabled": true, "action": "copy", "destination": dest.to_string_lossy()})).unwrap();
+    let r = s.execute("mediaBrowser.import", json!({"paths": [take], "imageSequence": false})).unwrap();
+    assert_eq!(media_kinds(&s).iter().map(|k| k.0).collect::<Vec<_>>(), [MediaKind::Still, MediaKind::Still], "{r}");
+    assert!(dest.join("A001_000000.dng").is_file() && dest.join("A001_000001.dng").is_file(), "{r}");
+}

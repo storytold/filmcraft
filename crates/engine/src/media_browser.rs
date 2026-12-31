@@ -636,6 +636,7 @@ fn walk_folder(
     errors: &mut Vec<String>,
     skipped: &mut usize,
     include_projects: bool,
+    join_recordings: bool,
 ) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
@@ -654,12 +655,14 @@ fn walk_folder(
                 folder.files.push(e.path);
             }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects, join_recordings)
         {
             folder.subs.push(sub);
         }
     }
-    folder.recordings = raw_recordings(services, &mut folder.files);
+    if join_recordings {
+        folder.recordings = raw_recordings(services, &mut folder.files);
+    }
     (!folder.files.is_empty() || !folder.recordings.is_empty() || !folder.subs.is_empty()).then_some(folder)
 }
 
@@ -712,7 +715,7 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
-/// Premiere; the result then also lists the new `bins`. The frames of a CinemaDNG recording in a folder are one clip. Premiere projects in a folder are left out
+/// Premiere; the result then also lists the new `bins`. With Ingest off, the frames of a CinemaDNG recording in a folder are one clip. Premiere projects in a folder are left out
 /// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
 /// image instead, and any project, timeline document or caption file given with it imports as
 /// itself. `includeProjects: false` is used by drags, which carry media clips.
@@ -725,6 +728,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
+    // ingest copies single files only: with it on, a recording's frames stay files of their own, so that each is copied
+    let join_recordings = !s.project.settings.ingest.enabled;
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
@@ -755,7 +760,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             let mut skipped = 0;
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects, join_recordings) {
                 Some(f) => folders.push(f),
                 None => empty.push(path.clone()),
             }
