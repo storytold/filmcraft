@@ -316,21 +316,26 @@ impl FilmcraftApp {
             (Tick::ZERO, dur)
         };
         let reverse_end = if exporting { lo } else { Tick::ZERO };
+        let speed = self.playback.speed;
+        let stop_at = self.playback.stop_at.filter(|_| !exporting && speed > 0.0 && !looping);
+        let recording = self.session.voiceover.recording();
+        let at_end = |t: Tick| t >= hi && speed > 0.0 && (exporting || looping || !recording);
+        let at_start = |t: Tick| t <= reverse_end && speed < 0.0;
         if self.playback.begin_audio_retry(now) {
             // Catch up from the wall-clock anchor before reopening the mixer. Keep the
             // unsnapped position as the new anchor so retries don't lose partial-frame time.
             let elapsed = (now - self.playback.anchor_time).max(0.0);
             let time = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
             // Reopening past Out would immediately interrupt the fresh stream at the loop boundary.
-            if looping && self.playback.speed > 0.0 && time >= hi {
-                self.session.set_playhead(lo);
-                self.playback.anchor_tick = self.session.playhead();
-            } else {
-                self.session.set_playhead(time);
-                self.playback.anchor_tick = time;
-            }
+            let time = if looping && at_end(time) { rate.snap(lo.max(Tick::ZERO)) } else { time };
+            self.playback.anchor_tick = time;
             self.playback.anchor_time = now;
-            self.start_audio();
+            // A late pass may already owe a stop. Let the normal end handling below place
+            // the playhead without opening a device just to close it again.
+            if stop_at.is_none_or(|end| time < end) && !at_end(time) && !at_start(time) {
+                self.session.set_playhead(time);
+                self.start_audio();
+            }
         }
         if self.playback.audio_clock
             && let Some(audio) = self.audio.as_mut()
@@ -374,12 +379,12 @@ impl FilmcraftApp {
             _ => now - self.playback.anchor_time,
         };
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
-        if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
+        if let Some(end) = stop_at.filter(|e| t >= *e) {
             let rest = self.playback.rest_at;
             self.session.set_playhead(rest.unwrap_or(end));
             self.playback.stop_end = rest.is_none().then_some(end);
             self.stop_by_itself(ctx);
-        } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
+        } else if at_end(t) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
                 self.session.set_playhead(lo);
@@ -389,7 +394,7 @@ impl FilmcraftApp {
                 self.session.set_playhead(hi - rate.frame_duration());
                 self.stop_by_itself(ctx);
             }
-        } else if t <= reverse_end && self.playback.speed < 0.0 {
+        } else if at_start(t) {
             self.session.set_playhead(reverse_end);
             self.stop_by_itself(ctx);
         } else {

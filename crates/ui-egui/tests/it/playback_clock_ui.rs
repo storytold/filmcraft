@@ -13,6 +13,7 @@ use serde_json::json;
 /// An output whose stream opens, then plays `per_poll` frames each time the clock is read
 /// (0 = a stalled device that never calls back).
 struct FakeOut {
+    starts: Arc<AtomicU64>,
     played: Arc<AtomicU64>,
     per_poll: u64,
     started: bool,
@@ -21,6 +22,7 @@ struct FakeOut {
 
 impl AudioOut for FakeOut {
     fn start(&mut self, _fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
         self.played.store(0, Ordering::SeqCst);
         self.started = true;
         Ok(48_000)
@@ -39,12 +41,13 @@ impl AudioOut for FakeOut {
     }
 }
 
-/// Play for `steps` × 0.25 s; return position, current clock and frames using wall time.
-fn play_with(per_poll: u64, steps: usize) -> (f64, bool, usize) {
+/// Play for `steps` × 0.25 s; return position, current clock frames using wall time and output starts.
+fn play_with(per_poll: u64, steps: usize) -> (f64, bool, usize, u64) {
     let mut s = demo_session();
     s.set_playhead(Tick::ZERO);
     let mut app = FilmcraftApp::new(s, &egui::Context::default());
-    app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll, started: false, note: None }));
+    let starts = Arc::new(AtomicU64::new(0));
+    app.audio = Some(Box::new(FakeOut { starts: starts.clone(), played: Arc::new(AtomicU64::new(0)), per_poll, started: false, note: None }));
     let mut h = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
@@ -59,14 +62,15 @@ fn play_with(per_poll: u64, steps: usize) -> (f64, bool, usize) {
         }
     }
     let app = h.state_mut();
-    (app.session.playhead().seconds(), app.playback.audio_clock, wall_clock_steps)
+    (app.session.playhead().seconds(), app.playback.audio_clock, wall_clock_steps, starts.load(Ordering::SeqCst))
 }
 
 /// #136: the stream opened, the device never asked for samples, the audio clock stayed at 0 and
 /// the playhead never moved. Playback still advances if every reopened stream stalls (#3785).
 #[test]
 fn a_stalled_audio_device_does_not_freeze_playback() {
-    let (t, _, wall_clock_steps) = play_with(0, 40);
+    let (t, _, wall_clock_steps, starts) = play_with(0, 40);
+    assert!(starts > 1, "a stalled output must reopen while the transport is running");
     assert!(t > 4.0, "the playhead keeps moving across repeated stalls, it is at {t:.2} s");
     // At the final frame the device may be in a fresh retry's grace period; it must have
     // relinquished the clock between attempts rather than freezing playback indefinitely.
@@ -108,7 +112,8 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {
-    let (t, audio_clock, wall_clock_steps) = play_with(4_800, 8);
+    let (t, audio_clock, wall_clock_steps, starts) = play_with(4_800, 8);
+    assert_eq!(starts, 1, "a working output stays open");
     assert!(t > 0.2, "{t:.2} s");
     assert!(audio_clock);
     assert_eq!(wall_clock_steps, 0, "a working device never falls back to wall time");
@@ -151,7 +156,7 @@ fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, 
     s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
     s.set_playhead(Tick::from_seconds_f64(6.0));
     let mut app = FilmcraftApp::new(s, &egui::Context::default());
-    app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 800, started: false, note: None }));
+    app.audio = Some(Box::new(FakeOut { starts: Arc::default(), played: Arc::new(AtomicU64::new(0)), per_poll: 800, started: false, note: None }));
     let mut h = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app

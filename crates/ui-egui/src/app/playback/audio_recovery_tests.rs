@@ -429,6 +429,30 @@ fn a_stalled_output_retries_and_follows_the_new_device_clock() {
     }
 }
 
+#[test]
+fn a_delayed_program_retry_stays_closed_after_playback_ends() {
+    for explicit_stop in [true, false] {
+        let (mut app, device) = stalling_output();
+        let ctx = egui::Context::default();
+        let rate = app.session.sequence_rate();
+        let duration = app.session.active_sequence().unwrap().duration();
+        let stop = rate.snap(Tick::from_seconds_f64(3.0));
+        app.play(1.0);
+        if explicit_stop {
+            app.playback.stop_at = Some(stop);
+        }
+        app.end_preroll(0.0);
+        advance_at(&mut app, &ctx, AUDIO_STALL_S);
+        assert!(app.playback.audio_retry_at > 0.0);
+        let late = app.playback.audio_retry_at + if explicit_stop { 0.25 } else { duration.seconds() };
+        advance_at(&mut app, &ctx, late);
+
+        assert!(!app.playback.playing);
+        assert_eq!(app.session.playhead(), if explicit_stop { stop } else { duration - rate.frame_duration() });
+        assert_eq!(device.starts.load(Ordering::Relaxed), 1, "the delayed pass must stop without reopening");
+    }
+}
+
 /// A late retry wraps to Program In before opening, so the replacement stream can play.
 #[test]
 fn a_delayed_program_retry_reopens_at_loop_in() {
