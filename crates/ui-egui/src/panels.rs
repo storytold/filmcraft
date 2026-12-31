@@ -12,6 +12,7 @@ pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
 pub(crate) mod command_forms;
+pub mod compositing;
 pub mod dialogs;
 pub mod effect_controls;
 pub mod effects;
@@ -31,6 +32,7 @@ pub(crate) mod info_dialogs;
 pub mod interchange_export;
 pub mod keyboard;
 pub(crate) mod labels;
+pub(crate) mod linked_conflict;
 pub mod lumetri;
 pub mod masks;
 pub mod media_browser;
@@ -189,6 +191,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
         }
         PanelKind::Timeline => timeline::show(app, ui, rect),
         PanelKind::Capture => capture::show(app, ui, rect),
+        PanelKind::Compositing => compositing::viewer(app, ui, rect),
+        PanelKind::CompositingLayers => compositing::layers(app, ui, rect),
+        PanelKind::CompositingControls => compositing::controls(app, ui, rect),
+        PanelKind::CompositingEffects => compositing::effects_browser(app, ui, rect),
+        PanelKind::CompositingTimeline => compositing::timeline(app, ui, rect),
+        PanelKind::CompositingTracker => compositing::tracker_panel(app, ui, rect),
         PanelKind::Project => project::show(app, ui, project::Panel::Main),
         PanelKind::Bin(n) => project::show(app, ui, project::Panel::Bin(n)),
         PanelKind::Tools => tools::show(app, ui),

@@ -386,6 +386,17 @@ impl FilmcraftApp {
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
         self.session.poll_persistence();
+        let link_key = egui::Id::unique("linkedEcproj.lastRefresh");
+        let link_last: f64 = ctx.data(|d| d.get_temp(link_key)).unwrap_or(f64::NEG_INFINITY);
+        if now - link_last >= 0.5 {
+            ctx.data_mut(|d| d.insert_temp(link_key, now));
+            match filmcraft_engine::compositing::refresh_linked_effectcraft(&mut self.session) {
+                Ok(n) if n > 0 => self.status(format!("Reloaded {n} linked EffectCraft project(s)")),
+                Ok(_) => {}
+                Err(error) => self.status(format!("Linked EffectCraft project: {error}")),
+            }
+            panels::linked_conflict::check(self, ctx);
+        }
         panels::trim_monitor::advance_at(self, now);
         if self.session.trim_play.active() {
             ctx.request_repaint();
@@ -407,9 +418,13 @@ impl FilmcraftApp {
     fn logic_session_events(&mut self) {
         for ev in self.session.drain_events() {
             match ev {
-                filmcraft_engine::Event::OpenSequence(_) => {
+                filmcraft_engine::Event::OpenSequence(id) => {
                     // show the sequence with its own view (or fitted, the first time)
+                    let composition = self.session.project.sequence(id).is_some_and(|q| q.composition.is_some());
                     self.timeline_view_of = None;
+                    if composition {
+                        self.set_workspace("Compositing");
+                    }
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
                 }

@@ -1,0 +1,26 @@
+[package]
+name = "filmcraft-compositing"
+description = "FilmCraft layer compositing: per-clip layer documents on the vendored EffectCraft compositor and effects library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+filmcraft-color = { workspace = true }
+filmcraft-frame = { workspace = true }
+filmcraft-time = { workspace = true }
+effectcraft-color = { workspace = true }
+effectcraft-keyframe = { workspace = true }
+effectcraft-project = { workspace = true }
+effectcraft-raster = { workspace = true }
+effectcraft-effects = { workspace = true }
+effectcraft-track = { workspace = true }
+effectcraft-render = { workspace = true }
+effectcraft-time = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }

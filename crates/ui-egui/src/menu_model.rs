@@ -126,6 +126,16 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         sub.push(Row::new(&path, "file.clearRecent", translate("Clear Recent Files")).english("Clear Recent Files"));
         rows.splice(at + 1..at + 1, sub);
     }
+    // File ▸ Open Recent EffectCraft after Open EffectCraft Project…: the recent `.ecproj` files,
+    // newest first, then Clear Recent EffectCraft Files.
+    if let Some(at) = rows.iter().position(|r| r.command.id == "composition.openEffectCraft") {
+        let path = ["File", "Open Recent EffectCraft"];
+        let recent = &prefs.general.recent_effectcraft_projects;
+        let mut sub: Vec<Row> =
+            recent.iter().enumerate().map(|(i, p)| Row::new(&path, format!("composition.openRecentEffectCraft.{i}").as_str(), menus::recent_name(p))).collect();
+        sub.push(Row::new(&path, "composition.clearRecentEffectCraft", translate("Clear Recent EffectCraft Files")).english("Clear Recent EffectCraft Files"));
+        rows.splice(at + 1..at + 1, sub);
+    }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
     // plain commands whose check state is the command's (`menus::state_of`: open or not).
     for p in PanelKind::ALL {

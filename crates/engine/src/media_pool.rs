@@ -1081,12 +1081,21 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider {
+            pool: self.clone(),
+            as_of: self.last_change(),
+            project,
+            services,
+            full_res: false,
+            used: None,
+            own: None,
+            path_sources: Mutex::default(),
+        }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None, path_sources: Mutex::default() }
     }
 }
 
@@ -1116,6 +1125,8 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// Media files opened by path for native EffectCraft footage items in a linked `.ecproj`.
+    path_sources: Mutex<HashMap<String, SharedSource>>,
 }
 
 impl PoolProvider {
@@ -1204,6 +1215,16 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
         }
         src
+    }
+
+    fn source_at_path(&self, path: &str) -> Option<SharedSource> {
+        let mut cache = self.path_sources.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(src) = cache.get(path) {
+            return Some(src.clone());
+        }
+        let src = self.pool.open_file(path, &*self.services).ok()?;
+        cache.insert(path.to_string(), src.clone());
+        Some(src)
     }
 }
 

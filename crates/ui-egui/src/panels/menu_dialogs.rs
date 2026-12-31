@@ -32,6 +32,8 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
         "file.newColorMatte" => (tl!("New Color Matte"), "colorMatte", tl!("OK")),
+        "composition.create" => (tl!("New Composition"), "composition", tl!("Create")),
+        "composition.settings" => (tl!("Composition Settings"), "compositionSettings", tl!("OK")),
         "project.matteColor" => (tl!("Color Matte Color"), "matteColor", tl!("OK")),
         _ => return None,
     })
@@ -55,6 +57,8 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
+        "composition.create" => "composition.create",
+        "composition.settings" => "composition.settings",
         "project.matteColor" => "project.matteColor",
         _ => return None,
     })
@@ -62,7 +66,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
 
 /// Open a menu dialog for an invocation without parameters.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
-    let bin = if id == "file.newColorMatte" { super::project::bin_only(params) } else { None };
+    let bin = if matches!(id, "file.newColorMatte" | "composition.create") { super::project::bin_only(params) } else { None };
     if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some()) {
         return None;
     }
@@ -104,7 +108,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             if k == "rows" || k == "bin" || k == "item" || k == "items" {
                 continue;
             }
-            if k == "color" {
+            if k == "color" || (matches!(cmd, "composition.create" | "composition.settings") && k == "background") {
                 let c = v.as_str().and_then(filmcraft_color::parse_hex).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 fields.set(k, FieldValue::Color([c[0], c[1], c[2]]));
             } else if let Ok(value) = serde_json::from_value::<FieldValue>(v.clone()) {
@@ -216,6 +220,44 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
         "file.newColorMatte" => {
             let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
             (json!({"color":"#000000","name":"Color Matte","width":st.width,"height":st.height,"seconds":5.0,"bin":shown_bin}), Value::Null)
+        }
+        "composition.create" => {
+            let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
+            (
+                json!({"name":"Composition","width":st.width,"height":st.height,"durationSeconds":5.0,"background":"#101218","audio":false,"bin":shown_bin}),
+                Value::Null,
+            )
+        }
+        "composition.settings" => {
+            let id = s.state.active_sequence.ok_or_else(|| tl!("Open a composition first").to_string())?;
+            let info = s.execute("composition.settings", json!({"item": id.0})).map_err(|e| e.to_string())?;
+            let st = &info["settings"];
+            let name = s.project.item(id).map(|i| i.name.clone()).unwrap_or_default();
+            let bg = s.project.sequence(id).and_then(|q| q.composition.as_ref()).map(|c| c.background).unwrap_or([16, 18, 24, 255]);
+            let bg_hex = filmcraft_color::to_hex([f32::from(bg[0]) / 255.0, f32::from(bg[1]) / 255.0, f32::from(bg[2]) / 255.0, 1.0]);
+            let guides = st["guides"].as_array().cloned().unwrap_or_default();
+            let vertical: Vec<String> =
+                guides.iter().filter(|g| g["vertical"].as_bool().unwrap_or(false)).filter_map(|g| g["position"].as_f64().map(|p| format!("{p:.1}"))).collect();
+            let horizontal: Vec<String> =
+                guides.iter().filter(|g| !g["vertical"].as_bool().unwrap_or(true)).filter_map(|g| g["position"].as_f64().map(|p| format!("{p:.1}"))).collect();
+            (
+                json!({
+                    "item": id.0,
+                    "name": name,
+                    "background": bg_hex,
+                    "durationSeconds": st["durationSeconds"],
+                    "fps": st["fps"],
+                    "motionBlur": st["motionBlur"],
+                    "motionBlurSamples": st["motionBlurSamples"],
+                    "shutterAngle": st["shutterAngle"],
+                    "workAreaStartSeconds": st["workAreaStartSeconds"],
+                    "workAreaEndSeconds": st["workAreaEndSeconds"],
+                    "resolution": st["resolution"],
+                    "verticalGuides": vertical.join(", "),
+                    "horizontalGuides": horizontal.join(", "),
+                }),
+                Value::Null,
+            )
         }
         "project.matteColor" => {
             let matte = match s.state.project_selection.as_slice() {
@@ -485,6 +527,36 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             }
             rows
         }
+        "composition.create" => vec![
+            text("name", tl!("Name")),
+            integer("width", tl!("Width"), 16, 3840, UnitKind::Pixels),
+            integer("height", tl!("Height"), 16, 2160, UnitKind::Pixels),
+            Param::number("durationSeconds", tl!("Duration"), 5.0, 1.0, 2).bounds(Some(0.1), Some(3600.0)).unit(UnitKind::Seconds),
+            Param::new("background", tl!("Background"), ParamKind::color(Some([0.06, 0.07, 0.09]))),
+            check("audio", tl!("Include an audio track")),
+        ],
+        "composition.settings" => {
+            let c = fields.color("background").unwrap_or([0.06, 0.07, 0.09]);
+            vec![
+                text("name", tl!("Name")),
+                Param::new("background", tl!("Background"), ParamKind::color(Some(c))),
+                Param::number("durationSeconds", tl!("Duration"), 5.0, 1.0, 2).bounds(Some(0.1), Some(3600.0)).unit(UnitKind::Seconds),
+                Param::number("fps", tl!("Frame Rate"), 24.0, 1.0, 3).bounds(Some(1.0), Some(240.0)).unit(UnitKind::FramesPerSecond),
+                check("motionBlur", tl!("Motion Blur")),
+                integer("motionBlurSamples", tl!("Motion Blur Samples"), 1, 256, UnitKind::Frames),
+                Param::number("shutterAngle", tl!("Shutter Angle"), 180.0, 1.0, 1).bounds(Some(0.0), Some(720.0)).unit(UnitKind::Degrees),
+                Param::number("workAreaStartSeconds", tl!("Work Area Start"), 0.0, 0.1, 2).bounds(Some(0.0), Some(3600.0)).unit(UnitKind::Seconds),
+                Param::number("workAreaEndSeconds", tl!("Work Area End"), 5.0, 0.1, 2).bounds(Some(0.0), Some(3600.0)).unit(UnitKind::Seconds),
+                choice(
+                    "resolution",
+                    tl!("Resolution"),
+                    &[("Auto", tl!("Auto")), ("Full", tl!("Full")), ("Half", tl!("Half")), ("Third", tl!("Third")), ("Quarter", tl!("Quarter"))],
+                    false,
+                ),
+                text("verticalGuides", tl!("Vertical Guides")).hint("10, 20"),
+                text("horizontalGuides", tl!("Horizontal Guides")).hint("10, 20"),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -602,6 +674,9 @@ impl FormOwner for MenuForm {
         }
         if let Some(color) = fields.color("color") {
             p["color"] = json!(filmcraft_color::to_hex([color[0], color[1], color[2], 1.0]));
+        }
+        if let Some(color) = fields.color("background") {
+            p["background"] = json!(filmcraft_color::to_hex([color[0], color[1], color[2], 1.0]));
         }
         for key in ["item", "items", "bin"] {
             if let Some(v) = self.carried.get(key) {

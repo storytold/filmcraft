@@ -345,6 +345,11 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
         ItemKind::Script(_) => h.json(&"script-not-media"),
         ItemKind::Sequence(s) => {
             h.json(&("sequence", &s.settings));
+            if kind == TrackKind::Video
+                && let Some(comp) = &s.composition
+            {
+                h.json(&("composition", &comp.background, &comp.duration, &comp.document));
+            }
             if kind == TrackKind::Audio {
                 // the nest's sound is the nested sequence's whole mix (see `audio_segments`)
                 h.json(&("mix", s.master_volume_db, &s.master_effects, &s.master_mixer, &s.submix_tracks, &s.multicam));

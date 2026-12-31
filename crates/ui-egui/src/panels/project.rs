@@ -1185,8 +1185,10 @@ pub fn quantize(t: filmcraft_time::Tick) -> filmcraft_time::Tick {
     filmcraft_time::Tick((t.0 / q) * q)
 }
 
-pub const NEW_ITEMS: [(&str, &str); 8] = [
+pub const NEW_ITEMS: [(&str, &str); 10] = [
     ("Sequence…", "file.newSequence"),
+    ("Composition…", "composition.create"),
+    ("EffectCraft Project…", "composition.openEffectCraft"),
     ("Adjustment Layer…", "file.newAdjustmentLayer"),
     ("Bars and Tone…", "file.newBarsAndTone"),
     ("Black Video…", "file.newBlackVideo"),

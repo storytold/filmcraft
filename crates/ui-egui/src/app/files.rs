@@ -195,6 +195,20 @@ impl FilmcraftApp {
                     forward_handles,
                 )
             }
+            "composition.openEffectCraft" => {
+                // EffectCraft projects have no system type everywhere; "All files" keeps them reachable.
+                let bin = params.get("bin").cloned().filter(|b| !b.is_null());
+                let request = PickRequest::open("project").filter(tl!("EffectCraft Project"), &["ecproj"]).filter(tl!("All files"), &["*"]);
+                self.pick(request, move |app, picked| {
+                    let Some(path) = picked_paths(&picked).into_iter().next() else { return };
+                    let mut call = json!({"path": path});
+                    if let Some(bin) = &bin {
+                        call["bin"] = bin.clone();
+                    }
+                    let r = app.session.execute("composition.openEffectCraft", call).map_err(|e| e.to_string());
+                    report(app, r);
+                })
+            }
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
                 let request = PickRequest::open("import").filter(tl!("Media"), &exts);

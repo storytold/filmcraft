@@ -164,6 +164,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
     uic!("window.workspace.quickedit", "Quick Edit", ["Window", "Workspaces"], Some("Alt+Shift+9")),
     uic!("window.workspace.capture", "Capture", ["Window", "Workspaces"], None),
+    uic!("window.workspace.compositing", "Compositing", ["Window", "Workspaces"], None),
     uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
     uic!("window.workspace.socialmediascript", "Social Media Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),
@@ -529,6 +530,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // the clip the Color Grading panel shows, with its grade on: what Export .cube… exports
         "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
         "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
+        "composition.clearRecentEffectCraft" => !app.session.prefs.general.recent_effectcraft_projects.is_empty(),
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
@@ -678,7 +680,7 @@ fn in_background(id: &str, params: &mut Value) {
 /// (which makes the empty project a project), the recent and recovered projects, and the app's settings, appearance,
 /// shortcuts, queries and help. Every other command acts on a project.
 pub(crate) fn runs_without_project(id: &str) -> bool {
-    const FILE: [&str; 18] = [
+    const FILE: [&str; 20] = [
         "file.newProject",
         "file.newProjectFromTemplate",
         "file.templates",
@@ -697,9 +699,12 @@ pub(crate) fn runs_without_project(id: &str) -> bool {
         "file.importImageSequence",
         "file.importDemoFootage",
         "file.importAaf",
+        "composition.openEffectCraft",
+        "composition.clearRecentEffectCraft",
     ];
-    const PREFIXES: [&str; 13] = [
+    const PREFIXES: [&str; 14] = [
         "file.openRecent.",
+        "composition.openRecentEffectCraft.",
         "app.",
         "help.",
         "prefs.",
@@ -1388,6 +1393,20 @@ fn route_command(
         app.session.set_prefs(next).map_err(|e| e.to_string())?;
         return Ok(Value::Null);
     }
+    if let Some(i) = id.strip_prefix("composition.openRecentEffectCraft.") {
+        let path = i
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| app.session.prefs.general.recent_effectcraft_projects.get(i).cloned())
+            .ok_or("no such recent EffectCraft project")?;
+        return invoke(app, ctx, "composition.openEffectCraft", json!({"path": path}));
+    }
+    if id == "composition.clearRecentEffectCraft" {
+        let mut next = app.session.prefs.clone();
+        next.general.recent_effectcraft_projects.clear();
+        app.session.set_prefs(next).map_err(|e| e.to_string())?;
+        return Ok(Value::Null);
+    }
     // File dialogs for commands that need a path.
     if menu
         && ((id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
@@ -1397,6 +1416,7 @@ fn route_command(
             || (id == "file.open" && params.get("path").is_none())
             || (id == "file.save" && params.get("path").is_none() && app.session.path.is_none())
             || (id == "captions.import" && params.get("path").is_none())
+            || (id == "composition.openEffectCraft" && params.get("path").is_none())
             || (id == "graphics.newFromFile" && params.get("path").is_none())
             || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none()))
     {

@@ -3827,6 +3827,12 @@
 	Update captions and text clips generated from this script in place; manual edits to timing and text are replaced	Actualizar en el lugar los subtítulos y clips de texto generados desde este guion; las ediciones manuales de tiempo y texto se reemplazan
 	Open a timeline sequence first	Abre primero una secuencia en la línea de tiempo
 	Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Salidas del guion sincronizadas: subtítulos {captions_updated} actualizados, {captions_added} añadidos, {captions_removed} eliminados; clips de texto {clips_updated} actualizados, {clips_added} añadidos, {clips_removed} eliminados
+	Render linked frame	Renderizar fotograma vinculado
+	Render the current frame from the linked source or its cache, falling back to the local compositor	Renderizar el fotograma actual desde la fuente vinculada o su caché, con respaldo en el compositor local
+	Rendered linked frame from EffectCraft	Fotograma vinculado renderizado desde EffectCraft
+	Loaded linked frame from cache	Fotograma vinculado cargado desde la caché
+	Rendered linked frame with the local compositor	Fotograma vinculado renderizado con el compositor local
+	Linked composition	Composición vinculada
 	Recording	Grabación
 	Paused	En pausa
 	Starting in {seconds}…	Comenzando en {seconds}…

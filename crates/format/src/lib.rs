@@ -130,7 +130,16 @@ fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> 
             }
             _ => Ok(()),
         },
-        filmcraft_project::ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Sequence(sequence) => {
+            sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}")))?;
+            if let Some(comp) = &sequence.composition
+                && let Some(doc) = comp.document.as_object()
+                && doc.is_empty()
+            {
+                return Err(FormatError::Corrupt(format!("composition `{name}`: empty document object")));
+            }
+            Ok(())
+        }
         filmcraft_project::ItemKind::Script(doc) => doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{name}`: {e}"))),
         filmcraft_project::ItemKind::Subclip { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::AdjustmentLayer { .. } => {
             Ok(())

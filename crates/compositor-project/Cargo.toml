@@ -1,0 +1,22 @@
+[package]
+name = "filmcraft-compositor-project"
+description = "The EffectCraft document: project items, compositions, layers and the After-Effects-style property tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+effectcraft-time = { workspace = true }
+effectcraft-geom = { workspace = true }
+effectcraft-color = { workspace = true }
+effectcraft-keyframe = { workspace = true }
+craft-ecproj-format = { workspace = true }
+# The Dolby Vision configuration footage records (`craft_media::dolby_vision`), saved with serde.
+craft-media = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

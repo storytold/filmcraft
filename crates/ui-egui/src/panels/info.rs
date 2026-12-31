@@ -110,6 +110,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         .shown_out_of_view()
                         .show(ui);
                     }
+                    let comp_lines = crate::panels::compositing::info_lines(app);
+                    if !comp_lines.is_empty() {
+                        Divider::horizontal().show(ui);
+                        for (label, value) in comp_lines {
+                            line(ui, label, value);
+                        }
+                    }
                     Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
                     line(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));

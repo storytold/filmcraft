@@ -1,0 +1,19 @@
+[package]
+name = "filmcraft-compositor-model"
+description = "3D models: glTF 2.0 (.gltf/.glb), Wavefront OBJ/MTL, STL and FBX 6.x/7.x (binary and ASCII) import through craft-mesh, PBR metallic-roughness materials, node hierarchy, skinning and animation, and parametric primitives and extruded/bevelled outline meshes through craft-mesh-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-mesh = { workspace = true }
+craft-mesh-ops = { workspace = true }
+effectcraft-geom = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+image = { workspace = true }

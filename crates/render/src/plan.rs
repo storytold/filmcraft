@@ -371,6 +371,9 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
 /// compositor cannot mix itself is showing (a transition into or out of an adjustment layer counts,
 /// also on the side of the cut where the other clip is).
 pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32, caps: DeviceCaps) -> bool {
+    if seq.composition.is_some() {
+        return false;
+    }
     let adjustment = |it: &TrackItem| is_adjustment(project, it);
     for tr in &seq.video_tracks {
         if !tr.enabled {
@@ -384,12 +387,13 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
                 return false;
             }
         }
-        if let Some(it) = tr.item_at(t)
-            && it.enabled
-            && adjustment(it)
-            && adjustment_ops(project, seq, it, t, scale, caps).is_none()
-        {
-            return false;
+        if let Some(it) = tr.item_at(t) {
+            if it.enabled && project.compositing.contains_key(&it.id) {
+                return false;
+            }
+            if it.enabled && adjustment(it) && adjustment_ops(project, seq, it, t, scale, caps).is_none() {
+                return false;
+            }
         }
     }
     true

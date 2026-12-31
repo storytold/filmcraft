@@ -17,6 +17,7 @@ pub mod capture;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+pub mod compositing;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
@@ -41,6 +42,7 @@ pub mod media_browser;
 pub mod media_pool;
 
 use media_pool::OfflineChange;
+pub mod link;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -551,6 +553,9 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// Compositing documents of the clips on the timeline clipboard, by their original clip id.
+    #[serde(skip)]
+    pub clipboard_compositing: std::collections::BTreeMap<ClipId, serde_json::Value>,
     /// Goes up with every copy or cut that replaces the clipboard, so a window can tell that one came while it was open.
     #[serde(skip)]
     pub clipboard_copies: u64,
@@ -1163,6 +1168,17 @@ impl Session {
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
             self.poll_reads();
         }
+        // Dynamic link: a linked EffectCraft .ecproj changed on disk is reloaded before the
+        // command so previews, exports and edits see the external file's current content.
+        if self.exec_depth == 0
+            && !matches!(
+                id,
+                "file.open" | "file.openDemoProject" | "file.newProject" | "file.revert" | "edit.undo" | "edit.redo" | "composition.openEffectCraft"
+            )
+            && let Err(e) = compositing::refresh_linked_effectcraft(self)
+        {
+            self.log.push(panels::Level::Warning, id, format!("Linked EffectCraft project: {e}"));
+        }
         // and finished background transcriptions, except before `jobs.cancel`: a Cancel that reaches
         // the session before a transcription's result is stored wins, so the next poll stores nothing
         if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() && id != "jobs.cancel" {
@@ -1369,6 +1385,7 @@ impl Session {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let (r, display_only) = f(&mut p, &mut st)?;
+        p.prune_compositing();
         self.refuse_self_nesting(&p)?;
         // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
         if !display_only {
@@ -1572,6 +1589,30 @@ impl Session {
             Some(key) => self.edit_merged(label, key, body),
             None => self.edit(label, body),
         }
+    }
+
+    /// [`Session::edit_sequence`] with the whole project in reach, for edits that also touch
+    /// data beside the sequence (the compositing documents of pasted clips).
+    pub fn edit_sequence_project<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, ItemId, &mut EditCtx, &mut EditorState) -> Result<R>) -> Result<R> {
+        let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
+        let media = self.media.clone();
+        self.edit(label, move |p, st| {
+            let project_snapshot = std::sync::Arc::new(p.clone());
+            let snap = project_snapshot.clone();
+            let durations = move |id: ItemId| -> Option<Tick> { media_duration(&project_snapshot, &media, id) };
+            let starts = move |id: ItemId| media_start(&snap, id);
+            let min = p.sequence(seq_id).map(|s| s.settings.frame_rate.frame_duration()).unwrap_or(Tick(1));
+            let mut next = p.next_id;
+            let r = {
+                let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
+                f(p, seq_id, &mut ctx, st)?
+            };
+            p.next_id = next;
+            if let Some(s) = p.sequence(seq_id) {
+                s.check().map_err(EngineError::Other)?;
+            }
+            Ok(r)
+        })
     }
 
     /// Ends a live switching pass held open past its stop, as [`Session::execute`] does before an

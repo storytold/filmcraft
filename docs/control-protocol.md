@@ -174,6 +174,75 @@ x?, y?, factor?, duration?}` and `capture.cursor.zoom.remove {clip?, at}`; `clip
 Timeline selection, then the last capture clip, and times are clip-local seconds.
 See [capture.md](capture.md).
 
+**Layer compositing.** Each timeline clip can carry a layer composition (`compositing.*`, see
+[compositing.md](compositing.md)): `compositing.status {clip?}`, `compositing.ensure` /
+`.remove`, `compositing.layer.add {kind, name?, color?, size?, text?, fontSize?}` / `.remove` /
+`.set` (name, visible, solo, shy, locked, adjustment, threeD, lightKind, blend, parent,
+trackMatte, startTime, inPoint, outPoint, stretch) / `.move` / `.duplicate`, `compositing.layer.add` also
+accepts `camera`, `light` (`lightKind`), `null`, `composition`, `media` and `item` (with
+`sourceItem` naming another FilmCraft item; cycles between compositions are refused),
+`compositing.mask.list` / `.add` / `.set` /
+`.remove` (rectangle, ellipse, path masks; vertices, closed, `inTangents`/`outTangents`,
+`featherPoints` `[{segment, t, radius, tension}]`, mode, feather, expansion, opacity),
+`compositing.exposed.list` / `.add` / `.set` / `.remove` (exposed property controls),
+`compositing.tracker.list` / `.add` (`rotation`/`scale` options) / `.track` / `.apply`
+(applies Position/Rotation/Scale or a keyed Corner Pin effect for Affine/Perspective) /
+`.stabilize`,
+`compositing.properties` / `.prop.set` (tracker keyframes live in the same property tree),
+`compositing.effect.add {effect}` / `.remove {uid}` / `.set {uid, enabled}` /
+`.reset {uid}` / `.move {uid, to}` / `.catalog`,
+`compositing.properties {layer}` (properties carry `group`, `effectUid` and keyframe
+interpolation fields), `compositing.prop.set {layer, path?|uid?, value, time?, key?}`,
+`compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`),
+`compositing.layer.transform {x?, y?, scaleX?,
+scaleY?, rotation?, opacity?}` and `compositing.layer.box {time?}`. `clip` defaults to the
+Timeline selection; times are clip-local seconds. `composition` (or `item`) targets a standalone
+composition item instead; with a composition active and no clip selected they default to it.
+`composition.settings {item?, name?, background?, durationSeconds?, fps?, motionBlur?,
+motionBlurSamples?, shutterAngle?, workAreaStartSeconds?, workAreaEndSeconds?, resolution?,
+verticalGuides?, horizontalGuides?, guides?}` reads/edits composition settings in one undo step.
+`composition.create {name?, width?, height?, durationSeconds?, fps?, background?, audio?}` creates
+a reusable composition sequence with its own EffectCraft document, background, duration, optional
+audio track and dedicated timeline and opens it; `composition.open {item}` opens it; `composition.set {item, name?, background?, durationSeconds?}`
+edits its name, background or duration in one undo step;
+`composition.insert {item, sequence?, track?, time?, seconds?, duration?, sourceIn?, insert?}`
+places it into a sequence as a nested clip (sharing one document across occurrences, trim/speed
+with normal clip controls); `composition.delete {item}` removes the item and every clip that
+references it in one undo step. `compositing.status` reports `composition`, `duration`,
+`seconds`, `background` and `linked` (`{path, stamp, paths}` or `null`) for composition targets.
+Deleting a composition's document with `compositing.remove` turns the item into a plain sequence;
+flattening to rendered media is not implemented (export the sequence instead).
+`composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
+project as a linked composition item (active comp normalized, external file kept as source of
+truth; `comp` picks another composition id, and source active/open ids and comp list are kept);
+`composition.selectLinkedComp {item?|composition?, comp}` switches to another composition of the
+same linked file;
+`composition.reloadLinked {item?|composition?}` reloads it from disk explicitly, and
+`composition.unlink {item?|composition?}` detaches it; duplicating a linked item keeps its
+document but drops its link. `composition.resolveConflict {item?,
+composition?, action: "reload"|"keepLocal"}` resolves a conflict: `reload` reads the external file,
+`keepLocal` writes the FilmCraft composition back and records the new stamp. Linked compositions
+reload external changes before commands and in the desktop frame loop, write edits back to the
+`.ecproj` with stamp-based conflict detection, and report a changed-but-unreadable external file
+instead of overwriting it; a dropped `.ecproj` opens as a linked composition and opened files are
+listed under File ▸ Open Recent EffectCraft (`composition.openRecentEffectCraft.<i>`,
+`composition.clearRecentEffectCraft`). The UI shows Reload/Unlink and conflict controls on the
+Compositing viewer (`compositing.linked.reload|render|unlink|conflict|keepLocal`, plus
+`compositing.linked.comp` for multiple compositions) and opens a conflict
+dialog (`linkedEffectCraftConflict`) with Reload from File, Keep FilmCraft Version and Decide
+Later. `.ecprojx` XML plus cross-app locking are not supported. Linked compositions record
+`linked.revision` (SHA-256 of the file bytes) and `composition.leaseStatus {item?|composition?}` reports the `<project>.ecproj.lock` write lease
+(`present`, `active`, `remainingMs`, `lease`), an explicit error for malformed sidecars;
+`composition.renderLinkedFrame {item?,
+composition?, time?, width?, height?, quality?: "proxy"|"full", refresh?, allowLocal?, registry?,
+cacheDir?, timeoutMs?}` renders a cached PNG (`source: "cache"|"peer"|"local"`, `path`,
+`cacheKey`, `width`/`height`, `peer` state). A peer registered in
+`Documents/ArtCraft/Links/effectcraft.json` (or `$FILMCRAFT_LINK_DIR`, or `registry`) is asked
+through the loopback `filmcraft-link` protocol (version 1: mutually authenticated `hello`/
+`challenge`/`auth`/`welcome` handshake, then one `render`/`cancel`/`open`/`status` request);
+without a reachable peer the local compositor renders and caches the frame, and `allowLocal:
+false` reports the peer error instead. The Compositing preview reuses the proxy cache.
+
 **Scripts.** `script.importText {name, text, format: "plain"|"markdown"?, bin?}` imports text;
 Markdown parses simple `#` chapters, `- `/`* ` B-roll bullets, `> ` key points and `[Role] …` prefixes
 and opens the document in Social Media mode. `script.setMode {item, mode: "lined"|"socialMedia"}`

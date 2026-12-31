@@ -1,0 +1,13 @@
+[package]
+name = "filmcraft-compositor-color"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-color-transform = { workspace = true }
+serde = { workspace = true }

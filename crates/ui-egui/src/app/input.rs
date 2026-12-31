@@ -116,6 +116,19 @@ impl FilmcraftApp {
             let _ = crate::menus::invoke(self, ctx, "file.open", json!({"path": project}));
             return Vec::new();
         }
+        let (ecprojs, paths): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| is_effectcraft_file(p));
+        let mut opened_linked = 0usize;
+        for ecproj in ecprojs {
+            match self.session.execute("composition.openEffectCraft", json!({"path": ecproj, "bin": bin.0})) {
+                Ok(_) => opened_linked += 1,
+                Err(e) => self.ui.status = e.to_string(),
+            }
+        }
+        if opened_linked > 0 {
+            self.settle_project_open();
+            self.ui.mode = Mode::Edit;
+            self.ui.status = tlf!("Opened {n} linked EffectCraft project(s)", n = opened_linked);
+        }
         if paths.is_empty() {
             return Vec::new();
         }
@@ -150,4 +163,9 @@ impl FilmcraftApp {
 /// Whether a dropped file is a project FilmCraft opens (`.fcproj` or `.prproj`), not imports.
 fn is_project_file(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj") || e.eq_ignore_ascii_case("prproj"))
+}
+
+/// Whether a dropped file is an EffectCraft `.ecproj` project (opened as a linked composition).
+fn is_effectcraft_file(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("ecproj"))
 }

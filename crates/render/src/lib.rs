@@ -55,12 +55,92 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// Open a media file by path for native EffectCraft footage items in a linked `.ecproj`
+    /// document. Hosts that do not resolve paths leave the default (`None`).
+    fn source_at_path(&self, _path: &str) -> Option<SharedSource> {
+        None
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self(item)
     }
+}
+
+/// Resolver for FilmCraft project items used as nested composition/media layers inside an
+/// EffectCraft compositing document.
+struct NestedResolver<'a> {
+    project: &'a Project,
+    sources: &'a dyn SourceProvider,
+    depth: u32,
+}
+
+impl filmcraft_compositing::ExternalSource for NestedResolver<'_> {
+    fn frame(&self, item: u64, time: Tick, width: u32, height: u32) -> Option<filmcraft_compositing::ExternalFrame> {
+        if self.depth >= MAX_NEST_DEPTH {
+            return None;
+        }
+        let id = ItemId(item);
+        let item_ref = self.project.item(id)?;
+        let image = match &item_ref.kind {
+            ItemKind::Sequence(seq) => {
+                let nw = seq.settings.width.max(1) as f32;
+                let nh = seq.settings.height.max(1) as f32;
+                let scale = (width.max(1) as f32 / nw).min(height.max(1) as f32 / nh).clamp(1.0 / 64.0, 1.0);
+                let opts = RenderOptions { scale, effects: true, depth: self.depth + 1, captions: false, working_output: false, composition_view: None };
+                seq_canvas(self.project, seq, time, opts, self.sources, None).into_image()
+            }
+            ItemKind::Media(m) => {
+                let video = m.info.video.as_ref()?;
+                let scale = (width.max(1) as f32 / video.width.max(1) as f32).min(height.max(1) as f32 / video.height.max(1) as f32).clamp(0.02, 1.0);
+                render_item(self.project, id, time, scale, self.sources)?
+            }
+            ItemKind::Subclip { .. } => {
+                let source = self.sources.source(id)?;
+                let info = source.info();
+                let video = info.video.as_ref()?;
+                let scale = (width.max(1) as f32 / video.width.max(1) as f32).min(height.max(1) as f32 / video.height.max(1) as f32).clamp(0.02, 1.0);
+                render_item(self.project, id, time, scale, self.sources)?
+            }
+            _ => return None,
+        };
+        Some(filmcraft_compositing::ExternalFrame { width: image.w as u32, height: image.h as u32, pixels: image.px })
+    }
+
+    fn footage(&self, path: &str, time: Tick, width: u32, height: u32) -> Option<filmcraft_compositing::ExternalFrame> {
+        if self.depth >= MAX_NEST_DEPTH {
+            return None;
+        }
+        let source = self.sources.source_at_path(path)?;
+        let info = source.info();
+        let video = info.video.as_ref()?;
+        let scale = (width.max(1) as f32 / video.width.max(1) as f32).min(height.max(1) as f32 / video.height.max(1) as f32).clamp(0.02, 1.0);
+        let frame = source.video_frame(FrameRequest { time, scale }).ok()?;
+        let (w, h, pixels) = frame.to_linear_f32_decimated(1);
+        Some(filmcraft_compositing::ExternalFrame { width: w as u32, height: h as u32, pixels })
+    }
+}
+
+/// Host context for rendering a compositing document with nested composition/media layers.
+pub struct CompositingHost<'a> {
+    pub project: &'a Project,
+    pub sources: &'a dyn SourceProvider,
+    pub depth: u32,
+}
+
+/// Render a compositing document to sRGB RGBA8 with host resolution of nested composition/media
+/// layers (used by the clip compositing preview).
+pub fn render_compositing_rgba8(
+    host: CompositingHost<'_>,
+    doc: &serde_json::Value,
+    time: Tick,
+    size: (u32, u32),
+    base: Option<filmcraft_compositing::BaseFrame<'_>>,
+    view: Option<filmcraft_compositing::ViewOverride>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let resolver = NestedResolver { project: host.project, sources: host.sources, depth: host.depth };
+    filmcraft_compositing::render_to_rgba8_with_sources(doc, time, size.0, size.1, base, view, Some(&resolver))
 }
 
 /// How many nested sequences deep the picture and the sound are followed. Deeper nests draw
@@ -86,11 +166,14 @@ pub struct RenderOptions {
     /// Return the image in the sequence's working space (HDR exports, scopes) instead of
     /// converting it for an SDR monitor. Only matters for HDR / wide-gamut sequences.
     pub working_output: bool,
+    /// 3D view or camera layer override for a composition preview (viewer only; exports leave
+    /// this `None`).
+    pub composition_view: Option<filmcraft_compositing::ViewOverride>,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false }
+        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false, composition_view: None }
     }
 }
 
@@ -255,6 +338,11 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
     if opts.depth > MAX_NEST_DEPTH {
         return canvas;
     }
+    // A composition sequence paints its background first, under any clips on its own tracks and
+    // the layered composition document applied after the tracks (see below).
+    if let Some(comp) = &seq.composition {
+        canvas.set(composition_background(w, h, comp.background));
+    }
     let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
     for (ti, track) in seq.video_tracks.iter().enumerate() {
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
@@ -337,6 +425,22 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             None => {}
         }
     }
+    if let Some(comp) = &seq.composition {
+        let resolver = NestedResolver { project, sources, depth: opts.depth };
+        if let Ok(rendered) = filmcraft_compositing::render_to_with_sources(
+            &comp.document,
+            t,
+            w as u32,
+            h as u32,
+            Some(filmcraft_compositing::BaseFrame { width: w as u32, height: h as u32, pixels: &canvas.get().px }),
+            opts.composition_view,
+            Some(&resolver),
+        ) {
+            canvas.set(Image { w, h, px: rendered.pixels });
+        } else {
+            log::warn!("composition document of `{}` could not be rendered; showing its background and tracks", seq_name(project, seq));
+        }
+    }
     if opts.depth == 0 && !opts.working_output && !colorman::display_is_identity(&seq.settings.color) {
         colorman::to_display(canvas.get(), &seq.settings.color);
     }
@@ -347,6 +451,42 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         }
     }
     canvas
+}
+
+/// Opaque linear-light premultiplied image of a composition's sRGB RGBA background.
+fn composition_background(w: usize, h: usize, rgba: [u8; 4]) -> Image {
+    let a = f32::from(rgba[3]) / 255.0;
+    let c = [
+        filmcraft_color::srgb_to_linear(f32::from(rgba[0]) / 255.0) * a,
+        filmcraft_color::srgb_to_linear(f32::from(rgba[1]) / 255.0) * a,
+        filmcraft_color::srgb_to_linear(f32::from(rgba[2]) / 255.0) * a,
+        a,
+    ];
+    Image { w, h, px: c.iter().copied().cycle().take(w * h * 4).collect() }
+}
+
+fn seq_name<'a>(project: &'a Project, seq: &Sequence) -> &'a str {
+    project.items.values().find(|i| i.as_sequence().is_some_and(|q| std::ptr::eq(q, seq))).map(|i| i.name.as_str()).unwrap_or("sequence")
+}
+
+/// Render a standalone composition document (`Sequence::composition`) at composition-local time
+/// `time` into a `width` × `height` linear premultiplied frame, for previews and tests.
+pub fn render_composition_frame(project: &Project, item: ItemId, time: Tick, width: u32, height: u32, sources: &dyn SourceProvider) -> Option<Image> {
+    let seq = project.sequence(item)?;
+    let comp = seq.composition.as_ref()?;
+    let base = composition_background(width as usize, height as usize, comp.background);
+    let resolver = NestedResolver { project, sources, depth: 0 };
+    let rendered = filmcraft_compositing::render_to_with_sources(
+        &comp.document,
+        time,
+        width.max(1),
+        height.max(1),
+        Some(filmcraft_compositing::BaseFrame { width: width.max(1), height: height.max(1), pixels: &base.px }),
+        None,
+        Some(&resolver),
+    )
+    .ok()?;
+    Some(Image { w: width.max(1) as usize, h: height.max(1) as usize, px: rendered.pixels })
 }
 
 fn is_adjustment(project: &Project, item: &TrackItem) -> bool {
@@ -615,6 +755,12 @@ pub(crate) fn item_layer_ex(
     // time inside a frame hold without Hold Filters).
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
+    if project.compositing.contains_key(&item.id) {
+        if let Some(layer) = compositing_layer(project, seq, item, t, opts, sources, opts.scale.clamp(1.0 / 64.0, 1.0)) {
+            return Some(layer);
+        }
+        log::warn!("clip compositing document for `{}` could not be rendered; using the plain clip", item.name);
+    }
     let motion = motion_matrix(seq, item, src_size, source_par(project, item.item), mt);
     let motion = if opts.effects { reframe_cover(seq, item, src_size, motion) } else { motion };
     // How many output pixels one source pixel covers → request a reduced frame when possible.
@@ -761,6 +907,55 @@ fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf:
     }
 }
 
+/// A clip rendered through its layer compositing document: the clip's own picture is the
+/// composition's `Source` layer and the vendored compositor returns the layered result at the
+/// sequence output size. The clip's FilmCraft opacity and blend mode still apply around it.
+fn compositing_layer(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    want: f32,
+) -> Option<Layer> {
+    let doc = project.compositing.get(&item.id)?;
+    let base = base_layer(project, seq, item, t, opts, sources, want)?;
+    let local = Tick((t.0 - item.start.0).max(0));
+    let (w, h) = output_size(seq, opts.scale);
+    // Render to the sequence's current output size: a document created before the sequence was
+    // resized is scaled/resampled instead of failing.
+    let resolver = NestedResolver { project, sources, depth: opts.depth };
+    let rendered = filmcraft_compositing::render_to_with_sources(
+        doc,
+        local,
+        w as u32,
+        h as u32,
+        Some(filmcraft_compositing::BaseFrame { width: base.w as u32, height: base.h as u32, pixels: &base.px }),
+        None,
+        Some(&resolver),
+    )
+    .ok()?;
+    let mt = item.effect_time_at(t);
+    let (opacity, blend) = opacity_blend(item, mt);
+    Some(Layer::Full { image: Image { w, h, px: rendered.pixels }, opacity, blend, opaque: false })
+}
+
+/// The clip's plain source picture at timeline `t` (no compositing document), at `opts.scale`,
+/// for the Compositing preview built beside the document itself.
+pub fn render_clip_base(
+    project: &Project,
+    seq_id: ItemId,
+    clip: filmcraft_project::ClipId,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+) -> Option<Image> {
+    let seq = project.sequence(seq_id)?;
+    let (_, item) = seq.find_item(clip)?;
+    base_layer(project, seq, item, t, opts, sources, opts.scale.clamp(1.0 / 64.0, 1.0))
+}
+
 /// A track item's picture at timeline `t` before any effect (decoded, colour managed, frame
 /// blended; nested sequences rendered; graphics rasterised), at `want` of its source size.
 pub(crate) fn base_layer(
@@ -783,7 +978,14 @@ pub(crate) fn base_layer(
             media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
         }
         ItemKind::Sequence(nested) => {
-            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
+            let sub = RenderOptions {
+                scale: want,
+                effects: opts.effects,
+                depth: opts.depth + 1,
+                captions: false,
+                working_output: true,
+                composition_view: opts.composition_view,
+            };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {

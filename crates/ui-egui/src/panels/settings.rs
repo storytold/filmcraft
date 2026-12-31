@@ -864,9 +864,11 @@ impl PreferencesModel for SettingsModel<'_> {
     fn reset_page(&mut self, page: &str) {
         let defaults = filmcraft_engine::autosave::Preferences::default().to_value();
         let keep = get(&self.draft.values, "general.recentProjects").clone();
+        let keep_ecproj = get(&self.draft.values, "general.recentEffectcraftProjects").clone();
         let suite = get(&self.draft.values, "appearance.lastSuite").clone();
         self.draft.values[page] = defaults[page].clone();
         put(&mut self.draft.values, "general.recentProjects", keep);
+        put(&mut self.draft.values, "general.recentEffectcraftProjects", keep_ecproj);
         put(&mut self.draft.values, "appearance.lastSuite", suite);
         if page == "appearance" {
             self.draft.selection = appearance::default_selection();

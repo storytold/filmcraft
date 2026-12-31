@@ -436,7 +436,11 @@ pub(super) fn activate_commands(id: ItemId, kind: &ItemKind) -> Vec<(String, Val
     } else if matches!(kind, ItemKind::Script(_)) {
         vec![("script.openPanel".into(), json!({"item": id.0}))]
     } else {
-        let command = if matches!(kind, ItemKind::Sequence(_)) { "sequence.open" } else { "source.open" };
+        let command = match kind {
+            ItemKind::Sequence(s) if s.composition.is_some() => "composition.open",
+            ItemKind::Sequence(_) => "sequence.open",
+            _ => "source.open",
+        };
         vec![(command.into(), json!({"item": id.0}))]
     }
 }
@@ -470,7 +474,12 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(row("script.findInScript", json!({"item": id.0}), "Find in Lined Script", k("findInScript")));
     }
     if sequence {
-        nodes.push(row("sequence.open", json!({"item": id.0}), "Open in Timeline", k("openInTimeline")));
+        let composition = matches!(&kind, ItemKind::Sequence(s) if s.composition.is_some());
+        if composition {
+            nodes.push(row("composition.open", json!({"item": id.0}), "Open Composition Timeline", k("openInTimeline")));
+        } else {
+            nodes.push(row("sequence.open", json!({"item": id.0}), "Open in Timeline", k("openInTimeline")));
+        }
         // the dialog edits the active sequence: the clicked one opens first, as in Premiere
         nodes.push(row("projectPanel.sequenceSettings", json!({"item": id.0}), "Sequence Settings…", k("sequenceSettings")));
     }

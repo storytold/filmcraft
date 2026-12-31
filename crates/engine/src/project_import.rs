@@ -39,11 +39,31 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
     crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services, |_| {});
 
     let first = ItemId(s.project.next_id);
-    let sequences = source.sequences().map(|item| item.id).collect();
+    let sequences: Vec<ItemId> = source.sequences().map(|item| item.id).collect();
+    // Layer compositing documents are keyed by clip id: keep the source's documents keyed by the
+    // old clip ids and copy them onto the imported clips below (fresh ids assigned by merge_into).
+    let source_compositing = source.compositing.clone();
+    let old_clips: Vec<Vec<filmcraft_project::ClipId>> =
+        sequences.iter().filter_map(|id| source.sequence(*id)).map(filmcraft_project::Project::sequence_clip_ids).collect();
     let label = format!("Import {}", source.name);
     let fragment = Imported { project: source, sequences };
-    let sequences =
-        s.edit(&label, |project, _| Ok(filmcraft_interchange::merge_into(project, fragment, bin))).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let sequences = s
+        .edit(&label, |project, _| {
+            let merged = filmcraft_interchange::merge_into(project, fragment, bin);
+            if !source_compositing.is_empty() {
+                for (new_seq_id, old_seq_clips) in merged.iter().zip(old_clips.iter()) {
+                    let Some(new_seq) = project.sequence(*new_seq_id) else { continue };
+                    let new_clips = Project::sequence_clip_ids(new_seq);
+                    let docs: Vec<_> =
+                        old_seq_clips.iter().zip(new_clips).filter_map(|(old, new)| source_compositing.get(old).map(|doc| (new, doc.clone()))).collect();
+                    for (new, doc) in docs {
+                        project.compositing.insert(new, doc);
+                    }
+                }
+            }
+            Ok(merged)
+        })
+        .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut items = Vec::new();
     for (&id, item) in s.project.items.range(first..) {
         items.push(id.0);

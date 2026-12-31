@@ -229,6 +229,7 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Captions and Graphics",
             "Capture",
             "Color",
+            "Compositing",
             "Cutting",
             "Editing",
             "Effects",

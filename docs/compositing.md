@@ -1,0 +1,418 @@
+# Layer compositing
+
+FilmCraft clips can carry a **layer composition**: a small layered project in the spirit of a
+compositing page, entered on a timeline clip and rendered back into that clip. The model, effects
+library and CPU compositor are vendored from [EffectCraft](https://github.com/storytold/effectcraft)
+(MIT OR Apache-2.0, commit `b2af70654a77dcfcf7dec2526006582ea5bb81d5`). Everything stays pure Rust
+and runs on the CPU reference renderer (the GPU renderer plans such frames on the CPU).
+
+## Model
+
+A document is a serialized EffectCraft `Project` with one composition (`filmcraft-compositing`):
+
+- the **Source** layer is the clip's own picture, static and transparent behind it;
+- new layers are added on top: **solid** (colour rectangle, half the frame by default),
+  **adjustment** (its effects apply to everything below), **text**, **shape**, **camera**,
+  **light** and **null**, plus **composition** and **media** layers that reference another
+  FilmCraft project item;
+- every layer has a property tree (Transform, effects, text/contents) with keyframes and the
+  parameter UI hints of the effect registry (308 built-in effects);
+- the composition is sized to the sequence when the document is first enabled, and runs at the
+  sequence frame rate for the clip's duration.
+
+Documents are stored in `filmcraft_project::Project::compositing`, a map from timeline `ClipId` to
+project JSON. The field is optional (`#[serde(default)]` like other recent additions, so a file
+without it reads as empty and an older build ignores it. Saving, undo/redo, autosave and project
+folder mode keep the documents with the project.
+
+Lifecycle rules keep the map aligned with the timeline: deleting a clip prunes its document in
+that same edit (undo restores both), copy/paste duplicates the document under the pasted clip's
+fresh id, duplicating a sequence item copies its clips' documents onto the copies, importing a
+project remaps the source documents onto the imported clips, and exporting a selection keeps only
+the documents of the kept sequences' clips. Resizing a sequence does not invalidate a document:
+the renderer scales the composition to the sequence's new output size (resampling if the aspect
+changed), and any compositing edit scales the document's comp size, layer positions, anchors and
+sizes so the layout keeps its relative place.
+
+## Standalone composition items
+
+A composition does not have to be attached to a clip. A **Composition** is a reusable project
+item: a sequence item carrying its own EffectCraft document (`Sequence::composition`), canvas
+background, duration, frame rate and optional audio track. It appears in the Project panel like
+any other item, opens in its own Timeline (`composition.open`, double-click / Enter, or the
+Project menu's **Open Composition Timeline**) and is edited in the Compositing workspace exactly
+like a clip document.
+
+- **Create:** in the Project panel, **New Item ▸ Composition…** opens the New Composition form
+  (name, width, height, duration, background colour, optional audio track); confirming creates
+  the composition in the panel's bin and opens it. By command,
+  `composition.create {name?, width?, height?, durationSeconds?, fps?, background?, audio?, bin?}`
+  creates the composition sequence with one video track named `Composition` (and an audio track
+  when `audio: true`), a default document whose `Background` layer is the canvas background, and
+  opens it. Defaults: the active sequence's size and frame rate, 5 s, dark background, no audio
+  track. `background` accepts `#RRGGBB`, `#RRGGBBAA` or `[r, g, b, a]` in 0..255.
+- **Edit:** `composition.set {item, name?, background?, durationSeconds?}` edits the composition's
+  name, canvas background or duration in one undo step (layers spanning the old duration follow
+  it; shorter layers keep their Out point). Every `compositing.*` command accepts `composition`
+  (or `item`) as the target, and
+  `clip`/`item` target a clip when editing in the clip's sequence. With a composition open and no
+  clip selected, the commands target the open composition. Layers, effects, properties, keyframes
+  and the preview are the same code as clip compositing.
+- **Insert:** `composition.insert {item, sequence?, track?, time?, seconds?, duration?, sourceIn?,
+  insert?}` places the composition into the target (default: active) sequence through
+  `timeline.place`, as a nested sequence clip. `composition` defaults to its own item duration;
+  clips can be trimmed, slipped, sped up/slowed down, frozen and retimed with the normal clip
+  controls. `sourceIn` offsets into the composition's own time; the shared document is evaluated
+  at the clip's mapped source time. Placement is one undo step and refuses cycles (a composition
+  cannot contain itself).
+- **Reuse:** placing the same composition item twice (or in several sequences) shares one
+  document: editing a layer or keyframe updates every occurrence immediately; duplicating the
+  composition item (`edit.duplicate`) makes an independent document. `sequence.settings` resizes
+  the composition sequence and syncs the document's dimensions in the same undo step.
+- **Background and tracks:** the composition sequence paints its `background` first; clips on its
+  own video tracks render over that background, and the composition document's layers render over
+  the result (its `Background` layer carries the base). Its audio track(s), when present, mix like
+  any nested sequence's audio when placed in another timeline. Hide or remove the `Background`
+  layer for a transparent overlay.
+- **Removal and flattening:** `compositing.remove {item}` clears a composition's layer document
+  and turns the item into a plain sequence (occurrences remain as empty nested clips); undo
+  restores it. `composition.delete {item}` deletes the project item and, in the same undo step,
+  every clip in every sequence that references it (undo restores both); `project.delete` has the
+  same effect. Deleting one occurrence on a timeline leaves the composition item and its other
+  occurrences untouched. Flattening a composition to rendered media in place is not implemented
+  yet: export the composition sequence (or export a frame) to bake it, then replace the clips.
+- **Persistence and interchange:** project files (`file.save`/`saveAs`, autosave, project folders)
+  keep `Sequence::composition` as an optional field and project import preserves it. FCPXML, OTIO
+  and EDL have no place for EffectCraft documents: their exports carry the composition item's
+  tracks (or nothing when it has no clips), not its layers; report the loss like other FilmCraft
+  effects. Projects written by older builds ignore the composition field and read the item as a
+  plain sequence.
+
+## Linked EffectCraft projects (`.ecproj`)
+
+A composition can be linked to an EffectCraft project file (JSON `.ecproj` envelope: `savedBy`,
+`schema`, `activeComp`/`openComps`, project members). Opening it creates a composition item whose
+document is the file's active composition, normalized to FilmCraft's internal item 1 (so all
+`compositing.*` commands and the renderer work unchanged) while keeping the other comps, footage
+items and render-queue entries in the document. Relative footage paths that exist beside the file
+are resolved for rendering and written back in their original relative spelling.
+
+- **Open:** **File ▸ Open EffectCraft Project…**, Project panel **New Item ▸ EffectCraft
+  Project…**, dropping an `.ecproj` on the window or Project panel, or
+  `composition.openEffectCraft {path, name?, bin?, comp?}`. The command validates the file's schema,
+  reads its active comp (`comp` when given, else `activeComp`, the first open comp, or the first
+  comp), applies its size, frame rate, duration and background, adds the composition item to the
+  bin and opens it in the Compositing workspace. The source's active id, open comp ids and all its
+  compositions are kept on `linked` (`activeComp`, `openComps`, `comps`). Opened projects are kept in **File ▸ Open Recent EffectCraft**
+  (`composition.openRecentEffectCraft.<i>`, `composition.clearRecentEffectCraft`) newest first,
+  up to ten. The status/command result carries `linked: {path, stamp, paths}`.
+- **Live reload:** before commands (except project replacement/save/undo-history operations) and
+  from the desktop frame loop every half second, FilmCraft compares the file's size and
+  modification time with the recorded stamp. A changed, readable file reloads the composition
+  before the next command or UI refresh, so edits saved in EffectCraft appear here and in
+  Programme/export. A file that changed but cannot be read is left untouched and the edit fails
+  with a "changed on disk" error instead of overwriting it; fix the external file and use
+  **Reload**. A conflict whose file could not be reloaded opens a **EffectCraft Project Changed
+  on Disk** dialog (`linkedEffectCraftConflict`) offering **Reload from File** (keep the external
+  version), **Keep FilmCraft Version** (write the local composition back over the file) and
+  **Decide Later**. The same choices remain in the viewer's linked banner
+  (`compositing.linked.conflict`, `compositing.linked.keepLocal`, `compositing.linked.reload`).
+- **Writeback:** every FilmCraft edit that changes the linked composition's document (layers,
+  effects, properties, keyframes, masks, trackers, exposed controls, composition settings/name/
+  background/duration, or a sequence resize that scales the composition) checks the stamp first,
+  serializes the document through `Project::to_file_json_with_view` as an `.ecproj` file with
+  `savedBy` set to this FilmCraft build's version, restoring the source project's item ids,
+  `activeComp` and `openComps` (FilmCraft's internal item 1 is remapped back to the source active
+  comp id), and atomically replaces the external file, then records its new stamp and revision. The composition is the
+  source of truth in the external file; undo/redo restores FilmCraft snapshots but a linked
+  composition reloads the current file on the next command.
+- **Commands:** `composition.reloadLinked {item?|composition?}` reloads explicitly from the file
+  (errors on unreadable/invalid content); `composition.selectLinkedComp {item?|composition?,
+  comp}` switches to another composition id of the same `.ecproj` (listed in `linked.comps`);
+  `composition.resolveConflict {item?|composition?, action}` resolves a conflict with `reload`
+  (reload the external file) or `keepLocal` (write the FilmCraft composition back and record the
+  new stamp); `composition.unlink {item?|composition?}` detaches the composition (it keeps its
+  embedded document as a normal standalone composition, and future edits no longer touch the
+  file). Deleting the composition item deletes only the FilmCraft item; the `.ecproj` file is
+  left on disk. Duplicating a linked composition item (`edit.duplicate`) keeps its document but
+  drops the link, so the copy is independent and never writes back to the source file.
+  `compositing.status` reports `linked` (`null` when detached), including `activeComp`,
+  `openComps` and `comps`.
+- **Revision:** opening, reloading or writing back records the file's SHA-256 revision
+  (`linked.revision`, shown by `compositing.status`). Render cache keys include it, so a new
+  revision never reuses pixels from an older one.
+- **Write lease:** every FilmCraft writeback creates an advisory sidecar `<project>.ecproj.lock`
+  exclusively before checking the stamp and replacing the atomic file, then removes it only if it
+  still carries its own instance token. The JSON lease (`program`, actually `protocol: 1`,
+  `document`, `owner`, `instance`, `pid`, `acquiredAtMs`, `expiresAtMs`) lasts 30 seconds; a live
+  lease held by another app (for example `effectcraft`) blocks the write with its owner, pid and
+  remaining time, and the edit is rolled back. An expired lease left by a crashed writer is
+  reclaimed after re-checking it, while a malformed or newer-protocol sidecar fails closed with an
+  explicit error. `composition.leaseStatus {item?|composition?}` reports `{present, active,
+  remainingMs, lease}` or an error for an invalid sidecar. Browsers skip the lease because
+  exclusive file creation is unavailable there; apps must honor the same sidecar protocol for
+  mutual exclusion.
+- **Render on demand and cache (`composition.renderLinkedFrame`):** renders a linked composition
+  at `time` (ticks or a time object), `width`/`height` (default the composition size) and
+  `quality` (`proxy` default or `full`) to a PNG in the linked render cache. The cache key hashes
+  the source app/document/revision/target, time, size, quality, colour space and format; files live
+  under `<media cache>/Linked Renders/effectcraft/<key[..2]>/<key>.png` (or the `cacheDir` param).
+  A matching entry is returned as `source: "cache"`; `refresh: true` bypasses it. Otherwise
+  FilmCraft asks a registered EffectCraft link peer through the shared loopback protocol
+  (`filmcraft-link`): an authenticated challenge handshake (the token never crosses the wire)
+  followed by a `render` request, verifying the cache key and document revision before copying
+  the PNG into FilmCraft's cache (`source: "peer"`). Without a reachable peer it falls back to the
+  local CPU compositor and caches that result (`source: "local"` with the peer error; `allowLocal:
+  false` returns the error instead). The Compositing preview consults the proxy cache for linked
+  compositions, and the linked banner offers **Render linked frame** (`compositing.linked.render`)
+  which renders the current frame and invalidates its preview texture.
+- **Peer registration:** a running source app publishes a JSON registration in
+  `Documents/ArtCraft/Links/effectcraft.json` (or `$FILMCRAFT_LINK_DIR/effectcraft.json`, or the
+  command's `registry` path): `{protocol: 1, app: "effectcraft", name?, version, endpoint:
+  "127.0.0.1:<port>", token, cacheDir?}`. The endpoint must be loopback; the owner-only file
+  carries the token. The wire protocol is newline-delimited JSON: client `hello` → server
+  `challenge` (app, version, capabilities, nonce) → client `auth` (HMAC proof) → server `welcome`
+  (server proof) → one `LinkRequest` (`render`, `cancel`, `open`, `status`) and `LinkResponse`
+  (`render`, `cancelled`, `opened`, `status`, `error`). Messages are capped at 1 MiB and rendered
+  PNGs at 128 MiB, with a 33.5 megapixel limit. The protocol types, cache keys and server/client
+  transport live in `filmcraft-link` (`crates/link`), ready to move to craft-libs for every app.
+- **Panel:** the Compositing viewer shows a linked banner with the file name, full path, a
+  composition selector when the file has several compositions (`compositing.linked.comp`),
+  **Reload**, **Render linked frame** and **Unlink** controls (`compositing.linked`,
+  `compositing.linked.reload`, `compositing.linked.render`, `compositing.linked.unlink`).
+
+Limits of the link: `.ecprojx` XML files are not supported by the shared `.ecproj` format crate;
+one composition is active in FilmCraft at a time (the selector switches between the file's
+compositions; other comps travel along in the document, but nested comp layers referencing them
+are EffectCraft items without a FilmCraft resolver); unsaved edits held in EffectCraft's memory are invisible until EffectCraft writes the
+file; the write lease is advisory, so an app that ignores `<project>.ecproj.lock` can still race
+FilmCraft between its stamp check and its write (the check catches changes up to the edit, and the
+reload loop catches them afterwards); duplicating a linked composition item keeps its document but drops the
+link, so copies are independent; the peer server is not yet
+implemented by EffectCraft, so until it is, `composition.renderLinkedFrame` falls back to the
+local CPU compositor, and sequence/preview export paths other than the Compositing preview cache
+lookup still render locally; EffectCraft expressions/scripts, GPU renderer, render-queue execution
+and media import remain unavailable as listed below.
+
+## Nested composition and media layers
+
+`compositing.layer.add {kind: "composition"|"media"|"item", sourceItem}` adds another project
+item as a footage-backed layer:
+
+- a **composition** item renders its sequence (background, tracks and EffectCraft document)
+  through the normal `seq_canvas` path at the layer's source time, so edits to the referenced
+  composition show in every layer that uses it;
+- a **media** item (or subclip) renders its source picture through the normal `render_item`
+  path;
+- `kind: "item"` infers the kind from the project item; `sourceItem` is the FilmCraft item id
+  and is reported on the layer as `sourceItem`/`kind`.
+
+The layer is still an ordinary EffectCraft footage layer: it has the full transform, mask,
+effect, keyframe and 3D property tree, and its duration defaults to the referenced item's
+duration. References are stored in the document (`filmcraft:<kind>:<item id>`), so saving,
+copying and project import keep them. A composition cannot contain itself directly or through
+another composition: `compositing.layer.add` checks the reference graph and refuses cycles. The
+host resolver also stops at `MAX_NEST_DEPTH` nested sequences. In the Layers panel the
+**Add project item** selector creates these layers, and **Open source** opens the referenced
+composition or media item.
+
+## Rendering
+
+`filmcraft-render` checks `Project::compositing` when it builds a clip's base layer
+(`compositing_layer` in `crates/render/src/lib.rs`):
+
+1. the clip's normal picture is rendered by `base_layer` at the output scale;
+2. `filmcraft_compositing::render` converts it to premultiplied sRGB and hands it to the vendored
+   `Renderer` as footage item 2; the composition's Frame 0 is clip-local time (`t - clip.start`);
+3. the composited frame is converted back to linear premultiplied RGBA f32, replaces the clip's
+   source picture, and the clip's FilmCraft opacity and blend mode apply around it.
+
+A standalone composition sequence renders through the same `seq_canvas` path as any sequence:
+the canvas starts with its background, its own video tracks (if any) composite over it, and the
+composition document renders at the sequence time over that base (its Frame 0 is sequence time).
+When nested into another sequence it is evaluated at the clip's mapped source time, so trim and
+speed retime it; its audio tracks mix through the normal nested-sequence audio path. Previews in
+the Compositing panel use `compositing::preview_composition_rgba8` (`render_sequence_rgba8`), so
+panel preview, Program monitor and export share one renderer. When a document contains nested
+composition or media layers, `filmcraft-render`'s `NestedResolver` (`ExternalSource`) supplies
+their frames to the vendored renderer for the clip preview, the standalone composition path, the
+Program monitor and export alike.
+
+Compositing clips and composition sequences make the frame a CPU frame for the GPU planner
+(`plan::layered_at`), so the Program monitor and exports agree. A malformed document or a
+dimension mismatch logs a warning; a clip falls back to its plain picture and a composition
+sequence shows its background/tracks without the layers.
+
+## Commands
+
+For agents, the CLI, MCP and the panel (`compositing.*`; every command accepts `clip` or uses the
+Timeline selection, or `composition`/`item` to target a standalone composition):
+
+| Command | Purpose |
+|---|---|
+| `compositing.status` | `{clip?|composition?}` — whether the target has a document, size, duration/background (composition), layers and effects |
+| `compositing.ensure` / `compositing.remove` | attach a default document (Source layer only) / detach it |
+| `compositing.layer.add` | `kind`: `solid`, `adjustment`, `text`, `shape`, `camera`, `light`, `null`, `composition`, `media` or `item` (with `sourceItem` for project items); optional `name`, `color`, `size`, `text`, `fontSize`, `lightKind` (`Point`, `Spot`, `Parallel`, `Ambient`, `Environment`) |
+| `compositing.layer.remove` / `.set` / `.move` / `.duplicate` | remove, edit (`name`, `visible`, `solo`, `shy`, `locked`, `adjustment`, `blend`, `parent`, `trackMatte`, `startTime`, `inPoint`, `outPoint` in seconds, `threeD`, `lightKind`), reorder (0 = top), or duplicate a layer |
+| `compositing.mask.list` / `.add` / `.set` / `.remove` | list, add (`kind`: `rectangle`, `ellipse`, `path`; `center`/`size`/`vertices`, `closed`, `inTangents`/`outTangents` per vertex, `featherPoints` `[{segment, t, radius, tension}]`, `mode`, `feather`, `expansion`, `opacity`, `inverted`), edit (vertices, tangents, feather points, mode, feather, expansion, opacity, enabled) or remove a layer mask |
+| `compositing.effect.add` / `.remove` | add by effect id or display name; remove by instance `uid` |
+| `compositing.effect.set` / `.reset` / `.move` | enable/disable (`enabled`), reset parameters and keys to defaults (keeping the instance `uid`), or reorder (`to`, 0 = first) an effect |
+| `compositing.effect.catalog` | the effect registry (id, name, category) |
+| `compositing.exposed.list` / `.add` / `.set` / `.remove` | list, expose a layer property as a simplified control, rename or remove an exposed control |
+| `compositing.tracker.list` / `.add` / `.track` / `.apply` / `.stabilize` | list, create (`rotation`/`scale` options for Transform/Stabilize), track preview frames into feature-center/confidence keys, apply the solved motion to a target layer (Position/Rotation/Scale for Transform/Stabilize, or a keyed Corner Pin effect for Affine/Perspective), or add the stabilization effect |
+| `compositing.properties` | flattened editable properties of a layer with paths, values, UI hints, key counts |
+| `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time` |
+| `compositing.key.add` / `.remove` / `.move` / `.interp` / `.ease` | add or replace, remove, retime, set interpolation (`linear`, `hold`, `bezier`, `ease`, optional `side`: `both`, `in`, `out`) or edit separate in/out Bezier easing handles (`side`, `speed`, `influence`, optional `dimension`) |
+| `compositing.layer.transform` | set any of `x`, `y`, `scaleX`, `scaleY`, `rotation`, `opacity` in one edit (preview handles use it) |
+| `compositing.layer.box` | the layer's transform box at a time (centre, size, rotation, corners) for preview handles |
+| `composition.create` | create a standalone composition item with its own timeline/document and open it |
+| `composition.open` | open a composition item in its dedicated timeline |
+| `composition.set` | rename, change the background or duration of a composition item |
+| `composition.settings` | read or edit a composition's frame rate, duration, background, motion blur (`motionBlur`, `motionBlurSamples`, `shutterAngle`), work area, resolution and guides (`verticalGuides`, `horizontalGuides` or `guides`) |
+| `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
+| `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
+| `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
+| `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
+| `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
+| `composition.resolveConflict` | resolve a linked project conflict: `action: "reload"` reloads the file, `action: "keepLocal"` writes the local composition back |
+| `composition.unlink` | detach a linked composition from its `.ecproj` file, keeping its embedded document |
+| `composition.renderLinkedFrame` | render a linked composition frame through the link cache/peer/local fallback (`item?`, `time?`, `width?`, `height?`, `quality?`, `refresh?`, `allowLocal?`, `registry?`, `cacheDir?`, `timeoutMs?`) |
+| `composition.leaseStatus` | inspect the linked file's `.lock` write lease (`item?|composition?`), returning `present`, `active`, `remainingMs` and the lease record |
+
+`profile`/`path` forms accept `transform/opacity`, `effects/ec.blur.gaussian#1/blurriness`, an
+EffectCraft match path (`effects/#1/blurriness`) or a `uid` (`@57`).
+
+## Panel and workspace
+
+Window ▸ Workspaces ▸ **Compositing** opens a focused layer-compositing layout with separate
+panels for the tasks a composition needs:
+
+- **Project** and **Compositing Effects** tabs on the left (the effect browser lists the 308
+  EffectCraft effects with category filter, search and click-to-add on the selected layer);
+- the large **Compositing** viewer in the middle with a contextual tool bar (Select, Hand, Zoom,
+  Text, Shape, Rotate), **Fit** / **100%** zoom, wheel zoom, Hand pan, step back/play-pause/step forward,
+  checkerboard transparency, safe guides, **Draft preview** resolution and the composition
+duration/background controls;
+- **Compositing Controls** and **Tracker** tabs on the right. Controls holds the selected layer's
+  keyframe strip, effect search, **Exposed Controls**, a **Masks** section (rectangle/ellipse
+  masks, list, enabled, mode, inverted, feather, expansion, opacity, per-vertex coordinates,
+  per-vertex in/out Bezier tangents and variable feather points) and grouped, collapsible
+  property sections (Transform, Text, Contents, and one section per effect with Enabled, Reset,
+  Up/Down and Remove actions); every property has an **Expose** action. **Tracker** creates
+  Transform/Stabilize/Affine/Perspective/Raw motion trackers (with optional Rotation and Scale
+  tracking for Transform/Stabilize), runs tracking over preview frames, applies the solved motion
+  to a target layer (Position/Rotation/Scale, or a keyed Corner Pin effect for
+  Affine/Perspective) and adds the stabilization effect, with its track-point properties
+  editable;
+  numbers use range/step fields with units, vectors use comma-separated numeric fields, booleans
+  checkboxes, colours `#RRGGBB` fields and popups selectors, each animatable property has a
+  **Key** button at the playhead;
+- **Layers** and **Composition Timeline** (with the sequence **Timeline** as a tab) across the
+  bottom. **Layers** adds solid, adjustment, text and shape layers plus camera, light, null and
+  any project composition/media item, lists them top first with Visible, Solo, Lock, Up/Down,
+  Duplicate, Open source and Remove controls, and edits the selected layer's
+  name, 3D layer switch, light type, blend mode, track matte (kind and layer), parent,
+  In/Out/Start times, Stretch % and Shy. Layers also adds camera, light and null layers. The
+  **Composition Timeline** shows the composition duration ruler (click or drag to scrub the
+  playhead), one bar per layer with Visible/Solo/Lock/Shy switches, draggable bars (move, trim
+  in, trim out), an approximate time zoom with Zoom in/Zoom out/Fit and a horizontal pan bar,
+  a layer/property search field, **Hide shy layers**, Previous key/Next key navigation, and
+  keyframe lanes for the selected layer; adding or duplicating a layer selects it, brings the
+  Composition Timeline forward and scrolls its new bar into view; clicking a layer in the Layers
+  panel also reveals its bar there; clicking a keyframe selects it and the interpolation strip
+  offers Linear, Hold and Easy Ease with a curve preview, plus separate In/Out speed and
+  influence fields (and a dimension selector for vector properties);
+- **Info**, **Markers** and **History** are available as secondary tabs beside Project and
+  Compositing Effects; Info adds the composition pointer coordinates, sampled colour, dimensions
+  and duration;
+- the selected layer's box in the viewer has handles to drag (move), resize from the
+  bottom-right handle (scale) and rotate from the top handle, with an X/Y/W×H HUD; edits commit on
+  release as one `compositing.layer.transform`. The Text and Shape tools click in the preview to
+  create a layer at that point; the Hand and Zoom tools move and scale the view.
+
+The Program monitor, Tools rail, Audio Meters and general Effects panel stay out of this
+workspace; switch to another workspace for editing or audio. The viewer offers **Enable Layer
+Compositing** / **Remove compositing** for clip targets; a standalone composition item keeps its
+own document and shows **Composition duration** and **Composition background** controls. The
+keyframe strip shows the selected layer's animated properties: markers can be clicked to move the
+playhead or dragged to a new time (one `compositing.key.move` edit).
+
+All edits go through the registered commands, so the panels and automation do the same work. The
+panels and workspace are English-only for now (translations follow in craft-i18n); keyboard focus
+and automation ids follow the `compositing.*` key scheme (`compositing.preview`,
+`compositing.zoom.fit|full`, `compositing.tool.select|hand|zoom|text|shape|rotate`,
+`compositing.view.checker|guides|draft`, `compositing.playback.back|play|forward`,
+`compositing.effect.item.<id>` in the browser,
+`compositing.effect.enabled|reset|up|down|remove.<uid>`,
+`compositing.layer.blend|matteKind|matteLayer|parent|inPoint|outPoint|startTime`,
+`compositing.view3d`, `compositing.tracker.kind|add|track|apply|stabilize|target`,
+`compositing.expose.<uid>`, `compositing.exposed.name|value|remove.<id>`,
+`compositing.layer.threeD|lightKind`, `compositing.layer.projectItem` (add a project
+composition/media item as a layer) and `compositing.layer.open.<id>` (open the referenced item),
+`compositing.mask.add.rectangle|ellipse`, `compositing.mask.mode|inverted|feather.x|feather.y`,
+`compositing.mask.vertex.<i>.x|y|in.x|in.y|out.x|out.y`,
+`compositing.mask.feather.add|remove.<i>` and `compositing.mask.feather.<i>.segment|t|radius|tension`,
+`compositing.tracker.rotation|scale`, `compositing.timeline.layer|bar|key.<uid>.<time>`,
+`compositing.timeline.zoom.in|out|fit`, `compositing.timeline.search|hideShy`,
+`compositing.timeline.key.prev|next`, `compositing.timeline.visible|solo|lock|shy.<id>`,
+`compositing.layer.stretch|shy`, `compositing.key.interp.linear|hold|ease`, `compositing.key.curve`,
+`compositing.key.inSpeed|inInfluence|outSpeed|outInfluence`, `compositing.key.dimension`,
+`composition.settings.open`, `composition.export.open`,
+`compositing.linked|linked.path|linked.reload|linked.unlink` for a linked EffectCraft project and
+`compositing.keyMarker.<uid>.<time>` for strip markers).
+
+## Provenance and limits
+
+Vendored crates are in `crates/compositor-{geom,color,raster,keyframe,path,project,text,effects,model,track,segment,render}`
+(packages `filmcraft-compositor-*`), copied from EffectCraft at the commit above with tests and
+fixtures kept where they are unit tests. Their dependency keys keep the upstream names
+(`effectcraft-project`, …) so the source stays close to upstream and can be compared. Small
+adaptations to the craft-libs revision FilmCraft pins: `prim.rs` and `extrude.rs` use the
+older `craft-mesh-ops` shape/extrude entry points. `docs/effects.md` is EffectCraft's generated
+effect catalogue, adapted to FilmCraft's docs folder.
+
+Current limits (stated rather than hidden):
+
+- **CPU only** here: the EffectCraft GPU kernels, expression/scripting runtime (`effectcraft-expr`),
+  media import (`effectcraft-media`), Lottie/AEP interchange and its UI are not vendored yet;
+  expressions stored in a document parse but are not evaluated (`expr: None`).
+- Nested composition and media layers are resolved by the host as picture frames at the layer's
+  source time; they are not EffectCraft `LayerSource::Comp`/imported-footage layers, so per-layer
+  effects on the referenced FilmCraft item itself do not apply (put them on the nested layer or
+  inside the referenced composition), and nested layers do not expose per-instance overrides.
+- Cut/Lift/Extract put the clips on the timeline clipboard without their compositing documents
+  (Copy/Paste, duplicate and project import keep them).
+- FilmCraft's own clip effects/motion do not stack around the composition's output (opacity and
+  blend do); put the effects inside the composition. A nested composition clip's FilmCraft
+  trim/speed/motion/opacity do apply around the composition's output.
+- Flattening a composition document to rendered media in place is not implemented; delete the
+  shared item (removes all occurrences, undoable), clear the document with `compositing.remove`
+  (turns it into a plain sequence), or export the sequence to bake it.
+- EffectCraft's vendored reimport/expression/Lottie layers remain unavailable (see above); a
+  composition's own timeline tracks hold FilmCraft clips and audio, while its visual layers live
+  in the EffectCraft document.
+- Linked `.ecproj` files: no `.ecprojx` XML; only the active comp is editable here; external
+  in-memory edits are not seen until saved; no cross-app lock (stamp checks catch changes between
+  reloads, but simultaneous saves are last-writer-wins); duplication copies the link.
+- Mask paths can be created as rectangle, ellipse or polygon (Pen + Finish mask) and their vertices
+  edited on the preview or in Controls; per-vertex Bezier tangents and variable feather points are
+  edited numerically in Controls, but tangent/feather handles are not yet draggable on the
+  preview canvas.
+- The keyframe interpolation strip sets Linear, Hold or Easy Ease on the selected key with a
+  curve preview and edits separate in/out influence and speed values per dimension; a full
+  graph editor with draggable Bezier handles, multi-selection/copy-paste of keyframes, spatial
+  motion-path tangents, time remap/freeze frame, layer markers and work-area handles are not
+  exposed yet. Timeline zoom/pan uses Zoom buttons and a scrollbar rather than pinch/wheel
+  gestures, and the timeline does not yet have the full native keyboard shortcut set.
+- **Export composition…** opens FilmCraft's Export workspace and render queue for the active
+  composition sequence; EffectCraft's own `render_queue` output-module settings are not wired.
+- Tracking writes feature-center/confidence keys for the selected tracker and applies the
+  solved motion to a target layer: Position plus Rotation/Scale for Transform/Stabilize with
+  two or more tracked points (or the inverse motion for Stabilize), and a keyed Corner Pin
+  effect for Affine/Perspective trackers. Roto-contour mask tracking is not yet exposed in the
+  panel. **Add stabilization effect** adds the vendored `ec.distort.warpstabilizer` effect whose
+  parameters are edited in Controls.
+- Exposed controls are stored in the composition's `essential` model and shown in the Controls
+  panel; per-instance overrides on nested composition layers remain unavailable because those
+  layers are host-resolved footage layers. Expressions stored in a document still require the
+  separate expression runtime to evaluate.

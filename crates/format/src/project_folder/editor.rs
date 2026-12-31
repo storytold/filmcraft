@@ -734,6 +734,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         saved_media_paths: _,
         graphic_styles,
         palettes,
+        compositing,
     } = project;
     Project {
         name: name.clone(),
@@ -752,6 +753,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         saved_media_paths,
         graphic_styles: graphic_styles.clone(),
         palettes: palettes.clone(),
+        compositing: compositing.clone(),
     }
 }
 

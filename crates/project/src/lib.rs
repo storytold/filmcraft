@@ -82,8 +82,8 @@ pub use item::{
 pub use label::Label;
 pub use sequence::bounded_time_range;
 pub use sequence::{
-    MAX_FRAME_PIXELS, MAX_FRAME_SIDE, MAX_PIXEL_ASPECT, Sequence, SequenceSettings, SplitMarks, checked_par, conformed_size, marked_end, par_ratio, sane_par,
-    validate_frame_size,
+    LinkedComposition, LinkedEffectCraftFile, MAX_FRAME_PIXELS, MAX_FRAME_SIDE, MAX_PIXEL_ASPECT, Sequence, SequenceComposition, SequenceSettings, SplitMarks,
+    checked_par, conformed_size, marked_end, par_ratio, sane_par, validate_frame_size,
 };
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
 pub use source::{resolve_auto_points, resolve_frame_auto_points};
@@ -148,6 +148,12 @@ pub struct Project {
     /// Linked colour palettes that graphic layers can follow. Optional field: older builds ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palettes: Vec<ColorPalette>,
+    /// Layer compositing documents for timeline clips, keyed by clip id: the vendored EffectCraft
+    /// project JSON that renders that clip's layered composition (see `filmcraft-compositing` and
+    /// `docs/compositing.md`). Absent for plain clips. Optional field: older builds ignore it, and
+    /// projects without it read as empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compositing: BTreeMap<ClipId, serde_json::Value>,
 }
 
 /// The absolute paths a project file keeps beside a media item's relative ones
@@ -167,6 +173,48 @@ impl Default for Project {
 }
 
 impl Project {
+    /// The video and audio clip ids of `seq`, in track order.
+    pub fn sequence_clip_ids(seq: &Sequence) -> Vec<ClipId> {
+        seq.video_tracks.iter().chain(&seq.audio_tracks).flat_map(|t| t.items.iter().map(|i| i.id)).collect()
+    }
+
+    /// Drop compositing documents whose clip no longer exists in any sequence (a deleted or
+    /// cut clip), so a project does not carry orphan documents forever.
+    pub fn prune_compositing(&mut self) {
+        if self.compositing.is_empty() {
+            return;
+        }
+        let clips: std::collections::BTreeSet<ClipId> = self
+            .items
+            .values()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Sequence(seq) => Some(seq.as_ref()),
+                _ => None,
+            })
+            .flat_map(Self::sequence_clip_ids)
+            .collect();
+        self.compositing.retain(|clip, _| clips.contains(clip));
+    }
+
+    /// Copy the compositing documents of `old_seq`'s clips onto the corresponding clips of its
+    /// copy `new_seq` (same tracks and clip order, fresh clip ids).
+    pub fn duplicate_compositing_for_sequence(&mut self, old_seq: &Sequence, new_seq: &Sequence) {
+        if self.compositing.is_empty() {
+            return;
+        }
+        let old_clips = Self::sequence_clip_ids(old_seq);
+        let new_clips = Self::sequence_clip_ids(new_seq);
+        let mut added = Vec::new();
+        for (old, new) in old_clips.into_iter().zip(new_clips) {
+            if let Some(doc) = self.compositing.get(&old).cloned() {
+                added.push((new, doc));
+            }
+        }
+        for (new, doc) in added {
+            self.compositing.insert(new, doc);
+        }
+    }
+
     /// The highest `next_id` a loaded project may carry. Ids are handed out one at a time, so no
     /// amount of editing gets near it; a file past it is damaged, and refusing it keeps
     /// `alloc_id` from overflowing.
@@ -190,6 +238,7 @@ impl Project {
             saved_media_paths: BTreeMap::new(),
             graphic_styles: Vec::new(),
             palettes: Vec::new(),
+            compositing: BTreeMap::new(),
         }
     }
 
@@ -285,9 +334,25 @@ impl Project {
     /// selection or edit meant for one reach the other. None when the project has no item `id`.
     pub fn duplicate_item(&mut self, id: ItemId) -> Option<&mut ProjectItem> {
         let mut copy = self.items.get(&id)?.clone();
+        let old_seq = match &copy.kind {
+            ItemKind::Sequence(seq) => Some(seq.clone()),
+            _ => None,
+        };
+        // A duplicate is an independent FilmCraft item, not a second writer of the same linked
+        // file: it keeps the composition document but drops the external link.
+        if let Some(seq) = copy.as_sequence_mut()
+            && let Some(comp) = seq.composition.as_mut()
+        {
+            comp.linked = None;
+        }
         copy.kind.reassign_ids(&mut || self.alloc_id());
         let bin = self.root.parent_of(id);
         let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        if let Some(old_seq) = old_seq
+            && let Some(new_seq) = self.sequence(copy_id).cloned()
+        {
+            self.duplicate_compositing_for_sequence(&old_seq, &new_seq);
+        }
         self.items.get_mut(&copy_id)
     }
 
@@ -451,6 +516,7 @@ impl Project {
             multicam: None,
             merged: None,
             split: SplitMarks::default(),
+            composition: None,
         };
         for i in 0..v {
             let id = TrackId(self.alloc_id());

@@ -44,13 +44,19 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    Compositing,
+    CompositingLayers,
+    CompositingControls,
+    CompositingEffects,
+    CompositingTimeline,
+    CompositingTracker,
     /// An extra bin panel opened from the Project panel, numbered by the panel's own counter; it
     /// is not in `ALL`.
     Bin(u32),
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 33] = [
+    pub const ALL: [PanelKind; 39] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -84,6 +90,12 @@ impl PanelKind {
         PanelKind::ReferenceMonitor,
         PanelKind::Timecode,
         PanelKind::ProjectNotes,
+        PanelKind::Compositing,
+        PanelKind::CompositingLayers,
+        PanelKind::CompositingControls,
+        PanelKind::CompositingEffects,
+        PanelKind::CompositingTimeline,
+        PanelKind::CompositingTracker,
     ];
     pub fn title(self) -> &'static str {
         display_name(self.context_name())
@@ -124,6 +136,12 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::Compositing => "Compositing",
+            PanelKind::CompositingLayers => "Layers",
+            PanelKind::CompositingControls => "Compositing Controls",
+            PanelKind::CompositingEffects => "Compositing Effects",
+            PanelKind::CompositingTimeline => "Composition Timeline",
+            PanelKind::CompositingTracker => "Tracker",
             PanelKind::Bin(_) => "Bin",
         }
     }
@@ -193,7 +211,7 @@ pub fn display_name(name: &str) -> &str {
     filmcraft_engine::shortcuts::panel_label(name)
 }
 
-pub const WORKSPACES: [&str; 14] = [
+pub const WORKSPACES: [&str; 15] = [
     "Editing",
     "Assembly",
     "Color",
@@ -207,6 +225,7 @@ pub const WORKSPACES: [&str; 14] = [
     "Capture",
     "Learning",
     "Review",
+    "Compositing",
     "All Panels",
 ];
 
@@ -956,6 +975,19 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         // Capture: screen recording over the timeline, with the capture panel across the top
         // (the Program monitor is a tab beside it for checking the sequence while recording).
         "Capture" => vsplit(Ratio(0.58), tabs(&[Capture, Program], 0), bottom_editing()),
+        // Compositing: Project and the EffectCraft effect browser on the left, the large
+        // composition viewer in the middle, its effect/property controls on the right and the
+        // layer stack beside the Timeline below. The Program monitor, Tools rail, Audio Meters
+        // and general Effects panel belong to editing/audio layouts, not this workspace.
+        "Compositing" => vsplit(
+            Ratio(0.64),
+            hsplit(
+                Ratio(0.21),
+                tabs(&[Project, CompositingEffects, Info, Markers, History], 0),
+                hsplit(Ratio(0.72), tabs(&[Compositing], 0), tabs(&[CompositingControls, CompositingTracker], 0)),
+            ),
+            hsplit(Ratio(0.30), tabs(&[CompositingLayers], 0), tabs(&[CompositingTimeline, Timeline], 0)),
+        ),
         "All Panels" => vsplit(
             Ratio(0.5),
             hsplit(

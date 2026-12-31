@@ -3045,6 +3045,7 @@ fn build() -> Vec<CommandSpec> {
                 }
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let p = p.clone();
+                let services = s.services.clone();
                 let scaled = s.edit_with_display_flag("Sequence Settings", |pr, _| {
                     let mut renamed = false;
                     if let Some(n) = str_p(&p, "name") {
@@ -3094,6 +3095,9 @@ fn build() -> Vec<CommandSpec> {
                     }
                     q.settings.working_space = q.settings.color.working.label().into();
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
+                    if let Some(comp) = q.composition.as_mut() {
+                        crate::compositing::sync_composition_and_link(&*services, comp, q.settings.width, q.settings.height)?;
+                    }
                     let new_size = (q.settings.width, q.settings.height);
                     let scaled = if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 };
                     let display_changed = previous.display != q.settings.display;
@@ -4596,6 +4600,8 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::remix::commands());
     v.extend(crate::voiceover::commands());
     v.extend(crate::capture::commands());
+    v.extend(crate::compositing::commands());
+    v.extend(crate::link::commands());
     v.extend(crate::narration::commands());
     v.extend(crate::keyboard::commands());
     v.extend(crate::project_panel::commands());
@@ -4985,6 +4991,7 @@ fn copy_selection(s: &mut Session) {
     }
     set_clipboard(&mut s.state, (clip, markers));
     s.state.clipboard_transitions = transitions;
+    s.state.clipboard_compositing = s.project.compositing.iter().filter(|(id, _)| sel.contains(id)).map(|(id, doc)| (*id, doc.clone())).collect();
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
@@ -4994,6 +5001,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard = clips;
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
+    st.clipboard_compositing.clear();
     st.caption_clipboard.clear();
     st.clipboard_copies += 1;
     st.attribute_choice = None;

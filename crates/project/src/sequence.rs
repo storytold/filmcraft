@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use super::item::FileStamp;
 use super::track::{AudioChannels, Marker, Track, TrackItem, TrackKind};
 use super::{
     Caption, CaptionTrack, ClipId, Deserialize, EffectInstance, FrameRate, MarkerId, MergedClip, MixerStrip, MulticamSource, Serialize, TICKS_PER_SECOND, Tick,
@@ -139,6 +140,76 @@ impl SequenceSettings {
     }
 }
 
+fn default_composition_background() -> [u8; 4] {
+    [16, 18, 24, 255]
+}
+
+/// A standalone layered composition carried by a sequence item: its EffectCraft document (same
+/// format as `Project::compositing`), the canvas background that shows behind its layers and the
+/// composition's own duration. Sequences with a composition are reusable project items that can
+/// be edited in their own timeline/compositing workspace and placed into other sequences as
+/// nested clips (any number of occurrences share this one document).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SequenceComposition {
+    /// EffectCraft project JSON (see `filmcraft-compositing`).
+    pub document: serde_json::Value,
+    /// sRGB straight RGBA canvas background shown behind the composition layers.
+    #[serde(default = "default_composition_background")]
+    pub background: [u8; 4],
+    /// Composition duration (also the item's minimum duration when its tracks are empty).
+    pub duration: Tick,
+    /// When the composition is linked to an EffectCraft `.ecproj` project file, its path and the
+    /// file stamp FilmCraft last read or wrote. Internal edits write the document back; external
+    /// changes reload it before the next command or UI refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<LinkedEffectCraftFile>,
+}
+
+/// Link of a composition item to an EffectCraft project file (dynamic link).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedEffectCraftFile {
+    pub path: String,
+    /// Size and modification time of the file when last read or written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<FileStamp>,
+    /// Footage paths resolved against the EffectCraft project's folder when imported: the
+    /// absolute path held in the FilmCraft document mapped back to the path written in the
+    /// `.ecproj`, so writing back keeps the external project's relative paths unchanged.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paths: BTreeMap<String, String>,
+    /// SHA-256 hex of the linked file's bytes when FilmCraft last read or wrote it. Render cache
+    /// entries key on this revision; projects saved before the field existed leave it `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Active composition item id in the external `.ecproj`. FilmCraft's internal document keeps
+    /// its active comp at item 1 and remaps it back to this id on writeback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_comp: Option<u64>,
+    /// Composition ids open in the external project's saved view, restored on writeback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_comps: Vec<u64>,
+    /// The compositions the linked external project contains, for the viewer's comp selector.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comps: Vec<LinkedComposition>,
+}
+
+/// One composition listed by a linked EffectCraft project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedComposition {
+    /// Composition item id in the external `.ecproj`.
+    pub id: u64,
+    pub name: String,
+}
+
+impl Default for SequenceComposition {
+    fn default() -> Self {
+        Self { document: serde_json::Value::Null, background: default_composition_background(), duration: Tick::from_seconds_f64(5.0), linked: None }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
     pub settings: SequenceSettings,
@@ -176,6 +247,10 @@ pub struct Sequence {
     /// Split In/Out points (Markers ▸ Mark Split): per-channel overrides of `mark_in`/`mark_out`.
     #[serde(default, skip_serializing_if = "SplitMarks::is_empty")]
     pub split: SplitMarks,
+    /// Standalone layer composition when this sequence is a Composition item; `None` for ordinary
+    /// sequences. Optional and skipped when absent, so older project files and builds stay valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<Box<SequenceComposition>>,
 }
 
 /// Where the span an Out mark closes ends. An Out mark is the start of the last frame the span
@@ -218,14 +293,19 @@ impl SplitMarks {
 impl Sequence {
     pub fn duration(&self) -> Tick {
         let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
-        media.max(self.caption_tracks.iter().map(CaptionTrack::end).max().unwrap_or(Tick::ZERO))
+        let captions = self.caption_tracks.iter().map(CaptionTrack::end).max().unwrap_or(Tick::ZERO);
+        let composition = self.composition.as_ref().map_or(Tick::ZERO, |c| c.duration);
+        media.max(captions).max(composition)
     }
     /// Where an export from `start` with no Out point ends: the last video or audio item, so
     /// captions running past the media don't add black frames (#1543). When no media ends after
     /// `start` (a sequence of only captions, or an In point in the captions past the media), it
     /// ends with the captions instead.
     pub fn export_end(&self, start: Tick) -> Tick {
-        let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
+        let mut media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
+        if let Some(c) = &self.composition {
+            media = media.max(c.duration);
+        }
         if media > start { media } else { self.duration() }
     }
     pub fn caption_track(&self, id: TrackId) -> Option<&CaptionTrack> {
@@ -384,6 +464,11 @@ impl Sequence {
         }
         for t in &self.caption_tracks {
             t.check_bounds()?;
+        }
+        if let Some(c) = &self.composition
+            && !bounded_time_range(Tick::ZERO, c.duration)
+        {
+            return Err("composition duration is outside supported time bounds".into());
         }
         Ok(())
     }

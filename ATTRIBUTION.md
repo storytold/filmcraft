@@ -204,6 +204,10 @@ SHA-256 (craft-asr's `transcribe::models` in craft-libs, `docs/transcripts.md`).
 | `epaint_default_fonts::NOTO_EMOJI_REGULAR` (dependency font input) | The Noto Project Authors (Google) | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) | OFL-1.1 (Copyright 2013 Google Inc.; full upstream text in `NOTICE`) | NotoEmoji-Regular.ttf is the monochrome emoji fallback, included because the workspace enables `monochrome_emoji_fonts`. Dependency asset unmodified here; no font file copied into this repository. |
 | `epaint_default_fonts::HACK_REGULAR` (dependency font input) | Source Foundry Authors; Bitstream Inc.; DejaVu contributors | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Hack](https://github.com/source-foundry/Hack) | MIT (Copyright (c) 2018 Source Foundry Authors) and the Bitstream Vera License (Copyright (c) 2003 Bitstream, Inc.); the DejaVu work is public domain; full upstream notices in `NOTICE` | Hack-Regular.ttf is egui's default monospace fallback, included by `default_fonts`. Dependency asset unmodified here; no font file copied into this repository. |
 
+## Layer compositor fixtures (vendored from EffectCraft)
+
+`crates/compositor-model/tests/fixtures/quad.glb`, `quad.gltf`, `cube.obj` and `cube.mtl` are original test fixtures from [storytold/effectcraft](https://github.com/storytold/effectcraft) at commit `b2af70654a77dcfcf7dec2526006582ea5bb81d5`, MIT OR Apache-2.0; their `.attribution` sidecars record the upstream details. Code-drawn or hand-written, not taken from any third-party file.
+
 ## Third-party Rust dependencies
 
 The following dependencies enter via the shared craft-libs and egui revisions. Their upstream copyright and

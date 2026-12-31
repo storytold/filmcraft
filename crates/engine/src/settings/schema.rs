@@ -809,16 +809,25 @@ impl crate::autosave::Preferences {
         let mut v = self.to_value();
         let d = Self::default().to_value();
         let (recent, hide_demo) = (self.general.recent_projects.clone(), self.general.hide_demo_project);
+        let recent_ecproj = self.general.recent_effectcraft_projects.clone();
         let folder = self.general.new_project_folder.clone();
         v[id] = d[id].clone();
         *self = serde_json::from_value(v).map_err(|e| e.to_string())?;
         (self.general.recent_projects, self.general.new_project_folder) = (recent, folder);
+        self.general.recent_effectcraft_projects = recent_ecproj;
         self.general.hide_demo_project = hide_demo;
         Ok(())
     }
     /// Remember a project as the most recent one.
     pub fn note_recent(&mut self, path: &str) {
         let r = &mut self.general.recent_projects;
+        r.retain(|p| p != path);
+        r.insert(0, path.to_string());
+        r.truncate(10);
+    }
+    /// Remember an EffectCraft `.ecproj` project as the most recent one.
+    pub fn note_recent_effectcraft(&mut self, path: &str) {
+        let r = &mut self.general.recent_effectcraft_projects;
         r.retain(|p| p != path);
         r.insert(0, path.to_string());
         r.truncate(10);

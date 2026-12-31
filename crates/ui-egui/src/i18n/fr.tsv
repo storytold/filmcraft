@@ -3830,6 +3830,12 @@
 	Update captions and text clips generated from this script in place; manual edits to timing and text are replaced	Mettre à jour sur place les sous-titres et clips texte générés depuis ce script ; les retouches manuelles du timing et du texte sont remplacées
 	Open a timeline sequence first	Ouvrir d'abord une séquence sur la timeline
 	Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Sorties du script synchronisées : sous-titres {captions_updated} mis à jour, {captions_added} ajoutés, {captions_removed} supprimés ; clips texte {clips_updated} mis à jour, {clips_added} ajoutés, {clips_removed} supprimés
+	Render linked frame	Rendre l’image liée
+	Render the current frame from the linked source or its cache, falling back to the local compositor	Rendre l’image courante depuis la source liée ou son cache, avec repli sur le compositeur local
+	Rendered linked frame from EffectCraft	Image liée rendue depuis EffectCraft
+	Loaded linked frame from cache	Image liée chargée depuis le cache
+	Rendered linked frame with the local compositor	Image liée rendue avec le compositeur local
+	Linked composition	Composition liée
 	Recording	Enregistrement
 	Paused	En pause
 	Starting in {seconds}…	Démarrage dans {seconds}…

@@ -31,6 +31,7 @@ filmcraft-frame = { path = "crates/frame" }
 filmcraft-media = { path = "crates/media" }
 filmcraft-codecs = { path = "crates/codecs" }
 filmcraft-project = { path = "crates/project" }
+filmcraft-link = { path = "crates/link" }
 filmcraft-edit = { path = "crates/edit" }
 filmcraft-interchange = { path = "crates/interchange" }
 filmcraft-text = { path = "crates/text" }
@@ -38,6 +39,7 @@ filmcraft-captions = { path = "crates/captions" }
 filmcraft-tts = { path = "crates/tts" }
 filmcraft-tts-text = { path = "crates/tts-text" }
 filmcraft-render = { path = "crates/render" }
+filmcraft-compositing = { path = "crates/compositing" }
 filmcraft-gpu = { path = "crates/gpu" }
 filmcraft-scopes = { path = "crates/scopes" }
 filmcraft-export = { path = "crates/export" }
@@ -47,6 +49,22 @@ filmcraft-ui-egui = { path = "crates/ui-egui" }
 filmcraft-automation = { path = "crates/automation" }
 filmcraft-platform = { path = "crates/platform" }
 filmcraft-testkit = { path = "crates/testkit" }
+
+# Layer compositor (vendored from EffectCraft, MIT OR Apache-2.0; see docs/compositing.md).
+# Dependency keys keep EffectCraft's crate names so vendored sources stay close to upstream.
+effectcraft-time = { package = "craft-time", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
+effectcraft-geom = { package = "filmcraft-compositor-geom", path = "crates/compositor-geom" }
+effectcraft-color = { package = "filmcraft-compositor-color", path = "crates/compositor-color" }
+effectcraft-raster = { package = "filmcraft-compositor-raster", path = "crates/compositor-raster" }
+effectcraft-keyframe = { package = "filmcraft-compositor-keyframe", path = "crates/compositor-keyframe" }
+effectcraft-path = { package = "filmcraft-compositor-path", path = "crates/compositor-path" }
+effectcraft-project = { package = "filmcraft-compositor-project", path = "crates/compositor-project" }
+effectcraft-text = { package = "filmcraft-compositor-text", path = "crates/compositor-text" }
+effectcraft-effects = { package = "filmcraft-compositor-effects", path = "crates/compositor-effects" }
+effectcraft-render = { package = "filmcraft-compositor-render", path = "crates/compositor-render" }
+effectcraft-model = { package = "filmcraft-compositor-model", path = "crates/compositor-model" }
+effectcraft-track = { package = "filmcraft-compositor-track", path = "crates/compositor-track" }
+effectcraft-segment = { package = "filmcraft-compositor-segment", path = "crates/compositor-segment" }
 
 # foundation
 thiserror = "2"
@@ -59,6 +77,15 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 rayon = "1"
 exr = { version = "1.74", default-features = false, features = ["rayon"] }
 proptest = "1"
+tempfile = "3.27"
+half = "2.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+web-time = "1"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+kurbo = { version = "0.13", features = ["serde"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+harfrust = { version = "0.12", default-features = false, features = ["std"] }
 roxmltree = "0.21"
 # Shared OpenEXR ZIP chunk compression and inflation.
 craft-exr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
@@ -76,6 +103,11 @@ craft-hdr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 craft-tga = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 craft-sniff = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 craft-doc = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
+craft-ecproj-format = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
+craft-texture = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa", default-features = false }
+craft-mesh = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa", default-features = false, features = ["stl", "obj", "gltf", "fbx"] }
+craft-mesh-ops = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
+craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 craft-cms = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 craft-image-codecs = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa", default-features = false }
 # Shared OMF Bento container; its object model stays in FilmCraft.
@@ -123,6 +155,8 @@ egui_kittest = "0.37"
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa", features = ["ui"] }
 rfd = "0.17"
+
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -212,7 +246,7 @@ winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0
 # cl's app mode (craft-libs docs/development.md, "App workspaces"): every command selects these packages,
 # so egui, eframe and the craft crates resolve to one feature set and build once per target dir.
 [workspace.metadata.cl]
-selection = ["filmcraft", "filmcraft-audio-dsp", "filmcraft-automation", "filmcraft-bitstream", "filmcraft-captions", "filmcraft-cfb", "filmcraft-cli", "filmcraft-codecs", "filmcraft-color", "filmcraft-dng", "filmcraft-edit", "filmcraft-engine", "filmcraft-export", "filmcraft-format", "filmcraft-frame", "filmcraft-geom", "filmcraft-golden", "filmcraft-gpu", "filmcraft-interchange", "filmcraft-isobmff", "filmcraft-matroska", "filmcraft-media", "filmcraft-platform", "filmcraft-project", "filmcraft-render", "filmcraft-scopes", "filmcraft-testkit", "filmcraft-text", "filmcraft-time", "filmcraft-tts", "filmcraft-tts-text", "filmcraft-ui-egui", "filmcraft-web"]
+selection = ["filmcraft", "filmcraft-audio-dsp", "filmcraft-automation", "filmcraft-bitstream", "filmcraft-captions", "filmcraft-cfb", "filmcraft-cli", "filmcraft-codecs", "filmcraft-color", "filmcraft-dng", "filmcraft-edit", "filmcraft-engine", "filmcraft-export", "filmcraft-format", "filmcraft-frame", "filmcraft-geom", "filmcraft-golden", "filmcraft-gpu", "filmcraft-interchange", "filmcraft-link", "filmcraft-isobmff", "filmcraft-matroska", "filmcraft-media", "filmcraft-platform", "filmcraft-project", "filmcraft-render", "filmcraft-scopes", "filmcraft-testkit", "filmcraft-text", "filmcraft-time", "filmcraft-tts", "filmcraft-tts-text", "filmcraft-ui-egui", "filmcraft-web"]
 tracked = ["egui", "eframe", "craft-ui", "craft-update", "craft-i18n", "craft-media", "craft-audio", "craft-video", "craft-timeline"]
 # Build scripts track these (the app's Windows resources, the fonts directory): a value in one command and
 # not the next rebuilds everything above them.
