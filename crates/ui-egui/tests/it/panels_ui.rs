@@ -110,14 +110,20 @@ fn fork_additions_badges_and_overview_panel() {
         assert!(label(id).ends_with(" [Fork]"), "{id}: {:?}", label(id));
     }
     assert!(!label("file.save").contains("Fork"), "upstream items keep their labels");
-    d.menu("help.forkAdditions");
+    d.click("header.forkAdditions");
     d.frames(4);
-    assert!(d.has("panel.tab.ForkAdditions"), "Help ▸ Fork Additions opens the overview panel");
+    assert!(d.has("panel.tab.ForkAdditions"), "the header Fork button opens the overview panel");
     assert!(d.has("fork.additions.count"), "the overview shows its total");
     let ids = d.ids("fork.additions.");
     assert!(ids.contains(&"fork.additions.premiere-projects".to_string()), "{ids:?}");
     assert!(ids.contains(&"fork.additions.teleprompter".to_string()), "{ids:?}");
     assert!(ids.contains(&"fork.additions.fork-overview".to_string()), "{ids:?}");
+    d.ok("ui.panel.close", json!({"panel": "ForkAdditions"}));
+    d.frames(2);
+    assert!(!d.has("panel.tab.ForkAdditions"));
+    d.menu("help.forkAdditions");
+    d.frames(4);
+    assert!(d.has("panel.tab.ForkAdditions"), "Help > Fork Additions also opens the overview panel");
 }
 
 /// #284 point 3: the panel menu's Maximize Frame keeps the layout (Restore Frame brings it back),

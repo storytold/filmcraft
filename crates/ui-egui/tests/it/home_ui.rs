@@ -226,12 +226,13 @@ fn file_recent_projects_gives_the_page_details_to_automation() {
 }
 
 /// The header's controls that are there.
-const HEADER: [&str; 12] = [
+const HEADER: [&str; 13] = [
     "header.home",
     "header.mode.import",
     "header.mode.edit",
     "header.mode.export",
     "header.discord",
+    "header.forkAdditions",
     "header.workspaceName",
     "header.appearance",
     "header.quickExport",

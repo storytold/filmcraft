@@ -13,10 +13,11 @@ pub(crate) enum ForkCategory {
     Graphics,
     Timeline,
     Media,
+    Interface,
 }
 
 impl ForkCategory {
-    pub(crate) const ALL: [ForkCategory; 7] = [
+    pub(crate) const ALL: [ForkCategory; 8] = [
         ForkCategory::Premiere,
         ForkCategory::Capture,
         ForkCategory::Compositing,
@@ -24,6 +25,7 @@ impl ForkCategory {
         ForkCategory::Graphics,
         ForkCategory::Timeline,
         ForkCategory::Media,
+        ForkCategory::Interface,
     ];
 
     /// The category heading as an English translation key.
@@ -36,6 +38,7 @@ impl ForkCategory {
             ForkCategory::Graphics => "Graphics",
             ForkCategory::Timeline => "Timeline & workspaces",
             ForkCategory::Media => "Media",
+            ForkCategory::Interface => "Interface & fork overview",
         }
     }
 
@@ -74,7 +77,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
     },
     ForkFeature {
         id: "effectcraft-links",
-        category: ForkCategory::Premiere,
+        category: ForkCategory::Compositing,
         title: "EffectCraft linked projects (.ecproj)",
         description: "Open linked .ecproj compositions, follow external edits, resolve conflicts, inspect the write lease and render cached frames.",
         commands: &[
@@ -261,7 +264,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
     },
     ForkFeature {
         id: "fork-overview",
-        category: ForkCategory::Timeline,
+        category: ForkCategory::Interface,
         title: "Fork additions overview",
         description: "This visual guide, opened from Help > Fork Additions… and Window > Fork Additions, with Fork badges on added commands, workspaces and panels.",
         commands: &["help.forkAdditions"],

@@ -67,6 +67,13 @@ fn discord_pill(tokens: &Tokens) -> VariantLook {
     VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Full)
 }
 
+/// The header's compact Fork button: the visual mark that opens the Fork Additions overview.
+const FORK_PILL: CustomVariant = CustomVariant::new::<ButtonStyleKey>("filmcraft.fork-pill", fork_pill);
+
+fn fork_pill(tokens: &Tokens) -> VariantLook {
+    VariantLook::of(Emphasis::Soft, Tone::Accent, tokens).radius(RadiusStep::Full)
+}
+
 /// Draws the header in the title slot: Home, the mode tabs and the menus at the start, the
 /// document title in the gap, then Discord, the workspace switcher with its commands (Reset to
 /// Saved Layout, Save Changes to this Workspace, Save as New Workspace…, Edit Workspaces…) and the
@@ -161,6 +168,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .show(ui);
             if clicked(&discord) {
                 crate::links::open(app, &ctx, crate::links::DISCORD);
+            }
+            let fork = Button::new(tl!("Fork"))
+                .variant(Variant::Custom(FORK_PILL))
+                .tooltip(tlf!("View the {n} additions in this fork", n = crate::fork::FEATURES.len()))
+                .automation_key("header.forkAdditions")
+                .show(ui);
+            if clicked(&fork) {
+                app.show_panel(crate::dock::PanelKind::ForkAdditions);
             }
             let rows: Vec<CommandRef> = WORKSPACE_ACTIONS.iter().map(|action| CommandRef::new(format!("window.workspace.{action}"))).collect();
             // The workspace lays out the editor's panels; picked on Home, it is the layout the editor opens in.
