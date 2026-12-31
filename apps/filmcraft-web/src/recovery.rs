@@ -72,6 +72,13 @@ impl Autosave {
         let due = self.due(now, AutosaveDoc { id: 0, revision: s.revision, dirty: s.revision != s.saved_revision });
         if !due.save.is_empty() {
             let revision = s.revision;
+            let snapshot = filmcraft_format::encode(&s.project, false);
+            if let Err(e) = filmcraft_format::check_project_size(snapshot.len()) {
+                // The previous snapshot stays; this revision is not tried again.
+                log::warn!("recovery snapshot: {e}");
+                self.policy.mark_autosaved(0, revision);
+                return;
+            }
             // Snapshot and meta both have to land; either failing retries the pair.
             let failed = Rc::new(Cell::new(false));
             let left = Rc::new(Cell::new(2u8));
@@ -88,7 +95,7 @@ impl Autosave {
             let meta = json!({"dirty": true, "name": s.project.name, "revision": s.revision});
             let d1 = done(self.outcomes.clone(), failed.clone(), left.clone(), ctx.clone());
             let d2 = done(self.outcomes.clone(), failed, left, ctx.clone());
-            opfs::write_then(SNAPSHOT.into(), filmcraft_format::encode(&s.project, false), Some(d1));
+            opfs::write_then(SNAPSHOT.into(), snapshot, Some(d1));
             opfs::write_then(META.into(), meta.to_string().into_bytes(), Some(d2));
         }
         if !due.discard.is_empty() {

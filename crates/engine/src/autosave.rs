@@ -936,6 +936,8 @@ impl Persistence {
             events: etx,
             latest: None,
             journaled: 0,
+            rejected: 0,
+            size_limit: filmcraft_format::MAX_PROJECT_BYTES,
             #[cfg(not(target_arch = "wasm32"))]
             checkpoints: None,
             space_retry: Default::default(),
@@ -1154,6 +1156,10 @@ struct Worker {
     latest: Option<Snapshot>,
     /// Revision currently in the journal (0 = none) / last auto-saved revision.
     journaled: u64,
+    /// Revision whose snapshot was over `size_limit` (0 = none): timed journaling waits for another one.
+    rejected: u64,
+    /// Largest project file that can be opened again.
+    size_limit: u64,
     #[cfg(not(target_arch = "wasm32"))]
     checkpoints: Option<filmcraft_format::project_folder::CheckpointStore>,
     space_retry: SpaceRetry,
@@ -1171,7 +1177,7 @@ impl Worker {
 
     fn journal_due(&self) -> Option<Instant> {
         let s = self.latest.as_ref()?;
-        if !self.prefs.recovery_journal || s.revision == self.journaled {
+        if !self.prefs.recovery_journal || s.revision == self.journaled || s.revision == self.rejected {
             return None;
         }
         let max = self.first_pending.unwrap_or(self.last_change) + Duration::from_secs(self.prefs.recovery_interval_seconds as u64);
@@ -1261,6 +1267,7 @@ impl Worker {
         meta.project_path = s.path.clone();
         let start = Instant::now();
         let mut serialize_ms = 0.0;
+        let mut oversized = false;
         let r = (|| -> io::Result<usize> {
             let path = self.session_dir.join(SNAPSHOT);
             #[cfg(not(target_arch = "wasm32"))]
@@ -1282,7 +1289,9 @@ impl Worker {
             let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
             let bytes = filmcraft_format::encode(&stored, false);
             serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
-            filmcraft_format::check_project_size(bytes.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let fits = filmcraft_format::check_size_within(bytes.len(), self.size_limit);
+            oversized = fits.is_err();
+            fits.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             filmcraft_format::atomic_write(&path, &bytes)?;
             Ok(bytes.len())
         })()
@@ -1301,6 +1310,9 @@ impl Worker {
                 Ok(s.revision)
             }
             Err(e) => {
+                if oversized {
+                    self.rejected = s.revision;
+                }
                 // Try again at the next interval rather than spinning.
                 self.first_pending = Some(Instant::now());
                 self.last_change = Instant::now();
@@ -1326,6 +1338,7 @@ impl Worker {
         }
         self.space_retry = Default::default();
         self.journaled = 0;
+        self.rejected = 0;
     }
 
     fn auto_save(&mut self) -> Result<PathBuf, String> {
@@ -1352,7 +1365,9 @@ impl Worker {
         let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let r = filmcraft_format::check_project_size(bytes.len())
+        let fits = filmcraft_format::check_size_within(bytes.len(), self.size_limit);
+        let oversized = fits.is_err();
+        let r = fits
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
             .and_then(|()| names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize));
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
@@ -1360,32 +1375,140 @@ impl Worker {
             Ok(path) => {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
-                // An ordinary version is a complete .fcproj. Only a checked folder
-                // revision can replace the manifest.
-                if self.prefs.save_current_project
-                    && let Some(p) = &s.path
-                    && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
-                {
-                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    let project_bytes = filmcraft_format::encode(&stored, false);
-                    match filmcraft_format::check_project_size(project_bytes.len())
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-                        .and_then(|()| filmcraft_format::atomic_write(Path::new(p), &project_bytes))
-                    {
-                        Ok(()) => {
-                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
-                        }
-                        Err(e) => self.error(format!("saving {p}: {e}")),
-                    }
-                }
+                self.save_current_project(s);
                 Ok(path)
             }
             Err(e) => {
                 let m = format!("auto-save to {}: {e}", dir.display());
                 self.error(m.clone());
+                if oversized {
+                    // The copy's paths can be longer than the project file's, which may still fit.
+                    // Either way this revision is not tried again on the timer.
+                    self.save_current_project(s);
+                    self.autosaved = s.revision;
+                }
                 Err(m)
             }
         }
+    }
+
+    /// "Auto Save also saves the current project".
+    fn save_current_project(&self, s: &Snapshot) {
+        // An ordinary version is a complete .fcproj. Only a checked folder revision can replace
+        // the manifest.
+        if self.prefs.save_current_project
+            && let Some(p) = &s.path
+            && !Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
+        {
+            let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+            let project_bytes = filmcraft_format::encode(&stored, false);
+            match filmcraft_format::check_size_within(project_bytes.len(), self.size_limit)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                .and_then(|()| filmcraft_format::atomic_write(Path::new(p), &project_bytes))
+            {
+                Ok(()) => {
+                    let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
+                }
+                Err(e) => self.error(format!("saving {p}: {e}")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod size_limit_tests {
+    use super::*;
+
+    /// A worker without its thread, holding unsaved `project` saved at `path`.
+    fn worker(dir: &Path, project: Project, path: &Path) -> (Worker, Receiver<WorkerEvent>) {
+        let (events, received) = channel();
+        let snapshot = Snapshot { project: Arc::new(project), media: Default::default(), revision: 1, path: Some(path.to_string_lossy().into_owned()) };
+        let worker = Worker {
+            data_dir: dir.to_path_buf(),
+            session_dir: dir.to_path_buf(),
+            local_offset: |_| 0,
+            debounce: Duration::from_secs(1),
+            prefs: AutoSavePrefs { save_current_project: true, ..Default::default() },
+            events,
+            latest: Some(snapshot),
+            journaled: 0,
+            rejected: 0,
+            size_limit: filmcraft_format::MAX_PROJECT_BYTES,
+            #[cfg(not(target_arch = "wasm32"))]
+            checkpoints: None,
+            space_retry: Default::default(),
+            autosaved: 0,
+            first_pending: None,
+            last_change: Instant::now(),
+            next_autosave: Instant::now(),
+            meta: Default::default(),
+        };
+        (worker, received)
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fc-size-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn refused_journal_waits_for_another_revision() {
+        let dir = temp("journal");
+        let (mut w, _events) = worker(&dir, Project::default(), &dir.join("film.fcproj"));
+        w.size_limit = 0;
+        assert!(w.write_journal().is_err());
+        assert!(w.journal_due().is_none(), "the same snapshot is not encoded again on the timer");
+        if let Some(s) = &mut w.latest {
+            s.revision = 2;
+        }
+        assert!(w.journal_due().is_some());
+        w.size_limit = filmcraft_format::MAX_PROJECT_BYTES;
+        assert_eq!(w.write_journal(), Ok(2));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refused_auto_save_copy_still_saves_a_project_that_fits() {
+        let dir = temp("copy");
+        let file = dir.join("film.fcproj");
+        // Media beside the project is stored with a longer path in the Auto Save folder's copy.
+        let mut project = Project::default();
+        let info = filmcraft_media::MediaInfo {
+            name: "a.mp4".into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: filmcraft_time::Tick(1),
+            video: None,
+            audio_streams: vec![],
+            container: String::new(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        let clip = filmcraft_project::MediaClip {
+            media: filmcraft_project::MediaRef::File { path: dir.join("a.mp4").to_string_lossy().into_owned() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        };
+        project.add_item("a", filmcraft_project::Label::Blue, filmcraft_project::ItemKind::Media(Box::new(clip)), None);
+        let stored = crate::doc_path::project_for_document(&project, file.to_str(), |p| Ok(p.to_string()));
+        let limit = filmcraft_format::encode(&stored, false).len() as u64;
+        let (mut w, events) = worker(&dir, project, &file);
+        w.size_limit = limit;
+        assert!(w.auto_save().is_err(), "the longer copy is refused");
+        assert_eq!(fs::metadata(&file).unwrap().len(), limit);
+        assert!(events.try_iter().any(|e| matches!(e, WorkerEvent::SavedProject { .. })));
+        assert_eq!(w.autosaved, 1, "not retried on the timer");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
