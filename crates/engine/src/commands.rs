@@ -2952,11 +2952,11 @@ fn build() -> Vec<CommandSpec> {
             "Audio Gain…",
             ["Clip", "Audio Options"],
             Some("G"),
-            r#"{"clips":[id]?,"mode":"set|adjust|normalizeMax|normalizeAll"?,"db":f64,"relative":bool?}"#,
+            r#"{"clip":id?,"clips":[id]?,"mode":"set|adjust|normalizeMax|normalizeAll"?,"db":f64,"relative":bool?}"#,
             has_selection,
             |s, p| crate::mixer::audio_gain(s, p)
         ),
-        query!("clip.audioPeak", "Audio Clip Peak Amplitude", r#"{"clips":[id]?}"#, |s, p| crate::mixer::audio_peak(s, p)),
+        query!("clip.audioPeak", "Audio Clip Peak Amplitude", r#"{"clip":id?,"clips":[id]?}"#, |s, p| crate::mixer::audio_peak(s, p)),
         cmd!("clip.frameHold", "Add Frame Hold", ["Clip", "Video Options"], None, r#"{"clips":[id]?,"time":ticks?}"#, has_seq, |s, p| {
             crate::clip_ops::add_frame_hold(s, p)
         }),

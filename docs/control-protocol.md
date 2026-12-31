@@ -125,7 +125,7 @@ override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 (`setKeyframe` takes `keys: [[ticks, value]]` instead of `time` and `value` to write several keyframes in one
 step; `moveKeyframe` moves the key at `time` to `newTime` and replies `{"time"}`, where the key landed;
 both take a gesture's `merge` key and `begin`, so a drag is one undo step);
-`clipMixer.set`; `clip.audioGain {clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak`;
+`clipMixer.set`; `clip.audioGain {clip? | clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak {clip? | clips?}`;
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,

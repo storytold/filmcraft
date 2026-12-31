@@ -115,6 +115,30 @@ fn clip_commands_take_explicit_clips_without_a_selection() {
     }
 }
 
+/// With another clip selected, Audio Gain and its peak meter work on the clip that is named, or answer an error.
+#[test]
+fn audio_gain_never_falls_back_to_the_selection_when_a_clip_is_named() {
+    let mut s = demo();
+    let (named, selected) = (a1(&s)[0].id, a1(&s)[1].id);
+    s.execute("timeline.select", json!({"clips": [selected.0]})).unwrap();
+    let before = clip(&s, selected).unwrap().gain_db;
+    s.execute("clip.audioGain", json!({"clip": named.0, "mode": "set", "db": -6.0})).unwrap();
+    assert_eq!(clip(&s, named).unwrap().gain_db, -6.0);
+    assert_eq!(clip(&s, selected).unwrap().gain_db, before, "the selected clip is left alone");
+    let peak = s.execute("clip.audioPeak", json!({"clip": named.0})).unwrap();
+    let measured: Vec<_> = peak["clips"].as_array().unwrap().iter().map(|c| c["clip"].as_u64().unwrap()).collect();
+    assert_eq!(measured, [named.0]);
+    let project = s.project.clone();
+    for p in [json!({"clips": [987_654_321u64]}), json!({"clip": "1"}), json!({"clips": []}), json!({"clip": named.0, "clips": [selected.0]})] {
+        let mut gain = p.clone();
+        gain["mode"] = json!("set");
+        gain["db"] = json!(-12.0);
+        assert!(s.execute("clip.audioGain", gain).is_err(), "{p}");
+        assert!(s.execute("clip.audioPeak", p.clone()).is_err(), "{p}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&project, &s.project), "nothing was edited");
+}
+
 #[test]
 fn naming_nothing_usable_does_not_enable_a_command() {
     let mut s = demo();
