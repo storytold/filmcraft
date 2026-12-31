@@ -387,8 +387,11 @@ pub fn develop_with(raw: &RawImage, p: &Params, neutral: &V3, matrix: &M3, o: &P
     let norm = if active(&p.opcodes.list2, preview) {
         // OpcodeList2 works on the linear reference values, before the white balance
         let mut norm = normalise_with(raw, p, active_r, neutral, planes, false)?;
-        // what the sensor clipped, before an opcode moves it
-        let sensor: Vec<bool> = if recover { norm.iter().map(|&v| v >= 1.0).collect() } else { Vec::new() };
+        // What the sensor clipped, before an opcode scales it. Opcodes that replace samples (bad
+        // pixels, 4 and 5) or move them (warps, 1, 2 and 14) would leave the marks on the wrong
+        // ones: with any of them the samples are judged by what they hold after the list.
+        let marks = recover && !p.opcodes.list2.iter().any(|o| matches!(o.id, 1 | 2 | 4 | 5 | 14));
+        let sensor: Vec<bool> = if marks { norm.iter().map(|&v| v >= 1.0).collect() } else { Vec::new() };
         let mut img =
             opcode::Image { data: &mut norm, width: aw, height: ah, planes: spp, max: 1.0, mosaic: p.cfa.is_some(), allow_trim: false, origin: (0, 0) };
         opcode::apply(&p.opcodes.list2, &mut img, preview)?;

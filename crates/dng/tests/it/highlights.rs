@@ -104,3 +104,28 @@ fn recover_knows_what_the_sensor_clipped_after_an_opcode_lowered_it() {
     let p = at(&develop(&write(&px, &o), ProcessOptions { highlights: Highlights::Recover, apply_opcodes: true, ..Default::default() }), w / 2);
     assert!(neutral_within_2_percent(p) && (p[1] - 0.75).abs() < 0.01, "{p:?}");
 }
+
+#[test]
+fn recover_keeps_what_an_opcode_put_in_place_of_a_stuck_pixel() {
+    // a red light on an RGGB sensor, and one green sample stuck at white, named in FixBadPixelsList
+    let (w, h) = (16, 8);
+    let light: Vec<u16> = (0..w * h).map(|i| [3000u16, 400, 400, 200][(i / w % 2) * 2 + i % w % 2]).collect();
+    let mut stuck = light.clone();
+    stuck[4 * w + 5] = WHITE as u16;
+    // Bayer phase 0, one point (row 4, column 5), no rectangles
+    let data: Vec<u8> = [0u32, 1, 0, 4, 5].iter().flat_map(|v| v.to_be_bytes()).collect();
+    let list = filmcraft_dng::opcode::encode(&[(5, 0, data)]).unwrap();
+    let developed = |px: &[u16]| {
+        let o = Options {
+            width: w,
+            height: h,
+            bits: 12,
+            raw_tags: vec![(tags::WHITE_LEVEL, Value::Short(vec![WHITE as u16])), (tags::OPCODE_LIST_2, Value::Undefined(list.clone()))],
+            main_tags: vec![(tags::AS_SHOT_NEUTRAL, Value::rationals(&[0.5, 1.0, 0.5]))],
+            ..Default::default()
+        };
+        at(&develop(&write(px, &o), ProcessOptions { highlights: Highlights::Recover, apply_opcodes: true, ..Default::default() }), 5)
+    };
+    let (repaired, clean) = (developed(&stuck), developed(&light));
+    assert!(repaired.iter().zip(clean).all(|(a, b)| (a - b).abs() < 0.01), "{repaired:?} instead of {clean:?}");
+}
