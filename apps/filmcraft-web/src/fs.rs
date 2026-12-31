@@ -277,7 +277,9 @@ fn request(id: u32, c: u64) {
         let blob = fs.sources.get(&id)?.clone();
         // An uncached whole-file read can span hundreds of chunks. Limit network
         // concurrency. The deferred reader tries remaining chunks on the next pass.
-        if matches!(blob, Source::Remote(_)) && fs.inflight.len() >= 8 {
+        // Read-ahead must not erase an exhausted range before the first
+        // actual read can report it. A later read may then retry the range.
+        if matches!(blob, Source::Remote(_)) && (fs.inflight.len() >= 8 || fs.failed.contains_key(&(id, c))) {
             return None;
         }
         fs.failed.remove(&(id, c));

@@ -33,6 +33,18 @@ pub fn take_failure() -> bool {
     READ_FAILED.with(Cell::take)
 }
 
+/// Did this operation itself exhaust a read? Keep the flag visible to the enclosing
+/// export even when an earlier read of a different item had already set it.
+pub fn observe_failure<T>(read: impl FnOnce() -> T) -> (T, bool) {
+    let prior = take_failure();
+    let result = read();
+    let failed = READ_FAILED.with(Cell::get);
+    if prior {
+        mark_failed();
+    }
+    (result, failed)
+}
+
 /// Record that a read on this thread could not be served yet (its data is being fetched).
 pub fn mark() {
     AVAILABLE.with(|a| a.set(None));

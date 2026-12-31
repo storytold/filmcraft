@@ -541,3 +541,78 @@ fn max_threads_is_a_setting_of_the_json_interface() {
     assert_eq!(ExportSettings::default().max_threads, 0, "all cores unless asked");
     assert_eq!(serde_json::to_value(&s).unwrap()["maxThreads"], serde_json::json!(2));
 }
+
+struct Fetching(SharedSource, bool, std::sync::atomic::AtomicUsize);
+
+impl filmcraft_media::MediaSource for Fetching {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        if self.1 {
+            filmcraft_media::pending::mark();
+        }
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.1 && self.2.fetch_add(1, Ordering::Relaxed) == 1 {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Io("uncached range".into()));
+        }
+        self.0.audio(start, frames, rate)
+    }
+}
+
+fn retry_audio(frames: i64) {
+    let render = |defer: bool| {
+        let (mut p, seq, mut sources) = project();
+        let timeline = Arc::make_mut(&mut p).sequence_mut(seq).unwrap();
+        timeline.video_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
+        timeline.audio_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
+        if defer {
+            for source in sources.0.values_mut() {
+                *source = Arc::new(Fetching(source.clone(), false, Default::default()));
+            }
+        }
+        let s = ExportSettings { format: Format::Mjpeg, path: tmp(&format!("retry-audio-{frames}-{defer}.mov")), include_audio: true, ..Default::default() };
+        let prog = Progress::default();
+        let mut ex = Exporter::new(p, seq, &s, &prog).unwrap();
+        ex.set_batch(frames);
+        let mut retried = false;
+        for _ in 0..100 {
+            match ex.step(&sources, &prog).unwrap() {
+                Step::Pending => retried = true,
+                Step::Progress => {}
+                Step::Done(_) => {
+                    assert_eq!(retried, defer);
+                    return std::fs::read(&s.path).unwrap();
+                }
+            }
+        }
+        panic!("stuck on pending audio");
+    };
+    assert!(render(false) == render(true), "deferred group lost audio");
+}
+
+#[test]
+fn remote_reads_retry_the_final_audio_tail() {
+    retry_audio(24);
+}
+
+#[test]
+fn remote_reads_retry_all_audio_cuts_of_a_batch() {
+    retry_audio(48);
+}
+
+#[test]
+fn remote_reads_cannot_write_a_synchronous_export_with_missing_media() {
+    for (format, ext) in [(Format::Wav, "wav"), (Format::Gif, "gif")] {
+        let (p, seq, mut sources) = project();
+        for source in sources.0.values_mut() {
+            *source = Arc::new(Fetching(source.clone(), format == Format::Gif, std::sync::atomic::AtomicUsize::new(1)));
+        }
+        let settings = ExportSettings { format, path: tmp(&format!("deferred.{ext}")), include_audio: true, ..Default::default() };
+        let result = pool(2).install(|| export(&p, seq, &settings, &sources, &Progress::default()));
+        assert!(matches!(result,Err(ExportError::Io(ref message)) if message.contains("still loading")), "{ext} accepted pending media");
+    }
+}

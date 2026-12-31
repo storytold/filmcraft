@@ -39,11 +39,11 @@ pub(crate) fn export(
         progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
         progress.set_status(format!("Exporting audio ({})", settings.format.label()));
     }
-    crate::check_reads(|| a.measure(&s, sources, &cancelled))??;
+    crate::read_now(|| a.measure(&s, sources, &cancelled))??;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
     let mut out = Out::create(settings)?;
-    while let Some(planar) = crate::check_reads(|| a.pull(a.out.saturating_add(chunk), sources))? {
+    while let Some(planar) = crate::read_now(|| a.pull(a.out.saturating_add(chunk), sources))? {
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
