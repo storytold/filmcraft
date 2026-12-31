@@ -108,8 +108,45 @@ pub fn install(ctx: &Context, app_id: &str, services: HostServices, frame: Decis
         .app_id(app_id)
         .frame(frame);
     embed::install(ctx, spec, &UiFonts::new(&I18nScripts))?;
+    #[cfg(target_os = "linux")]
+    ctx.add_plugin(FullscreenCursor { backend, active: false });
     dialog_look(ctx);
     Ok(())
+}
+
+// If the desktop loses the cursor while the editor fills the screen, refresh the
+// selected system cursor once on entry or return, after the runtime has resolved painted tools.
+#[cfg(target_os = "linux")]
+struct FullscreenCursor {
+    backend: Backend,
+    active: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl egui::Plugin for FullscreenCursor {
+    fn debug_name(&self) -> &'static str {
+        "filmcraft.fullscreen_cursor"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx();
+        if ctx.viewport_id() != egui::ViewportId::ROOT || ctx.will_discard() {
+            return;
+        }
+        let active = ctx.input(|i| i.focused && i.viewport().fullscreen == Some(true) && i.pointer.hover_pos().is_some());
+        if std::mem::replace(&mut self.active, active) || !active {
+            return;
+        }
+        if ctx.output(|o| o.cursor_icon == egui::CursorIcon::None || o.cursor_image.is_some()) {
+            return;
+        }
+        // winit's X11 backend ignores a repeat of its cached visibility. A transition reapplies
+        // the selected icon. Wayland reapplies it directly.
+        if self.backend == Backend::X11 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+    }
 }
 
 /// Installs the runtime on the web page's context, with the files and clipboard of the browser.
@@ -460,6 +497,52 @@ pub fn app_style(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fullscreen_cursor_recovers_when_the_pointer_or_focus_returns() {
+        use egui::{CursorIcon, Event, RawInput, ViewportCommand, ViewportId};
+
+        for backend in [Backend::X11, Backend::Wayland] {
+            let ctx = Context::default();
+            ctx.add_plugin(FullscreenCursor { backend, active: false });
+            let pass = |fullscreen, focused, event, icon| {
+                let mut input = RawInput { focused, events: vec![event], ..Default::default() };
+                input.viewports.entry(ViewportId::ROOT).or_default().fullscreen = Some(fullscreen);
+                let output = ctx.run_ui(input, |ui| {
+                    // A first layout can request the arrow before the tool hides it on the shown pass.
+                    if ui.ctx().current_pass_index() == 0 {
+                        ui.ctx().request_discard("settle layout");
+                    } else {
+                        ui.ctx().set_cursor_icon(icon);
+                    }
+                });
+                assert_eq!(output.platform_output.cursor_icon, icon);
+                let mut visibility = Vec::new();
+                for command in &output.viewport_output[&ViewportId::ROOT].commands {
+                    if let ViewportCommand::CursorVisible(visible) = command {
+                        visibility.push(*visible);
+                    }
+                }
+                output.drop_without_applying_deltas();
+                visibility
+            };
+
+            let moved = || Event::PointerMoved(egui::pos2(20.0, 30.0));
+            let icon = CursorIcon::PointingHand;
+            let recover = if backend == Backend::X11 { vec![false, true] } else { vec![true] };
+            assert!(pass(false, true, moved(), icon).is_empty());
+            assert_eq!(pass(true, true, moved(), icon), recover);
+            assert!(pass(true, true, moved(), icon).is_empty());
+            assert!(pass(true, true, Event::PointerGone, icon).is_empty());
+            assert_eq!(pass(true, true, moved(), icon), recover);
+            assert!(pass(true, false, Event::WindowFocused(false), icon).is_empty());
+            assert_eq!(pass(true, true, moved(), icon), recover);
+            assert!(pass(true, true, Event::PointerGone, icon).is_empty());
+            assert!(pass(true, true, moved(), CursorIcon::None).is_empty());
+            assert!(pass(true, true, moved(), icon).is_empty(), "the changed icon already restores the system cursor");
+        }
+    }
 
     /// The Font pickers list the craft-fonts families (AutoCraft review of #5581: `start_font_catalog` added only the
     /// bundled faces, so a family titles draw with was missing from every picker), each once, and titles draw them.
