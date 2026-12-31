@@ -338,7 +338,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   and VideoToolbox converts them to 4:2:0, so the encode thread only copies: converting on the CPU
   there competed with the render of the next frames for the thread pool and cost more than the
   hardware encode (20 ms a 1080p frame). A VideoToolbox that refuses RGB input on the first picture
-  gets the CPU's conversion into NV12 instead, and the export goes on.
+  gets the CPU's conversion into NV12 instead, and the export goes on. In MP4 and MOV the sample entry carries the
+  BT.709 `colr` box the software encoders write, H.265 is `hvc1`, and groups of pictures are closed.
 - **Compositor.** `render` is the reference for monitors, thumbnails and export. `render::plan`
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
