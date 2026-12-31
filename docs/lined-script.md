@@ -6,7 +6,7 @@ Open **Window → Lined Script**. The built-in **Help** tab is a practice script
 
 ## Open and organize scripts
 
-- Choose **Import** to open a UTF-8 plain-text screenplay. Each hard line break becomes a script row. Five empty rows above the text leave room for setup thumbnails. Long rows wrap when the panel narrows and keep their marks.
+- Choose **Import Text…** to open a UTF-8 plain-text screenplay (`.txt`) or a simple Markdown social-media script (`.md` / `.markdown`). Each hard line break becomes a script row. Five empty rows above the text leave room for setup thumbnails. Long rows wrap when the panel narrows and keep their marks.
 - Choose **Blank** to type or paste a script. Edit mode turns on and the caret starts on row 5, below four empty rows. With Edit on, press **F2** on a focused row to edit its text.
 - Double-click a script in **Project** to open its tab. Drag tabs to reorder them. With a tab focused, use Left or Right to switch tabs and Shift+Left or Shift+Right to move the tab. Escape cancels a drag. FilmCraft remembers the tabs, their order and the active script when you save the project.
 - Click the **×** beside the active tab’s name to close it. You can reopen the script from Project. Help returns when the last script closes, or you can choose **? → Show Help script** at any time.
@@ -65,3 +65,77 @@ Shortening a candle hides annotations outside its coverage. Extend it again to r
 To delete a whole script, select it in **Project** and press Delete or choose **Clear** from its context menu. Use **Edit → Undo** to recover it while the deletion is in the project history. The built-in Help tab can be closed and reopened from **?**.
 
 If a candle’s source goes offline or is deleted, drop the replacement clip on its candle or thumbnail, or choose **Rebind to Selected Project Clip**. FilmCraft uses source identity or a footage fingerprint to reconnect matching candles across scripts. Review the replacement if it changes the footage or excludes existing marks.
+
+
+## Social Media Script
+
+**Window ▸ Workspaces ▸ Social Media Script** (`window.workspace.socialmediascript`) is a built-in
+script-led layout for talking-head and short-form videos: the **Script** panel is on the left,
+**Program** and **Source** beside it, **Project** / **Media Browser** and **Text** (Transcript,
+Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the right, with the
+**Timeline**, **Tools** and meters below. It uses the same Script panel and document as Lined Script.
+
+- Turn **Social media** on in the script toolbar (`script.mode`, engine command
+  `script.setMode {item, mode: "lined"|"socialMedia"}`) to show a line's **role** where Lined Script
+  shows its Scene label. The role is free text (up to 64 bytes), shown before the line and editable
+  by double-clicking it. The toolbar selector (`script.role`) applies the presets **Hook**, **Intro**,
+  **Chapter**, **Key point**, **B-roll**, **CTA**, **Outro** or **No role** to the selected rows
+  (`script.setRole {item, line, endLine?, role}`).
+- **Import Text…** with a `.md` / `.markdown` file (or `script.importText {name, text, format:
+  "markdown"}`) parses simple Markdown: `#` headings become **Chapter**, `- ` / `* ` bullets
+  **B-roll**, `> ` quotes **Key point**, an explicit `[Hook] …` or other `[Role]` prefix sets that
+  role, and the document opens in Social Media mode. Plain `.txt` import stays in Lined mode until
+  switched.
+- **Target durations (pacing):** each line can carry its own target in seconds
+  (`script.setLineDuration {item, line, endLine?, seconds}`; `null` clears the override). A role can
+  carry a default (`script.setPacing {item, roleSeconds: {role: seconds|null}}`), and the document
+  has a default line duration (`script.setPacing {item, defaultSeconds}`; five seconds initially).
+  The resolved line duration is the line override, else its role duration, else the default. The
+  toolbar shows the selected line's **Target duration** (`script.lineDuration`, with **Use pacing
+  default** to clear an override), the selected role's **Role target** (`script.roleDuration`), the
+  estimated total runtime (`script.runtime`) and **Default line duration** in Script settings
+  (`script.settings.defaultDuration`).
+- **Create markers** (`script.createMarkers {item, sequence?, secondsPerLine?}`) adds one timeline
+  marker per non-empty line to the active or named sequence in one undo step, named from the role
+  and line text. Each marker starts where the previous one ends and spans its line's target
+  duration; `secondsPerLine` (0.1–3600) optionally overrides the pacing with one uniform duration.
+- **Create captions** (`script.createCaptions {item, sequence?, track?, format?, name?, replace?,
+  secondsPerLine?}`) creates or reuses the **Script Captions** caption track (name configurable)
+  and inserts one caption per non-empty line at the same cumulative target timings, snapped to the
+  sequence frame rate. Re-running replaces that track's captions by default (`replace: false`
+  appends instead); target a specific track by id or `"C1"`/name; one undo step.
+- **Create text clips** (`script.createClips {item, secondsPerLine?}`) places one wrapped text
+  graphic clip per non-empty line on the active sequence at the cumulative target timings and
+  durations (one undo step, all created clips selected, up to 1000 clips per run). It creates text
+  graphics, not media or B-roll clips.
+- **Sync generated** (`script.syncGenerated {item}`) updates the captions and text clips already
+  generated from the script in place on the active sequence, in one undo step. Existing captions
+  and clips keep their IDs and are retimed and retexted to follow line edits, inserted/deleted
+  lines and target-duration changes; new lines get new captions/clips, removed lines lose theirs,
+  and the response reports `updated`/`added`/`removed` counts per output (`captions`, `clips`;
+  `clips.ids` lists newly created clips). Caption settings/speakers and text graphic design (box,
+  size, effects, other layers, character styles) are preserved, while linked text and timing are
+  replaced from the script. Captions or clips created manually (without a script link) are never
+  changed. Sync refuses when the active sequence has no generated outputs for the script, when a
+  track holding generated outputs is locked, or when retiming would overlap another item on that
+  track (nothing is changed then). The toolbar button **Sync generated** (`script.syncGenerated`)
+  runs it and reports the counts in the status bar.
+- **Teleprompter:** the Script toolbar's **Teleprompter** button (`script.teleprompter.open`) fills
+  the Script panel with large script lines, the current line highlighted and scrolled into view.
+  The target timer (`script.teleprompter.clock`) counts elapsed time against the script's target
+  runtime; while playing, auto-follow advances the highlighted line at its target timing. The
+  **Previous line** / **Next line** controls step the reading position manually and show the pacing
+  alert (`script.teleprompter.gap`) as **Ahead of target**, **Behind target**, **On target** or
+  **Over target** with the gap in seconds; **Follow target** resyncs to the clock. **Start/Pause**,
+  **Reset**, **Fullscreen** (maximizes the Script panel) and **Close teleprompter** are available by
+  keyboard and automation. `script.teleprompter {open?, play?, reset?, next?, prev?, follow?,
+  fullscreen?}` controls it headlessly and returns the current `open`, `playing`, `elapsedSeconds`,
+  `totalSeconds`, `line`, `lines`, `followTarget`, `fullscreen`, `pace` and `gapSeconds` state.
+- Existing takes, candles, marks, search, selection and copy/paste remain available in either mode.
+- Limits: roles are plain text (no retention or scheduling targets); target durations are planning
+  estimates, not measured speech timing; generated clips are text graphics rather than spoken-audio
+  or media clips, and captions follow script text without automatic speech alignment. Sync updates
+  text and target timing only: manual edits to the text or timing of generated outputs are replaced,
+  and generated clips stay separate graphics rather than linked media or B-roll. The
+  teleprompter has no microphone/speech tracking, mirror mode or separate second-display window;
+  pacing gaps come from manual line stepping or running past the target runtime.

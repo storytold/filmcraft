@@ -506,6 +506,9 @@ pub struct GraphicMeta {
     /// The graphics template this graphic was made from, with its editable properties.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<crate::gtemplate::TemplateLink>,
+    /// When generated from a script line, the script item and line it follows for syncing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<crate::ScriptClipLink>,
 }
 
 fn is_roll_off(r: &Roll) -> bool {

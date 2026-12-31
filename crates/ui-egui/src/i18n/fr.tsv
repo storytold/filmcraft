@@ -3826,6 +3826,10 @@
 	No screen picture yet: allow Screen Recording in System Settings.	Pas encore d'image : autorisez l'enregistrement de l'écran dans Réglages Système.
 	Preparing the preview…	Préparation de l'aperçu…
 	Resolution	Résolution
+	Sync generated	Synchroniser les éléments générés
+	Update captions and text clips generated from this script in place; manual edits to timing and text are replaced	Mettre à jour sur place les sous-titres et clips texte générés depuis ce script ; les retouches manuelles du timing et du texte sont remplacées
+	Open a timeline sequence first	Ouvrir d'abord une séquence sur la timeline
+	Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Sorties du script synchronisées : sous-titres {captions_updated} mis à jour, {captions_added} ajoutés, {captions_removed} supprimés ; clips texte {clips_updated} mis à jour, {clips_added} ajoutés, {clips_removed} supprimés
 	Recording	Enregistrement
 	Paused	En pause
 	Starting in {seconds}…	Démarrage dans {seconds}…

@@ -98,6 +98,28 @@ fn the_lined_script_workspace_opens_its_layout_and_comes_back_after_a_restart() 
 }
 
 #[test]
+fn the_social_media_script_workspace_opens_its_script_led_layout_and_restores() {
+    let data = data_dir("social-media-script");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.socialmediascript", json!({}));
+    assert_eq!(d.workspace(), "Social Media Script");
+    assert!(d.shows(PanelKind::Script), "the script panel leads the workspace");
+    assert!(d.shows(PanelKind::Program) && d.shows(PanelKind::Source), "the monitors sit beside the script");
+    assert!(d.shows(PanelKind::Project) && d.shows(PanelKind::Text), "media and Text/Captions tools are at hand");
+    assert!(d.shows(PanelKind::EssentialGraphics) && d.shows(PanelKind::AudioMeters), "text graphics and audio meters are docked");
+    assert!(d.shows(PanelKind::Timeline), "the timeline stays below");
+    d.frames(2);
+    let menu = d.ok("ui.menu.list", json!({}));
+    let row = menu.as_array().unwrap().iter().find(|row| row["id"] == json!("window.workspace.socialmediascript")).expect("Social Media Script workspace row");
+    assert_eq!((&row["label"], &row["checked"]), (&json!("Social Media Script"), &json!(true)), "{row}");
+    d.app().remember_layout();
+    drop(d);
+    let mut reopened = Driver::launch(&data);
+    assert_eq!(reopened.workspace(), "Social Media Script", "a project closed in Social Media Script reopens in it");
+    assert!(reopened.shows(PanelKind::Script));
+}
+
+#[test]
 fn a_custom_workspace_named_script_stays_the_users_own() {
     // While the built-in was retired, an editor could save their own workspace named Script
     let data = data_dir("custom-script");
@@ -214,6 +236,7 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Lined Script",
             "Quick Edit",
             "Review",
+            "Social Media Script",
             "Vertical",
             "Reset to Saved Layout",
             "Save Changes to this Workspace",

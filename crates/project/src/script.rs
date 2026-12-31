@@ -122,6 +122,41 @@ script_id!(ScriptSlateId);
 script_id!(ScriptTakeId);
 script_id!(ScriptMarkId);
 
+/// Link from generated output (a caption or text graphic clip) back to its script item and line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptClipLink {
+    pub script: ItemId,
+    pub line: ScriptLineId,
+}
+
+/// How a script row is labelled and used: a lined screenplay with setups, takes and candles, or a
+/// social-media script with editable roles (Hook, Chapter, Key point, B-roll, CTA…).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScriptMode {
+    #[default]
+    Lined,
+    SocialMedia,
+}
+
+impl ScriptMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lined => "lined",
+            Self::SocialMedia => "socialMedia",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
+            "lined" | "linedscript" | "screenplay" => Some(Self::Lined),
+            "socialmedia" | "socialmediascript" | "social" => Some(Self::SocialMedia),
+            _ => None,
+        }
+    }
+}
+
 /// Screenplay formatting attached to a logical row, independent of its production labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScriptElement {
@@ -153,6 +188,13 @@ pub struct ScriptLine {
     pub scene: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// The line's role in a social-media script (`Hook`, `Chapter`, `Key point`, `B-roll`, `CTA`…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Target speaking/on-screen duration of this line in seconds; `None` inherits the role or
+    /// document default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_seconds: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,11 +252,71 @@ pub struct ScriptSlate {
     pub takes: Vec<ScriptTake>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A leading `[Role]` on a Markdown/plain script row, with the rest of the row after it.
+fn markdown_role_prefix(content: &str) -> Option<(String, &str)> {
+    let rest = content.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let role = ScriptDocument::clean_role(Some(&rest[..end])).ok().flatten()?;
+    Some((role, rest[end + 1..].trim_start()))
+}
+
+/// One row of a simple Markdown/text social-media script: its role and line text.
+fn markdown_row(content: &str) -> (Option<String>, &str) {
+    if let Some((role, text)) = markdown_role_prefix(content) {
+        return (Some(role), text);
+    }
+    if content.starts_with('#') {
+        return (Some("Chapter".to_owned()), content.trim_start_matches('#').trim_start());
+    }
+    if let Some(text) = content.strip_prefix("- ").or_else(|| content.strip_prefix("* ")) {
+        return (Some("B-roll".to_owned()), text.trim());
+    }
+    if let Some(text) = content.strip_prefix("> ") {
+        return (Some("Key point".to_owned()), text.trim());
+    }
+    (None, content)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScriptDocument {
     pub next_id: u64,
     pub lines: Vec<ScriptLine>,
     pub slates: Vec<ScriptSlate>,
+    #[serde(default, skip_serializing_if = "ScriptMode::is_lined")]
+    pub mode: ScriptMode,
+    /// Default target duration of a script line in seconds when neither the line nor its role sets one.
+    #[serde(default = "default_target_seconds", skip_serializing_if = "is_default_target_seconds")]
+    pub default_duration_seconds: f64,
+    /// Target duration in seconds for each role (`Hook`, `Chapter`, `B-roll`…).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_durations: BTreeMap<String, f64>,
+}
+
+impl Default for ScriptDocument {
+    fn default() -> Self {
+        Self {
+            next_id: 0,
+            lines: Vec::new(),
+            slates: Vec::new(),
+            mode: ScriptMode::Lined,
+            default_duration_seconds: default_target_seconds(),
+            role_durations: BTreeMap::new(),
+        }
+    }
+}
+
+fn default_target_seconds() -> f64 {
+    5.0
+}
+
+fn is_default_target_seconds(seconds: &f64) -> bool {
+    (*seconds - default_target_seconds()).abs() < 1e-9
+}
+
+impl ScriptMode {
+    fn is_lined(&self) -> bool {
+        *self == ScriptMode::Lined
+    }
 }
 
 impl ScriptDocument {
@@ -230,9 +332,43 @@ impl ScriptDocument {
     pub const MAX_THUMBNAIL_X: f32 = 10_000.0;
     pub const MAX_TAKES: usize = 50_000;
     pub const MAX_ANNOTATIONS: usize = 200_000;
+    /// Maximum byte length of a script line role.
+    pub const MAX_ROLE_BYTES: usize = 64;
 
     pub fn new() -> Self {
         Self { next_id: 1, ..Self::default() }
+    }
+
+    /// Validate a target duration in seconds: finite, between 0.1 and 3600.
+    pub fn clean_seconds(seconds: f64) -> Result<f64, &'static str> {
+        if !seconds.is_finite() || !(0.1..=3600.0).contains(&seconds) {
+            return Err("a target duration must be between 0.1 and 3600 seconds");
+        }
+        Ok(seconds)
+    }
+
+    /// The resolved target duration of `line` in seconds: its own override, else its role's
+    /// duration, else the document default.
+    pub fn line_seconds(&self, line: &ScriptLine) -> f64 {
+        line.target_seconds.or_else(|| line.role.as_deref().and_then(|role| self.role_durations.get(role).copied())).unwrap_or(self.default_duration_seconds)
+    }
+
+    /// Sum of the resolved target durations of all non-empty lines in seconds.
+    pub fn total_seconds(&self) -> f64 {
+        self.lines.iter().filter(|line| !line.text.trim().is_empty()).map(|line| self.line_seconds(line)).sum()
+    }
+
+    /// Trim `role`, turn an empty role into `None`, and refuse one that is too long or holds control
+    /// characters.
+    pub fn clean_role(role: Option<&str>) -> Result<Option<String>, &'static str> {
+        let Some(role) = role.map(str::trim).filter(|role| !role.is_empty()) else { return Ok(None) };
+        if role.len() > Self::MAX_ROLE_BYTES {
+            return Err("a script line role exceeds the 64-byte limit");
+        }
+        if role.chars().any(char::is_control) {
+            return Err("a script line role contains a control character");
+        }
+        Ok(Some(role.to_owned()))
     }
 
     /// Import logical lines without changing indentation, blank rows or repeated dialogue.
@@ -258,7 +394,39 @@ impl ScriptDocument {
             if content.len() > Self::MAX_LINE_BYTES {
                 return Err("a script line exceeds the 16 KiB limit");
             }
-            doc.lines.push(ScriptLine { id, text: content.to_owned(), element: None, scene: None, page: None });
+            doc.lines.push(ScriptLine { id, text: content.to_owned(), element: None, scene: None, page: None, role: None, target_seconds: None });
+        }
+        Ok(doc)
+    }
+
+    /// Import a simple Markdown/text social-media script. `#` headings become `Chapter` lines,
+    /// `- ` / `* ` bullets become `B-roll` lines, `> ` quotes become `Key point` lines, and an
+    /// explicit `[Hook] …`, `[B-roll] …` or other `[Role]` prefix sets that line's role. The
+    /// document opens in [`ScriptMode::SocialMedia`].
+    pub fn from_markdown(text: &str) -> Result<Self, &'static str> {
+        if text.len() > Self::MAX_TEXT_BYTES {
+            return Err("script text exceeds the 4 MiB limit");
+        }
+        let mut doc = Self::new();
+        doc.mode = ScriptMode::SocialMedia;
+        if text.is_empty() {
+            return Ok(doc);
+        }
+        let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for row in body.split_terminator('\n') {
+            if doc.lines.len() >= Self::MAX_LINES {
+                return Err("script text exceeds the 50,000-line limit");
+            }
+            if row.len() > Self::MAX_LINE_BYTES.saturating_add(1) {
+                return Err("a script line exceeds the 16 KiB limit");
+            }
+            let content = row.strip_suffix('\r').unwrap_or(row).trim();
+            if content.len() > Self::MAX_LINE_BYTES {
+                return Err("a script line exceeds the 16 KiB limit");
+            }
+            let id = ScriptLineId(doc.alloc_id()?);
+            let (role, line_text) = markdown_row(content);
+            doc.lines.push(ScriptLine { id, text: line_text.to_owned(), element: None, scene: None, page: None, role, target_seconds: None });
         }
         Ok(doc)
     }
@@ -309,7 +477,21 @@ impl ScriptDocument {
             if row.text.len() > Self::MAX_LINE_BYTES || row.scene.as_ref().is_some_and(|s| s.len() > 256) || row.page.as_ref().is_some_and(|s| s.len() > 256) {
                 return Err("script line or Scene/Page label exceeds its size limit".into());
             }
+            if Self::clean_role(row.role.as_deref()).is_err() || row.role.as_deref().is_some_and(|role| role != role.trim()) {
+                return Err("script line role exceeds its size limit or is invalid".into());
+            }
+            if row.target_seconds.is_some_and(|seconds| Self::clean_seconds(seconds).is_err()) {
+                return Err("script line target duration must be between 0.1 and 3600 seconds".into());
+            }
             positions.insert(row.id, index);
+        }
+        if Self::clean_seconds(self.default_duration_seconds).is_err() {
+            return Err("script default target duration must be between 0.1 and 3600 seconds".into());
+        }
+        for (role, seconds) in &self.role_durations {
+            if Self::clean_role(Some(role)) != Ok(Some(role.clone())) || Self::clean_seconds(*seconds).is_err() {
+                return Err("script role duration has an invalid role or duration".into());
+            }
         }
         let mut take_count = 0usize;
         let mut annotation_count = 0usize;
@@ -500,6 +682,53 @@ mod tests {
         assert_eq!(doc.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [" A", "", "A"]);
         assert_eq!(doc.lines.iter().map(|l| l.id.0).collect::<Vec<_>>(), [1, 2, 3]);
         assert!(ScriptDocument::from_text(&"x".repeat(ScriptDocument::MAX_LINE_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn markdown_import_marks_social_media_mode_and_roles() {
+        let doc = ScriptDocument::from_markdown("# Intro\n[Hook] Start strong\n- Show B-roll\n> Key idea\n[Custom Role] Hello\nPlain").unwrap();
+        assert_eq!(doc.mode, ScriptMode::SocialMedia);
+        let rows: Vec<_> = doc.lines.iter().map(|line| (line.role.as_deref(), line.text.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                (Some("Chapter"), "Intro"),
+                (Some("Hook"), "Start strong"),
+                (Some("B-roll"), "Show B-roll"),
+                (Some("Key point"), "Key idea"),
+                (Some("Custom Role"), "Hello"),
+                (None, "Plain"),
+            ]
+        );
+        assert!(doc.validate().is_ok());
+        assert!(ScriptDocument::clean_role(Some(&"x".repeat(ScriptDocument::MAX_ROLE_BYTES + 1))).is_err());
+        let mut damaged = doc.clone();
+        damaged.lines[0].role = Some("bad\nrole".into());
+        assert!(damaged.validate().is_err());
+        assert_eq!(ScriptDocument::from_text("Line").unwrap().mode, ScriptMode::Lined, "plain import stays lined");
+    }
+
+    #[test]
+    fn script_pacing_resolves_line_role_and_default_seconds() {
+        let mut doc = ScriptDocument::from_markdown("[Hook] Open\n# Chapter\n- B-roll\nPlain").unwrap();
+        assert!((doc.total_seconds() - 20.0).abs() < 1e-9, "four lines of five seconds");
+        doc.default_duration_seconds = 4.0;
+        assert!((doc.total_seconds() - 16.0).abs() < 1e-9);
+        doc.role_durations.insert("Hook".into(), 2.0);
+        assert_eq!(doc.line_seconds(&doc.lines[0]), 2.0);
+        assert!((doc.total_seconds() - 14.0).abs() < 1e-9);
+        doc.lines[3].target_seconds = Some(1.5);
+        assert_eq!(doc.line_seconds(&doc.lines[3]), 1.5);
+        assert!((doc.total_seconds() - 11.5).abs() < 1e-9);
+        assert!(doc.validate().is_ok());
+        doc.lines[3].target_seconds = Some(0.0);
+        assert!(doc.validate().is_err(), "a zero line target is refused");
+        doc.lines[3].target_seconds = None;
+        doc.default_duration_seconds = f64::NAN;
+        assert!(doc.validate().is_err());
+        doc.default_duration_seconds = 5.0;
+        doc.role_durations.insert("bad\nrole".into(), 2.0);
+        assert!(doc.validate().is_err());
     }
 
     #[test]

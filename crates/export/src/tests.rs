@@ -386,6 +386,7 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
         speaker: None,
         cue_id: None,
         settings: String::new(),
+        script: None,
     });
     let q = p.sequence_mut(seq).unwrap();
     q.video_tracks[0].items.push(v);

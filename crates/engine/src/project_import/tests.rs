@@ -154,6 +154,7 @@ fn importing_a_project_remaps_the_editable_relationships_between_sequences_and_a
         speaker: None,
         cue_id: None,
         settings: String::new(),
+        script: None,
     });
     let submix = TrackId(source.alloc_id());
     let q = source.sequence_mut(inner).unwrap();

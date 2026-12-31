@@ -193,7 +193,7 @@ pub fn display_name(name: &str) -> &str {
     filmcraft_engine::shortcuts::panel_label(name)
 }
 
-pub const WORKSPACES: [&str; 13] = [
+pub const WORKSPACES: [&str; 14] = [
     "Editing",
     "Assembly",
     "Color",
@@ -201,6 +201,7 @@ pub const WORKSPACES: [&str; 13] = [
     "Audio",
     "Captions and Graphics",
     "Lined Script",
+    "Social Media Script",
     "Vertical",
     "Quick Edit",
     "Capture",
@@ -912,6 +913,18 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         "Lined Script" => vsplit(
             Ratio(0.76),
             hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
+            bottom_editing(),
+        ),
+        // Social Media Script: a script-led layout for short-form and talking-head videos: the script
+        // and its roles on the left, the monitors beside it, media and Text/Captions tools on the right,
+        // and the timeline with Tools and meters below.
+        "Social Media Script" => vsplit(
+            Ratio(0.7),
+            hsplit(
+                Ratio(0.48),
+                tabs(&[Script], 0),
+                hsplit(Ratio(0.56), tabs(&[Program, Source], 0), vsplit(Ratio(0.52), tabs(&[Project, MediaBrowser], 0), tabs(&[Text, EssentialGraphics], 0))),
+            ),
             bottom_editing(),
         ),
         // Vertical (9:16 editing, #1822): the Program monitor runs the full height on the right, beside

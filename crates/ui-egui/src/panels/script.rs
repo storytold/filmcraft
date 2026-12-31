@@ -9,7 +9,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::style::TypeRole;
 use egui::Rect;
-use filmcraft_project::{ItemId, ItemKind, ScriptColor, ScriptDocument, ScriptLine, ScriptTake};
+use filmcraft_project::{ItemId, ItemKind, ScriptColor, ScriptDocument, ScriptLine, ScriptMode, ScriptTake};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,12 +38,18 @@ mod practice;
 mod recovery;
 mod selection;
 mod tabs;
+mod teleprompter;
 mod toolbar;
 
 pub(crate) use playback::{active_screening, toggle_screening};
 use practice::document;
 pub(crate) use practice::{Practice, close_example, example_monitor, example_visible, execute, history_enabled, visible_source, with_example_monitor};
 pub(crate) use tabs::activate as activate_tab;
+
+/// Control the Script panel's teleprompter from the automation interface.
+pub(crate) fn teleprompter_command(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String> {
+    teleprompter::command(app, p)
+}
 
 use selection::{current_line, select_line, selected_range, take_by_id};
 
@@ -155,6 +161,12 @@ pub struct ScriptUi {
     /// The take's Play or Record pass in Source, while it runs.
     #[serde(skip)]
     screening: Option<playback::Screening>,
+    /// The teleprompter view fills the Script panel.
+    #[serde(default)]
+    pub teleprompter: bool,
+    /// Teleprompter timer, line and pacing state; never saved.
+    #[serde(skip)]
+    prompter: teleprompter::TeleprompterState,
 }
 
 #[derive(Clone, Debug)]
@@ -480,6 +492,10 @@ fn finish_script_fields(app: &mut FilmcraftApp) -> bool {
         }
         if let Some(line) = state.edit_scene.or(state.edit_page) {
             let row = doc.lines.iter().find(|row| row.id.0 == line)?;
+            if state.edit_scene.is_some() && doc.mode == ScriptMode::SocialMedia {
+                let role = (!state.scene_text.trim().is_empty()).then_some(state.scene_text.trim());
+                return (role != row.role.as_deref()).then(|| ("script.setRole", json!({"item": item, "line": line, "role": role})));
+            }
             let label = if state.edit_scene.is_some() { state.scene_text.trim() } else { state.page_text.trim() };
             let label = (!label.is_empty()).then_some(label);
             let (scene, page) = if state.edit_scene.is_some() { (label, row.page.as_deref()) } else { (row.scene.as_deref(), label) };
@@ -536,7 +552,21 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
     for action in actions {
         match action {
             Action::Command(id, params) => {
-                let _ = command(app, id, params);
+                let value = command(app, id, params);
+                if id == "script.syncGenerated"
+                    && let Some(value) = value
+                {
+                    let count = |section: &str, key: &str| value[section][key].as_u64().unwrap_or(0);
+                    app.ui.status = tlf!(
+                        "Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed",
+                        captions_updated = count("captions", "updated"),
+                        captions_added = count("captions", "added"),
+                        captions_removed = count("captions", "removed"),
+                        clips_updated = count("clips", "updated"),
+                        clips_added = count("clips", "added"),
+                        clips_removed = count("clips", "removed"),
+                    );
+                }
             }
             Action::Create => {
                 if let Some(value) = command(app, "script.create", json!({"name": tl!("Untitled Script")})) {
@@ -691,7 +721,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
 }
 
 fn import_text(app: &mut FilmcraftApp) {
-    app.pick_ui_file_dialog(FileDialog::open_file(tl!("Plain-text script"), &["txt"]), |app, paths| {
+    app.pick_ui_file_dialog(FileDialog::open_file(tl!("Script text"), &["txt", "md", "markdown"]), |app, paths| {
         let Some(path) = paths.into_iter().next() else { return };
         let file = std::path::Path::new(&path);
         let size = match app.session.services.file_size(&path) {
@@ -724,13 +754,15 @@ fn import_text(app: &mut FilmcraftApp) {
             }
         };
         let name = file.file_stem().and_then(std::ffi::OsStr::to_str).filter(|name| !name.is_empty()).unwrap_or(tl!("Untitled Script"));
+        let markdown = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"));
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         if body.len() + IMPORT_LEADING_LINES.len() > ScriptDocument::MAX_TEXT_BYTES {
             app.ui.status = tl!("Script text needs room for five leading setup lines").into();
             return;
         }
         let padded_text = format!("{IMPORT_LEADING_LINES}{body}");
-        if let Some(value) = command(app, "script.importText", json!({"name": name, "text": padded_text})) {
+        let format = if markdown { "markdown" } else { "plain" };
+        if let Some(value) = command(app, "script.importText", json!({"name": name, "text": padded_text, "format": format})) {
             tabs::activate(app, value["item"].as_u64());
         }
     });
@@ -771,6 +803,19 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     app.ui.script.shown_pass = ui.ctx().cumulative_pass_nr();
     tabs::reconcile(app);
     app.ui.script.screening = active_screening(app);
+    if app.ui.script.teleprompter {
+        match document(app) {
+            Some(doc) => {
+                note_shown(&mut app.ui.script, Some(&doc));
+                teleprompter::show(app, ui, &doc, rect);
+            }
+            None => {
+                app.ui.script.teleprompter = false;
+                getting_started(ui);
+            }
+        }
+        return;
+    }
     let mut actions = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Stack::new().fill().show(&mut child, |ui, _| {

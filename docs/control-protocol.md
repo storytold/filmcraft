@@ -174,6 +174,38 @@ x?, y?, factor?, duration?}` and `capture.cursor.zoom.remove {clip?, at}`; `clip
 Timeline selection, then the last capture clip, and times are clip-local seconds.
 See [capture.md](capture.md).
 
+**Scripts.** `script.importText {name, text, format: "plain"|"markdown"?, bin?}` imports text;
+Markdown parses simple `#` chapters, `- `/`* ` B-roll bullets, `> ` key points and `[Role] …` prefixes
+and opens the document in Social Media mode. `script.setMode {item, mode: "lined"|"socialMedia"}`
+switches between lined screenplays and social-media role scripts; `script.setRole {item, line,
+endLine?, role: str|null}` sets or clears roles on a row range. Target durations: `script.setPacing
+{item, defaultSeconds?, roleSeconds?: {role: seconds|null}}` sets the document default (5 s unless
+changed) and per-role durations; `script.setLineDuration {item, line, endLine?, seconds: f|null}`
+sets or clears a line's own override. A line resolves to its override, else its role duration, else
+the document default; `script.inspect` returns these fields in `document`. `script.createMarkers
+{item, sequence?, secondsPerLine?}` creates one timeline marker per non-empty script line (named
+from the role and line, starting where the previous line ends and spanning that line's target
+duration; `secondsPerLine` overrides pacing with one uniform duration) in one undo step, returning
+`markers` and `totalSeconds`. `script.createCaptions {item, sequence?, track?: id|name,
+format?, name?, replace?: bool, secondsPerLine?}` creates or reuses the **Script Captions** caption
+track and inserts one frame-snapped caption per non-empty line at the cumulative target timings
+(`replace` defaults to true, one undo step). `script.createClips {item, secondsPerLine?}` places
+one wrapped text graphic clip per non-empty line on the active sequence at those timings and
+durations (one undo step, up to 1000 clips). Generated captions and text clips carry a link to
+their script item and line; `script.syncGenerated {item}` updates them in place on the active
+sequence in one undo step after line, order or target-duration changes: existing outputs keep
+their IDs and caption settings/graphic design, new lines get new outputs, removed lines lose
+theirs, and manual outputs are untouched. It returns `{sequence, captions: {updated, added,
+removed}, clips: {updated, added, removed, ids?}, totalSeconds}` and refuses when nothing was
+generated from the script, a generated track is locked or retimed outputs would overlap.
+`script.teleprompter {open?, play?, reset?, next?,
+prev?, follow?, fullscreen?}` opens/closes the Script panel's teleprompter, starts or pauses its
+target timer, resets it, steps lines manually, resumes target following or toggles Script-panel
+maximize, and returns `{open, playing, elapsedSeconds, totalSeconds, line, lines, followTarget,
+fullscreen, pace, gapSeconds}` (`pace`: `onTarget`, `ahead`, `behind`, `overTarget`). With no
+parameters it only reads the state. Workspace `window.workspace.socialmediascript` opens the
+built-in **Social Media Script** layout.
+
 **Timeline thumbnails.** `ui.set {timeline: {thumbnails}}` sets the Timeline wrench menu's Show Video
 Thumbnails: `off`, `head`, `headAndTail` or `continuous`. `showOverview` turns the Timeline overview
 band (`timeline.overview`) off or on: it is part of the Quick Edit workspace only, shown there by

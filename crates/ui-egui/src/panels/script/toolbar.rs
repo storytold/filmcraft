@@ -23,8 +23,8 @@ use craft::ui::value_drag::Slider;
 
 use super::{
     Action, Arc, CANDLE_DISTANCE, FilmcraftApp, ItemId, MAX_CANDLE_W, MAX_ROW_SPACING, MAX_THUMB_W, MIN_CANDLE_W, MIN_THUMB_W, ScriptColor, ScriptDocument,
-    ScriptLine, ScriptUi, candle_color_params, candle_distance, candle_width, current_line, guide, json, row_spacing, script_color, search_matches,
-    select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
+    ScriptLine, ScriptMode, ScriptUi, candle_color_params, candle_distance, candle_width, current_line, guide, json, row_spacing, script_color, search_matches,
+    select_line, select_source_match, selected_range, selected_take_lines, source_matches, take_by_id, thumbnail_width,
 };
 
 /// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
@@ -53,27 +53,49 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
         // The chooser leaves the old document's pending edits behind, as production's does; a tab switch commits them.
         super::tabs::activate(app, Some(item));
     }
-    settings(app, ui);
+    settings(app, ui, doc.map(|doc| doc.as_ref()));
     if Button::new(tl!("New")).automation_key("script.new").show(ui).clicked() {
         actions.push(Action::Create);
     }
-    if Button::new(tl!("Import Text…")).tooltip(tl!("Plain text .txt supported.")).automation_key("script.import").show(ui).clicked() {
+    if Button::new(tl!("Import Text…")).tooltip(tl!("Plain text .txt and Markdown .md supported.")).automation_key("script.import").show(ui).clicked() {
         actions.push(Action::Import);
+    }
+    if Button::new(tl!("Teleprompter"))
+        .tooltip(tl!("Show the script in teleprompter view with the target timer"))
+        .automation_key("script.teleprompter.open")
+        .show(ui)
+        .clicked()
+    {
+        super::teleprompter::open(app);
     }
     candle_color(app, ui, doc, actions);
     let Some(doc) = doc else { return };
-    let line = current_line(doc, &app.ui.script).map(|line| line.id);
-    for (key, label, scene, tooltip) in
-        [("scene.add", "S#", true, tl!("Add or edit Scene on the selected line")), ("page.add", "P#", false, tl!("Add or edit Page on the selected line"))]
+    let social = doc.mode == ScriptMode::SocialMedia;
+    if ToggleButton::new(tl!("Social media"), Bind::given(social))
+        .tooltip(tl!("Switch between Lined Script and Social Media Script roles"))
+        .automation_key("script.mode")
+        .show(ui)
+        .value()
+        .is_some()
     {
-        let clicked = Button::new(label).tooltip(tooltip).enabled(line.is_some()).automation_key(format!("script.{key}")).show(ui).clicked();
-        if clicked && let Some(line) = current_line(doc, &app.ui.script) {
-            edit_label(&mut app.ui.script, line, scene);
-        }
+        actions.push(Action::Command("script.setMode", json!({"item": app.ui.script.item, "mode": if social {"lined"} else {"socialMedia"}})));
     }
-    jump(app, ui, doc, "scene", "Sc:", true);
-    if app.ui.script.show_page_controls {
-        jump(app, ui, doc, "page", "Pg:", false);
+    if social {
+        social_controls(app, ui, doc, actions);
+    } else {
+        let line = current_line(doc, &app.ui.script).map(|line| line.id);
+        for (key, label, scene, tooltip) in
+            [("scene.add", "S#", true, tl!("Add or edit Scene on the selected line")), ("page.add", "P#", false, tl!("Add or edit Page on the selected line"))]
+        {
+            let clicked = Button::new(label).tooltip(tooltip).enabled(line.is_some()).automation_key(format!("script.{key}")).show(ui).clicked();
+            if clicked && let Some(line) = current_line(doc, &app.ui.script) {
+                edit_label(&mut app.ui.script, line, scene);
+            }
+        }
+        jump(app, ui, doc, "scene", "Sc:", true);
+        if app.ui.script.show_page_controls {
+            jump(app, ui, doc, "page", "Pg:", false);
+        }
     }
     take_passes(app, ui, doc);
     if let (Some(line), Some(take)) = (current_line(doc, &app.ui.script), take_by_id(doc, app.ui.script.selected_take)) {
@@ -109,6 +131,139 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
         if offscreen.value().is_some() {
             actions.push(Action::ToggleOffscreenSelection);
         }
+    }
+}
+
+/// The role presets of a social-media script, shown in the toolbar selector and translated for display.
+const ROLE_PRESETS: [&str; 7] = ["Hook", "Intro", "Chapter", "Key point", "B-roll", "CTA", "Outro"];
+
+fn role_label(role: &str) -> String {
+    match role {
+        "Hook" => tl!("Hook").to_string(),
+        "Intro" => tl!("Intro").to_string(),
+        "Chapter" => tl!("Chapter").to_string(),
+        "Key point" => tl!("Key point").to_string(),
+        "B-roll" => tl!("B-roll").to_string(),
+        "CTA" => tl!("CTA").to_string(),
+        "Outro" => tl!("Outro").to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Social-media script controls: the selected lines' role selector and creating timeline markers from
+/// the script's non-empty lines.
+fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, actions: &mut Vec<Action>) {
+    let selected = selected_range(doc, app.ui.script.selected_lines).map(|(first, last)| (doc.lines[first].id, doc.lines[last].id));
+    let current = current_line(doc, &app.ui.script);
+    let current_role = current.and_then(|line| line.role.as_deref()).unwrap_or("");
+    let preset_of = |role: &str| ROLE_PRESETS.iter().position(|preset| preset.eq_ignore_ascii_case(role)).map(|index| index as u64 + 1).unwrap_or(0);
+    let custom_id = ROLE_PRESETS.len() as u64 + 1;
+    let custom = !current_role.is_empty() && preset_of(current_role) == 0;
+    let shown = if custom { custom_id } else { preset_of(current_role) };
+    let mut entries = vec![Entry::new(0u64, tl!("No role").to_string()).full_key("script.role.option.0")];
+    for (index, role) in ROLE_PRESETS.iter().enumerate() {
+        entries.push(Entry::new(index as u64 + 1, role_label(role)).full_key(format!("script.role.option.{}", index + 1)));
+    }
+    if custom {
+        entries.push(Entry::new(custom_id, current_role.to_owned()).full_key(format!("script.role.option.{custom_id}")));
+    }
+    if let Some(picked) =
+        Select::new(tl!("Line role"), Bind::given(shown), &entries).placeholder(tl!("No role")).automation_key("script.role").show(ui).value().copied()
+        && picked != shown
+        && let Some((first, last)) = selected
+    {
+        let role = picked.checked_sub(1).and_then(|index| ROLE_PRESETS.get(usize::try_from(index).ok()?)).copied();
+        actions.push(Action::Command("script.setRole", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "role": role})));
+    }
+
+    // Per-line target duration (an override over the role or default duration).
+    let line_seconds = Some(current.map_or(doc.default_duration_seconds, |line| doc.line_seconds(line)));
+    let line_out = NumberField::new(tl!("Target duration"), Bind::given(line_seconds))
+        .range(0.1..=3600.0)
+        .unit_kind(UnitKind::Seconds)
+        .tooltip(tl!("Target duration of the selected script line; overrides its role duration"))
+        .automation_key("script.lineDuration")
+        .show(ui);
+    if let Some(seconds) = line_out.edit.events.landed().copied().flatten()
+        && let Some((first, last)) = selected
+    {
+        let seconds = seconds.clamp(0.1, 3600.0);
+        actions.push(Action::Command("script.setLineDuration", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "seconds": seconds})));
+    }
+    if current.and_then(|line| line.target_seconds).is_some()
+        && Button::new(tl!("Use pacing default"))
+            .variant(craft::theme::Variant::GHOST)
+            .tooltip(tl!("Clear this line's own duration and inherit its role or the default"))
+            .automation_key("script.lineDuration.clear")
+            .show(ui)
+            .clicked()
+        && let Some((first, last)) = selected
+    {
+        actions.push(Action::Command("script.setLineDuration", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "seconds": null})));
+    }
+
+    // Per-role target duration for the selected line's role.
+    if let Some(role) = current.and_then(|line| line.role.as_deref()) {
+        let role_seconds = Some(doc.role_durations.get(role).copied().unwrap_or(doc.default_duration_seconds));
+        let role_out = NumberField::new(tl!("Role target"), Bind::given(role_seconds))
+            .range(0.1..=3600.0)
+            .unit_kind(UnitKind::Seconds)
+            .tooltip(tlf!("Default target duration for role {role}", role = role))
+            .automation_key("script.roleDuration")
+            .show(ui);
+        if let Some(seconds) = role_out.edit.events.landed().copied().flatten() {
+            let seconds = seconds.clamp(0.1, 3600.0);
+            let mut roles = serde_json::Map::new();
+            roles.insert(role.to_owned(), json!(seconds));
+            actions.push(Action::Command("script.setPacing", json!({"item": app.ui.script.item, "roleSeconds": roles})));
+        }
+    }
+
+    Text::new(tlf!("Estimated runtime {seconds} s", seconds = format!("{:.1}", doc.total_seconds()))).automation_key("script.runtime").show(ui);
+    let has_sequence = app.session.state.active_sequence.is_some();
+    let markers = Button::new(tl!("Create markers"))
+        .tooltip(if has_sequence {
+            tl!("Create a timeline marker for each non-empty script line at its target timing")
+        } else {
+            tl!("Open a timeline sequence first")
+        })
+        .enabled(has_sequence)
+        .automation_key("script.createMarkers")
+        .show(ui);
+    if markers.clicked() {
+        actions.push(Action::Command("script.createMarkers", json!({"item": app.ui.script.item})));
+    }
+    let captions = Button::new(tl!("Create captions"))
+        .tooltip(if has_sequence {
+            tl!("Create one caption per non-empty line on the Script Captions track, timed by the line targets")
+        } else {
+            tl!("Open a timeline sequence first")
+        })
+        .enabled(has_sequence)
+        .automation_key("script.createCaptions")
+        .show(ui);
+    if captions.clicked() {
+        actions.push(Action::Command("script.createCaptions", json!({"item": app.ui.script.item})));
+    }
+    let clips = Button::new(tl!("Create text clips"))
+        .tooltip(if has_sequence { tl!("Create a text graphic clip per non-empty line at its target timing") } else { tl!("Open a timeline sequence first") })
+        .enabled(has_sequence)
+        .automation_key("script.createClips")
+        .show(ui);
+    if clips.clicked() {
+        actions.push(Action::Command("script.createClips", json!({"item": app.ui.script.item})));
+    }
+    let sync = Button::new(tl!("Sync generated"))
+        .tooltip(if has_sequence {
+            tl!("Update captions and text clips generated from this script in place; manual edits to timing and text are replaced")
+        } else {
+            tl!("Open a timeline sequence first")
+        })
+        .enabled(has_sequence)
+        .automation_key("script.syncGenerated")
+        .show(ui);
+    if sync.clicked() {
+        actions.push(Action::Command("script.syncGenerated", json!({"item": app.ui.script.item})));
     }
 }
 
@@ -169,7 +324,7 @@ fn edit_label(state: &mut ScriptUi, line: &ScriptLine, scene: bool) {
 
 /// The settings gear and the popover it opens: text and thumbnail size, the pre-roll, the two margins, row colours and
 /// numbers, the page controls and the page numbers in the margin.
-fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&ScriptDocument>) {
     let gear = IconButton::new(IconSpec::svg(IconId::new("settings")))
         .label(tl!("Script settings"))
         .tooltip(tl!("Script settings"))
@@ -188,6 +343,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut numbers = app.ui.script.show_line_numbers.unwrap_or(view.numbers);
     let mut preroll = app.session.prefs.playback.lined_script_preroll_seconds;
     let mut preroll_set = None;
+    let pacing = doc.filter(|doc| doc.mode == ScriptMode::SocialMedia).and_then(|doc| app.ui.script.item.map(|item| (item, doc.default_duration_seconds)));
+    let default_seconds = Some(pacing.map_or(5.0, |(_, seconds)| seconds));
+    let mut pacing_set = None;
     let state = &mut app.ui.script;
     let _ = Popover::new(tl!("Script settings"), Bind::bound(&mut state.settings_open)).opened_by(&gear.response).show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
@@ -248,6 +406,19 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     state.candle_distance = Some(distance.round().clamp(least, most) as u8);
                 }
             });
+            if let Some((item, _)) = pacing {
+                Field::new(tl!("Default line duration")).show(ui, |ui, _| {
+                    let out = NumberField::new(tl!("Default line duration"), Bind::given(default_seconds))
+                        .range(0.1..=3600.0)
+                        .unit_kind(UnitKind::Seconds)
+                        .automation_key("script.settings.defaultDuration")
+                        .show(ui);
+                    if let Some(seconds) = out.edit.events.landed().copied().flatten() {
+                        let seconds = seconds.clamp(0.1, 3600.0);
+                        pacing_set = Some(json!({"item": item, "defaultSeconds": seconds}));
+                    }
+                });
+            }
             Field::new(tl!("Pre-Roll Playback")).show(ui, |ui, _| {
                 let shown = tlf!("{seconds} s", seconds = format!("{preroll:.1}"));
                 let out = Slider::new(Bind::bound(&mut preroll), 0.0..=5.0)
@@ -302,6 +473,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     });
     if let Some(seconds) = preroll_set {
         super::command(app, "prefs.set", json!({"key": "playback.linedScriptPrerollSeconds", "value": seconds}));
+    }
+    if let Some(params) = pacing_set {
+        super::command(app, "script.setPacing", params);
     }
 }
 

@@ -223,7 +223,7 @@ fn help_document() -> Result<(ScriptDocument, Vec<HelpExchange>), String> {
     for (element, text) in rows {
         let id = ScriptLineId(doc.alloc_id()?);
         let scene = (element == ScriptElement::SceneHeading).then(|| "1".to_owned());
-        doc.lines.push(ScriptLine { id, text, element: Some(element), scene, page: None });
+        doc.lines.push(ScriptLine { id, text, element: Some(element), scene, page: None, role: None, target_seconds: None });
     }
     doc.validate()?;
     let coverage = passages

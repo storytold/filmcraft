@@ -18,8 +18,8 @@ use craft::ui::runtime::env::Label;
 use egui::{Rect, pos2};
 
 use super::{
-    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptTake, Tick, candle_distance, candle_width, json, recovery, row_spacing,
-    script_color, select_line, selected_range, selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
+    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptMode, ScriptTake, Tick, candle_distance, candle_width, json, recovery,
+    row_spacing, script_color, select_line, selected_range, selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
 };
 
 enum ProjectDropTarget {
@@ -162,8 +162,16 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
     }
     let hide_pages = app.ui.script.hide_page_numbers;
     let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().filter(|_| !hide_pages).map(|page| truncate(page, 3))).collect();
-    let rows: Vec<ScriptRowInfo<'_>> =
-        doc.lines.iter().zip(&pages).map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref())).collect();
+    let social = doc.mode == ScriptMode::SocialMedia;
+    let rows: Vec<ScriptRowInfo<'_>> = doc
+        .lines
+        .iter()
+        .zip(&pages)
+        .map(|(line, page)| {
+            let scene = if social { line.role.as_deref() } else { line.scene.as_deref() };
+            ScriptRowInfo::new(line.id.0, &line.text).scene(scene).page(page.as_deref())
+        })
+        .collect();
     let setup_data = setup_rows(app, doc, &indices);
     // A recording pass makes its take's rows timing buttons.
     let recording = app.ui.script.screening.filter(|pass| pass.recording).map(|pass| pass.take());
@@ -317,10 +325,17 @@ fn finish_editor(
         } else if response.submitted || response.text_lost_focus {
             if let Some(stored) = doc.lines.get(row).filter(|stored| stored.id.0 == line) {
                 let typed = if field == ScriptField::Scene { state.scene_text.trim() } else { state.page_text.trim() };
-                let typed = (!typed.is_empty()).then_some(typed);
-                let (scene, page) = if field == ScriptField::Scene { (typed, stored.page.as_deref()) } else { (stored.scene.as_deref(), typed) };
-                if scene != stored.scene.as_deref() || page != stored.page.as_deref() {
-                    actions.push(Action::Command("script.setLabel", json!({"item": state.item, "line": line, "scene": scene, "page": page})));
+                if field == ScriptField::Scene && doc.mode == ScriptMode::SocialMedia {
+                    let role = (!typed.is_empty()).then_some(typed);
+                    if role != stored.role.as_deref() {
+                        actions.push(Action::Command("script.setRole", json!({"item": state.item, "line": line, "role": role})));
+                    }
+                } else {
+                    let typed = (!typed.is_empty()).then_some(typed);
+                    let (scene, page) = if field == ScriptField::Scene { (typed, stored.page.as_deref()) } else { (stored.scene.as_deref(), typed) };
+                    if scene != stored.scene.as_deref() || page != stored.page.as_deref() {
+                        actions.push(Action::Command("script.setLabel", json!({"item": state.item, "line": line, "scene": scene, "page": page})));
+                    }
                 }
             }
             state.edit_scene = None;
@@ -471,7 +486,8 @@ fn apply_event(app: &mut FilmcraftApp, doc: &ScriptDocument, anchors: &HashMap<u
             select_line(state, line, false);
             state.edit_line = None;
             if field == ScriptField::Scene {
-                state.scene_text = line.scene.clone().unwrap_or_default();
+                state.scene_text =
+                    if doc.mode == ScriptMode::SocialMedia { line.role.clone().unwrap_or_default() } else { line.scene.clone().unwrap_or_default() };
                 state.edit_scene = Some(line.id.0);
                 state.edit_page = None;
             } else {

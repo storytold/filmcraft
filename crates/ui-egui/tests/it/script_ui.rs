@@ -2341,3 +2341,213 @@ fn script_settings_set_row_spacing_candles_and_pinned_thumbnails() {
     let state = &driver.harness.state().ui.script;
     assert_eq!((state.row_spacing, state.candle_width, state.candle_distance, state.keep_thumbnails_visible), (Some(0), Some(12.0), Some(10), true));
 }
+
+/// A social-media script shows its line roles in the script toolbar, lets the selected line's role be
+/// picked, and creates timeline markers from the script's non-empty lines.
+#[test]
+fn social_media_script_roles_and_markers_work_from_the_toolbar() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let script = driver.exec(
+        "script.importText",
+        json!({"name":"Short","text":"# Hook\n[Hook] Start strong\n- Show B-roll\n> Key idea\n[CTA] Subscribe","format":"markdown"}),
+    )["item"]
+        .as_u64()
+        .unwrap();
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|line| line["id"].as_u64().unwrap()).collect();
+    assert_eq!(doc["document"]["mode"], "socialMedia");
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(3);
+    let _ = driver.rect("script.mode");
+    let _ = driver.rect("script.role");
+    let _ = driver.rect("script.createMarkers");
+
+    // Select a row and choose its role from the toolbar selector.
+    driver.ok("ui.click", json!({"id":format!("script.line.{}", lines[3]),"fx":0.3}));
+    driver.ok("ui.click", json!({"id":"script.role"}));
+    driver.ok("ui.click", json!({"id":"script.role.option.6"}));
+    driver.frames(3);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["lines"][3]["role"], "CTA", "the role selector updates the selected line");
+
+    // Target durations: per-line override (with its clear action), per-role default and the runtime estimate.
+    let _ = driver.rect("script.runtime");
+    let _ = driver.rect("script.lineDuration");
+    let _ = driver.rect("script.roleDuration");
+    driver.exec("script.setLineDuration", json!({"item":script,"line":lines[3],"seconds":2.5}));
+    driver.frames(3);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["lines"][3]["target_seconds"], json!(2.5), "the line target duration is set");
+    assert!(
+        driver
+            .ok("ui.elements", json!({"prefix":"script.lineDuration.clear"}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|element| element["id"] == "script.lineDuration.clear")
+    );
+    driver.ok("ui.click", json!({"id":"script.lineDuration.clear"}));
+    driver.frames(3);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert!(doc["document"]["lines"][3]["target_seconds"].is_null(), "Use pacing default clears the line override");
+    driver.exec("script.setPacing", json!({"item":script,"roleSeconds":{"CTA":3.0}}));
+    driver.frames(3);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["role_durations"]["CTA"], json!(3.0), "the role target duration is set");
+
+    // Create markers on the active timeline in one command.
+    let before = driver.harness.state().session.active_sequence().map_or(0, |sequence| sequence.markers.len());
+    driver.ok("ui.click", json!({"id":"script.createMarkers"}));
+    driver.frames(3);
+    let names: Vec<String> = driver
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .map(|sequence| sequence.markers.iter().map(|marker| marker.name.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(names.len(), before + 5, "one new marker per non-empty script line: {names:?}");
+    assert!(names.iter().any(|name| name == "CTA: Key idea"), "the edited role appears in the marker: {names:?}");
+    assert!(names.iter().any(|name| name == "CTA: Subscribe"), "{names:?}");
+    let _ = driver.rect("script.createCaptions");
+    let _ = driver.rect("script.createClips");
+    let _ = driver.rect("script.syncGenerated");
+
+    // Create captions and text graphic clips from the script's lines and target timings.
+    let videos_before: usize = driver.harness.state().session.active_sequence().map_or(0, |seq| seq.video_tracks.iter().map(|t| t.items.len()).sum());
+    driver.ok("ui.click", json!({"id":"script.createCaptions"}));
+    driver.frames(4);
+    let captions: Vec<String> = driver
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .and_then(|seq| seq.caption_tracks.iter().find(|track| track.name == "Script Captions"))
+        .map(|track| track.captions.iter().map(|caption| caption.text.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(captions.len(), 5, "one caption per non-empty script line: {captions:?}");
+    assert_eq!(captions[1], "Start strong");
+    driver.ok("ui.click", json!({"id":"script.createClips"}));
+    driver.frames(4);
+    let videos_after: usize = driver.harness.state().session.active_sequence().map_or(0, |seq| seq.video_tracks.iter().map(|t| t.items.len()).sum());
+    assert_eq!(videos_after, videos_before + 5, "one text graphic clip per non-empty script line");
+
+    // Sync updates the generated captions and text clips in place after a script edit.
+    driver.exec("script.editLine", json!({"item":script,"line":lines[1],"text":"Start strong synced"}));
+    driver.frames(2);
+    driver.ok("ui.click", json!({"id":"script.syncGenerated"}));
+    driver.frames(4);
+    let sequence = driver.harness.state().session.active_sequence().cloned().unwrap();
+    let captions: Vec<String> = sequence
+        .caption_tracks
+        .iter()
+        .find(|track| track.name == "Script Captions")
+        .map(|track| track.captions.iter().map(|caption| caption.text.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(captions[1], "Start strong synced", "the caption text is synced in place");
+    assert!(sequence.video_tracks.iter().flat_map(|t| &t.items).any(|clip| clip.name == "Start strong synced"), "the text clip follows the script edit");
+    let status = driver.harness.state().ui.status.clone();
+    assert!(!status.is_empty() && status.contains('1'), "the sync counts are shown: {status}");
+
+    // Switching back to Lined mode shows the scene controls again and hides the role selector.
+    driver.ok("ui.click", json!({"id":"script.mode"}));
+    driver.frames(3);
+    assert_ne!(driver.exec("script.inspect", json!({"item":script}))["document"]["mode"], "socialMedia", "the mode returned to Lined");
+    assert!(driver.ok("ui.elements", json!({"prefix":"script.role"})).as_array().unwrap().is_empty());
+    let _ = driver.rect("script.scene.combo");
+}
+
+/// The Script panel's teleprompter: target-paced scrolling, a timer against the target runtime,
+/// ahead/behind/over-target pacing, line stepping, follow mode and fullscreen.
+#[test]
+fn teleprompter_scrolls_at_target_pace_and_alerts_gaps() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let script =
+        driver.exec("script.importText", json!({"name":"Prompter","text":"[Hook] First line\nSecond line\n[CTA] Third line","format":"markdown"}))["item"]
+            .as_u64()
+            .unwrap();
+    let lines: Vec<_> = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_u64().unwrap())
+        .collect();
+    driver.exec("script.setPacing", json!({"item":script,"defaultSeconds":1.0,"roleSeconds":{"Hook":2.0,"CTA":2.0}}));
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(3);
+    let _ = driver.rect("script.teleprompter.open");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.open"}));
+    driver.frames(3);
+    assert!(driver.harness.state().ui.script.teleprompter, "the Teleprompter button opens the view");
+    for id in [
+        "script.teleprompter.title",
+        "script.teleprompter.clock",
+        "script.teleprompter.gap",
+        "script.teleprompter.play",
+        "script.teleprompter.reset",
+        "script.teleprompter.prev",
+        "script.teleprompter.next",
+        "script.teleprompter.follow",
+        "script.teleprompter.fullscreen",
+        "script.teleprompter.close",
+        "script.teleprompter.line.0",
+        "script.teleprompter.line.1",
+        "script.teleprompter.line.2",
+    ] {
+        let _ = driver.rect(id);
+    }
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((state["open"].as_bool(), state["playing"].as_bool()), (Some(true), Some(false)), "{state}");
+    assert_eq!((state["lines"].as_u64(), state["line"].as_u64()), (Some(3), Some(0)), "{state}");
+    assert!((state["totalSeconds"].as_f64().unwrap() - 5.0).abs() < 1e-9, "{state}");
+
+    // Play at target pace: after two seconds the second line is current.
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"play":true}}));
+    assert_eq!(state["playing"], json!(true));
+    driver.frames(125);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!(state["line"], json!(1), "the second line starts at two seconds: {state}");
+    assert_eq!(state["pace"], json!("onTarget"), "{state}");
+
+    // Pause, then step ahead of the target: the alert reports the gap.
+    driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"play":false,"reset":true}}));
+    driver.frames(2);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"next":true}}));
+    assert_eq!((state["line"].as_u64(), state["followTarget"].as_bool()), (Some(1), Some(false)), "{state}");
+    assert_eq!(state["pace"], json!("ahead"), "{state}");
+    assert!(state["gapSeconds"].as_f64().unwrap() > 1.5, "{state}");
+    let gap = driver.element("script.teleprompter.gap");
+    assert!(gap["label"].as_str().is_some_and(|label| label.contains("Ahead")), "{gap}");
+
+    // Letting the clock run while holding the line falls behind; following target resyncs.
+    driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"play":true}}));
+    driver.frames(185);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((state["line"].as_u64(), state["pace"].as_str()), (Some(1), Some("behind")), "{state}");
+    assert!(state["gapSeconds"].as_f64().unwrap() > 0.5, "{state}");
+    let followed = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"follow":true}}));
+    assert_eq!((followed["line"].as_u64(), followed["followTarget"].as_bool()), (Some(2), Some(true)), "{followed}");
+    assert_eq!(followed["pace"], json!("onTarget"), "{followed}");
+
+    // Running past the script's target runtime raises the over-target alert.
+    driver.frames(175);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"play":false}}));
+    assert_eq!(state["pace"], json!("overTarget"), "{state}");
+    assert!(state["gapSeconds"].as_f64().unwrap() > 0.0, "{state}");
+    let gap = driver.element("script.teleprompter.gap");
+    assert!(gap["label"].as_str().is_some_and(|label| label.contains("Over target")), "{gap}");
+
+    // Reset returns to the start; fullscreen maximizes Script and closing restores the layout.
+    let reset = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"reset":true}}));
+    assert_eq!((reset["elapsedSeconds"].as_f64(), reset["line"].as_u64()), (Some(0.0), Some(0)), "{reset}");
+    let full = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"fullscreen":true}}));
+    assert_eq!(full["fullscreen"], json!(true), "{full}");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.close"}));
+    driver.frames(3);
+    assert!(!driver.harness.state().ui.script.teleprompter, "Close returns to the Script panel");
+    assert!(driver.harness.state().ui.keys.maximized.is_none(), "closing the teleprompter restores the layout");
+    let _ = driver.rect("script.toolbar");
+    let _ = lines;
+}

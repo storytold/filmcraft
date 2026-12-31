@@ -489,6 +489,7 @@ fn captions_round_trip_with_their_text_and_timing() {
             speaker: None,
             cue_id: None,
             settings: String::new(),
+            script: None,
         });
         track.captions.push(Caption {
             id: filmcraft_project::ClipId(second_id),
@@ -498,6 +499,7 @@ fn captions_round_trip_with_their_text_and_timing() {
             speaker: None,
             cue_id: None,
             settings: String::new(),
+            script: None,
         });
         seq.caption_tracks.push(track);
     }

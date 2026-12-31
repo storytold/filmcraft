@@ -1183,7 +1183,7 @@ fn apply_prproj_document(imported: &mut crate::Imported, document: &craft_prproj
                     continue;
                 }
                 let id = film::ClipId(imported.project.alloc_id());
-                out.captions.push(film::Caption { id, start, duration, text, speaker: None, cue_id: None, settings: String::new() });
+                out.captions.push(film::Caption { id, start, duration, text, speaker: None, cue_id: None, settings: String::new(), script: None });
                 last_end = start + duration;
             }
             tracks.push(out);

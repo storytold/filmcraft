@@ -340,6 +340,9 @@ pub struct Caption {
     /// WebVTT cue settings (`line:90% align:start`…), kept verbatim.
     #[serde(default)]
     pub settings: String,
+    /// When generated from a script line, the script item and line it follows for syncing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<crate::ScriptClipLink>,
 }
 
 impl Caption {
@@ -583,6 +586,7 @@ mod tests {
                 speaker: None,
                 cue_id: None,
                 settings: String::new(),
+                script: None,
             });
         }
         assert_eq!(t.caption_at(Tick(120)).unwrap().text, "c1");
@@ -604,6 +608,7 @@ mod tests {
                 speaker: None,
                 cue_id: None,
                 settings: String::new(),
+                script: None,
             });
         }
         let result = std::panic::catch_unwind(|| track.check());

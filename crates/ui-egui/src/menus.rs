@@ -165,6 +165,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.quickedit", "Quick Edit", ["Window", "Workspaces"], Some("Alt+Shift+9")),
     uic!("window.workspace.capture", "Capture", ["Window", "Workspaces"], None),
     uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
+    uic!("window.workspace.socialmediascript", "Social Media Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
     uic!("script.playTake", "Play Lined Script Take", [], None),
@@ -174,6 +175,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("script.applyCandleColor", "Apply Candle Color", [], None),
     uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
     uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
+    uic!("script.teleprompter", "Teleprompter", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
@@ -757,6 +759,9 @@ fn route_command(
         && let Some(reply) = open_marker_at_playhead(app, ctx, id, &params)
     {
         return Ok(reply);
+    }
+    if id == "script.teleprompter" {
+        return crate::panels::script::teleprompter_command(app, &params);
     }
     if id == "script.openPanel" {
         let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
