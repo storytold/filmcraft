@@ -563,18 +563,32 @@ impl filmcraft_media::MediaSource for Fetching {
     }
 }
 
-fn retry_audio(frames: i64) {
+fn retry_audio(frames: i64, delay: bool) {
     let render = |defer: bool| {
         let (mut p, seq, mut sources) = project();
         let timeline = Arc::make_mut(&mut p).sequence_mut(seq).unwrap();
         timeline.video_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
         timeline.audio_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
+        if delay {
+            let mut effect = filmcraft_project::find_effect("delay").unwrap().instance();
+            for (name, value) in [("delay", 0.043), ("feedback", 50.0), ("mix", 50.0)] {
+                effect.param_mut(name).unwrap().value = filmcraft_project::ParamValue::Float(value);
+            }
+            timeline.audio_tracks[0].effects.push(effect);
+        }
         if defer {
+            // With the delay, miss the first group so the next group has to
+            // resume the recovered signal's history, not silence.
             for source in sources.0.values_mut() {
-                *source = Arc::new(Fetching(source.clone(), false, Default::default()));
+                *source = Arc::new(Fetching(source.clone(), false, std::sync::atomic::AtomicUsize::new(usize::from(delay))));
             }
         }
-        let s = ExportSettings { format: Format::Mjpeg, path: tmp(&format!("retry-audio-{frames}-{defer}.mov")), include_audio: true, ..Default::default() };
+        let s = ExportSettings {
+            format: Format::Mjpeg,
+            path: tmp(&format!("retry-audio-{frames}-{defer}-{delay}.mov")),
+            include_audio: true,
+            ..Default::default()
+        };
         let prog = Progress::default();
         let mut ex = Exporter::new(p, seq, &s, &prog).unwrap();
         ex.set_batch(frames);
@@ -596,12 +610,17 @@ fn retry_audio(frames: i64) {
 
 #[test]
 fn remote_reads_retry_the_final_audio_tail() {
-    retry_audio(24);
+    retry_audio(24, false);
 }
 
 #[test]
 fn remote_reads_retry_all_audio_cuts_of_a_batch() {
-    retry_audio(48);
+    retry_audio(48, false);
+}
+
+#[test]
+fn exhausted_range_retry_preserves_delay_history() {
+    retry_audio(48, true);
 }
 
 #[test]

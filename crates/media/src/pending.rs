@@ -28,6 +28,12 @@ pub fn mark_failed() {
     READ_FAILED.with(|failed| failed.set(true));
 }
 
+/// A partial result must not become reusable state. Leave both signals
+/// for the caller that decides whether to retry or report a failure.
+pub fn incomplete() -> bool {
+    is_set() || READ_FAILED.with(Cell::get)
+}
+
 /// Return and clear the terminal read flag on the worker that did the read.
 pub fn take_failure() -> bool {
     READ_FAILED.with(Cell::take)

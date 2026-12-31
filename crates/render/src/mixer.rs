@@ -1026,7 +1026,10 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    {
+    // A deferred or failed input mixed as silence. Publishing that effect
+    // history here would let the next block resume it even after a retry
+    // has mixed the real samples. A cache miss rebuilds with pre-roll.
+    if !filmcraft_media::pending::incomplete() {
         let mut c = lock(cache());
         let v = c.entry(key).or_default();
         v.push(st);

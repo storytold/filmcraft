@@ -140,13 +140,17 @@ fn frame_export_snapshots_are_independent_of_later_monitor_selection() {
 }
 
 /// A source whose pictures are still on their way, as a WebCodecs decode or a Blob read on the web.
-struct Loading(filmcraft_media::MediaInfo);
+struct Loading(filmcraft_media::MediaInfo, bool);
 
 impl filmcraft_media::MediaSource for Loading {
     fn info(&self) -> &filmcraft_media::MediaInfo {
         &self.0
     }
     fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        if self.1 {
+            filmcraft_media::pending::mark_failed();
+            return Err(filmcraft_media::MediaError::Io("remote read exhausted".into()));
+        }
         filmcraft_media::pending::mark();
         Err(filmcraft_media::MediaError::Decode("still decoding".into()))
     }
@@ -160,7 +164,7 @@ impl filmcraft_media::MediaSource for Loading {
 fn a_frame_still_loading_is_reported_not_saved_blank() {
     let (mut s, item) = session();
     let generator = s.media.cached(item).unwrap();
-    s.media.insert(item, Arc::new(Loading(generator.info().clone())));
+    s.media.insert(item, Arc::new(Loading(generator.info().clone(), false)));
     let dir = std::env::temp_dir().join(format!("fc-frame-loading-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for target in ["program", "source"] {
@@ -188,4 +192,25 @@ fn an_earlier_deferred_read_does_not_fail_the_export() {
     s.execute("file.exportFrame", json!({"target":"program","path":path.to_string_lossy()})).unwrap();
     assert!(!filmcraft_media::pending::is_set());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn exhausted_range_prevents_a_partial_still() {
+    let (mut s, item) = session();
+    let source = s.media.cached(item).unwrap();
+    s.media.insert(item, Arc::new(Loading(source.info().clone(), true)));
+    let dir = tempfile::tempdir().unwrap();
+    for target in ["program", "source"] {
+        let path = dir.path().join(format!("{target}.png"));
+        let args = json!({"target":target,"path":path});
+        let error = s.execute("file.exportFrame", args).unwrap_err();
+        assert!(error.to_string().contains("read"), "{target}: {error}");
+        assert!(!path.exists());
+        assert!(!filmcraft_media::pending::take_failure());
+    }
+    s.media.insert(item, source);
+    filmcraft_media::pending::mark_failed();
+    let path = dir.path().join("recovered.png");
+    s.execute("file.exportFrame", json!({"target":"program","path":path})).unwrap();
+    assert!(path.exists());
 }
