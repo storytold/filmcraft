@@ -128,6 +128,15 @@ impl egui::Plugin for FullscreenCursor {
         "filmcraft.fullscreen_cursor"
     }
 
+    fn input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        // A leave and return can arrive together. Remember the loss before a discarded layout
+        // takes the events, and let the final pass decide whether the cursor should be visible.
+        if input.viewport_id == egui::ViewportId::ROOT && input.events.iter().any(|e| matches!(e, egui::Event::PointerGone | egui::Event::WindowFocused(false)))
+        {
+            self.active = false;
+        }
+    }
+
     fn on_end_pass(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
         if ctx.viewport_id() != egui::ViewportId::ROOT || ctx.will_discard() {
@@ -506,8 +515,8 @@ mod tests {
         for backend in [Backend::X11, Backend::Wayland] {
             let ctx = Context::default();
             ctx.add_plugin(FullscreenCursor { backend, active: false });
-            let pass = |fullscreen, focused, event, icon| {
-                let mut input = RawInput { focused, events: vec![event], ..Default::default() };
+            let batch = |fullscreen, focused, events, icon| {
+                let mut input = RawInput { focused, events, ..Default::default() };
                 input.viewports.entry(ViewportId::ROOT).or_default().fullscreen = Some(fullscreen);
                 let output = ctx.run_ui(input, |ui| {
                     // A first layout can request the arrow before the tool hides it on the shown pass.
@@ -528,6 +537,7 @@ mod tests {
                 visibility
             };
 
+            let pass = |fullscreen, focused, event, icon| batch(fullscreen, focused, vec![event], icon);
             let moved = || Event::PointerMoved(egui::pos2(20.0, 30.0));
             let icon = CursorIcon::PointingHand;
             let recover = if backend == Backend::X11 { vec![false, true] } else { vec![true] };
@@ -541,6 +551,13 @@ mod tests {
             assert!(pass(true, true, Event::PointerGone, icon).is_empty());
             assert!(pass(true, true, moved(), CursorIcon::None).is_empty());
             assert!(pass(true, true, moved(), icon).is_empty(), "the changed icon already restores the system cursor");
+
+            // The pointer or focus may leave and return between two rendered frames.
+            let pointer = batch(true, true, vec![Event::PointerGone, moved()], icon);
+            let focus = batch(true, true, vec![Event::WindowFocused(false), Event::WindowFocused(true)], icon);
+            assert_eq!([pointer, focus], [recover.clone(), recover]);
+            assert!(batch(true, true, vec![moved(), moved()], icon).is_empty());
+            assert!(batch(true, true, vec![Event::PointerGone, moved()], CursorIcon::None).is_empty());
         }
     }
 
