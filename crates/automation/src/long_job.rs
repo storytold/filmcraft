@@ -5,9 +5,10 @@
 //! short polls, so other requests are answered while the export runs.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use filmcraft_engine::export_tools::requested_sidecar;
 use rmcp::RoleServer;
 use rmcp::model::{CallToolResult, ContentBlock as Content, ProgressNotificationParam, ProgressToken};
 use rmcp::service::{Peer, RequestContext};
@@ -61,7 +62,8 @@ impl FilmcraftMcp {
             Ok(on) => on,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
-        let requested = requested_sidecar(&params);
+        let from_app = matches!(&on, crate::server::On::App(_));
+        let requested = if from_app { requested_sidecar(&params) } else { None };
         let start = match self.run_on(&on, id, params).await {
             Ok(v) => v,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
@@ -71,7 +73,7 @@ impl FilmcraftMcp {
         };
         let mut out = partial_output(&start);
         // A bridge reply alone cannot authorize a second local deletion.
-        if matches!(&on, crate::server::On::App(_)) && out.sidecar.as_deref().map(Path::new) != requested.as_deref() {
+        if from_app && out.sidecar.as_deref().map(Path::new) != requested.as_deref() {
             out.sidecar = None;
         }
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
@@ -132,18 +134,6 @@ pub struct Output {
     /// The caption sidecar the export was asked to write, as the start's reply names it. A cancel removes only this
     /// file: a `.srt` or `.vtt` that merely shares the stem is not the export's.
     pub sidecar: Option<String>,
-}
-
-/// The caption path specified by the caller. Keep the file if only a remote preset identifies it.
-fn requested_sidecar(params: &Value) -> Option<PathBuf> {
-    let path = filmcraft_engine::export_tools::expand_home(params.get("path")?.as_str()?);
-    let kind = params.get("captionSidecar").or_else(|| params.pointer("/settings/captionSidecar"))?.as_str()?.to_ascii_lowercase();
-    let ext = match kind.as_str() {
-        "webvtt" => "vtt",
-        "srt" | "vtt" | "scc" | "mcc" | "stl" | "ttml" | "dfxp" => &kind,
-        _ => return None,
-    };
-    Some(Path::new(&path).with_extension(ext))
 }
 
 /// What a started `file.exportMedia` writes, from its result: for an image sequence the name in
@@ -228,6 +218,7 @@ fn is_sequence_extension(ext: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// The output of an export to `name` in `dir`.
     fn output(dir: &Path, name: &str, stills: Option<(usize, u64)>) -> Output {
@@ -236,7 +227,7 @@ mod tests {
 
     #[test]
     fn caption_paths_follow_the_requested_output() {
-        let request = json!({"path": "renders/clip.mov", "settings": {"captionSidecar": "webvtt"}});
+        let request = json!({"path": "renders/clip.mov", "settings": {"multiplexer": "mov", "captionSidecar": "webvtt"}});
         let sidecar = requested_sidecar(&request).unwrap();
         assert_eq!(sidecar, Path::new("renders/clip.vtt"));
         let mut out = partial_output(&json!({"path": "renders/clip.mov", "captionSidecar": {"path": sidecar}}));
@@ -246,6 +237,19 @@ mod tests {
         assert_eq!(requested_sidecar(&json!({"path": "renders/clip.mov"})), None);
         let home = json!({"path": "~/clip.mp4", "captionSidecar": "srt"});
         assert_eq!(requested_sidecar(&home), Some(PathBuf::from(filmcraft_engine::export_tools::expand_home("~/clip.srt"))));
+    }
+
+    #[test]
+    fn caption_paths_use_the_export_extension_and_overrides() {
+        let mut request = json!({"path": "renders/clip.final", "settings": {"captionSidecar": "webvtt"}});
+        assert_eq!(requested_sidecar(&request).as_deref(), Some(Path::new("renders/clip.final.vtt")));
+        request["format"] = json!("png");
+        request["captionSidecar"] = json!("srt");
+        assert_eq!(requested_sidecar(&request).as_deref(), Some(Path::new("renders/clip.srt")));
+        request["captionSidecar"] = json!("none");
+        assert_eq!(requested_sidecar(&request), None);
+        assert_eq!(requested_sidecar(&json!({"path": "renders/", "captionSidecar": "srt"})), None);
+        assert_eq!(requested_sidecar(&json!({"path": "clip.mov", "preset": "Review", "captionSidecar": "srt"})), None);
     }
 
     #[test]
