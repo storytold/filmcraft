@@ -414,9 +414,6 @@ impl FilmcraftApp {
         if scopes_ran_early && previous_program != (self.program_shown, self.program_plan_requested) {
             ctx.request_repaint();
         }
-        // Keys pressed in a floating window that nothing there took are the app's: the dock hands
-        // them over (a window runs no app input hook of its own), so run them as the main window's.
-        self.run_forwarded_keys(&ctx, output.window_events);
         self.dock_specs = specs;
         self.dock_id = Some(output.response.id);
         self.dock_windows = output.windows;
@@ -462,6 +459,7 @@ impl FilmcraftApp {
                 self.raise_program_for_timeline();
             }
         }
+        self.run_forwarded_keys(&ctx, output.window_events);
         let focused_now = self.ui.focused;
         ctx.data_mut(|d| d.insert_temp(focus_id, focused_now));
         // The fallback delivers a drop once. Keep it until root input drains it, even if
@@ -545,19 +543,44 @@ impl FilmcraftApp {
             return;
         }
         self.dock_forwarded_keys_frame = Some(frame);
-        let platform = craft::keymap::egui::platform(ctx);
+        let Some(keymap) = craft::ui::runtime::commands::keymap(ctx) else { return };
+        let platform = keymap.platform();
         let layout = craft::keymap::Layout::new();
         for window in windows {
+            // The first tab identifies the window, even when hidden. Use its focused panel,
+            // falling back to the first visible group as the dock's window menu does.
+            let Some(float) = self.ui.dock.floating.iter().find(|w| w.contains(&window.panel)) else { continue };
+            let shown = float.panels().copied().filter(|&p| self.ui.dock.is_visible(p));
+            let Some(panel) = shown.min_by_key(|&p| p != self.ui.focused) else { continue };
+            let active = craft::keymap::Active::panel(panel.context_name());
             for event in window.events {
                 let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
                 let Some(input) = craft::keymap::KeyInput::from_egui(&event, platform) else { continue };
                 let run = layout.candidates(&input).into_iter().find_map(|chord| {
-                    let command = craft::ui::runtime::commands::holder(ctx, &chord)?;
-                    craft::ui::runtime::commands::resolve(ctx, command.clone()).enabled.then_some((command, chord))
+                    // The runtime keymap allows fallthrough to unrelated panels. FilmCraft
+                    // only accepts this panel's bindings and application shortcuts.
+                    let accept = |command: &craft::keymap::CommandRef| {
+                        let Some(def) = keymap.bindable(command) else { return false };
+                        keymap.bindings(command).iter().any(|binding| {
+                            let scope = binding.scope_or(&def.scope);
+                            (scope.is_app() || scope.as_str() == panel.context_name())
+                                && binding.trigger.single_chord().is_some_and(|key| key.effective(platform) == chord.effective(platform))
+                        }) && craft::ui::runtime::commands::resolve(ctx, command.clone()).enabled
+                    };
+                    let command = match keymap.lookup_where(&chord, false, &active, &[], &accept) {
+                        craft::keymap::Lookup::Run(command) => command,
+                        craft::keymap::Lookup::Cycle(commands) => commands.into_iter().next()?,
+                        _ => return None,
+                    };
+                    Some((command, chord))
                 });
                 let Some((command, chord)) = run else { continue };
+                // Panel-sensitive commands such as Select All read this when the queue drains.
+                self.ui.focused = panel;
                 let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
                 self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods));
+                // The root logic pass that drains the queue has already run this frame.
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
         }
     }

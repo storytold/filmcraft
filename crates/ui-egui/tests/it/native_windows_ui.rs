@@ -517,6 +517,55 @@ fn assert_key(d: &mut Driver, undock: bool, key: egui::Key, replay: bool) {
     }
 }
 
+fn window_command(d: &mut Driver, key: egui::Key) {
+    let mods = craft::keymap::Mods::CMD.to_egui(craft::keymap::Platform::current());
+    window_frame(d, vec![key_event(key, true, mods)]);
+    window_frame(d, vec![key_event(key, false, mods)]);
+    d.frames(2);
+}
+
+#[test]
+fn floating_timeline_respects_shortcut_scope() {
+    let mut d = Driver::new(5);
+    d.ok("engine.execute", json!({"command": "timeline.place", "params": {"item": 5, "track": "V1", "frame": 0, "audio": false}}));
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    let tracks = rect(&d.element("timeline.tracks")).center();
+    click_in(&mut d, true, tracks);
+    let rate = d.app().session.sequence_rate();
+    let clips = |d: &Driver| d.app().session.active_sequence().unwrap().video_tracks[0].items.len();
+    assert_eq!(clips(&d), 1);
+    for (frame, expected) in [(1, 2), (2, 3)] {
+        d.harness.state_mut().session.set_playhead(rate.tick_of(frame));
+        window_command(&mut d, egui::Key::K);
+        assert_eq!(clips(&d), expected, "each Ctrl+K splits the clip");
+    }
+
+    let snap = d.app().session.state.snapping;
+    d.harness.state_mut().session.shortcuts.set("sequence.snap", "Cmd+F9", Some("Project"), true, true).unwrap();
+    d.harness.state_mut().session.shortcuts.set("sequence.snap", "Cmd+K", Some("Timeline"), true, true).unwrap();
+    d.frames(3);
+    window_command(&mut d, egui::Key::F9);
+    assert_eq!(d.app().session.state.snapping, snap, "a Project-only key cannot run here");
+    d.harness.state_mut().session.set_playhead(rate.tick_of(3));
+    window_command(&mut d, egui::Key::K);
+    assert_ne!(d.app().session.state.snapping, snap, "the Timeline binding wins");
+    assert_eq!(clips(&d), 3, "the application binding did not also run");
+}
+
+#[test]
+fn floating_project_select_all_after_switching_windows_without_a_click() {
+    let mut d = Driver::new(5);
+    let root = d.app().session.project.root.id.0;
+    d.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": [5], "bin": root}}));
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    d.harness.state_mut().session.state.project_selection.clear();
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    window_command(&mut d, egui::Key::A);
+    assert!(d.app().session.state.project_selection.iter().any(|id| id.0 == 5), "Ctrl+A selects the visible project item");
+}
+
 /// Keys pressed in a floating Timeline run their commands, once: the dock hands over the keys
 /// nothing in the window took, and the app runs them as the main window's. Docked before
 /// undocking, floating and after redocking behave alike; a text field keeps its own keys.
