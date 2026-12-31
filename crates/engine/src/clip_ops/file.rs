@@ -20,7 +20,7 @@ fn new_sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let pi = s.project.item(first).ok_or_else(|| bad("file.newSequenceFromClip", "no such item"))?.clone();
     let mut settings = match &pi.kind {
         ItemKind::Sequence(q) => q.settings.clone(),
-        _ => media_root(&s.project, first).map(|(_, m, _)| crate::commands::default_seq_settings_for(m)).unwrap_or_default(),
+        _ => media_root(&s.project, first).map(|(_, m, _)| crate::commands::new_sequence_settings_for(m)).unwrap_or_default(),
     };
     if let ItemKind::AdjustmentLayer { width, height, rate, .. } = &pi.kind {
         settings.width = *width;
@@ -33,6 +33,7 @@ fn new_sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::audio_placement_specs(m.interpret.audio_channels.as_ref().map_or(&[], |a| a.clips.as_slice()), m.info.audio_streams.len()).len()
         })
         .unwrap_or(1);
+    let taken = settings.frame_rate;
     let name = pi.name.clone();
     let bin = s.project.root.parent_of(first).filter(|b| *b != s.project.root.id);
     let seq = s.edit("New Sequence From Clip", |pr, st| {
@@ -71,6 +72,7 @@ fn new_sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
         placed.extend(ids.iter().map(|c| c.0));
     }
     s.state.selection.clear();
+    crate::commands::say_rate_taken(s, first, taken);
     s.events.push(crate::Event::OpenSequence(seq));
     Ok(json!({"sequence": seq.0, "clips": placed}))
 }

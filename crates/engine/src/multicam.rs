@@ -525,7 +525,7 @@ fn sync_items(s: &Session, items: &[ItemId], cmd: &str) -> Result<Vec<SyncClip>>
 
 fn settings_for(s: &Session, item: ItemId) -> SequenceSettings {
     // a subclip's picture and rate are those of the media its chain of subclips ends in
-    s.project.resolve_media(item).map(|(_, m, _)| crate::commands::default_seq_settings_for(m)).unwrap_or_default()
+    s.project.resolve_media(item).map(|(_, m, _)| crate::commands::new_sequence_settings_for(m)).unwrap_or_default()
 }
 
 fn processed_bin(p: &mut Project) -> filmcraft_project::BinId {
@@ -604,6 +604,7 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
         st.project_selection = vec![sid];
         Ok(sid)
     })?;
+    crate::commands::say_rate_taken(s, clips[0].item, rate);
     Ok(json!({"item": id.0, "clips": rep}))
 }
 
@@ -707,6 +708,7 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
         st.project_selection = vec![sid];
         Ok(sid)
     })?;
+    crate::commands::say_rate_taken(s, clips[reference].item, rate);
     Ok(json!({"sequence": id.0, "cameras": names, "clips": rep}))
 }
 

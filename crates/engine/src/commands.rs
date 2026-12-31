@@ -1212,6 +1212,60 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     st
 }
 
+/// The rates a new sequence is made at when a clip runs a little off one of them.
+const STANDARD_RATES: [(i64, i64); 17] = [
+    (10, 1),
+    (12, 1),
+    (15, 1),
+    (24000, 1001),
+    (24, 1),
+    (25, 1),
+    (30000, 1001),
+    (30, 1),
+    (48, 1),
+    (50, 1),
+    (60000, 1001),
+    (60, 1),
+    (100, 1),
+    (120000, 1001),
+    (120, 1),
+    (200, 1),
+    (240, 1),
+];
+
+/// The rate a sequence takes from a clip of `rate`. A recording may run a little off what its camera was set to
+/// (a phone clip at 30.305 fps), and nobody works in a sequence of that rate: the standard rate within 1.5 % is
+/// taken. A rate further from all of them is kept, and so is one a thousandth under a whole standard rate (239.76), at
+/// which a sequence of the whole rate would hold a picture every thousand frames.
+pub(crate) fn sequence_rate(rate: filmcraft_time::FrameRate) -> filmcraft_time::FrameRate {
+    let standards = || STANDARD_RATES.iter().map(|&(num, den)| filmcraft_time::FrameRate::new(num, den));
+    if standards().any(|whole| whole.den == 1 && (rate.as_f64() * 1.001 / whole.as_f64() - 1.0).abs() < 1e-4) {
+        return rate;
+    }
+    let away = |standard: &filmcraft_time::FrameRate| (rate.as_f64() / standard.as_f64() - 1.0).abs();
+    let nearest = standards().min_by(|a, b| away(a).total_cmp(&away(b)));
+    // within a two-thousandth it is that rate, written otherwise
+    nearest.filter(|standard| (5e-4..0.015).contains(&away(standard))).unwrap_or(rate)
+}
+
+/// [`default_seq_settings_for`] a new sequence, at [`sequence_rate`].
+pub(crate) fn new_sequence_settings_for(media: &MediaClip) -> SequenceSettings {
+    let mut st = default_seq_settings_for(media);
+    st.frame_rate = sequence_rate(st.frame_rate);
+    if media.info.video.is_some() {
+        st.preset = format!("{}x{} {}", st.width, st.height, st.frame_rate.label());
+    }
+    st
+}
+
+/// Say that a sequence did not take the rate of the clip of `item` as it is, where it did not.
+pub(crate) fn say_rate_taken(s: &mut Session, item: ItemId, taken: filmcraft_time::FrameRate) {
+    let Some(own) = s.project.resolve_media(item).map(|(_, m, _)| m.frame_rate()) else { return };
+    if sequence_rate(own).frame_duration() != own.frame_duration() && sequence_rate(own).frame_duration() == taken.frame_duration() {
+        s.toast(format!("The clip runs at {} fps: the sequence takes {} fps.", own.label(), taken.label()));
+    }
+}
+
 /// Settings ▸ Timeline ▸ Show Clip Mismatch Warning dialog: the settings the active sequence takes
 /// to match `item` when that is the first clip put in it, its frame size, frame rate and pixel
 /// aspect ratio (Interpret Footage's, else the file's), the sequence's other settings kept. `None`
@@ -1226,7 +1280,7 @@ pub fn clip_mismatch(s: &Session, item: ItemId) -> Option<SequenceSettings> {
     let (_, m, _) = s.project.resolve_media(item)?;
     let v = m.info.video.as_ref().filter(|_| m.info.kind != filmcraft_media::MediaKind::Still)?;
     let mut st = q.settings.clone();
-    (st.width, st.height, st.frame_rate, st.par) = (v.width, v.height, m.frame_rate(), m.pixel_aspect());
+    (st.width, st.height, st.frame_rate, st.par) = (v.width, v.height, sequence_rate(m.frame_rate()), m.pixel_aspect());
     if (st.width, st.height, st.frame_rate, st.par) == (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.par) {
         return None;
     }
@@ -1241,13 +1295,18 @@ pub fn clip_mismatch(s: &Session, item: ItemId) -> Option<SequenceSettings> {
 fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, label: &str, f: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Value> {
     let Some(st) = item.filter(|_| bool_p(p, "matchSequence") == Some(true)).and_then(|i| clip_mismatch(s, i)) else { return f(s) };
     let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    s.edit_group(label, |s| {
+    let taken = st.frame_rate;
+    let done = s.edit_group(label, |s| {
         s.edit("Sequence Settings", |pr, _| {
             pr.sequence_mut(id).ok_or(EngineError::NoSequence)?.settings = st;
             Ok(())
         })?;
         f(s)
-    })
+    })?;
+    if let Some(item) = item {
+        say_rate_taken(s, item, taken);
+    }
+    Ok(done)
 }
 
 /// Import bytes as a media item (engine-level; the UI reads files through services).
@@ -2047,7 +2106,7 @@ fn build() -> Vec<CommandSpec> {
                 let mut st = SequenceSettings::default();
                 // a subclip's picture and rate are those of the media its chain of subclips ends in
                 if let Some((_, from, _)) = from_ids.first().and_then(|i| s.project.resolve_media(*i)) {
-                    st = default_seq_settings_for(from);
+                    st = new_sequence_settings_for(from);
                 }
                 if let Some(w) = checked_u32_p(p, "width", "file.newSequence")? {
                     st.width = w;
@@ -2116,6 +2175,11 @@ fn build() -> Vec<CommandSpec> {
                         let end = placed_end(s, &ids).unwrap_or_default();
                         place_items(s, &json!({"time": end.0}), &json!(rest.iter().map(|i| i.0).collect::<Vec<_>>()))?;
                     }
+                }
+                if let Some(&from) = from_ids.first()
+                    && let Some(taken) = s.project.sequence(id).map(|q| q.settings.frame_rate)
+                {
+                    say_rate_taken(s, from, taken);
                 }
                 s.events.push(crate::Event::OpenSequence(id));
                 Ok(json!({"sequence": id.0}))
