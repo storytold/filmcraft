@@ -71,11 +71,11 @@ pub(crate) fn scrub_mix(
     match &pi.kind {
         ItemKind::Media(media) if media.info.has_audio() => {
             if media.offline {
-                return Err("Source media is offline: use Link Media first".into());
+                return Err(tl!("Source media is offline: use Link Media first").into());
             }
-            let failed = move |e: String| failed(format!("Source audio decoding failed: {e}"));
+            let failed = move |e: String| failed(tlf!("Source audio decoding failed: {error}", error = e));
             let mix = media_mix(session, view.media, media, view.end.to_units_floor(i64::from(sr)), sr, failed)
-                .ok_or("Source audio is unavailable: check Link Media")?;
+                .ok_or(tl!("Source audio is unavailable: check Link Media"))?;
             Ok(Some(Box::new(mix)))
         }
         ItemKind::Sequence(_) => Ok(Some(Box::new(crate::audio::scrub_mix(session, view.media, sr)))),
@@ -107,11 +107,11 @@ impl FilmcraftApp {
     }
 
     pub fn play_source_range(&mut self, from_playhead: bool, preroll: bool) -> Result<(), String> {
-        let item = self.session.state.source_item.ok_or("Open a Source clip first")?;
-        let view = source_view(&self.session, item).ok_or("Source item is unavailable")?;
+        let item = self.session.state.source_item.ok_or(tl!("Open a Source clip first"))?;
+        let view = source_view(&self.session, item).ok_or(tl!("Source item is unavailable"))?;
         let range = view.selected_range();
         if range.duration.0 <= 0 {
-            return Err("Source marked range is empty".into());
+            return Err(tl!("Source marked range is empty").into());
         }
         let seconds = |v: f64| Tick::from_seconds_f64(if v.is_finite() { v.clamp(0.0, 3600.0) } else { 0.0 });
         let start = if from_playhead {
@@ -124,31 +124,31 @@ impl FilmcraftApp {
         let stop =
             if preroll { Tick(range.end().0.saturating_add(seconds(self.session.prefs.playback.postroll_seconds).0)).min(view.end) } else { range.end() };
         if start >= stop {
-            return Err("Source playhead is at or beyond the Out point".into());
+            return Err(tl!("Source playhead is at or beyond the Out point").into());
         }
         self.start_source_playback(Some(start), Some(stop), 1.0)
     }
 
     fn start_source_playback(&mut self, start: Option<Tick>, stop: Option<Tick>, speed: f64) -> Result<(), String> {
-        let item = self.session.state.source_item.ok_or("Open a media file in the Source monitor first")?;
-        let view = source_view(&self.session, item).ok_or("Source item is unavailable")?;
-        let pi = self.session.project.item(view.media).ok_or("Source playback currently supports media files, subclips and sequences")?;
+        let item = self.session.state.source_item.ok_or(tl!("Open a media file in the Source monitor first"))?;
+        let view = source_view(&self.session, item).ok_or(tl!("Source item is unavailable"))?;
+        let pi = self.session.project.item(view.media).ok_or(tl!("Source playback currently supports media files, subclips and sequences"))?;
         match &pi.kind {
             ItemKind::Media(media) => {
                 if media.offline {
-                    return Err("Source media is offline: use Link Media first".into());
+                    return Err(tl!("Source media is offline: use Link Media first").into());
                 }
             }
             ItemKind::Sequence(_) => {}
-            _ => return Err("Source playback currently supports media files, subclips and sequences".into()),
+            _ => return Err(tl!("Source playback currently supports media files, subclips and sequences").into()),
         }
         if view.end <= view.start {
-            return Err("Source clip has no playable duration".into());
+            return Err(tl!("Source clip has no playable duration").into());
         }
         let looping = self.source_playback.clock.looping;
         let range = view.selected_range();
         if looping && range.duration.0 <= 0 {
-            return Err("Source marked range is empty".into());
+            return Err(tl!("Source marked range is empty").into());
         }
         let first = if looping { range.start } else { view.start };
         let end = stop.unwrap_or(if looping { range.end() } else { view.end });
@@ -200,7 +200,7 @@ impl FilmcraftApp {
 
         let sr = audio.sample_rate();
         if sr == 0 || audio.channels() == 0 {
-            self.ui.status = "Source audio output has an invalid sample rate or channel count".into();
+            self.ui.status = tl!("Source audio output has an invalid sample rate or channel count").into();
             return;
         }
         let Some(pi) = self.session.project.item(view.media) else { return };
@@ -221,10 +221,10 @@ impl FilmcraftApp {
                     .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
                     .to_units_floor(i64::from(sr));
                 let failed = move |e: String| {
-                    *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
+                    *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tlf!("Source audio decoding failed: {error}", error = e));
                 };
                 let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
-                    self.ui.status = "Source audio is unavailable: check Link Media".into();
+                    self.ui.status = tl!("Source audio is unavailable: check Link Media").into();
                     return;
                 };
 
@@ -277,7 +277,7 @@ impl FilmcraftApp {
                 self.source_playback.clock.audio_retry_at = 0.0;
             }
             Err(e) => {
-                self.ui.status = format!("Source audio output failed: {e}");
+                self.ui.status = tlf!("Source audio output failed: {error}", error = e);
                 self.source_playback.clock.audio_retry_at = now + AUDIO_RETRY_S;
             }
         }
@@ -344,7 +344,7 @@ impl FilmcraftApp {
             if let Some(audio) = self.audio.as_mut() {
                 audio.stop();
             }
-            self.ui.status = "Source audio output stopped responding: playing without sound (check Settings > Audio Hardware)".into();
+            self.ui.status = tl!("Source audio output stopped responding: playing without sound (check Settings > Audio Hardware)").into();
         }
         let elapsed = match reading {
             Some((frames, sr)) if clock.audio_clock && sr > 0 => frames as f64 / f64::from(sr),

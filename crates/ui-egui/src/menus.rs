@@ -1111,8 +1111,8 @@ fn route_command(
         }
         "playhead.stepBack" | "playhead.stepForward" | "playhead.stepBack5" | "playhead.stepForward5" if targets_source(app, &params) => {
             app.stop_source();
-            let item = app.session.state.source_item.ok_or("Open a Source clip first")?;
-            let view = filmcraft_engine::clip_ops::source_view(&app.session, item).ok_or("Source clip is unavailable")?;
+            let item = app.session.state.source_item.ok_or(tl!("Open a Source clip first"))?;
+            let view = filmcraft_engine::clip_ops::source_view(&app.session, item).ok_or(tl!("Source clip is unavailable"))?;
             let count = if id.ends_with('5') { i64::from(app.session.prefs.playback.step_many_frames) } else { 1 };
             let direction = if id.contains("Back") { -1 } else { 1 };
             let time = if view.rate.frame_duration().0 == 0 {

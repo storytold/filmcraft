@@ -40,10 +40,10 @@ fn clean(name: &str) -> String {
 pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     let target = frame_export_target(&app.session, params).map_err(|e| e.to_string())?;
     let (rate, drop_frame) = if target.source {
-        let view = filmcraft_engine::clip_ops::source_view(&app.session, target.item).ok_or("Source clip is unavailable")?;
+        let view = filmcraft_engine::clip_ops::source_view(&app.session, target.item).ok_or(tl!("Source clip is unavailable"))?;
         (view.rate, false)
     } else {
-        let sequence = app.session.project.sequence(target.item).ok_or("Program sequence is unavailable")?;
+        let sequence = app.session.project.sequence(target.item).ok_or(tl!("Program sequence is unavailable"))?;
         (sequence.settings.frame_rate, sequence.settings.drop_frame)
     };
     let display = app.session.active_sequence().map(|sequence| sequence.settings.display).unwrap_or_default();

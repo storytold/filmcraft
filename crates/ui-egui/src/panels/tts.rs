@@ -127,7 +127,7 @@ fn start(app: &mut FilmcraftApp, cmd: &str, params: serde_json::Value, play: boo
         Ok(r) => match r["job"].as_u64() {
             Some(job) => {
                 app.ui.tts.pending = Some(Pending { cmd: cmd.to_string(), params, play, job });
-                app.ui.status = "Synthesizing narration…".into();
+                app.ui.status = tl!("Synthesizing narration…").into();
             }
             None => run_now(app, cmd, params, play),
         },
@@ -144,8 +144,8 @@ fn run_now(app: &mut FilmcraftApp, cmd: &str, params: serde_json::Value, play: b
                 }
             } else {
                 app.ui.status = match cmd {
-                    "tts.create" => format!("Narration added on {}", r["track"].as_str().unwrap_or("an audio track")),
-                    _ => "Narration updated".into(),
+                    "tts.create" => tlf!("Narration added on {track}", track = r["track"].as_str().unwrap_or(tl!("an audio track"))),
+                    _ => tl!("Narration updated").into(),
                 };
             }
         }
@@ -164,7 +164,7 @@ fn poll(app: &mut FilmcraftApp) {
             }
             Some(Err(e)) => {
                 app.ui.tts.pending = None;
-                app.ui.status = format!("Text to Speech: {e}");
+                app.ui.status = tlf!("Text to Speech: {error}", error = e);
             }
         }
     }
@@ -173,8 +173,8 @@ fn poll(app: &mut FilmcraftApp) {
     {
         app.ui.tts.download_job = None;
         app.ui.status = match r {
-            Ok(()) => "Natural voices installed".into(),
-            Err(e) => format!("Download of the natural voices failed: {e}"),
+            Ok(()) => tl!("Natural voices installed").into(),
+            Err(e) => tlf!("Download of the natural voices failed: {error}", error = e),
         };
     }
 }

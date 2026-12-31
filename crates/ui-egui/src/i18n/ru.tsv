@@ -1,4 +1,618 @@
 @id	language.name	Русский
+	Accuracy first	Приоритет: точность
+	Add Custom Color…	Добавить свой цвет…
+	Apply Candle Color	Применить цвет линии дубля
+	Bin Backup Limits…	Лимиты резервных копий корзин…
+	Boost Quiet Audio Waveforms	Усиливать тихие формы сигнала
+	Centering Grid Pattern	Узор центрирующей сетки
+	Centre Cross	Центральное перекрестие
+	Change Effect Parameter	Изменение параметра эффекта
+	Couldn't start the update ({error})	Не удалось запустить обновление ({error})
+	Create New Graphic	Создать новый графический объект
+	Decrease Interface Zoom	Уменьшить масштаб интерфейса
+	Diagonals	Диагонали
+	Download of the natural voices failed: {error}	Не удалось загрузить естественные голоса: {error}
+	Find in Lined Script	Найти в размеченном сценарии
+	Golden Ratio	Золотое сечение
+	Increase Interface Zoom	Увеличить масштаб интерфейса
+	Lined Script	Размеченный сценарий
+	Lined Script Thumbnail Back	Миниатюра размеченного сценария: назад
+	Lined Script Thumbnail Forward	Миниатюра размеченного сценария: вперёд
+	Link Clip	Связать клип
+	Marker Properties…	Свойства маркера…
+	Marker report (CSV)	Отчёт о маркерах (CSV)
+	Narration added on {track}	Озвучивание добавлено на дорожку: {track}
+	Narration updated	Озвучивание обновлено
+	Natural voices installed	Естественные голоса установлены
+	Open a Source clip first	Сначала откройте клип в мониторе источника
+	Open a media file in the Source monitor first	Сначала откройте медиафайл в мониторе источника
+	Open in Lined Script	Открыть в размеченном сценарии
+	Performance first	Приоритет: производительность
+	Play Lined Script Take	Воспроизвести дубль из размеченного сценария
+	Premiere Pro shortcuts	Сочетания клавиш Premiere Pro
+	Preview Backup Cleanup…	Предпросмотр очистки резервных копий…
+	Program sequence is unavailable	Последовательность программы недоступна
+	Record Lined Script Marks	Записать метки размеченного сценария
+	Rgba16Float is not blendable/filterable	Формат Rgba16Float не поддерживает смешивание и фильтрацию
+	Rgba16Float is not renderable	Формат Rgba16Float не поддерживает отрисовку
+	Rule of Thirds	Правило третей
+	Run on Items	Выполнить для элементов
+	Save or close your open work first; the update restarts the app.	Сначала сохраните или закройте открытую работу: при обновлении приложение перезапустится.
+	Send Bin to Export Queue	Отправить корзину в очередь экспорта
+	Sequence Recovery…	Восстановление последовательности…
+	Show Audio Waveforms	Показывать формы сигнала
+	Source audio decoding failed: {error}	Не удалось декодировать звук источника: {error}
+	Source audio is unavailable: check Link Media	Звук источника недоступен: проверьте «Связать медиа»
+	Source audio output failed: {error}	Ошибка аудиовыхода источника: {error}
+	Source audio output has an invalid sample rate or channel count	У аудиовыхода источника недопустимая частота дискретизации или число каналов
+	Source audio output stopped responding: playing without sound (check Settings > Audio Hardware)	Аудиовыход источника перестал отвечать: воспроизведение без звука (проверьте Настройки > Аудиооборудование)
+	Source clip has no playable duration	В клипе источника нечего воспроизводить
+	Source clip is unavailable	Клип источника недоступен
+	Source item is unavailable	Элемент источника недоступен
+	Source marked range is empty	Отмеченный диапазон источника пуст
+	Source media is offline: use Link Media first	Медиафайл источника офлайн: сначала выполните «Связать медиа»
+	Source playback currently supports media files, subclips and sequences	Воспроизведение в источнике пока поддерживает только медиафайлы, субклипы и последовательности
+	Source playhead is at or beyond the Out point	Курсор воспроизведения источника стоит на точке выхода или за ней
+	Synthesizing narration…	Синтез озвучивания…
+	Text to Speech: {error}	Синтез речи: {error}
+	Toggle Lined Script Offscreen	Переключить «за кадром» в размеченном сценарии
+	Track Mixer Adjust	Настройка микшера дорожек
+	an audio track	аудиодорожка
+	A Packet on Every Frame	Пакет в каждом кадре
+	A project name can't contain {characters}	Имя проекта не может содержать {characters}
+	A save dialog is unavailable	Диалог сохранения недоступен
+	A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window	Корзина поиска показывает найденное в раскрывающемся списке под собой; она не открывается на месте, во вкладке или в окне
+	AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself.	После этого приложения ИИ на этом компьютере смогут открывать, редактировать и сохранять проекты в этом окне через обычный filmcraft-cli mcp, который сам находит окно.
+	AI apps work with the desktop app; the web version has no connection for them.	Приложения ИИ работают с настольным приложением; у веб-версии нет подключения для них.
+	Accelerated	Ускоренный
+	Action	Действие
+	Add candle to this setup	Добавить линию дубля в эту постановку
+	Add pause	Добавить паузу
+	Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].	Кнопка «Добавить паузу» вставляет [pause 1s]. Измените число, чтобы сделать паузу длиннее или короче, например [pause 500ms] или [pause 2s].
+	Add to timeline	Добавить на таймлайн
+	Adds a recovered copy. Save the project to keep it.	Добавляет восстановленную копию. Сохраните проект, чтобы оставить её.
+	All media is online. {missing} proxy file(s) are missing and {stale} out of date: attach the missing ones with Clip > Proxy > Attach Proxies…, or make any of them again with Clip > Proxy > Create Proxies…	Все медиафайлы доступны. Прокси-файлов отсутствует: {missing}, устарело: {stale}. Прикрепите отсутствующие через Клип > Прокси > Прикрепить прокси… или создайте любые из них заново через Клип > Прокси > Создать прокси…
+	All media is online. {n} proxy file(s) are missing: attach them with Clip > Proxy > Attach Proxies… or make them again with Clip > Proxy > Create Proxies…	Все медиафайлы доступны. Отсутствующих прокси-файлов: {n}. Прикрепите их через Клип > Прокси > Прикрепить прокси… или создайте заново через Клип > Прокси > Создать прокси…
+	All media is online. {n} proxy file(s) are out of date: make them again with Clip > Proxy > Create Proxies…	Все медиафайлы доступны. Устаревших прокси-файлов: {n}. Создайте их заново через Клип > Прокси > Создать прокси…
+	Allow backup cleanup	Разрешить очистку резервных копий
+	Analysing audio	Анализ аудио
+	And {count} more.	И ещё: {count}.
+	Another download of this model is still running or stopping…	Другая загрузка этой модели ещё идёт или останавливается…
+	Any Color	Любой цвет
+	Any Kind	Любой тип
+	Apply Preset	Применить пресет
+	Applying limits keeps all backups. Use Preview Backup Cleanup to remove old saves.	При применении лимитов все резервные копии сохраняются. Чтобы удалить старые сохранения, используйте предпросмотр очистки резервных копий.
+	Attach Proxies	Прикрепить прокси
+	Attached proxies to {count} of {total} clips	Прокси прикреплены к клипам: {count} из {total}
+	Attributes pasted with the last choice. Copy a clip to choose again.	Атрибуты вставлены с прошлым выбором. Скопируйте клип, чтобы выбрать снова.
+	Audio Previews	Аудиопредпросмотры
+	Audio analysis	Анализ аудио
+	Audio hardware: the default output device cannot be opened; using '{device}'	Аудиооборудование: не удаётся открыть устройство вывода по умолчанию; используется «{device}»
+	Audio {n}	Аудио {n}
+	Audio: {value}	Аудио: {value}
+	Auto (Full on GPU)	Авто (полное на GPU)
+	Average Data Rate: {value}	Средняя скорость потока данных: {value}
+	Backups across all bins	Резервных копий во всех корзинах
+	Basic voices (built in)	Базовые голоса (встроенные)
+	Bin Backup Limits	Лимиты резервных копий корзин
+	Bypassed	В обходе
+	CPU Preview	Предпросмотр на CPU
+	Camera	Камера
+	Candle	Линия дубля
+	Candle distance	Расстояние между линиями дублей
+	Candle width	Толщина линии дубля
+	Caption burning is enabled.	Включено впечатывание субтитров в видео.
+	Caption font	Шрифт субтитров
+	Caption font style	Начертание шрифта субтитров
+	Caption in	Начало субтитра
+	Caption out	Конец субтитра
+	Caption size	Размер субтитров
+	Caption style	Стиль субтитров
+	Caption style actions and presets	Действия и пресеты стиля субтитров
+	Caption text	Текст субтитра
+	Caption tools	Инструменты субтитров
+	Caption track	Дорожка субтитров
+	Captions in this range will be omitted.	Субтитры в этом диапазоне будут пропущены.
+	Capture Format	Формат захвата
+	Captured View	Зафиксированный вид
+	Captured and Generated	Захваченные и созданные
+	Centering Grid	Центрирующая сетка
+	Channel Format	Формат каналов
+	Checking saved versions…	Проверка сохранённых версий…
+	Choose a display	Выберите дисплей
+	Choose folder	Выбрать папку
+	Choose the display for the full screen preview.	Выберите дисплей для полноэкранного предпросмотра.
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	Выберите «Импорт» и откройте текстовый файл в UTF-8. Или выберите «Пустой» и вставьте внутрь текст сценария.
+	Clean Up	Очистить
+	Cleaning up backups in Background Tasks	Очистка резервных копий в фоновых задачах
+	Clear the edit point selection to sample a color.	Снимите выделение точки монтажа, чтобы взять образец цвета.
+	Clear {name}	Очистить {name}
+	Click a color in the Program monitor, or press Esc to cancel picking.	Щёлкните цвет в мониторе программы или нажмите Esc, чтобы отменить выбор.
+	Clip Overlap	Перекрытие клипов
+	Close {name}	Закрыть {name}
+	Codec	Кодек
+	Color picking stopped.	Выбор цвета остановлен.
+	Color picking stopped. {reason}	Выбор цвета остановлен. {reason}
+	Colour: {value}	Цвет: {value}
+	Column	Столбец
+	Confirm cleanup first.	Сначала подтвердите очистку.
+	Constant QP needs a hardware encoder that takes these settings	Для постоянного QP нужен аппаратный кодировщик, принимающий эти параметры
+	Copy Track Style	Копировать стиль дорожки
+	Copy of the project saved to {path}	Копия проекта сохранена в {path}
+	Corner radius	Радиус угла
+	Could not load the language font. Please try again.	Не удалось загрузить шрифт для языка. Повторите попытку.
+	Could not preview backup cleanup.	Не удалось выполнить предпросмотр очистки резервных копий.
+	Couldn't open {path}: {error}	Не удалось открыть {path}: {error}
+	Couldn't show {path} in the file manager: {error}	Не удалось показать {path} в файловом менеджере: {error}
+	Create rectangle mask	Создать прямоугольную маску
+	Crossover 1	Частота разделения 1
+	Crossover 2	Частота разделения 2
+	Crossover 3	Частота разделения 3
+	Cue Source this many seconds before a script mark or candle row.	Переводить источник на столько секунд раньше метки сценария или строки линии дубля.
+	Default clip size	Размер клипа по умолчанию
+	Delete Mask Vertices	Удалить вершины маски
+	Demo project hidden	Демопроект скрыт
+	Demo project hidden for this session only	Демопроект скрыт только на этот сеанс
+	Disk space	Место на диске
+	Display Format	Формат отображения
+	Don't show until next copy	Не показывать до следующего копирования
+	Download and Transcribe	Загрузить и расшифровать
+	Download natural voices ({mb} MB)…	Загрузить естественные голоса ({mb} МБ)…
+	Download the natural voices? {mb} MB, once.	Загрузить естественные голоса? {mb} МБ, один раз.
+	Download {model} ({size}) to transcribe	Загрузите {model} ({size}) для расшифровки
+	Downloaded speech model	Загруженная речевая модель
+	Downloading	Загрузка
+	Downloading natural voices	Загрузка естественных голосов
+	Downloading {model}: checking the files already here…	Загрузка {model}: проверка уже имеющихся файлов…
+	Downloading {model}: {done} of {total}	Загрузка {model}: {done} из {total}
+	Drag Audio Only	Перетащить только аудио
+	Drag Video Only	Перетащить только видео
+	Drag Video and Audio	Перетащить видео и аудио
+	Drag the tab to move the panel	Перетащите вкладку, чтобы переместить панель
+	Drop clip on these script lines	Перетащите клип на эти строки сценария
+	Dropping frames	Пропуск кадров
+	Edit Metadata	Редактировать метаданные
+	Editable properties	Редактируемые свойства
+	Editing Mode	Режим монтажа
+	Editing the selected narration	Редактирование выбранного озвучивания
+	Editing {count} selected clips. Leave fields blank to keep existing values.	Редактируется выбранных клипов: {count}. Оставьте поля пустыми, чтобы сохранить текущие значения.
+	Effect slot	Слот эффекта
+	Effect slot {n}	Слот эффекта {n}
+	Effects menu	Меню эффектов
+	Enabled	Включено
+	End	Конец
+	Enter a name and path	Введите имя и путь
+	Enter a project name	Введите имя проекта
+	Entry	Элемент
+	Example clip unavailable	Пример клипа недоступен
+	Expansion	Расширение
+	Export filename	Имя файла экспорта
+	Exported {path}; not in the LUT: {effects}	Экспортировано: {path}; не вошли в LUT: {effects}
+	Family	Семейство
+	File Path: {value}	Путь к файлу: {value}
+	File Size: {value}	Размер файла: {value}
+	Files can't be imported here	Сюда нельзя импортировать файлы
+	Files licence: 	Лицензия файлов: 
+	FilmCraft GPU Acceleration (wgpu)	Ускорение FilmCraft на GPU (wgpu)
+	FilmCraft Software Only (CPU)	FilmCraft только программно (CPU)
+	FilmCraft cannot confirm this is the same footage used by linked Lined Script takes.	FilmCraft не может подтвердить, что это тот же материал, который используют связанные дубли размеченного сценария.
+	FilmCraft shortcuts	Сочетания клавиш FilmCraft
+	Find in	Искать в
+	Finish the slip edit to sample a color.	Завершите правку скольжением, чтобы взять образец цвета.
+	Flash Cue	Flash-метка
+	Folders	Папки
+	Fonts used in the project	Шрифты, используемые в проекте
+	For SDI and frame-wrapped MXF: a packet on every frame of a 29.97 fps sequence, not only on the frames with captions	Для SDI и MXF с покадровой упаковкой: пакет в каждом кадре последовательности 29.97 fps, а не только в кадрах с субтитрами
+	Frames per Still	Кадров на изображение
+	Free draw mask	Нарисовать маску произвольной формы
+	From {source} and github.com/cmusphinx/cmudict (pronunciations). Licence: {licence}. Every file is checked against a pinned SHA-256.	Из {source} и github.com/cmusphinx/cmudict (произношения). Лицензия: {licence}. Каждый файл проверяется по зафиксированному SHA-256.
+	From:	Из:
+	Get started with Lined Script	Начало работы с размеченным сценарием
+	Gradient Position	Положение градиента
+	Graphic text	Текст графики
+	Graphics template	Шаблон графики
+	Grid spacing	Шаг сетки
+	HELP	СПРАВКА
+	HLG to SDR	Из HLG в SDR
+	HLG to SDR conversion:	Преобразование HLG в SDR:
+	Hardware encoders support neither two-pass encoding nor constant quality mode	Аппаратные кодировщики не поддерживают ни двухпроходное кодирование, ни режим постоянного качества
+	Hear this voice	Прослушать этот голос
+	Help script unavailable	Справочный сценарий недоступен
+	Hide Demo Project	Скрыть демопроект
+	Hide page numbers in the right margin	Скрыть номера страниц на правом поле
+	How do I add a take?	Как добавить дубль?
+	How do I get back to a line?	Как вернуться к реплике?
+	How do I get my script in?	Как загрузить свой сценарий?
+	I understand this cannot be undone	Я понимаю, что это нельзя отменить
+	INT. CUTTING ROOM - DAY	ИНТ. МОНТАЖНАЯ - ДЕНЬ
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script.	Если материал тот же, подтвердите пересвязывание, чтобы сохранить метки. Иначе отмените и замените дубли в размеченном сценарии.
+	Import into project	Импортировать в проект
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	В игровом кино и на телевидении монтажёры по нему видят, какие дубли охватывают каждую реплику, и сравнивают варианты прочтения одного диалога. Эти клипы служат примерами. Обычно в них актёры произносят эти реплики.
+	In the browser, attach a proxy to one clip at a time	В браузере прокси можно прикреплять только к одному клипу за раз
+	Include Handles	Включить припуски
+	Include {row}	Включить {row}
+	Input	Вход
+	Keep	Оставить
+	Keep setup thumbnails visible while scrolling	Оставлять миниатюры постановки видимыми при прокрутке
+	Keyboard shortcuts	Сочетания клавиш
+	Keyboard shortcuts changed	Сочетания клавиш изменены
+	Keyframe	Ключевой кадр
+	Keyframes:	Ключевые кадры:
+	Label Color	Цвет метки
+	Labelling speakers	Разметка говорящих
+	Leave Full Screen Program Monitor to sample a color.	Выйдите из полноэкранного монитора программы, чтобы взять образец цвета.
+	Let AI agents use this window	Разрешить агентам ИИ использовать это окно
+	Licence: 	Лицензия: 
+	Link address	Адрес ссылки
+	Loading language font…	Загрузка шрифта для языка…
+	Loading the speech model	Загрузка речевой модели
+	Maintain Timing	Сохранить тайминг
+	Mark this line at the Source playhead	Отметить эту строку в позиции курсора источника
+	Marker menu	Меню маркеров
+	Mask mode	Режим маски
+	Mask offsets	Смещения маски
+	Mask path	Контур маски
+	Mask roundness	Скругление маски
+	Match	Совпадение
+	Max	Макс.
+	Media Name	Имя медиафайла
+	Min	Мин.
+	Monitor controls	Элементы управления монитора
+	Monitor {n}	Монитор {n}
+	Move down	Переместить вниз
+	Move up	Переместить вверх
+	Name the preset	Назовите пресет
+	Names	Имена
+	Names and Comments	Имена и комментарии
+	Natural voices	Естественные голоса
+	Natural voices are not included in this build.	Естественные голоса не входят в эту сборку.
+	Natural voices need a one-time download.	Для естественных голосов нужна однократная загрузка.
+	New Project	Новый проект
+	New narration	Новое озвучивание
+	Newest first. Select a save to browse its sequences.	Сначала новые. Выберите сохранение, чтобы просмотреть его последовательности.
+	Next match	Следующее совпадение
+	No Presets for This Effect	Нет пресетов для этого эффекта
+	No Project bin {bin}	Нет корзины проекта {bin}
+	No audio output device found: playing without sound (check Settings > Audio Hardware)	Устройство вывода звука не найдено: воспроизведение без звука (проверьте «Настройки > Аудиооборудование»)
+	No cleanup is due. Check Bin Backup Limits to change the policy.	Очистка не требуется. Чтобы изменить правила, откройте лимиты резервных копий корзин.
+	No file dialog is available here; type the path instead.	Диалог выбора файла здесь недоступен; введите путь вручную.
+	No file service is available	Файловая служба недоступна
+	No proxies attached	Прокси не прикреплены
+	No recent projects yet. Projects you open or save are listed here.	Недавних проектов пока нет. Здесь появятся проекты, которые вы открывали или сохраняли.
+	Normalize Mix Track to	Нормализовать дорожку микса до
+	Not every caption fits this format	Не все субтитры умещаются в этот формат
+	Nothing attached: another project opened meanwhile	Ничего не прикреплено: тем временем открыли другой проект
+	Number of Channels	Количество каналов
+	Off Screen	За пределами экрана
+	Offset Audio by	Сместить аудио на
+	Older saves to retire: {versions}. Unused records to delete: {records}.	Старых сохранений к выводу из хранения: {versions}. Неиспользуемых записей к удалению: {records}.
+	Older saves…	Более ранние сохранения…
+	Only you can change AI Integrations: control input can't set its values.	Интеграции с ИИ можете менять только вы: управляющий ввод не может задавать их значения.
+	Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.	Интеграции с ИИ можете менять только вы: эти значения изменил агент или скрипт, поэтому они возвращены. Задайте их сами и нажмите OK.
+	Open Help first	Сначала откройте справку
+	Open a project clip in Source to insert or overwrite.	Откройте клип проекта в источнике, чтобы вставить его или перезаписать им.
+	Open or start a project first.	Сначала откройте или начните проект.
+	Open scripts	Открытые сценарии
+	Operator	Оператор
+	Ordering	Порядок
+	Outline Color	Цвет контура
+	Outline Width	Ширина контура
+	Pace	Темп
+	Part of the file was not imported as it is	Часть файла импортирована с изменениями
+	Part of {model} is downloaded ({size}).	{model}: модель загружена частично ({size}).
+	Passed	Пройдено
+	Paste Track Style	Вставить стиль дорожки
+	Peak Amplitude:	Пиковая амплитуда:
+	Pick center color	Выбрать центральный цвет
+	Picture	Изображение
+	Pixel Aspect Ratio	Соотношение сторон пикселя
+	Pixel Format	Формат пикселей
+	Play take	Воспроизвести дубль
+	Play the selected take in Source.	Воспроизвести выбранный дубль в источнике.
+	Play the take and click candle rows to time script marks.	Воспроизводите дубль и щёлкайте по строкам линии дубля, чтобы задать время меток сценария.
+	Playing in time	Воспроизведение без отставания
+	Pre-Roll Playback	Воспроизведение с прероллом
+	Pre-roll	Преролл
+	Presets can't be renamed here.	Здесь нельзя переименовывать пресеты.
+	Preview Backup Cleanup	Предпросмотр очистки резервных копий
+	Preview File Format	Формат файла предпросмотра
+	Previous match	Предыдущее совпадение
+	Project Auto Save	Автосохранение проекта
+	Project Name	Имя проекта
+	Project saved to {path}	Проект сохранён в {path}
+	Projection	Проекция
+	Property	Свойство
+	Property name	Имя свойства
+	Quantizer	Квантователь
+	Randomize Colors	Случайные цвета
+	Read the Lined Script guide	Прочитать руководство по размеченному сценарию
+	Reading the audio of {name}	Чтение аудио из {name}
+	Recent Projects	Недавние проекты
+	Reconnect matching candles	Переподключить совпадающие линии дублей
+	Reconnect matching practice candles. Changes reset when you leave Help.	Переподключите совпадающие учебные линии дублей. При выходе из справки изменения сбрасываются.
+	Reconnect the candle’s source first.	Сначала переподключите источник линии дубля.
+	Record script marks	Записать метки сценария
+	Recover Sequence	Восстановить последовательность
+	Reference track	Опорная дорожка
+	Remove from Recent Files	Убрать из недавних файлов
+	Remove {model}, {size}	Удалить {model}, {size}
+	Remove {name} from Recent Files	Убрать {name} из недавних файлов
+	Removed {model}, {size}.	Удалено: {model}, {size}.
+	Remove…	Удалить…
+	Renderer	Рендерер
+	Reset Tile Count	Сбросить количество плиток
+	Resize folders	Изменить ширину области папок
+	Response	Отклик
+	Restore Copy	Восстановить копию
+	Row spacing	Интервал строк
+	Sampled color {color}	Взят образец цвета {color}
+	Save Caption Style Preset	Сохранение пресета стиля субтитров
+	Save Current Style as Preset…	Сохранить текущий стиль как пресет…
+	Save changes to “{name}” before closing?	Сохранить изменения в «{name}» перед закрытием?
+	Save {n}	Сохранение {n}
+	Save {n} · moved sequence {seq}	Сохранение {n} · перемещённая последовательность {seq}
+	Saved version	Сохранённая версия
+	Scope	Область
+	Scope settings	Настройки осциллограмм
+	Script line	Строка сценария
+	Script mark	Метка сценария
+	Script toolbar	Панель инструментов сценария
+	Search captions	Искать в субтитрах
+	Search graphics text	Искать в тексте графики
+	Search transcript	Искать в транскрипте
+	Searching…	Поиск…
+	Segmentation	Сегментация
+	Select Playback Resolution	Выбрать разрешение воспроизведения
+	Select Zoom Level	Выбрать масштаб
+	Select a candle first.	Сначала выберите линию дубля.
+	Select clips in the Project panel.	Выберите клипы на панели «Проект».
+	Select only media clips or subclips in Project.	Выбирайте на панели «Проект» только медиаклипы или субклипы.
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	Выберите строку линии дубля, найдите кадр в источнике и щёлкните «Добавить метку сценария». Щелчок по метке по умолчанию переводит источник на полсекунды раньше неё.
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	Выделите строки, которые охватывает дубль. Перетащите клип или группу с панели «Проект» на это выделение.
+	Selected graphic on {track} at {timecode}	Выбрана графика на {track}, {timecode}
+	Send level	Уровень посыла
+	Send slot	Слот посыла
+	Send slot {n}	Слот посыла {n}
+	Sequence Recovery	Восстановление последовательности
+	Sequence recovered. Save to keep the copy.	Последовательность восстановлена. Сохраните проект, чтобы оставить копию.
+	Setup	Постановка
+	Shot/Take	План/дубль
+	Show Help script	Показать справочный сценарий
+	Show page controls	Показать элементы управления страницами
+	Show the Program picture to sample a color.	Выведите изображение программы, чтобы взять образец цвета.
+	Show: Search fields	Показ: поля поиска
+	Signal scale	Шкала сигнала
+	Slip Monitor	Монитор скольжения
+	Source: {author} ({source})	Источник: {author} ({source})
+	Space between the outer edges of script marks on adjacent takes.	Промежуток между внешними краями меток сценария соседних дублей.
+	Start	Начало
+	Start a project	Начните проект
+	Step #1: Import a script	Шаг №1: импортируйте сценарий
+	Step #2: Add clips	Шаг №2: добавьте клипы
+	Step #3: Follow candles	Шаг №3: следите за линиями дублей
+	Step #4: Add marks	Шаг №4: добавьте метки
+	Step #{number}: {answer}	Шаг №{number}: {answer}
+	Stop take playback	Остановить воспроизведение дубля
+	Stop the running take before marking another candle.	Остановите текущий дубль, прежде чем размечать другую линию дубля.
+	Stopping…	Остановка…
+	Stretch to Fit	Растянуть по размеру
+	Subclip:	Субклип:
+	Synthesizing speech	Синтез речи
+	Synthesizing…	Синтез…
+	Target Duration	Целевая длительность
+	Template Name	Имя шаблона
+	Text colour	Цвет текста
+	Text layer	Текстовый слой
+	That session was already recovered or discarded.	Этот сеанс уже восстановлен или отброшен.
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	Это линия дубля. Она показывает, какие строки охватывает дубль. Дважды щёлкните линию или её миниатюру, чтобы открыть дубль в источнике. Нажмите пробел для воспроизведения.
+	The active sequence changed. Cancel and open Project Settings again.	Активная последовательность изменилась. Нажмите «Отмена» и откройте настройки проекта заново.
+	The clip or the sequence changed while the Clip Mismatch question was open; the edit was not made.	Клип или последовательность изменились, пока был открыт вопрос о несоответствии клипа; правка не выполнена.
+	The connected displays changed. Choose again.	Подключённые дисплеи изменились. Выберите снова.
+	The control server can't listen on 127.0.0.1:{port}: {error}	Сервер управления не может прослушивать 127.0.0.1:{port}: {error}
+	The download failed. Check your connection and try again.	Не удалось загрузить. Проверьте подключение и повторите попытку.
+	The frame rate changed. Reopen the marker to continue.	Частота кадров изменилась. Откройте маркер заново, чтобы продолжить.
+	The mask could not be placed on the clip	Не удалось поместить маску на клип
+	The other download has ended. You can download the model now.	Другая загрузка завершилась. Теперь можно загрузить модель.
+	The project changed. Cancel and open Project Settings again.	Проект изменился. Нажмите «Отмена» и откройте настройки проекта заново.
+	The project changed. Reopen Edit Metadata to review the current values.	Проект изменился. Откройте редактирование метаданных заново, чтобы проверить текущие значения.
+	The project changed. Reopen the Color Matte form to continue.	Проект изменился. Откройте форму цветной подложки заново, чтобы продолжить.
+	The project changed. Reopen this dialog.	Проект изменился. Откройте этот диалог заново.
+	The speech model is downloaded. Another project was opened meanwhile, so nothing was transcribed.	Речевая модель загружена. Тем временем был открыт другой проект, поэтому ничего не расшифровано.
+	The speech model is still downloading. Transcribe again when it has finished.	Речевая модель ещё загружается. Запустите расшифровку снова, когда загрузка закончится.
+	There is no folder at this location	В этом расположении нет такой папки
+	These are the settings of “{name}”, which is no longer the active sequence. Cancel and open Sequence Settings again.	Это настройки «{name}», а эта последовательность уже не активна. Нажмите «Отмена» и откройте настройки последовательности заново.
+	These are the terms each publisher states. Read them before you download.	Это условия, заявленные каждым издателем. Прочитайте их перед загрузкой.
+	These tracks belong to a sequence that is no longer active. Make it active again, or cancel.	Эти дорожки принадлежат последовательности, которая уже не активна. Снова сделайте её активной или нажмите «Отмена».
+	This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window.	Это окно Nightly не может принимать агентов ИИ. Используйте для них стабильную версию FilmCraft или просто filmcraft-cli mcp --headless, который работает без окна.
+	This format does not support 16 bit	Этот формат не поддерживает 16 бит
+	This preference is not available yet.	Этот параметр пока недоступен.
+	This project is open	Этот проект открыт
+	This project is open. Saved: {modified}	Этот проект открыт. Сохранён: {modified}
+	This save contains no sequences.	В этом сохранении нет последовательностей.
+	This updates matching candles in Help.	Это обновит совпадающие линии дублей в справке.
+	Thumbnail width; picture keeps a 16:9 aspect ratio	Ширина миниатюры; изображение сохраняет соотношение сторон 16:9
+	Timebase	База времени
+	Times	Время
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	Чтобы ставить метки во время воспроизведения, выберите линию дубля и нажмите «Записать». Щёлкайте по её строкам, когда слышите каждую реплику. Нажмите «Записать» ещё раз, чтобы остановить.
+	To:	В:
+	Toggle off-screen passage	Переключить фрагмент «за кадром»
+	Total Duration: {value}	Общая длительность: {value}
+	Tracking method	Метод отслеживания
+	Transcribing	Расшифровка
+	Transcribing in the background (see the Text panel or Progress)	Расшифровка идёт в фоне (см. панель «Текст» или «Прогресс»)
+	Transcribing…	Расшифровка…
+	Transcript words	Слова транскрипта
+	Transcription runs on this computer; the audio is not sent anywhere.	Расшифровка выполняется на этом компьютере; аудио никуда не отправляется.
+	Transfer curve	Передаточная кривая
+	Transport	Управление воспроизведением
+	Trim Monitor	Монитор подрезки
+	True Peak	Истинный пик
+	Try Again	Повторить
+	Type what you want the voice to say	Введите то, что должен произнести голос
+	Type: {value}	Тип: {value}
+	UI	Интерфейс
+	USER	ПОЛЬЗОВАТЕЛЬ
+	Unchanged: {source} — {reason}	Без изменений: {source} ({reason})
+	Unsupported workspace action	Неподдерживаемое действие с рабочей средой
+	Unused proxy: {path}	Неиспользуемый прокси: {path}
+	Update check is not supported in the web browser.	Проверка обновлений не поддерживается в веб-браузере.
+	Uses	Использований
+	Variations	Вариации
+	Versions per bin	Версий на корзину
+	Vertical text cannot wrap in a box	Вертикальный текст не может переноситься внутри рамки
+	Video {n}	Видео {n}
+	Video: {value}	Видео: {value}
+	Vocal pitch	Высота голоса
+	Weights licence: 	Лицензия весов: 
+	What’s a lined script for?	Зачем нужен размеченный сценарий?
+	What’s the vertical line?	Что это за вертикальная линия?
+	Will save as {name}	Будет сохранено как {name}
+	With	Заменить на
+	1 result · {sources} transcribed · {missing} not transcribed	1 результат · расшифровано: {sources} · не расшифровано: {missing}
+	Add Another Candle	Добавить ещё одну линию дубля
+	Add Script Mark	Добавить метку сценария
+	Add a mark at the Source playhead; cues the selected candle's source if needed	Добавить метку в позиции курсора источника; при необходимости загружает источник выбранной линии дубля
+	Add or edit Page on the selected line	Добавить или изменить страницу в выбранной строке
+	Add or edit Scene on the selected line	Добавить или изменить сцену в выбранной строке
+	As Shot	Как при съёмке
+	As shot: {temperature} K, tint {tint}	Как при съёмке: {temperature} K, оттенок {tint}
+	Cancel relink	Отменить пересвязывание
+	Candle Color	Цвет линии дубля
+	Candle color	Цвет линии дубля
+	Cannot check export destination: {e}	Не удалось проверить место экспорта: {e}
+	Cannot read script as UTF-8 text: {error}	Не удалось прочитать сценарий как текст UTF-8: {error}
+	Cannot read script: {error}	Не удалось прочитать сценарий: {error}
+	Caption Track	Дорожка субтитров
+	Choose a script	Выберите сценарий
+	Choose linked take ({count})	Выбрать связанный дубль ({count})
+	Clear Offscreen	Снять «за кадром»
+	Collecting system information…	Сбор сведений о системе…
+	Confirm Same Footage and Relink	Подтвердить совпадение материала и пересвязать
+	Copy these details into your bug report.	Скопируйте эти сведения в отчёт об ошибке.
+	Could not open the search result: {error}	Не удалось открыть результат поиска: {error}
+	Couldn't copy the system information: {error}	Не удалось скопировать сведения о системе: {error}
+	DOCX Document (.docx)	Документ DOCX (.docx)
+	Decode Quality	Качество декодирования
+	Delete Line	Удалить строку
+	Delete Mark	Удалить метку
+	Demosaic	Демозаика
+	Edit Line	Изменить строку
+	Export Transcript…	Экспортировать транскрипт…
+	Exposure (stops)	Экспозиция (ступени)
+	Eyedropper: the clip's effects changed; arm it again	Пипетка: эффекты клипа изменились; включите её снова
+	Fast (bilinear)	Быстрая (билинейная)
+	Find in Project	Найти в проекте
+	Find in Script	Найти в сценарии
+	Find spoken words in any transcribed source, including unused clips.	Поиск произнесённых слов во всех расшифрованных источниках, включая неиспользуемые клипы.
+	Fit oversized media	Вписывать слишком крупные медиа
+	Full Screen Program Monitor	Монитор программы на весь экран
+	Full Screen on Monitor	Полный экран на мониторе
+	HWPX Document (.hwpx)	Документ HWPX (.hwpx)
+	High (gradient-corrected)	Высокая (с градиентной коррекцией)
+	Highlights: clipped (highlight recovery is not available yet)	Света: обрезаны (восстановление светов пока недоступно)
+	Import Text…	Импортировать текст…
+	Include speaker names	Включать имена говорящих
+	Include timecodes	Включать тайм-коды
+	Insert Line Below	Вставить строку ниже
+	Invalid duration	Неверная длительность
+	Jump to {caption} label	Перейти к метке «{caption}»
+	Left margin	Левое поле
+	Line {current} of {total}	Строка {current} из {total}
+	Lumetri Presets	Пресеты Lumetri
+	Mark Offscreen	Пометить «за кадром»
+	Mark or clear the selected candle rows as off-screen	Пометить выбранные строки линии дубля как «за кадром» или снять пометку
+	Move Left	Переместить влево
+	Move Right	Переместить вправо
+	Needs analysis	Нужен анализ
+	Next match (Enter)	Следующее совпадение (Enter)
+	No matches	Нет совпадений
+	No matching words.	Совпадающих слов нет.
+	No save dialog is available; run the command with a `path`.	Диалог сохранения недоступен; выполните команду с параметром `path`.
+	Nothing exported: another project or sequence opened meanwhile	Ничего не экспортировано: тем временем открыт другой проект или последовательность
+	Output color space: scene-linear Rec. 709	Выходное цветовое пространство: линейный Rec. 709 (scene-linear)
+	Pasted text exceeds the 4 MiB limit.	Вставленный текст превышает ограничение 4 МиБ.
+	Plain Text (.txt)	Простой текст (.txt)
+	Plain text .txt supported.	Поддерживается простой текст .txt.
+	Plain-text script	Сценарий в виде простого текста
+	Previous match (Shift+Enter)	Предыдущее совпадение (Shift+Enter)
+	Reattach this candle's source first.	Сначала заново подключите источник этой линии дубля.
+	Rebind to Selected Project Clip	Привязать к выбранному клипу проекта
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	Переподключить все совпадающие линии дублей во всех сценариях. Для того же материала метки сохраняются; другие замены требуют проверки.
+	Reconnected {count} Script candle(s)	Переподключено линий дублей в сценарии: {count}
+	Relink canceled; Script marks were preserved.	Пересвязывание отменено; метки сценария сохранены.
+	Replace and Clear Marks	Заменить и очистить метки
+	Replace matching candles and clear their marks?	Заменить совпадающие линии дублей и очистить их метки?
+	Replace take?	Заменить дубль?
+	Reset to As Shot	Вернуть значения съёмки
+	Restore Program Monitor	Восстановить монитор программы
+	Review Script marks	Проверьте метки сценария
+	Script	Сценарий
+	Script help	Справка по сценарию
+	Script section copied	Раздел сценария скопирован
+	Script settings	Настройки сценария
+	Script text exceeds the 4 MiB import limit	Текст сценария превышает ограничение импорта 4 МиБ
+	Script text needs room for five leading setup lines	Тексту сценария нужно место для пяти начальных служебных строк
+	Search all source transcripts	Искать во всех транскриптах источников
+	Search could not start: {error}	Не удалось начать поиск: {error}
+	Search failed; the project is unchanged	Поиск не удался; проект не изменён
+	Search limit reached. Refine your query.	Достигнут предел поиска. Уточните запрос.
+	Search results	Результаты поиска
+	Search status	Состояние поиска
+	Search text	Искать текст
+	Search worker stopped	Процесс поиска остановлен
+	Select one available media clip, subclip, or multicamera source in Project first.	Сначала выберите в проекте один доступный медиаклип, субклип или мультикамерный источник.
+	Set selected candle rows to the current color; right-click for palette	Применить текущий цвет к выбранным строкам линии дубля; правый щелчок открывает палитру
+	Show line numbers	Показывать номера строк
+	Show row colors	Показывать цвета строк
+	Shows this computer's details to copy into a bug report.	Показывает сведения об этом компьютере, чтобы скопировать их в отчёт об ошибке.
+	Stabilize	Стабилизировать
+	Stabilizing	Стабилизация
+	System Info	Сведения о системе
+	System Info…	Сведения о системе…
+	System information	Сведения о системе
+	System information copied	Сведения о системе скопированы
+	System information is ready to copy	Сведения о системе готовы к копированию
+	Take	Дубль
+	Temperature (K)	Температура (K)
+	Template: {name}	Шаблон: {name}
+	Text size	Размер текста
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	Эффекты клипа изменились, пока выбирался LUT; LUT не назначен.
+	This replacement could be different footage. Old script marks would point to the wrong frames.	Замена может оказаться другим материалом. Старые метки сценария будут указывать не на те кадры.
+	This updates every matching candle in all scripts.	Это обновит все совпадающие линии дублей во всех сценариях.
+	Thumbnail size	Размер миниатюр
+	Ticked attributes are removed from the selected clips.	Отмеченные атрибуты удаляются из выделенных клипов.
+	Time ruler	Шкала времени
+	Transcript Export Settings	Параметры экспорта транскрипта
+	Transition	Переход
+	Transition controls	Элементы управления переходом
+	Transition settings	Настройки перехода
+	Transition timeline	Временная шкала перехода
+	Untitled Script	Сценарий без названия
+	Use a query of at most {count} bytes.	Длина запроса: не более {count} байт.
+	Use at most {count} words.	Не более {count} слов.
+	White Balance	Баланс белого
+	White balance	Баланс белого
+	Wrap margin	Поле переноса
+	5.1 panner	Панорама 5.1
+	Automation mode	Режим автоматизации
+	Clip Mixer	Микшер клипов
+	Clip automation mode	Режим автоматизации клипа
+	Clip pan	Панорама клипа
+	Clip volume	Громкость клипа
+	Enable Track for Recording	Включить дорожку для записи
+	Hardware Encoding	Аппаратное кодирование
+	Input channel mapping	Назначение входных каналов
+audio.channel	Left	Левый
+	Meter	Индикатор уровня
+	Mixer transport	Управление воспроизведением в микшере
+	Mute Track	Заглушить дорожку
+	Refreshed {n} media item(s) changed on disk	Обновлено медиафайлов, изменённых на диске: {n}
+audio.channel	Right	Правый
+	Solo Safe	Защита от соло
+	Solo Track	Солировать дорожку
+	Track Mixer	Микшер дорожек
+	Track output assignment	Назначение выхода дорожки
+	Use the hardware encoder when available	Использовать аппаратный кодировщик, если он доступен
 # Russian (ru) catalog. Columns separated by TAB: context <TAB> source <TAB> translation
 # Empty context is a plain UI string. Escapes: \n, \t, \\; preserve placeholders and trailing …
 # Full interface coverage: every string of the reference catalog is translated into Russian with
@@ -359,6 +973,27 @@
 	Zoom to Sequence	Масштабировать по последовательности
 	Home	Главная
 	Import	Импорт
+	no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged	в системе нет шрифта для хинди (например, Nirmala UI или Noto Sans Devanagari); язык интерфейса не изменён
+	no Hindi font is installed on this system; the interface stays in English	в системе нет шрифта для хинди; интерфейс остаётся на английском
+	no clip	нет клипа
+	no sequence	нет последовательности
+	the installed fonts cannot draw this language; the interface stays in English	установленные шрифты не могут отобразить этот язык; интерфейс остаётся на английском
+	the presets folder is not available in this session	папка пресетов недоступна в этом сеансе
+	track is locked	дорожка заблокирована
+	video + audio	видео + аудио
+	{count} matches lie outside their source and are not listed.	Совпадений за пределами своего источника (не показаны): {count}.
+	{count} results · {sources} transcribed · {missing} not transcribed	Результатов: {count} · расшифровано: {sources} · не расшифровано: {missing}
+	{count} words over 8 KB were not searched.	Слов больше 8 КБ, по которым поиск не выполнялся: {count}.
+	{current} of {count}	{current} из {count}
+	{db} dB	{db} дБ
+	{ext} Project	Проект {ext}
+	{field} (metadata)	{field} (метаданные)
+	{format} export requires picture	Для экспорта в {format} нужно изображение
+	{format} export requires sound	Для экспорта в {format} нужен звук
+	{label}: the proxy was made from another file than the clip uses now, so the original plays. Create Proxies makes a new one.	{label}: прокси создан не из того файла, который клип использует сейчас, поэтому воспроизводится оригинал. Команда «Создать прокси» сделает новый.
+	{model} is downloaded ({size}).	{model}: модель загружена ({size}).
+	{model} is not downloaded. Transcribe asks before downloading it.	{model}: модель не загружена. Перед загрузкой при расшифровке будет задан вопрос.
+	{name} (mixed)	{name} (разные)
 	{name} - Edited	{name} — изменён
 	Full screen	Полный экран
 	Volume	Громкость
@@ -414,6 +1049,16 @@
 	Report an issue	Сообщить о проблеме
 	MIT OR Apache-2.0. Fonts: Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).	MIT OR Apache-2.0. Шрифты: Inter, Noto Serif и JetBrains Mono (SIL OFL 1.1).
 	just now	только что
+	{name} on/off	{name} вкл./выкл.
+	{name} removed from Recent Files	{name}: удалено из недавних файлов
+	{name} was exported with these changes:	{name}: экспортировано с такими изменениями:
+	{name} was imported with these changes:	{name}: импортировано с такими изменениями:
+	{name} — {width} × {height} (Primary)	{name}: {width} × {height} (основной)
+	{name}: Transcribing {percent}%	{name}: расшифровка {percent}%
+	{name}: open or create a project first	{name}: сначала откройте или создайте проект
+	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	Клипов, связанных со сценарием и ожидающих проверки: {n}. Выберите каждый оставшийся источник, чтобы пересвязать его.
+	{n} bins	Корзин: {n}
+	{n} clips	Клипов: {n}
 	{n} s ago	{n} с назад
 	{n} min ago	{n} мин назад
 	{n} h ago	{n} ч назад
@@ -476,6 +1121,9 @@
 	(no sequence)	(нет последовательности)
 	Show or hide {color} markers	Показать или скрыть маркеры «{color}»
 	Marker	Маркер
+	{points} pt	{points} пт
+	{set}: {keys} now runs {runs}, not {command}.	{set}: {keys} теперь запускает {runs}, а не {command}.
+	{status} The language preference could not be saved: {e}	{status} Не удалось сохранить выбор языка: {e}
 	{tc}  Chapter	{tc}  Глава
 	No markers. Press M to add one.	Маркеров нет. Добавить можно клавишей M.
 	All markers are hidden by the colour filter.	Фильтр по цвету скрывает все маркеры.
@@ -611,6 +1259,9 @@
 	Voice-over recorded: {p}	Закадровый голос записан: {p}
 	Voice-over recording stopped (nothing recorded)	Запись закадрового голоса остановлена (ничего не записано)
 	Post-roll	Постролл
+	{voice} (download)	{voice} (загрузить)
+	{width} px	{width} пикс.
+	“{name}” already exists in this folder	«{name}» уже есть в этой папке
 	● Recording	● Запись
 	Voice-Over Record Settings	Настройки записи закадрового голоса
 	Source:	Источник:
