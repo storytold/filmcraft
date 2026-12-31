@@ -439,7 +439,8 @@ pub fn effect_cost_ms(id: &str) -> f64 {
 /// Source references [`decode_cost_ms`] follows before giving up (nested sequences stop at 8).
 const MAX_COST_DEPTH: u32 = 64;
 
-fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
+/// `pace` is the seconds of `id` that pass for each frame shown, which a nested sequence hands on to its clips.
+fn decode_cost_ms(project: &Project, id: ItemId, depth: u32, pace: f64) -> f64 {
     // every source kind, not only sequences: subclip parents can form a cycle in a damaged project
     if depth > MAX_COST_DEPTH {
         return 0.0;
@@ -466,7 +467,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             };
             base * px
         }
-        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1),
+        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1, pace),
         ItemKind::AdjustmentLayer { .. } => 0.0,
         ItemKind::Script(_) => 0.0,
         // vector layers are drawn on the CPU (cached while static)
@@ -481,9 +482,11 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
                 .iter()
                 .filter(|t| t.enabled)
                 .flat_map(|t| t.items.iter())
+                .filter(|it| it.enabled)
                 .map(|it| {
-                    let decode = decode_cost_ms(project, it.item, depth + 1);
-                    decode + in_between_cost(project, s, it).map_or(0.0, |mix| decode + mix) + item_fx_cost(it, 1.0)
+                    let inner = pace * it.speed.abs();
+                    let decode = decode_cost_ms(project, it.item, depth + 1, inner);
+                    decode + in_between_cost(project, s, it, inner).map_or(0.0, |mix| decode + mix) + item_fx_cost(it, 1.0)
                 })
                 .fold(0.0, f64::max);
             10.0 + id_cost
@@ -514,18 +517,22 @@ const FLOW_MS: f64 = 35.0;
 const FLOW_WORK_MS: f64 = 130.0;
 
 /// What making the in-between frames of `it` adds to the decode of one frame and the CPU layer path, in ms. `None`
-/// for a clip that shows whole frames: Frame Sampling, a held frame, a still, a nested sequence, or a whole number of
-/// clip frames for each sequence frame. Decided once a segment, from the rates and the speed; a file with uneven
+/// for a clip that shows whole frames: Frame Sampling, a held frame, a still, a nested sequence, 100 % at its
+/// sequence's rate, or a whole number of clip frames for each frame shown when it plays forward. `pace` is the seconds
+/// of the clip's source that pass for each frame shown. Decided once a segment, from the rates and the speed; a file with uneven
 /// picture times counts by its stated rate.
-fn in_between_cost(project: &Project, seq: &Sequence, it: &TrackItem) -> Option<f64> {
+fn in_between_cost(project: &Project, seq: &Sequence, it: &TrackItem, pace: f64) -> Option<f64> {
     if it.time_interpolation == TimeInterpolation::FrameSampling || it.frame_hold.is_some() {
         return None;
     }
     let (_, media, _) = project.resolve_media(it.item)?;
-    // source frames passed for each sequence frame
-    let step = media.frame_rate().as_f64() / seq.settings.frame_rate.as_f64() * it.speed.abs();
+    // as `interpolation_blend` has it: 100 % at the rate of the clip's own sequence mixes nothing
+    let exempt = (it.speed.abs() - 1.0).abs() < 1e-9 && media.frame_rate().frame_duration() == seq.settings.frame_rate.frame_duration();
+    // source frames passed for each frame shown
+    let step = media.frame_rate().as_f64() * pace;
     let whole = step.round() >= 1.0 && (step - step.round()).abs() < 1e-9;
-    if media.info.kind == filmcraft_media::MediaKind::Still || whole || !step.is_finite() {
+    // a reversed clip is read a tick before each frame, so it mixes even on whole steps
+    if media.info.kind == filmcraft_media::MediaKind::Still || exempt || (whole && !it.reverse) || !step.is_finite() {
         return None;
     }
     // the size the two frames are converted and mixed at: the source's, halved while it stays at least as large as
@@ -536,7 +543,8 @@ fn in_between_cost(project: &Project, seq: &Sequence, it: &TrackItem) -> Option<
     let n = crate::decimation(w as f32, w as f32 * drawn);
     let (w, h) = ((w as usize / n).max(1), (h as usize / n).max(1));
     let made = (w * h) as f64 / 1e6;
-    let flow = if it.time_interpolation == TimeInterpolation::OpticalFlow {
+    // on whole steps the weight is all but one, and no movement is looked for
+    let flow = if it.time_interpolation == TimeInterpolation::OpticalFlow && !whole {
         let by = w.div_ceil(crate::flow::WORK_W).max(1);
         FLOW_MS + FLOW_WORK_MS * (w.div_ceil(by) * h.div_ceil(by)) as f64 / 1e6
     } else {
@@ -549,8 +557,9 @@ fn layer_cost(project: &Project, seq: &Sequence, it: &TrackItem, px: f64, force_
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
         return 10.0 * px + item_fx_cost(it, px);
     }
-    let decode = decode_cost_ms(project, it.item, 0);
-    let mix = in_between_cost(project, seq, it);
+    let pace = it.speed.abs() / seq.settings.frame_rate.as_f64();
+    let decode = decode_cost_ms(project, it.item, 0, pace);
+    let mix = in_between_cost(project, seq, it, pace);
     let path = if force_cpu || mix.is_some() || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
     // an in-between frame needs a second source frame
     let second = mix.map_or(0.0, |mix| decode + mix);

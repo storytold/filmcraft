@@ -391,6 +391,46 @@ fn a_clip_that_shows_whole_frames_costs_what_it_did() {
     assert!(cost(FrameRate::FPS_24, OpticalFlow, slow) > cost(FrameRate::FPS_24, FrameSampling, slow));
 }
 
+/// The cost of a nest, shown in a sequence of `outer` fps, of one [`smoothed_clip`].
+fn nested_cost(outer: FrameRate, rate: FrameRate, method: TimeInterpolation, change: fn(&mut filmcraft_project::TrackItem)) -> f64 {
+    let (mut p, inner, _) = smoothed_clip(HD, rate, method, change);
+    let top = p.new_sequence("o", SequenceSettings { width: 1920, height: 1080, frame_rate: outer, ..Default::default() }, 1, 1, None);
+    place(&mut p, top, 0, inner, 0, 48);
+    video_segments(&p, top)[0].cost_ms
+}
+
+#[test]
+fn a_disabled_clip_inside_a_nest_costs_nothing() {
+    use TimeInterpolation::{FrameSampling, OpticalFlow};
+    let off: fn(&mut filmcraft_project::TrackItem) = |c| c.enabled = false;
+    let of = |method, change| nested_cost(FrameRate::FPS_24, FrameRate::FPS_30, method, change);
+    assert_eq!(of(OpticalFlow, off), of(FrameSampling, off));
+    assert!(of(OpticalFlow, off) < of(FrameSampling, |_| {}));
+}
+
+#[test]
+fn a_nest_is_read_at_the_rate_of_the_sequence_that_shows_it() {
+    use TimeInterpolation::{FrameSampling, OpticalFlow};
+    let of = |outer, rate, method| nested_cost(outer, rate, method, |_| {});
+    let fast = FrameRate::new(48, 1);
+    // two frames for each frame of the nest, but not a whole number for each frame shown at 30
+    assert!(of(FrameRate::FPS_30, fast, OpticalFlow) > of(FrameRate::FPS_30, fast, FrameSampling));
+    assert_eq!(of(FrameRate::FPS_24, fast, OpticalFlow), of(FrameRate::FPS_24, fast, FrameSampling));
+    // at 100 % and the nest's own rate the renderer mixes nothing, whatever shows the nest
+    assert_eq!(of(FrameRate::FPS_30, FrameRate::FPS_24, OpticalFlow), of(FrameRate::FPS_30, FrameRate::FPS_24, FrameSampling));
+}
+
+#[test]
+fn a_reversed_clip_on_whole_steps_still_mixes_two_frames() {
+    use TimeInterpolation::{FrameBlending, FrameSampling, OpticalFlow};
+    let reversed: fn(&mut filmcraft_project::TrackItem) = |c| c.reverse = true;
+    let of = |rate, method| only_segment(smoothed_clip(HD, rate, method, reversed)).cost_ms;
+    let fast = FrameRate::new(48, 1);
+    assert!(of(fast, FrameBlending) > of(fast, FrameSampling));
+    assert_eq!(of(fast, OpticalFlow), of(fast, FrameBlending));
+    assert_eq!(of(FrameRate::FPS_24, OpticalFlow), of(FrameRate::FPS_24, FrameSampling));
+}
+
 /// `cargo test -p filmcraft-render --release -- --ignored interpolation_times --nocapture`: what an in-between frame
 /// costs, by the size it is made at. The estimate's Optical Flow numbers come from here.
 #[test]
