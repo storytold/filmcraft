@@ -7,6 +7,7 @@
 //!   engine and UI can build controls generically.
 //! * [`biquad`] — RBJ-cookbook biquads (TDF-II) with analytic magnitude response.
 //! * [`sync`] — offset between two recordings of one event (GCC-PHAT, sample-accurate).
+//! * [`sinc`] — the band-limited (windowed sinc) kernels for sample-rate conversion and clip speed changes.
 //! * [`resample`] — streaming, block-invariant rate conversion for playback on a device at another rate.
 //! * [`stretch`] — WSOLA time stretch that keeps the pitch (Speed/Duration ▸ Maintain Audio Pitch).
 //! * [`channels`] — channel layouts, ITU-R BS.775 up/downmix, 5.1 mixdown types, the 5.1 panner.
@@ -34,6 +35,7 @@ pub mod loudness;
 pub(crate) mod oversample;
 pub mod remix;
 pub mod resample;
+pub mod sinc;
 mod smooth;
 pub mod stretch;
 pub mod sync;

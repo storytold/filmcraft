@@ -1,23 +1,29 @@
 //! Streaming sample-rate conversion for playback, when the output device runs at another rate
-//! than the sequence (a 44.1 kHz device playing a 48 kHz sequence).
+//! than the mix (a 44.1 kHz device playing a 48 kHz sequence).
 //!
-//! Every output sample's source position comes from its absolute output frame, as an exact
-//! rational (`frame × from / to`), and is linearly interpolated, so the output is identical however
-//! the stream is cut into blocks: no phase jump at block boundaries. Source frames are pulled in
-//! contiguous, non-overlapping spans, so whatever produces them (the mixer, with its effect state)
-//! sees one continuous stream. Output lags the source by one source sample (≈21 µs at 48 kHz),
-//! which is what lets each block interpolate without reading ahead.
+//! Every output sample comes from [`crate::sinc`] at its absolute output frame, so the output is
+//! identical however the stream is cut into blocks: no phase jump at block boundaries. Source
+//! frames are pulled in contiguous, non-overlapping spans, so whatever produces them (the mixer,
+//! with its effect state) sees one continuous stream. Each block pulls the kernel's reach ahead,
+//! so the output is not delayed against the source.
 
-/// Converts a planar stream from `from` Hz to `to` Hz, block by block.
+use std::sync::Arc;
+
+use crate::sinc::SincKernel;
+
+/// Converts a stream from `from` Hz to `to` Hz, block by block.
 #[derive(Debug, Clone)]
 pub struct StreamResampler {
     from: u32,
     to: u32,
+    kernel: Arc<SincKernel>,
     /// Source frames `[held_start, held_start + held[c].len())` kept from the last pull.
     held_start: i64,
     held: Vec<Vec<f32>>,
     /// The output frame the next block is expected to start at (contiguous playback).
     next_out: Option<i64>,
+    /// Reused by [`SincKernel::convert`].
+    weights: Vec<f32>,
 }
 
 /// Maximum source frames fetched in a single resampler pull.
@@ -26,19 +32,44 @@ pub const MAX_RESAMPLE_SOURCE_SPAN: usize = 384_000 * 10;
 impl StreamResampler {
     /// Rates of zero are treated as 1 Hz rather than dividing by zero.
     pub fn new(from: u32, to: u32) -> Self {
-        Self { from: from.max(1), to: to.max(1), held_start: 0, held: Vec::new(), next_out: None }
+        let (from, to) = (from.max(1), to.max(1));
+        let kernel = SincKernel::shared(from, to);
+        Self { from, to, kernel, held_start: 0, held: Vec::new(), next_out: None, weights: Vec::new() }
     }
 
     pub fn rates(&self) -> (u32, u32) {
         (self.from, self.to)
     }
 
-    /// The source frame whose sample lands at (or just before) output frame `out`, and the
-    /// remainder of the exact position in units of `1 / to` source frames.
-    fn source_index(&self, out: i64) -> (i64, i64) {
-        let p = out as i128 * self.from as i128;
-        let to = self.to as i128;
-        (p.div_euclid(to) as i64, p.rem_euclid(to) as i64)
+    /// Start the stream afresh at output frame `out`: it reads from the kernel's reach before it.
+    fn restart(&mut self, out: i64) {
+        let reach = i64::try_from(self.kernel.reach()).unwrap_or(i64::MAX);
+        self.held_start = self.kernel.position(out).0.saturating_sub(reach);
+        self.held.iter_mut().for_each(Vec::clear);
+    }
+
+    /// The source span (start, frames) still to pull for output frames `[out, out + n)`.
+    fn wanted(&self, out: i64, n: usize) -> Option<(i64, usize)> {
+        let (last, _) = self.kernel.position(out.saturating_add(n as i64 - 1));
+        let end = last.saturating_add(self.kernel.reach() as i64).saturating_add(1);
+        let held_end = self.held_start.saturating_add(self.held.first().map_or(0, Vec::len) as i64);
+        let want = usize::try_from(end.saturating_sub(held_end)).unwrap_or(0).min(MAX_RESAMPLE_SOURCE_SPAN);
+        (want > 0).then_some((held_end, want))
+    }
+
+    /// Convert output frames `[out, out + n)` of the held source into `dst`, then keep only what
+    /// the next block can still read.
+    fn emit(&mut self, out: i64, n: usize, dst: &mut [Vec<f32>]) {
+        self.kernel.convert(&self.held, self.held_start, out, dst, 0..n, &mut self.weights);
+        let next = out.saturating_add(n as i64);
+        let keep = self.kernel.position(next).0.saturating_sub(self.kernel.reach() as i64);
+        let held = self.held.first().map_or(0, Vec::len);
+        let drop = usize::try_from(keep.saturating_sub(self.held_start)).unwrap_or(0).min(held);
+        for h in &mut self.held {
+            h.drain(..drop.min(h.len()));
+        }
+        self.held_start = self.held_start.saturating_add(drop as i64);
+        self.next_out = Some(next);
     }
 
     /// Output frames `[out, out + n)`, planar. `pull(start, frames)` returns source frames
@@ -48,17 +79,12 @@ impl StreamResampler {
         if n == 0 {
             return vec![Vec::new(); self.held.len().max(1)];
         }
-        let (first, first_rem) = self.source_index(out);
-        let (last, _) = self.source_index(out.saturating_add(n as i64 - 1));
-        // interpolation reads source frames first - 1 ..= last
         if self.next_out != Some(out) || self.held.is_empty() {
-            self.held_start = first - 1;
             self.held.clear();
+            self.restart(out);
         }
-        let held_end = self.held_start + self.held.first().map_or(0, Vec::len) as i64;
-        if last + 1 > held_end {
-            let want = ((last + 1 - held_end) as usize).min(MAX_RESAMPLE_SOURCE_SPAN);
-            let got = pull(held_end, want);
+        if let Some((start, want)) = self.wanted(out, n) {
+            let got = pull(start, want);
             if self.held.is_empty() {
                 self.held = vec![Vec::new(); got.len().max(1)];
             }
@@ -68,35 +94,7 @@ impl StreamResampler {
             }
         }
         let mut dst = vec![vec![0.0f32; n]; self.held.len()];
-        let to = self.to as i64;
-        let (step, rem_step) = ((self.from / self.to) as i64, (self.from % self.to) as i64);
-        let (mut s, mut rem) = (first, first_rem);
-        for i in 0..n {
-            let frac = (rem as f64 / to as f64) as f32;
-            // held starts at first - 1, so the earlier frame is always held
-            let k = usize::try_from(s - self.held_start).unwrap_or(0);
-            for (d, h) in dst.iter_mut().zip(&self.held) {
-                let a = k.checked_sub(1).and_then(|j| h.get(j)).copied().unwrap_or(0.0);
-                let b = h.get(k).copied().unwrap_or(0.0);
-                if let Some(x) = d.get_mut(i) {
-                    *x = a + (b - a) * frac;
-                }
-            }
-            s = s.wrapping_add(step);
-            rem += rem_step;
-            if rem >= to {
-                rem -= to;
-                s = s.wrapping_add(1);
-            }
-        }
-        // keep what the next block can still read: from its first frame - 1 on
-        let (next_first, _) = self.source_index(out.saturating_add(n as i64));
-        let drop = (next_first - 1 - self.held_start).clamp(0, self.held.first().map_or(0, Vec::len) as i64) as usize;
-        for h in &mut self.held {
-            h.drain(..drop);
-        }
-        self.held_start += drop as i64;
-        self.next_out = Some(out.saturating_add(n as i64));
+        self.emit(out, n, &mut dst);
         dst
     }
 }
@@ -143,74 +141,32 @@ mod tests {
         }
     }
 
-    /// `process` as it was with one i128 division per output sample.
-    fn reference_process(r: &mut StreamResampler, out: i64, n: usize, mut pull: impl FnMut(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-        let (from, to) = (r.from as i128, r.to as i128);
-        let index = |out: i64| {
-            let p = out as i128 * from;
-            (p.div_euclid(to) as i64, (p.rem_euclid(to) as f64 / to as f64) as f32)
-        };
-        if n == 0 {
-            return vec![Vec::new(); r.held.len().max(1)];
-        }
-        let (first, _) = index(out);
-        let (last, _) = index(out.saturating_add(n as i64 - 1));
-        if r.next_out != Some(out) || r.held.is_empty() {
-            r.held_start = first - 1;
-            r.held.clear();
-        }
-        let held_end = r.held_start + r.held.first().map_or(0, Vec::len) as i64;
-        if last + 1 > held_end {
-            let want = ((last + 1 - held_end) as usize).min(MAX_RESAMPLE_SOURCE_SPAN);
-            let got = pull(held_end, want);
-            if r.held.is_empty() {
-                r.held = vec![Vec::new(); got.len().max(1)];
-            }
-            for (c, h) in r.held.iter_mut().enumerate() {
-                let src = got.get(c).map(Vec::as_slice).unwrap_or_default();
-                h.extend((0..want).map(|i| src.get(i).copied().unwrap_or(0.0)));
-            }
-        }
-        let mut dst = vec![vec![0.0f32; n]; r.held.len()];
-        for (i, frame) in (out..).take(n).enumerate() {
-            let (s, frac) = index(frame);
-            let k = usize::try_from(s - r.held_start).unwrap_or(0);
-            for (d, h) in dst.iter_mut().zip(&r.held) {
-                let a = k.checked_sub(1).and_then(|j| h.get(j)).copied().unwrap_or(0.0);
-                let b = h.get(k).copied().unwrap_or(0.0);
-                if let Some(x) = d.get_mut(i) {
-                    *x = a + (b - a) * frac;
-                }
-            }
-        }
-        let (next_first, _) = index(out.saturating_add(n as i64));
-        let drop = (next_first - 1 - r.held_start).clamp(0, r.held.first().map_or(0, Vec::len) as i64) as usize;
-        for h in &mut r.held {
-            h.drain(..drop);
-        }
-        r.held_start += drop as i64;
-        r.next_out = Some(out.saturating_add(n as i64));
-        dst
-    }
-
+    /// Every block, wherever it starts, is what the kernel gives sample by sample at the absolute
+    /// output frames over the whole source.
     #[test]
-    fn stepped_source_positions_are_bit_identical_to_per_sample_division() {
-        let bits = |b: &[Vec<f32>]| b.iter().map(|c| c.iter().map(|v| v.to_bits()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    fn streamed_output_is_bit_identical_to_the_kernel_per_sample() {
         for (from, to) in
             [(48_000, 44_100), (44_100, 48_000), (96_000, 48_000), (48_000, 48_000), (48_000, 96_000), (44_100, 22_050), (7, 384_000), (176_400, 1_001)]
         {
-            let (mut new, mut old) = (StreamResampler::new(from, to), StreamResampler::new(from, to));
+            let kernel = SincKernel::shared(from, to);
+            let reach = kernel.reach() as i64;
+            let mut r = StreamResampler::new(from, to);
             let mut k = 0;
             for start in [0i64, -5_000, 1_000_000_007, -3, i64::MAX / 2_000_000] {
                 let mut pos = start;
                 for _ in 0..12 {
                     let n = [1, 7, 333, 512, 64][k % 5];
                     k += 1;
-                    let (mut pa, mut pb) = (Vec::new(), Vec::new());
-                    let a = new.process(pos, n, sine(440.0, from, &mut pa));
-                    let b = reference_process(&mut old, pos, n, sine(440.0, from, &mut pb));
-                    assert_eq!(bits(&a), bits(&b), "{from}→{to} at {pos} + {n}");
-                    assert_eq!(pa, pb);
+                    let mut pulls = Vec::new();
+                    let got = r.process(pos, n, sine(440.0, from, &mut pulls));
+                    let want: Vec<u32> = (pos..pos + n as i64)
+                        .map(|o| {
+                            let (s, phase) = kernel.position(o);
+                            let window = &sine(440.0, from, &mut Vec::new())(s - reach, 2 * reach as usize + 1)[0];
+                            kernel.sample(window, s - reach, s, phase).to_bits()
+                        })
+                        .collect();
+                    assert_eq!(got[1].iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want, "{from}→{to} at {pos} + {n}");
                     pos += n as i64;
                 }
             }
@@ -219,14 +175,12 @@ mod tests {
 
     #[test]
     fn a_tone_converts_to_the_same_tone() {
-        // 1 kHz at 48 kHz played on a 44.1 kHz device: within linear interpolation's error of the
-        // ideal tone, one source sample late
+        // 1 kHz at 48 kHz played on a 44.1 kHz device: the ideal tone, with no delay
         let (from, to) = (48_000u32, 44_100u32);
         let (out, _) = convert(from, to, &[512], 20_000);
-        for (o, x) in out.iter().enumerate().skip(2) {
-            let t = o as f64 / to as f64 - 1.0 / from as f64;
-            let want = (2.0 * std::f64::consts::PI * 1000.0 * t).sin() as f32;
-            assert!((x - want).abs() < 3e-3, "frame {o}: {x} vs {want}");
+        for (o, x) in out.iter().enumerate() {
+            let want = (2.0 * std::f64::consts::PI * 1000.0 * o as f64 / to as f64).sin() as f32;
+            assert!((x - want).abs() < 1e-4, "frame {o}: {x} vs {want}");
         }
     }
 
@@ -246,7 +200,8 @@ mod tests {
         let mut pulls = Vec::new();
         let _ = r.process(0, 512, sine(1000.0, 48_000, &mut pulls));
         let _ = r.process(1_000_000, 512, sine(1000.0, 48_000, &mut pulls));
-        assert_eq!(pulls.last().map(|p| p.0), Some(1_000_000 * 48_000 / 44_100 - 1));
+        let reach = SincKernel::shared(48_000, 44_100).reach() as i64;
+        assert_eq!(pulls.last().map(|p| p.0), Some(1_000_000 * 48_000 / 44_100 - reach));
         // a mixer returning too few channels and samples, and zero rates
         let mut r = StreamResampler::new(0, 0);
         let b = r.process(5, 64, |_, _| vec![vec![1.0; 3]]);

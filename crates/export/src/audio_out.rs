@@ -9,7 +9,7 @@
 //! The measuring passes differ only in gain and limiter, so the range is mixed once: the first
 //! pass streams the folded mix to a temporary [`MixStore`] file and every later mix reads it back.
 //! If the file cannot be created, written or read, that mix is done live. Live and stored samples
-//! are identical where the sources do not depend on where a request starts; speed-changed clips,
+//! are identical where the sources do not depend on where a request starts; time-stretched clips,
 //! media resampled by some readers, nested sequences at another rate and lossy decoders primed
 //! after a seek can differ by a rounding step or a fraction of a sample.
 
