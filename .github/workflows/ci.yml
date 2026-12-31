@@ -29,3 +29,5 @@ jobs:
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
         libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
         libasound2-dev libvulkan1
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

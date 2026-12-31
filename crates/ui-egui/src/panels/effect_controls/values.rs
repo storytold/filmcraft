@@ -244,6 +244,35 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 }
             });
         }
+        // Color Grading's Shadows / Midtones / Highlights wheels: the puck's offset as X and Y in
+        // −1..1, kept inside the unit disc the Color Grading panel's wheel writes (they showed
+        // `Vec2(..)`, #4623)
+        (ParamKind::Wheel, ParamValue::Vec2(p)) => {
+            let p = *p;
+            Row::new().show(ui, |ui, _| {
+                for (axis, name, current, other) in [("x", "X", p.x, p.y), ("y", "Y", p.y, p.x)] {
+                    let events = NumberField::new(format!("{label} {name}"), Bind::given(Some(current)))
+                        .range(-1.0..=1.0)
+                        .step(0.01)
+                        .scrub_step(0.005)
+                        .look(FieldLook::Inline)
+                        .fit(NumberFit::Value)
+                        .automation_key(format!("{key}.{axis}"))
+                        .show(ui)
+                        .edit
+                        .events;
+                    let pair = |v| if axis == "x" { wheel_offset(v, other) } else { wheel_offset(other, v) };
+                    // a step on an axis that already reads its limit (X shows 1.00 while 0.996 is stored) would only
+                    // rescale the stored pair below what is shown: it applies nothing
+                    let shown = |[x, y]: [f64; 2]| format!("{x:.2}, {y:.2}");
+                    let pinned = |e: &EditEvent<f64>| {
+                        matches!(e, EditEvent::Set { .. }) && e.value().is_some_and(|v| v.abs() >= 1.0 && shown(pair(*v)) == shown([p.x, p.y]))
+                    };
+                    let events: EditEvents<f64> = events.filter_map(|v| v).iter().filter(|e| !pinned(e)).cloned().collect();
+                    apply(app, target, pd.id, events.map(|v| json!(pair(v))), json!([p.x, p.y]));
+                }
+            });
+        }
         (ParamKind::Bool, ParamValue::Bool(v)) => {
             // The row's name is the check box's visible label: the box names itself without showing it again.
             let shown = Field::new(label)
@@ -419,6 +448,13 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
     }
 }
 
+/// A colour wheel offset scaled back onto the unit disc when it is longer than 1, as the Color
+/// Grading panel's wheel limits it (and the renderer ignores anything past it).
+fn wheel_offset(x: f64, y: f64) -> [f64; 2] {
+    let len = x.hypot(y);
+    if len > 1.0 { [x / len, y / len] } else { [x, y] }
+}
+
 fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
     let ParamTarget::Effect { clip, idx, mask } = *target else { return };
     let (param, label) = (pd.id.to_owned(), pd.label);
@@ -459,5 +495,29 @@ mod tests {
                 assert_eq!(choice_selected(&options, saved, &ParamValue::Choice(1), Some(effect), "style"), shown, "{effect} {saved}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod wheel_offset_tests {
+    use super::wheel_offset;
+    use filmcraft_project::ParamValue;
+
+    #[test]
+    fn wheel_offsets_stay_inside_the_unit_disc() {
+        assert_eq!(wheel_offset(0.4, -0.25), [0.4, -0.25]);
+        assert_eq!(wheel_offset(1.0, 0.0), [1.0, 0.0]);
+        // a corner: each axis at its limit is a vector of length √2
+        let [x, y] = wheel_offset(1.0, 1.0);
+        assert!((x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12 && (y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{x}, {y}");
+        let [x, y] = wheel_offset(-0.9, 0.9);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-12 && x < 0.0 && (x + y).abs() < 1e-12, "{x}, {y}");
+    }
+
+    #[test]
+    fn a_point_reads_as_x_and_y() {
+        // #4623: a point read as `Vec2(Vec2 { x: 0.0, y: 0.0 })`
+        let p = filmcraft_project::Project::default();
+        assert_eq!(super::super::param_text(&p, "wheel_shadows", &ParamValue::Vec2(filmcraft_geom::Vec2::new(0.0, -0.25))), "0.00, -0.25");
     }
 }
