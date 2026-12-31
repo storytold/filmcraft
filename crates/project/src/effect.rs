@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 use crate::keyframe::{Param, ParamValue};
 
 mod audio;
-use crate::mask::Mask;
+use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
-pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, auto_point, ultra_key_setting};
+pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, ultra_key_setting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
@@ -89,15 +89,69 @@ impl EffectDef {
         self.params.iter().find(|p| p.id == id)
     }
     pub fn instance(&self) -> EffectInstance {
+        let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
+        if !reference_sign_params(self.id).is_empty() {
+            params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if self.id == "convolution_reverb" {
+            params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
+            params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if self.id == "light_leaks" {
+            params.insert(REFERENCE_LIGHT_LEAKS.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if self.id == "fft_filter" {
+            params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
-            params: self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
+            params,
             masks: Vec::new(),
             post_fader: false,
             essential: false,
             layer: None,
+            analysis: None,
         }
+    }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
+/// same way as the reference. [`EffectDef::instance`] writes it on every new instance of the
+/// effects [`reference_sign_params`] names, so every path that builds an instance from the
+/// definition (Effects panel, `effects.apply`, Premiere preset and interchange import) gets it. An
+/// instance saved without it keeps the direction it was made with, so opening a saved project never
+/// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
+/// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_SIGN: &str = "reference_sign";
+
+/// Hidden per-instance flag on Convolution Reverb, `true` on an instance made after the effect was
+/// changed to convolve each input channel with its own impulse channel (true stereo) instead of
+/// the mono sum. [`EffectDef::instance`] writes it on every new instance; an instance saved without
+/// it keeps the mono sum, so opening a saved project never changes its sound. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
+pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// Hidden flag that applies Room Size to the generated Convolution Reverb tail (#6466).
+pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
+
+/// Hidden flag for the procedural wash and streak model in Light Leaks (#6370).
+/// Instances saved without it retain their earlier noise-based render.
+pub const REFERENCE_LIGHT_LEAKS: &str = "reference_light_leaks";
+
+/// Hidden flag that makes the FFT Filter's Linear setting interpolate gains in hertz (#6500).
+pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
+
+/// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
+/// VR Projection's Pan (#6340), 3D Rotate's X and Y Rotation (#6331) and Lens Distortion's
+/// Curvature (#6510). For Lens Distortion the flag also selects the reference's strength and
+/// decentering. Empty for every other effect.
+pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
+    match effect {
+        "vr_projection" => &["pan"],
+        "rotate_3d" => &["rot_x", "rot_y"],
+        "lens_distortion" => &["curvature"],
+        _ => &[],
     }
 }
 
@@ -118,6 +172,81 @@ pub struct EffectInstance {
     /// ([`crate::graphic_design::LayerExtra`]). Schema v12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Box<crate::graphic_design::LayerExtra>>,
+    /// Warp Stabilizer only: the frame analysis, stored in the project so a stabilised clip stays
+    /// stabilised after reopening the project (or on another computer) without pressing Stabilize
+    /// again. A parameter change clears it with the `stabilize` flag. An optional field, so no schema
+    /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<StabilizerAnalysis>,
+}
+
+/// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).
+///
+/// The per-frame camera motion is packed into a base64 string — four little-endian `f32` per step
+/// (translation x/y, rotation, log scale), sixteen bytes per analysed frame — so a long clip adds
+/// a few hundred kilobytes to the project file instead of megabytes of JSON numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StabilizerAnalysis {
+    /// FNV-1a key of the clip instance and the analysed source range (media item, timeline start
+    /// and duration, source in-point, speed and reverse). Rendering uses the analysis only while
+    /// this still matches the clip, so moving, trimming, slipping or changing speed invalidates it.
+    pub clip: u64,
+    /// Frame rate the analysis was taken at (the sequence frame rate).
+    pub fps: f64,
+    /// Analysis frame size in pixels (the small size the clip was tracked at).
+    pub width: u32,
+    pub height: u32,
+    /// Tracking method and whether the detailed (960 px) analysis was used.
+    #[serde(default)]
+    pub method: TrackMethod,
+    #[serde(default)]
+    pub detailed: bool,
+    /// [`pack_steps`] output.
+    pub steps: String,
+    /// FNV-1a identity of `steps`, computed when the analysis is packed: rendering caches the
+    /// decoded path by it instead of rehashing the whole string on every frame. Zero on analyses
+    /// written by older builds; [`steps_identity`] recomputes it then.
+    #[serde(default)]
+    pub identity: u64,
+}
+
+/// FNV-1a identity of a packed `steps` string (the renderer's stored-path cache key).
+pub fn steps_identity(steps: &str) -> u64 {
+    steps.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Pack per-frame similarity parameters (tx, ty, angle, log scale) into [`StabilizerAnalysis::steps`].
+pub fn pack_steps(steps: &[[f32; 4]]) -> String {
+    let mut bytes = Vec::with_capacity(steps.len() * 16);
+    for p in steps {
+        for v in p {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    crate::gtemplate::base64_encode(&bytes)
+}
+
+/// Unpack [`StabilizerAnalysis::steps`]. A damaged string yields `None` instead of a panic or a
+/// truncated path.
+pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
+    let bytes = crate::gtemplate::base64_decode(s)?;
+    let (chunks, rest) = bytes.as_chunks::<16>();
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(
+        chunks
+            .iter()
+            .map(|c| {
+                [
+                    f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    f32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                    f32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+                    f32::from_le_bytes([c[12], c[13], c[14], c[15]]),
+                ]
+            })
+            .collect(),
+    )
 }
 
 impl EffectInstance {
@@ -130,8 +259,123 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether this convolution reverb keeps early reflection times when changing room size.
+    pub fn uses_convolution_room_decay(&self) -> bool {
+        self.param(CONVOLUTION_ROOM_DECAY).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+    /// Whether the hidden [`REFERENCE_SIGN`] flag is set.
+    pub fn has_reference_flag(&self) -> bool {
+        matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
+    }
+    /// Whether parameter `id` does anything on this instance. Lens Distortion's Fill Alpha and Fill
+    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
+    pub fn param_applies(&self, id: &str) -> bool {
+        !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
+    }
+    /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
+    pub fn uses_linear_fft_hz(&self) -> bool {
+        self.param(FFT_LINEAR_HZ).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
+    /// Like [`Self::param_mut`], but `None` for a hidden flag such as [`REFERENCE_STEREO`]: an
+    /// effect that has a definition only hands out the parameters it declares.
+    pub fn declared_param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        if self.def().is_some_and(|d| d.param(id).is_none()) {
+            return None;
+        }
+        self.params.get_mut(id)
+    }
+    /// Values for fields absent from a saved instance. Older Flicker transitions
+    /// sampled every frame and used only the shot chosen by the pattern.
+    pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
+        match (self.effect.as_str(), pd.id) {
+            ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
+                "c1" => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
+                "c2" => &ParamValue::Color([1.0, 0.15, 0.35, 1.0]),
+                "intensity" => &ParamValue::Float(70.0),
+                "direction" => &ParamValue::Float(30.0),
+                _ => &pd.default,
+            },
+            ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
+            ("flicker", "hold_frames") => &ParamValue::Float(1.0),
+            ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Before Direction was available this transition always turned about the centre.
+            ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
+            ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
+            // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
+            ("camera_blur", "percent") => &ParamValue::Float(0.0),
+            ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // the Scientific Filter, Chorus/Flanger, Flanger and Phaser started at these before #6411; a saved instance or preset without the field keeps them
+            ("scientific_filter", "order") => &ParamValue::Float(6.0),
+            ("scientific_filter", "cutoff") => &ParamValue::Float(1000.0),
+            ("scientific_filter", "gain") => &ParamValue::Float(0.0),
+            ("chorus_flanger", "speed") => &ParamValue::Float(0.8),
+            ("chorus_flanger", "width") => &ParamValue::Float(50.0),
+            ("chorus_flanger", "intensity") => &ParamValue::Float(30.0),
+            ("chorus_flanger", "transience") => &ParamValue::Float(0.0),
+            ("flanger", "initial_delay") => &ParamValue::Float(1.0),
+            ("flanger", "final_delay") => &ParamValue::Float(5.0),
+            ("flanger", "stereo_phasing") => &ParamValue::Float(90.0),
+            ("flanger", "feedback") => &ParamValue::Float(50.0),
+            ("flanger", "rate") => &ParamValue::Float(0.5),
+            ("flanger", "sinusoidal") => &ParamValue::Bool(true),
+            ("flanger", "mix") => &ParamValue::Float(50.0),
+            ("phaser", "stages") => &ParamValue::Float(4.0),
+            ("phaser", "intensity") => &ParamValue::Float(100.0),
+            ("phaser", "rate") => &ParamValue::Float(0.5),
+            ("phaser", "phase_diff") => &ParamValue::Float(90.0),
+            ("phaser", "upper_freq") => &ParamValue::Float(2500.0),
+            // Dynamics and the DeEsser frequency took the reference panel's defaults in #6402. A saved instance without
+            // the field keeps what it rendered with before (a lone stored comp_threshold still compresses 2:1).
+            ("dynamics_rack", "gate_threshold") => &ParamValue::Float(-50.0),
+            ("dynamics_rack", "gate_attack") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "gate_hold") => &ParamValue::Float(50.0),
+            ("dynamics_rack", "comp_on") => &ParamValue::Bool(true),
+            ("dynamics_rack", "comp_ratio") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "comp_attack") => &ParamValue::Float(10.0),
+            ("dynamics_rack", "comp_release") => &ParamValue::Float(100.0),
+            ("dynamics_rack", "exp_threshold") => &ParamValue::Float(-60.0),
+            ("dynamics_rack", "exp_ratio") => &ParamValue::Float(2.0),
+            ("deesser", "frequency") => &ParamValue::Float(6000.0),
+            // the Notch Filter's notches started off before #6500 (and it had no parameters before M7.7)
+            ("notch", "n1_on" | "n2_on" | "n3_on" | "n4_on" | "n5_on" | "n6_on") => &ParamValue::Bool(false),
+            // ... and sat at 60, 120, …, 360 Hz with −30 dB before #6500, so a saved instance or preset that omits them keeps those
+            ("notch", "n1_freq") => &ParamValue::Float(60.0),
+            ("notch", "n2_freq") => &ParamValue::Float(120.0),
+            ("notch", "n3_freq") => &ParamValue::Float(180.0),
+            ("notch", "n4_freq") => &ParamValue::Float(240.0),
+            ("notch", "n5_freq") => &ParamValue::Float(300.0),
+            ("notch", "n6_freq") => &ParamValue::Float(360.0),
+            ("notch", "n1_gain" | "n2_gain" | "n3_gain" | "n4_gain" | "n5_gain" | "n6_gain") => &ParamValue::Float(-30.0),
+            // Lens Distortion saved before #6510 left the uncovered corners transparent
+            ("lens_distortion", "fill_alpha") => &ParamValue::Bool(false),
+            // Lighting Effects lights started at Major Radius 20, Angle 0° and Intensity 20, and the
+            // surface at Material 0, before #6370; an instance without the field keeps that
+            ("lighting_effects", "material") => &ParamValue::Float(0.0),
+            ("lighting_effects", id) if LIGHT_IDS.iter().any(|l| l[3] == id || l[6] == id) => &ParamValue::Float(20.0),
+            ("lighting_effects", id) if LIGHT_IDS.iter().any(|l| l[5] == id) => &ParamValue::Float(0.0),
+            // Highpass and Lowpass started at 80 Hz and 8 kHz before #6406; a saved instance or preset without the cutoff keeps that
+            ("highpass", "cutoff") => &ParamValue::Float(80.0),
+            ("lowpass", "cutoff") => &ParamValue::Float(8000.0),
+            // Burn Alpha burned orange before #6369; a saved transition without the colour keeps it
+            ("burn_alpha", "burn_color") => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
+            // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
+            ("guitar_suite", "compressor") => &ParamValue::Float(30.0),
+            ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
+            ("guitar_suite", "amp") => &ParamValue::Choice(1),
+            ("loudness_radar", "target") => &ParamValue::Float(-23.0),
+            // Only new Radial Wipes start as an iris. Earlier instances used their corner.
+            ("radial_wipe", "style") => &ParamValue::Choice(0),
+            _ => &pd.default,
+        }
+    }
+    /// Whether this Light Leaks instance uses the wash and streak model.
+    pub fn uses_light_leak_washes(&self) -> bool {
+        self.param(REFERENCE_LIGHT_LEAKS).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
-        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| self.missing_value(p).as_f64())).unwrap_or(0.0)
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
@@ -519,7 +763,7 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
         ),
-        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 0.0, 0.0, 100.0, "")]),
+        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 25.0, 0.0, 100.0, "")]),
         video("black_white", "Black & White", IMAGE_CONTROL, vec![]),
         video(
             "color_pass",
@@ -599,8 +843,8 @@ fn build_effects() -> Vec<EffectDef> {
             vec![
                 col("color", "Strobe Color", [1.0, 1.0, 1.0, 1.0]),
                 f("blend", "Blend With Original", 0.0, 0.0, 100.0, "%"),
-                fs("duration", "Strobe Duration (secs)", 0.05, (0.0, 30.0), (0.0, 1.0), "", 2),
-                fs("period", "Strobe Period (secs)", 0.5, (0.0, 30.0), (0.0, 2.0), "", 2),
+                fs("duration", "Strobe Duration (secs)", 0.5, (0.0, 30.0), (0.0, 1.0), "", 2),
+                fs("period", "Strobe Period (secs)", 1.0, (0.0, 30.0), (0.0, 2.0), "", 2),
             ],
         ),
         video(
@@ -625,7 +869,7 @@ fn build_effects() -> Vec<EffectDef> {
         ),
         video("horizontal_flip", "Horizontal Flip", TRANSFORM, vec![]),
         video("vertical_flip", "Vertical Flip", TRANSFORM, vec![]),
-        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 0.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
+        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 4.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
         video(
             "transform",
             "Transform",
@@ -654,6 +898,8 @@ fn build_effects() -> Vec<EffectDef> {
                 f("curvature", "Curvature", 0.0, -100.0, 100.0, ""),
                 f("v_decentering", "Vertical Decentering", 0.0, -100.0, 100.0, ""),
                 f("h_decentering", "Horizontal Decentering", 0.0, -100.0, 100.0, ""),
+                b("fill_alpha", "Fill Alpha", true),
+                col("fill_color", "Fill Color", [1.0, 1.0, 1.0, 1.0]),
             ],
         ),
         video(
@@ -722,7 +968,6 @@ fn build_effects() -> Vec<EffectDef> {
                 grp(f("pedestal", "Pedestal", 10.0, 0.0, 100.0, ""), "Matte Generation"),
                 grp(f("choke", "Choke", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("soften", "Soften", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
-                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
             ],
         ),
         video(
@@ -770,6 +1015,7 @@ fn build_effects() -> Vec<EffectDef> {
                 f("opacity", "Opacity", 100.0, 0.0, 100.0, "%"),
             ],
         ),
+        video("fill", "Fill", GENERATE, vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("opacity", "Opacity", 100.0, 0.0, 100.0, "%")]),
         video(
             "ramp",
             "Ramp",
@@ -903,12 +1149,15 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
 }
 
-/// Names a user may still type into the Effects panel search for an effect whose display label
-/// changed (`"Lumetri"` → Color Grading). Search terms only: never display labels, never written
-/// to a project or an interchange file.
+/// Names a user may type into the Effects panel search for an effect whose display label
+/// changed (`"Lumetri"` → Color Grading) or whose current reference name differs from the
+/// FilmCraft label (`"Color Mixer"` → Channel Mix, `"Motion Tile"` → Clone). Search terms
+/// only: never display labels, never written to a project or an interchange file.
 pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
     match def.id {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
+        "channel_mix" => &["Color Mixer"],
+        "clone" => &["Motion Tile"],
         _ => &[],
     }
 }
@@ -936,17 +1185,81 @@ pub fn intrinsic_audio() -> Vec<EffectInstance> {
 mod tests {
     use super::*;
 
+    /// #6370: new Lighting Effects lights start at the reference's size, angle and intensity, but an
+    /// instance that lacks those fields (a hand-written project or preset) keeps the earlier values.
+    #[test]
+    fn lighting_effects_without_the_fields_keep_the_earlier_lights() {
+        let t = filmcraft_time::Tick::ZERO;
+        let fresh = find_effect("lighting_effects").unwrap().instance();
+        let mut sparse = fresh.clone();
+        for id in ["l1_major", "l2_intensity", "l3_angle", "material"] {
+            sparse.params.remove(id);
+        }
+        for (id, old) in [("l1_major", 20.0), ("l2_intensity", 20.0), ("l3_angle", 0.0), ("material", 0.0)] {
+            assert_ne!(fresh.f64_at(id, t), old, "{id}: a new instance starts elsewhere");
+            assert_eq!(sparse.f64_at(id, t), old, "{id}: a missing field keeps the earlier value");
+        }
+    }
+
+    /// #6406: new Highpass and Lowpass instances start at the reference cutoff, while an instance
+    /// or preset saved without its cutoff keeps the cutoff it had before.
+    #[test]
+    fn pass_filters_saved_without_a_cutoff_keep_the_old_one() {
+        let t = filmcraft_time::Tick::ZERO;
+        for (id, wider) in [("highpass", false), ("lowpass", true)] {
+            let fresh = find_effect(id).unwrap().instance();
+            let mut saved = fresh.clone();
+            saved.params.clear();
+            let (new, old) = (fresh.f64_at("cutoff", t), saved.f64_at("cutoff", t));
+            // the old cutoffs let more through: lower for a highpass, higher for a lowpass
+            assert!(if wider { old > new } else { old < new }, "{id}: saved cutoff {old} Hz against new {new} Hz");
+        }
+    }
+
     #[test]
     fn unique_ids_and_defaults() {
         let mut ids = std::collections::HashSet::new();
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            assert_eq!(inst.params.len(), e.params.len());
+            // every declared parameter, and nothing else but the hidden reference flags
+            assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
+            let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
+            assert!(
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                "{}: {extra:?}",
+                e.id
+            );
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
         assert_eq!(intrinsic_video().len(), 3);
+    }
+
+    #[test]
+    fn stabilizer_steps_pack_round_trip_and_reject_damage() {
+        let steps = [[1.0f32, -2.5, 0.1, 0.02], [0.0, 3.25, -0.2, -0.01]];
+        let packed = pack_steps(&steps);
+        assert_eq!(unpack_steps(&packed).unwrap(), steps.to_vec());
+        // a damaged string or a partial step is refused, never a panic or a truncated path
+        assert!(unpack_steps("not base64!!").is_none());
+        assert!(unpack_steps(&packed[..packed.len() - 4]).is_none());
+        assert!(unpack_steps("").unwrap().is_empty());
+        // an empty analysis round-trips (a still clip has no steps)
+        let steps = pack_steps(&[]);
+        let a = StabilizerAnalysis {
+            clip: 7,
+            fps: 24.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: steps_identity(&steps),
+            steps,
+        };
+        assert!(unpack_steps(&a.steps).unwrap().is_empty());
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<StabilizerAnalysis>(&json).unwrap(), a);
     }
 
     #[test]
@@ -983,5 +1296,33 @@ mod tests {
         }
         // and a file naming the old label still imports as the same effect
         assert_eq!(find_effect_by_name(interchange_name(lumetri)).unwrap().id, "lumetri");
+    }
+
+    #[test]
+    fn current_reference_names_are_search_aliases_only() {
+        // #6205: "Color Mixer" finds Channel Mix and "Motion Tile" finds Clone in the Effects
+        // panel, by search terms only — the ids, display labels and interchange names that
+        // saved projects and exports carry do not change.
+        let channel_mix = find_effect("channel_mix").unwrap();
+        assert_eq!(channel_mix.name, "Channel Mix");
+        assert_eq!(interchange_name(channel_mix), "Channel Mix");
+        assert_eq!(search_aliases(channel_mix), &["Color Mixer"]);
+        let clone = find_effect("clone").unwrap();
+        assert_eq!(clone.name, "Clone");
+        assert_eq!(interchange_name(clone), "Clone");
+        assert_eq!(search_aliases(clone), &["Motion Tile"]);
+        // An alias must never be another effect's name or alias, or a search would present
+        // that effect as this one's equivalent.
+        for def in effect_defs() {
+            for alias in search_aliases(def) {
+                let alias = alias.to_ascii_lowercase();
+                for other in effect_defs().iter().filter(|other| other.id != def.id) {
+                    assert_ne!(alias, other.name.to_ascii_lowercase(), "`{alias}` ({}) collides with {}", def.id, other.id);
+                    for other_alias in search_aliases(other) {
+                        assert_ne!(alias, other_alias.to_ascii_lowercase(), "`{alias}` ({}) collides with an alias of {}", def.id, other.id);
+                    }
+                }
+            }
+        }
     }
 }

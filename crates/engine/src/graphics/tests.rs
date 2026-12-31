@@ -162,9 +162,15 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     let clip = ClipId(r["clip"].as_u64().unwrap());
     let before = s.history.undo.len();
     for (i, t) in ["T", "Ti", "Tit", "Titl", "Title"].iter().enumerate() {
-        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": i > 0})).unwrap();
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": true, "begin": i == 0})).unwrap();
     }
     assert_eq!(s.history.undo.len(), before + 1, "one undo step for the typing session");
+    assert_eq!(text_of(&layers(&s, clip)[0]), "Title");
+    let one_session = s.history.undo.len();
+    s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": "Titles", "merge": true, "begin": true})).unwrap();
+    s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": "Titles!", "merge": true})).unwrap();
+    assert_eq!(s.history.undo.len(), one_session + 1);
+    s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(text_of(&layers(&s, clip)[0]), "Title");
     s.execute("graphics.set", json!({"clip": clip.0, "props": {"font_style": "Bold", "fontSize": 140, "align": "center", "fill_color": "#ffcc00", "stroke": true, "caps": "small caps"}})).unwrap();
     let l = &layers(&s, clip)[0];
@@ -174,6 +180,32 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     assert!((l.appearance.fill.unwrap()[1] - 0.8).abs() < 0.01);
     assert!(s.execute("graphics.set", json!({"clip": clip.0, "props": {"nope": 1}})).is_err());
     s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&layers(&s, clip)[0]), "");
+}
+
+/// The older convention of a typing session: a first change with `merge: false` (or none), the
+/// rest with `merge: true`, is one undo step; the next session's first change starts another.
+#[test]
+fn typing_that_starts_without_merge_is_still_one_undo_step() {
+    let mut s = demo();
+    let r = s.execute("graphics.newText", json!({"text": ""})).unwrap();
+    let clip = ClipId(r["clip"].as_u64().unwrap());
+    let before = s.history.undo.len();
+    for (i, t) in ["T", "Ti", "Tit"].iter().enumerate() {
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": i > 0})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), before + 1, "one undo step for the typing session");
+    for (i, t) in ["Tit!", "Tit!!"].iter().enumerate() {
+        let mut p = json!({"clip": clip.0, "layer": 0, "text": t});
+        if i > 0 {
+            p["merge"] = json!(true);
+        }
+        s.execute("graphics.setText", p).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), before + 2, "the next session is its own step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&layers(&s, clip)[0]), "Tit");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(text_of(&layers(&s, clip)[0]), "");
 }
@@ -208,6 +240,52 @@ fn a_property_drag_is_one_undo_step() {
     assert_eq!(color(&s)[0], 0.4, "undo takes back only the second drag");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(color(&s)[0], 0.0, "and then the first");
+}
+
+/// #4625: `graphics.set` with `clips` sets the same properties on that layer of every listed
+/// graphic clip as one undo step (a drag too), and a target it cannot change changes none.
+#[test]
+fn set_with_clips_changes_every_listed_graphic_in_one_undo_step() {
+    let mut s = demo();
+    let clips: Vec<u64> = (0..3).map(|i| s.execute("graphics.newText", json!({"text": format!("T{i}")})).unwrap()["clip"].as_u64().unwrap()).collect();
+    for (clip, size) in clips.iter().zip([60, 80, 90]) {
+        s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"size": size}})).unwrap();
+    }
+    let size = |s: &Session, clip: u64| -> f64 {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        it.effects.iter().find(|e| e.effect == "graphic_text").unwrap().param("size").unwrap().value_at(Tick::ZERO).as_f64().unwrap()
+    };
+    let before = s.project.clone();
+    let n = s.history.undo.len();
+    for (i, v) in [120, 130, 140].into_iter().enumerate() {
+        s.execute(
+            "graphics.set",
+            json!({"clips": [clips[0], clips[1], clips[0]], "layer": 0, "props": {"size": v, "font": "Inter"}, "merge": true, "begin": i == 0}),
+        )
+        .unwrap();
+    }
+    assert_eq!((size(&s, clips[0]), size(&s, clips[1]), size(&s, clips[2])), (140.0, 140.0, 90.0));
+    assert_eq!(s.history.undo.len(), n + 1, "a drag over several clips is one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before, "one undo restores each clip's own size");
+    // a clip that is not a graphic, a missing clip or layer, or `clip` with `clips`: nothing changes
+    let video = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    for p in [
+        json!({"clips": [clips[0], video], "layer": 0, "props": {"size": 50}}),
+        json!({"clips": [clips[0], u64::MAX], "layer": 0, "props": {"size": 50}}),
+        json!({"clips": [clips[0], clips[1]], "layer": 1, "props": {"size": 50}}),
+        json!({"clips": [], "layer": 0, "props": {"size": 50}}),
+        json!({"clip": clips[0], "clips": [clips[1]], "layer": 0, "props": {"size": 50}}),
+    ] {
+        assert!(s.execute("graphics.set", p.clone()).is_err(), "{p}");
+        assert_eq!(s.project, before, "{p}");
+    }
+    // the second clip's layer 1 is a shape: the text property fails there and the first clip keeps its size
+    s.execute("graphics.newShape", json!({"clip": clips[1], "shape": "rectangle"})).unwrap();
+    s.execute("graphics.newText", json!({"clip": clips[0], "text": "Second"})).unwrap();
+    let before = s.project.clone();
+    assert!(s.execute("graphics.set", json!({"clips": [clips[0], clips[1]], "layer": 1, "props": {"font": "Inter"}})).is_err());
+    assert_eq!(s.project, before);
 }
 
 #[test]
@@ -344,7 +422,7 @@ fn new_layer_menu_items_make_shapes_and_vertical_text() {
     let b = quad_box(&mut s, v, 0);
     assert!(b[3] - b[1] > 2.5 * (b[2] - b[0]), "vertical text is tall: {b:?}");
     // the menu has the New Layer entries and no generic "Shape"
-    let ids: Vec<&str> = crate::command_specs().iter().filter(|c| c.menu == ["Graphics and Titles", "New Layer"]).map(|c| c.id).collect();
+    let ids: Vec<&str> = crate::command_specs().iter().filter(|c| c.menu == ["Graphics", "New Layer"]).map(|c| c.id).collect();
     assert_eq!(
         ids,
         ["graphics.newText", "graphics.newVerticalText", "graphics.newRectangle", "graphics.newEllipse", "graphics.newPolygon", "graphics.newFromFile"]
@@ -790,6 +868,63 @@ mod set_with_keyframes {
         let e = s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "keyframe": true, "props": {"nope": 1}}));
         assert!(e.is_err());
     }
+
+    /// #4817: with the playhead on or past the clip's out point, the stopwatch and a value typed
+    /// after it key the same time (the start of the last frame), so there is one keyframe.
+    #[test]
+    fn a_value_set_after_the_stopwatch_at_the_out_point_replaces_its_key() {
+        let (mut s, clip) = ellipse();
+        let rate = s.sequence_rate();
+        let end = Tick::from_seconds_f64(2.0);
+        let effect = s.execute("graphics.list", json!({"clip": clip.0})).unwrap()["layers"][0]["effectIndex"].clone();
+        for ph in [end, end + rate.tick_of(9)] {
+            s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+            s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": "position"})).unwrap();
+            s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "props": {"position": [100, 100]}})).unwrap();
+            let (keys, _) = position(&s, clip);
+            assert_eq!(keys.len(), 1, "the edit replaces the stopwatch's key: {keys:?}");
+            assert_eq!(keys[0].1, 100.0, "{keys:?}");
+            s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": effect, "param": "position"})).unwrap();
+        }
+    }
+
+    /// #4817: a key saved on the clip's last tick, inside its last frame, is replaced by an edit
+    /// with the playhead on or past the out point, whichever command makes it, not joined by a
+    /// second key at the frame's start. An explicit `time` keeps its place.
+    #[test]
+    fn an_edit_at_the_out_point_replaces_a_key_saved_on_the_last_tick() {
+        let (mut s, clip) = ellipse();
+        let rate = s.sequence_rate();
+        let end = Tick::from_seconds_f64(2.0);
+        let last_tick = end - Tick(1);
+        let last = rate.snap(last_tick);
+        assert!(last < last_tick);
+        let effect = s.execute("graphics.list", json!({"clip": clip.0})).unwrap()["layers"][0]["effectIndex"].clone();
+        let key = |s: &mut Session, t: Tick| {
+            s.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": "position", "time": t.0})).unwrap();
+        };
+        key(&mut s, Tick::ZERO);
+        key(&mut s, last_tick);
+        s.state.selection = vec![clip];
+        s.execute("graphics.selectLayer", json!({"clip": clip.0, "layers": [0]})).unwrap();
+        s.execute("playhead.set", json!({"time": end.0})).unwrap();
+        let undo = s.history.undo.len();
+        for (command, params) in [
+            ("graphics.set", json!({"clip": clip.0, "layer": 0, "props": {"position": [100, 100]}})),
+            ("graphics.moveLayers", json!({"clip": clip.0, "delta": [10, 0]})),
+            ("graphics.alignFrame.left", json!({"clip": clip.0})),
+            ("graphics.nudgeRight", json!({})),
+        ] {
+            assert_eq!(s.history.undo.len(), undo);
+            s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+            let times: Vec<i64> = position(&s, clip).0.iter().map(|k| k.0).collect();
+            assert_eq!(times, vec![0, last.0], "{command}");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        s.execute("graphics.set", json!({"clip": clip.0, "layer": 0, "time": last_tick.0, "props": {"position": [100, 100]}})).unwrap();
+        let times: Vec<i64> = position(&s, clip).0.iter().map(|k| k.0).collect();
+        assert_eq!(times, vec![0, last_tick.0], "an explicit time keeps its place");
+    }
 }
 
 /// #2186: several layers move together by one delta, as one undo step, keeping their spacing.
@@ -945,4 +1080,22 @@ fn applied_effects_render_the_same_before_or_after_the_intrinsic_ones() {
         s.execute("effects.setParam", json!({"clip": clip, "effect": effect, "param": param, "value": value})).unwrap();
     }
     check(s, clip, "video clip");
+}
+
+#[test]
+fn graphic_navigation_follows_graphics_in_the_active_sequence_across_undo() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Navigation", "video":2, "audio":1})).unwrap();
+    let check = |s: &Session, expected| {
+        for command in ["graphics.selectNextGraphic", "graphics.selectPreviousGraphic"] {
+            assert_eq!(s.is_enabled(command), expected, "{command}");
+        }
+    };
+    check(&s, false);
+    s.execute("graphics.newText", json!({"text":"First"})).unwrap();
+    check(&s, true);
+    s.execute("edit.undo", json!({})).unwrap();
+    check(&s, false);
+    s.execute("edit.redo", json!({})).unwrap();
+    check(&s, true);
 }

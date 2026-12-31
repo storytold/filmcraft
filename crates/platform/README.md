@@ -2,9 +2,11 @@
 
 OS media integration for FilmCraft (layer L5): hardware video decoding through the operating
 system's codecs, behind `filmcraft_codecs::VideoDecoder`, and hardware H.264 and H.265 (HEVC)
-encoding, behind `filmcraft_export::VideoEncoder`. It holds OS media FFI and nothing else.
-It is the one crate of the workspace allowed to contain `unsafe`, under the rules of
-[ADR 0001](../../docs/adr/0001-platform-ffi.md) and [AGENTS.md](../../AGENTS.md) §0.3.
+encoding, behind `filmcraft_export::VideoEncoder`. It holds OS media FFI and, on macOS, the call
+that lowers the priority of background job threads, and nothing else. It is the one crate of the
+workspace allowed to contain `unsafe`, under the rules of
+[ADR 0001](../../docs/adr/0001-platform-ffi.md), [ADR 0002](../../docs/adr/0002-background-thread-priority.md)
+and [AGENTS.md](../../AGENTS.md) (rule 13, `unsafe` in `## This repository`).
 
 ```rust
 // at startup (the desktop app, filmcraft-cli, the bench)
@@ -13,18 +15,21 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
 
 ## What it does
 
-- **macOS: VideoToolbox H.264 (`avcC`) and HEVC (`hvcC`)**, 8- and 10-bit, 4:2:0 and 4:2:2
-  (`videotoolbox.rs`). The session is created from the sample entry's parameter sets with a
-  hardware decoder *required*; samples go in as `CMSampleBuffer`s with asynchronous decompression
+- **macOS: VideoToolbox H.264 (`avcC`), HEVC (`hvcC`), VP9 (`vpcC`) and AV1 (`av1C`)**, 8- and
+  10-bit, 4:2:0 and 4:2:2 for H.264 / HEVC (`videotoolbox.rs`). The session is created from the
+  sample entry's parameter sets or configuration box with a hardware decoder *required* (VP9: at
+  its first key frame, whose header is authoritative when the container only carries defaults);
+  samples go in as `CMSampleBuffer`s with asynchronous decompression
   (two access units in flight); the output callback copies each NV12 / P010-style biplanar
   `CVPixelBuffer` into planar `Yuv8` / `Yuv16` (chroma deinterleaved, 10-bit samples shifted down
   from the high bits, cropped to the conformance window when the buffer is the coded size). A
-  reorder buffer of the stream's own depth (`max_num_reorder_frames` /
-  `sps_max_num_reorder_pics`) restores presentation order; a run starting at an HEVC CRA leaves
-  out its RASL pictures, as our decoder does. Each seek (`reset`) starts a fresh session.
-- **Windows: Media Foundation + Direct3D 11 / DXVA, H.264 (`avcC`), HEVC (`hvcC`), VP9 (`vpcC`) and
-  AV1 (`av1C`)**, 8-bit 4:2:0 (H.264 Baseline / Main / High, HEVC Main, VP9 profile 0, AV1 main) and
-  10-bit 4:2:0 (HEVC Main 10, VP9 profile 2, AV1 main 10)
+  reorder buffer restores presentation order (the stream's own depth,
+  `max_num_reorder_frames` / `sps_max_num_reorder_pics`, for H.264 / HEVC; none for VP9 / AV1,
+  whose shown pictures come out in presentation order); a run starting at an HEVC CRA leaves out
+  its RASL pictures, as our decoder does. Each seek (`reset`) starts a fresh session.
+- **Windows: Media Foundation + Direct3D 11 / DXVA, H.264 (`avcC`), HEVC (`hvcC`), VP8 (`vp08`),
+  VP9 (`vpcC`) and AV1 (`av1C`)**, 8-bit 4:2:0 (H.264 Baseline / Main / High, HEVC Main, VP8, VP9
+  profile 0, AV1 main) and 10-bit 4:2:0 (HEVC Main 10, VP9 profile 2, AV1 main 10)
   (`media_foundation/`). A Direct3D-aware decoder MFT (Microsoft's H.264 decoder, the HEVC Video
   Extensions' decoder, or a vendor's synchronous hardware MFT) is driven at the level of single
   access units, so there is no Source Reader and no second demuxer: the container samples FilmCraft
@@ -44,18 +49,20 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
     Windows' own software decoding is never used in place of ours.
   - *Declined up front* (our decoder is used): field-coded H.264, H.264 profiles other than
     Baseline / Main / High, 10-bit H.264, 4:2:2 / 4:4:4 / monochrome, HEVC profiles other than
-    Main / Main Still Picture / Main 10, VP9 profiles 1 / 3 (4:2:2 / 4:4:4 / RGB) and 12-bit, AV1
+    Main / Main Still Picture / Main 10, VP8 other than 8-bit 4:2:0, VP9 profiles 1 / 3 (4:2:2 / 4:4:4 / RGB) and 12-bit, AV1
     profiles 1 / 2 and 12-bit, larger than 8192×8192, no Direct3D 11 video device, no DXVA decoder
-    for the stream on this GPU, no decoder MFT (HEVC, VP9 and AV1 need the *HEVC Video Extensions*,
-    *VP9 Video Extensions* and *AV1 Video Extension* from the Microsoft Store, which the Windows "N"
-    editions and some installs lack). Several GPUs' DXVA lacks AV1 profiles 1 / 2 as well.
-  - *VP9 and AV1* (`codecs::hw::FrameStreamInfo`, `media_foundation/stream.rs`): the container
-    sample goes in as it is (a VP9 frame or superframe, an AV1 temporal unit; the `av1C` sequence
-    header goes first after a seek). The MFT outputs only shown pictures, in presentation order, so
-    hidden alt-ref frames and `show_existing_frame` need nothing special. Picture size and colour
-    are read from the bitstream the way the software decoders do (`hw_frame::vp9_color` /
-    `av1_color` are shared with them). A VP9 key frame of another size or format, or an AV1 sequence
-    header unlike `av1C`'s, hands the stream to the software decoder (`HybridDecoder`).
+    for the stream on this GPU, no decoder MFT (HEVC needs the *HEVC Video Extensions*, VP8 and VP9 the
+    *VP9 Video Extensions* and AV1 the *AV1 Video Extension* from the Microsoft Store, which the
+    Windows "N" editions and some installs lack). Several GPUs' DXVA lacks AV1 profiles 1 / 2 as well.
+  - *VP8, VP9 and AV1* (`codecs::hw::FrameStreamInfo`, `media_foundation/stream.rs`): the container
+    sample goes in as it is (a VP8 or VP9 frame or superframe, an AV1 temporal unit; the `av1C`
+    sequence header goes first after a seek). The MFT outputs only shown pictures, in presentation
+    order, so hidden alt-ref frames and `show_existing_frame` need nothing special (a hidden VP8
+    frame is still fed, it just is not awaited as an output picture). Picture size and colour are
+    read from the bitstream the way the software decoders do (`hw_frame::vp9_color` / `av1_color`
+    are shared with them; VP8 uses the software decoder's BT.601). A VP8 / VP9 key frame of another
+    size or format, or an AV1 sequence header unlike `av1C`'s, hands the stream to the software
+    decoder (`HybridDecoder`).
   - `mfplat.dll` is loaded at run time (`mft.rs`), not linked: Windows "N" editions without the Media
     Feature Pack still start FilmCraft, which then decodes in software.
   - After a `flush` (which drains the MFT) the MFT only restarts at an IDR picture; the GOP cache
@@ -66,7 +73,8 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   so machines without NVIDIA still start. Windows uses a Direct3D 11 device; Linux retains a primary
   CUDA context through the runtime-loaded `libcuda.so.1`, released after the encoder is destroyed.
   No SDK, CUDA toolkit or NVIDIA binaries are bundled or required at build time. 8-bit pictures go
-  in as the export's RGBA (ABGR input buffers, a ring of eight) and NVENC converts them to BT.709
+  in as the export's RGBA (ABGR input buffers, a ring of eight; on 64-bit Linux a matching GPU-rendered
+  SDR export copies the finished picture from GPU memory instead, `FILMCRAFT_NVENC_GPU_INPUT=off` turns that off) and NVENC converts them to BT.709
   limited 4:2:0 on the GPU, with the same codes as the software encoder's own conversion; a driver
   that refuses RGB input gets that CPU conversion into NV12 instead. The conversion used to run on
   the encode thread, where it competed with the render of the next frames for the thread pool and
@@ -74,14 +82,26 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   for Baseline), one B-frame when the profile and GPU allow it, and an IDR at every keyframe
   distance; the parameter sets go into `avcC`. Export ▸ Hardware encoding (off by default) selects it.
   It declines two-pass VBR, HDR, MXF, interlaced output, sizes outside NVENC's limits and systems
-  without an NVIDIA GPU or driver, and the software encoder runs instead. A failure during an export
+  without an NVIDIA GPU or driver. On Windows the export then asks [Intel Quick Sync](#hardware-h264--h265--av1-encoding-windows-intel-quick-sync);
+  where no hardware encoder takes it, the software encoder runs instead. A failure during an export
   ends it with an error, since a hardware stream cannot be finished in software. The same session,
-  ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows,
-  NVENC)](#hardware-h265-hevc-encoding-windows-nvenc).
-- **Linux: NVDEC, H.264 (`avcC`) and HEVC (`hvcC`)** on NVIDIA's proprietary driver (`nvdec/`): H.264
-  8-bit and HEVC 8- / 10-bit, 4:2:0 progressive. `libnvcuvid.so.1` and `libcuda.so.1` are loaded at
-  run time; without them (or without a device) nothing is registered. NVIDIA's own parser takes the
-  stream as Annex B access units, so there is no host-side DPB: `cuvid::Session` creates the decoder
+  ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux, NVENC)](#hardware-h265-hevc-encoding-windows-and-64-bit-linux-nvenc).
+- **Windows: AMD AMF H.264 and H.265 (HEVC Main / Main 10) encoding** (`amf/`, #880) for Export
+  (AV1 export is deferred to a follow-up PR).
+  `amfrt64.dll`, installed with AMD's driver, is loaded from System32 at run time (no SDK is linked
+  or bundled), so machines without an AMD GPU start as before. Pictures go in as host NV12 (8-bit) or
+  P010 (10-bit) surfaces from the CPU's 4:2:0 conversion. HEVC streams carry their colour
+  description (BT.709, or BT.2020 with PQ / HLG) and, for PQ, the HDR10 static metadata the `mdcv` /
+  `clli` boxes carry. H.264 is used
+  with Export ▸ Hardware encoding on (Auto); H.265 needs no opt-in. The factory declines what
+  NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
+  signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
+  `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
+- **Linux: NVDEC, H.264 (`avcC`), HEVC (`hvcC`) and VP8 (`vp08`)** on NVIDIA's proprietary driver
+  (`nvdec/`): H.264 8-bit, HEVC 8- / 10-bit and VP8 8-bit, 4:2:0 progressive. `libnvcuvid.so.1` and
+  `libcuda.so.1` are loaded at run time; without them (or without a device) nothing is registered.
+  NVIDIA's own parser takes H.264 / HEVC as Annex B access units and VP8 as raw frames, so there is
+  no host-side DPB: `cuvid::Session` creates the decoder
   in the parser's sequence callback, decodes in its picture callback, and reads each displayed
   picture back (NV12 / P016) through the CUDA driver into the same planes as the other backends.
   The factory goes in front of VA-API's: what NVDEC declines still reaches VA-API (another GPU),
@@ -90,10 +110,11 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   the parser and `Session` reach through the same pointer, freed in `Drop`. After a start at a CRA picture its RASL pictures are not fed (no
   decoder outputs them, and the parser would otherwise show the CRA picture with the last one's
   timestamp). A seek recreates the parser and keeps the decoder.
-- **Linux: VA-API, H.264 (`avcC`) and HEVC (`hvcC`)**: H.264 8-bit 4:2:0 progressive, Constrained
-  Baseline / Main / High; HEVC Main, Main 10 and Main Still Picture, 4:2:0 8- and 10-bit (`vaapi/`), on Intel (iHD, i965), AMD and other Mesa drivers. `libva.so.2` and `libva-drm.so.2`
-  are loaded at run time (`vaapi/va.rs`; no libva headers needed to build), and each decoder opens
-  its own display on the first DRM render node (`/dev/dri/renderD128`…) with a working driver.
+- **Linux: VA-API, H.264 (`avcC`), HEVC (`hvcC`), VP8, VP9 and AV1 (frame streams)**: H.264 8-bit 4:2:0 progressive, Constrained
+  Baseline / Main / High; HEVC Main, Main 10 and Main Still Picture, 4:2:0 8- and 10-bit; VP8
+  8-bit 4:2:0 progressive, non-mono; VP9 Profile 0 and Profile 2, 4:2:0 8- and 10-bit; AV1 Main, 4:2:0 8- and 10-bit (`vaapi/`), on Intel (iHD, i965), AMD and other Mesa drivers.
+  `libva.so.2` and `libva-drm.so.2` are loaded at run time (`vaapi/va.rs`; no libva headers needed
+  to build), and each decoder opens its own display on the first DRM render node (`/dev/dri/renderD128`…) with a working driver.
   VA-API decoding is *stateless*: the host parses the stream and keeps the decoded picture buffer,
   and the GPU decodes one picture's slice data at a time into a surface. That host side
   (`vaapi/h264.rs`, `vaapi/hevc.rs`, safe code) is the software decoders' own: their parameter-set
@@ -105,16 +126,25 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   bit-exact. Each picture is sent as one picture-parameter buffer, the scaling matrices, and a slice
   parameter + slice data buffer per slice (the NAL unit as stored, emulation prevention included).
   HEVC pictures are sent the same way per slice segment (scaling lists only when enabled, converted
-  to raster order). Pictures the DPB outputs are read back right away (`vaGetImage` into an NV12 or
-  P010 image, then `biplanar.rs`), **the one GPU to CPU copy**. Surfaces: the stream's DPB size plus two.
+  to raster order). VP8 frames are sent the same way (`vaapi/vp8.rs`): the front end parses each
+  frame's uncompressed tag and bool-coded compressed header itself, keeps the persistent entropy
+  probabilities and the last, golden and altref reference slots, and sends one picture-parameter,
+  IQ-matrix, probability and slice-parameter buffer with the frame's slice data. Pictures the DPB
+  outputs (and shown VP8 frames) are read back right away (`vaDeriveImage`, which maps the
+  surface's own NV12 or P010 memory, or `vaGetImage` into an image where a driver cannot derive it;
+  then `biplanar.rs`), **the one GPU to CPU copy**. Surfaces: the stream's DPB size plus two.
+  [`va::Display::export_surface`](src/vaapi/va.rs) can hand a decoded surface over as DMABUF
+  (DRM PRIME 2: plane formats, offsets, pitches, the objects' file descriptors and their DRM format
+  modifiers) instead of reading it back; nothing imports it into the compositor yet.
   - *frame_num gaps* (and every start at a non-IDR picture: an open-GOP seek) get "non-existing"
     frames like the software decoder's: copies of the latest decoded frame, mid-gray when there is
     none (`vaPutImage`). Pictures predicted from them (the leading pictures of an open GOP after a
     seek) are concealment in both decoders and can differ: the hardware also reads motion data the
     stand-ins do not have. Everything from the seek point on is bit-exact.
-  - *Declined up front* (our decoder is used): VP9 and AV1 (not through VA-API yet), H.264 profiles
-    other than Baseline / Main / High, 10-bit H.264, HEVC range extensions and profiles other than
-    Main / Main 10 / Main Still Picture, 4:2:2 / 4:4:4, field / MBAFF coding, no libva, no render
+  - *Declined up front* (our decoder is used): VP8 other
+    than 8-bit 4:2:0 non-mono, H.264 profiles other than Baseline / Main / High, 10-bit H.264, HEVC
+    range extensions and profiles other than Main / Main 10 / Main Still Picture, 4:2:2 / 4:4:4,
+    field / MBAFF coding, no libva, no render
     node or driver, a profile or size the driver does not decode. *Mid-stream errors*
     (`HybridDecoder` continues in software): FMO, SP / SI slices, data partitioning, a size or DPB
     change, a missing reference picture (HEVC: one the RPS names that was never decoded), more than
@@ -130,6 +160,24 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   the hardware had decoded but not returned, and stays in software for that instance. The replay
   log is bounded (600 samples / 256 MB); beyond it one error is returned and the next seek restarts
   in software. Streams our decoders cannot decode (HEVC 4:2:2) have no fallback: the error stands.
+
+### Linux NVIDIA Program Monitor
+
+Start FilmCraft with `FILMCRAFT_NVDEC_VULKAN=1` to enable resident 8-bit H.264
+preview on a matching NVIDIA Vulkan device. NVDEC fills a shared GPU buffer and
+wgpu copies its luma and chroma to textures for the Program Monitor. The
+decoder reuses its transfer buffer while the frame cache owns the finished
+textures. The GPU driver and FilmCraft must expose the same physical device UUID
+and support the external-memory and external-semaphore FD extensions and
+exportable timeline semaphores. Resident preview also needs the Default graphics
+mode and the GPU compositor: it stays off in a saved fallback mode, with
+`--graphics low-power` or `--graphics software`, and with `FILMCRAFT_CPU_COMPOSITE`
+set. Start with `--graphics default` to leave a saved fallback mode; that also
+resets the saved mode.
+
+CPU consumers can download and reuse a resident frame on demand. Unsupported
+adapters and media, and draft decode, use the conventional CPU-backed frames.
+`perf.stats` reports `gpu.residentNv12Layers` and `gpu.uploadedBytes`.
 
 ## Hardware H.264 encoding (macOS)
 
@@ -196,7 +244,7 @@ The sample entry's `hvcC` record is the one VideoToolbox wrote for the stream (r
 format description's sample description extension atoms, with the VPS / SPS / PPS), so profile,
 level and flags are the encoder's own. If it is missing the export stops with that reason.
 
-## Hardware H.265 (HEVC) encoding (Windows, NVENC)
+## Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux, NVENC)
 
 One codec enum (`nvenc::Codec`, chosen by `Profile::HevcMain` the way `VtProfile::HevcMain` does it
 for VideoToolbox) parameterises the NVENC session: the codec and profile GUIDs, the capability
@@ -213,8 +261,8 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   the NVENC session, which every NVENC export pays too). `register()` also asks it on a thread of its
   own (`nvenc::warm_hevc_probe`), so the first draw of the format list does not wait for it; a
   caller that asks while it runs waits for the same answer. The
-  Hardware encoding toggle governs H.264 only: with H.265 selected NVENC is used whether it is Auto
-  or Off, because nothing else can encode it.
+  Hardware encoding toggle governs H.264 only: with H.265 selected a hardware HEVC encoder is
+  used whether it is Auto or Off, because there is no software HEVC encoder.
 - **What it writes:** HEVC Main, 8-bit 4:2:0, SDR BT.709 limited range (Main 10 HDR: see below) (the VUI says so, with the
   frame rate as `time_scale / num_units_in_tick`), progressive, preset P5 with high-quality tuning,
   constant or one-pass variable bitrate, an IDR at every keyframe distance, one B-frame when the GPU
@@ -236,8 +284,9 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   sample entry.
 - **Timestamps are the H.264 path's:** dts is the decode index minus the B-frame delay, composition
   offsets are `pts - dts` in frame durations, and the media starts `delay` frames early (edit list).
-- **There is no fallback encoder.** A request NVENC cannot take is counted in
-  `export.hardware.declined` and ends the export with "H.265 export with NVENC: …" and the reason:
+- **There is no fallback encoder.** A request this factory cannot take is counted in
+  `export.hardware.declined` and returned as "H.265 export with NVENC: …" with the reason (the
+  export walk tries the other Windows HEVC encoders behind it, then reports the first failure):
   10-bit on a GPU without it (HDR), interlaced output, two-pass (`ExportSettings::validate` refuses it first), non-square pixels,
   MXF, sizes above 65535, odd sizes, sizes outside the GPU's limits (129×33 to 8192×8192 on the RTX
   5060). On a machine without an HEVC encoder the format is not available and an export fails with
@@ -276,6 +325,45 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   PQ / HLG, limited), and for PQ `mdcv` and `clli`; 8-bit SDR HEVC is unchanged and has no `colr`
   (the VUI carries its description, as in the software H.264 path).
 
+## Hardware H.264 / H.265 / AV1 encoding (Windows, Intel Quick Sync)
+
+`qsv/` implements Intel Quick Sync Video hardware encoding on Windows through Intel hardware
+Media Foundation transforms. `MFTEnumEx` lists the codec's encoders without a vendor filter, and
+the first one whose `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` is `0x8086` is used (a friendly name
+that mentions Intel is not enough). It gets the manager of a Direct3D 11 device opened on the first
+Intel DXGI adapter; nothing else ties the transform to that adapter, so with two Intel GPUs the
+transform may belong to the other one.
+
+- **Codecs and profiles:** H.264 8-bit SDR (Baseline / Main / High), HEVC Main (8-bit SDR) and Main
+  10 (10-bit Rec. 2100 PQ / HLG), and AV1 Main (8-bit SDR) and Main 10 (10-bit Rec. 2100 PQ / HLG).
+  HEVC Main 10 is refused on device IDs `0x1900`-`0x193F`, `0x5900`-`0x593F`, `0x3E00`-`0x3EFF`,
+  `0x8700`-`0x87FF` and `0x9B00`-`0x9BFF` (Skylake to Comet Lake), whose drivers can crash while
+  encoding it.
+- **Priority and opt-in:** `register()` registers `qsv::export::factory` before `nvenc::export::factory`
+  so NVENC is tried first on hybrid Intel + NVIDIA systems (`register_encoder` prepends). H.264 is
+  used only when `ExportSettings::hardware_encoding` is `Auto`; unsupported modes (MXF, CRF, CQP,
+  two-pass, all-intra H.264, `High10`, non-square pixels, interlaced output, odd or `> 8192` sizes,
+  unwritable colour signals) decline cleanly.
+- **FFI containment:** `unsafe` is confined to private modules `qsv::device` and `qsv::session`
+  (no Rust callbacks into COM; async MFTs are driven via `MF_TRANSFORM_ASYNC_UNLOCK` and
+  `IMFMediaEventGenerator`). Non-Windows targets report probes unavailable.
+- **Tests:** `cargo test -p filmcraft-platform --test it qsv_export` plus unit tests in
+  `qsv/{mod,session,export}.rs` verify safe probing, declined settings, sequence-header / `avcC` /
+  `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on any host; live
+  hardware MFT encode requires an Intel GPU host with Media Foundation QSV encoder drivers.
+
+## Background job threads (macOS)
+
+`register()` installs a call to `thread_priority::lower_current_thread` (a refusal is logged) as
+the export crate's background-thread hook (`filmcraft_export::register_background_thread_start`). Each thread of the
+pool that exports, the export queue, Render Previews and proxy jobs render on
+(`filmcraft_export::on_own_threads`) runs it as it starts and drops to the lowest relative
+priority (−15) of the default QoS class, so the monitors' frame workers (default class at 0) and
+the main thread (user-interactive) get the cores first while the machine is busy. Not the utility
+class: macOS runs that on the efficiency cores first, which made an export 15 % slower on an idle
+machine. Threads those threads create start at the default class at 0 again, so decoders an export
+opens keep their priority. Windows and Linux are not covered yet ([ADR 0002](../../docs/adr/0002-background-thread-priority.md)).
+
 ## Guarantees
 
 - **Never undecodable:** the factory declines (returns `None`, so the software decoder is used)
@@ -291,18 +379,18 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   libva's error-message callback) runs under `catch_unwind`; every `unsafe` block has a `// SAFETY:` comment; the public API is safe.
 - **Counted:** `perf.stats` `decode.hardware` (frames, software frames, sessions, declined,
   fallbacks; `filmcraft_codecs::hw::hw_stats`) and `backend` (the registered backend's name,
-  `filmcraft_codecs::hw::hw_backend`). `export.hardware` counts the NVENC encoder's frames, sessions and declines.
+  `filmcraft_codecs::hw::hw_backend`). `export.hardware` counts the hardware encoders' (VideoToolbox, NVENC, AMD AMF, Intel Quick Sync) frames, sessions and declines.
 
 ## Tests
 
 | test | what |
 |---|---|
-| `tests/it/videotoolbox.rs` (macOS) | H.264 High, HEVC Main (open GOP: CRA + RASL) and HEVC Main 10, 640×360 (coded 368: cropping) with B-frames: every picture **bit-exact** with our software decoder, same pts order, count, colour and aspect, also after `reset` + reseek to every later sync sample, mid-stream `flush`, and a full pass after resets; forced mid-stream failures (`VtDecoder::fail_after`) at five points continue with the software decoder's exact output; seeded mutation of samples and parameter sets (bit flips, truncation, corrupt length prefixes) never panics or hangs; HEVC 4:2:2 10-bit is bit-exact with ffmpeg's decode |
+| `tests/it/videotoolbox.rs` (macOS) | H.264 High, HEVC Main (open GOP: CRA + RASL) and HEVC Main 10, 640×360 (coded 368: cropping) with B-frames: every picture **bit-exact** with our software decoder, same pts order, count, colour and aspect, also after `reset` + reseek to every later sync sample, mid-stream `flush`, and a full pass after resets; forced mid-stream failures (`VtDecoder::fail_after`) at five points continue with the software decoder's exact output; seeded mutation of samples and parameter sets (bit flips, truncation, corrupt length prefixes) never panics or hangs; HEVC 4:2:2 10-bit is bit-exact with ffmpeg's decode; the VP9 and AV1 fixtures get the same parity, reset + reseek, flush and damaged-input checks, and a seek to a keyframe returns its picture without later samples |
 | `tests/it/fallback.rs` (every OS) | `HybridDecoder` with a stand-in hardware decoder failing after N samples (every sync sample ± a few, first / last sample, after a seek): output identical to the software decoder; in-band parameter sets identical to the sample entry's stay in hardware, different ones switch to software |
 | `tests/setting.rs` | Hardware decoding Off gives the software decoder through `make_video_decoder` and the media stack (no hardware frames); Auto gives VideoToolbox where available |
 | `tests/it/hardware_encode.rs` (macOS) | what the hardware path takes and declines; round trip through our software decoder (every picture, in order, luma PSNR above 30 dB, keyframes no further apart than asked, no composition offsets); an export through `filmcraft_export` that decodes in our decoder and in ffmpeg / ffprobe (profile, size, frame count, BT.709); the built-in encoder still exporting everything hardware declines; exact output size at sizes that are not multiples of 16; hostile configurations (zero, huge, odd sizes, frame rates, bitrates, keyframe intervals, wrong planes) give errors and never panic; encoders dropped at any point do not crash or hang. The same for **HEVC**: Main profile, 8-bit 4:2:0, `hvc1` entry with VPS / SPS / PPS and 4-byte lengths, MP4 and QuickTime, AAC audio, two-pass refused, the format list agreeing with the probe, ffprobe reading `codec_name=hevc`, `profile=Main`, `codec_tag_string=hvc1`, `pix_fmt=yuv420p`, BT.709 |
 | `tests/it/nvenc.rs` (Windows / Linux, NVIDIA) | H.264 from NVENC (1280×720, 6 Mbps, 72 frames) decodes with our decoder at worst 46.9 dB luma PSNR; IDR at 0, 24 and 48; dts / pts right |
-| `tests/it/nvenc_export.rs` (Windows / Linux; fallback also tested without NVIDIA) | Export with hardware encoding against the software encoder through the export pipeline: the two decoded files at worst 54.8 dB luma PSNR; ffmpeg decodes the file without errors; declined cases go to the software encoder; the counters |
+| `tests/it/nvenc_export.rs` (Windows / Linux; fallback also tested without NVIDIA) | Export with hardware encoding against the software encoder through the export pipeline: the two decoded files at worst 54.8 dB luma PSNR; ffmpeg decodes the file without errors; declined cases go to the software encoder; the counters. On 64-bit Linux with a matching NVIDIA Vulkan / CUDA device, two more: pictures handed over from GPU memory encode to the same packets as the same pictures from host memory, through B-frame reordering and flush (they print and return when there is no matching device), and a GPU picture the encoder declines leaves the oldest packet to the next host encode or flush |
 | `tests/it/nvenc_hevc.rs` (Windows, NVIDIA with HEVC) | HEVC from NVENC (1280×720, 6 Mbps, 72 frames, keyframe every 24) decodes with our HEVC decoder at worst 48.9 dB luma / 51.0 dB chroma PSNR; IDR at 0, 24, 48; dts strictly increasing, pts a permutation, `sps_max_num_reorder_pics` within the dts shift; no parameter sets in the samples; the `hvcC`'s profile / tier / level bytes are the SPS's own; VUI BT.709 limited and timing `(1, 24)`; hostile configurations, sizes, planes and encoders dropped mid-stream give errors, never panics; keyframes every 1–2 pictures without B-frames |
 | `tests/it/nvenc_hevc_export.rs` (Windows, NVIDIA with HEVC) | H.265 export through the real pipeline, MP4 and QuickTime, toggle Auto and Off: counters (72 frames, 1 session, 0 declined), our decoder against the software H.264 export at worst 54.8 dB luma PSNR, ffprobe `codec_name=hevc`, `profile=Main`, `codec_tag_string=hvc1`, `pix_fmt=yuv420p`, BT.709 limited, 72 frames, 24/1, keyframes at 0 and 48, start 0, `ffmpeg -xerror` clean; with AAC audio; 1920×1080 and 642×362 cropped back from the coded size; every decline (HDR, analysis pass, two-pass, interlaced, non-square pixels, MXF, sizes over 65535, odd sizes, sizes outside the GPU's limits) an error naming NVENC, counted once; H.264 with hardware encoding Off never touches NVENC |
 | `tests/it/nvenc_rgba_input.rs` (Windows, NVIDIA) | RGBA input, HEVC Main and H.264 High, 1280×720: solid red, green, blue, white, black and grey decode (our decoder) to the exact BT.709 limited codes of `rgba_to_yuv420_8`, within 2; a moving picture at worst 47.7 dB luma / 50.7 dB chroma PSNR against that conversion; Main 10 has no RGBA input; short pictures and planar / RGBA pictures for the other kind of encoder are errors |
@@ -317,7 +405,7 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
 | `src/nvdec/abi_tests.rs` | FFI structs' sizes, alignments, field offsets and constants against a C compiler's view of NVIDIA's `cuviddec.h` / `nvcuvid.h` (nv-codec-headers) |
 | `tests/vaapi.rs` (Linux, VA-API) | HEVC Main (open GOP: CRA + RASL), Main 10, scaling lists, 3 slices with WPP (10-bit), weighted prediction with 4 references, transform skip + AMP + B-pyramid (10-bit, open GOP), Main / Main 10 at 1080p and 2160p (compared picture by picture, little memory); H.264 High (B-pyramid), Constrained Baseline with 3 slices per picture, Main with explicit weighted prediction (P and B) and 4 references, temporal direct, custom scaling matrices (JVT) with the 8x8 transform and 2 slices, an open-GOP stream, and 1080p / 2160p, 640×360 (coded 368: cropping): every picture **bit-exact** with our software decoder, same pts order, count, colour and aspect, also after `reset` + reseek to every later sync sample (after an open-GOP I picture, from the seek point on), a mid-stream `flush` with decoding carrying on, and a full pass after resets; forced mid-stream failures (`VaDecoder::fail_after`) at five points continue with the software decoder's exact output; interlaced and 10-bit H.264, 4:2:2 HEVC and the Off setting are declined; an HEVC mid-GOP flush is not checked (it ends the stream, as in software); seeded mutation of samples (through the hybrid and straight into the hardware decoder) and of `avcC` records never panics or hangs; 40 decoders created and dropped; concurrent decoders; a decoder moving between threads |
 | `src/vaapi/tests.rs` (every OS) | The H.264 and HEVC front ends with a recording stand-in for the hardware, on x264 streams (B-pyramid, weighted prediction, 4 slices, open GOP with temporal direct) and x265 streams (open GOP with RASL, B-pyramid, Main 10 with 2 slices and weighted prediction): output order and pts are the software decoder's, also after seeks and a mid-stream flush; every buffer is consistent (current surface free, references decoded and listed once, reference lists of the active length, slice data offsets inside the slice); damaged samples are errors |
-| `src/vaapi/abi_tests.rs` | FFI structs' sizes, alignments, field offsets, constants and bit-field positions against a C compiler's view of libva's `va.h` and `va_dec_hevc.h` (VA-API 1.23) |
+| `src/vaapi/abi_tests.rs` | FFI structs' sizes, alignments, field offsets, constants and bit-field positions against a C compiler's view of libva's `va.h`, `va_dec_hevc.h` and `va_dec_vp8.h` (VA-API 1.23) |
 
 Fixtures are made with ffmpeg into `target/fixtures/platform/` (generator only, never linked);
 tests skip without ffmpeg or without a hardware decoder.
@@ -349,11 +437,15 @@ Details in [docs/performance.md](../../docs/performance.md).
 ## Not yet
 
 Zero-copy upload of decoded pictures into wgpu textures (`CVPixelBuffer`s on macOS, Direct3D 11
-textures on Windows); B-frames in the VideoToolbox encoders and 10-bit / HDR HEVC (Main 10) in
-VideoToolbox; VP9 and AV1 through VA-API (Linux), and VA-API encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
+textures on Windows; on Linux the VA-API half is in: `va::Display::export_surface` hands a decoded
+surface over as a DMABUF - the plane layout, the objects' file descriptors and their format
+modifiers, checked against the C layout in `abi_tests.rs` and on a real driver in `va.rs`'s test -
+but nothing imports it into wgpu yet, which needs raw Vulkan (`wgpu-hal`) and a same-GPU rule);
+B-frames in the VideoToolbox encoders and 10-bit / HDR HEVC (Main 10) in
+VideoToolbox; VA-API encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
 H.264 with NVENC (HDR H.264 stays with the software encoder), HDR10 MaxCLL / MaxFALL measured from
-the pictures (they are written as 0, unknown), AV1 with NVENC, H.265 with the other Windows vendors and on Linux, and encoders
-from other vendors on Windows (through Media Foundation); VP9 / AV1 4:4:4 and 12-bit on Windows.
+the pictures (they are written as 0, unknown), AV1 with NVENC, H.265 on Linux without NVENC, and encoders
+from vendors other than NVIDIA, AMD and Intel on Windows (through Media Foundation); VP9 / AV1 4:4:4 and 12-bit on Windows.
 
 ### Linux NVENC sources and limits
 

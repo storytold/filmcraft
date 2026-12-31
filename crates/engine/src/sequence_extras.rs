@@ -9,7 +9,7 @@
 //! | `captions.showActiveOnly` | Sequence ▸ Captions ▸ Show Active Caption Tracks Only | |
 //! | `markers.addFlashCue` | Markers ▸ Add Flash Cue Marker… | `MarkerKind::FlashCue` |
 //!
-//! **Simplify Sequence** (Premiere 26): makes a copy named "<name> (Simplified)" and opens it;
+//! **Simplify Sequence** (Premiere 26): makes a copy named "`<name>` (Simplified)" and opens it;
 //! the original is untouched. Options: remove disabled clips, remove empty tracks, close gaps (spans
 //! where no track has a clip), move video clips down to the lowest free track, remove video / audio
 //! effects (standard effects; Motion, Opacity, Volume… are kept), remove text (graphic clips and
@@ -50,13 +50,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             has_clips_or_edit_points,
             apply_default_transitions,
         ),
-        spec("sequence.normalizeMixTrack", "Normalize Mix Track…", &["Sequence"], None, r#"{"db":f64=0}"#, has_audio_clips, normalize_mix),
+        spec("sequence.normalizeMixTrack", "Normalize Mix Track…", &["Sequence"], None, r#"{"db":f64=0}"#, has_audio_clips, |s, p| {
+            s.one_undo_step("Normalize Mix Track", |s| normalize_mix(s, p))
+        }),
         spec(
             "sequence.transcribe",
             "Transcribe Sequence…",
             &["Sequence"],
             None,
-            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?}"#,
+            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?,"wait":bool=true}"#,
             can_transcribe_sequence,
             transcribe,
         ),
@@ -141,7 +143,9 @@ fn apply_default_transitions(s: &mut Session, p: &Value) -> Result<Value> {
 /// Apply Video / Audio Transition (⌘D / ⇧⌘D) with clips or edit points of `kind` selected: the
 /// transition goes at the selected clips' edges (as Apply Default Transitions to Selection), or at
 /// the selected edit points, instead of at the playhead (#1124). `None` when nothing of `kind` is
-/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge.
+/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge. An edge
+/// on a locked track refuses the whole command before anything changes, so the unlocked part of
+/// the selection is not left half done with no sign of what was left out.
 pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Option<Value>> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let on_kind = |c: ClipId| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == kind);
@@ -158,6 +162,9 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
     };
     if clips.is_empty() && edges.is_empty() {
         return Ok(None);
+    }
+    if edges.iter().any(|e| q.find_item(e.1).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.locked)) {
+        return Err(edit::EditError::Locked.into());
     }
     let label = if kind == TrackKind::Video { "Apply Video Transition" } else { "Apply Audio Transition" };
     apply_at_edges(s, edges, p, label).map(Some)
@@ -186,23 +193,37 @@ fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'stati
 
 /// Apply a transition at each (track kind, clip, edge) with `settings`, as one undo step `label`.
 fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, label: &str) -> Result<Value> {
-    let n0 = s.history.undo.len();
-    let mut ids = Vec::new();
+    // Plan every edge against the current sequence, then commit them in one `edit_sequence` so a
+    // large selection keeps only one pre-action project snapshot instead of one per edge (#4825).
+    // A failed edge is skipped and does not roll back the others; an error is returned only when
+    // no transition could be applied.
+    let mut planned = Vec::new();
     let mut errors = Vec::new();
     for (kind, clip, edge) in edges {
-        let cmd = if kind == TrackKind::Video { "sequence.applyVideoTransition" } else { "sequence.applyAudioTransition" };
         let mut args = settings.as_object().cloned().unwrap_or_default();
         args.insert("clip".into(), json!(clip.0));
         args.insert("edge".into(), json!(edge));
-        match s.execute(cmd, Value::Object(args)) {
-            Ok(r) => ids.push(r["transition"].clone()),
+        match crate::commands::preview_transition(s, &Value::Object(args), kind) {
+            Ok(plan) => planned.push(plan),
             Err(e) => errors.push(e.to_string()),
         }
     }
-    crate::clip_ops::collapse_history(s, n0, label);
-    if ids.is_empty() {
+    if planned.is_empty() {
         return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
     }
+    let ids = s.edit_sequence(label, |q, ctx, _| {
+        let mut ids = Vec::new();
+        for (track, tr) in planned {
+            match edit::add_transition(q, track, tr, ctx) {
+                Ok(id) => ids.push(json!(id.0)),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        if ids.is_empty() {
+            return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
+        }
+        Ok(ids)
+    })?;
     Ok(json!({"transitions": ids}))
 }
 
@@ -242,7 +263,6 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
     if !first.is_finite() {
         return Err(EngineError::Other("the mix is silent: nothing to normalize".into()));
     }
-    let n0 = s.history.undo.len();
     let mut peak = first;
     for _ in 0..3 {
         let delta = target - peak;
@@ -255,7 +275,6 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         peak = mix_peak_db(s)?;
     }
-    crate::clip_ops::collapse_history(s, n0, "Normalize Mix Track");
     let after = s.active_sequence().map(|q| q.master_volume_db).unwrap_or(0.0);
     Ok(json!({"peakBeforeDb": first, "peakDb": peak, "gainDb": after - before, "masterVolumeDb": after}))
 }
@@ -267,6 +286,13 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
 /// Sequence ▸ Transcribe Sequence…: transcribe the media of the sequence's audio clips (all audio
 /// tracks — "Mix" — or one track) with `transcript.generate`.
 fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
+    let params = transcribe_params(s, p)?;
+    s.execute("transcript.generate", params)
+}
+
+/// The `transcript.generate` parameters Transcribe Sequence… runs with: the items of the active
+/// sequence's audio clips, named, so they can be kept and run later on the same clips.
+pub(crate) fn transcribe_params(s: &Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let track = match p.get("track") {
         None => None,
@@ -285,12 +311,12 @@ fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("there are no audio clips to transcribe".into()));
     }
     let mut params = json!({"items": items});
-    for k in ["language", "diarize", "maxSpeakers", "model"] {
+    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds", "wait"] {
         if let Some(v) = p.get(k) {
             params[k] = v.clone();
         }
     }
-    s.execute("transcript.generate", params)
+    Ok(params)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -482,6 +508,8 @@ fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
         let ItemKind::Sequence(q) = &src.kind else { return Err(EngineError::NoSequence) };
         let mut q = (**q).clone();
         let report = simplify_sequence(pr, &mut q, &o);
+        // the copy's tracks, clips and markers get ids of their own (see `Project::duplicate_item`)
+        q.reassign_ids(&mut || pr.alloc_id());
         q.check().map_err(EngineError::Other)?;
         let bin = pr.root.parent_of(seq_id).filter(|b| b.0 != 0);
         let id = pr.add_item(&name, src.label, ItemKind::Sequence(std::sync::Arc::new(q)), bin);

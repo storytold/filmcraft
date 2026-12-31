@@ -19,10 +19,22 @@ fn demo() -> Session {
     s
 }
 
-/// The 32-bit float samples of a WAV written by `write_wav_f32`.
+/// The 32-bit float samples of a WAV written by `write_wav_f32` (the shared writer's float
+/// header carries a `fmt` extension and a `fact` chunk, so walk the chunks to `data`).
 fn wav_samples(path: &str) -> Vec<f32> {
     let b = std::fs::read(path).unwrap();
-    b[44..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    assert_eq!(&b[0..4], b"RIFF");
+    assert_eq!(&b[8..12], b"WAVE");
+    let mut i = 12;
+    while i + 8 <= b.len() {
+        let len = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
+        if &b[i..i + 4] == b"data" {
+            let body = &b[i + 8..(i + 8 + len).min(b.len())];
+            return body.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        }
+        i += 8 + len + (len & 1);
+    }
+    panic!("no data chunk in {path}");
 }
 
 fn clip(s: &Session, id: u64) -> filmcraft_project::TrackItem {
@@ -156,6 +168,30 @@ fn editing_to_longer_speech_keeps_the_clip_length_and_the_whole_speech() {
     // the edited file sits next to the first one
     assert!(e["path"].as_str().unwrap().starts_with(&dir), "{}", e["path"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The folder of the previous file comes from the stored path as media access resolves it: one it
+/// refuses (a URL here) picks no folder, and the edit goes to the generated-media folder.
+#[test]
+fn editing_next_to_a_refused_stored_path_uses_the_generated_media_folder() {
+    let mut s = demo();
+    let dir = tmp("refused");
+    let r = s.execute("tts.create", json!({"text": "Hi.", "time": 0, "dir": dir})).unwrap();
+    let c0 = clip(&s, r["clip"].as_u64().unwrap());
+    let url = "jar:narration.wav".to_string();
+    s.edit("relink", |pr, _| {
+        if let Some(filmcraft_project::ItemKind::Media(m)) = pr.item_mut(c0.item).map(|it| &mut it.kind) {
+            m.media = filmcraft_project::MediaRef::File { path: url.clone() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.media.add_stored_paths([url.clone()], Some(&format!("{dir}/p.fcproj")));
+    let e = s.execute("tts.edit", json!({"clip": c0.id.0, "text": "Hi. And more."})).unwrap();
+    let path = e["path"].as_str().unwrap();
+    assert!(!path.starts_with("jar:") && std::path::Path::new(path).is_file(), "{path}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
