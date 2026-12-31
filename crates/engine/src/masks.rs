@@ -765,17 +765,17 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let run = move || {
         use std::sync::atomic::Ordering;
         let t0 = web_time::Instant::now();
-        let gray = |t: Tick| -> Option<(filmcraft_render::track::Prepared, f64)> {
-            let f = src.video_frame(filmcraft_media::FrameRequest { time: t, scale }).ok()?;
+        let gray = |t: Tick| -> filmcraft_media::Result<(filmcraft_render::track::Prepared, f64)> {
+            let f = src.video_frame(filmcraft_media::FrameRequest { time: t, scale })?;
             let g = filmcraft_render::track::Gray::from_rgba8(f.width as usize, f.height as usize, &f.to_rgba8());
-            Some((filmcraft_render::track::Prepared::new(g), f.width as f64 / size.0.max(1) as f64))
+            Ok((filmcraft_render::track::Prepared::new(g), f.width as f64 / size.0.max(1) as f64))
         };
         let mut path = start_path;
         let mut err: Option<String> = None;
         let mut done = 0u64;
         match gray(mt0) {
-            None => err = Some("can't decode the clip".into()),
-            Some((mut prev, mut k_prev)) => {
+            Err(e) => err = Some(format!("can't decode the clip: {e}")),
+            Ok((mut prev, mut k_prev)) => {
                 lock(&out).push((mt0, path.clone()));
                 for step in 1..=steps {
                     if prog.cancel.load(Ordering::Relaxed) {
@@ -783,9 +783,12 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                         break;
                     }
                     let t = if backward { mt0 - Tick(fd.0 * step as i64) } else { mt0 + Tick(fd.0 * step as i64) };
-                    let Some((next, k)) = gray(t) else {
-                        err = Some(format!("can't decode frame {step}"));
-                        break;
+                    let (next, k) = match gray(t) {
+                        Ok(frame) => frame,
+                        Err(e) => {
+                            err = Some(format!("can't decode frame {step}: {e}"));
+                            break;
+                        }
                     };
                     let region: Vec<Vec2> = path.flatten(0.5).into_iter().map(|q| q * k_prev).collect();
                     let Some(st) = filmcraft_render::track::track_step(&prev, &next, &region, method) else {
@@ -821,8 +824,12 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
             Some(e) => format!("{e} ({done} frame(s) tracked)"),
             None => format!("Tracked {done} frame(s) in {secs:.1}s"),
         };
-        prog.finished.store(true, Ordering::Relaxed);
+        if let Err(reason) = &r {
+            *lock(&prog.error) = Some(reason.clone());
+        }
         *lock(&res) = Some(r);
+        // The next poll can retire this job immediately. Publish its failure first.
+        prog.finished.store(true, Ordering::Release);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
@@ -831,8 +838,10 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
-    } else {
-        crate::export_tools::spawn_job(s, id, "filmcraft-mask-track", run)?;
+    } else if let Err(e) = crate::export_tools::spawn_job(s, id, "filmcraft-mask-track", run) {
+        // The caller already sees this error. No worker will produce keys to collect.
+        s.mask_jobs.retain(|pending| pending.job != id);
+        return Err(e);
     }
     let st = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json).unwrap_or(Value::Null);
     Ok(json!({"job": id, "frames": steps, "status": st}))
@@ -869,7 +878,9 @@ pub fn poll(s: &mut Session) {
             s.mask_jobs.remove(i);
             continue;
         }
-        let finished = s.jobs.iter().find(|j| j.id == s.mask_jobs[i].job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
+        let job = s.jobs.iter().find(|j| j.id == s.mask_jobs[i].job);
+        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Acquire));
+        let failure = job.filter(|_| finished).and_then(|j| lock(&j.progress.error).clone().map(|why| format!("{}: {why}", j.label)));
         let new: Vec<(Tick, MaskPath)> = {
             let pj = &s.mask_jobs[i];
             lock(&pj.keys)[pj.applied..].to_vec()
@@ -906,6 +917,11 @@ pub fn poll(s: &mut Session) {
         }
         let total = lock(&s.mask_jobs[i].keys).len();
         if finished && s.mask_jobs[i].applied >= total {
+            // log_jobs records the failure in Events. Report it once in the status bar too,
+            // even if tracking ended before the first progress update (#4394).
+            if let Some(message) = failure {
+                s.events.push(crate::Event::Toast { message, error: true });
+            }
             s.mask_jobs.remove(i);
             continue;
         }
