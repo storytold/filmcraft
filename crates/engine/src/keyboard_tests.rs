@@ -112,6 +112,59 @@ fn edit_point_navigation_follows_targets_or_any_track() {
     assert_eq!(s.playhead(), all[1]);
 }
 
+/// A clip edge can stand between two frames (sound cut finer elsewhere, or a sequence whose frame
+/// rate was changed). The playhead lands on the frame before it and the next press goes on.
+#[test]
+fn edit_point_navigation_gets_past_an_edge_between_two_frames() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let half = Tick(rate.frame_duration().0 / 2);
+    s.edit_sequence("Move", |q, _, _| {
+        for track in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
+            track.items.iter_mut().for_each(|item| item.start += half);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut frames: Vec<Tick> = s.active_sequence().unwrap().edit_points().into_iter().map(|t| rate.snap(t)).collect();
+    frames.dedup();
+    s.set_playhead(Tick::ZERO);
+    for e in frames.iter().filter(|t| **t > Tick::ZERO) {
+        s.execute("playhead.nextEditAnyTrack", json!({})).unwrap();
+        assert_eq!(s.playhead(), *e);
+    }
+    let end = s.playhead();
+    for e in frames.iter().rev().filter(|t| **t < end) {
+        s.execute("playhead.prevEditAnyTrack", json!({})).unwrap();
+        assert_eq!(s.playhead(), *e);
+    }
+}
+
+/// The same for Go to Gap: a gap can begin between two frames.
+#[test]
+fn gap_navigation_gets_past_a_gap_that_begins_between_two_frames() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let cut = Tick(rate.frame_duration().0 * 5 / 2);
+    s.edit_sequence("Shorten", |q, _, _| {
+        q.video_tracks[0].items.iter_mut().for_each(|item| item.duration -= cut);
+        Ok(())
+    })
+    .unwrap();
+    target_v1(&mut s);
+    let seq = s.active_sequence().unwrap();
+    let mut frames: Vec<Tick> =
+        filmcraft_edit::through::track_gaps(&seq.video_tracks[0]).into_iter().map(|g| rate.snap(g.start)).filter(|t| *t > Tick::ZERO).collect();
+    frames.sort_unstable();
+    frames.dedup();
+    assert!(frames.len() > 1, "the shortened clips leave gaps");
+    s.set_playhead(Tick::ZERO);
+    for e in &frames {
+        s.execute("sequence.goToNextGapInTrack", json!({})).unwrap();
+        assert_eq!(s.playhead(), *e);
+    }
+}
+
 #[test]
 fn select_clip_at_playhead_next_previous_and_go_to_selected_clip() {
     let mut s = demo();
