@@ -184,11 +184,7 @@ fn landing(seq: &Sequence, spot: &Spot, transition: Option<TrackKind>) -> Option
     let track = seq.track(TrackId(spot.track?.0))?;
     // Snapping can put a fade drop exactly on the exclusive end. Prefer the incoming clip at a shared cut.
     let it = track.items.iter().find(|i| i.start <= spot.at && spot.at < i.end()).or_else(|| {
-        if transition == Some(TrackKind::Audio) && track.kind == TrackKind::Audio {
-            track.items.iter().find(|i| i.end() == spot.at)
-        } else {
-            None
-        }
+        if transition == Some(TrackKind::Audio) && track.kind == TrackKind::Audio { track.items.iter().find(|i| i.end() == spot.at) } else { None }
     })?;
     Some(Landing { clip: it.id, start: it.start, end: it.end(), track: lane_id(track.id), kind: track.kind, locked: track.locked })
 }
