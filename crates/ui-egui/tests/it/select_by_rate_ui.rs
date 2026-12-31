@@ -1,6 +1,6 @@
 //! Sequence ▸ Select Clips by Frame Rate: the menu opens the window and Select selects the clips of the ticked rates.
 
-use crate::support::{Drive, builder, driver};
+use crate::support::{Drive, Launch, builder, driver};
 use filmcraft_engine::Session;
 use serde_json::json;
 

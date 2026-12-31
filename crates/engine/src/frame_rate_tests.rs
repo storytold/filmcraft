@@ -104,3 +104,13 @@ fn clips_on_a_locked_track_are_left_out_and_counted() {
     assert_eq!(id(&r["lockedLeftOut"]), 1);
     assert!(!s.state.selection.contains(&upper) && s.state.selection.contains(&f.thirty[0]));
 }
+
+/// The clips replace whatever was selected, so that Delete afterwards does not also remove a selected caption.
+#[test]
+fn selecting_by_rate_replaces_a_caption_selection() {
+    let (mut s, _) = film();
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 1.0, "text": "Keep me"})).expect("caption");
+    assert!(!s.state.caption_selection.is_empty(), "a new caption is selected");
+    s.execute("sequence.selectByFrameRate", json!({"rates": ["30"]})).expect("select");
+    assert!(s.state.caption_selection.is_empty());
+}

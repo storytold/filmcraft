@@ -83,6 +83,12 @@ pub(crate) fn select_by_frame_rate(s: &mut Session, p: &Value) -> Result<Value> 
     let locked: usize = chosen.iter().map(|g| g.locked).sum();
     let open = |c: &ClipId| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|t| !t.locked));
     let selection: Vec<ClipId> = with_links(s, &clips).into_iter().filter(open).collect();
+    // a clip selection replaces every other one, as `timeline.select` does
+    s.state.edit_points.clear();
+    s.state.trim_shift = Default::default();
+    s.state.transition_selection.clear();
+    s.state.gap_selection = None;
+    s.state.caption_selection.clear();
     s.state.selection = selection;
     Ok(json!({"sequence": sequence, "clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(), "lockedLeftOut": locked}))
 }
