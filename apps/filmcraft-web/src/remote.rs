@@ -43,16 +43,52 @@ impl Remote {
     }
 }
 
+enum FetchError {
+    Network(Option<u16>),
+    Invalid(&'static str),
+}
+
+impl From<&'static str> for FetchError {
+    fn from(s: &'static str) -> Self {
+        Self::Invalid(s)
+    }
+}
+
+impl From<JsValue> for FetchError {
+    fn from(_: JsValue) -> Self {
+        Self::Network(None)
+    }
+}
+
+// The chunk stays in flight over the delay. Readers keep reporting pending
+// until the usual data wake-up delivers a result for this whole attempt.
+async fn fetch(url: &str, range: Option<(u64, u64, u64)>) -> Result<(u64, Vec<u8>), &'static str> {
+    let mut attempt = 0;
+    loop {
+        match fetch_once(url, range).await {
+            Ok(result) => return Ok(result),
+            Err(FetchError::Invalid(reason)) => return Err(reason),
+            Err(FetchError::Network(status)) => {
+                let Some(delay) = ranges::retry_delay(status, attempt) else {
+                    return Err("remote media request failed");
+                };
+                crate::fs::sleep(delay).await;
+                attempt += 1;
+            }
+        }
+    }
+}
+
 /// HEAD returns the length alone. A GET must supply exactly one requested chunk.
 /// Keep the timeout active through the last byte so a stalled body cannot hold up export.
-async fn fetch(url: &str, range: Option<(u64, u64, u64)>) -> Result<(u64, Vec<u8>), &'static str> {
+async fn fetch_once(url: &str, range: Option<(u64, u64, u64)>) -> Result<(u64, Vec<u8>), FetchError> {
     let window = web_sys::window().ok_or("no window")?;
-    let abort = AbortController::new().map_err(failure)?;
+    let abort = AbortController::new()?;
     let init = RequestInit::new();
     init.set_signal(Some(&abort.signal()));
     if let Some((start, end, _)) = range {
-        let headers = Headers::new().map_err(failure)?;
-        headers.set("Range", &format!("bytes={start}-{}", end.saturating_sub(1))).map_err(failure)?;
+        let headers = Headers::new()?;
+        headers.set("Range", &format!("bytes={start}-{}", end.saturating_sub(1)))?;
         init.set_headers_headers(&headers);
     } else {
         init.set_method("HEAD");
@@ -61,39 +97,44 @@ async fn fetch(url: &str, range: Option<(u64, u64, u64)>) -> Result<(u64, Vec<u8
         let abort = abort.clone();
         Closure::<dyn FnMut()>::new(move || abort.abort())
     };
-    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(timeout.as_ref().unchecked_ref(), 30_000).map_err(failure)?;
+    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(timeout.as_ref().unchecked_ref(), 30_000)?;
     let result = async {
-        let response: Response = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await.map_err(failure)?.dyn_into().map_err(failure)?;
+        let response: Response = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await?.dyn_into()?;
+        if !response.ok() {
+            return Err(FetchError::Network(Some(response.status())));
+        }
         let Some((start, end, size)) = range else {
-            let size =
-                response.headers().get("Content-Length").map_err(failure)?.and_then(|v| v.parse::<u64>().ok()).filter(|n| (1..=ranges::MAX_SIZE).contains(n));
-            return size.filter(|_| response.status() == 200).map(|n| (n, Vec::new())).ok_or("HEAD needs a valid Content-Length or supply size");
+            let size = response.headers().get("Content-Length")?.and_then(|v| v.parse::<u64>().ok()).filter(|n| (1..=ranges::MAX_SIZE).contains(n));
+            return size
+                .filter(|_| response.status() == 200)
+                .map(|n| (n, Vec::new()))
+                .ok_or(FetchError::Invalid("HEAD needs a valid Content-Length or supply size"));
         };
-        let header = response.headers().get("Content-Range").map_err(failure)?.unwrap_or_default();
+        let header = response.headers().get("Content-Range")?.unwrap_or_default();
         if !ranges::check_range(response.status(), &header, start, end, size) {
-            return Err("expected HTTP 206 with the requested Content-Range");
+            return Err(FetchError::Invalid("expected HTTP 206 with the requested Content-Range"));
         }
         let expected = (end - start) as usize;
         // A server can lie about Content-Range. Bound the stream before copying it into wasm.
         let stream = response.body().ok_or("missing range body")?;
-        let reader = web_sys::ReadableStreamDefaultReader::new(&stream).map_err(failure)?;
+        let reader = web_sys::ReadableStreamDefaultReader::new(&stream)?;
         let mut bytes = Vec::with_capacity(expected);
         loop {
-            let part = JsFuture::from(reader.read()).await.map_err(failure)?;
-            if js_sys::Reflect::get(&part, &"done".into()).map_err(failure)?.is_truthy() {
+            let part = JsFuture::from(reader.read()).await?;
+            if js_sys::Reflect::get(&part, &"done".into())?.is_truthy() {
                 break;
             }
-            let value: js_sys::Uint8Array = js_sys::Reflect::get(&part, &"value".into()).map_err(failure)?.dyn_into().map_err(failure)?;
+            let value: js_sys::Uint8Array = js_sys::Reflect::get(&part, &"value".into())?.dyn_into()?;
             let n = value.length() as usize;
             if n == 0 || n > expected - bytes.len() {
-                return Err("unexpected range body length");
+                return Err(FetchError::Invalid("unexpected range body length"));
             }
             let pos = bytes.len();
             bytes.resize(pos + n, 0);
             value.copy_to(&mut bytes[pos..]);
         }
         if bytes.len() != expected {
-            return Err("short range body");
+            return Err(FetchError::Invalid("short range body"));
         }
         Ok((size, bytes))
     }

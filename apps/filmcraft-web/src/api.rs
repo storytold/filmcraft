@@ -144,7 +144,7 @@ pub fn install() -> Result<(), JsValue> {
             future_to_promise(caught(async move {
                 if let Some(result) = crate::fs::read_remote(&path).await {
                     let bytes = result.map_err(|e| JsValue::from_str(&e.to_string()))?;
-                    return Ok(js_sys::Uint8Array::from(bytes.as_slice()).into());
+                    return Ok(bytes.into());
                 }
                 let blob = crate::fs::blob(&path).ok_or_else(|| JsValue::from_str(&format!("{path}: not found")))?;
                 let buf = JsFuture::from(blob.array_buffer()).await?;

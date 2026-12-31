@@ -112,16 +112,34 @@ pub(crate) fn register_remote(path: &str, file: crate::remote::Remote) -> Result
 }
 
 /// Only an explicit readFile call requests the entire remote file.
-pub(crate) async fn read_remote(path: &str) -> Option<io::Result<Vec<u8>>> {
-    let size = FS.with(|fs| {
+pub(crate) async fn read_remote(path: &str) -> Option<io::Result<js_sys::Uint8Array>> {
+    let (id, file) = FS.with(|fs| {
         let fs = fs.borrow();
-        let Entry::Blob { id, size } = fs.entries.get(path)? else { return None };
-        matches!(fs.sources.get(id), Some(Source::Remote(_))).then_some(*size)
+        let Entry::Blob { id, .. } = fs.entries.get(path)? else { return None };
+        let Source::Remote(file) = fs.sources.get(id)? else { return None };
+        Some((*id, file.clone()))
     })?;
-    if size <= WHOLE_FILE_MAX {
-        prefetch(path, 0, size).await;
+    if file.size > WHOLE_FILE_MAX {
+        return Some(Err(io::Error::other("too large to read whole in the browser")));
     }
-    Some(WebServices.read_file(path))
+    // Copy each chunk before awaiting the next. Simultaneous readFile calls
+    // can exceed the shared cache even when each file fits on its own.
+    let bytes = js_sys::Uint8Array::new_with_length(file.size as u32);
+    for c in 0..file.size.div_ceil(CHUNK) {
+        let start = c * CHUNK;
+        let end = (start + CHUNK).min(file.size);
+        let part = bytes.subarray(start as u32, end as u32);
+        let cached = FS.with(|fs| fs.borrow().chunks.get(&(id, c)).map(|(data, _)| data.clone()));
+        if let Some(data) = cached {
+            part.copy_from(&data);
+        } else {
+            match file.read(start, end).await {
+                Ok(data) => part.copy_from(&data),
+                Err(reason) => return Some(Err(io::Error::other(reason))),
+            }
+        }
+    }
+    Some(Ok(bytes))
 }
 
 /// Put bytes at a path (no download).
@@ -338,7 +356,16 @@ impl ByteReader for BlobReader {
             let fs = fs.borrow();
             (c0..=c1).filter(|c| !fs.chunks.contains_key(&(self.id, *c))).collect()
         });
-        if let Some(e) = FS.with(|fs| missing.iter().find_map(|c| fs.borrow().failed.get(&(self.id, *c)).cloned())) {
+        if let Some(e) = FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            // Report an exhausted remote request once. Opening the file again
+            // can fetch the range after the server has recovered.
+            let remote = matches!(fs.sources.get(&self.id), Some(Source::Remote(_)));
+            missing.iter().find_map(|c| {
+                let key = (self.id, *c);
+                if remote { fs.failed.remove(&key) } else { fs.failed.get(&key).cloned() }
+            })
+        }) {
             return Err(io::Error::other(format!("file read failed: {e}")));
         }
         if !missing.is_empty() {

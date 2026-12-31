@@ -5,6 +5,7 @@ use rules::{check_range, file_size, valid_path};
 #[test]
 fn registration_uses_an_exact_path_and_safe_integer_length() {
     assert!(valid_path("/files/Card A/한글.mov"));
+    assert!(valid_path("/files/take\n1.mov"));
     for path in ["/files/", "/files/a/../b", "/files//clip", "/files/./x", "/opfs/x", "clip", "/files/a\\b", "/files/a\0b"] {
         assert!(!valid_path(path), "{path:?}");
     }
@@ -22,4 +23,16 @@ fn only_the_exact_requested_range_of_the_registered_file_is_accepted() {
         assert!(!check_range(status, header, 0, 4, 5));
     }
     assert!(!check_range(206, "", 0, 0, 0));
+}
+
+#[test]
+fn a_temporary_failure_can_recover_but_never_retries_forever() {
+    for status in [None, Some(503), Some(429)] {
+        assert_eq!(rules::retry_delay(status, 0), Some(250));
+        assert_eq!(rules::retry_delay(status, 1), Some(1000));
+        assert_eq!(rules::retry_delay(status, 2), None);
+    }
+    for status in [200, 206, 403, 404, 416] {
+        assert_eq!(rules::retry_delay(Some(status), 0), None);
+    }
 }

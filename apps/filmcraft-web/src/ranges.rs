@@ -6,7 +6,7 @@ pub const MAX_SIZE: u64 = (1 << 53) - 1;
 pub fn valid_path(path: &str) -> bool {
     path.len() <= 4096
         && !path.contains('\\')
-        && !path.chars().any(char::is_control)
+        && !path.contains('\0')
         && path.strip_prefix("/files/").is_some_and(|p| p.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
@@ -21,4 +21,10 @@ pub fn file_size(n: f64) -> Option<u64> {
 /// Range must be rejected before reading a potentially multi-gigabyte body.
 pub fn check_range(status: u16, header: &str, start: u64, end: u64, size: u64) -> bool {
     status == 206 && start < end && end <= size && header.trim().eq_ignore_ascii_case(&format!("bytes {start}-{}/{size}", end - 1))
+}
+
+/// Browser fetch failures have no HTTP status. Never retry a bad range or
+/// a permanent refusal, and give up after two retries even on a busy server.
+pub fn retry_delay(status: Option<u16>, attempt: usize) -> Option<i32> {
+    if matches!(status, None | Some(408 | 429 | 500 | 502..=504)) { [250, 1000].get(attempt).copied() } else { None }
 }

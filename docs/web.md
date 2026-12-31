@@ -150,7 +150,11 @@ const {job} = await filmcraft.execute("file.exportMedia", {format: "h264", path:
 Before calling `openProject`, register each URL at the exact virtual path saved in the project.
 For example, `await filmcraft.registerUrl("/media/take.mp4", "/files/take.mp4", {size: 5200000000})`
 registers a file without fetching it. Omit the options to get the byte length from a HEAD request.
-The size must be a positive safe integer. Registration lasts until the page reloads.
+HEAD must return HTTP 200 and a positive `Content-Length`. If the server omits that header
+or disallows HEAD, supply `size` explicitly. The size must be a positive safe integer.
+Registration lasts until the page reloads. A normal reload can restore imported media from
+OPFS before registration. If a path is occupied, start with `?fresh` to skip media and
+project recovery for this visit, then register the files before opening the project.
 Only the virtual path goes into the project.
 
 Serve a stable file with HTTP byte ranges and no content encoding. Each uncached 1 MiB chunk
