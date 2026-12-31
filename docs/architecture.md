@@ -600,6 +600,14 @@ with different vertex counts hold). Feather, Opacity and Expansion are ordinary 
   step per run; `jobs.cancel` stops and keeps what was tracked). Frames are tracked at ≤ 960 px
   wide. On synthetic footage with known similarity motion the path stays within 0.3 px over 20 frames.
 
+### 5.3a Keys
+
+Ultra Key takes spill out only where it took part of a pixel away (before Contrast or after it),
+next to a removed part: in full up to a twenty-fourth of the picture's longer side away, fading to
+nothing at a twelfth. A pixel counts as removed when less than an eighth of it stays, or it was
+transparent before. A pixel the matte leaves whole keeps its colour, and a pixel whose colour is
+not rewritten is only scaled, so its values above white stay.
+
 ### 5.4 Colour management
 
 ```text

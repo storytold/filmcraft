@@ -868,7 +868,14 @@ fn ultra_key_suppresses_no_spill_for_a_neutral_key_colour() {
         let mut e = inst("ultra_key");
         set(&mut e, "key_color", ParamValue::Color([key[0], key[1], key[2], 1.0]));
         set(&mut e, "output", ParamValue::Choice(2));
-        let p = run("ultra_key", &e, &solid(2, 1, foreground), &cx()).get(0, 0);
+        // Soften takes part of the foreground away beside the screen
+        set(&mut e, "setting", ParamValue::Choice(3));
+        setf(&mut e, "soften", 20.0);
+        // beside screen the key removes: spill suppression works only there
+        let mut img = solid(2, 1, foreground);
+        let screen = dec(key);
+        img.px[4..7].copy_from_slice(&screen);
+        let p = run("ultra_key", &e, &img, &cx()).get(0, 0);
         [p[0], p[1], p[2]]
     };
     let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
@@ -884,6 +891,38 @@ fn ultra_key_suppresses_no_spill_for_a_neutral_key_colour() {
     let total = apart(ramp[0], ramp[80]);
     let worst = ramp.windows(2).map(|w| apart(w[0], w[1])).fold(0.0f32, f32::max);
     assert!(worst < total / 8.0, "spill suppression jumps by {worst} of {total}");
+}
+
+/// The same colours with and without a green screen in the left quarter of a wide picture: spill
+/// suppression takes green out of what the key thinned beside the screen, and nothing else.
+#[test]
+fn ultra_key_spill_suppression_stays_beside_the_removed_screen() {
+    let (w, h) = (320usize, 90usize);
+    let screen = [0.0, 0.8, 0.2];
+    // a teal the key leaves opaque although green leads in it, and a greenish edge colour it takes a part of
+    let (teal, fringe) = ([0.05, 0.5, 0.49], [0.35, 0.65, 0.35]);
+    let paint = |img: &mut Image, x0: usize, x1: usize, c: [f32; 3]| {
+        let l = dec(c);
+        for y in 0..h {
+            for x in x0..x1 {
+                img.px[(y * w + x) * 4..(y * w + x) * 4 + 3].copy_from_slice(&l);
+            }
+        }
+    };
+    let mut img = solid(w, h, [0.5, 0.5, 0.5]);
+    paint(&mut img, 0, 80, screen);
+    paint(&mut img, 80, 90, fringe);
+    paint(&mut img, 280, 290, fringe);
+    paint(&mut img, 90, 100, teal);
+    let o = run("ultra_key", &inst("ultra_key"), &img, &cx());
+    let green = |x: usize| enc_px(&o, x, 45)[1];
+    assert!(o.get(40, 45)[3] < 0.05, "the screen goes");
+    let beside = o.get(84, 45)[3];
+    assert!(beside > 0.05 && beside < 0.95, "the edge colour is partly keyed: {beside}");
+    assert!(green(84) < fringe[1] - 0.03, "spill is taken out beside the screen: {}", green(84));
+    assert!((green(284) - fringe[1]).abs() < 2e-3, "not far from it: {}", green(284));
+    assert!(o.get(95, 45)[3] > 0.999, "the teal stays whole: {}", o.get(95, 45)[3]);
+    assert!((green(95) - teal[1]).abs() < 2e-3, "an opaque colour keeps its green, also beside the screen: {}", green(95));
 }
 
 /// 4-Color Gradient has a position for each colour (#3682); the old fixed ones are the defaults.

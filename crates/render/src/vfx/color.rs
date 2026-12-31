@@ -230,54 +230,181 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if soften > 0.0 {
         alpha = blur_plane(&alpha, img.w, img.h, soften * 10.0 * cx.px_scale);
     }
+    // a neutral key colour has no screen tint to remove, and `dom` would fall to green: spill suppression fades out with
+    // the chroma matte, both of its parts, so an animated key colour does not jump
+    let spill = pf("spill", fv(e, "spill", cx)) / 100.0 * (1.0 - neutral);
+    // Contrast can make a pixel opaque that the key thinned: its colour is still part screen
+    let thinned = (contrast > 0.0 && spill > 0.0).then(|| alpha.clone());
     if contrast > 0.0 {
         let g = 1.0 + contrast * 4.0;
         alpha.par_iter_mut().for_each(|a| *a = ((*a - mid) * g + mid).clamp(0.0, 1.0));
     }
     // spill suppression + colour correction on the foreground
-    // a neutral key colour has no screen tint to remove, and `dom` would fall to green: spill suppression fades out with
-    // the chroma matte, both of its parts, so an animated key colour does not jump
-    let spill = pf("spill", fv(e, "spill", cx)) / 100.0 * (1.0 - neutral);
     let desat = pf("desaturate", fv(e, "desaturate", cx)) / 100.0 * (1.0 - neutral);
     let range = pf("range", fv(e, "range", cx)) / 100.0;
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
     let cc = (cc_s - 1.0).abs() > 1e-4 || cc_h.abs() > 1e-6 || (cc_l - 1.0).abs() > 1e-4;
-    img.px.par_chunks_mut(4).zip(alpha.par_iter()).for_each(|(p, &a)| {
-        let src_a = p[3];
-        let mut v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
-        let (o1, o2) = (v[(dom + 1) % 3], v[(dom + 2) % 3]);
-        let limit = o1.max(o2) * (1.0 - range) + (o1 + o2) * 0.5 * range;
-        let excess = (v[dom] - limit).max(0.0);
-        if excess > 0.0 && spill > 0.0 {
-            let l0 = luma(v);
-            v[dom] -= excess * spill;
-            let l1 = luma(v);
-            let lm = luma(v);
-            v = v.map(|q| lm + (q - lm) * (1.0 - desat * (excess * 4.0).min(1.0)));
-            let comp = (l0 - l1) * sluma;
-            v = v.map(|q| q + comp);
-        }
-        if cc {
-            let mut h = rgb_to_hsl(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0));
-            h[0] = (h[0] + cc_h).rem_euclid(1.0);
-            h[1] = (h[1] * cc_s).clamp(0.0, 1.0);
-            h[2] = (h[2] * cc_l).clamp(0.0, 1.0);
-            v = hsl_to_rgb(h[0], h[1], h[2]);
-        }
-        let l = dec(v);
-        match output {
-            1 => {
+    let near = if spill > 0.0 { NearRemoved::new(img, &alpha) } else { None };
+    let w = img.w.max(1);
+    img.px.par_chunks_mut(w * 4).zip(alpha.par_chunks(w)).enumerate().for_each(|(y, (row, matte))| {
+        for (x, (p, &a)) in row.as_chunks_mut::<4>().0.iter_mut().zip(matte).enumerate() {
+            let src_a = p[3];
+            if output == 1 {
                 let g = filmcraft_color::srgb_to_linear(a);
                 p.copy_from_slice(&[g * src_a, g * src_a, g * src_a, src_a]);
+                continue;
             }
-            2 => p.copy_from_slice(&[l[0] * src_a, l[1] * src_a, l[2] * src_a, src_a]),
-            _ => {
-                let na = a * src_a;
-                p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
+            // the share of the picture's own coverage that stays
+            let kept = if output == 2 { 1.0 } else { a };
+            let na = kept * src_a;
+            if na <= 0.0 {
+                p.fill(0.0);
+                continue;
             }
+            // spill goes only where the key took part of a pixel away, before Contrast or after it,
+            // next to what is removed: not at all where the pixel was opaque all along, fully from
+            // 2 % removed, as the fringe of a screen is green long before the matte takes much of it
+            let least = thinned.as_ref().and_then(|t| t.get(y * w + x)).map_or(a, |t| t.min(a));
+            let weight = match &near {
+                Some(near) if least < 1.0 => ((1.0 - least) * 50.0).min(1.0) * near.at(x, y),
+                _ => 0.0,
+            };
+            if weight <= 0.0 && !cc {
+                // the colour is not touched: scale the premultiplied value, above white and all
+                for c in &mut p[..3] {
+                    *c *= kept;
+                }
+                p[3] = na;
+                continue;
+            }
+            let mut v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
+            let (o1, o2) = (v[(dom + 1) % 3], v[(dom + 2) % 3]);
+            let limit = o1.max(o2) * (1.0 - range) + (o1 + o2) * 0.5 * range;
+            let excess = (v[dom] - limit).max(0.0);
+            if excess > 0.0 && weight > 0.0 {
+                let l0 = luma(v);
+                v[dom] -= excess * spill * weight;
+                let lm = luma(v);
+                v = v.map(|q| lm + (q - lm) * (1.0 - desat * weight * (excess * 4.0).min(1.0)));
+                let comp = (l0 - lm) * sluma;
+                v = v.map(|q| q + comp);
+            }
+            let l = if cc {
+                let mut h = rgb_to_hsl(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0));
+                h[0] = (h[0] + cc_h).rem_euclid(1.0);
+                h[1] = (h[1] * cc_s).clamp(0.0, 1.0);
+                h[2] = (h[2] * cc_l).clamp(0.0, 1.0);
+                dec(hsl_to_rgb(h[0], h[1], h[2]))
+            } else {
+                v.map(|q| filmcraft_color::srgb_to_linear(q.max(0.0)))
+            };
+            p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
         }
     });
+}
+
+/// How close each pixel is to a part the key removed, on a coarse grid over the picture. The reach is
+/// the same share of the picture at every resolution of a shot; the grid is not, as its cells are whole
+/// pixels.
+struct NearRemoved {
+    /// 1 where a quarter of a cell or more is removed, less for a smaller part, falling evenly with the
+    /// distance: from 1 to 0 over [`Self::REACH`].
+    near: Vec<f32>,
+    w: usize,
+    h: usize,
+    cell: usize,
+}
+
+impl NearRemoved {
+    /// Cells along the picture's longer side, about: each is a whole number of pixels wide, 4 at 1920
+    /// and 8 at 3840.
+    const CELLS: usize = 480;
+    /// How far from a removed part `near` reaches 0, as a share of the longer side: 160 pixels at
+    /// 1920. The suppression works in full to half of it, past the middle of an edge that motion or
+    /// defocus spreads over 200 pixels. Both hold for a removed part that fills a quarter of a cell (4
+    /// pixels at 1920, 16 at 3840). A smaller one works less far, and in full nowhere when it fills less
+    /// than an eighth.
+    const REACH: f32 = 1.0 / 12.0;
+
+    /// From the matte of `img`; `None` when nothing was removed. A pixel counts as removed when less than
+    /// an eighth of it stays, and one that was transparent already (screen another key took, or the
+    /// source's own transparency) counts too.
+    fn new(img: &Image, matte: &[f32]) -> Option<Self> {
+        let long = img.w.max(img.h);
+        let cell = (long as f32 / Self::CELLS as f32).round().max(1.0) as usize;
+        let (w, h) = (img.w.div_ceil(cell), img.h.div_ceil(cell));
+        let mut near = vec![0.0f32; w * h];
+        near.par_chunks_mut(w.max(1)).enumerate().for_each(|(gy, row)| {
+            for (gx, out) in row.iter_mut().enumerate() {
+                let (mut sum, mut n) = (0.0f32, 0u32);
+                for y in gy * cell..((gy + 1) * cell).min(img.h) {
+                    for x in gx * cell..((gx + 1) * cell).min(img.w) {
+                        let i = y * img.w + x;
+                        // the matte of a transparent pixel is 0, so it counts in full
+                        sum += (1.0 - 8.0 * matte[i]).max(0.0);
+                        n += 1;
+                    }
+                }
+                // a quarter of a cell is as good as all of it: a hole of a few pixels has a fringe
+                // like any other. One noisy pixel does less, and the less the larger the picture: half
+                // the suppression and a quarter of the reach at 1920. Where the longer side is under
+                // 1200 a cell has 4 pixels at most, and one is enough for all of it.
+                *out = (sum * 4.0 / n.max(1) as f32).min(1.0);
+            }
+        });
+        if near.iter().all(|v| *v <= 0.0) {
+            return None;
+        }
+        spread(&mut near, w, h, cell as f32 / (Self::REACH * long as f32));
+        Some(Self { near, w, h, cell })
+    }
+
+    /// The share of the suppression at a pixel: 1 up to half the reach from a removed part that fills a
+    /// quarter of a cell, 0 from the reach on.
+    #[inline]
+    fn at(&self, x: usize, y: usize) -> f32 {
+        let fx = ((x as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let fy = ((y as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let s = |x: usize, y: usize| self.near[y * self.w + x];
+        let top = s(x0, y0) + (s(x1, y0) - s(x0, y0)) * tx;
+        let bottom = s(x0, y1) + (s(x1, y1) - s(x0, y1)) * tx;
+        ((top + (bottom - top) * ty) * 2.0).min(1.0)
+    }
+}
+
+/// Every value of the `w`×`h` plane spread over its neighbourhood: each cell gets the largest of what
+/// the others hold less `step` for every cell of distance (straight and diagonal steps, in two passes).
+fn spread(plane: &mut [f32], w: usize, h: usize, step: f32) {
+    let diagonal = step * std::f32::consts::SQRT_2;
+    let mut pass = |order: &mut dyn Iterator<Item = usize>, back: bool| {
+        for i in order {
+            let (x, y) = (i % w, i / w);
+            // the neighbours this pass has been to: the row before (after, on the way back) and the
+            // cell beside
+            let beside = if back { (x + 1 < w).then(|| i + 1) } else { (x > 0).then(|| i - 1) };
+            let row = if back { (y + 1 < h).then(|| i + w) } else { (y > 0).then(|| i - w) };
+            let mut best = plane[i];
+            if let Some(j) = beside {
+                best = best.max(plane[j] - step);
+            }
+            if let Some(j) = row {
+                best = best.max(plane[j] - step);
+                if x > 0 {
+                    best = best.max(plane[j - 1] - diagonal);
+                }
+                if x + 1 < w {
+                    best = best.max(plane[j + 1] - diagonal);
+                }
+            }
+            plane[i] = best;
+        }
+    };
+    pass(&mut (0..w * h), false);
+    pass(&mut (0..w * h).rev(), true);
 }
 
 /// Track Matte Key: multiplies the layer by another video track's alpha or luma (sampled where
