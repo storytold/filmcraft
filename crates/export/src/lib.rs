@@ -104,6 +104,32 @@ pub enum ExportError {
 
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+/// Rendering may recover from a decoder error with silence or a blank
+/// picture. Check terminal network failures on the thread doing the read,
+/// before that result can reach the encoder. A prior preview or job may
+/// have failed on the same worker.
+fn check_reads<T>(read: impl FnOnce() -> T) -> Result<T> {
+    let _ = filmcraft_media::pending::take_failure();
+    let result = read();
+    if filmcraft_media::pending::take_failure() {
+        return Err(ExportError::Io("remote media read failed after retries".into()));
+    }
+    Ok(result)
+}
+
+/// A synchronous encoder cannot yield to a browser fetch. Check on the
+/// worker that read the media before any placeholder reaches the writer.
+fn read_now<T>(read: impl FnOnce() -> T) -> Result<T> {
+    let _ = filmcraft_media::pending::take();
+    let result = check_reads(read);
+    let deferred = filmcraft_media::pending::take();
+    let value = result?;
+    if deferred {
+        return Err(ExportError::Io("media data is still loading. Retry the export once it is available".into()));
+    }
+    Ok(value)
+}
+
 /// Shared progress/cancel state of an export job.
 #[derive(Default)]
 pub struct Progress {

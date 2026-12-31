@@ -521,6 +521,9 @@ impl Playing {
 }
 
 struct Cache {
+    /// A failed range is neither a finished frame nor an ordinary deferral.
+    /// Slow down requests for that key without keeping the incomplete image.
+    retry_after: VecDeque<(FrameKey, Instant)>,
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
     bytes: usize,
     budget: usize,
@@ -537,6 +540,13 @@ struct Cache {
 }
 
 impl Cache {
+    fn back_off(&mut self, key: FrameKey) {
+        if self.retry_after.len() >= 128 {
+            self.retry_after.pop_front();
+        }
+        self.retry_after.push_back((key, Instant::now() + Duration::from_secs(2)));
+    }
+
     fn insert(&mut self, k: FrameKey, v: Arc<Rgba>) {
         self.clock += 1;
         self.bytes += v.px.len();
@@ -830,7 +840,15 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
+            done: Mutex::new(Cache {
+                retry_after: VecDeque::new(),
+                map: HashMap::new(),
+                bytes: 0,
+                budget: 768 << 20,
+                clock: 0,
+                on_screen: VecDeque::new(),
+                playing: VecDeque::new(),
+            }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
@@ -1021,7 +1039,11 @@ impl FrameServer {
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-            c.drop_stopped(Instant::now());
+            let now = Instant::now();
+            c.drop_stopped(now);
+            if c.retry_after.iter().any(|(k, until)| *k == key && *until > now) {
+                return;
+            }
             if scrub {
                 catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
             }
@@ -1312,7 +1334,14 @@ impl FrameServer {
     pub(crate) fn pump_delay(&self) -> Option<Duration> {
         let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if q.is_empty() {
-            return None;
+            drop(q);
+            // Wake a paused monitor once the oldest backoff expires. Only
+            // requests still on screen will try to read the source again.
+            let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            let delay = c.retry_after.front()?.1.saturating_duration_since(now);
+            c.retry_after.retain(|(_, until)| *until > now);
+            return Some(delay);
         }
         if q.iter().all(is_background)
             && let Some(delay) = self.thumbnail_wait()
@@ -1544,7 +1573,17 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     // A job whose media bytes were still loading (web) rendered with missing layers: like a
     // cancelled one, its result is not cached (the caller retries it).
     let _ = filmcraft_media::pending::take();
+    let _ = filmcraft_media::pending::take_failure();
     let mut loading = false;
+    let mut complete = || {
+        let deferred = filmcraft_media::pending::take();
+        let failed = filmcraft_media::pending::take_failure();
+        if failed && !job.cancel.load(Ordering::Relaxed) {
+            sh.done.lock().unwrap_or_else(PoisonError::into_inner).back_off(job.key);
+        }
+        loading = deferred && !failed;
+        !failed && !deferred && !job.cancel.load(Ordering::Relaxed)
+    };
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
             filmcraft_media::cancel::with_draft(job.key.draft, || {
@@ -1554,8 +1593,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                     }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
                         let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
-                        if !job.cancel.load(Ordering::Relaxed) && !loading {
+                        if complete() {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
@@ -1565,9 +1603,9 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         pv
                     } else {
                         let result = render_job(job, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
+                        let ready = complete();
                         let Some((img, pv)) = result else { return false };
-                        if !job.cancel.load(Ordering::Relaxed) && !loading {
+                        if ready {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
                         }
                         pv
@@ -1842,6 +1880,60 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_range_does_not_cache_a_partial_picture_or_plan() {
+        use filmcraft_media::{Generator, MediaSource, generators::GeneratorSource};
+        use filmcraft_time::{FrameRate, Tick};
+        use std::sync::Arc;
+        struct Failed(filmcraft_media::MediaInfo);
+        impl MediaSource for Failed {
+            fn info(&self) -> &filmcraft_media::MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+                filmcraft_media::pending::mark_failed();
+                Err(filmcraft_media::MediaError::Io("remote read exhausted".into()))
+            }
+            fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+                Err(filmcraft_media::MediaError::Io("no sound".into()))
+            }
+        }
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newSequence", serde_json::json!({"width":128,"height":72,"fps":24})).unwrap();
+        let seq = s.state.active_sequence.unwrap();
+        let rate = FrameRate::FPS_24;
+        let matte = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 0.0, 0.0, 1.0] }, 128, 72, rate, rate.tick_of(24));
+        let item = filmcraft_engine::demo::add_generator(Arc::make_mut(&mut s.project), &s.media, matte, "Remote", filmcraft_project::Label::Iris, None);
+        s.execute("timeline.place", serde_json::json!({"item":item.0,"track":"V1"})).unwrap();
+        let src = s.media.cached(item).unwrap();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        for target in [Target::Sequence(seq), Target::SequencePlan(seq, filmcraft_render::plan::DeviceCaps::NONE)] {
+            let key = FrameKey { target, frame: 0, size: 1000, revision: 0, draft: false };
+            let ask = || fs.request(key, Tick::ZERO, 1.0, &s.project, 0);
+            let run = || {
+                let job = fs.shared.queue.lock().unwrap().pop_front().unwrap();
+                super::claim_job(&fs.shared, &job);
+                assert!(super::run_job(&fs.shared, &job, &fs.pool, &fs.services, &fs.previews));
+            };
+            s.media.insert(item, Arc::new(Failed(src.info().clone())));
+            ask();
+            run();
+            assert!(!fs.is_ready(&key), "cached an incomplete {target:?}");
+            assert!(!filmcraft_media::pending::take_failure());
+            ask();
+            assert_eq!(fs.pending_jobs(), 0, "do not immediately poll a failed server");
+            assert!(fs.pump_delay().is_some());
+            // Advance the deadline without making the test sleep.
+            fs.shared.done.lock().unwrap().retry_after.front_mut().unwrap().1 = super::Instant::now();
+            assert_eq!(fs.pump_delay(), Some(std::time::Duration::ZERO));
+            s.media.insert(item, src.clone());
+            filmcraft_media::pending::mark_failed();
+            ask();
+            run();
+            assert!(fs.is_ready(&key), "same key should recover after the delay");
+        }
+    }
+
+    #[test]
     fn frames_rendered_ahead_stay_cached_until_the_playhead_reaches_them() {
         use super::{FrameServer, Rgba};
         use filmcraft_time::FrameRate;
@@ -1926,7 +2018,8 @@ mod tests {
         // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
         // the budget must stay cached until the playhead passes it.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache =
+            Cache { retry_after: VecDeque::new(), map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let now = 500;
@@ -1969,7 +2062,8 @@ mod tests {
         // Each takes longer to render than the cache remembers passes, and is larger than the
         // budget: the monitor shows the last one ready, so it stays until a newer one is.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache =
+            Cache { retry_after: VecDeque::new(), map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let late = ON_SCREEN_KEPT as u64 + 4;

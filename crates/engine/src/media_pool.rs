@@ -912,28 +912,34 @@ impl MediaPool {
                 {
                     (developed, OfflineChange::Clear)
                 }
-                MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
-                    Ok(s) => {
-                        let (source, state, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
-                        // The open binds to the generation it read: `commit` below caches its source
-                        // only while that generation holds, so while the pool keeps the source, its
-                        // frames may write the item's record.
-                        state.bound.store(seen, Ordering::Relaxed);
-                        (source, offline)
-                    }
-                    Err(_) if filmcraft_media::pending::is_set() => {
-                        // the host is still fetching the file's bytes: show the slate for now, retry later
+                MediaRef::File { path } => {
+                    let (opened, failed) = filmcraft_media::pending::observe_failure(|| {
+                        self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services))
+                    });
+                    // A preview's temporary slate must never hide an exhausted
+                    // remote read from the next open (especially an export).
+                    if failed || (opened.is_err() && filmcraft_media::pending::is_set()) {
                         return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
                     }
-                    Err(e) => {
-                        log::warn!("media offline: {path}: {e}");
-                        let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
-                        (
-                            Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason)),
-                            OfflineChange::Set(OfflineStatus { reason, path: path.clone(), error: e.to_string() }),
-                        )
+                    match opened {
+                        Ok(s) => {
+                            let (source, state, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
+                            // The open binds to the generation it read: `commit` below caches its source
+                            // only while that generation holds, so while the pool keeps the source, its
+                            // frames may write the item's record.
+                            state.bound.store(seen, Ordering::Relaxed);
+                            (source, offline)
+                        }
+                        Err(e) => {
+                            log::warn!("media offline: {path}: {e}");
+                            let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
+                            (
+                                Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason)),
+                                OfflineChange::Set(OfflineStatus { reason, path: path.clone(), error: e.to_string() }),
+                            )
+                        }
                     }
-                },
+                }
             };
             if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
                 return Some(src);
@@ -1639,6 +1645,32 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| Arc::ptr_eq(&x, &monitor)), "shared while the bytes are fetched");
         assert!(filmcraft_media::pending::take());
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
+    }
+
+    #[test]
+    fn remote_reads_do_not_cache_an_exhausted_preview_as_offline() {
+        struct Failed;
+        impl Services for Failed {
+            fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+                filmcraft_media::pending::mark_failed();
+                Err(std::io::Error::other("exhausted remote read"))
+            }
+            fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let movie = crate::media_test_util::tmp_dir("failed-preview").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let id = items[0];
+        s.media.remove(id);
+        let preview = s.media.full_res_source(&s.project, id, &Failed).unwrap();
+        assert!(filmcraft_media::pending::take_failure());
+        assert!(s.media.offline_status(id).is_none());
+        use filmcraft_render::SourceProvider;
+        let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
+        let recovered = job.source(id).unwrap();
+        assert!(!Arc::ptr_eq(&preview, &recovered));
     }
 
     /// The combined lookup hands back the very source the pool caches for the item, with the

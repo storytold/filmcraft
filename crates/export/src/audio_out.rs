@@ -253,6 +253,30 @@ impl AudioOut {
         if self.channels == 1 { vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()] } else { st }
     }
 
+    /// Stage all interleave groups before advancing the cursor, limiter or
+    /// mix store. A deferral in the last group discards every group in this batch.
+    pub fn groups(&mut self, cuts: &[i64], sources: &dyn SourceProvider) -> Vec<Option<Vec<Vec<f32>>>> {
+        let mut next = self.next_in;
+        let mut out = self.out;
+        let mut inputs = Vec::with_capacity(cuts.len());
+        for &cut in cuts {
+            let until = cut.min(self.end);
+            if until <= out {
+                inputs.push(None);
+                continue;
+            }
+            let want = until + self.latency;
+            let buf = self.mix(next, (want - next).max(0) as usize, sources);
+            if filmcraft_media::pending::is_set() {
+                return Vec::new();
+            }
+            inputs.push(Some((until, buf)));
+            next = want;
+            out = until;
+        }
+        inputs.into_iter().map(|part| part.map(|(until, buf)| self.deliver(until, buf))).collect()
+    }
+
     /// Output samples up to `until` (exclusive), planar; None when there is nothing new.
     pub fn pull(&mut self, until: i64, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
         let until = until.min(self.end);
@@ -261,7 +285,18 @@ impl AudioOut {
         }
         let want_in = until + self.latency;
         let n_in = (want_in - self.next_in).max(0) as usize;
-        let mut buf = self.mix(self.next_in, n_in, sources);
+        let buf = self.mix(self.next_in, n_in, sources);
+        // Measuring rewinds itself. Delivery, including the final tail, must
+        // leave the previous position intact until every sample is ready.
+        if !self.measuring && filmcraft_media::pending::is_set() {
+            return None;
+        }
+        Some(self.deliver(until, buf))
+    }
+
+    fn deliver(&mut self, until: i64, mut buf: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+        let want_in = until + self.latency;
+        let n_in = (want_in - self.next_in).max(0) as usize;
         // the first call also fills the limiter's look-ahead
         let drop = (self.latency - (self.next_in - self.out)).clamp(0, n_in as i64) as usize;
         self.next_in = want_in;
@@ -282,7 +317,7 @@ impl AudioOut {
             // delivery is done: free the temporary file now
             self.store = None;
         }
-        Some(buf)
+        buf
     }
 
     /// Output samples still to come (per channel).

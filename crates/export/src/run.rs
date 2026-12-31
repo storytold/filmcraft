@@ -171,13 +171,13 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
                 progress.set_status(format!("Exporting audio ({})", settings.format.label()));
             }
-            a.measure(settings, sources, &cancelled)?;
+            crate::read_now(|| a.measure(settings, sources, &cancelled))??;
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
             let mut out = Out::create(settings)?;
             let io = |e: std::io::Error| ExportError::Io(e.to_string());
             out.write_all(&head).map_err(io)?;
             let mut buf = Vec::new();
-            while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+            while let Some(planar) = crate::read_now(|| a.pull(a.out.saturating_add(chunk), sources))? {
                 if cancelled() {
                     return Err(ExportError::Cancelled);
                 }
@@ -238,7 +238,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 }
                 let end = (f + batch).min(f1);
                 if let Some(enc) = gif.as_mut() {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| crate::read_now(|| pipe.frame(fi, sources).0)).collect::<Result<_>>()?;
                     for (fi, mut rgba) in (f..end).zip(frames) {
                         // GIF89a has one transparent palette index, not partial alpha. Decide
                         // coverage before quantization and keep the straight colour of visible pixels.
@@ -261,7 +261,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         .map(|fi| {
                             let data = encode_still_with(
                                 settings.format,
-                                pipe.frame(fi, sources).0,
+                                crate::read_now(|| pipe.frame(fi, sources).0)?,
                                 w,
                                 h,
                                 settings.alpha,

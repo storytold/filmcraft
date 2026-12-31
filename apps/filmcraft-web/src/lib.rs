@@ -28,7 +28,9 @@ pub mod hostmode;
 pub mod import;
 pub mod names;
 pub mod opfs;
+mod ranges;
 pub mod recovery;
+mod remote;
 pub mod webcodecs;
 
 use std::cell::RefCell;

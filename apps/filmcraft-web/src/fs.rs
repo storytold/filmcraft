@@ -4,6 +4,7 @@
 //!   kept in OPFS) are registered as `File`/`Blob` entries under a virtual path (`/files/<name>`).
 //!   They are never copied whole: [`BlobReader`] serves the demuxers' range reads from a cache of
 //!   1 MiB chunks (LRU, [`CACHE_BUDGET`]), fetched asynchronously with `Blob.slice().arrayBuffer()`.
+//!   Host-registered URLs use the same cache with an HTTP Range request per chunk.
 //!   A read whose chunks are not cached yet starts the fetch (plus read-ahead) and fails with
 //!   `WouldBlock`, marking [`filmcraft_media::pending`]: the frame server and imports retry once
 //!   the bytes have arrived (the repaint hook wakes the UI).
@@ -35,10 +36,16 @@ enum Entry {
     Mem(Arc<[u8]>),
 }
 
+#[derive(Clone)]
+enum Source {
+    Local(web_sys::Blob),
+    Remote(Rc<crate::remote::Remote>),
+}
+
 #[derive(Default)]
 struct Fs {
     entries: HashMap<String, Entry>,
-    blobs: HashMap<u32, web_sys::Blob>,
+    sources: HashMap<u32, Source>,
     next_id: u32,
     chunks: HashMap<(u32, u64), (Arc<[u8]>, u64)>,
     bytes: usize,
@@ -81,11 +88,58 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
         let path = crate::names::virtual_path(name, |p| fs.entries.contains_key(p));
         let id = fs.next_id;
         fs.next_id += 1;
-        fs.blobs.insert(id, blob);
+        fs.sources.insert(id, Source::Local(blob));
         fs.entries.insert(path.clone(), Entry::Blob { id, size });
         fs.recount();
         path
     })
+}
+
+/// A project's saved path is exact. Check it after HEAD, since another
+/// registration or file picker may have claimed the path in the meantime.
+pub(crate) fn register_remote(path: &str, file: crate::remote::Remote) -> Result<(), &'static str> {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        if fs.entries.contains_key(path) {
+            return Err("virtual path is already occupied");
+        }
+        let id = fs.next_id;
+        fs.next_id = id.checked_add(1).ok_or("too many registered files")?;
+        fs.entries.insert(path.to_owned(), Entry::Blob { id, size: file.size });
+        fs.sources.insert(id, Source::Remote(Rc::new(file)));
+        Ok(())
+    })
+}
+
+/// Only an explicit readFile call requests the entire remote file.
+pub(crate) async fn read_remote(path: &str) -> Option<io::Result<js_sys::Uint8Array>> {
+    let (id, file) = FS.with(|fs| {
+        let fs = fs.borrow();
+        let Entry::Blob { id, .. } = fs.entries.get(path)? else { return None };
+        let Source::Remote(file) = fs.sources.get(id)? else { return None };
+        Some((*id, file.clone()))
+    })?;
+    if file.size > WHOLE_FILE_MAX {
+        return Some(Err(io::Error::other("too large to read whole in the browser")));
+    }
+    // Copy each chunk before awaiting the next. Simultaneous readFile calls
+    // can exceed the shared cache even when each file fits on its own.
+    let bytes = js_sys::Uint8Array::new_with_length(file.size as u32);
+    for c in 0..file.size.div_ceil(CHUNK) {
+        let start = c * CHUNK;
+        let end = (start + CHUNK).min(file.size);
+        let part = bytes.subarray(start as u32, end as u32);
+        let cached = FS.with(|fs| fs.borrow().chunks.get(&(id, c)).map(|(data, _)| data.clone()));
+        if let Some(data) = cached {
+            part.copy_from(&data);
+        } else {
+            match file.read(start, end).await {
+                Ok(data) => part.copy_from(&data),
+                Err(reason) => return Some(Err(io::Error::other(reason))),
+            }
+        }
+    }
+    Some(Ok(bytes))
 }
 
 /// Put bytes at a path (no download).
@@ -111,7 +165,10 @@ pub fn list() -> Vec<(String, u64, &'static str)> {
             .entries
             .iter()
             .map(|(p, e)| match e {
-                Entry::Blob { size, .. } => (p.clone(), *size, "blob"),
+                Entry::Blob { id, size } => {
+                    let kind = if matches!(fs.sources.get(id), Some(Source::Remote(_))) { "remote" } else { "blob" };
+                    (p.clone(), *size, kind)
+                }
                 Entry::Mem(b) => (p.clone(), b.len() as u64, "memory"),
             })
             .collect();
@@ -125,7 +182,10 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
     FS.with(|fs| {
         let fs = fs.borrow();
         match fs.entries.get(path)? {
-            Entry::Blob { id, .. } => fs.blobs.get(id).cloned(),
+            Entry::Blob { id, .. } => match fs.sources.get(id)? {
+                Source::Local(blob) => Some(blob.clone()),
+                Source::Remote(_) => None,
+            },
             Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
                 Ok(blob) => Some(blob),
                 Err(e) => {
@@ -177,11 +237,11 @@ pub async fn prefetch(path: &str, a: u64, b: u64) {
     };
     let (c0, c1) = (a / CHUNK, b.min(size).div_ceil(CHUNK));
     for c in c0..c1 {
-        request(id, c);
-        // keep a bounded number of reads in flight
+        // Wait before queueing so an already full set of requests cannot skip this chunk.
         while inflight() >= 8 {
             sleep(2).await;
         }
+        request(id, c);
     }
     idle().await;
 }
@@ -214,25 +274,36 @@ fn request(id: u32, c: u64) {
         if fs.chunks.contains_key(&(id, c)) || fs.inflight.contains(&(id, c)) {
             return None;
         }
-        let blob = fs.blobs.get(&id)?.clone();
+        let blob = fs.sources.get(&id)?.clone();
+        // An uncached whole-file read can span hundreds of chunks. Limit network
+        // concurrency. The deferred reader tries remaining chunks on the next pass.
+        // Read-ahead must not erase an exhausted range before the first
+        // actual read can report it. A later read may then retry the range.
+        if matches!(blob, Source::Remote(_)) && (fs.inflight.len() >= 8 || fs.failed.contains_key(&(id, c))) {
+            return None;
+        }
         fs.failed.remove(&(id, c));
         fs.inflight.insert((id, c));
         Some(blob)
     });
     let Some(blob) = blob else { return };
-    let size = blob.size() as u64;
-    let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(size));
-    let fut = blob.slice_with_f64_and_f64(a as f64, b as f64).map(|s| JsFuture::from(s.array_buffer()));
     wasm_bindgen_futures::spawn_local(async move {
-        let r = match fut {
-            Ok(f) => f.await.map(|buf| js_sys::Uint8Array::new(&buf).to_vec()),
-            Err(e) => Err(e),
+        let a = c * CHUNK;
+        let r = match blob {
+            Source::Remote(file) => file.read(a, (a + CHUNK).min(file.size)).await,
+            Source::Local(blob) => {
+                let b = (a + CHUNK).min(blob.size() as u64);
+                match blob.slice_with_f64_and_f64(a as f64, b as f64) {
+                    Ok(slice) => JsFuture::from(slice.array_buffer()).await.map(|buf| js_sys::Uint8Array::new(&buf).to_vec()).map_err(|_| "blob read failed"),
+                    Err(_) => Err("blob slice failed"),
+                }
+            }
         };
         let wake = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
             fs.inflight.remove(&(id, c));
             // a blob replaced or dropped meanwhile: discard
-            if fs.blobs.contains_key(&id) {
+            if fs.sources.contains_key(&id) {
                 match r {
                     Ok(v) => {
                         fs.clock += 1;
@@ -242,7 +313,7 @@ fn request(id: u32, c: u64) {
                         fs.evict();
                     }
                     Err(e) => {
-                        fs.failed.insert((id, c), format!("{e:?}"));
+                        fs.failed.insert((id, c), e.to_string());
                     }
                 }
             }
@@ -287,7 +358,22 @@ impl ByteReader for BlobReader {
             let fs = fs.borrow();
             (c0..=c1).filter(|c| !fs.chunks.contains_key(&(self.id, *c))).collect()
         });
-        if let Some(e) = FS.with(|fs| missing.iter().find_map(|c| fs.borrow().failed.get(&(self.id, *c)).cloned())) {
+        if let Some(e) = FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            // Report an exhausted remote request once. Opening the file again
+            // can fetch the range after the server has recovered.
+            let remote = matches!(fs.sources.get(&self.id), Some(Source::Remote(_)));
+            missing.iter().find_map(|c| {
+                let key = (self.id, *c);
+                if remote {
+                    let reason = fs.failed.remove(&key)?;
+                    filmcraft_media::pending::mark_failed();
+                    Some(reason)
+                } else {
+                    fs.failed.get(&key).cloned()
+                }
+            })
+        }) {
             return Err(io::Error::other(format!("file read failed: {e}")));
         }
         if !missing.is_empty() {

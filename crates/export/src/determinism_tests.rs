@@ -307,6 +307,47 @@ impl SourceProvider for Flaky<'_> {
 }
 
 #[test]
+fn terminal_remote_failure_stops_an_export_before_the_affected_batch() {
+    use filmcraft_media::{FrameRequest, MediaError, MediaSource};
+    struct Interrupted(SharedSource, bool);
+    impl MediaSource for Interrupted {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            self.0.info()
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            if !self.1 {
+                filmcraft_media::pending::mark_failed();
+                return Err(MediaError::Io("range read failed".into()));
+            }
+            self.0.video_frame(req)
+        }
+        fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.1 {
+                filmcraft_media::pending::mark_failed();
+                return Err(MediaError::Io("range read failed".into()));
+            }
+            self.0.audio(start, frames, rate)
+        }
+    }
+    for audio in [false, true] {
+        let (p, seq, mut sources) = project();
+        let s = ExportSettings { format: Format::Mjpeg, path: tmp(&format!("interrupted-{audio}.mov")), include_audio: true, ..Default::default() };
+        let progress = Progress::default();
+        for source in sources.0.values_mut() {
+            *source = Arc::new(Interrupted(source.clone(), audio));
+        }
+        let result = pool(2).install(|| {
+            let mut ex = Exporter::new(p, seq, &s, &progress).unwrap();
+            ex.set_overlap(false);
+            ex.set_batch(crate::job::INTERLEAVE);
+            ex.step(&sources, &progress)
+        });
+        assert!(matches!(result, Err(ExportError::Io(_))), "terminal failure, audio={audio}");
+        assert_eq!(progress.done.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
 fn a_batch_rendered_ahead_with_missing_media_is_never_encoded() {
     let settings = |name: &str| ExportSettings { format: Format::Mjpeg, path: tmp(name), include_audio: false, ..Default::default() };
     let (reference, _) = export_overlapped(3, 3, false, &settings("pending-ref.mov"));
@@ -499,4 +540,115 @@ fn max_threads_is_a_setting_of_the_json_interface() {
     assert_eq!(s.max_threads, 2);
     assert_eq!(ExportSettings::default().max_threads, 0, "all cores unless asked");
     assert_eq!(serde_json::to_value(&s).unwrap()["maxThreads"], serde_json::json!(2));
+}
+
+struct Fetching(SharedSource, bool, std::sync::atomic::AtomicUsize);
+
+impl filmcraft_media::MediaSource for Fetching {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        if self.1 {
+            filmcraft_media::pending::mark();
+        }
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.1 && self.2.fetch_add(1, Ordering::Relaxed) == 1 {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Io("uncached range".into()));
+        }
+        self.0.audio(start, frames, rate)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Delay {
+    Dry,
+    Track,
+    Clip,
+}
+
+fn retry_audio(frames: i64, delay: Delay) {
+    let render = |defer: bool| {
+        let (mut p, seq, mut sources) = project();
+        let timeline = Arc::make_mut(&mut p).sequence_mut(seq).unwrap();
+        timeline.video_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
+        timeline.audio_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
+        let first = !matches!(delay, Delay::Dry);
+        if first {
+            let mut effect = filmcraft_project::find_effect("delay").unwrap().instance();
+            for (name, value) in [("delay", 0.043), ("feedback", 50.0), ("mix", 50.0)] {
+                effect.param_mut(name).unwrap().value = filmcraft_project::ParamValue::Float(value);
+            }
+            if matches!(delay, Delay::Clip) {
+                timeline.audio_tracks[0].items[0].effects.push(effect);
+            } else {
+                timeline.audio_tracks[0].effects.push(effect);
+            }
+        }
+        if defer {
+            // With the delay, miss the first group so the next group has to
+            // resume the recovered signal's history, not silence.
+            for source in sources.0.values_mut() {
+                *source = Arc::new(Fetching(source.clone(), false, std::sync::atomic::AtomicUsize::new(usize::from(first))));
+            }
+        }
+        let s = ExportSettings {
+            format: Format::Mjpeg,
+            path: tmp(&format!("retry-audio-{frames}-{defer}-{delay:?}.mov")),
+            include_audio: true,
+            ..Default::default()
+        };
+        let prog = Progress::default();
+        let mut ex = Exporter::new(p, seq, &s, &prog).unwrap();
+        ex.set_batch(frames);
+        let mut retried = false;
+        for _ in 0..100 {
+            match ex.step(&sources, &prog).unwrap() {
+                Step::Pending => retried = true,
+                Step::Progress => {}
+                Step::Done(_) => {
+                    assert_eq!(retried, defer);
+                    return std::fs::read(&s.path).unwrap();
+                }
+            }
+        }
+        panic!("stuck on pending audio");
+    };
+    assert!(render(false) == render(true), "deferred group lost audio");
+}
+
+#[test]
+fn remote_reads_retry_the_final_audio_tail() {
+    retry_audio(24, Delay::Dry);
+}
+
+#[test]
+fn remote_reads_retry_all_audio_cuts_of_a_batch() {
+    retry_audio(48, Delay::Dry);
+}
+
+#[test]
+fn exhausted_range_retry_preserves_delay_history() {
+    retry_audio(48, Delay::Track);
+}
+
+#[test]
+fn remote_recovery_preserves_clip_delay_history() {
+    retry_audio(48, Delay::Clip);
+}
+
+#[test]
+fn remote_reads_cannot_write_a_synchronous_export_with_missing_media() {
+    for (format, ext) in [(Format::Wav, "wav"), (Format::Gif, "gif")] {
+        let (p, seq, mut sources) = project();
+        for source in sources.0.values_mut() {
+            *source = Arc::new(Fetching(source.clone(), format == Format::Gif, std::sync::atomic::AtomicUsize::new(1)));
+        }
+        let settings = ExportSettings { format, path: tmp(&format!("deferred.{ext}")), include_audio: true, ..Default::default() };
+        let result = pool(2).install(|| export(&p, seq, &settings, &sources, &Progress::default()));
+        assert!(matches!(result,Err(ExportError::Io(ref message)) if message.contains("still loading")), "{ext} accepted pending media");
+    }
 }

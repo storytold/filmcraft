@@ -14,10 +14,41 @@ use std::cell::Cell;
 
 thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    static READ_FAILED: Cell<bool> = const { Cell::new(false) };
     /// Bytes the last deferral reported available, when its reader counts them.
     static AVAILABLE: Cell<Option<u64>> = const { Cell::new(None) };
     /// First unavailable chunk the last deferral requested, when its reader reports ranges.
     static REQUESTED_CHUNK: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// An asynchronous source exhausted its retries. This is independent of
+/// pending: a renderer can discard an I/O error and return an empty picture
+/// or silence, but an export must reject that result.
+pub fn mark_failed() {
+    READ_FAILED.with(|failed| failed.set(true));
+}
+
+/// A partial result must not become reusable state. Leave both signals
+/// for the caller that decides whether to retry or report a failure.
+pub fn incomplete() -> bool {
+    is_set() || READ_FAILED.with(Cell::get)
+}
+
+/// Return and clear the terminal read flag on the worker that did the read.
+pub fn take_failure() -> bool {
+    READ_FAILED.with(Cell::take)
+}
+
+/// Did this operation itself exhaust a read? Keep the flag visible to the enclosing
+/// export even when an earlier read of a different item had already set it.
+pub fn observe_failure<T>(read: impl FnOnce() -> T) -> (T, bool) {
+    let prior = take_failure();
+    let result = read();
+    let failed = READ_FAILED.with(Cell::get);
+    if prior {
+        mark_failed();
+    }
+    (result, failed)
 }
 
 /// Record that a read on this thread could not be served yet (its data is being fetched).

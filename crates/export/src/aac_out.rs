@@ -98,7 +98,7 @@ pub(crate) fn export(
         progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
         progress.set_status(format!("Exporting audio ({})", settings.format.label()));
     }
-    a.measure(settings, sources, &cancelled)?;
+    crate::read_now(|| a.measure(settings, sources, &cancelled))??;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let mut sink = if is_adts_path(&settings.path) {
         let CodecConfig::Aac(cfg) = &entry.codec else {
@@ -114,7 +114,7 @@ pub(crate) fn export(
         let track = mux.add_track(track).map_err(|e| ExportError::Io(e.to_string()))?;
         Sink::Mp4 { mux, track, frame: enc.frame_size() }
     };
-    while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+    while let Some(planar) = crate::read_now(|| a.pull(a.out.saturating_add(chunk), sources))? {
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
