@@ -350,7 +350,8 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     let shade = -(gx * lx + gy * ly) * inten;
                     let p = &mut row[x * 4..x * 4 + 4];
                     for k in 0..3 {
-                        p[k] = (p[k] + shade * p[3]).clamp(0.0, p[3]);
+                        // A blur before this one can leave alpha a hair below zero, and `clamp` panics on max < min.
+                        p[k] = (p[k] + shade * p[3]).clamp(0.0, p[3].max(0.0));
                     }
                 }
             });
@@ -1084,6 +1085,18 @@ mod tests {
         let sum1: f32 = img.px.iter().sum();
         assert!((sum0 - sum1).abs() / sum0 < 0.02, "{sum0} {sum1}");
         assert!(img.get(32, 32)[0] < 0.9 && img.get(24, 32)[0] > 0.01);
+    }
+
+    /// A blurred edge can end a rounding error below zero alpha: Bevel Alpha after it must still draw.
+    #[test]
+    fn bevel_alpha_draws_over_alpha_just_below_zero() {
+        let mut img = Image::new(8, 8);
+        img.px[0..4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+        img.px[4..8].copy_from_slice(&[0.0, 0.0, 0.0, -8e-8]);
+        let e = find_effect("bevel_alpha").unwrap().instance();
+        apply(&mut img, &e, &cx());
+        assert!(img.px.iter().all(|v| v.is_finite()));
+        assert_eq!(img.get(1, 0)[0], 0.0, "nothing is lit where nothing is visible");
     }
 
     /// Key Out Brights measures the thresholds from white: a 75 % grey with Cutoff 60 / Threshold 80
