@@ -365,6 +365,32 @@ fn a_create_that_fails_after_the_question_goes_back_to_the_window() {
     assert_eq!(d.project().0, Some(d.file("new/Trailer 2.fcproj")));
 }
 
+/// A voice-over take in progress that cannot be saved: Cancel goes back to the window with the take kept, Discard take
+/// creates the project.
+#[test]
+fn an_unsaved_take_is_asked_about_before_anything_is_created() {
+    let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let blocker = d.file("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": blocker}));
+    d.exec("file.save", json!({}));
+    d.exec("audio.voiceover.start", json!({"track": "A1", "time": 0, "preroll": 0}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let before = d.project();
+    d.open_window();
+    d.set("name", "Next");
+    d.create();
+    assert!(d.is_open("voiceover.unsaved"), "{}", d.app().ui.status);
+    d.confirm("cancel");
+    assert!(d.window() && d.app().session.voiceover.recording());
+    assert_eq!(d.project(), before);
+    d.create();
+    d.confirm("proceed");
+    assert!(!d.window() && !d.app().session.voiceover.recording());
+    assert_eq!(d.project().0, Some(d.file("new/Next.fcproj")));
+}
+
 #[test]
 fn a_question_closed_by_a_script_leaves_the_window_usable() {
     let mut d = Driver::demo();

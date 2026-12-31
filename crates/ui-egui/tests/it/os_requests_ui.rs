@@ -210,6 +210,28 @@ fn a_project_from_the_os_that_fails_to_open_keeps_the_open_project() {
     }
 }
 
+/// A take whose input failed ends in a file of its own, and the project the OS asked for still opens.
+#[test]
+fn a_project_opened_from_the_os_opens_after_the_take_of_a_failed_input() {
+    let (dir, cut, _, _) = files();
+    let takes = dir.path().join("takes");
+    std::fs::write(&takes, b"not a directory").unwrap();
+    let mut d = Driver::new(demo_session());
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    d.app().session.voiceover.input = Some(Box::new(crate::voiceover_ui::FailedInput));
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": takes.to_string_lossy()}));
+    d.exec("file.saveAs", json!({"path": dir.path().join("current.fcproj").to_string_lossy()}));
+    d.exec("audio.voiceover.start", json!({"track": "A1", "time": 0, "preroll": 0}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    d.frames(2);
+    assert!(d.app().session.voiceover.recording(), "the take is kept while it can't be written");
+    std::fs::remove_file(&takes).unwrap();
+    d.os_open(&[&cut]);
+    d.frames(3);
+    assert_eq!(d.path(), Some(cut), "{}", d.app().ui.status);
+    assert_eq!(std::fs::read_dir(&takes).unwrap().count(), 1, "the take is in a file");
+}
+
 /// One request at a time: files opened from the OS while the save prompt is open wait for its answer, so nothing that
 /// was asked for is lost. So do those that come in the same pass.
 #[test]

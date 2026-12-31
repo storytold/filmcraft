@@ -201,6 +201,11 @@ impl FormOwner for NewProject {
         if let Some(reason) = refusal(&*app.session.services, &request) {
             return Accepted::Refused(reason);
         }
+        let request = Arc::new(request);
+        if !save_prompts::end_take(app, ctx, save_prompts::After::Create(request.clone())) {
+            self.asked = Some(request);
+            return Accepted::Later;
+        }
         if !app.session.is_dirty() {
             match request.create(app, false) {
                 Ok(_) => {
@@ -212,7 +217,6 @@ impl FormOwner for NewProject {
                 Err(e) => return Accepted::Refused(e.to_string()),
             }
         }
-        let request = Arc::new(request);
         save_prompts::ask_before_create(app, ctx, request.clone());
         self.asked = Some(request);
         Accepted::Later

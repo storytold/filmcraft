@@ -286,6 +286,11 @@ pub struct FilmcraftApp {
     pub(crate) hosted_color_panel: widgets::color_picker::HostedPanel,
     /// The open Save changes prompt.
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
+    /// The question about a voice-over take that could not be saved, with the operation that waits for its answer.
+    pub(crate) take_prompt: Option<panels::save_prompts::TakePrompt>,
+    /// The take ([`VoiceOver::take`](filmcraft_engine::voiceover::VoiceOver::take)) given up in answer to that question,
+    /// while the save prompt that follows is open: it is dropped when the operation goes on, and stays when it does not.
+    pub(crate) take_given_up: Option<u64>,
     /// The open Delete Redoable prompt.
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.

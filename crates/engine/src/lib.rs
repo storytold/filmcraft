@@ -1174,6 +1174,8 @@ impl Session {
             }
             return Err(e);
         }
+        // also inside another command, as an import that replaces the project
+        voiceover::end_before(self, id, &params)?;
         // Only an editing command can introduce clips for the sequence-only scope. Loading a
         // document or restoring an undo snapshot must not run recognition or change that snapshot.
         let transcription_before = (self.exec_depth == 0

@@ -31,9 +31,12 @@ use crate::FilmcraftApp;
 /// Start recording on `track` (None = the engine's choice), or stop the recording in progress.
 pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, String> {
     if app.session.voiceover.recording() {
+        let capturing = app.session.voiceover.capturing();
         if app.playback.playing {
-            app.stop(); // runs `audio.voiceover.stop` (see `on_stop`)
-            return Ok(json!({"recording": false}));
+            app.stop(); // ends a take being captured (see `on_stop`), not one that waits to be saved
+            if capturing {
+                return Ok(json!({"recording": false}));
+            }
         }
         return stop(app);
     }
@@ -53,8 +56,12 @@ pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, Strin
 }
 
 fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let t = app.session.playhead();
-    let r = app.session.execute("audio.voiceover.stop", json!({"time": t.0})).map_err(|e| e.to_string())?;
+    stop_with(app, json!({}))
+}
+
+fn stop_with(app: &mut FilmcraftApp, mut params: Value) -> Result<Value, String> {
+    params["time"] = json!(app.session.playhead().0);
+    let r = app.session.execute("audio.voiceover.stop", params).map_err(|e| e.to_string())?;
     app.ui.status = match r["path"].as_str() {
         Some(p) => tlf!("Voice-over recorded: {p}", p),
         None => tl!("Voice-over recording stopped (nothing recorded)").into(),
@@ -64,7 +71,7 @@ fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
 
 /// Playback (and the audio clock) really started: capture from here.
 pub fn on_play(app: &mut FilmcraftApp) {
-    if app.session.voiceover.recording() {
+    if app.session.voiceover.capturing() {
         let t = app.session.playhead();
         if let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": t.0})) {
             app.ui.status = e.to_string();
@@ -72,19 +79,52 @@ pub fn on_play(app: &mut FilmcraftApp) {
     }
 }
 
-/// Playback stopped: finish the take.
+/// Playback stopped: finish the take being captured.
 pub fn on_stop(app: &mut FilmcraftApp) {
-    if app.session.voiceover.recording()
+    if app.session.voiceover.capturing()
         && let Err(e) = stop(app)
     {
         app.ui.status = e;
     }
 }
 
+/// Ends a take in progress, with playback, before the project or the app closes. One whose save failed is no longer
+/// playback's to end ([`on_stop`]), and gets its other try here.
+pub(crate) fn end_take(app: &mut FilmcraftApp) -> Result<(), String> {
+    if !app.session.voiceover.recording() {
+        return Ok(());
+    }
+    let ended = stop_with(app, json!({"leaving": true}));
+    if app.playback.playing {
+        app.stop();
+    }
+    ended.map(|_| ())
+}
+
+/// [`end_take`] for a script's command `id`, which gets the error the engine gives without the app.
+pub(crate) fn end_take_before(app: &mut FilmcraftApp, id: &str, params: &Value) -> Result<(), String> {
+    let capturing = app.session.voiceover.capturing();
+    let ended = filmcraft_engine::voiceover::end_before(&mut app.session, id, params).map_err(|e| e.to_string());
+    if capturing && !app.session.voiceover.capturing() && app.playback.playing {
+        app.stop();
+    }
+    ended
+}
+
+/// Drops the take in progress.
+pub(crate) fn discard_take(app: &mut FilmcraftApp) -> Result<(), String> {
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).map_err(|e| e.to_string())?;
+    if app.playback.playing {
+        app.stop();
+    }
+    app.ui.status = tl!("Voice-over take discarded").into();
+    Ok(())
+}
+
 /// Countdown cue beeps of the recording in progress, for an output at `sr`: (start sample, tone).
 pub fn cues(s: &filmcraft_engine::Session, sr: u32) -> (Vec<i64>, Vec<f32>) {
     match &s.voiceover.rec {
-        Some(rec) if s.prefs.voice_over.countdown_sound_cues => {
+        Some(rec) if s.voiceover.capturing() && s.prefs.voice_over.countdown_sound_cues => {
             let at = filmcraft_engine::voiceover::cue_times(rec.capture_start, rec.record_start).into_iter().map(|t| t.to_units_floor(sr as i64)).collect();
             (at, filmcraft_engine::voiceover::cue_tone(sr))
         }
@@ -165,16 +205,9 @@ impl FormOwner for SettingsOwner {
         if id != "discard" {
             return ActionDone::Stay;
         }
-        match app.session.execute("audio.voiceover.stop", json!({"discard": true})) {
-            Ok(_) => {
-                if app.playback.playing {
-                    app.stop();
-                }
-                app.ui.status = tl!("Voice-over take discarded").into();
-                ActionDone::Close
-            }
-            Err(e) => {
-                let message = e.to_string();
+        match discard_take(app) {
+            Ok(()) => ActionDone::Close,
+            Err(message) => {
                 app.ui.status = message.clone();
                 form.refuse(Some(message.into()));
                 ActionDone::Stay
@@ -330,7 +363,8 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
     if app.holds.voiceover.is_some() {
         return;
     }
-    let Some(rec) = app.session.voiceover.rec.as_ref() else { return };
+    // A stopped take that could not be saved waits for an explicit try: playback runs without it.
+    let Some(rec) = app.session.voiceover.rec.as_ref().filter(|_| app.session.voiceover.capturing()) else { return };
     if app.session.voiceover.input.as_ref().and_then(|input| input.error()).is_some() {
         app.stop();
         return;
@@ -352,7 +386,9 @@ pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rec
             crate::control_holds::Phase::Postroll => (tl!("Post-roll").into(), TypeRole::Title),
         }
     } else {
-        let Some(rec) = app.session.voiceover.rec.as_ref().filter(|_| app.playback.playing) else { return };
+        let Some(rec) = app.session.voiceover.rec.as_ref().filter(|_| app.playback.playing && app.session.voiceover.capturing()) else {
+            return;
+        };
         let now = app.session.playhead();
         if now < rec.record_start {
             (((rec.record_start - now).seconds().ceil().max(1.0) as i64).to_string(), TypeRole::Display)

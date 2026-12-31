@@ -1061,7 +1061,11 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         // `ui.resize` holds its reply until the window has the size, so the app's control step answers it
         // (`FilmcraftApp::start_resize`) and it never reaches this table.
         "app.quit" => {
-            // scripted quits don't wait on the save prompt; unsaved changes stay in the recovery journal
+            // scripted quits don't wait on the save prompt; unsaved changes stay in the recovery journal. A voice-over
+            // take is in no journal: it is saved first, and one that can't be is the script's to discard
+            if let Err(e) = crate::panels::voiceover::end_take(app) {
+                return err(e);
+            }
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
