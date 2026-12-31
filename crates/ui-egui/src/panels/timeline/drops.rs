@@ -538,16 +538,25 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         };
         (l.clip, transition)
     };
+    // An effect dropped on one of several selected clips applies to the whole selection, in one
+    // undo step; `effects.apply` skips the selected clips it doesn't fit (a video effect on
+    // audio). Dropped on any other clip, it applies to that clip alone and selects it.
+    let plain_effect = transition.is_none() && !effect.starts_with("preset:") && !effect.starts_with(crate::drag::LUMETRI_PRESET_PREFIX);
+    let selection = &app.session.state.selection;
+    let whole_selection: Option<Vec<u64>> = (plain_effect && selection.len() > 1 && selection.contains(&clip)).then(|| selection.iter().map(|c| c.0).collect());
     let result = if let Some(name) = effect.strip_prefix("preset:") {
         app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
         app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
     } else if let Some((command, params)) = transition {
         app.session.execute(command, params)
+    } else if let Some(clips) = &whole_selection {
+        app.session.execute("effects.apply", json!({"effect": effect, "clips": clips}))
     } else {
         app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
     };
     match result {
+        Ok(_) if whole_selection.is_some() => {}
         Ok(_) => {
             if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
                 fail(app, e);
