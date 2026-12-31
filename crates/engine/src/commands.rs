@@ -4581,6 +4581,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::color::commands());
     v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());
+    v.extend(crate::graphic_animations::commands());
     v.extend(crate::graphic_styles::commands());
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());

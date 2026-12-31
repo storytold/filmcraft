@@ -3982,3 +3982,31 @@
 	Timeline & workspaces	Timeline et espaces de travail
 	Interface & fork overview	Interface et ajouts du fork
 	View the {n} additions in this fork	Voir les {n} ajouts de ce fork
+
+# Text animation presets
+	Text Animation	Animation de texte
+	Ease In-Out	Entrée-sortie douce
+	Apply Animation	Appliquer l’animation
+	Clear Animation	Effacer l’animation
+	Applied animation {name}	Animation {name} appliquée
+	Animation cleared	Animation effacée
+	Slide In	Glissement d’entrée
+	Slide Out	Glissement de sortie
+	Pop In	Apparition pop
+	Tracking In	Rapprochement des lettres
+	Bounce In	Rebond d’entrée
+	Spin In	Rotation d’entrée
+	Fade the layer in from transparent to its current opacity.	Fait apparaître le calque depuis la transparence jusqu’à son opacité actuelle.
+	Fade the layer out from its current opacity to transparent.	Fait disparaître le calque de son opacité actuelle vers la transparence.
+	Slide the layer in from the chosen side to its current position.	Fait glisser le calque depuis le côté choisi jusqu’à sa position actuelle.
+	Slide the layer out to the chosen side from its current position.	Fait glisser le calque depuis sa position actuelle vers le côté choisi.
+	Scale and fade the layer in with a soft overshoot.	Met le calque à l’échelle et en fondu avec un léger dépassement.
+	Grow the layer from 60% to its current scale.	Agrandit le calque de 60 % jusqu’à son échelle actuelle.
+	Reveal the text one character at a time.	Révèle le texte caractère par caractère.
+	Tighten the letter spacing from wide to its current tracking.	Resserre l’interlettrage depuis une valeur large jusqu’au tracking actuel.
+	Shake the layer around its current position.	Secoue le calque autour de sa position actuelle.
+	Bounce the layer into place from above.	Fait rebondir le calque depuis le haut jusqu’à sa place.
+	Pulse the layer's scale once and return to its current scale.	Pulse une fois l’échelle du calque puis revient à son échelle actuelle.
+	Rotate and fade the layer into place.	Fait tourner et apparaître le calque jusqu’à sa position.
+	Text animation presets	Préréglages d’animation de texte
+	Fade, slide, pop, zoom, typewriter, tracking, shake, bounce, pulse and spin presets in Properties, written as editable keyframes in one undo step.	Préréglages fondu, glissement, pop, zoom, machine à écrire, interlettrage, secousse, rebond, pulsation et rotation dans Propriétés, écrits en images clés éditables en une étape d’undo.

@@ -350,6 +350,38 @@ the ramp toward Gradient End. The ramp turns with the layer.
 as a solid; the rest of the text keeps the ramp. A singular layer transform falls back to the
 solid fill colour.
 
+## Text animations
+
+Text layers get built-in animation presets in **Properties ▸ Text Animation** (Essential Graphics
+shows the same Properties sections beside the canvas). Applying a preset writes keyframes on the
+layer's existing parameters in one undo step: **Fade In** / **Fade Out** animate opacity,
+**Slide In** / **Slide Out** animate position from or to the chosen side (25% of the frame),
+**Pop In** scales and fades with a soft overshoot, **Zoom In** grows from 60%, **Tracking In**
+tightens letter spacing from +200, **Typewriter** reveals Source Text character by character with
+Hold keyframes, **Shake** jitters position, **Bounce In** drops and bounces into place, **Pulse**
+scales once and returns, and **Spin In** rotates −180° while fading in. The generated keyframes
+appear in Effect Controls like any other animation and can be edited or removed; **Clear
+Animation** removes every keyframe on the selected layer while keeping its value at the playhead.
+Fade, Slide, Pop, Zoom, Shake, Bounce, Pulse and Spin work on any graphic layer; Typewriter and
+Tracking In require a text layer with text.
+
+Every preset has a default duration (0.5–1.5 s); the UI and commands accept **Duration** (seconds),
+**Delay** (seconds from the clip start for start-placed presets, or before the clip end for
+end-placed presets), **Direction** for Slide presets (`left`, `right`, `top`, `bottom`) and
+**Easing** (`linear`, `easeIn` = slow start, `easeOut` = slow end, `easeInOut` = both; the
+default). Keyframes are placed relative to the clip's media start and clamped to its length; a
+delay that leaves no room is refused. Typewriter uses at most one keyframe per frame, revealing
+characters in chunks when the text is longer than the animation has frames.
+
+| Command | Params |
+|---|---|
+| `graphics.animation.list` | (query) returns `[{id, name, description, placement, durationSeconds, needsDirection, textOnly, defaultDirection}]` |
+| `graphics.animation.apply` | `clip`, `layer`, `preset` (id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, preset, name, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}` |
+| `graphics.animation.clear` | `clip`, `layer`: clears every animated parameter of the layer, keeping its value at the playhead, in one undo step; returns `{clip, layer, cleared}` |
+
+Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear`.
+The custom UI state is `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing`.
+
 ## Graphic styles and linked palettes
 
 A project can store reusable **graphic styles** (`graphic_styles`: `{id, name, kind, params}`,
@@ -369,4 +401,6 @@ leaves the layer's current colours. Both project fields are optional; older buil
 Mask-with-text, per-layer blend modes, Bézier curves in the pen tool (paths are polygons) and
 media layers inside graphics. Presets can be saved and updated on a placed graphic in Template
 Properties, but there is no preset-delete control or template-wide preset editor for all future
-placements yet (edit the `.fcgt` file or re-export to change the template itself).
+placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animations
+are built-in preset commands and keyframes; saving custom animation presets in a user library and
+per-character/per-word renderer animations beyond Source Text keyframes are not implemented yet.

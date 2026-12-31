@@ -51,7 +51,7 @@ use serde_json::json;
 use crate::FilmcraftApp;
 
 /// Frontend state (`UiState::gfx_templates`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GfxTemplatesState {
     /// Essential Graphics tab: "browse", "edit", or "" (Edit when a graphic is selected).
@@ -73,6 +73,38 @@ pub struct GfxTemplatesState {
     pub palette_name: String,
     /// Name typed for Save Preset in Template Properties.
     pub preset_name: String,
+    /// Text animation preset selected in Properties.
+    pub animation_preset: String,
+    /// Text animation duration in seconds (0 uses the preset default).
+    pub animation_duration: f64,
+    /// Extra delay before a Start animation or before the end of an End animation, in seconds.
+    pub animation_delay: f64,
+    /// Direction of Slide In / Slide Out: left, right, top or bottom.
+    pub animation_direction: String,
+    /// Easing: linear, easeIn, easeOut or easeInOut.
+    pub animation_easing: String,
+}
+
+impl Default for GfxTemplatesState {
+    fn default() -> Self {
+        Self {
+            tab: String::new(),
+            browser: PresetState::default(),
+            category: String::new(),
+            selected: None,
+            browse_preset: String::new(),
+            style: String::new(),
+            style_name: String::new(),
+            palette: String::new(),
+            palette_name: String::new(),
+            preset_name: String::new(),
+            animation_preset: "fade-in".into(),
+            animation_duration: 0.0,
+            animation_delay: 0.0,
+            animation_direction: "left".into(),
+            animation_easing: "easeInOut".into(),
+        }
+    }
 }
 
 const THUMB_W: u32 = 192;
@@ -334,12 +366,12 @@ fn clip_merge_key(clip: ClipId, suffix: &str) -> String {
 }
 
 /// Whether the Edit-tab section stored under `key` in `collapsed_fx` is open.
-fn section_open(app: &FilmcraftApp, key: &str) -> bool {
+pub(crate) fn section_open(app: &FilmcraftApp, key: &str) -> bool {
     !app.ui.collapsed_fx.iter().any(|item| item == key)
 }
 
 /// Stores the open state a `Section` left in `open` back into `collapsed_fx`.
-fn section_sync(app: &mut FilmcraftApp, key: String, open: bool) {
+pub(crate) fn section_sync(app: &mut FilmcraftApp, key: String, open: bool) {
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {

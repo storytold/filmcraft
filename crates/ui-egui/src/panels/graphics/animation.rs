@@ -1,0 +1,159 @@
+//! Text Animation section of the Properties / Essential Graphics canvas: built-in text
+//! animation presets, duration, delay, direction and easing, applied as editable keyframes.
+//!
+//! Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset`,
+//! `graphics.animation.duration`, `graphics.animation.delay`, `graphics.animation.direction`,
+//! `graphics.animation.easing`, `graphics.animation.apply`, `graphics.animation.clear`.
+
+use craft::behavior::EditEvent;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
+use craft::ui::pickers::Select;
+use craft::ui::style::TypeRole;
+use craft::ui::text::NumberField;
+use filmcraft_engine::graphic_animations;
+use filmcraft_project::graphic::TEXT_LAYER;
+use filmcraft_project::{ClipId, EffectInstance};
+use serde_json::json;
+
+use crate::FilmcraftApp;
+
+fn translated(name: &str) -> String {
+    crate::i18n::t(name).to_string()
+}
+
+fn select_field(ui: &mut egui::Ui, label: &str, value: &mut String, entries: &[Entry<String>], key: &str) -> bool {
+    let mut picked = value.clone();
+    let out = Field::new(label.to_string()).show(ui, |ui, _| Select::new(label.to_string(), Bind::bound(&mut picked), entries).automation_key(key).show(ui));
+    let mut changed = false;
+    if let Some(out) = out.inner {
+        for event in &out.events {
+            let next = event.value().cloned().unwrap_or_else(|| picked.clone());
+            if next != *value {
+                *value = next;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn number_field(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, key: &str) {
+    let out =
+        NumberField::new(label.to_string(), Bind::given(Some(*value))).range(range).scrub_step(0.05).fixed_decimals(2).unit("s").automation_key(key).show(ui);
+    for event in &out.events {
+        if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+            && after.is_finite()
+        {
+            *value = *after;
+        }
+    }
+}
+
+pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, layer: usize, effect: &EffectInstance) {
+    if effect.effect != TEXT_LAYER {
+        return;
+    }
+    let key = "gfx:Text Animation".to_string();
+    let mut open = crate::panels::graphics_templates::section_open(app, &key);
+    let presets = graphic_animations::presets();
+    let mut selected = app.ui.gfx_templates.animation_preset.clone();
+    if !presets.iter().any(|preset| preset.id == selected) {
+        selected = presets.first().map(|preset| preset.id).unwrap_or_default().to_string();
+    }
+    let preset_of = |id: &str| presets.iter().find(|preset| preset.id == id).copied();
+    let mut duration = if app.ui.gfx_templates.animation_duration > 0.0 {
+        app.ui.gfx_templates.animation_duration
+    } else {
+        preset_of(&selected).map_or(0.6, |preset| preset.default_duration)
+    };
+    let mut delay = app.ui.gfx_templates.animation_delay.max(0.0);
+    let mut direction = app.ui.gfx_templates.animation_direction.clone();
+    if direction.is_empty() {
+        direction = preset_of(&selected).and_then(|preset| preset.default_direction).unwrap_or("left").to_string();
+    }
+    let mut easing = if app.ui.gfx_templates.animation_easing.is_empty() { "easeInOut".to_string() } else { app.ui.gfx_templates.animation_easing.clone() };
+    let mut apply = false;
+    let mut clear = false;
+
+    crate::panels::graphics::property_section(tl!("Text Animation").to_string())
+        .automation_key("graphics.section.TextAnimation")
+        .open(Bind::bound(&mut open))
+        .show(ui, |ui, _| {
+            crate::panels::graphics::section_rows(ui, |ui| {
+                let preset_entries: Vec<Entry<String>> =
+                    presets.iter().map(|preset| Entry::new(preset.id.to_string(), translated(preset.name)).key(preset.id)).collect();
+                if select_field(ui, tl!("Animation"), &mut selected, &preset_entries, "graphics.animation.preset")
+                    && let Some(preset) = preset_of(&selected)
+                {
+                    duration = preset.default_duration;
+                    direction = preset.default_direction.unwrap_or("left").to_string();
+                }
+                let current = preset_of(&selected).unwrap_or(presets[0]);
+                Text::new(translated(current.description)).role(TypeRole::Body).shade(Shade::Muted).show(ui);
+                number_field(ui, tl!("Duration"), &mut duration, 0.05..=60.0, "graphics.animation.duration");
+                number_field(ui, tl!("Delay"), &mut delay, 0.0..=60.0, "graphics.animation.delay");
+                if current.needs_direction {
+                    let directions: Vec<Entry<String>> = ["left", "right", "top", "bottom"]
+                        .into_iter()
+                        .map(|value| {
+                            let label = match value {
+                                "left" => tl!("Left"),
+                                "right" => tl!("Right"),
+                                "top" => tl!("Top"),
+                                _ => tl!("Bottom"),
+                            };
+                            Entry::new(value.to_string(), label.to_string()).key(value)
+                        })
+                        .collect();
+                    select_field(ui, tl!("Direction"), &mut direction, &directions, "graphics.animation.direction");
+                }
+                let easings: Vec<Entry<String>> =
+                    [("linear", tl!("Linear")), ("easeIn", tl!("Ease In")), ("easeOut", tl!("Ease Out")), ("easeInOut", tl!("Ease In-Out"))]
+                        .into_iter()
+                        .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
+                        .collect();
+                select_field(ui, tl!("Easing"), &mut easing, &easings, "graphics.animation.easing");
+                Row::new().show(ui, |ui, _| {
+                    apply = Button::new(tl!("Apply Animation").to_string())
+                        .variant(craft::theme::Variant::PRIMARY)
+                        .automation_key("graphics.animation.apply")
+                        .show(ui)
+                        .clicked();
+                    clear = Button::new(tl!("Clear Animation").to_string()).automation_key("graphics.animation.clear").show(ui).clicked();
+                });
+            });
+        });
+    crate::panels::graphics_templates::section_sync(app, key, open);
+
+    app.ui.gfx_templates.animation_preset = selected.clone();
+    app.ui.gfx_templates.animation_duration = duration;
+    app.ui.gfx_templates.animation_delay = delay;
+    app.ui.gfx_templates.animation_direction = direction.clone();
+    app.ui.gfx_templates.animation_easing = easing.clone();
+    if apply {
+        let mut params = json!({
+            "clip": clip.0, "layer": layer, "preset": selected,
+            "duration": duration, "delay": delay, "easing": easing,
+        });
+        if preset_of(&selected).is_some_and(|preset| preset.needs_direction) {
+            params["direction"] = json!(direction);
+        }
+        match app.session.execute("graphics.animation.apply", params) {
+            Ok(value) => {
+                let name = value["name"].as_str().map(translated).unwrap_or_else(|| selected.clone());
+                app.ui.status = tlf!("Applied animation {name}", name = name);
+            }
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+    if clear {
+        match app.session.execute("graphics.animation.clear", json!({"clip": clip.0, "layer": layer})) {
+            Ok(_) => app.ui.status = tl!("Animation cleared").to_string(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+}

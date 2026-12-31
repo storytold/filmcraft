@@ -333,6 +333,68 @@ fn saved_template_presets_and_styles_apply_to_selected_layers() {
     }
 }
 
+/// Properties ▸ Text Animation lists the built-in presets, shows the direction only for Slide,
+/// applies the preset as editable keyframes and clears every animation on the layer.
+#[test]
+fn text_animation_presets_apply_from_properties_and_clear() {
+    let mut d = Driver::demo("text-anim-ui");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let created = d.exec("graphics.newText", json!({"text": "Animated Title"}));
+    let clip = created["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    for id in [
+        "graphics.section.TextAnimation",
+        "graphics.animation.preset",
+        "graphics.animation.duration",
+        "graphics.animation.delay",
+        "graphics.animation.easing",
+        "graphics.animation.apply",
+        "graphics.animation.clear",
+    ] {
+        assert!(d.has(id), "{id} is in Text Animation");
+    }
+    assert!(!d.has("graphics.animation.direction"), "Fade In has no direction");
+    d.ok("ui.click", json!({"id": "graphics.animation.preset"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "graphics.animation.preset.slide-in"}));
+    d.frames(3);
+    assert!(d.has("graphics.animation.direction"), "Slide In shows the direction");
+    d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
+    d.frames(4);
+    let item = |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let it = item(&mut d);
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let position = it.effects[indices[0]].params["position"].clone();
+    assert_eq!(position.keyframes.len(), 2, "Slide In writes two position keys");
+    assert!(position.is_animated());
+    assert_eq!(position.keyframes[0].interp, filmcraft_project::Interpolation::EaseOut, "easeInOut slows the start");
+    assert_eq!(position.keyframes[1].interp, filmcraft_project::Interpolation::EaseIn, "easeInOut slows the end");
+
+    d.ok("ui.click", json!({"id": "graphics.animation.preset"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "graphics.animation.preset.typewriter"}));
+    d.frames(3);
+    assert!(!d.has("graphics.animation.direction"), "Typewriter has no direction");
+    d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
+    d.frames(4);
+    let it = item(&mut d);
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let text = it.effects[indices[0]].params["text"].clone();
+    assert!(text.keyframes.len() > 2, "Typewriter writes reveal keys");
+    assert!(text.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
+    assert!(matches!(text.value_at(filmcraft_time::Tick::ZERO), filmcraft_project::ParamValue::Text(value) if value.is_empty()));
+
+    d.ok("ui.click", json!({"id": "graphics.animation.clear"}));
+    d.frames(4);
+    let it = item(&mut d);
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    assert!(it.effects[indices[0]].params.values().all(|param| !param.is_animated()), "Clear Animation removes the keyframes");
+}
+
 /// The template library, Graphic Styles and Palettes are independent dockable panels: they open
 /// from the Window menu, work on their own, and float/dock like every other panel.
 #[test]

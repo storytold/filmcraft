@@ -553,6 +553,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
                     crate::panels::graphics_templates::styles_section(app, ui, clip, l, e);
                     crate::panels::graphics_templates::palette_section(app, ui, clip, l, e);
+                    crate::panels::graphics::animation_section(app, ui, clip, l, e);
                     // ---- align and transform
                     show_section(ui, app, "Align and Transform", |ui| {
                         Row::new().show(ui, |ui, _| {

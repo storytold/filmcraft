@@ -3979,3 +3979,32 @@
 	Timeline & workspaces	Línea de tiempo y espacios de trabajo
 	Interface & fork overview	Interfaz y adiciones del fork
 	View the {n} additions in this fork	Ver las {n} adiciones de este fork
+
+# Text animation presets
+	Text Animation	Animación de texto
+	Ease In-Out	Suavizado de entrada y salida
+	Apply Animation	Aplicar animación
+	Clear Animation	Borrar animación
+	Applied animation {name}	Animación {name} aplicada
+	Animation cleared	Animación borrada
+	Slide In	Deslizar entrada
+	Slide Out	Deslizar salida
+	Pop In	Aparecer pop
+	Tracking In	Ajuste de interletrado
+	Bounce In	Rebote de entrada
+	Pulse	Pulso
+	Spin In	Giro de entrada
+	Fade the layer in from transparent to its current opacity.	Hace aparecer la capa desde transparente hasta su opacidad actual.
+	Fade the layer out from its current opacity to transparent.	Hace desaparecer la capa de su opacidad actual a transparente.
+	Slide the layer in from the chosen side to its current position.	Desliza la capa desde el lado elegido hasta su posición actual.
+	Slide the layer out to the chosen side from its current position.	Desliza la capa desde su posición actual hacia el lado elegido.
+	Scale and fade the layer in with a soft overshoot.	Escala y funde la capa al entrar con un leve rebase.
+	Grow the layer from 60% to its current scale.	Aumenta la capa del 60 % a su escala actual.
+	Reveal the text one character at a time.	Revela el texto carácter a carácter.
+	Tighten the letter spacing from wide to its current tracking.	Ajusta el interletrado desde un valor amplio hasta el actual.
+	Shake the layer around its current position.	Sacude la capa alrededor de su posición actual.
+	Bounce the layer into place from above.	Hace rebotar la capa desde arriba hasta su posición.
+	Pulse the layer's scale once and return to its current scale.	Pulsa una vez la escala de la capa y vuelve a su escala actual.
+	Rotate and fade the layer into place.	Rota y funde la capa hasta su posición.
+	Text animation presets	Ajustes de animación de texto
+	Fade, slide, pop, zoom, typewriter, tracking, shake, bounce, pulse and spin presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, interletrado, sacudida, rebote, pulso y giro en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.

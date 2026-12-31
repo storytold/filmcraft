@@ -236,6 +236,15 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         panels: ALL_PANELS,
     },
     ForkFeature {
+        id: "text-animations",
+        category: ForkCategory::Graphics,
+        title: "Text animation presets",
+        description: "Fade, slide, pop, zoom, typewriter, tracking, shake, bounce, pulse and spin presets in Properties, written as editable keyframes in one undo step.",
+        commands: &["graphics.animation.*"],
+        workspaces: &[],
+        panels: ALL_PANELS,
+    },
+    ForkFeature {
         id: "quick-edit",
         category: ForkCategory::Timeline,
         title: "Quick Edit workspace and timeline overview",

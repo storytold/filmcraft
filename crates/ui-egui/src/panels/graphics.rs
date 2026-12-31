@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::state::{GfxEdit, Tool};
 
+mod animation;
 mod canvas;
 mod handles;
 mod layer_identity;
@@ -46,6 +47,7 @@ mod tools;
 
 pub use canvas::visible_layers;
 
+pub(crate) use animation::animation_section;
 pub(crate) use canvas::unscale;
 use canvas::{screen_scale, sp};
 pub(crate) use overlay::{canvas_controls, deselect_on_monitor};
