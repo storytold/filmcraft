@@ -254,6 +254,19 @@ Each codec README has the full fixture matrix and the measured results.
   the buffer alive, so a new frame allocated at a freed frame's address was drawn with the stale
   texture (fixed; regression test `upload_cache_keeps_buffers_alive`).
 
+### Time interpolation on a made film
+
+`crates/render/src/interpolation_film_tests.rs` shows a clip of one frame rate in a sequence of another, on a film that
+`filmcraft-testkit` draws as a function of time (`src/film.rs`), so the right picture of every moment exists. Each test is one limit:
+even steps, edge strength and its swing, likeness to the right picture, fixed text, cuts, flashes, a dissolve, a flickering lamp,
+uneven picture times, the clip's In and Out, the monitor's sizes against an export. A test whose name begins with `today` holds a
+limit that is not met yet: turn its assertion round in the change that meets it. The processor draws every picture; the graphics
+chip is not run. The measured numbers are printed:
+
+```
+cargo test -p filmcraft-render --lib interpolation_film_tests -- --nocapture
+```
+
 ## 4. UI: control channel and screenshots
 
 ### Scripted UI tests (headless)

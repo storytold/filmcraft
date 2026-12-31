@@ -4591,6 +4591,7 @@ dependencies = [
  "filmcraft-geom",
  "filmcraft-media",
  "filmcraft-project",
+ "filmcraft-testkit",
  "filmcraft-text",
  "filmcraft-time",
  "image",
