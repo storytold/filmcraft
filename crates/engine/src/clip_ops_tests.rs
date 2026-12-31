@@ -2042,7 +2042,10 @@ fn add_edit_never_leaves_a_piece_shorter_than_a_frame() {
             let lengths: Vec<i64> = v1(&s).iter().map(|i| i.duration.0).collect();
             assert!(lengths.iter().all(|d| *d >= frame), "{command}, selected {select}, at {time}: {lengths:?}");
             assert_eq!((r["cuts"].as_i64(), lengths.len()), (Some(cuts), 2 + cuts as usize), "{command}, selected {select}, at {time}");
-            s.execute("edit.undo", json!({})).unwrap();
+            // an Add Edit that cuts nothing records no undo step, so only a real cut is undone
+            if cuts > 0 {
+                s.execute("edit.undo", json!({})).unwrap();
+            }
         }
     }
 }
