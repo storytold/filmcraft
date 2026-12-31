@@ -5731,26 +5731,123 @@ fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
     Ok(json!({"closed": g.range.duration.0}))
 }
 
-/// `sequence.closeGap` with no gap selected: every span where no track has anything, between In
-/// and Out (the whole sequence without them), closes in one undo step (#1986).
+/// A continuous picture under the whole run distinguishes overlays from alternating cuts.
+/// A caption or music bed alone must never cause a picture track to be packed.
+fn covers_run(track: &Track, start: Tick, end: Tick) -> bool {
+    let mut until = start;
+    for clip in &track.items {
+        if clip.start > until {
+            break;
+        }
+        if clip.enabled {
+            until = until.max(clip.end());
+            if until >= end {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Move upper shots and their linked sound together. Unrelated sound stays put, even on
+/// the same track. The caller's edit transaction rolls back any collision or split group.
+fn close_overlay_gaps(q: &mut filmcraft_project::Sequence, within: TimeRange) -> Result<(usize, Tick)> {
+    use std::collections::{BTreeSet, HashMap};
+
+    let mut shifts = HashMap::new();
+    let mut links = HashMap::new();
+    let mut gaps = BTreeSet::new();
+    for (index, track) in q.video_tracks.iter().enumerate().skip(1) {
+        let (Some(first), Some(last)) = (track.items.first(), track.items.last()) else { continue };
+        if !q.video_tracks[..index].iter().any(|base| base.enabled && covers_run(base, first.start, last.end())) {
+            continue;
+        }
+        let mut shift = Tick::ZERO;
+        for pair in track.items.windows(2) {
+            let (start, end) = (pair[0].end(), pair[1].start);
+            if start < end && start >= within.start && end <= within.end() {
+                gaps.insert((start, end));
+                shift += end - start;
+            }
+            if shift > Tick::ZERO {
+                shifts.insert(pair[1].id, shift);
+            }
+        }
+    }
+    if gaps.is_empty() {
+        return Ok((0, Tick::ZERO));
+    }
+    let mut groups = HashMap::new();
+    // Video tracks precede audio tracks. Resolve each sound's shift from its picture.
+    for track in q.all_tracks_mut() {
+        let mut moved = false;
+        for clip in &mut track.items {
+            let mut shift = shifts.get(&clip.id).copied().unwrap_or(Tick::ZERO);
+            if let Some(link) = clip.link {
+                let picture = *links.entry(link).or_insert(shift);
+                if track.kind == TrackKind::Audio {
+                    shift = picture;
+                } else if picture != shift {
+                    return Err(bad("sequence.closeGap", "closing gaps would split linked clips"));
+                }
+            }
+            if clip.group.is_some_and(|id| *groups.entry(id).or_insert(shift) != shift) {
+                return Err(bad("sequence.closeGap", "closing gaps would split a group"));
+            }
+            if shift > Tick::ZERO {
+                if track.locked {
+                    return Err(edit::EditError::Locked.into());
+                }
+                if clip.start < shift {
+                    return Err(bad("sequence.closeGap", "linked sound would start before the sequence"));
+                }
+                moved = true;
+                shifts.insert(clip.id, shift);
+                clip.start -= shift;
+            }
+        }
+        if moved {
+            track.check().map_err(EngineError::Other)?;
+            for tr in &mut track.transitions {
+                let from = tr.from.map(|id| shifts.get(&id).copied().unwrap_or(Tick::ZERO));
+                let to = tr.to.map(|id| shifts.get(&id).copied().unwrap_or(Tick::ZERO));
+                if from.is_some() && to.is_some() && from != to {
+                    return Err(bad("sequence.closeGap", "closing gaps would split a transition"));
+                }
+                tr.start -= from.or(to).unwrap_or(Tick::ZERO);
+            }
+            track.transitions.sort_by_key(|tr| tr.start);
+        }
+    }
+    let closed = gaps.iter().try_fold(0i64, |sum, &(start, end)| sum.checked_add((end - start).0));
+    Ok((gaps.len(), Tick(closed.ok_or_else(|| bad("sequence.closeGap", "total gap duration is too large"))?)))
+}
+
+/// With no gap selected, close common gaps first (#1986), then gaps between overlays
+/// above a continuous picture (#5326). Only common gaps remove sequence time for captions and markers.
 fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
     let within = in_out_range(s)?;
-    let gaps = s.active_sequence().map(|q| crate::sequence_extras::sequence_gaps(q, Some(within))).unwrap_or_default();
-    let Some(first) = gaps.first().copied() else {
-        return Err(bad("sequence.closeGap", "no gaps to close"));
-    };
     s.edit_sequence("Close Gap", |q, _, st| {
-        // a locked track would stay put while everything else moved past it
-        if q.all_tracks().any(|t| t.locked && t.items.iter().any(|i| i.start >= first.end())) {
+        let gaps = crate::sequence_extras::sequence_gaps(q, Some(within));
+        if let Some(first) = gaps.first()
+            && q.all_tracks().any(|t| t.locked && t.items.iter().any(|i| i.start >= first.end()))
+        {
             return Err(edit::EditError::Locked.into());
         }
+        let mut closed = Tick::ZERO;
         for g in gaps.iter().rev() {
             crate::sequence_extras::close_sequence_gap(q, *g, st.ripple_sequence_markers);
+            closed += g.duration;
         }
-        Ok(())
-    })?;
-    let closed = gaps.iter().fold(Tick::ZERO, |sum, g| sum + g.duration);
-    Ok(json!({"gaps": gaps.len(), "closed": closed.0}))
+
+        let (local, duration) = close_overlay_gaps(q, TimeRange::from_bounds(within.start, within.end() - closed))?;
+        let count = gaps.len() + local;
+        let total = closed.0.checked_add(duration.0).ok_or_else(|| bad("sequence.closeGap", "total gap duration is too large"))?;
+        if count == 0 {
+            return Err(bad("sequence.closeGap", "no gaps to close"));
+        }
+        Ok(json!({"gaps": count, "closed": total}))
+    })
 }
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").
