@@ -98,6 +98,7 @@ fn tx(id: &'static str, label: &'static str, def: &str, animatable: bool, group:
 
 fn appearance() -> Vec<ParamDef> {
     const A: &str = "Appearance";
+    const B: &str = "Blur";
     const R: &str = "Reveal";
     vec![
         bo("fill", "Fill", true, A),
@@ -127,6 +128,7 @@ fn appearance() -> Vec<ParamDef> {
         fl("shadow_distance", "Shadow Distance", 10.0, (0.0, 1000.0), (0.0, 100.0), "", A),
         fl("shadow_size", "Shadow Size", 0.0, (0.0, 1000.0), (0.0, 100.0), "", A),
         fl("shadow_blur", "Shadow Blur", 40.0, (0.0, 1000.0), (0.0, 200.0), "", A),
+        fl("blur", "Blur", 0.0, (0.0, 1000.0), (0.0, 100.0), "px", B),
         fl("reveal", "Reveal", 100.0, (0.0, 100.0), (0.0, 100.0), "%", R),
         chc("reveal_direction", "Reveal Direction", REVEAL_DIRECTION_OPTS, 0, R),
     ]
@@ -361,6 +363,8 @@ pub struct LayerSpec {
     pub pin: Option<crate::graphic_design::Pin>,
     pub content: LayerContent,
     pub appearance: Appearance,
+    /// Gaussian blur radius in layer pixels applied to the layer's rendered content.
+    pub blur: f32,
     pub reveal: Option<RevealMask>,
     pub transform: LayerTransform,
 }
@@ -396,7 +400,7 @@ fn vv(e: &EffectInstance, id: &str, t: Tick) -> Vec2 {
     val(e, id, t).as_vec2().unwrap_or_default()
 }
 
-/// Largest shadow distance, size or blur, in layer pixels (the parameters' range).
+/// Largest shadow distance, size, blur or layer blur, in layer pixels (the parameters' range).
 const MAX_SHADOW_PX: f32 = 1000.0;
 
 /// Evaluate a layer at clip (media) time `t`. `frame` is the graphic's canvas size; a NaN position
@@ -473,6 +477,8 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
     let position = if pos.x.is_nan() || pos.y.is_nan() { Vec2::new(frame.0 as f64 / 2.0, frame.1 as f64 / 2.0) } else { pos };
     let s = ff(e, "scale", t) as f64 / 100.0;
     let sw = if bb(e, "uniform_scale", t) { s } else { ff(e, "scale_width", t) as f64 / 100.0 };
+    let raw_blur = ff(e, "blur", t);
+    let blur = if raw_blur.is_finite() { raw_blur.clamp(0.0, MAX_SHADOW_PX) } else { 0.0 };
     let reveal_progress = (ff(e, "reveal", t) / 100.0).clamp(0.0, 1.0);
     let reveal =
         (reveal_progress < 1.0).then_some(RevealMask { progress: reveal_progress, direction: RevealDirection::from_choice(ch(e, "reveal_direction", t)) });
@@ -494,6 +500,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
             background,
             shadow,
         },
+        blur,
         reveal,
         transform: LayerTransform {
             position,
@@ -690,6 +697,10 @@ mod tests {
         assert!((ox.hypot(oy) - MAX_SHADOW_PX).abs() < 0.01, "{ox} {oy}");
         e.params.get_mut("shadow_distance").unwrap().value = ParamValue::Float(f64::NAN);
         assert_eq!(eval_layer(&e, Tick::ZERO, (1920, 1080)).unwrap().appearance.shadow.unwrap().offset, (0.0, 0.0));
+        e.params.get_mut("blur").unwrap().value = ParamValue::Float(1e30);
+        assert_eq!(eval_layer(&e, Tick::ZERO, (1920, 1080)).unwrap().blur, MAX_SHADOW_PX);
+        e.params.get_mut("blur").unwrap().value = ParamValue::Float(f64::NAN);
+        assert_eq!(eval_layer(&e, Tick::ZERO, (1920, 1080)).unwrap().blur, 0.0);
     }
 
     #[test]

@@ -458,6 +458,24 @@ fn rotation_scale_and_opacity() {
 }
 
 #[test]
+fn layer_blur_softens_pixels_beyond_the_sharp_bounds() {
+    let mut e = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(120.0, 60.0), vec![]);
+    let render = |e: &EffectInstance| {
+        let mut img = Image::new(200, 200);
+        render_graphic_layers(std::slice::from_ref(e), Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut img);
+        img
+    };
+    let sharp = render(&e);
+    assert_eq!(sharp.get(35, 100)[3], 0.0, "the sharp layer stops at x = 40");
+    set(&mut e, "blur", ParamValue::Float(8.0));
+    let soft = render(&e);
+    assert!(soft.get(35, 100)[3] > 0.05, "blur spreads outside the sharp bounds");
+    assert!(soft.get(100, 100)[3] > 0.9, "the centre stays opaque");
+    assert!(soft.get(40, 100)[3] < sharp.get(40, 100)[3], "the edge is softened");
+    assert!(soft.get(10, 100)[3] < 0.02, "the blur stays local");
+}
+
+#[test]
 fn reveal_mask_wipes_a_layer_from_each_side() {
     let mut e = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(120.0, 60.0), vec![]);
     let render = |e: &EffectInstance| {

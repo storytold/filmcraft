@@ -158,6 +158,8 @@ fn animated_builtin_templates_apply_from_browse_with_entrance_keyframes() {
         ("builtin:lower-third-reveal", "Lower Third – Reveal", 4, "reveal"),
         ("builtin:title-reveal", "Title – Reveal", 3, "reveal"),
         ("builtin:callout-pop", "Callout – Pop", 2, "pop"),
+        ("builtin:title-neon", "Title – Neon", 2, "neon"),
+        ("builtin:title-blur-backdrop", "Title – Blur Backdrop", 3, "blur"),
     ]
     .into_iter()
     .enumerate()
@@ -453,18 +455,16 @@ fn text_animation_presets_apply_from_properties_and_clear() {
 
     d.ok("ui.click", json!({"id": "graphics.animation.preset"}));
     d.frames(2);
-    d.ok("ui.click", json!({"id": "graphics.animation.preset.mask-reveal"}));
+    d.ok("ui.click", json!({"id": "graphics.animation.preset.zoom-blur-in"}));
     d.frames(3);
-    assert!(d.has("graphics.animation.direction"), "Mask Reveal shows the direction");
+    assert!(!d.has("graphics.animation.direction"), "Zoom Blur In has no direction");
     d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
     d.frames(4);
     let it = item(&mut d);
     let indices = filmcraft_project::graphic::layer_indices(&it.effects);
-    let layer = &it.effects[indices[0]];
-    let reveal = layer.params["reveal"].clone();
-    assert_eq!(reveal.keyframes.len(), 2, "Mask Reveal writes two reveal keys");
-    assert!(matches!(reveal.value_at(filmcraft_time::Tick::ZERO), filmcraft_project::ParamValue::Float(value) if value.abs() < 1e-6));
-    assert_eq!(layer.params["reveal_direction"].value, filmcraft_project::ParamValue::Choice(0), "default direction is left");
+    let blur = it.effects[indices[0]].params["blur"].clone();
+    assert_eq!(blur.keyframes.len(), 2, "Zoom Blur In writes two blur keys");
+    assert!(matches!(blur.value_at(filmcraft_time::Tick::ZERO), filmcraft_project::ParamValue::Float(value) if value > 0.0));
 
     d.ok("ui.click", json!({"id": "graphics.animation.clear"}));
     d.frames(4);

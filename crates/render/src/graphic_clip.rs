@@ -419,6 +419,9 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         return None;
     }
     let s = xform_scale(m).max(1e-6);
+    let layer_blur = if spec.blur.is_finite() { spec.blur.clamp(0.0, 1000.0) } else { 0.0 };
+    let blur_sigma = layer_blur * s;
+    let blur_pad = if layer_blur > 0.0 { layer_blur * 2.5 } else { 0.0 };
     let ap = &spec.appearance;
     let text = match &spec.content {
         LayerContent::Text(t) => {
@@ -454,19 +457,19 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         })
         .fold(0.0f32, f32::max);
     let overhang = text.as_ref().map_or(0.0, |l| l.glyphs.iter().map(|g| g.size).fold(0.0f32, f32::max) * 0.35);
-    let mut bb = bbox_of(m, lb, overhang + stroke_out + 2.0 / s);
+    let mut bb = bbox_of(m, lb, overhang + stroke_out + 2.0 / s + blur_pad);
     if let Some((_, pad, _)) = ap.background {
-        bb = union(bb, bbox_of(m, lb, pad + 1.0 / s));
+        bb = union(bb, bbox_of(m, lb, pad + 1.0 / s + blur_pad));
     }
     let mut shadow_dev = (0.0f32, 0.0f32);
     if let Some(sh) = &ap.shadow {
         // the offset is in layer space, so it turns and scales with the layer
         shadow_dev = (m[0] * sh.offset.0 + m[2] * sh.offset.1, m[1] * sh.offset.0 + m[3] * sh.offset.1);
-        let grow = (sh.size + sh.blur) * s + 2.0;
+        let grow = (sh.size + sh.blur) * s + 2.0 + blur_sigma * 2.0;
         bb = union(bb, [bb[0] + shadow_dev.0 - grow, bb[1] + shadow_dev.1 - grow, bb[2] + shadow_dev.0 + grow, bb[3] + shadow_dev.1 + grow]);
     }
     // clip to the canvas, keeping enough margin for blur to read content just outside it
-    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0);
+    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0) + blur_sigma * 2.0;
     let x0 = bb[0].floor().max(-margin) as i32;
     let y0 = bb[1].floor().max(-margin) as i32;
     let x1 = bb[2].ceil().min(cw as f32 + margin) as i32;
@@ -551,11 +554,16 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     if op < 1.0 {
         px.iter_mut().for_each(|v| *v *= op);
     }
+    if layer_blur > 0.0 && blur_sigma > 0.3 {
+        let mut img = Image { w, h, px };
+        crate::effects::gaussian(&mut img, blur_sigma, blur_sigma, false);
+        px = img.px;
+    }
     if let Some(reveal) = spec.reveal
         && reveal.progress < 1.0
         && let Some(inv) = invert_xform(m)
     {
-        let mut pad = stroke_out;
+        let mut pad = stroke_out + blur_pad;
         if let Some((_, bg_pad, _)) = ap.background {
             pad = pad.max(bg_pad);
         }

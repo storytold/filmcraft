@@ -1153,6 +1153,192 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         ];
         v.push(t);
     }
+    // Neon title: a glowing title with a pulsating halo and a delayed subtitle.
+    {
+        let mut title = text(1, "Title", "NEON NIGHTS", (960.0, 540.0), 140.0, "Bold");
+        set(&mut title, "align", ParamValue::Choice(1));
+        set(&mut title, "tracking", ParamValue::Float(40.0));
+        set(&mut title, "fill_color", rgb(0xf0abfc));
+        set(&mut title, "stroke", ParamValue::Bool(true));
+        set(&mut title, "stroke_color", rgb(0xfdf4ff));
+        set(&mut title, "stroke_width", ParamValue::Float(4.0));
+        set(&mut title, "shadow", ParamValue::Bool(true));
+        set(&mut title, "shadow_color", rgb(0xd946ef));
+        set(&mut title, "shadow_angle", ParamValue::Float(0.0));
+        set(&mut title, "shadow_distance", ParamValue::Float(0.0));
+        set(&mut title, "shadow_size", ParamValue::Float(4.0));
+        set(&mut title, "shadow_blur", ParamValue::Float(34.0));
+        set(&mut title, "shadow_opacity", ParamValue::Float(70.0));
+        key_animation(&mut title, "opacity", &[(0.05, ParamValue::Float(0.0)), (0.55, ParamValue::Float(100.0))], true);
+        key_animation(&mut title, "scale", &[(0.05, ParamValue::Float(94.0)), (0.60, ParamValue::Float(100.0))], true);
+        key_animation(&mut title, "position", &[(0.05, ParamValue::Vec2(Vec2::new(960.0, 560.0))), (0.60, ParamValue::Vec2(Vec2::new(960.0, 540.0)))], true);
+        let pulse = [0.0, 0.6, 1.2, 1.8, 2.4, 3.0, 3.6, 4.2, 4.8, 5.0];
+        let blur_keys: Vec<(f64, ParamValue)> = pulse
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                (
+                    t,
+                    ParamValue::Float(if i % 2 == 0 {
+                        34.0
+                    } else if i % 4 == 1 {
+                        66.0
+                    } else {
+                        60.0
+                    }),
+                )
+            })
+            .collect();
+        let opacity_keys: Vec<(f64, ParamValue)> =
+            pulse.iter().enumerate().map(|(i, &t)| (t, ParamValue::Float(if i % 2 == 0 { 70.0 } else { 100.0 }))).collect();
+        key_animation(&mut title, "shadow_blur", &blur_keys, false);
+        key_animation(&mut title, "shadow_opacity", &opacity_keys, false);
+        let mut sub = text(2, "Subtitle", "OPENING NIGHT", (960.0, 650.0), 40.0, "Bold");
+        set(&mut sub, "align", ParamValue::Choice(1));
+        set(&mut sub, "tracking", ParamValue::Float(300.0));
+        set(&mut sub, "fill_color", rgb(0xf5d0fe));
+        set(&mut sub, "shadow", ParamValue::Bool(true));
+        set(&mut sub, "shadow_color", rgb(0xc084fc));
+        set(&mut sub, "shadow_angle", ParamValue::Float(0.0));
+        set(&mut sub, "shadow_distance", ParamValue::Float(0.0));
+        set(&mut sub, "shadow_size", ParamValue::Float(0.0));
+        set(&mut sub, "shadow_blur", ParamValue::Float(20.0));
+        set(&mut sub, "shadow_opacity", ParamValue::Float(60.0));
+        key_animation(&mut sub, "opacity", &[(0.35, ParamValue::Float(0.0)), (0.90, ParamValue::Float(100.0))], true);
+        key_animation(&mut sub, "position", &[(0.35, ParamValue::Vec2(Vec2::new(960.0, 662.0))), (0.90, ParamValue::Vec2(Vec2::new(960.0, 650.0)))], true);
+        let mut neon = builtin(
+            "title-neon",
+            "Title – Neon",
+            "Titles",
+            "A neon title with a pulsating halo and a delayed subtitle.",
+            5,
+            vec![title, sub],
+            vec![
+                grouped(with_default(ctl("title", "Title", 1, "text"), json!("NEON NIGHTS")), "Text"),
+                grouped(with_default(ctl("subtitle", "Subtitle", 2, "text"), json!("OPENING NIGHT")), "Text"),
+                grouped(with_default(ctl("font", "Font", 1, "font"), json!({"family": "Inter", "style": "Bold"})), "Text"),
+                grouped(with_default(slider("title_size", "Title Size", 1, "size", 60.0, 240.0), json!(140)), "Text"),
+                grouped(with_default(ctl("title_color", "Title Color", 1, "fill_color"), json!("#f0abfc")), "Colors"),
+                grouped(with_default(ctl("glow_color", "Glow Color", 1, "shadow_color"), json!("#d946ef")), "Colors"),
+                grouped(with_default(ctl("subtitle_color", "Subtitle Color", 2, "fill_color"), json!("#f5d0fe")), "Colors"),
+                grouped(with_default(ctl("subtitle_glow_color", "Subtitle Glow Color", 2, "shadow_color"), json!("#c084fc")), "Colors"),
+            ],
+        );
+        neon.presets = vec![
+            preset(
+                "magenta",
+                "Magenta",
+                &[
+                    ("title_color", json!("#f0abfc")),
+                    ("glow_color", json!("#d946ef")),
+                    ("subtitle_color", json!("#f5d0fe")),
+                    ("subtitle_glow_color", json!("#c084fc")),
+                ],
+            ),
+            preset(
+                "cyan",
+                "Cyan",
+                &[
+                    ("title_color", json!("#67e8f9")),
+                    ("glow_color", json!("#22d3ee")),
+                    ("subtitle_color", json!("#cffafe")),
+                    ("subtitle_glow_color", json!("#38bdf8")),
+                ],
+            ),
+            preset(
+                "amber",
+                "Amber",
+                &[
+                    ("title_color", json!("#fde68a")),
+                    ("glow_color", json!("#f59e0b")),
+                    ("subtitle_color", json!("#fef3c7")),
+                    ("subtitle_glow_color", json!("#fbbf24")),
+                ],
+            ),
+        ];
+        v.push(neon);
+    }
+    // Title over a blurred backdrop that drifts, breathes and sharpens into focus.
+    {
+        let mut backdrop = shape(1, "Backdrop", 0, (960.0, 560.0), (1180.0, 380.0), 0x1e293b);
+        set(&mut backdrop, "corner_radius", ParamValue::Float(48.0));
+        set(&mut backdrop, "opacity", ParamValue::Float(85.0));
+        set(&mut backdrop, "blur", ParamValue::Float(24.0));
+        key_animation(&mut backdrop, "opacity", &[(0.0, ParamValue::Float(0.0)), (0.7, ParamValue::Float(85.0))], true);
+        key_animation(
+            &mut backdrop,
+            "scale",
+            &[
+                (0.0, ParamValue::Float(92.0)),
+                (0.8, ParamValue::Float(100.0)),
+                (2.5, ParamValue::Float(105.0)),
+                (4.2, ParamValue::Float(100.0)),
+                (5.0, ParamValue::Float(100.0)),
+            ],
+            true,
+        );
+        key_animation(
+            &mut backdrop,
+            "blur",
+            &[
+                (0.0, ParamValue::Float(40.0)),
+                (0.8, ParamValue::Float(24.0)),
+                (2.5, ParamValue::Float(48.0)),
+                (4.2, ParamValue::Float(26.0)),
+                (5.0, ParamValue::Float(32.0)),
+            ],
+            true,
+        );
+        key_animation(
+            &mut backdrop,
+            "position",
+            &[
+                (0.0, ParamValue::Vec2(Vec2::new(960.0, 580.0))),
+                (0.8, ParamValue::Vec2(Vec2::new(960.0, 560.0))),
+                (2.5, ParamValue::Vec2(Vec2::new(960.0, 552.0))),
+                (4.2, ParamValue::Vec2(Vec2::new(960.0, 562.0))),
+                (5.0, ParamValue::Vec2(Vec2::new(960.0, 560.0))),
+            ],
+            true,
+        );
+        let mut title = text(2, "Title", "CHAPTER TWO", (960.0, 545.0), 96.0, "Bold");
+        set(&mut title, "align", ParamValue::Choice(1));
+        set(&mut title, "tracking", ParamValue::Float(80.0));
+        set(&mut title, "fill_color", rgb(0xffffff));
+        key_animation(&mut title, "opacity", &[(0.25, ParamValue::Float(0.0)), (1.0, ParamValue::Float(100.0))], true);
+        key_animation(&mut title, "scale", &[(0.25, ParamValue::Float(92.0)), (1.0, ParamValue::Float(100.0))], true);
+        key_animation(&mut title, "blur", &[(0.25, ParamValue::Float(16.0)), (1.0, ParamValue::Float(0.0))], true);
+        key_animation(&mut title, "position", &[(0.25, ParamValue::Vec2(Vec2::new(960.0, 565.0))), (1.0, ParamValue::Vec2(Vec2::new(960.0, 545.0)))], true);
+        let mut sub = text(3, "Subtitle", "the story continues", (960.0, 635.0), 40.0, "Italic");
+        set(&mut sub, "align", ParamValue::Choice(1));
+        set(&mut sub, "fill_color", rgb(0xcbd5e1));
+        key_animation(&mut sub, "opacity", &[(0.6, ParamValue::Float(0.0)), (1.25, ParamValue::Float(100.0))], true);
+        key_animation(&mut sub, "position", &[(0.6, ParamValue::Vec2(Vec2::new(960.0, 648.0))), (1.25, ParamValue::Vec2(Vec2::new(960.0, 635.0)))], true);
+        let mut t = builtin(
+            "title-blur-backdrop",
+            "Title – Blur Backdrop",
+            "Titles",
+            "A blurred, slowly breathing backdrop behind a title that sharpens into focus.",
+            5,
+            vec![backdrop, title, sub],
+            vec![
+                grouped(with_default(ctl("title", "Title", 2, "text"), json!("CHAPTER TWO")), "Text"),
+                grouped(with_default(ctl("subtitle", "Subtitle", 3, "text"), json!("the story continues")), "Text"),
+                grouped(with_default(ctl("font", "Font", 2, "font"), json!({"family": "Inter", "style": "Bold"})), "Text"),
+                grouped(with_default(slider("title_size", "Title Size", 2, "size", 40.0, 200.0), json!(96)), "Text"),
+                grouped(with_default(slider("subtitle_size", "Subtitle Size", 3, "size", 20.0, 80.0), json!(40)), "Text"),
+                grouped(with_default(ctl("title_color", "Title Color", 2, "fill_color"), json!("#ffffff")), "Colors"),
+                grouped(with_default(ctl("subtitle_color", "Subtitle Color", 3, "fill_color"), json!("#cbd5e1")), "Colors"),
+                grouped(with_default(ctl("backdrop_color", "Backdrop Color", 1, "fill_color"), json!("#1e293b")), "Colors"),
+            ],
+        );
+        t.presets = vec![
+            preset("midnight", "Midnight", &[("backdrop_color", json!("#111827")), ("title_color", json!("#f8fafc")), ("subtitle_color", json!("#cbd5e1"))]),
+            preset("ocean", "Ocean", &[("backdrop_color", json!("#0c4a6e")), ("title_color", json!("#f0f9ff")), ("subtitle_color", json!("#e0f2fe"))]),
+            preset("forest", "Forest", &[("backdrop_color", json!("#14532d")), ("title_color", json!("#f0fdf4")), ("subtitle_color", json!("#dcfce7"))]),
+        ];
+        v.push(t);
+    }
     v
 }
 
@@ -1209,9 +1395,32 @@ mod tests {
     }
 
     #[test]
+    fn neon_and_blur_backdrop_builtins_animate_glow_and_blur() {
+        let all = builtin_templates();
+        let neon = all.iter().find(|t| t.id == "builtin:title-neon").expect("neon title");
+        let title = neon.layers.iter().find(|l| matches!(l.params.get("name").map(|p| &p.value), Some(ParamValue::Text(name)) if name == "Title")).unwrap();
+        assert_eq!(title.params["shadow"].value, ParamValue::Bool(true));
+        assert_eq!(title.params["stroke"].value, ParamValue::Bool(true));
+        assert!(title.params["shadow_blur"].is_animated());
+        assert!(title.params["shadow_opacity"].is_animated());
+        let backdrop = all.iter().find(|t| t.id == "builtin:title-blur-backdrop").expect("blur backdrop title");
+        let bg = backdrop.layers.iter().find(|l| matches!(l.params.get("name").map(|p| &p.value), Some(ParamValue::Text(name)) if name == "Backdrop")).unwrap();
+        assert!(bg.params["blur"].is_animated());
+        assert!(matches!(bg.params["blur"].value_at(Tick(TICKS_PER_SECOND)), ParamValue::Float(v) if v > 20.0));
+        assert!(bg.params["scale"].is_animated());
+    }
+
+    #[test]
     fn animated_builtins_carry_entrance_keyframes() {
         let all = builtin_templates();
-        for id in ["builtin:lower-third-reveal", "builtin:title-reveal", "builtin:callout-pop", "builtin:counter-count-up"] {
+        for id in [
+            "builtin:lower-third-reveal",
+            "builtin:title-reveal",
+            "builtin:callout-pop",
+            "builtin:counter-count-up",
+            "builtin:title-neon",
+            "builtin:title-blur-backdrop",
+        ] {
             let t = all.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id} is built in"));
             assert!(t.layers.iter().any(|layer| layer.params.values().any(|param| param.is_animated())), "{id} animates at least one layer");
             assert!(

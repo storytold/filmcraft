@@ -138,6 +138,36 @@ pub const PRESETS: &[AnimationPreset] = &[
         default_direction: None,
     },
     AnimationPreset {
+        id: "neon-pulse",
+        name: "Neon Pulse",
+        description: "Add a neon stroke and glow to the layer and pulse the halo.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.4,
+        needs_direction: false,
+        text_only: false,
+        default_direction: None,
+    },
+    AnimationPreset {
+        id: "zoom-blur-in",
+        name: "Zoom Blur In",
+        description: "Zoom the layer in while its blur clears.",
+        placement: AnimationPlacement::Start,
+        default_duration: 0.8,
+        needs_direction: false,
+        text_only: false,
+        default_direction: None,
+    },
+    AnimationPreset {
+        id: "glitch",
+        name: "Glitch",
+        description: "Jitter the layer sideways and flicker its opacity like a brief signal glitch.",
+        placement: AnimationPlacement::Start,
+        default_duration: 0.6,
+        needs_direction: false,
+        text_only: false,
+        default_direction: None,
+    },
+    AnimationPreset {
         id: "mask-reveal",
         name: "Mask Reveal",
         description: "Wipe the layer in from the chosen side with its own reveal mask.",
@@ -329,6 +359,12 @@ fn word_prefixes(text: &str) -> Vec<String> {
     out
 }
 
+fn lighten_color(base: [f32; 4], amount: f32) -> [f32; 4] {
+    let t = amount.clamp(0.0, 1.0);
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    [mix(base[0], 1.0), mix(base[1], 1.0), mix(base[2], 1.0), base[3]]
+}
+
 fn sheen_color(base: [f32; 4]) -> [f32; 4] {
     // Warm-white highlight: visible on dark fills and as a gentle warm tint on white fills.
     const LIGHT: [f32; 3] = [1.0, 0.92, 0.65];
@@ -435,7 +471,8 @@ struct BuildTiming {
 fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32), timing: BuildTiming, cmd: &str) -> Result<Vec<BuiltProperty>> {
     let BuildTiming { start, duration, duration_frames, direction, easing } = timing;
     let mut out: Vec<BuiltProperty> = Vec::new();
-    let opacity = ParamValue::Float(base_float(e, "opacity", 100.0));
+    let opacity_value = base_float(e, "opacity", 100.0);
+    let opacity = ParamValue::Float(opacity_value);
     let scale = base_float(e, "scale", 100.0);
     let rotation = base_float(e, "rotation", 0.0);
     let position = base_position(e, frame);
@@ -561,6 +598,64 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
         "mask-reveal" => {
             push("reveal", ParamValue::Float(100.0), timed_keys(start, duration, &[(0.0, ParamValue::Float(0.0)), (1.0, ParamValue::Float(100.0))]), true);
         }
+        "neon-pulse" => {
+            push(
+                "shadow_blur",
+                ParamValue::Float(24.0),
+                timed_keys(start, duration, &[(0.0, ParamValue::Float(24.0)), (0.5, ParamValue::Float(58.0)), (1.0, ParamValue::Float(24.0))]),
+                true,
+            );
+            push(
+                "shadow_opacity",
+                ParamValue::Float(65.0),
+                timed_keys(start, duration, &[(0.0, ParamValue::Float(65.0)), (0.5, ParamValue::Float(100.0)), (1.0, ParamValue::Float(65.0))]),
+                true,
+            );
+        }
+        "zoom-blur-in" => {
+            let blur = base_float(e, "blur", 0.0);
+            push(
+                "blur",
+                ParamValue::Float(blur),
+                timed_keys(start, duration, &[(0.0, ParamValue::Float((blur + 28.0).min(1000.0))), (1.0, ParamValue::Float(blur))]),
+                true,
+            );
+            push(
+                "scale",
+                ParamValue::Float(scale),
+                timed_keys(start, duration, &[(0.0, ParamValue::Float(scale * 1.18)), (1.0, ParamValue::Float(scale))]),
+                true,
+            );
+            push("opacity", opacity.clone(), timed_keys(start, duration, &[(0.0, ParamValue::Float(0.0)), (1.0, opacity)]), true);
+        }
+        "glitch" => {
+            let amplitude = (frame.0 as f64 * 0.012).max(1.0);
+            let pattern = [
+                (0.0, 1.0, 0.30),
+                (0.08, -0.65, 0.9),
+                (0.16, 0.85, 0.45),
+                (0.24, -0.5, 1.0),
+                (0.32, 0.35, 0.65),
+                (0.40, -0.18, 1.0),
+                (0.48, 0.0, 1.0),
+                (1.0, 0.0, 1.0),
+            ];
+            let hold = |points: Vec<(f64, ParamValue)>| -> Vec<Keyframe> {
+                timed_keys(start, duration, &points)
+                    .into_iter()
+                    .map(|mut key| {
+                        key.interp = Interpolation::Hold;
+                        key
+                    })
+                    .collect()
+            };
+            let position_keys: Vec<(f64, ParamValue)> =
+                pattern.iter().map(|&(fraction, dx, _)| (fraction, ParamValue::Vec2(Vec2::new(position.x + dx * amplitude, position.y)))).collect();
+            let opacity_keys: Vec<(f64, ParamValue)> =
+                pattern.iter().map(|&(fraction, _, multiplier)| (fraction, ParamValue::Float(opacity_value * multiplier))).collect();
+            push("position", ParamValue::Vec2(position), hold(position_keys), false);
+            push("opacity", opacity.clone(), hold(opacity_keys), false);
+        }
         "shake" => {
             let amplitude = (frame.0.min(frame.1) as f64 * 0.025).max(1.0);
             let pattern = [
@@ -678,6 +773,25 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
                 ("gradient_start", ParamValue::Color(fill_color)),
                 ("gradient_end", ParamValue::Color(highlight_color)),
                 ("gradient_angle", ParamValue::Float(15.0)),
+            ] {
+                let param = param_mut(e, id).ok_or_else(|| bad(cmd, format!("the layer has no `{id}` property")))?;
+                param.value = value;
+                param.keyframes.clear();
+            }
+        }
+        if preset.id == "neon-pulse" {
+            let stroke_width = if e.effect == TEXT_LAYER { (base_float(e, "size", 100.0) * 0.03).clamp(2.0, 10.0) } else { 4.0 };
+            for (id, value) in [
+                ("stroke", ParamValue::Bool(true)),
+                ("stroke_color", ParamValue::Color(lighten_color(fill_color, 0.5))),
+                ("stroke_width", ParamValue::Float(stroke_width)),
+                ("shadow", ParamValue::Bool(true)),
+                ("shadow_color", ParamValue::Color(fill_color)),
+                ("shadow_angle", ParamValue::Float(0.0)),
+                ("shadow_distance", ParamValue::Float(0.0)),
+                ("shadow_size", ParamValue::Float(0.0)),
+                ("shadow_opacity", ParamValue::Float(65.0)),
+                ("shadow_blur", ParamValue::Float(24.0)),
             ] {
                 let param = param_mut(e, id).ok_or_else(|| bad(cmd, format!("the layer has no `{id}` property")))?;
                 param.value = value;
@@ -818,6 +932,9 @@ mod tests {
             "typewriter",
             "word-reveal",
             "light-sweep",
+            "neon-pulse",
+            "zoom-blur-in",
+            "glitch",
             "mask-reveal",
             "tracking-in",
             "shake",
@@ -932,6 +1049,60 @@ mod tests {
         assert!(matches!(offset.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(0.5)), ParamValue::Float(v) if (v + 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(1.0)), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn neon_pulse_preset_styles_the_layer_and_pulses_the_halo() {
+        let mut s = demo("ga-neon");
+        let clip = text_clip(&mut s, "Neon");
+        let rate = frame_rate(&s);
+        let one = rate.tick_of(((1.0 * rate.as_f64()).round() as i64).max(1));
+        let glow = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "neon-pulse", "duration": 1.0, "easing": "linear"})).unwrap();
+        assert_eq!(glow["properties"]["shadow_blur"], json!(3), "{glow}");
+        assert_eq!(glow["properties"]["shadow_opacity"], json!(3), "{glow}");
+        let e = layer(&s, clip, 0);
+        assert_eq!(e.params["stroke"].value, ParamValue::Bool(true));
+        assert_eq!(e.params["shadow"].value, ParamValue::Bool(true));
+        assert_eq!(e.params["shadow_color"].value, e.params["fill_color"].value, "the halo uses the layer's fill colour");
+        assert_eq!(e.params["shadow_distance"].value, ParamValue::Float(0.0));
+        let blur = e.params["shadow_blur"].clone();
+        assert!(matches!(blur.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 24.0).abs() < 1e-6));
+        assert!(matches!(blur.value_at(Tick(one.0 / 2)), ParamValue::Float(v) if (v - 58.0).abs() < 1e-6));
+        assert!(matches!(blur.value_at(one), ParamValue::Float(v) if (v - 24.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn zoom_blur_in_preset_clears_blur_while_zooming() {
+        let mut s = demo("ga-zoom-blur");
+        let clip = text_clip(&mut s, "Zoom");
+        let rate = frame_rate(&s);
+        let one = rate.tick_of(((1.0 * rate.as_f64()).round() as i64).max(1));
+        let zoom = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "zoom-blur-in", "duration": 1.0, "easing": "linear"})).unwrap();
+        assert_eq!(zoom["properties"]["blur"], json!(2), "{zoom}");
+        let e = layer(&s, clip, 0);
+        let blur = e.params["blur"].clone();
+        assert!(matches!(blur.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 28.0).abs() < 1e-6));
+        assert!(matches!(blur.value_at(one), ParamValue::Float(v) if v.abs() < 1e-6));
+        assert!(matches!(e.params["scale"].value_at(Tick::ZERO), ParamValue::Float(v) if (v - 118.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn glitch_preset_jitters_position_and_flickers_opacity_with_hold_keys() {
+        let mut s = demo("ga-glitch");
+        let clip = text_clip(&mut s, "Glitch");
+        let rate = frame_rate(&s);
+        let one = rate.tick_of(((1.0 * rate.as_f64()).round() as i64).max(1));
+        let glitch = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "glitch", "duration": 1.0})).unwrap();
+        assert_eq!(glitch["properties"]["position"], json!(8), "{glitch}");
+        let e = layer(&s, clip, 0);
+        let position = e.params["position"].clone();
+        assert!(position.keyframes.iter().all(|key| key.interp == Interpolation::Hold), "glitch jumps in Hold steps");
+        assert!(matches!(position.value_at(Tick::ZERO), ParamValue::Vec2(p) if p.x > 500.0 && p.y == 500.0));
+        assert!(matches!(position.value_at(one), ParamValue::Vec2(p) if (p.x - 500.0).abs() < 1e-6 && (p.y - 500.0).abs() < 1e-6));
+        let opacity = e.params["opacity"].clone();
+        assert!(opacity.keyframes.iter().all(|key| key.interp == Interpolation::Hold));
+        assert!(matches!(opacity.value_at(Tick::ZERO), ParamValue::Float(v) if v < 100.0));
+        assert!(matches!(opacity.value_at(one), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
     }
 
     #[test]
