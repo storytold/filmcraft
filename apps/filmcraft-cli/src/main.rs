@@ -593,6 +593,8 @@ async fn cli_export(a: &Args) {
     let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
     let mut p = json!({"path": out, "wait": true});
     let settings = a.opt("--settings").map(|js| serde_json::from_str::<Value>(js).unwrap_or_else(|e| usage(format!("--settings: {e}"))));
+    // said once the export has run: a refused one used no format
+    let mut note = None;
     match (a.opt("--preset"), a.opt("--format")) {
         (Some(preset), f) => {
             p["preset"] = json!(preset);
@@ -603,11 +605,7 @@ async fn cli_export(a: &Args) {
         (None, Some(f)) => p["format"] = json!(f),
         // a format in `--settings` is the format: one guessed from the name would replace it
         (None, None) => match settings.as_ref().and_then(|s| s.get("format")).and_then(Value::as_str) {
-            Some(format) => {
-                if let Some(note) = format_note(format, out) {
-                    diag(format_args!("{note}"));
-                }
-            }
+            Some(format) => note = format_note(format, out),
             None => p["format"] = json!(format_for(out).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"))),
         },
     }
@@ -643,6 +641,9 @@ async fn cli_export(a: &Args) {
     };
     match r {
         Ok(v) => {
+            if let Some(note) = note {
+                diag(format_args!("{note}"));
+            }
             print(a, &v);
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {

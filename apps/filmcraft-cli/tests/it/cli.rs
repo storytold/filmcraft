@@ -620,6 +620,12 @@ fn settings_format_wins_over_extension() {
     let (_, said) = export("agree.flac.wav", &["--settings", r#"{"format":"wav"}"#]);
     assert!(!said.contains(note), "nothing disagrees: {said}");
 
+    // an export the settings make fail says nothing about a format it never used
+    let out = dir.join("bad.mov");
+    let o = cli(&["--demo", "export", out.to_str().unwrap(), "--settings", r#"{"format":"h264","unknown":true}"#]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && !said.contains(note), "{said}");
+
     let (file, said) = export("asked.wav", &["--format", "wav", "--settings", r#"{"format":"flac"}"#]);
     assert!(file.starts_with(b"RIFF"), "--format wins over --settings, as before");
     assert!(!said.contains(note), "{said}");
