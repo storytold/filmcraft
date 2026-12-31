@@ -23,6 +23,35 @@ bucket. The assets carry a content
 hash in their URL (`index.html` loads them with `?v=<build hash>`), so they can be cached
 forever. Only `index.html` needs revalidation.
 
+## Fonts
+
+To add fonts for titles and captions, put the files and their licences under `fonts/` beside
+`index.html`. Add an optional UTF-8 `fonts/manifest.txt` in the
+[craft-fonts](https://github.com/storytold/craft-fonts) format. Each face takes one line,
+with spaces around the vertical bars.
+
+```text
+# family | style | file | scripts | licence | licence file | sha256 | source
+Vazirmatn | Regular | fonts/Vazirmatn-Regular.ttf | Arab,Latn | OFL-1.1 | fonts/OFL.txt | REPLACE_WITH_SHA256 | https://github.com/rastikerdar/vazirmatn
+```
+
+Replace `REPLACE_WITH_SHA256` with the 64 hexadecimal digits from
+`shasum -a 256 fonts/Vazirmatn-Regular.ttf`. Use the family and style recorded in the font.
+Paths are relative to the app folder and must stay under `fonts/`. Use a `.ttf`, `.otf`, or
+`.ttc` file. For a collection, append the zero-based face index, such as `fonts/family.ttc#2`,
+and use the digest of the entire file on each row. List the scripts as comma-separated ISO
+15924 tags. For example, `Arab` covers Persian text.
+
+Reload the page. The font menus and `fonts.list` show the families as soon as the manifest
+loads. A title or caption requests a file when it uses the family or needs a missing glyph
+for a listed script. The browser checks the file using Subresource Integrity. The current
+fallback stays visible if the download or verification fails. A missing manifest keeps the
+usual fonts. No wasm rebuild is needed.
+
+The manifest is limited to 512 KiB and 512 faces. The app accepts 32 MiB per hosted file
+and keeps up to 96 MiB of hosted files per session. Serve the files from the same asset
+base as the wasm and allow CORS if the embedding page uses another origin.
+
 ## Required server settings
 
 - **MIME type:** serve `.wasm` as `application/wasm`. Browsers refuse to stream-compile it under

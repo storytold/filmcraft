@@ -250,7 +250,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) && pd.id == "font" =>
         {
             let mut shown = current.clone();
-            let output = FontPicker::new(label, Bind::bound(&mut shown), Catalog::global()).automation_key(text_key).show(ui);
+            let output = FontPicker::new(label, Bind::bound(&mut shown), Catalog::global())
+                .served(filmcraft_text::fonts::hosted::families())
+                .automation_key(text_key)
+                .show(ui);
             apply(app, target, pd.id, output.edit.events.map(|v| json!(v)), json!(current));
         }
         (ParamKind::Text, ParamValue::Text(current))

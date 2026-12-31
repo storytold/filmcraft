@@ -27,6 +27,9 @@ retries. Japanese is embedded in the wasm and Korean is served on demand under `
 neither takes this path. `apps/filmcraft-web/tests/smoke.mjs --language-fonts` checks the
 Chinese failure and retry flow in the browser.
 
+For additional title and caption fonts, a host can supply [an optional font manifest](../packaging/web/README.md#fonts)
+beside the deployed app. This works independently of the build-time interface fonts.
+
 `--serve` is a tiny localhost-only static server that sends `Cross-Origin-Opener-Policy` /
 `Cross-Origin-Embedder-Policy`, so the page is cross-origin isolated like a production deployment
 should be. Any static server works (`python3 -m http.server -d target/web/dist 8765`); it must

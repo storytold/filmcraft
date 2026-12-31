@@ -248,7 +248,8 @@ fn build_replace(ctx: &egui::Context, used: Vec<(String, String, usize)>) -> Hos
             Param::custom("to", tl!("With").to_string(), |ui, fields, context| {
                 let mut family = fields.text("to").unwrap_or(filmcraft_text::fonts::DEFAULT_FAMILY).to_owned();
                 let mut picker =
-                    craft::font_manager::picker::FontPicker::new(tl!("With").to_string(), Bind::bound(&mut family), craft::font_catalog::Catalog::global());
+                    craft::font_manager::picker::FontPicker::new(tl!("With").to_string(), Bind::bound(&mut family), craft::font_catalog::Catalog::global())
+                        .served(filmcraft_text::fonts::hosted::families());
                 if let Some(key) = context.part_key("to") {
                     picker = picker.automation_key(key);
                 }

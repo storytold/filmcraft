@@ -379,6 +379,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                             };
                             let row = Field::new(label.clone()).show(ui, |ui, _| {
                                 craft::font_manager::picker::FontPicker::new(label.clone(), Bind::bound(&mut value), craft::font_catalog::Catalog::global())
+                                    .served(filmcraft_text::fonts::hosted::families())
                                     .automation_key(id.clone())
                                     .show(ui)
                             });

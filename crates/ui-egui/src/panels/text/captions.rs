@@ -17,7 +17,11 @@ use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
 
 /// Shows the track font picker and returns a committed family.
 pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
-    FontPicker::new(tl!("Caption font"), Bind::given(font.to_owned()), Catalog::global()).automation_key("text.captions.style.font").show(ui).picked
+    FontPicker::new(tl!("Caption font"), Bind::given(font.to_owned()), Catalog::global())
+        .served(filmcraft_text::fonts::hosted::families())
+        .automation_key("text.captions.style.font")
+        .show(ui)
+        .picked
 }
 
 #[derive(Clone, Debug, PartialEq)]
