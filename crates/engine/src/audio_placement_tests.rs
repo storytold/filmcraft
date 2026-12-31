@@ -350,3 +350,41 @@ fn mxf_proxy_must_supply_every_channel_of_the_second_stream() {
     assert_eq!(std::path::Path::new(&path), original);
     assert_eq!(src.audio_stream(1, 0, 8, 48_000).unwrap().channels.len(), 2);
 }
+
+#[test]
+fn mxf_proxy_keeps_stereo_for_a_missing_mov_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("take.mov");
+    let proxy = dir.path().join("proxy.mxf");
+    crate::media_test_util::make_movie_at(&original, filmcraft_media::DemoScene::Aurora, 64, 32, FrameRate::FPS_25, 1, 0);
+    let (mut s, items, _) = crate::media_test_util::session_with(&[&original]);
+    assert_eq!(s.source(items[0]).unwrap().info().audio().unwrap().channels, 2);
+    mxf_pcm(&proxy, &[1, 1], 16);
+    s.execute("media.attachProxies", json!({"item":items[0].0, "path":proxy})).unwrap();
+    std::fs::remove_file(&original).unwrap();
+    s.media.set_use_proxies(true);
+    let (src, path) = s.source_and_audio_path(items[0]).unwrap();
+    assert_eq!(std::path::Path::new(&path), proxy);
+    let samples = src.audio(0, 8, 48_000).unwrap().channels;
+    assert_eq!(samples.len(), 2);
+    assert_eq!((samples[0][0], samples[1][0]), (0.25, -0.5));
+}
+
+#[test]
+fn mxf_relink_from_mov_must_keep_the_third_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("take.mov");
+    let replacement = dir.path().join("take.mxf");
+    crate::media_test_util::make_movie_at(&original, filmcraft_media::DemoScene::Aurora, 64, 32, FrameRate::FPS_25, 1, 0);
+    let (mut s, items, _) = crate::media_test_util::session_with(&[&original]);
+    // Model the stored metadata of a MOV with three mono sound tracks.
+    let info = &mut std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().info;
+    info.audio_streams[0].channels = 1;
+    info.audio_streams = vec![info.audio_streams[0].clone(); 3];
+    mxf_pcm(&replacement, &[1, 1], 16);
+    let mut params = json!({"item": items[0].0, "path": replacement, "match":{"extension":false, "clipId":false}});
+    let err = s.execute("media.relink", params.clone()).unwrap_err();
+    assert!(err.to_string().contains("audio channels differ"), "{err}");
+    params["force"] = json!(true);
+    s.execute("media.relink", params).unwrap();
+}

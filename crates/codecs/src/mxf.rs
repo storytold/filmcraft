@@ -653,7 +653,7 @@ impl MediaSource for MxfSource {
         // shortest track. A change of bit depth in a proxy does not change that mapping.
         let [old] = saved.audio_streams.as_slice() else { return };
         let streams = &mut self.info.audio_streams;
-        if !saved.container.starts_with("MXF ") || streams.len() < 2 || old.channels != streams.iter().map(|s| s.channels).sum::<u32>() {
+        if streams.len() < 2 || old.channels != streams.iter().map(|s| s.channels).sum::<u32>() {
             return;
         }
         streams.truncate(1);

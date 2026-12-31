@@ -298,7 +298,9 @@ pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 /// Apply the item's saved channel numbering before a fresh decoder is cached or wrapped.
 /// Both MXF openers return a newly allocated source owned by this call.
 pub(crate) fn with_saved_audio(mut src: SharedSource, saved: &MediaInfo) -> SharedSource {
-    if let Some(source) = Arc::get_mut(&mut src) {
+    if saved.container.starts_with("MXF ")
+        && let Some(source) = Arc::get_mut(&mut src)
+    {
         source.restore_audio_layout(saved);
     }
     src
@@ -1055,13 +1057,18 @@ impl MediaPool {
             return Some(s.clone());
         }
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
-            Ok(s) => {
-                let s = with_saved_audio(s, &m.info);
+            Ok(mut s) => {
+                // An MXF proxy used to supply one combined stream even for a MOV original.
+                // Keep that layout when possible, including when the original is missing.
+                let mxf_proxy = s.info().container.starts_with("MXF ");
+                if mxf_proxy && let Some(proxy) = Arc::get_mut(&mut s) {
+                    proxy.restore_audio_layout(&m.info);
+                }
                 // The proxy may have the right stream count but lack a channel the clip maps.
                 let streams = &s.info().audio_streams;
                 let required = &m.info.audio_streams;
                 let audio_from = if streams.len() < required.len()
-                    || (m.info.container.starts_with("MXF ") && streams.iter().zip(required).any(|(a, b)| a.channels != b.channels))
+                    || ((mxf_proxy || m.info.container.starts_with("MXF ")) && streams.iter().zip(required).any(|(a, b)| a.channels != b.channels))
                 {
                     log::warn!("proxy audio layout differs: {path}; audio from full-resolution media");
                     match &m.media {
