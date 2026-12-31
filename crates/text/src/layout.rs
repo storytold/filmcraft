@@ -477,7 +477,8 @@ fn paragraph(text: &str, base: usize, sty: &Styles, para: &ParagraphStyle) -> Ve
 
 /// Resolve each character's style, shaped form, face and bidi direction.
 fn classify_chars(text: &str, base: usize, sty: &Styles, bidi: &BidiInfo) -> Vec<CharInfo> {
-    text.char_indices()
+    let mut chars: Vec<CharInfo> = text
+        .char_indices()
         .map(|(b, c)| {
             let si = sty.at(base + b);
             let (sc, small) = match sty.list[si].caps {
@@ -490,7 +491,41 @@ fn classify_chars(text: &str, base: usize, sty: &Styles, bidi: &BidiInfo) -> Vec
             let face = if sc.is_whitespace() { pf } else { fonts::fallback_for(sc, pf) };
             CharInfo { byte: b, ch: c, shaped: sc, face, rtl: bidi.levels[b].is_rtl(), small, style: si }
         })
-        .collect()
+        .collect();
+    join_emoji_sequences(&mut chars);
+    chars
+}
+
+/// Lay an emoji sequence out in one face, for the font to combine it (#2528): variation selectors,
+/// joiners and modifiers belong to the character before them, and emoji joined by a ZWJ to the one
+/// before. The sequence takes a face that draws all of its visible characters; when none does,
+/// each visible one keeps its own face and the invisible ones go with the one before.
+fn join_emoji_sequences(chars: &mut [CharInfo]) {
+    let mut rest = chars;
+    while !rest.is_empty() {
+        let chars = std::mem::take(&mut rest);
+        let joined = chars.windows(2).take_while(|w| {
+            let [before, c] = w else { return false };
+            fonts::joins_previous(c.shaped) || (before.shaped == '\u{200D}' && fonts::is_emoji(c.shaped))
+        });
+        let len = 1 + joined.count();
+        let (seq, after) = chars.split_at_mut(len);
+        rest = after;
+        let Some(first) = seq.first().filter(|_| len > 1).map(|c| c.face) else { continue };
+        let visible: String = seq.iter().map(|c| c.shaped).filter(|c| !fonts::is_invisible_in_sequence(*c)).collect();
+        if let Some(face) = fonts::fallback_for_text(&visible, first) {
+            seq.iter_mut().for_each(|c| c.face = face);
+            continue;
+        }
+        let mut last = first;
+        for c in seq {
+            if fonts::is_invisible_in_sequence(c.shaped) {
+                c.face = last;
+            } else {
+                last = c.face;
+            }
+        }
+    }
 }
 
 /// Shape runs of equal (face, rtl, small, style) into items.

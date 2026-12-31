@@ -6,11 +6,14 @@
 //! [`resolve`] maps a family + style name (as stored in projects) to a face and the synthetic
 //! bold/italic needed when the family lacks that style. Unknown families fall back to Inter.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::DrawSettings;
+use skrifa::outline::pen::PathElement;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::sfnt::{FaceNames, read_faces, read_faces_bytes};
@@ -319,17 +322,40 @@ impl Face {
     pub fn has_char(&self, c: char) -> bool {
         self.glyph(c).is_some()
     }
-    /// Whether the face covers every character of `text`. Unlike [`Face::has_char`], a face whose
-    /// file is not loaded yet is read into a temporary buffer that is dropped afterwards, so
-    /// probing many system faces does not keep every font file in memory.
-    pub fn covers_text(&self, text: &str) -> bool {
+    /// `f` on the parsed font. A face whose file is not loaded yet is read into a temporary buffer
+    /// that is dropped afterwards, so probing many system faces does not keep every font file in
+    /// memory.
+    fn probe<R>(&self, f: impl FnOnce(&FontRef<'_>) -> R) -> Option<R> {
         if let (FaceData::File(p), None) = (&self.info.data, self.bytes.get()) {
-            let Ok(data) = std::fs::read(p) else { return false };
-            let Ok(font) = FontRef::from_index(&data, self.info.index) else { return false };
-            let charmap = font.charmap();
-            return text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0));
+            let data = std::fs::read(p).ok()?;
+            return FontRef::from_index(&data, self.info.index).ok().map(|font| f(&font));
         }
-        text.chars().all(|c| self.has_char(c))
+        self.font().map(|font| f(&font))
+    }
+    /// Whether the face covers every character of `text`. Unlike [`Face::has_char`], it does not
+    /// load the face's file for good.
+    pub fn covers_text(&self, text: &str) -> bool {
+        self.probe(|font| {
+            let charmap = font.charmap();
+            text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0))
+        })
+        .unwrap_or(false)
+    }
+    /// Whether the face covers `text` and has an outline for each character of it but whitespace.
+    /// Colour emoji fonts map emoji, and the digits of keycaps, to glyphs whose outlines are empty
+    /// (the picture is in `COLR`, `sbix` or `CBDT`, which the rasteriser does not draw): covered,
+    /// yet nothing would show. Like [`Face::covers_text`], it does not load the face's file for good.
+    pub fn draws_text(&self, text: &str) -> bool {
+        self.probe(|font| {
+            let (charmap, outlines) = (font.charmap(), font.outline_glyphs());
+            let has_outline = |g| {
+                let mut path: Vec<PathElement> = Vec::new();
+                let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+                outlines.get(g).is_some_and(|glyph| glyph.draw(settings, &mut path).is_ok()) && !path.is_empty()
+            };
+            text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0 && (c.is_whitespace() || has_outline(g))))
+        })
+        .unwrap_or(false)
     }
     /// Height of the glyph's vertical origin above its baseline, in pixels.
     /// OpenType VORG takes precedence; TrueType uses the ink top plus vmtx's top bearing.
@@ -705,16 +731,19 @@ fn is_serif(family: &str) -> bool {
 }
 
 /// A face that covers `c`, preferring `prefer`; bundled, craft-fonts and already-registered faces
-/// are searched, in that order.
+/// are searched, in that order. For an emoji the face must also have an outline for it
+/// ([`Face::draws_text`]), and the system's emoji fonts are asked last (#2528).
 pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
     let p = face(prefer);
-    if p.has_char(c) || c.is_control() {
+    let emoji = is_emoji(c).then(|| c.to_string());
+    let has = |f: &Face| f.has_char(c) && emoji.as_ref().is_none_or(|text| f.draws_text(text));
+    if has(&p) || c.is_control() {
         return prefer;
     }
     let faces = all_faces();
     // prefer a face of the same italic-ness that is bundled (cheap), then anything loaded already
     for f in faces.iter().filter(|f| f.info.origin == "bundled") {
-        if f.has_char(c) {
+        if has(f) {
             return f.id;
         }
     }
@@ -723,19 +752,79 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
     let mut craft: Vec<&Arc<Face>> = faces.iter().filter(|f| f.info.origin == CRAFT_ORIGIN).collect();
     craft.sort_by_key(|f| (is_serif(&f.info.family) != serif, f.info.italic != p.info.italic, f.info.weight.abs_diff(p.info.weight)));
     for f in craft {
-        if f.has_char(c) {
+        if has(f) {
             return f.id;
         }
     }
     for f in faces.iter().filter(|f| f.info.origin != "bundled" && f.bytes.get().is_some()) {
-        if f.has_char(c) {
+        if has(f) {
             return f.id;
         }
+    }
+    if let Some(id) = emoji.and_then(|text| system_emoji_face(&text)) {
+        return id;
     }
     if let Some(hook) = missing_char_hook().get() {
         hook(c);
     }
     prefer
+}
+
+/// One face that draws every character of `text` (an emoji sequence without its invisible
+/// selectors and joiners), so the sequence is shaped as one: `prefer` when it does, else a loaded
+/// face, else a system emoji face; None when no face draws all of it.
+pub fn fallback_for_text(text: &str, prefer: FaceId) -> Option<FaceId> {
+    if face(prefer).draws_text(text) {
+        return Some(prefer);
+    }
+    let loaded = |f: &&Arc<Face>| !matches!(f.info.data, FaceData::File(_)) || f.bytes.get().is_some();
+    all_faces().iter().filter(loaded).find(|f| f.draws_text(text)).map(|f| f.id).or_else(|| system_emoji_face(text))
+}
+
+/// The invisible characters of an emoji sequence (variation selectors, the joiner, tags): they
+/// need no glyph of their own, so a face is not asked to draw them.
+pub fn is_invisible_in_sequence(c: char) -> bool {
+    matches!(u32::from(c), 0xFE00..=0xFE0F | 0x200D | 0xE0020..=0xE007F)
+}
+
+/// Whether `c` is a pictograph that an emoji font draws (#2528): the emoji blocks, the symbols and
+/// arrows emoji fonts carry, and regional indicators (flags).
+pub fn is_emoji(c: char) -> bool {
+    matches!(u32::from(c), 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2300..=0x23FF | 0x2B00..=0x2BFF | 0x2190..=0x21FF)
+}
+
+/// A character that belongs to the emoji (or letter) before it rather than having a face of its
+/// own: the invisible ones, skin tone modifiers and the keycap mark. Laid out in the previous
+/// character's face, so a sequence stays one run for the font to combine.
+pub fn joins_previous(c: char) -> bool {
+    is_invisible_in_sequence(c) || matches!(u32::from(c), 0x1F3FB..=0x1F3FF | 0x20E3)
+}
+
+/// A system emoji face (Segoe UI Emoji, Noto Emoji) that draws `text`. A document using only
+/// bundled families never had the system folders scanned, so they are scanned here if need be. The
+/// answer is kept per text while the list of faces stays the same, since probing reads the files.
+fn system_emoji_face(text: &str) -> Option<FaceId> {
+    static SEEN: OnceLock<Mutex<HashMap<String, (usize, Option<FaceId>)>>> = OnceLock::new();
+    scan_system();
+    let faces = all_faces();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some((_, found)) = seen.lock().unwrap_or_else(PoisonError::into_inner).get(text).filter(|(n, _)| *n == faces.len()) {
+        return *found;
+    }
+    let found = pick_emoji_face(&faces, text);
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    if seen.len() > 4096 {
+        seen.clear();
+    }
+    seen.insert(text.to_string(), (faces.len(), found));
+    found
+}
+
+/// The first face of an emoji family that draws `text`, a loaded one before one on disk.
+fn pick_emoji_face(faces: &[Arc<Face>], text: &str) -> Option<FaceId> {
+    let mut emoji: Vec<&Arc<Face>> = faces.iter().filter(|f| f.info.family.to_ascii_lowercase().contains("emoji")).collect();
+    emoji.sort_by_key(|f| f.bytes.get().is_none());
+    emoji.into_iter().find(|f| f.draws_text(text)).map(|f| f.id)
 }
 
 /// Whether `bytes` is a font file that maps every character of `sample` to a glyph. The web build
@@ -968,5 +1057,86 @@ mod tests {
         // The unchanged text produces a fresh Arc<Layout> instead of reusing the pre-registration entry.
         let second = crate::layout("नमस्ते दुनिया", &style, &para);
         assert!(!Arc::ptr_eq(&first, &second), "expected layout cache miss after font registration");
+    }
+
+    /// Inter with only the first character of each pair mapped, to the glyph Inter has for the
+    /// second: a space gives it an empty outline, as colour emoji fonts have. In character order.
+    fn inter_mapping(chars: &[(char, char)]) -> Vec<u8> {
+        let inter = FontRef::new(INTER_REGULAR).unwrap();
+        let count = u32::try_from(chars.len()).unwrap();
+        // one subtable at byte 12, for all of Unicode (platform 3, encoding 10), in format 12
+        let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        let groups = chars.iter().flat_map(|(c, glyph)| [u32::from(*c), u32::from(*c), inter.charmap().map(*glyph).unwrap().to_u32()]);
+        cmap.extend([16 + 12 * count, 0, count].into_iter().chain(groups).flat_map(u32::to_be_bytes));
+        let table = inter.table_directory.table_records().iter().position(|r| r.tag() == skrifa::Tag::new(b"cmap")).unwrap();
+        let mut font = INTER_REGULAR.to_vec();
+        font.resize(font.len().next_multiple_of(4), 0);
+        // the record's offset and length, after its tag and checksum
+        let place = [font.len(), cmap.len()].map(|n| u32::try_from(n).unwrap().to_be_bytes()).concat();
+        font[12 + 16 * table + 8..][..8].copy_from_slice(&place);
+        font.extend(cmap);
+        font
+    }
+
+    /// #2528: a character no loaded face draws goes to a system emoji face that has an outline for
+    /// it, probed without loading it; other families are not asked, and a colour font whose
+    /// outline is empty is passed over.
+    #[test]
+    fn emoji_fall_back_to_an_emoji_face_that_draws_them() {
+        let arrow = "\u{2192}"; // Inter stands in for the emoji font: it has the arrow
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, blank) = (dir.path().join("plain.ttf"), dir.path().join("blank.ttf"));
+        std::fs::write(&plain, INTER_REGULAR).unwrap();
+        std::fs::write(&blank, inter_mapping(&[('\u{2192}', ' ')])).unwrap();
+        let face = |id: FaceId, family: &str, path: &std::path::Path| {
+            let info = FaceInfo {
+                family: family.into(),
+                style: "Regular".into(),
+                weight: 400,
+                italic: false,
+                index: 0,
+                data: FaceData::File(path.into()),
+                origin: "system",
+            };
+            Arc::new(Face { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() })
+        };
+        let faces = [face(0, "Inter Copy", &plain), face(1, "Noto Color Emoji", &blank), face(2, "Segoe UI Emoji", &plain)];
+        assert!(faces[1].covers_text(arrow) && !faces[1].draws_text(arrow), "the colour font has the character but no outline");
+        assert_eq!(pick_emoji_face(&faces, arrow), Some(2));
+        assert_eq!(pick_emoji_face(&faces[..2], arrow), None);
+        assert_eq!(pick_emoji_face(&faces, "\u{1FAE8}"), None, "nothing covers it");
+        assert!(faces.iter().all(|f| f.bytes.get().is_none()), "probing doesn't keep the files");
+        // an emoji in a bundled family looks among the system fonts too: they get scanned
+        let _ = fallback_for('\u{1F600}', resolve(DEFAULT_FAMILY, "Regular").face);
+        assert!(system_scanned(), "the system fonts were scanned for an emoji font");
+    }
+
+    /// The digit of a keycap (`1`, VS16, U+20E3) is no emoji, but a colour face has it too, with an
+    /// empty outline: that face is passed over for one that draws both, and when there is none the
+    /// digit keeps its own. A private-use character stands in for the digit, since fonts such as
+    /// Noto Sans Symbols draw a real keycap and would be found first.
+    #[test]
+    fn a_keycap_is_not_given_to_a_colour_face() {
+        let keycap = "\u{F5678}\u{20E3}";
+        let own = add_font_data(inter_mapping(&[('\u{F5678}', '1')]))[0];
+        let colour = add_font_data(inter_mapping(&[('\u{20E3}', ' '), ('\u{F5678}', ' ')]))[0];
+        assert!(face(colour).covers_text(keycap));
+        assert_eq!(fallback_for_text(keycap, own), None, "the colour face is the only one with both");
+        let outline = add_font_data(inter_mapping(&[('\u{20E3}', 'o'), ('\u{F5678}', '1')]))[0];
+        assert_eq!(fallback_for_text(keycap, own), Some(outline));
+    }
+
+    /// craft-fonts carries Noto Color Emoji before Noto Emoji: the text engine draws outlines, so an
+    /// emoji takes the second. Skipped when the build has no emoji faces.
+    #[test]
+    fn emoji_draw_with_the_craft_fonts_outline_face() {
+        if !["Noto Color Emoji", "Noto Emoji"].iter().all(|family| CRAFT_FONTS.iter().any(|f| f.family == *family)) {
+            eprintln!("SKIPPED: built without craft-fonts' emoji faces (set CRAFT_FONTS_DIR to run)");
+            return;
+        }
+        let inter = resolve(DEFAULT_FAMILY, "Regular").face;
+        for c in ['\u{1F642}', '\u{1F600}', '\u{1F680}'] {
+            assert_eq!(face(fallback_for(c, inter)).info.family, "Noto Emoji", "{c}");
+        }
     }
 }

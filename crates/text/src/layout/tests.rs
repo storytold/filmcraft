@@ -432,3 +432,35 @@ fn unicode_mandatory_breaks_start_new_lines() {
     let l = layout("a\r\n\r\nb", &st(30.0), &ParagraphStyle::default());
     assert_eq!(l.lines.len(), 3, "CR LF CR LF is two breaks, an empty line between");
 }
+
+/// #2528: a variation selector or joiner stays in the face of the character before it (one run for
+/// the font to combine) and draws no box of its own.
+#[test]
+fn invisible_sequence_characters_keep_the_face_before_them() {
+    let l = layout("a\u{FE0F}\u{200D}b", &st(40.0), &ParagraphStyle::default());
+    let faces: Vec<FaceId> = l.glyphs.iter().map(|g| g.face).collect();
+    assert!(faces.windows(2).all(|w| w[0] == w[1]), "{faces:?}");
+    assert!(l.glyphs.iter().all(|g| g.id != 0), "no missing-glyph box: {:?}", l.glyphs.iter().map(|g| g.id).collect::<Vec<_>>());
+}
+
+/// Emoji joined by a ZWJ are one sequence: when the text's own face has the first pictograph but
+/// not the second, the whole sequence goes to a face with both instead of being split.
+#[test]
+fn a_joined_emoji_sequence_is_laid_out_in_one_face() {
+    let inter = fonts::resolve("Inter", "Regular").face;
+    let has = |f: FaceId, c: char| fonts::face(f).has_char(c);
+    let pictographs = || (0x2190..=0x23FF).chain(0x2600..=0x27BF).chain(0x2B00..=0x2BFF).filter_map(char::from_u32);
+    let (family, x, y) = ["JetBrains Mono", "Noto Serif"]
+        .into_iter()
+        .find_map(|family| {
+            let own = fonts::resolve(family, "Regular").face;
+            let x = pictographs().find(|c| has(own, *c) && has(inter, *c))?;
+            let y = pictographs().find(|c| !has(own, *c) && has(inter, *c))?;
+            Some((family, x, y))
+        })
+        .expect("a bundled face with one pictograph of Inter's and not another");
+    let l = layout(&format!("{x}\u{200D}{y}"), &TextStyle { family: family.into(), ..st(40.0) }, &ParagraphStyle::default());
+    let faces: Vec<FaceId> = l.glyphs.iter().map(|g| g.face).collect();
+    assert!(faces.first().is_some_and(|f| has(*f, x) && has(*f, y)), "one face with both: {faces:?}");
+    assert!(faces.windows(2).all(|w| w[0] == w[1]), "{faces:?}");
+}
