@@ -227,6 +227,48 @@ fn unedited_composition_delay_starts_at_the_first_picture() {
     assert!(seen.windows(2).all(|w| w[0] < w[1]), "one picture per frame, in order: {seen:?}");
 }
 
+/// #2183. Generated RGB pictures and mono PCM, with an edit starting exactly on picture 1.
+/// The earlier picture is 2700 units before it, not a full 3000-unit nominal frame.
+#[test]
+fn edited_video_keeps_the_picture_change_at_the_pcm_impulse() {
+    use filmcraft_isobmff::{Edit, PcmConfig};
+
+    const IMPULSE: i64 = 1680;
+    let options = WriterOptions { movie_timescale: 90_000, ..WriterOptions::new(Brand::Mov) };
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), options).expect("writer");
+    let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+    entry.video.as_mut().expect("video").depth = 24;
+    let mut cfg = TrackConfig::new(entry, 90_000);
+    cfg.edits = vec![Edit { segment_duration: 12_000, media_time: 8034, media_rate: 0x10000 }];
+    let video = mux.add_track(cfg).expect("video");
+    let pcm = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48_000.0 });
+    let audio = mux.add_track(TrackConfig::new(pcm, 48_000)).expect("audio");
+
+    // In decode order. After the edit the presentation times are -2700, 0, 6000, 3150, 9000.
+    for (id, duration, composition_offset) in [(0, 2700, 5334), (1, 3150, 5334), (3, 3000, 8184), (2, 2850, 2334), (4, 3300, 5334)] {
+        mux.write_sample(video, WriteSample { data: &[id; 6], duration, composition_offset, is_sync: true }).expect("picture");
+    }
+    // 3150 / 90000 s is sample 1680 at 48 kHz.
+    let samples: Vec<u8> = (0..6400).flat_map(|i| (if i == IMPULSE { i16::MAX } else { 0 }).to_le_bytes()).collect();
+    mux.write_sample(audio, WriteSample { data: &samples, duration: 6400, composition_offset: 0, is_sync: true }).expect("PCM");
+    let mut bytes = mux.finish().expect("finish").into_inner();
+    // Retype the plain visual entry as RGB24, as in raw_mov_depth_controls_alpha_and_channel_order.
+    patch_u32(&mut bytes, b"stsd", 12, u32::from_be_bytes(*b"raw "));
+    let bytes: Arc<[u8]> = bytes.into();
+
+    for order in [[0, 1679, 1680, 1681, 3200, 4800], [1680, 4800, 1679, 3200, 0, 1681]] {
+        let src = Mp4Source::open("edited.mov", bytes.clone()).expect("open");
+        for at in order {
+            let sound = src.audio(at, 1, 48_000).expect("audio");
+            assert_eq!(sound.channels[0][0] > 0.9, at == IMPULSE, "PCM at {at}");
+            let frame = src.video_frame(FrameRequest::full(Tick::from_rational(at, 1, 48_000))).expect("frame");
+            let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+            let expected = [IMPULSE, 3200, 4800].partition_point(|&start| start <= at);
+            assert_eq!(usize::from(pixels[0]), expected + 1, "picture at PCM sample {at}");
+        }
+    }
+}
+
 /// Overwrite the big-endian u32 `skip` bytes after the first `fourcc` box type.
 fn patch_u32(b: &mut [u8], fourcc: &[u8; 4], skip: usize, v: u32) {
     let k = b.windows(4).position(|x| x == fourcc).expect("box") + 4 + skip;
