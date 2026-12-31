@@ -7,7 +7,9 @@
 use std::sync::mpsc::channel;
 use std::{cell::RefCell, rc::Rc};
 
-use crate::support::{Drive, Launch, build, builder, demo_session, disclosure_click, driver, start};
+use crate::support::{Drive, Launch, build, builder, demo_session, disclosure_click, driver, reveal_in_effect_controls, start};
+use egui::accesskit::{Live, Role};
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::autosave::Preferences;
 use filmcraft_engine::project::ItemId;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -454,13 +456,6 @@ fn project_settings_dialog() {
 #[test]
 fn color_matte_dialog_picks_and_changes_the_color() {
     let mut d = Driver::new();
-    let matte_color = |d: &mut Driver, id: u64| match &d.app().session.project.item(ItemId(id)).unwrap().kind {
-        filmcraft_engine::project::ItemKind::Media(m) => match &m.media {
-            filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) => filmcraft_color::to_hex(*color),
-            g => panic!("not a matte: {g:?}"),
-        },
-        _ => panic!("not media"),
-    };
     assert_eq!(d.menu("file.newColorMatte")["dialog"], "colorMatte");
     for id in ["colorMatte.color", "colorMatte.name", "colorMatte.width", "colorMatte.height", "colorMatte.seconds", "colorMatte.ok"] {
         assert!(d.has(id), "{id}");
@@ -485,6 +480,259 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     d.exec("project.select", json!({"items": [seq]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "project.matteColor"}))["ok"], json!(false));
     assert!(!d.dialog_open());
+}
+
+fn matte_color(d: &mut Driver, id: u64) -> String {
+    let item = d.app().session.project.item(ItemId(id)).unwrap();
+    let filmcraft_engine::project::ItemKind::Media(media) = &item.kind else { panic!("not media") };
+    let filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) = &media.media else { panic!("not a matte") };
+    filmcraft_color::to_hex(*color)
+}
+
+fn program_matte(d: &mut Driver) -> u64 {
+    d.exec("file.newSequence", json!({"name": "Matte sampler", "width": 256, "height": 144, "fps": 30}));
+    let item = d.exec("file.newColorMatte", json!({"color": "#28b46d", "seconds": 2}))["item"].as_u64().unwrap();
+    d.exec("timeline.place", json!({"item": item, "track": "V1", "seconds": 0}));
+    item
+}
+
+/// The color in the open Color Matte form `key`, as hex.
+fn matte_draft_color(d: &mut Driver, key: &str) -> String {
+    let dialogs = d.dialogs();
+    let color = dialogs.as_array().unwrap().iter().find(|dialog| dialog["key"] == key).expect("the matte form is open")["fields"]["color"].clone();
+    let [r, g, b] = [0, 1, 2].map(|i| color[i].as_f64().unwrap() as f32);
+    filmcraft_color::to_hex([r, g, b, 1.0])
+}
+
+/// Waits for the draft color of the Color Matte form `key` to leave `original`; returns the picked color and whether
+/// the "Sampled color" announcement showed with it. An announcement lives in the frame that makes it, so it is looked
+/// for in the frame the color is first seen and in the one after.
+fn picked_matte_color_announced(d: &mut Driver, key: &str, original: &str) -> (String, bool) {
+    for _ in 0..600 {
+        let color = matte_draft_color(d, key);
+        if color != original {
+            let label = format!("Sampled color {color}");
+            let mut announced =
+                d.harness.query_by_role_and_label(Role::Status, label.as_str()).is_some_and(|node| node.accesskit_node().live() == Live::Polite);
+            if !announced {
+                d.frames(1);
+                announced = d.harness.query_by_role_and_label(Role::Status, label.as_str()).is_some_and(|node| node.accesskit_node().live() == Live::Polite);
+            }
+            return (color, announced);
+        }
+    }
+    panic!("the color never reached the matte dialog");
+}
+
+fn picked_matte_color(d: &mut Driver, key: &str, original: &str) -> String {
+    picked_matte_color_announced(d, key, original).0
+}
+
+#[test]
+fn new_color_matte_uses_the_program_sample_when_confirmed() {
+    let mut d = Driver::new();
+    let program = program_matte(&mut d);
+    let count = d.app().session.project.items.len();
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.menu("window.maximizeFrame");
+    assert!(d.has("project.search"));
+    assert!(!d.has("program.picture"), "the maximized Project panel hides Program");
+    d.menu("file.newColorMatte");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Sampled matte"}));
+    d.click("colorMatte.eyedropper");
+    d.frames(3);
+    assert!(d.has("program.picture"), "arming reveals the Program picture from the maximized layout");
+    let [x, y, width, height] = d.element("program.picture").expect("Program picture");
+    d.ok("ui.click", json!({"x": x + width * 0.5, "y": y + height * 0.5}));
+    let picked = picked_matte_color(&mut d, "colorMatte", "#000000");
+    let [red, green, blue, _] = filmcraft_color::parse_hex(&picked).unwrap();
+    assert!(green > red && green > blue, "picked the green Program picture: {picked}");
+    assert_eq!(d.app().session.project.items.len(), count, "the pick only changes the draft");
+    d.click("colorMatte.ok");
+    let added = d.item_named("Sampled matte");
+    assert_eq!(matte_color(&mut d, added), picked);
+    assert_ne!(added, program);
+}
+
+#[test]
+fn editing_a_color_matte_can_cancel_the_pick_and_discard_a_sample() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    let item = d.exec("file.newColorMatte", json!({"color": "#ff6000"}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("project.matteColor");
+    d.click("matteColor.eyedropper");
+    d.ok("ui.focus", json!({"id": "matteColor.pickCenter"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    assert!(d.dialog_open(), "Escape first ends sampling and keeps the editor open");
+    assert!(!d.has("matteColor.pickCenter"));
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
+    let original = matte_color(&mut d, item);
+    d.click("matteColor.eyedropper");
+    d.ok("ui.focus", json!({"id": "matteColor.pickCenter"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    let (picked, announced) = picked_matte_color_announced(&mut d, "matteColor", &original);
+    assert_ne!(picked, original);
+    assert!(announced, "the sampled color is announced politely");
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
+    d.click("matteColor.cancel");
+    assert_eq!(matte_color(&mut d, item), original, "Cancel discards the sampled draft");
+}
+
+#[test]
+fn replacing_a_color_matte_pick_keeps_focus_in_the_other_matte_form() {
+    let mut d = Driver::new();
+    let item = program_matte(&mut d);
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.menu("project.matteColor");
+    d.ok("ui.focus", json!({"id": "matteColor.eyedropper"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    let announced = (0..4).any(|_| {
+        let node = d.harness.query_by_role_and_label(Role::Status, "Color picking stopped.");
+        let polite = node.is_some_and(|node| node.accesskit_node().live() == Live::Polite);
+        if !polite {
+            d.frames(1);
+        }
+        polite
+    });
+    d.frames(3);
+    assert!(d.has("matteColor.pickCenter"));
+    assert!(!d.has("colorMatte.pickCenter"));
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!(["matteColor.eyedropper"]));
+    assert!(announced, "the replaced pick is announced politely");
+}
+
+#[test]
+fn an_effect_pick_replacing_a_matte_pick_keeps_program_keyboard_focus() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"effect": "Color Key"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    let effect = "effectControls.color_key.color.eyedropper";
+    reveal_in_effect_controls(&mut d, effect, Drive::expect_rect);
+
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+    d.ok("ui.focus", json!({"id": effect}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.harness.state().ui.eyedropper.is_some());
+    assert!(!d.has("colorMatte.pickCenter"));
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["label"], "Picture", "the Program canvas keeps keyboard focus");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert!(d.harness.state().ui.eyedropper.is_none());
+
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+    d.ok("ui.focus", json!({"id": focus["widgetId"]}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert!(!d.has("colorMatte.pickCenter"));
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused(), "a matte pick dismissed from Program returns focus");
+}
+
+#[test]
+fn color_matte_eyedropper_stops_when_the_trim_monitor_replaces_program() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.exec("trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "trim"}));
+    // an announcement lives in the frame that makes it: look right away, then after one more frame
+    let announcement = "Color picking stopped. Clear the edit point selection to sample a color.";
+    if d.harness.query_by_role_and_label(Role::Status, announcement).is_none() {
+        d.frames(1);
+    }
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement).accesskit_node().live(), Live::Polite);
+    d.frames(2);
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+    assert!(d.harness.query_by_label("Clear the edit point selection to sample a color.").is_some());
+    assert!(!d.has("colorMatte.pickCenter"));
+
+    d.exec("trim.clear", json!({}));
+    d.frames(2);
+    assert!(!d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+    assert!(!d.has("colorMatte.pickCenter"), "returning to Program leaves the picker disarmed");
+}
+
+#[test]
+fn color_matte_eyedropper_announces_when_a_maximized_panel_hides_program() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.ok("ui.set", json!({"focused": "Project"}));
+    // an announcement lives in the frame that makes it: look right away, then after one more frame
+    d.menu_settle("window.maximizeFrame", 0);
+    let announcement = "Color picking stopped. Show the Program picture to sample a color.";
+    if d.harness.query_by_role_and_label(Role::Status, announcement).is_none() {
+        d.frames(1);
+    }
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement).accesskit_node().live(), Live::Polite);
+    d.frames(3);
+    assert!(!d.has("colorMatte.pickCenter"), "the pick ended");
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused(), "an enabled Eyedropper takes the focus back");
+}
+
+#[test]
+fn color_matte_eyedropper_announces_when_full_screen_program_monitor_hides_the_canvas_tool() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.menu_settle("view.fullScreenProgram", 0);
+    // an announcement lives in the frame that makes it: look right away, then after one more frame
+    let announcement = "Color picking stopped. Leave Full Screen Program Monitor to sample a color.";
+    if d.harness.query_by_role_and_label(Role::Status, announcement).is_none() {
+        d.frames(1);
+    }
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement).accesskit_node().live(), Live::Polite);
+    d.frames(2);
+    assert!(d.harness.state().ui.matte_eyedropper.is_none(), "the pick ended");
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+    assert!(d.harness.query_by_label("Leave Full Screen Program Monitor to sample a color.").is_some());
+
+    d.menu("view.fullScreenProgram");
+    d.frames(2);
+    assert!(!d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_color_matte_editor_left_open_does_not_edit_the_replacement_projects_matte() {
+    let mut d = Driver::new();
+    // two fresh projects number their first items alike
+    d.exec("file.newProject", json!({"name": "First", "force": true}));
+    let item = d.exec("file.newColorMatte", json!({"color": "#ff6000"}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("project.matteColor");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "color", "value": [32.0 / 255.0, 64.0 / 255.0, 192.0 / 255.0]}));
+    assert!(d.dialog_open());
+
+    d.exec("file.newProject", json!({"name": "Replacement", "force": true}));
+    let replacement = d.exec("file.newColorMatte", json!({"color": "#00ff00"}))["item"].as_u64().unwrap();
+    assert_eq!(replacement, item, "the replacement project reuses the item id");
+    d.frames(3);
+    assert!(!d.dialog_open(), "the editor of the replaced project closed");
+    assert!(!d.has("matteColor.ok"));
+    assert_eq!(matte_color(&mut d, replacement), "#00ff00", "the replacement's matte keeps its color");
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
