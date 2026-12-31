@@ -14,6 +14,7 @@ use crate::panels::dialogs;
 pub(crate) enum Destination {
     Bin,
     EmptyTimeline,
+    Append(ItemId),
     Timeline(Spot),
 }
 
@@ -41,6 +42,7 @@ impl DropRequest {
         match &self.destination {
             Destination::Bin => true,
             Destination::EmptyTimeline => app.session.active_sequence().is_none(),
+            Destination::Append(id) => app.session.state.active_sequence == Some(*id) && app.session.active_sequence().is_some(),
             Destination::Timeline(spot) => {
                 self.sequence == app.session.state.active_sequence
                     && app.session.active_sequence().is_some_and(|seq| spot.track.is_none_or(|id| seq.track(TrackId(id.0)).is_some()))
@@ -57,6 +59,7 @@ impl DropRequest {
         match &self.destination {
             Destination::Bin => {}
             Destination::EmptyTimeline => sequence_from(app, &items),
+            Destination::Append(_) => super::append_items(app, &items),
             Destination::Timeline(spot) => place_imported(app, ctx, spot, &items),
         }
     }
@@ -198,12 +201,28 @@ impl DropRequest {
 }
 
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    use crate::panels::clip_mismatch;
+    if clip_mismatch::pending(ctx) {
+        return;
+    }
     let Some(mut queue) = ctx.data_mut(|data| data.remove_temp::<Queue>(queue_id())) else { return };
-    if let Some(front) = queue.front_mut()
-        && front.advance(app, ctx)
-    {
-        queue.pop_front();
-        ctx.request_repaint();
+    if let Some(front) = queue.front_mut() {
+        let empty = matches!(front.destination, Destination::EmptyTimeline) && app.session.active_sequence().is_none();
+        // apply takes the paths once. A mismatch keeps that completed import
+        // at the head until the held placement is answered or cancelled.
+        if (front.paths.is_empty() || front.advance(app, ctx)) && !clip_mismatch::pending(ctx) {
+            queue.pop_front();
+            if empty && let Some(id) = app.session.state.active_sequence {
+                // Only this drop created the sequence. An external switch still
+                // fails validation, including after a later scan or dialog.
+                for later in &mut queue {
+                    if matches!(later.destination, Destination::EmptyTimeline) && Arc::ptr_eq(&later.project, &app.session.project_instance) {
+                        later.destination = Destination::Append(id);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
     }
     if !queue.is_empty() {
         ctx.data_mut(|data| data.insert_temp(queue_id(), queue));
@@ -241,4 +260,54 @@ fn numbered_drop_cannot_overwrite_a_later_drop_at_the_same_time() {
         assert_eq!(clips.len(), 1);
         assert_eq!(app.session.project.item(clips[0].item).unwrap().name, name);
     }
+}
+
+#[test]
+fn numbered_drop_queued_on_an_empty_timeline_appends_to_the_first_new_sequence() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["first0001.png", "middle.png", "later.png"] {
+        let path = dir.path().join(name);
+        image::RgbaImage::new(64, 36).save(&path).unwrap();
+        assert!(defer(&mut app, &ctx, &[path.to_string_lossy().to_string()], Destination::EmptyTimeline));
+    }
+    // The first scan found a single still.
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Queue>(queue_id()).front_mut().unwrap().frame = None);
+    for _ in 0..3 {
+        poll(&mut app, &ctx);
+    }
+    let clips = &app.session.active_sequence().unwrap().video_tracks[0].items;
+    assert_eq!(clips.len(), 3);
+    assert!(clips.windows(2).all(|c| c[0].end() == c[1].start));
+    assert_eq!(app.session.project.item(clips[2].item).unwrap().name, "later.png");
+}
+
+#[test]
+fn numbered_drop_queued_behind_a_clip_mismatch_waits_for_the_held_edit() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut session = filmcraft_engine::Session::default();
+    session.prefs.timeline.clip_mismatch_warning = true;
+    session.execute("file.newSequence", serde_json::json!({"width":640,"height":360})).unwrap();
+    let mut app = FilmcraftApp::new(session, &ctx);
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["first0001.png", "first0002.png", "later.png"] {
+        let path = dir.path().join(name);
+        image::RgbaImage::new(64, 36).save(&path).unwrap();
+    }
+    let dest = Destination::Timeline(Spot { track: None, new_track: None, at: filmcraft_time::Tick::ZERO, cmd: false });
+    for name in ["first0001.png", "later.png"] {
+        assert!(defer(&mut app, &ctx, &[dir.path().join(name).to_string_lossy().to_string()], dest.clone()));
+    }
+    // Complete the first choice as an image sequence. Its dimensions open
+    // a second prompt before the timeline edit can be committed.
+    let mut first = ctx.data_mut(|data| data.get_temp_mut_or_default::<Queue>(queue_id()).pop_front().unwrap());
+    first.apply(&mut app, &ctx, true);
+    let count = app.session.project.items.len();
+    assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
+    poll(&mut app, &ctx);
+    assert_eq!(app.session.project.items.len(), count, "the second file must still be queued");
+    assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
 }

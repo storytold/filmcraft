@@ -699,8 +699,12 @@ fn sequence_from(app: &mut FilmcraftApp, items: &[ItemId]) {
         fail(app, e);
         return;
     }
+    append_items(app, rest);
+}
+
+fn append_items(app: &mut FilmcraftApp, items: &[ItemId]) {
     let end = |app: &FilmcraftApp| app.session.active_sequence().map_or(Tick::ZERO, |q| q.duration());
-    for item in rest {
+    for item in items {
         let params = json!({"item": item.0, "time": end(app).0, "insert": false});
         if let Err(e) = app.session.execute("timeline.place", params) {
             fail(app, e);
