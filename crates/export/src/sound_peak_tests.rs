@@ -12,6 +12,11 @@ use crate::{ExportSettings, Format, Progress, Report, export};
 
 /// A tone at `db` for half a second from each of `starts` (seconds).
 fn exported(db: f32, starts: &[i64], format: Format, name: &str) -> Report {
+    exported_with_fader(db, 0.0, starts, format, name)
+}
+
+/// As [`exported`], with the Mix fader at `fader` dB.
+fn exported_with_fader(db: f32, fader: f64, starts: &[i64], format: Format, name: &str) -> Report {
     let rate = FrameRate::FPS_24;
     let tone = GeneratorSource::new(Generator::Tone { hz: 440.0, db }, 320, 180, rate, Tick(2 * TICKS_PER_SECOND));
     let mut p = Project::new("x");
@@ -36,6 +41,7 @@ fn exported(db: f32, starts: &[i64], format: Format, name: &str) -> Report {
         let a = p.make_track_item(item, TrackKind::Audio, at, TimeRange::new(Tick::ZERO, rate.tick_of(12)), rate).unwrap();
         p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(a);
     }
+    p.sequence_mut(seq).unwrap().master_volume_db = fader;
     let mut sources = SourceMap::default();
     sources.0.insert(item, Arc::new(tone));
     let dir = std::env::temp_dir().join(format!("fc-export-peak-{}", std::process::id()));
@@ -67,4 +73,15 @@ fn sound_over_full_scale_is_reported() {
 
     let quiet = exported(-0.5, &[0], Format::Wav, "quiet.wav");
     assert!(sound_notes(&quiet).is_empty(), "{:?}", quiet.warnings);
+}
+
+/// Normalize Mix Track stops within 0.01 dB of its target on either side: a hair over full scale, which the text
+/// would show as +0.0 dB, is no fault to report.
+#[test]
+fn a_mix_normalised_to_full_scale_is_not_reported() {
+    let normalised = exported_with_fader(-6.0, 6.004, &[0], Format::Wav, "normalised.wav");
+    assert!(sound_notes(&normalised).is_empty(), "{:?}", normalised.warnings);
+    // what the text shows as +0.1 dB is said
+    let over = exported_with_fader(-6.0, 6.1, &[0], Format::Wav, "over.wav");
+    assert!(sound_notes(&over).iter().any(|w| w.contains("+0.1 dB")), "{:?}", over.warnings);
 }

@@ -6,13 +6,17 @@ use filmcraft_time::{Tick, format_timecode_frames};
 
 use crate::{AudioCodec, ExportSettings, ItemId, SampleFormat};
 
+/// The level a sample has to pass to count: about +0.05 dB. Under it the warning would read "+0.0 dB", which is what
+/// normalising to full scale can leave behind.
+const OVER: f32 = 1.006;
+
 /// What was seen of the delivered samples.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Peak {
     max: f32,
-    /// Stretches over 0 dB, a second or more apart.
+    /// Stretches over [`OVER`], a second or more apart.
     places: u32,
-    /// The first sample over 0 dB, counted from the start of the sequence, at `rate`.
+    /// The first sample over [`OVER`], counted from the start of the sequence, at `rate`.
     first: i64,
     last: i64,
     rate: u32,
@@ -26,7 +30,7 @@ impl Peak {
         for i in 0..n {
             let level = buf.iter().filter_map(|c| c.get(i)).fold(0f32, |level, s| level.max(s.abs()));
             self.max = self.max.max(level);
-            if level > 1.0 {
+            if level > OVER {
                 let here = at.saturating_add(i as i64);
                 if self.places == 0 {
                     (self.places, self.first) = (1, here);
