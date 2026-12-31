@@ -90,7 +90,7 @@ the raw image in a SubIFD, and arbitrary extra tags.
   anything is allocated.
 - **Output:** scene-linear Rec. 709 floats: a white the sensor clipped is 1.0 × 2^BaselineExposure;
   brighter values are kept (FilmCraft's compositor works in linear float). Negative results of the
-  colour matrix are clipped to 0 (kept with `SceneLinearWide`). Black levels scale per pixel by (white − black).
+  colour matrix are clipped to 0. Black levels scale per pixel by (white − black).
 - **White balance without a ForwardMatrix** follows the specification: the camera matrix takes the
   values to XYZ and a Bradford adaptation moves the as-shot white to D50. Decoders in the dcraw
   tradition (LibRaw included) scale the camera channels instead, so under a white far from D65
