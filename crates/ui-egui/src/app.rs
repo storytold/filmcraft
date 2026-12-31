@@ -527,7 +527,16 @@ impl FilmcraftApp {
                 && self.session.voiceover.capturing()
                 && take == self.session.voiceover.take()
             {
+                // the mixer pass of the recorded sequence ends with the take, not at the shown sequence's playhead
+                if self.session.voiceover.rec.as_ref().is_some_and(|rec| self.session.mixrec.seq == Some(rec.seq))
+                    && let Err(e) = self.session.execute("mixer.recordStop", serde_json::json!({"time": end.0}))
+                {
+                    self.ui.status = e.to_string();
+                }
                 panels::voiceover::finish_at(self, end);
+                if self.session.voiceover.capturing() {
+                    self.playback.held_take = Some((take, end));
+                }
                 self.stop();
             }
             self.playback.playing = false;

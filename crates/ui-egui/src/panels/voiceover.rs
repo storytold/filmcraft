@@ -53,7 +53,12 @@ pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, Strin
 }
 
 fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
-    stop_at(app, app.session.playhead())
+    stop_at(app, held_end(app).unwrap_or_else(|| app.session.playhead()))
+}
+
+/// The end kept for the recording take, if it is one a panel panic could not place.
+fn held_end(app: &FilmcraftApp) -> Option<Tick> {
+    app.playback.held_take.filter(|&(take, _)| take == app.session.voiceover.take()).map(|(_, end)| end)
 }
 
 fn stop_at(app: &mut FilmcraftApp, t: Tick) -> Result<Value, String> {
@@ -67,7 +72,8 @@ fn stop_at(app: &mut FilmcraftApp, t: Tick) -> Result<Value, String> {
 
 /// Playback (and the audio clock) really started: capture from here.
 pub fn on_play(app: &mut FilmcraftApp) {
-    if app.session.voiceover.recording() {
+    // a held take keeps what it has: a sync would start its capture over
+    if app.session.voiceover.recording() && held_end(app).is_none() {
         let t = app.session.playhead();
         if let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": t.0})) {
             app.ui.status = e.to_string();

@@ -364,3 +364,61 @@ fn a_native_menu_command_does_not_punch_a_running_take_out() {
     assert!(take.app.session.voiceover.capturing(), "{}", take.app.ui.status);
     take.assert_all_placed(4, "native paste");
 }
+
+/// A panel panic in the same frame as a menu click that shows the sequence `other`, so that its own playhead stands
+/// there and not the clock's time.
+fn open_and_panic(take: &mut Spoken, other: u64) {
+    let open = CommandRef { id: "sequence.open".into(), params: json!({"item": other}) };
+    take.app.native_menu = Some(NativeMenu::new(Box::new(Clicked(Some(open)))));
+    crate::control_holds::inject_panic(&mut take.app);
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(egui::RawInput { time: Some(take.now), ..Default::default() }, |ui| {
+        eframe::App::logic(&mut take.app, ui.ctx(), &mut frame);
+        eframe::App::ui(&mut take.app, ui, &mut frame);
+    });
+    output.textures_delta.clear();
+    assert!(take.app.ui_error.is_some(), "premise: the panel panicked");
+    assert_eq!(take.app.session.state.active_sequence.map(|s| s.0), Some(other), "premise: the other sequence is shown");
+}
+
+/// The mixer pass of the take ends with the take, not at the playhead of the sequence that happens to be shown.
+#[test]
+fn a_panic_with_another_sequence_shown_ends_the_mixer_pass_with_the_take() {
+    let mut other = 0;
+    let mut take = Spoken::start_with(|session| {
+        session.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
+        other = add_other_sequence(session);
+        let shown = session.state.active_sequence.unwrap();
+        session.execute("sequence.open", json!({"item": other})).unwrap();
+        session.set_playhead(Tick::from_seconds_f64(100.0));
+        session.execute("sequence.open", json!({"item": shown.0})).unwrap();
+    });
+    let recorded = take.app.session.state.active_sequence.unwrap();
+    take.speak(4);
+    assert!(take.app.session.mixrec.active(), "premise: the pass records");
+    open_and_panic(&mut take, other);
+    let sequence = take.app.session.project.sequence(recorded).unwrap();
+    let keys = sequence.audio_tracks[0].lane_keyframes(filmcraft_project::mixer::LANE_VOLUME);
+    assert!(!keys.is_empty(), "premise: the pass wrote its lane");
+    assert!(keys.iter().all(|k| k.time < Tick::from_seconds_f64(10.0)), "automation reaches past the take: {keys:?}");
+}
+
+/// A take that could not be placed at its own end is not placed at another sequence's playhead instead, and the next
+/// Play does not start its capture over.
+#[test]
+fn a_take_a_panic_could_not_place_is_kept() {
+    let mut other = 0;
+    let mut take = Spoken::start_with(|session| other = add_other_sequence(session));
+    let recorded = take.app.session.state.active_sequence.unwrap().0;
+    take.speak(4);
+    // more channels than the input buffer takes: stopping at the take's end fails
+    let channels = std::mem::replace(&mut take.app.session.voiceover.rec.as_mut().unwrap().format.channels, u16::MAX);
+    open_and_panic(&mut take, other);
+    assert!(take.app.session.voiceover.capturing(), "the take is gone: {}", take.app.ui.status);
+    take.app.session.voiceover.rec.as_mut().unwrap().format.channels = channels;
+    take.app.session.execute("sequence.open", json!({"item": recorded})).unwrap();
+    take.app.play(1.0);
+    take.app.end_preroll(take.now);
+    take.assert_all_placed(4, "held");
+}
