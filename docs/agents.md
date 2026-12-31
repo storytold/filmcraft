@@ -134,6 +134,11 @@ edit reports the value written at the requested time, rather than the static fal
 For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
 
+When `with` lists other clips, `skipped` identifies each clip left unchanged and gives the reason.
+An ordinary value edit skips an animated parameter on a companion clip outside the playhead.
+This avoids adding an unintended keyframe at the nearest edge. Static parameters still follow the
+edit. Use `keyframe: true` to key the nearest frame or supply `time` to edit at an exact tick.
+
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;
