@@ -1,8 +1,9 @@
 //! The cut check on a made film ([`filmcraft_testkit::film`]).
 
 use filmcraft_testkit::film::{Film, Take};
+use filmcraft_time::Tick;
 
-use super::two_pictures;
+use super::{Neighbour, two_pictures};
 use crate::image::Image;
 
 /// Picture `n` of `take` at 30 pictures a second.
@@ -25,8 +26,12 @@ fn picture(take: Take, n: i64) -> Option<Image> {
 
 /// Whether pictures `n` and `n + 1` of a clip of `take` are two different ones.
 fn differ(take: Take, n: i64) -> bool {
-    let at = |k: i64| picture(take, k).unwrap();
-    two_pictures(&at(n), &at(n + 1), |k| picture(take, n - 1 - k as i64), |k| picture(take, n + 2 + k as i64))
+    // another file each time, so that nothing kept answers
+    static FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 50);
+    let stamp = FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (a, b) = (picture(take, n).unwrap(), picture(take, n + 1).unwrap());
+    let beside = |m: i64| picture(take, m).map_or(Neighbour::End, |img| Neighbour::Picture(Tick(m), img));
+    two_pictures(stamp, (Tick(n), &a), (Tick(n + 1), &b), |k| beside(n - 1 - k as i64), |k| beside(n + 2 + k as i64)).0
 }
 
 /// The moment between pictures 14 and 15.

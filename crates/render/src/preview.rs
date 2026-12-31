@@ -48,6 +48,10 @@ use serde::Serialize;
 /// Bump when the hash layout or the preview format changes (invalidates every preview).
 pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 
+/// Bump when Frame Blending or Optical Flow pictures change. It goes only into the hash of a segment that draws a clip
+/// set to one of them. 2: no frame is made of the two sides of a cut or a flash.
+const INTERPOLATION_VERSION: u32 = 2;
+
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
 /// display duration and still keep up.
@@ -316,6 +320,9 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
         c.name.clear();
     }
     h.json(&c);
+    if kind == TrackKind::Video && it.time_interpolation != filmcraft_project::TimeInterpolation::FrameSampling {
+        h.json(&("interpolation", INTERPOLATION_VERSION));
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 

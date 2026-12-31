@@ -26,9 +26,13 @@ struct FilmSource {
     film: Film,
     rate: FrameRate,
     times: Option<Vec<Tick>>,
+    /// The exposure of every picture, in stops.
+    stops: f64,
     drawn: Mutex<HashMap<usize, Arc<VideoFrame>>>,
     /// The numbers of the pictures asked for.
     asked: Mutex<Vec<usize>>,
+    /// Pictures that the next request for them does not get, as a cancelled request does not.
+    cancelled: Mutex<Vec<usize>>,
 }
 
 impl FilmSource {
@@ -61,16 +65,43 @@ impl MediaSource for FilmSource {
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let n = self.picture_at(req.time);
         self.asked.lock().unwrap().push(n);
+        let mut cancelled = self.cancelled.lock().unwrap();
+        if let Some(at) = cancelled.iter().position(|c| *c == n) {
+            cancelled.remove(at);
+            return Err(filmcraft_media::MediaError::Cancelled);
+        }
+        drop(cancelled);
         if let Some(f) = self.drawn.lock().unwrap().get(&n) {
             return Ok(Arc::clone(f));
         }
-        let data = draw(self.film, self.seconds_of(n), n);
+        let mut data = draw(self.film, self.seconds_of(n), n);
+        if self.stops != 0.0 {
+            expose(&mut data, self.stops);
+        }
         let frame = Arc::new(VideoFrame::rgba8(self.film.width as u32, self.film.height as u32, data));
         self.drawn.lock().unwrap().insert(n, Arc::clone(&frame));
         Ok(frame)
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+    }
+}
+
+/// `data` (sRGB, RGBA) exposed `stops` brighter or darker in linear light. The number's blocks are left as they are.
+fn expose(data: &mut [u8], stops: f64) {
+    let gain = 2f64.powf(stops);
+    let table: [u8; 256] = std::array::from_fn(|v| {
+        let v = v as f64 / 255.0;
+        let linear = if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let linear = (linear * gain).min(1.0) as f32;
+        screen(linear).round() as u8
+    });
+    for p in data.as_chunks_mut::<4>().0 {
+        if p[0] != 0 && p[0] != 255 {
+            for c in &mut p[..3] {
+                *c = table[usize::from(*c)];
+            }
+        }
     }
 }
 
@@ -97,14 +128,19 @@ struct Setup {
     rate: FrameRate,
     seq_rate: FrameRate,
     times: Option<Vec<Tick>>,
+    stops: f64,
 }
 
 impl Setup {
     fn new(rate: FrameRate, seq_rate: FrameRate) -> Self {
-        Self { film: Film::new(1920, 1080, Take::Plain), rate, seq_rate, times: None }
+        Self { film: Film::new(1920, 1080, Take::Plain), rate, seq_rate, times: None, stops: 0.0 }
     }
     fn size(mut self, width: usize, height: usize) -> Self {
         (self.film.width, self.film.height) = (width, height);
+        self
+    }
+    fn stops(mut self, stops: f64) -> Self {
+        self.stops = stops;
         self
     }
     fn take(mut self, take: Take) -> Self {
@@ -136,7 +172,16 @@ impl Setup {
             })),
             None,
         );
-        let source = Arc::new(FilmSource { info, film: self.film, rate: self.rate, times: self.times, drawn: Default::default(), asked: Default::default() });
+        let source = Arc::new(FilmSource {
+            info,
+            film: self.film,
+            rate: self.rate,
+            times: self.times,
+            stops: self.stops,
+            drawn: Default::default(),
+            asked: Default::default(),
+            cancelled: Default::default(),
+        });
         let mut sources = SourceMap::default();
         sources.0.insert(item, source.clone() as SharedSource);
         let settings = SequenceSettings { width: w, height: h, frame_rate: self.seq_rate, ..Default::default() };
@@ -186,6 +231,12 @@ impl Rig {
         let mut asked = self.source.asked.lock().unwrap().clone();
         asked.dedup();
         asked
+    }
+
+    /// [`Self::reads`] once the check for cuts has its answer, which it works out from the pictures round the pair too.
+    fn pair_reads(&self, k: i64, way: Way) -> Vec<usize> {
+        self.reads(k, way);
+        self.reads(k, way)
     }
 
     /// The film's picture `n` itself, as it is on a screen.
@@ -416,7 +467,7 @@ fn blending_mixes_the_two_pictures_round_the_moment_at_every_size() {
             let (a, part) = position(k, rate, seq_rate);
             let want = if part > 0.0 { vec![a, a + 1] } else { vec![a] };
             for way in [Way::Preview(1.0), Way::Processor] {
-                assert_eq!(rig.reads(k, way), want, "{name}, frame {k}, {way:?}");
+                assert_eq!(rig.pair_reads(k, way), want, "{name}, frame {k}, {way:?}");
             }
             if part == 0.0 {
                 continue;
@@ -522,22 +573,39 @@ fn like_a_whole_picture(rig: &Rig, k: i64, n: usize) -> f64 {
     got.likeness(&rig.whole(n), Part::Picture).max(got.likeness(&rig.whole(n + 1), Part::Picture))
 }
 
+/// The monitor at full, half and quarter size, and an export.
+const EVERY_SIZE: [Way; 4] = [Way::Preview(1.0), Way::Preview(0.5), Way::Preview(0.25), Way::Processor];
+
+/// Frame `k`, between pictures `c - 1` and `c`, is the nearer one of the two alone.
+fn assert_nearer_whole_picture(rig: &Rig, k: i64, c: usize, what: &str) {
+    let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+    assert_eq!(a + 1, c);
+    let want = if part < 0.5 { 0.0 } else { 1.0 };
+    for way in EVERY_SIZE {
+        let got = share(rig, &rig.picture(k, way), a, c);
+        assert!((got - want).abs() <= 0.01, "{what} before picture {c}, frame {k}, {way:?}: {got} of the later picture, not {want}");
+    }
+}
+
 /// A cut before picture 8, 9, 10 and 11 falls at each place of the five-frame cycle that mixes;
-/// before picture 12 it falls on a frame of the sequence.
+/// before picture 12 it falls on a frame of the sequence. The square jumps 5, 10 and 15 % of the
+/// width in the jump cuts.
 #[test]
-fn today_a_cut_inside_the_clip_is_mixed_until_cuts_are_looked_for() {
+fn a_cut_inside_the_clip_is_not_mixed() {
     for c in 8..=12usize {
         let at = (c as f64 - 0.5) / 30.0;
-        for (what, take) in [("hard cut", Take::HardCut { at }), ("jump cut", Take::JumpCut { at, by: 192.0 })] {
+        let takes = [
+            ("hard cut", Take::HardCut { at }),
+            ("jump cut of 5 %", Take::JumpCut { at, by: 96.0 }),
+            ("jump cut of 10 %", Take::JumpCut { at, by: 192.0 }),
+            ("jump cut of 15 %", Take::JumpCut { at, by: 288.0 }),
+        ];
+        for (what, take) in takes {
             let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(take).rig();
             for method in [Blending, Flow] {
                 rig.with(method);
                 match frame_across(c) {
-                    Some(k) => {
-                        let got = like_a_whole_picture(&rig, k, c - 1);
-                        println!("{what} before picture {c}, {method:?}: frame {k} is {got:.1} dB like the nearer whole picture");
-                        assert!(got < 40.0, "a check for cuts makes this a whole picture: turn the assertion round ({what}, {c}, {method:?}: {got})");
-                    }
+                    Some(k) => assert_nearer_whole_picture(&rig, k, c, &format!("{what}, {method:?},")),
                     None => assert_eq!(rig.reads(c as i64 * 5 / 6, Way::Processor), [c], "{what} on a frame of the sequence"),
                 }
             }
@@ -546,7 +614,7 @@ fn today_a_cut_inside_the_clip_is_mixed_until_cuts_are_looked_for() {
 }
 
 #[test]
-fn today_the_frames_next_to_a_flash_are_mixed_with_it() {
+fn the_frames_next_to_a_flash_are_not_mixed_with_it() {
     for length in [1, 2] {
         let (from, to) = (7.5 / 30.0, (7.5 + f64::from(length)) / 30.0);
         let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(Take::Flash { from, to }).rig();
@@ -556,12 +624,257 @@ fn today_the_frames_next_to_a_flash_are_mixed_with_it() {
             let mut seen = 0;
             for c in [8, 8 + length as usize] {
                 let Some(k) = frame_across(c) else { continue };
-                let got = like_a_whole_picture(&rig, k, c - 1);
-                println!("flash of {length}, {method:?}: frame {k} is {got:.1} dB like the nearer whole picture");
-                assert!(got < 40.0, "a check for cuts makes this a whole picture: turn the assertion round ({length}, {method:?}: {got})");
+                assert_nearer_whole_picture(&rig, k, c, &format!("flash of {length}, {method:?},"));
                 seen += 1;
             }
             assert!(seen > 0, "flash of {length}: no frame next to it falls between two pictures");
+        }
+    }
+}
+
+/// How much of frame `k` is made of the later of pictures `a` and `a + 1`, going by where it is nearer to each: 0 or 1
+/// for a whole picture, between for a mix. Read from the number, which no exposure above changes.
+fn later_share(rig: &Rig, k: i64, way: Way, a: usize) -> f64 {
+    share(rig, &rig.picture(k, way), a, a + 1)
+}
+
+/// Frame `k` of a clip with a change before picture `c` shows one side of it whole, at every size.
+fn assert_one_side(rig: &Rig, k: i64, c: usize, what: &str) {
+    let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+    assert_eq!(a + 1, c);
+    let want = if part < 0.5 { 0.0 } else { 1.0 };
+    for way in EVERY_SIZE {
+        let got = later_share(rig, k, way, a);
+        assert!((got - want).abs() <= 0.02, "{what} before picture {c}, frame {k}, {way:?}: {got} of the later picture, not {want}");
+    }
+}
+
+/// Cuts that keep most of the picture, as a camera's editor makes them, at the exposure of the film and one and two
+/// stops under it: a stop more or less is not allowed to change the answer.
+#[test]
+fn jump_cuts_punch_ins_and_a_jumping_title_are_not_mixed_at_any_exposure() {
+    let mut missed = Vec::new();
+    for stops in [0.0, -1.0, -2.0] {
+        for c in [9usize, 11] {
+            let at = (c as f64 - 0.5) / 30.0;
+            let takes = [
+                ("jump cut of 5 %", Take::JumpCut { at, by: 96.0 }),
+                ("jump cut of 10 %", Take::JumpCut { at, by: 192.0 }),
+                ("jump cut of 15 %", Take::JumpCut { at, by: 288.0 }),
+                ("punch-in of 110 %", Take::PunchIn { at, by: 1.1 }),
+                ("punch-in of 120 %", Take::PunchIn { at, by: 1.2 }),
+                ("title jump", Take::TitleJump { at }),
+            ];
+            for (what, take) in takes {
+                let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(take).stops(stops).rig();
+                rig.with(Blending);
+                let Some(k) = frame_across(c) else { panic!("no frame across picture {c}") };
+                let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+                let want = if part < 0.5 { 0.0 } else { 1.0 };
+                for way in EVERY_SIZE {
+                    let got = later_share(&rig, k, way, a);
+                    if (got - want).abs() > 0.02 {
+                        missed.push(format!("{what} at {stops} stops before picture {c}, {way:?}: {got:.2}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "mixed: {missed:#?}");
+}
+
+#[test]
+fn a_cut_to_or_from_black_or_a_far_darker_shot_is_not_mixed() {
+    for c in [9usize, 11] {
+        let at = (c as f64 - 0.5) / 30.0;
+        let takes = [
+            ("black to picture", Take::FromBlack { at }),
+            ("picture to black", Take::ToBlack { at }),
+            ("dark shot to bright", Take::Exposure { at, before: 0.15, after: 1.0 }),
+            ("bright shot to dark", Take::Exposure { at, before: 1.0, after: 0.15 }),
+        ];
+        for (what, take) in takes {
+            let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(take).rig();
+            for method in [Blending, Flow] {
+                rig.with(method);
+                let Some(k) = frame_across(c) else { panic!("no frame across picture {c}") };
+                assert_one_side(&rig, k, c, &format!("{what}, {method:?},"));
+            }
+        }
+    }
+}
+
+/// Shots of one, two and three pictures, one of them alone and three in a row, at all five places
+/// of the cycle: the step beside a cut is a cut too and says nothing of the movement.
+#[test]
+fn cuts_beside_very_short_shots_are_not_mixed() {
+    let mut mixed = Vec::new();
+    for first in 8..=12usize {
+        for (length, count) in [(1, 1), (1, 3), (2, 3), (3, 3)] {
+            let each = length as f64 / 30.0;
+            let take = Take::Shots { at: (first as f64 - 0.5) / 30.0, each, count };
+            let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).size(640, 360).take(take).rig();
+            rig.with(Blending);
+            for change in 0..=count as usize {
+                let c = first + change * length;
+                let Some(k) = frame_across(c) else { continue };
+                let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+                let got = later_share(&rig, k, Way::Processor, a);
+                if (got - if part < 0.5 { 0.0 } else { 1.0 }).abs() > 0.02 {
+                    mixed.push(format!("{count} shots of {length} from picture {first}, before picture {c}: {got:.2}"));
+                }
+            }
+        }
+    }
+    assert!(mixed.is_empty(), "{mixed:#?}");
+}
+
+/// A recording so dark that it is as good as black is still two pictures where its shot changes.
+#[test]
+fn a_cut_in_a_very_dark_recording_is_not_mixed() {
+    for c in [9usize, 11] {
+        let at = (c as f64 - 0.5) / 30.0;
+        let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(Take::HardCut { at }).stops(-6.0).rig();
+        for method in [Blending, Flow] {
+            rig.with(method);
+            let Some(k) = frame_across(c) else { panic!("no frame across picture {c}") };
+            assert_one_side(&rig, k, c, &format!("hard cut in the dark, {method:?},"));
+        }
+    }
+}
+
+/// A frame whose job was cancelled while the pictures round the pair were read is thrown away, and so is what would
+/// have been concluded without them.
+#[test]
+fn a_cut_check_that_could_not_read_a_neighbour_is_asked_again() {
+    let c = 9;
+    let take = Take::JumpCut { at: (c as f64 - 0.5) / 30.0, by: 192.0 };
+    // a size no other test draws, so that nothing is known of these pictures
+    let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).size(652, 366).take(take).rig();
+    rig.with(Blending);
+    let k = frame_across(c).unwrap();
+    *rig.source.cancelled.lock().unwrap() = vec![c - 2, c + 1];
+    rig.picture(k, Way::Processor);
+    assert!(rig.source.cancelled.lock().unwrap().is_empty(), "both neighbours were asked for");
+    assert_one_side(&rig, k, c, "jump cut, asked again,");
+}
+
+/// The step beside one pair is the next pair's own, so each is worked out once.
+#[test]
+fn each_step_is_worked_out_once() {
+    // a size no other test draws, so that the count is this test's own
+    let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).size(374, 210).rig();
+    rig.with(Blending);
+    for k in 0..100 {
+        rig.picture(k, Way::Processor);
+    }
+    let pictures = 100 * 6 / 5 + crate::cut::LOOK;
+    let steps = crate::cut::steps_run(374);
+    assert!(steps > 0 && steps < pictures, "{steps} steps for {pictures} pictures");
+}
+
+/// The control for the cuts: what moves or changes all the way through is interpolated through.
+fn assert_blended_through(take: Take, stops: f64, what: &str) {
+    let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(take).stops(stops).rig();
+    rig.with(Blending);
+    let mut held = Vec::new();
+    for k in 1..=40 {
+        let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+        // the number of picture 0 and 1 differs in one block only, as every pair's does: any pair can be read
+        if part > 0.0 {
+            let got = later_share(&rig, k, Way::Processor, a);
+            if (got - part).abs() > 0.02 {
+                held.push((k, got));
+            }
+        }
+    }
+    assert!(held.is_empty(), "{what} at {stops} stops: held {held:?}");
+}
+
+/// A fade from black takes the number with it, so the mix is told by likeness: nearer to the two pictures mixed in
+/// linear light than to either of them alone.
+#[test]
+fn a_fade_from_black_is_blended_through() {
+    let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(Take::FadeIn { from: 0.0, to: 0.5 }).rig();
+    rig.with(Blending);
+    let linear = |v: f32| {
+        let v = v / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    // from the first pictures that are not as good as black to the end of the fade
+    for k in 4..=11 {
+        let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+        if part == 0.0 {
+            continue;
+        }
+        let (first, second) = (rig.whole(a), rig.whole(a + 1));
+        let mix = Grey {
+            w: first.w,
+            h: first.h,
+            px: first.px.iter().zip(&second.px).map(|(p, q)| screen(linear(*p) * (1.0 - part as f32) + linear(*q) * part as f32)).collect(),
+        };
+        let got = grey(&rig.picture(k, Way::Processor));
+        let like = |other: &Grey| got.likeness(other, Part::Picture);
+        assert!(like(&mix) > like(&first) && like(&mix) > like(&second), "frame {k} is a whole picture: {} {} {}", like(&mix), like(&first), like(&second));
+    }
+}
+
+#[test]
+fn a_hand_that_keeps_moving_is_blended_through() {
+    for stops in [0.0, -1.0, -2.0] {
+        assert_blended_through(Take::Wave, stops, "waving square");
+    }
+}
+
+/// A slow clip shows each pair of pictures in several frames; the check is worked out once for it.
+#[test]
+fn the_cut_check_runs_once_for_a_pair_of_pictures() {
+    // a size no other test draws, so that the count is this test's own
+    let mut rig = Setup::new(FrameRate { num: 10, den: 1 }, FrameRate::FPS_25).size(362, 204).rig();
+    rig.with(Blending);
+    let pairs: std::collections::HashSet<usize> = (1..30)
+        .filter_map(|k| {
+            let (a, part) = position(k, FrameRate { num: 10, den: 1 }, FrameRate::FPS_25);
+            (part > 0.0).then_some(a)
+        })
+        .collect();
+    for _ in 0..2 {
+        for k in 1..30 {
+            rig.picture(k, Way::Processor);
+        }
+    }
+    assert_eq!(crate::cut::checks_run(362), pairs.len());
+}
+
+/// A pan of 40 pixels a picture moves everything and is no cut.
+#[test]
+fn a_fast_pan_is_still_interpolated() {
+    let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(Take::Pan { speed: 40.0 * 30.0 }).rig();
+    rig.with(Blending);
+    for k in 6..=14 {
+        let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+        if part > 0.0 {
+            for way in EVERY_SIZE {
+                let got = share(&rig, &rig.picture(k, way), a, a + 1);
+                assert!((got - part).abs() <= 0.01, "frame {k}, {way:?}: {got} for {part}");
+            }
+        }
+    }
+}
+
+/// The check for cuts does not fire on any frame of a dissolve that is already in the clip.
+#[test]
+fn a_dissolve_in_the_clip_is_blended_through() {
+    let take = Take::Dissolve { from: 8.0 / 30.0, to: 16.0 / 30.0 };
+    let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(take).rig();
+    rig.with(Blending);
+    for k in 6..=14 {
+        let (a, part) = position(k, FrameRate::FPS_30, FrameRate::FPS_25);
+        if part > 0.0 {
+            for way in EVERY_SIZE {
+                let got = share(&rig, &rig.picture(k, way), a, a + 1);
+                assert!((got - part).abs() <= 0.01, "frame {k}, {way:?}: {got} for {part}");
+            }
         }
     }
 }
@@ -608,7 +921,7 @@ fn today_uneven_picture_times_are_mostly_not_blended() {
     rig.with(Blending);
     let (mut mixed, mut worst) = (0, 0.0f64);
     for k in 0..125 {
-        let read = rig.reads(k, Way::Processor);
+        let read = rig.pair_reads(k, Way::Processor);
         let a = read[0];
         let shown = match read.get(1) {
             Some(&b) => {

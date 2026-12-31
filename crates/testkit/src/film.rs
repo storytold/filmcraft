@@ -63,6 +63,12 @@ pub enum Take {
         from: f64,
         to: f64,
     },
+    /// From `at` on `count` other shots of about one brightness, each `each` seconds long, then the scene as before.
+    Shots {
+        at: f64,
+        each: f64,
+        count: u32,
+    },
     /// The square waves like a hand: one and a half times a second, up to 8 % of the width a picture at 30 fps.
     Wave,
 }
@@ -164,7 +170,19 @@ impl Film {
             _ => x,
         };
         let u = x + 300.0 * seconds;
+        // which short shot this is
+        let shot = match self.take {
+            Take::Shots { at, each, count } if seconds >= at => {
+                let n = ((seconds - at) / each).floor() as i64;
+                u32::try_from(n).ok().filter(|n| *n < count)
+            }
+            _ => None,
+        };
         let mut v = match other {
+            _ if shot.is_some() => {
+                let n = shot.unwrap_or(0);
+                texture(u * 0.8 + 700.0 + 311.0 * f64::from(n), y * 1.3 + 97.0, px, n % 2 == 0)
+            }
             o if o <= 0.0 => texture(u, y, px, false),
             o if o >= 1.0 => texture(u, y, px, true),
             o => texture(u, y, px, false) * (1.0 - o) + texture(u, y, px, true) * o,
