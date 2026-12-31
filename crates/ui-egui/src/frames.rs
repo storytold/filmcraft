@@ -2448,6 +2448,7 @@ mod tests {
         assert!(!active.cancel.load(Ordering::Relaxed));
         assert!(server.wakes_ui());
 
+        let _guard = crate::exit_hook::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         eframe::App::on_exit(&mut app);
         assert!(active.cancel.load(Ordering::Relaxed));
         assert_eq!(server.queue_len(), 0);
