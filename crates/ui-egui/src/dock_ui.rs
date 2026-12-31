@@ -596,7 +596,7 @@ impl FilmcraftApp {
                 fired.place = events.find_map(|(at, raw)| {
                     let mut raw = raw.clone();
                     let egui::Event::Key { repeat: held, .. } = &mut raw else { return None };
-                    *held = repeat;
+                    *held = *repeat;
                     (raw == event && !batch.commands.iter().any(|f| f.place == Some(*at))).then_some(*at)
                 });
                 batch.commands.push(fired);
