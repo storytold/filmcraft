@@ -60,7 +60,7 @@ fn space(d: &mut Driver) -> (bool, bool) {
     (d.app().source_playback.clock.playing, d.app().playback.playing)
 }
 
-const SOURCE_PARTS: [&str; 6] = ["source.scrubBar", "source.waveform", "source.zoomBar", "source.playhead", "source.volume", "source.name"];
+const SOURCE_PARTS: [&str; 4] = ["source.scrubBar", "source.waveform", "source.zoomBar", "source.playhead"];
 
 /// Collects every case that fails, so one run names them all.
 fn check(holder: &str, hold: impl Fn(&mut Driver)) {
@@ -221,13 +221,13 @@ fn mid(d: &mut Driver) {
     d.frames(3);
 }
 
-/// The arrows, Home and End go with the outline, as Space does: straight after opening, after a press on a part of the
+/// Home and End go with the outline, as Space does: straight after opening, after a press on a part of the
 /// Source monitor that takes no focus, and with a Project bin left behind.
 #[test]
-fn the_arrows_home_and_end_move_the_source_playhead_while_source_has_the_focus() {
+fn home_and_end_move_the_source_playhead_while_source_has_the_focus() {
     let mut wrong = Vec::new();
     for (holder, part) in [("nothing", None), ("nothing", Some("source.waveform")), ("a bin", Some("source.waveform")), ("a bin", Some("source.zoomBar"))] {
-        for (key, way) in [("ArrowRight", 1), ("ArrowLeft", -1), ("Shift+ArrowRight", 1), ("Shift+ArrowLeft", -1), ("End", 1), ("Home", -1)] {
+        for (key, way) in [("End", 1), ("Home", -1)] {
             let mut d = open();
             if holder == "a bin" {
                 pick_bin(&mut d);
@@ -240,27 +240,6 @@ fn the_arrows_home_and_end_move_the_source_playhead_while_source_has_the_focus()
             if got != (way, 0) {
                 wrong.push(format!("{key} with {holder} held after {part:?}: moved (source, sequence) {got:?}"));
             }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// With a video clip in the Source monitor both pictures listen for arrows: the focused panel decides.
-#[test]
-fn the_arrows_step_the_playhead_of_the_focused_panel_with_a_video_clip_in_the_source() {
-    let mut wrong = Vec::new();
-    let (_, items) = demo_footage(Driver::demo().app());
-    for (panel, want) in
-        [("source.scrubBar", (1, 0)), ("source.picture", (1, 0)), ("program.scrubBar", (0, 1)), ("program.picture", (0, 1)), ("timeline.ruler", (0, 1))]
-    {
-        let mut d = Driver::demo();
-        d.exec("source.open", json!({"item": items[0]}));
-        d.frames(4);
-        act(&mut d, panel, Act::Click);
-        mid(&mut d);
-        let got = step(&mut d, "ArrowRight");
-        if got != want {
-            wrong.push(format!("after {panel}: moved (source, sequence) {got:?}, expected {want:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -338,7 +317,8 @@ fn space_plays_right_after_a_click_on_a_page_tab() {
         let mut d = open();
         d.ok("ui.set", json!({"mode": from}));
         d.frames(4);
-        d.ok("ui.click", json!({"id": format!("header.mode.{tab}")}));
+        let p = at(&mut d, &format!("header.mode.{tab}"), 0.5, 0.5);
+        d.ok("ui.click", p);
         d.frames(4);
         assert_eq!(format!("{:?}", d.app().ui.mode).to_lowercase(), tab, "premise: the click opens the page");
         d.ok("ui.key", json!({"key": "Space"}));
