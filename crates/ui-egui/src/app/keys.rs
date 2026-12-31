@@ -25,10 +25,16 @@ impl FilmcraftApp {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
         for (panel, fired) in std::mem::take(&mut self.fired) {
+            // A floating window borrows focus for this command only. Keep a focus change
+            // made by the command itself, such as switching to the Source Monitor.
+            let previous = self.ui.focused;
             if let Some(panel) = panel {
                 self.ui.focused = panel;
             }
             self.run_fired(ctx, fired);
+            if panel == Some(self.ui.focused) {
+                self.ui.focused = previous;
+            }
         }
         crate::panels::multicam::after_input(self, ctx);
     }

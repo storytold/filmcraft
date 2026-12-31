@@ -583,6 +583,7 @@ fn floating_project_select_all_after_switching_windows_without_a_click() {
     let mut d = Driver::new(5);
     let root = d.app().session.project.root.id.0;
     d.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": [5], "bin": root}}));
+    d.ok("engine.execute", json!({"command": "timeline.place", "params": {"item": 5, "track": "V1", "frame": 0, "audio": false}}));
     d.float("Project", [900.0, 120.0, 680.0, 420.0]);
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(2);
@@ -590,6 +591,17 @@ fn floating_project_select_all_after_switching_windows_without_a_click() {
     WINDOW.with(|w| w.borrow_mut().focused = true);
     window_command(&mut d, egui::Key::A);
     assert!(d.app().session.state.project_selection.iter().any(|id| id.0 == 5), "Ctrl+A selects the visible project item");
+
+    // Return to the main window by keyboard, without a click to refocus the Timeline.
+    WINDOW.with(|w| w.borrow_mut().focused = false);
+    d.harness.state_mut().session.state.selection.clear();
+    let mods = craft::keymap::Mods::CMD.to_egui(craft::keymap::Platform::current());
+    for pressed in [true, false] {
+        d.harness.input_mut().events.push(key_event(egui::Key::A, pressed, mods));
+        d.frames(1);
+    }
+    d.frames(2);
+    assert_eq!(d.app().session.state.selection.len(), 1, "Ctrl+A in the main window selects the timeline clip");
 }
 
 #[test]
