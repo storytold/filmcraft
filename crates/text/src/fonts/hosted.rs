@@ -165,6 +165,11 @@ fn parse(text: &str) -> Result<Vec<Face>, String> {
         {
             return Err("expected a relative font path under fonts/".into());
         }
+        // Font registration and fallback identify a face by family and
+        // style. A second subset with that name would silently disappear.
+        if faces.iter().any(|f| f.entry.family.eq_ignore_ascii_case(&entry.family) && f.entry.style.eq_ignore_ascii_case(&entry.style)) {
+            return Err(format!("duplicate font face: {} {}", entry.family, entry.style));
+        }
         let digest = digest(&entry.sha256)?;
         if faces.iter().any(|f| f.entry.file == *file && f.digest != digest) {
             return Err("conflicting checksums for a font collection".into());

@@ -82,6 +82,11 @@ fn hosted_fonts_list_before_loading_and_request_only_the_needed_file() {
 
 fn reject_invalid_manifests_before_installing() {
     let digest = "ab".repeat(32);
+    for (one, two) in [("fonts/latin.ttf", "fonts/arabic.ttf"), ("fonts/f.ttc#0", "fonts/f.ttc#1")] {
+        let repeat = line("Regular", one, &digest) + &line("regular", two, &digest).replace("Hosted Family", "hosted family").replace("Arab,Latn", "Arab");
+        let err = hosted::install(&repeat, |_, _| panic!()).unwrap_err();
+        assert!(err.contains("duplicate font face"), "{err}");
+    }
     for file in ["../f.ttf", "fonts/../f.ttf", "fonts/%2e%2e/f.otf", "fonts/\\bad.ttf", "https://example.org/f.ttf", "fonts/unrelated.html"] {
         assert!(hosted::install(&line("Regular", file, &digest), |_, _| panic!()).is_err(), "{file}");
     }

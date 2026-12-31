@@ -37,6 +37,10 @@ Vazirmatn | Regular | fonts/Vazirmatn-Regular.ttf | Arab,Latn | OFL-1.1 | fonts/
 
 Replace `REPLACE_WITH_SHA256` with the 64 hexadecimal digits from
 `shasum -a 256 fonts/Vazirmatn-Regular.ttf`. Use the family and style recorded in the font.
+Each family and style pair must be unique across the manifest, including collection
+indices. Names differing only in ASCII case count as duplicates. If a face covers several
+scripts, list them together on one row. The app rejects a manifest with duplicate faces.
+
 Paths are relative to the app folder and must stay under `fonts/`. Use a `.ttf`, `.otf`, or
 `.ttc` file. For a collection, append the zero-based face index, such as `fonts/family.ttc#2`,
 and use the digest of the entire file on each row. List the scripts as comma-separated ISO
