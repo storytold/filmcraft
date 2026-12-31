@@ -456,6 +456,7 @@ fn storing_an_entry_too_large_to_read_back_keeps_the_stored_one() {
     let dir = tmp_dir("transcript-cache-store-cap");
     let key = Key {
         identity: filmcraft_project::MediaIdentity { size: 96_044, fingerprint: 7 },
+        mxf_channels: Vec::new(),
         duration: Tick::from_seconds_f64(2.0).0,
         model: "whisper-base".into(),
         language: None,

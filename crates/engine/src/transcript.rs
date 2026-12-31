@@ -315,6 +315,12 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
     }
 }
 
+/// MXF transcription numbers channels across the recorded tracks in file order.
+/// A saved combined stream and separate tracks may have different end points.
+fn mxf_layout(info: &filmcraft_media::MediaInfo) -> Vec<u32> {
+    if info.container.starts_with("MXF ") { info.audio_streams.iter().map(|a| a.channels).collect() } else { Vec::new() }
+}
+
 /// An item's audio source, checked before the recogniser is loaded: what [`read_audio`] reads.
 struct AudioSource {
     name: String,
@@ -404,13 +410,19 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
         return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
     }
     let audio_info = src.audio_info();
-    let channels = audio_info.map_or(1, |audio| audio.channels);
+    let layout = mxf_layout(src.info());
+    let channels = if layout.len() > 1 { layout.iter().copied().fold(0u32, u32::saturating_add) } else { audio_info.map_or(1, |audio| audio.channels) };
     if let Channel::One(i) = channel
         && i >= channels as usize
     {
         return Err(no_such_channel(&name, channels as usize));
     }
-    let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
+    // A proxy may supply streams with different rates. Bound the whole multi-track read.
+    let source_rate = if layout.len() > 1 {
+        filmcraft_media::MAX_AUDIO_SAMPLE_RATE
+    } else {
+        audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate)
+    };
     let chunk =
         audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
     // The source can be a proxy, and its audio may itself come from the original when the proxy
@@ -451,6 +463,7 @@ fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn
     let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
     let mut out: Vec<f32> = Vec::new();
     out.try_reserve_exact(usize::try_from(end - first).unwrap_or(0)).map_err(|e| RangeError::Read(format!("{name}: not enough memory for its audio ({e})")))?;
+    let layout = mxf_layout(src.info());
     let mut start = first;
     while start < end {
         if stop() {
@@ -460,7 +473,15 @@ fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn
         if frames == 0 {
             break;
         }
-        let buf = src.audio(start, frames, sr).map_err(|e| RangeError::Read(format!("{name}: cannot read its audio: {e}")))?;
+        let failed = |e| RangeError::Read(format!("{name}: cannot read its audio: {e}"));
+        let mut buf = src.audio(start, frames, sr).map_err(failed)?;
+        for stream in 1..layout.len() {
+            if stop() {
+                return Err(RangeError::Stopped);
+            }
+            let next = src.audio_stream(stream, start, frames, sr).map_err(failed)?;
+            buf.channels.extend(next.channels);
+        }
         out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| RangeError::Read(no_such_channel(name, buf.channels.len())))?);
         start = start.saturating_add(chunk);
     }
@@ -628,6 +649,7 @@ fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<c
     let ItemKind::Media(m) = &s.project.item(item)?.kind else { return None };
     Some(crate::transcript_cache::Key {
         identity,
+        mxf_channels: if m.info.container.starts_with("MXF ") { mxf_layout(s.source(item)?.info()) } else { Vec::new() },
         duration: m.duration().0,
         model: model.to_string(),
         language: opts.language.clone(),
@@ -671,6 +693,8 @@ fn store_key(source: &AudioSource, model: &str, opts: &Options, range: TimeRange
         Channel::Mix => "mix".to_string(),
         Channel::One(index) => format!("channel-{index}"),
     };
+    let layout = mxf_layout(source.src.info());
+    let channel = if layout.is_empty() { channel } else { format!("{channel}-mxf-{layout:?}") };
     crate::transcript_long::key(&[&source.identity, model, language, &speakers, &channel, &range.start.0.to_string(), &range.end().0.to_string()])
 }
 
@@ -1890,6 +1914,46 @@ mod tests {
         let frames = audio_chunk_frames_with_usize_limit(16_000, 48_000, 2, u64::from(u32::MAX)).unwrap() as u64;
         let resample_product = frames * 48_000 + 15_999;
         assert!(resample_product <= u64::from(u32::MAX), "frames={frames}, checked arithmetic={resample_product}");
+    }
+
+    #[test]
+    fn mxf_transcription_reads_each_fresh_track_and_mixes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fresh.mxf");
+        crate::audio_placement_tests::mxf_pcm(&file, &[1, 1], 16);
+        let (s, items, _) = crate::media_test_util::session_with(&[&file]);
+        let item = items[0];
+        let range = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, s.source(item).unwrap().info().duration);
+        let read = |channel| {
+            let source = super::audio_source(&s, item, channel, &[range]).unwrap().unwrap();
+            let Ok((samples, _)) = super::read_audio(&source, range, channel, &|| false) else { panic!("missing MXF audio") };
+            samples[100]
+        };
+        let first = read(Channel::One(0));
+        let second = read(Channel::One(1));
+        assert!(first > 0.2 && second < -0.4);
+        assert!((read(Channel::Mix) - (first + second) / 2.0).abs() < 0.001);
+        assert!(super::audio_source(&s, item, Channel::One(2), &[range]).is_err());
+    }
+
+    #[test]
+    fn mxf_transcription_distinguishes_saved_and_split_cache_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let (legacy, item) = crate::audio_placement_tests::legacy_mxf(dir.path());
+        let (fresh, items, _) = crate::media_test_util::session_with(&[&dir.path().join("legacy.mxf")]);
+        let keys = |s: &crate::Session, item| {
+            let opts = super::Options::default();
+            let range = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, s.source(item).unwrap().info().duration);
+            let source = super::audio_source(s, item, Channel::Mix, &[range]).unwrap().unwrap();
+            let cache = super::cache_key(s, item, "model", &opts).unwrap();
+            (cache, super::store_key(&source, "model", &opts, range, Channel::Mix))
+        };
+        let old = keys(&legacy, item);
+        let new = keys(&fresh, items[0]);
+        assert_eq!(old.0.identity, new.0.identity);
+        assert_eq!(old.0.duration, new.0.duration);
+        assert_ne!(old.0, new.0);
+        assert_ne!(old.1, new.1);
     }
 
     #[test]

@@ -232,7 +232,7 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
 
 /// Generated OP1a with a different constant on each sound track. The deliberately
 /// undecodable picture also exercises transcription's audio-only reopen.
-fn mxf_pcm(path: &std::path::Path, layout: &[u32], bits: u32) {
+pub(crate) fn mxf_pcm(path: &std::path::Path, layout: &[u32], bits: u32) {
     use craft_media::mxf::{FrameInfo, MxfWriter, PackageIds, Pattern, PictureCoding, PictureDesc, Rational, SoundDesc, WriterConfig, encode_pcm};
     let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("audio", "audio"));
     cfg.picture = Some(PictureDesc::new(PictureCoding::CinemaDng { linear_raw: true }, 64, 32));
