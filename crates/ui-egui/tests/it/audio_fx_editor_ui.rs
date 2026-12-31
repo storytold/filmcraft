@@ -249,6 +249,39 @@ fn an_open_editor_closes_when_its_effect_goes_away() {
     assert!(d.ids("fxEditor.").is_empty(), "the editor closes when its clip is deleted");
 }
 
+/// Essential Sound inserts its effects ahead of the user's: an open editor keeps showing and
+/// editing the user's own effect, not the one that took its place in the list.
+#[test]
+fn an_open_editor_follows_its_effect_when_another_is_inserted_before_it() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("parametric_eq");
+    d.click("effectControls.effect.parametric_eq.edit");
+    d.frames(3);
+    let nodes =
+        |d: &mut Driver| -> Vec<(Value, Value)> { d.elements("fxEditor.parametric_eq.node.").iter().map(|e| (e["id"].clone(), e["value"].clone())).collect() };
+    // the clip's Parametric Equalizer params: (the user's, Essential Sound's)
+    let eqs = |d: &mut Driver| {
+        let s = &d.harness.state().session;
+        let it = s.active_sequence().unwrap().audio_tracks[0].items.iter().find(|it| it.id.0 == clip).unwrap().clone();
+        let params = |essential: bool| it.effects.iter().find(|e| e.effect == "parametric_eq" && e.essential == essential).map(|e| e.params.clone());
+        (params(false), params(true))
+    };
+    let before = nodes(&mut d);
+    assert!(!before.is_empty(), "the editor shows its nodes");
+    d.exec("essentialSound.setType", json!({"clips": [clip], "type": "dialogue"}));
+    d.exec("essentialSound.set", json!({"clips": [clip], "values": {"clarity.eq.on": true, "clarity.eqPreset": "Telephone", "clarity.eq.amount": 10}}));
+    d.frames(3);
+    let (_, managed) = eqs(&mut d);
+    assert!(managed.is_some(), "Essential Sound added its own equalizer");
+    assert_eq!(nodes(&mut d), before, "the editor still shows the user's equalizer");
+
+    let (user, managed) = eqs(&mut d);
+    d.drag("fxEditor.parametric_eq.node.mid", 30.0, -20.0, 5);
+    let (user_after, managed_after) = eqs(&mut d);
+    assert_ne!(user_after, user, "the drag edits the user's equalizer");
+    assert_eq!(managed_after, managed, "Essential Sound's equalizer is left alone");
+}
+
 #[test]
 fn escape_during_an_insert_number_drag_restores_the_value_with_no_undo_step() {
     let mut d = Driver::demo();
