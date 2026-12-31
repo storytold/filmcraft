@@ -52,10 +52,14 @@ fn bengali_title_finds_a_cold_system_face_without_opening_unrelated_fonts() {
     assert!(!fonts::system_scanned());
     fonts::add_source(&Installed(vec![other, missing, bengali]));
     assert_eq!(fonts::fallback_for('A', preferred), preferred);
+    assert_eq!(fonts::fallback_for('\u{10ffff}', preferred), preferred);
     assert!(!fonts::system_scanned());
     let selected = fonts::face(fonts::fallback_for('ক', preferred));
     assert!(selected.has_char('ক'), "a cold face must be considered before reporting a missing glyph");
     assert_ne!(selected.info.family, "Unrelated Fixture");
+    if selected.info.origin == "system" {
+        assert!(fonts::system_scanned(), "an exact Inter match must not prevent discovery on a Bengali miss");
+    }
     for c in "খিচুড়ি".chars() {
         assert!(fonts::face(fonts::fallback_for(c, preferred)).has_char(c));
     }
