@@ -29,6 +29,14 @@ docs are unchanged here:
 They are not retired marks: the display guard in `crates/ui-egui/src/i18n/tests.rs` does not ban
 them, and their old/new-name aliases are gone because the label is the name again.
 
+### Bit Reduction audio effect
+
+On 2026-12-31 the new lo-fi audio effect (sample-and-hold to a lower rate, then fewer bits) took the
+descriptive label **Bit Reduction**, stable id `bitcrusher`. "Bitcrusher" is a common descriptive
+term, but it is also the label of one vendor's built-in effect and a full trademark search was not
+run, so under RFC-0029 rule 5 (unclear means no) the label uses our own words. The id is not
+user-visible and stays.
+
 ## Integration and attribution
 
 [PR #1880](https://github.com/storytold/filmcraft/pull/1880), for [issue #1868](https://github.com/storytold/filmcraft/issues/1868), is the single integration PR. Its original author's commits are preserved unchanged in history. The complementary work from [draft #4545](https://github.com/storytold/filmcraft/pull/4545) is integrated here rather than maintained as a competing PR. The interim Color Grade wording is replaced by the selected suite-wide Color Grading name.

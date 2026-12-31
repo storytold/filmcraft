@@ -1,5 +1,5 @@
-//! Special and stereo effects: Channel Mixer, Distortion, GuitarSuite, Mastering, Vocal
-//! Enhancer, Stereo Expander, Binauralizer, Ambisonics Panner, Loudness Meter and Mute.
+//! Special and stereo effects: Channel Mixer, Distortion, Bitcrusher, GuitarSuite, Mastering,
+//! Vocal Enhancer, Stereo Expander, Binauralizer, Ambisonics Panner, Loudness Meter and Mute.
 
 use super::multiband::soft_clip;
 use super::time::Reverb;
@@ -188,6 +188,89 @@ impl AudioEffect for Distortion {
                     y = self.lp[ch].lp(a, y);
                 }
                 channels[ch][i] = x + m * (y * o - x);
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------- Bitcrusher
+
+/// Lo-fi degradation: sample-and-hold down to a lower sample rate, then quantization to fewer
+/// bits, with mix and output gain. Bit depth may be fractional so automating it moves smoothly
+/// between step counts.
+pub struct Bitcrusher {
+    pv: ParamValues,
+    sr: f32,
+    /// Hold phase in source samples per held sample; a new value is taken when it reaches 1.
+    phase: f32,
+    held: Vec<f32>,
+    out: Smoothed,
+    mix: Smoothed,
+}
+
+impl Bitcrusher {
+    pub const PARAMS: &'static [ParamSpec] = &[
+        ParamSpec::new("bits", "Bit Depth", 1.0, 16.0, 8.0, Unit::None),
+        ParamSpec::log("rate", "Sample Rate", 500.0, 48000.0, 11025.0, Unit::Hertz),
+        ParamSpec::new("output", "Output Gain", -48.0, 12.0, 0.0, Unit::Decibels),
+        ParamSpec::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
+    ];
+
+    pub fn new(sample_rate: f32, channels: usize) -> Self {
+        let mut s = Bitcrusher {
+            pv: ParamValues::new(Self::PARAMS),
+            sr: sample_rate,
+            phase: 1.0,
+            held: vec![0.0; channels.max(1)],
+            out: sm(1.0, sample_rate),
+            mix: sm(1.0, sample_rate),
+        };
+        s.apply_params(true);
+        s
+    }
+
+    fn apply_params(&mut self, snap: bool) {
+        self.out.set(db_to_gain(self.pv.v("output")));
+        self.mix.set(self.pv.v("mix") / 100.0);
+        if snap {
+            self.out.snap();
+            self.mix.snap();
+        }
+    }
+}
+
+/// Rounds `x` to the nearest of `steps` levels per unit, clamped to full scale.
+fn quantize(x: f32, steps: f32) -> f32 {
+    ((x * steps).round() / steps).clamp(-1.0, 1.0)
+}
+
+impl AudioEffect for Bitcrusher {
+    param_plumbing!("bitcrusher");
+    fn reset(&mut self) {
+        self.phase = 1.0;
+        self.held.iter_mut().for_each(|h| *h = 0.0);
+        self.out.snap();
+        self.mix.snap();
+    }
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let n = block_len(channels);
+        let nch = channels.len().min(self.held.len());
+        // Levels on each side of zero: 8 bits gives 128 steps per unit.
+        let steps = 2.0f32.powf(self.pv.v("bits") - 1.0);
+        let step = if self.sr > 0.0 { (self.pv.v("rate") / self.sr).min(1.0) } else { 1.0 };
+        for i in 0..n {
+            let (o, m) = (self.out.tick(), self.mix.tick());
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+                for ch in 0..nch {
+                    self.held[ch] = quantize(channels[ch][i], steps);
+                }
+            }
+            self.phase += step;
+            for ch in 0..nch {
+                // Weighted so that full Mix is exactly the held value, with no rounding of the dry input.
+                let x = channels[ch][i];
+                channels[ch][i] = m * self.held[ch] * o + (1.0 - m) * x;
             }
         }
     }

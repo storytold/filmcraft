@@ -503,6 +503,17 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 pct("mix", "Mix", 100.0, 0.0, 100.0),
             ],
         ),
+        audio(
+            "bitcrusher",
+            "Bit Reduction",
+            A_SPECIAL,
+            vec![
+                num("bits", "Bit Depth", 8.0, 1.0, 16.0, "bits", 1),
+                hz("rate", "Sample Rate", 11025.0, 500.0, 48000.0),
+                db("output", "Output Gain", 0.0, -48.0, 12.0),
+                pct("mix", "Mix", 100.0, 0.0, 100.0),
+            ],
+        ),
         audio("fill_left", "Fill Left with Right", A_SPECIAL, vec![]),
         audio("fill_right", "Fill Right with Left", A_SPECIAL, vec![]),
         audio(
