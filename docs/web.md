@@ -129,6 +129,7 @@ with the method's `result`, errors reject.
 | `filmcraft.inspect()` / `filmcraft.uiInspect(params)` | `ui.inspect` |
 | `filmcraft.screenshot(params)` | `{pngBase64, width, height}` of the canvas (or `{panel}`), and the same PNG as `data` |
 | `filmcraft.importFiles(files)` | import `File` / `FileList` / `File[]`; resolves `{items, errors, paths}` |
+| `filmcraft.registerUrl(url, path, {size}?)` | register an HTTP(S) media file under an unused `/files/…` path. Resolves to `{path, size}` and leaves the bin unchanged. |
 | `filmcraft.importUrl(url, name?)` | fetch a URL and import it (tests) |
 | `filmcraft.openProject(fileOrUrl)` | open a `.fcproj` |
 | `filmcraft.files()` | the virtual files: `{path, size, kind}` |
@@ -143,6 +144,20 @@ await filmcraft.execute("file.newSequence", {fromItem: 48});
 await filmcraft.request("ui.playback", {action: "play"});
 const {job} = await filmcraft.execute("file.exportMedia", {format: "h264", path: "/exports/out.mp4"});
 ```
+
+### Open a project with remote media
+
+Before calling `openProject`, register each URL at the exact virtual path saved in the project.
+For example, `await filmcraft.registerUrl("/media/take.mp4", "/files/take.mp4", {size: 5200000000})`
+registers a file without fetching it. Omit the options to get the byte length from a HEAD request.
+The size must be a positive safe integer. Registration lasts until the page reloads.
+Only the virtual path goes into the project.
+
+Serve a stable file with HTTP byte ranges and no content encoding. Each uncached 1 MiB chunk
+uses a GET and requires a 206 response with the matching `Content-Range`. For another origin,
+allow CORS access and expose `Content-Range`. FilmCraft rejects a full response to a range
+request. `files()` reports kind `remote`. Explicit `readFile` requests the whole file and is
+limited to 256 MiB for these entries. Playback and export use the chunk cache.
 
 ## Browser test
 

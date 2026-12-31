@@ -142,6 +142,10 @@ pub fn install() -> Result<(), JsValue> {
         "readFile",
         Closure::<dyn Fn(String) -> js_sys::Promise>::new(|path: String| {
             future_to_promise(caught(async move {
+                if let Some(result) = crate::fs::read_remote(&path).await {
+                    let bytes = result.map_err(|e| JsValue::from_str(&e.to_string()))?;
+                    return Ok(js_sys::Uint8Array::from(bytes.as_slice()).into());
+                }
                 let blob = crate::fs::blob(&path).ok_or_else(|| JsValue::from_str(&format!("{path}: not found")))?;
                 let buf = JsFuture::from(blob.array_buffer()).await?;
                 Ok(js_sys::Uint8Array::new(&buf).into())
@@ -155,6 +159,19 @@ pub fn install() -> Result<(), JsValue> {
         Closure::<dyn Fn(JsValue) -> js_sys::Promise>::new(|files: JsValue| {
             let files = files_of(&files);
             future_to_promise(async move { Ok(to_js(&crate::import::import_files(files).await)) })
+        })
+        .into_js_value(),
+    )?;
+    set_fn(
+        &obj,
+        "registerUrl",
+        Closure::<dyn Fn(JsValue, JsValue, JsValue) -> js_sys::Promise>::new(|url: JsValue, path: JsValue, options: JsValue| {
+            future_to_promise(caught(async move {
+                let url = url.as_string().filter(|s| !s.trim().is_empty()).ok_or("expected a media URL")?;
+                let path = path.as_string().ok_or("expected a virtual path")?;
+                let size = crate::remote::register(&url, &path, options).await?;
+                Ok(to_js(&json!({"path":path, "size":size})))
+            }))
         })
         .into_js_value(),
     )?;
