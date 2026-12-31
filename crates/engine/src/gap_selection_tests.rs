@@ -360,7 +360,7 @@ fn a_ripple_delete_says_how_many_captions_it_removed() {
         s.drain_events().into_iter().filter_map(removed).collect()
     };
     let mut s = Session::default();
-    let clips = clips_at(&mut s, &[0, 96]);
+    let clips = clips_at(&mut s, &[0, 96, 192]);
     let chosen = caption(&mut s, 10);
     for frame in [30, 100] {
         caption(&mut s, frame);
@@ -376,8 +376,12 @@ fn a_ripple_delete_says_how_many_captions_it_removed() {
     s.execute("edit.rippleDelete", json!({})).unwrap();
     assert_eq!(told(&mut s), [1], "not the selected one");
 
-    // nothing went away: nothing is said
     s.undo();
     s.execute("edit.rippleDelete", json!({"clips": [clips[1].0.0]})).unwrap();
+    assert_eq!(told(&mut s), [1], "the caption over the second clip");
+
+    // nothing went away: nothing is said
+    s.undo();
+    s.execute("edit.rippleDelete", json!({"clips": [clips[2].0.0]})).unwrap();
     assert_eq!(told(&mut s), [0usize; 0]);
 }
