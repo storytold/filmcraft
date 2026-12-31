@@ -624,6 +624,15 @@ fn raw_recordings(services: &dyn Services, files: &mut Vec<String>) -> Vec<Strin
     firsts
 }
 
+/// What a folder import takes of a folder's files.
+#[derive(Clone, Copy)]
+struct FolderRules {
+    /// Project files are taken too.
+    include_projects: bool,
+    /// The frames of a raw recording are one clip.
+    join_recordings: bool,
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
 /// to `errors` rather than silently left out of the import, and `skipped` counts the files left
@@ -635,8 +644,7 @@ fn walk_folder(
     budget: &mut usize,
     errors: &mut Vec<String>,
     skipped: &mut usize,
-    include_projects: bool,
-    join_recordings: bool,
+    rules: FolderRules,
 ) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
@@ -651,16 +659,16 @@ fn walk_folder(
         if !e.is_dir {
             if skipped_in_folder(&e.path) {
                 *skipped += 1;
-            } else if include_projects || !crate::project_import::is_project_file(&e.path) {
+            } else if rules.include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects, join_recordings)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, rules)
         {
             folder.subs.push(sub);
         }
     }
-    if join_recordings {
+    if rules.join_recordings {
         folder.recordings = raw_recordings(services, &mut folder.files);
     }
     (!folder.files.is_empty() || !folder.recordings.is_empty() || !folder.subs.is_empty()).then_some(folder)
@@ -729,7 +737,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
     // ingest copies single files only: with it on, a recording's frames stay files of their own, so that each is copied
-    let join_recordings = !s.project.settings.ingest.enabled;
+    let rules = FolderRules { include_projects, join_recordings: !s.project.settings.ingest.enabled };
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
@@ -760,7 +768,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             let mut skipped = 0;
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects, join_recordings) {
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, rules) {
                 Some(f) => folders.push(f),
                 None => empty.push(path.clone()),
             }
