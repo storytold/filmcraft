@@ -3944,7 +3944,7 @@
 	Resizable Capture columns	Colonnes Capture redimensionnables
 	Drag dividers to resize the scenes/layers and inspector columns, collapse either side and remember the layout.	Faire glisser les séparateurs pour redimensionner les colonnes scènes/calques et inspecteur, replier un côté et mémoriser la disposition.
 	Capture review, overlays and tools	Révision, incrustations et outils Capture
-	Setup/Review inspector, filmstrip trim, cursor effects, overlays, annotations, presets, assisted edits, layouts, GIF and thumbnail exports, and recovery.	Inspecteur Setup/Review, découpe sur filmstrip, effets de curseur, incrustations, annotations, préréglages, montage assisté, mises en page, exports GIF et miniature, et récupération.
+	Setup/Review inspector, filmstrip trim, cursor effects, overlays, annotations, presets, assisted edits, layouts, GIF and thumbnail exports, and recovery.	Inspecteur Configuration/Révision, découpe sur bande de vignettes, effets de curseur, incrustations, annotations, préréglages, montage assisté, mises en page, exports GIF et miniature, et récupération.
 	Capture triggers and capabilities	Déclencheurs et capacités Capture
 	Application and window-title scene triggers on macOS with explicit platform capability reporting.	Déclencheurs de scène par application et titre de fenêtre sur macOS avec rapport explicite des capacités de la plateforme.
 	Layer compositing	Composition par calques
@@ -3954,18 +3954,18 @@
 	Social Media Script workspace and pacing	Espace Social Media Script et rythme
 	Script-led workspace with roles, Markdown import, target durations and generated markers, captions and text clips.	Espace piloté par le script avec rôles, import Markdown, durées cibles et marqueurs, sous-titres et clips texte générés.
 	Teleprompter	Téléprompteur
-	Large-type prompter with a target timer, line stepping, pacing alerts, fullscreen and a synchronized second display window.	Téléprompteur en grands caractères avec chrono cible, navigation ligne par ligne, alertes de rythme, plein écran et seconde fenêtre d’affichage synchronisée.
+	Large-type prompter with a target timer, line stepping, pacing alerts, fullscreen and a synchronized second display window.	Téléprompteur en grands caractères avec chronomètre cible, navigation ligne par ligne, alertes de rythme, plein écran et seconde fenêtre d’affichage synchronisée.
 	Graphics templates v2	Modèles graphiques v2
 	Control groups, choices, defaults, validation, built-in presets and saved presets on placed graphics.	Groupes de contrôles, choix, valeurs par défaut, validation, préréglages intégrés et préréglages enregistrés sur les graphismes placés.
 	Graphic styles and linked palettes	Styles graphiques et palettes liées
 	Reusable layer styles and project colour palettes that follow every linked layer and apply to the selected layers.	Styles de calque réutilisables et palettes de couleurs du projet qui suivent chaque calque lié et s’appliquent aux calques sélectionnés.
 	Templates, Graphic Styles and Palettes panels	Panneaux Modèles, Styles graphiques et Palettes
-	Standalone dockable panels with their own automation ids and a roomier All Panels workspace.	Panneaux dockables autonomes avec leurs propres identifiants d’automatisation et un espace All Panels plus aéré.
+	Standalone dockable panels with their own automation ids and a roomier All Panels workspace.	Panneaux ancrables autonomes avec leurs propres identifiants d’automatisation et un espace Tous les panneaux plus aéré.
 	Animated captions	Sous-titres animés
 	Word-by-word highlight and 15 animation styles with intensity, speed, direction and entry or continuous modes.	Surbrillance mot à mot et 15 styles d’animation avec intensité, vitesse, direction et modes entrée ou continu.
-	Quick Edit workspace and timeline overview	Espace Quick Edit et vue d’ensemble de la timeline
-	Short-form editing workspace with the timeline overview band, toggled from the Timeline wrench menu.	Espace de montage court avec la bande de vue d’ensemble de la timeline, activable depuis le menu clé de la timeline.
-	All Panels workspace spacing	Aération de l’espace All Panels
+	Quick Edit workspace and timeline overview	Espace Édition rapide et vue d’ensemble de la Timeline
+	Short-form editing workspace with the timeline overview band, toggled from the Timeline wrench menu.	Espace de montage court avec la bande de vue d’ensemble de la Timeline, activable depuis le menu clé de la Timeline.
+	All Panels workspace spacing	Aération de l’espace Tous les panneaux
 	Templates, Graphic Styles and Palettes grouped together so every panel stays visible without overflow.	Modèles, Styles graphiques et Palettes regroupés pour que chaque panneau reste visible sans débordement.
 	VectorCraft and PhotoCraft stills	Images fixes VectorCraft et PhotoCraft
 	Import .vectorcraft and legacy .drawcraft previews as stills and refresh changed PhotoCraft and VectorCraft files in place.	Importer les aperçus .vectorcraft et .drawcraft comme images fixes et rafraîchir sur place les fichiers PhotoCraft et VectorCraft modifiés.
