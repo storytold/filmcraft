@@ -83,6 +83,7 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 | `click_remover` | LPC residual outlier detection (k·σ, σ from the median), AR forward/backward interpolation of ≤ 64-sample regions (latency 640) |
 | `channel_mixer`, `stereo_expander`, `mute` | 2×2 matrix with inversion; mid/side expand + centre pan; ramped mute |
 | `distortion`, `guitar_suite` | waveshaper (soft/hard/tube/foldback, asymmetry, tone); compressor → distortion → amp/cabinet voicing → filter |
+| `bitcrusher` | sample-and-hold to a lower rate (500 Hz–48 kHz), then rounding to 1–16 bits (fractional allowed), output gain, mix |
 | `mastering`, `vocal_enhancer` | EQ → reverb → exciter → widener → loudness maximiser (transparent at defaults); fixed Male/Female/Music voicings |
 | `binauralizer` | ±angle virtual speakers through a spherical-head model (Woodworth ITD + Brown–Duda head shadow) |
 | `ambisonics_panner` | rotates a ±30° source pair (pan/tilt/roll) and re-pans to stereo; identity at 0/0/0 |
@@ -91,7 +92,8 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 `AudioEffect::response_db(freq)` (EQs and filters) and `transfer_db(band, input_db)` (dynamics)
 expose the analytic curves for the graphical effect editors. Modulation effects start their LFO
 at the beginning of a chain, so a random-access render may differ in LFO phase from continuous
-playback.
+playback. `bitcrusher` likewise starts its hold grid there, so after a seek it may hold different
+samples than continuous playback does.
 
 `effects::premiere_tests` checks every effect: neutral settings are (delayed) identity, output is
 deterministic and latency constant (impulse lands at `latency()`), plus a level / frequency-response
