@@ -74,7 +74,7 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
             Outcome::Import { .. } => {
                 let mut request = PickRequest::open("shortcuts").title(tl!("Keyboard shortcuts"));
                 for format in &options().import_formats {
-                    request = request.filter(crate::i18n::t(&format.label), format.extensions);
+                    request = request.filter(crate::i18n::t(format.label), format.extensions);
                 }
                 let ctx = ctx.clone();
                 app.pick_ui(request, move |app: &mut FilmcraftApp, picked: Picked| import(app, &ctx, picked));
