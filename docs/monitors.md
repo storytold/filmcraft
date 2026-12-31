@@ -42,7 +42,9 @@ and overflow controls are `program.transport.editor` and `program.transport.more
 ## Source playback
 
 Video files, audio files, generated media and media subclips play in the Source monitor with its
-Play/Pause button or Space while Source has focus. The Source clock and playhead are independent
+Play/Pause button or Space while Source has focus. Opening a clip in it, clicking its tab, or
+pressing or dragging in it with the primary button gives Source the focus and takes the keys from a list row or field
+elsewhere; the arrows, Home and End then move the Source playhead. The Source clock and playhead are independent
 of the active sequence; auditioning does not create timeline clips or change the project. Starting
 Source stops Program playback, and starting Program stops Source, so only one monitor owns audio.
 Scrubbing while playing seeks the Source clock and restarts its audio at that position. Replacing

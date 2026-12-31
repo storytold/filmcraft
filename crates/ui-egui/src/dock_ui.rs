@@ -179,6 +179,34 @@ fn check_last_docked(before: &Layout<PanelKind>, action: &Action<PanelKind>, aft
     Ok(())
 }
 
+/// The area's focus request (an opened clip, Shift+2) lands on the Source group's own tab, which keeps the arrows, Home
+/// and End to itself. They are for the Source playhead, and the request has ended any other key focus, so nothing needs
+/// to hold it. Says whether the keys were freed.
+fn free_source_keys(ctx: &egui::Context, focus: Option<PanelKind>) -> bool {
+    if focus != Some(PanelKind::Source) || ctx.text_edit_focused() {
+        return false;
+    }
+    if let Some(id) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+    true
+}
+
+/// Whether the keys are on a plain button inside a panel group: Space presses it, and it has no use for Delete or the
+/// arrows, as a marker or a track has.
+fn button_has_keys(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::focus::{ActivateKeys, focused_rec};
+    focused_rec(ctx).is_some_and(|rec| {
+        let (keys, role) = (&rec.stop.keys, &rec.stop.role);
+        keys.activate != ActivateKeys::Neither && !(rec.stop.text || keys.deletes || role.deletes || keys.moves || role.moves)
+    })
+}
+
+/// Whether `panel` has a playhead that Space and the arrows work on.
+fn plays(panel: PanelKind) -> bool {
+    matches!(panel, PanelKind::Source | PanelKind::Program | PanelKind::Timeline)
+}
+
 impl FilmcraftApp {
     /// A layout action from the dock area, through the command path the control channel uses.
     fn dock_command(&mut self, ctx: &egui::Context, action: Action<PanelKind>) -> Result<(), String> {
@@ -403,7 +431,9 @@ impl FilmcraftApp {
         if let Some(panel) = raise {
             area = area.raise(panel);
         }
+        let held = ctx.memory(|m| m.focused());
         let output = area.show(&mut child);
+        let freed = free_source_keys(&ctx, focus);
         // Color places Scopes before Program. Complete those docked bodies with the
         // original child IDs, layers and clipping after Program has selected its frame.
         for (panel, mut child, rect) in std::mem::take(&mut panels.deferred_scopes) {
@@ -456,6 +486,8 @@ impl FilmcraftApp {
         if key_focus.is_some() {
             self.dock_key_focus = key_focus;
         }
+        // With the keys freed, the next control to take them is a move, also one of the group that had them.
+        self.dock_key_focus = self.dock_key_focus.filter(|_| !freed);
         if let Some(panel) = output.picked.or(output.pressed).or(moved) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
@@ -464,6 +496,11 @@ impl FilmcraftApp {
         }
         let focused_now = self.ui.focused;
         ctx.data_mut(|d| d.insert_temp(focus_id, focused_now));
+        // a click on a panel's tab is a move to the panel, like a press in its body
+        let pressed = output.pressed.or(output.picked).is_some();
+        if self.leaves_keys_behind(&ctx, key_focus, pressed) {
+            self.release_left_keys(&ctx, held, pressed, app_moved_now);
+        }
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
         self.window_files.extend(output.window_files.into_iter().flat_map(|drop| drop.files));
@@ -505,6 +542,37 @@ impl FilmcraftApp {
             self.raise_program_for_timeline();
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
+    }
+
+    /// Whether the keys are on a control that is not the focused panel's to keep: one of another group (`key_focus` names
+    /// its panel), and after a press in a panel also one outside the panels (the top bar's) or a plain button of the
+    /// monitor itself (its menus'), where Space would press the button again and not play.
+    fn leaves_keys_behind(&self, ctx: &egui::Context, key_focus: Option<PanelKind>, pressed: bool) -> bool {
+        match key_focus {
+            Some(panel) if panel != self.ui.focused => true,
+            Some(panel) => pressed && matches!(panel, PanelKind::Source | PanelKind::Program) && button_has_keys(ctx),
+            None => pressed,
+        }
+    }
+
+    /// The keys go with the outline: takes them from `held`, a control the focused panel does not keep them on. A list
+    /// row holding them keeps them through a press on a part that takes no focus (the Source waveform, a zoom bar), and
+    /// through a focus the app moved (Shift+2).
+    ///
+    /// A press or a tab click also ends typing in a field. A focus the app moved takes the keys only for the panels that play
+    /// (Delete in the Project panel needs them held), and leaves a field alone. A control that took the keys in this pass
+    /// keeps them: the group they were reported in may be the one they just left.
+    fn release_left_keys(&self, ctx: &egui::Context, held: Option<egui::Id>, pressed: bool, app_moved: bool) {
+        let moved_to_transport = app_moved && plays(self.ui.focused);
+        if (pressed || (moved_to_transport && !ctx.text_edit_focused()))
+            && let Some(id) = held
+        {
+            ctx.memory_mut(|memory| {
+                if memory.has_focus(id) {
+                    memory.surrender_focus(id);
+                }
+            });
+        }
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,

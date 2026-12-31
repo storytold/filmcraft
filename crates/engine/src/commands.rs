@@ -3613,12 +3613,12 @@ fn build() -> Vec<CommandSpec> {
             if matches!(source.kind, ItemKind::Script(_)) {
                 return Err(bad("source.open", "Scripts open in the Lined Script panel"));
             }
-            if p.get("ifDifferent").and_then(Value::as_bool) == Some(true) && s.state.source_item == Some(id) {
-                return Ok(Value::Null);
+            // the clip shown already keeps its playhead; it is opened all the same, so the Source monitor gets the keys
+            if p.get("ifDifferent").and_then(Value::as_bool) != Some(true) || s.state.source_item != Some(id) {
+                s.state.source_item = Some(id);
+                // a subclip opens at its In point
+                s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
             }
-            s.state.source_item = Some(id);
-            // a subclip opens at its In point
-            s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
             let event = if p.get("focus").and_then(Value::as_bool) == Some(false) { crate::Event::CueSource(id) } else { crate::Event::OpenSource(id) };
             s.events.push(event);
             Ok(Value::Null)

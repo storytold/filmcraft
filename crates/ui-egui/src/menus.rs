@@ -747,6 +747,23 @@ fn one_theme_choice(id: &str, params: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Home and End with the Source monitor focused: its playhead goes to the clip's first or last frame.
+fn source_to_end(app: &mut FilmcraftApp, last: bool) -> Result<Value, String> {
+    app.stop_source();
+    let item = app.session.state.source_item.ok_or("Open a Source clip first")?;
+    let view = filmcraft_engine::clip_ops::source_view(&app.session, item).ok_or("Source clip is unavailable")?;
+    let time = if !last {
+        view.start
+    } else if view.rate.frame_duration().0 == 0 {
+        view.end
+    } else {
+        // the end itself holds no frame
+        let frame = view.rate.frame_at(filmcraft_time::Tick(view.end.0.saturating_sub(1)));
+        view.rate.tick_of(frame)
+    };
+    app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string())
+}
+
 fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -1123,6 +1140,7 @@ fn route_command(
             };
             return app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string());
         }
+        "playhead.start" | "playhead.end" if targets_source(app, &params) => return source_to_end(app, id == "playhead.end"),
         "playback.forward" => {
             let s = if app.playback.playing && app.playback.speed > 0.0 { (app.playback.speed * 2.0).min(8.0) } else { 1.0 };
             app.play(s);
