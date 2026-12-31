@@ -563,29 +563,41 @@ impl filmcraft_media::MediaSource for Fetching {
     }
 }
 
-fn retry_audio(frames: i64, delay: bool) {
+#[derive(Clone, Copy, Debug)]
+enum Delay {
+    Dry,
+    Track,
+    Clip,
+}
+
+fn retry_audio(frames: i64, delay: Delay) {
     let render = |defer: bool| {
         let (mut p, seq, mut sources) = project();
         let timeline = Arc::make_mut(&mut p).sequence_mut(seq).unwrap();
         timeline.video_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
         timeline.audio_tracks[0].items[0].duration = FrameRate::FPS_24.tick_of(frames);
-        if delay {
+        let first = !matches!(delay, Delay::Dry);
+        if first {
             let mut effect = filmcraft_project::find_effect("delay").unwrap().instance();
             for (name, value) in [("delay", 0.043), ("feedback", 50.0), ("mix", 50.0)] {
                 effect.param_mut(name).unwrap().value = filmcraft_project::ParamValue::Float(value);
             }
-            timeline.audio_tracks[0].effects.push(effect);
+            if matches!(delay, Delay::Clip) {
+                timeline.audio_tracks[0].items[0].effects.push(effect);
+            } else {
+                timeline.audio_tracks[0].effects.push(effect);
+            }
         }
         if defer {
             // With the delay, miss the first group so the next group has to
             // resume the recovered signal's history, not silence.
             for source in sources.0.values_mut() {
-                *source = Arc::new(Fetching(source.clone(), false, std::sync::atomic::AtomicUsize::new(usize::from(delay))));
+                *source = Arc::new(Fetching(source.clone(), false, std::sync::atomic::AtomicUsize::new(usize::from(first))));
             }
         }
         let s = ExportSettings {
             format: Format::Mjpeg,
-            path: tmp(&format!("retry-audio-{frames}-{defer}-{delay}.mov")),
+            path: tmp(&format!("retry-audio-{frames}-{defer}-{delay:?}.mov")),
             include_audio: true,
             ..Default::default()
         };
@@ -610,17 +622,22 @@ fn retry_audio(frames: i64, delay: bool) {
 
 #[test]
 fn remote_reads_retry_the_final_audio_tail() {
-    retry_audio(24, false);
+    retry_audio(24, Delay::Dry);
 }
 
 #[test]
 fn remote_reads_retry_all_audio_cuts_of_a_batch() {
-    retry_audio(48, false);
+    retry_audio(48, Delay::Dry);
 }
 
 #[test]
 fn exhausted_range_retry_preserves_delay_history() {
-    retry_audio(48, true);
+    retry_audio(48, Delay::Track);
+}
+
+#[test]
+fn remote_recovery_preserves_clip_delay_history() {
+    retry_audio(48, Delay::Clip);
 }
 
 #[test]

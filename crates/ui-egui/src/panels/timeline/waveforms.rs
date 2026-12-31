@@ -153,6 +153,14 @@ fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentit
     }
 }
 
+/// Only a failed remote range needs a delay. A pending read can resume
+/// as soon as its data arrives. Neither prefix is ready to display.
+pub(super) struct ScanProgress {
+    peaks: Vec<(f32, f32)>,
+    next: usize,
+    retry_at: Option<web_time::Instant>,
+}
+
 /// The cached waveform peaks of the Timeline's clips.
 #[derive(Default)]
 pub struct PeakCache {
@@ -172,7 +180,7 @@ pub struct PeakCache {
     /// may never complete). Never shown; dropped on completion, failure, `forget`, or when
     /// the item's effective source changes (a relink must not splice the old prefix onto the
     /// new file).
-    partial: HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    partial: HashMap<PeakKey, (ScanIdentity, ScanProgress)>,
     lane: Lane<PeakKey, PeakJobResult>,
 }
 
@@ -187,6 +195,13 @@ impl PeakCache {
     /// the item's effective source changes.
     fn scan_settled(&self, key: PeakKey, identity: &ScanIdentity) -> bool {
         self.failed.get(&key).is_some_and(|bound| bound.as_ref() == Some(identity))
+    }
+
+    fn retry_delay(&self, key: PeakKey, identity: &ScanIdentity) -> Option<std::time::Duration> {
+        let (bound, progress) = self.partial.get(&key)?;
+        let until = progress.retry_at?;
+        let delay = until.saturating_duration_since(web_time::Instant::now());
+        (bound == identity && !delay.is_zero()).then_some(delay)
     }
 
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
@@ -245,6 +260,12 @@ impl PeakCache {
         if self.scan_settled(key, &identity) {
             return None;
         }
+        if let Some(delay) = self.retry_delay(key, &identity) {
+            if let Some(ctx) = ctx {
+                ctx.request_repaint_after(delay);
+            }
+            return None;
+        }
         let queue = self.lane.existing()?;
         if queue.contains(&key) {
             return None;
@@ -256,7 +277,7 @@ impl PeakCache {
             let _wake = wake;
             match source_peaks_outcome_from(&*src, stream, dur, resume) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity.clone()) }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
+                ScanResult::Retry(progress) => PeakJobResult::Retry { identity, progress },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(identity) },
             }
         });
@@ -327,18 +348,14 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// identity (`None`): its content key binds it instead.
 enum PeakJobResult {
     Made(Made),
-    Retry { identity: ScanIdentity, peaks: Vec<(f32, f32)>, next: usize },
+    Retry { identity: ScanIdentity, progress: ScanProgress },
     Failed { identity: Option<ScanIdentity> },
 }
 
 /// The retained progress of `key` to resume a scan on `identity` from: only a prefix made
 /// from that very source. A prefix from another (the item was relinked since) is not resumed.
-fn retained_resume(
-    partial: &HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
-    key: PeakKey,
-    identity: &ScanIdentity,
-) -> Option<(usize, Vec<(f32, f32)>)> {
-    partial.get(&key).filter(|(bound, _, _)| bound == identity).map(|(_, next, peaks)| (*next, peaks.clone()))
+fn retained_resume(partial: &HashMap<PeakKey, (ScanIdentity, ScanProgress)>, key: PeakKey, identity: &ScanIdentity) -> Option<(usize, Vec<(f32, f32)>)> {
+    partial.get(&key).filter(|(bound, _)| bound == identity).map(|(_, progress)| (progress.next, progress.peaks.clone()))
 }
 
 /// Puts a finished peak job's list on show. A retryable job leaves the key unsettled and
@@ -351,13 +368,13 @@ fn take(
     shown: &mut HashMap<PeakKey, Peaks>,
     made_from: &mut HashMap<ItemId, u64>,
     failed: &mut HashMap<PeakKey, Option<ScanIdentity>>,
-    partial: &mut HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    partial: &mut HashMap<PeakKey, (ScanIdentity, ScanProgress)>,
     key: PeakKey,
     made: PeakJobResult,
 ) {
     let made = match made {
-        PeakJobResult::Retry { identity, peaks, next } => {
-            partial.insert(key, (identity, next, peaks));
+        PeakJobResult::Retry { identity, progress } => {
+            partial.insert(key, (identity, progress));
             return;
         }
         PeakJobResult::Failed { identity } => {
@@ -551,13 +568,8 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
 /// How a source-peak scan ended.
 pub(super) enum ScanResult {
     Made(Vec<(f32, f32)>),
-    /// A read deferred because media data is still loading (`pending`): retry once it
-    /// has arrived; do not settle the key. Carries the peaks made so far and the next
-    /// unread sample so the retry resumes there instead of restarting at sample zero.
-    Retry {
-        peaks: Vec<(f32, f32)>,
-        next: usize,
-    },
+    /// Retry a deferred or temporarily unavailable range at the next unread sample.
+    Retry(ScanProgress),
     /// A read failed permanently: settle the key; do not cache the incomplete prefix.
     Failed,
 }
@@ -571,10 +583,10 @@ pub(super) fn source_peaks_outcome(src: &dyn filmcraft_media::MediaSource, strea
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long,
 /// optionally resuming a deferred scan at `resume` (next unread sample and the peaks made for
 /// the samples before it). The peaks made so far are an incomplete prefix either way: `Retry`
-/// when a read deferred because data is still loading, `Failed` when it failed for any other
+/// for a pending or exhausted range, `Failed` when it failed for any other
 /// reason. Any `filmcraft_media::pending` mark left by an earlier scan on this (reused) worker
 /// thread is consumed first, so only this scan's own reads can turn its failure into a retry;
-/// a mark this scan sets is left for the caller to consume.
+/// a pending mark this scan sets is left for the caller to consume.
 pub(super) fn source_peaks_outcome_from(
     src: &dyn filmcraft_media::MediaSource,
     stream: usize,
@@ -582,6 +594,7 @@ pub(super) fn source_peaks_outcome_from(
     resume: Option<(usize, Vec<(f32, f32)>)>,
 ) -> ScanResult {
     let _ = filmcraft_media::pending::take();
+    let _ = filmcraft_media::pending::take_failure();
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -592,7 +605,13 @@ pub(super) fn source_peaks_outcome_from(
     let chunk = 48_000 * 4;
     while s < total {
         let n = chunk.min(total - s);
-        match src.audio_stream(stream, s as i64, n, sr) {
+        let read = src.audio_stream(stream, s as i64, n, sr);
+        let failed = filmcraft_media::pending::take_failure();
+        if failed || filmcraft_media::pending::is_set() {
+            let retry_at = failed.then(|| web_time::Instant::now() + std::time::Duration::from_secs(2));
+            return ScanResult::Retry(ScanProgress { peaks: out, next: s, retry_at });
+        }
+        match read {
             Ok(buf) => {
                 let ch = buf.channels.first().cloned().unwrap_or_default();
                 for c in ch.chunks(256) {
@@ -600,9 +619,7 @@ pub(super) fn source_peaks_outcome_from(
                     out.push((lo, hi));
                 }
             }
-            Err(_) => {
-                return if filmcraft_media::pending::is_set() { ScanResult::Retry { peaks: out, next: s } } else { ScanResult::Failed };
-            }
+            Err(_) => return ScanResult::Failed,
         }
         s += n;
     }
@@ -862,7 +879,7 @@ mod tests {
             let job_identity = identity.clone();
             cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome(&*job_src, 0, dur) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
+                ScanResult::Retry(progress) => PeakJobResult::Retry { identity: job_identity, progress },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
             });
             let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;
@@ -921,14 +938,14 @@ mod tests {
         let src = PendingOnceDirect { info, pending_first: std::sync::atomic::AtomicBool::new(true) };
         let dur = Tick(TICKS_PER_SECOND);
         // first attempt: pending on the first read -> Retry, nothing settled, nothing made
-        let (peaks, next) = match source_peaks_outcome(&src, 0, dur) {
-            ScanResult::Retry { peaks, next } => (peaks, next),
+        let progress = match source_peaks_outcome(&src, 0, dur) {
+            ScanResult::Retry(progress) => progress,
             _ => panic!("first attempt defers"),
         };
         let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         let key = (ItemId(11), 0);
         let identity = ScanIdentity::for_test("web.wav");
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), peaks, next });
+        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), progress });
         assert!(!failed.contains_key(&key), "a pending read must not settle");
         assert!(!shown.contains_key(&key), "no partial waveform");
         assert!(partial.contains_key(&key), "the (empty) progress is retained privately");
@@ -954,7 +971,14 @@ mod tests {
         take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Failed { identity: Some(identity.clone()) });
         assert!(failed.contains_key(&key), "the failure is recorded");
         assert!(!shown.contains_key(&key), "nothing is put on show");
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), peaks: vec![], next: 0 });
+        take(
+            &mut shown,
+            &mut made_from,
+            &mut failed,
+            &mut partial,
+            key,
+            PeakJobResult::Retry { identity: identity.clone(), progress: ScanProgress { peaks: vec![], next: 0, retry_at: None } },
+        );
         assert!(failed.contains_key(&key), "a retryable read leaves an existing settlement as it was");
         take(
             &mut shown,
@@ -1013,8 +1037,9 @@ mod tests {
             file_size: None,
         };
         let pending = PendingOnceDirect { info, pending_first: std::sync::atomic::AtomicBool::new(true) };
-        assert!(matches!(source_peaks_outcome(&pending, 0, Tick(TICKS_PER_SECOND)), ScanResult::Retry { .. }));
+        assert!(matches!(source_peaks_outcome(&pending, 0, Tick(TICKS_PER_SECOND)), ScanResult::Retry(_)));
         assert!(filmcraft_media::pending::is_set(), "the deferral left its mark set");
+        filmcraft_media::pending::mark_failed();
         let failing = FailsAfterFirstChunk;
         assert!(
             matches!(source_peaks_outcome(&failing, 0, Tick(8 * TICKS_PER_SECOND)), ScanResult::Failed),
@@ -1026,6 +1051,7 @@ mod tests {
     /// (bytes still arriving): the retry resumes from the retained prefix instead of
     /// restarting at sample zero, and completes without manual regeneration.
     struct PendingAtSecondChunk {
+        exhausted: bool,
         info: filmcraft_media::MediaInfo,
         chunks: Arc<std::sync::atomic::AtomicUsize>,
         deferred: std::sync::atomic::AtomicBool,
@@ -1042,6 +1068,10 @@ mod tests {
         fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
             self.chunks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if start > 0 && self.deferred.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if self.exhausted {
+                    filmcraft_media::pending::mark_failed();
+                    return Err(filmcraft_media::MediaError::Io("range unavailable".into()));
+                }
                 let _err = filmcraft_media::pending::would_block();
                 return Err(filmcraft_media::MediaError::Io("media data is still loading".into()));
             }
@@ -1054,12 +1084,22 @@ mod tests {
 
     #[test]
     fn a_deferred_scan_resumes_from_retained_progress() {
+        check_resume(false);
+    }
+
+    #[test]
+    fn remote_recovery_resumes_waveform_after_exhausted_read() {
+        check_resume(true);
+    }
+
+    fn check_resume(exhausted: bool) {
         let ctx = egui::Context::default();
         craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
             .jobs(Arc::new(craft::host::InlineJobs))
             .install(&ctx);
         let chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let src = Arc::new(PendingAtSecondChunk {
+            exhausted,
             info: filmcraft_media::MediaInfo {
                 name: "web.wav".into(),
                 kind: filmcraft_media::MediaKind::AudioOnly,
@@ -1079,8 +1119,17 @@ mod tests {
         let key = (ItemId(10), 0);
         let identity = ScanIdentity::for_test("web.wav");
         let dur = Tick(8 * TICKS_PER_SECOND);
-        // requests as repaints would make them: the first defers at chunk 2, the next resumes and completes
-        for _ in 0..3 {
+        // Requests as repaints would make them. Advance just this key's
+        // deadline without sleeping so the second request can resume.
+        for pass in 0..3 {
+            if pass == 1 {
+                assert_eq!(cache.retry_delay(key, &identity).is_some(), exhausted);
+                assert!(cache.retry_delay(key, &ScanIdentity::for_test("other.wav")).is_none());
+                if exhausted {
+                    cache.partial.get_mut(&key).unwrap().1.retry_at = Some(web_time::Instant::now());
+                }
+                assert!(cache.retry_delay(key, &identity).is_none());
+            }
             if cache.scan_settled(key, &identity) || cache.get(key).is_some() {
                 continue;
             }
@@ -1089,7 +1138,7 @@ mod tests {
             let job_identity = identity.clone();
             cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
+                ScanResult::Retry(progress) => PeakJobResult::Retry { identity: job_identity, progress },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
             });
             let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;
@@ -1128,6 +1177,7 @@ mod tests {
         };
         let old_chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let old_src = Arc::new(PendingAtSecondChunk {
+            exhausted: false,
             info: info("old.wav"),
             chunks: old_chunks.clone(),
             deferred: std::sync::atomic::AtomicBool::new(true),
@@ -1135,6 +1185,7 @@ mod tests {
         });
         let new_chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let new_src = Arc::new(PendingAtSecondChunk {
+            exhausted: false,
             info: info("new.wav"),
             chunks: new_chunks.clone(),
             deferred: std::sync::atomic::AtomicBool::new(false),
@@ -1151,7 +1202,7 @@ mod tests {
             let job_identity = identity.clone();
             cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
+                ScanResult::Retry(progress) => PeakJobResult::Retry { identity: job_identity, progress },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
             });
             let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;

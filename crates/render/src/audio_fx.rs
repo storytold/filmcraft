@@ -451,6 +451,11 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    // A missing input filled the effect chain with silence. Keep it out
+    // of the clip cache so the recovered block supplies the next delay tail.
+    if filmcraft_media::pending::incomplete() {
+        return out;
+    }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
