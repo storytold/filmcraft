@@ -523,6 +523,31 @@ impl Exporter {
         Ok(())
     }
 
+    /// Add to the report's warnings where the video encoder was started again since this was last asked.
+    fn note_restarts(&mut self) {
+        for picture in self.venc.take_restarts() {
+            let warning = format!("the hardware encoder was started again at {}", self.timecode_of(picture));
+            log::warn!("{warning}");
+            self.warnings.push(warning);
+        }
+    }
+
+    /// The timecode, in the sequence, of picture number `picture` of the film.
+    fn timecode_of(&self, picture: u64) -> String {
+        let Some(q) = self.project.sequence(self.seq) else { return picture.to_string() };
+        let (rate, drop) = (q.settings.frame_rate, q.settings.drop_frame);
+        let at = self.pipe.rate.tick_of(self.f0.saturating_add(i64::try_from(picture).unwrap_or(0)));
+        filmcraft_time::format_timecode_frames(q.start_timecode.saturating_add(rate.frame_at(at)), rate, drop)
+    }
+
+    /// `error` of the video encoder, with the time in the film when its hardware failed for good.
+    fn encoder_failed(&self, error: ExportError) -> ExportError {
+        match self.venc.stopped_at() {
+            Some(picture) => ExportError::Encode(format!("the hardware encoder stopped at {} ({error})", self.timecode_of(picture))),
+            None => error,
+        }
+    }
+
     /// Start timecode of the first exported frame, at the output rate, and whether the sequence
     /// counts it drop-frame.
     fn start_timecode(&self) -> Result<(i64, bool)> {
@@ -672,14 +697,15 @@ impl Exporter {
         let flush_first = unopened && !self.venc.sample_entry_ready();
         let mut tail = std::mem::take(&mut self.queued);
         if flush_first {
-            tail.extend(self.venc.flush()?);
+            tail.extend(self.venc.flush().map_err(|e| self.encoder_failed(e))?);
         }
         if unopened {
             self.open_mux()?;
         }
         if !flush_first {
-            tail.extend(self.venc.flush()?);
+            tail.extend(self.venc.flush().map_err(|e| self.encoder_failed(e))?);
         }
+        self.note_restarts();
         if self.mux_entry_pending {
             // The encoder has its codec headers now (a QSV one errors in flush when it never
             // had any): the track opened before them gets the real sample entry.
@@ -883,7 +909,8 @@ impl Exporter {
                 }
             }
         };
-        self.venc.encode(&EncoderFrame { width: self.pipe.w, height: self.pipe.h, rgba: &rgba, hdr: self.pipe.float_frames.then_some(hdr.as_slice()), index })
+        let picture = EncoderFrame { width: self.pipe.w, height: self.pipe.h, rgba: &rgba, hdr: self.pipe.float_frames.then_some(hdr.as_slice()), index };
+        self.venc.encode(&picture).map_err(|e| self.encoder_failed(e))
     }
 }
 

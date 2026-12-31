@@ -6,8 +6,8 @@
 //! declines, so the built-in encoder is used, for everything the hardware path does not take: other
 //! formats, MXF (Annex B), two-pass VBR, HDR, odd picture sizes, non-square pixels, and any
 //! configuration VideoToolbox cannot create a hardware session for. A hardware encoder that fails in
-//! the middle of an export reports an error (the export stops); it cannot hand the stream over to
-//! another encoder.
+//! the middle of an export is started again once ([`VtEncoder::take_restarts`]); when it fails again soon after,
+//! the export stops and says when. It never hands the stream over to another encoder.
 //!
 //! HEVC (`Format::Hevc`) has no built-in encoder, so choosing the format is the opt-in, the same
 //! configurations are declined, and a declined export fails with "encoder not available" instead of
@@ -334,6 +334,14 @@ impl VideoEncoder for HardwareEncoder {
     fn flush(&mut self) -> filmcraft_export::Result<Vec<EncodedPacket>> {
         let packets = self.vt.flush().map_err(failed)?;
         self.samples(packets)
+    }
+
+    fn take_restarts(&mut self) -> Vec<u64> {
+        self.vt.take_restarts()
+    }
+
+    fn stopped_at(&self) -> Option<u64> {
+        self.vt.stopped_at()
     }
 
     fn hardware(&self) -> Option<&'static str> {

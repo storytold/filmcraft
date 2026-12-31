@@ -74,6 +74,15 @@ pub trait VideoEncoder: Send {
         None
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>>;
+    /// The pictures at which a hardware encoder that failed was started again, since this was last asked: the export
+    /// says so.
+    fn take_restarts(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// The picture at which a hardware encoder failed for good, once a call has returned an error for that.
+    fn stopped_at(&self) -> Option<u64> {
+        None
+    }
     /// Media start offset for an edit list (B-frame delay), in the encoder timescale.
     fn media_start(&self) -> Option<i64> {
         None

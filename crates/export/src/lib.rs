@@ -202,6 +202,9 @@ mod encoder_name_tests;
 mod settings_tests;
 
 #[cfg(test)]
+mod hw_restart_tests;
+
+#[cfg(test)]
 mod surround_tests;
 
 #[cfg(test)]

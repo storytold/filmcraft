@@ -344,7 +344,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   heard meanwhile (`videotoolbox_encode/watched.rs`). Without an answer the export fails with a plain message, the
   session is left alone and no further hardware session is opened in that run of the app: H.264 is
   then written by the software encoder, which the report says, and an H.265 export fails with the same message. This is a safety net for a
-  hung encoder; with the settings FilmCraft uses none has been seen.
+  hung encoder; with the settings FilmCraft uses none has been seen. A session that reports a failure after it
+  has given frames is replaced once: the pictures it had not answered go to the new one, the first as a key frame, and
+  the report says when. If the new session's parameter sets differ, or if it fails again within 10 s of film, the
+  export stops and says when. A real failure has not been seen; the tests make one up.
 - **Compositor.** `render` is the reference for monitors, thumbnails and export. `render::plan`
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
