@@ -1,4 +1,25 @@
 @id	language.name	Русский
+	(none)	(нет)
+	All files	Все файлы
+	Category	Категория
+	Color Picker	Выбор цвета
+	Comments	Комментарии
+	Create	Создать
+	Display	Дисплей
+	Download	Скачать
+	Eyedropper	Пипетка
+	Fields	Поля
+	Files	Файлы
+	Full Screen	Полный экран
+	Kind	Тип
+	Layout	Компоновка
+	Mask	Маска
+	Outline	Контур
+	Rulers	Линейки
+	Target	Целевое значение
+	Templates	Шаблоны
+	audio	аудио
+	fr	кадр.
 	Accuracy first	Приоритет: точность
 	Add Custom Color…	Добавить свой цвет…
 	Apply Candle Color	Применить цвет линии дубля
@@ -353,7 +374,7 @@
 	Save {n} · moved sequence {seq}	Сохранение {n} · перемещённая последовательность {seq}
 	Saved version	Сохранённая версия
 	Scope	Область
-	Scope settings	Настройки осциллограмм
+	Scope settings	Настройки видеоскопов
 	Script line	Строка сценария
 	Script mark	Метка сценария
 	Script toolbar	Панель инструментов сценария
@@ -592,11 +613,11 @@
 	White Balance	Баланс белого
 	White balance	Баланс белого
 	Wrap margin	Поле переноса
-	5.1 panner	Панорама 5.1
+	5.1 panner	Панорамирование 5.1
 	Automation mode	Режим автоматизации
 	Clip Mixer	Микшер клипов
 	Clip automation mode	Режим автоматизации клипа
-	Clip pan	Панорама клипа
+	Clip pan	Панорамирование клипа
 	Clip volume	Громкость клипа
 	Enable Track for Recording	Включить дорожку для записи
 	Hardware Encoding	Аппаратное кодирование
@@ -979,6 +1000,7 @@ audio.channel	Right	Правый
 	the installed fonts cannot draw this language; the interface stays in English	установленные шрифты не могут отобразить этот язык; интерфейс остаётся на английском
 	the presets folder is not available in this session	папка пресетов недоступна в этом сеансе
 	track is locked	дорожка заблокирована
+	video	видео
 	video + audio	видео + аудио
 	{count} matches lie outside their source and are not listed.	Совпадений за пределами своего источника (не показаны): {count}.
 	{count} results · {sources} transcribed · {missing} not transcribed	Результатов: {count} · расшифровано: {sources} · не расшифровано: {missing}
