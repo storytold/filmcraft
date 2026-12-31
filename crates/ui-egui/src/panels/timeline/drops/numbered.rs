@@ -23,13 +23,19 @@ struct DropRequest {
     sequence: Option<ItemId>,
     bin: BinId,
     destination: Destination,
-    still: String,
-    first: Option<String>,
+    paths: Vec<String>,
+    auto: bool,
+    frame: Option<Numbered>,
+    scan: Option<Arc<std::sync::OnceLock<Option<String>>>>,
+    dialog: Option<egui::Id>,
 }
 
 impl DropRequest {
     fn valid(&self, app: &FilmcraftApp) -> bool {
-        if !Arc::ptr_eq(&self.project, &app.session.project_instance) || app.import_bin() != self.bin || app.session.prefs.media.import_image_sequences {
+        if !Arc::ptr_eq(&self.project, &app.session.project_instance)
+            || app.session.project.root.find_bin(self.bin).is_none()
+            || app.session.prefs.media.import_image_sequences != self.auto
+        {
             return false;
         }
         match &self.destination {
@@ -42,22 +48,16 @@ impl DropRequest {
         }
     }
 
-    fn apply(self, app: &mut FilmcraftApp, ctx: &egui::Context, sequence: bool) {
+    fn apply(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, sequence: bool) {
         if !self.valid(app) {
             app.ui.status = tl!("The drop destination or import settings changed. Drop the file again.").into();
             return;
         }
-        let path = if sequence {
-            let Some(first) = self.first else { return };
-            first
-        } else {
-            self.still
-        };
-        let items = app.import_paths_as(ctx, vec![path], sequence);
-        match self.destination {
+        let items = app.import_paths_as(ctx, std::mem::take(&mut self.paths), sequence, self.bin);
+        match &self.destination {
             Destination::Bin => {}
             Destination::EmptyTimeline => sequence_from(app, &items),
-            Destination::Timeline(spot) => place_imported(app, ctx, &spot, &items),
+            Destination::Timeline(spot) => place_imported(app, ctx, spot, &items),
         }
     }
 }
@@ -96,73 +96,149 @@ fn first_frame(path: &str, frame: &Numbered) -> Option<String> {
     another.then_some(start)
 }
 
-fn ready() -> egui::Id {
+type Queue = std::collections::VecDeque<DropRequest>;
+
+fn queue_id() -> egui::Id {
     egui::Id::unique("filmcraft.numberedDrops")
 }
 
-/// True when the background check took responsibility for this drop.
+/// Reserve the drop's place before its scan starts. Even an ordinary drop must
+/// wait behind an earlier scan or prompt, or it can be overwritten out of order.
 pub(crate) fn defer(app: &mut FilmcraftApp, ctx: &egui::Context, paths: &[String], destination: Destination) -> bool {
-    let [path] = paths else { return false };
-    if cfg!(target_arch = "wasm32") || app.session.prefs.media.import_image_sequences {
+    if cfg!(target_arch = "wasm32") || paths.is_empty() {
         return false;
     }
-    let Some(frame) = Numbered::parse(path) else { return false };
+    let auto = app.session.prefs.media.import_image_sequences;
+    let frame = match paths {
+        [path] if !auto => Numbered::parse(path),
+        _ => None,
+    };
+    let mut queue = ctx.data_mut(|data| data.remove_temp::<Queue>(queue_id())).unwrap_or_default();
+    if frame.is_none() && queue.is_empty() {
+        return false;
+    }
     app.ui.project_panel.sync_project(&app.session.project_instance);
-    let mut request = DropRequest {
+    queue.push_back(DropRequest {
         project: app.session.project_instance.clone(),
         sequence: app.session.state.active_sequence,
         bin: app.import_bin(),
         destination,
-        still: path.clone(),
-        first: None,
-    };
-    let ctx = ctx.clone();
-    let task = std::thread::Builder::new().name("filmcraft-numbered-drop".into()).spawn(move || {
-        request.first = std::panic::catch_unwind(|| first_frame(&request.still, &frame)).unwrap_or_else(|_| {
-            log::warn!("Could not check a dropped picture for adjacent frames");
-            None
-        });
-        ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<DropRequest>>(ready()).push(request));
-        ctx.request_repaint();
+        paths: paths.to_vec(),
+        auto,
+        frame,
+        scan: None,
+        dialog: None,
     });
-    if let Err(error) = task {
-        log::warn!("Could not check a dropped picture for adjacent frames: {error}");
-        return false;
-    }
+    ctx.data_mut(|data| data.insert_temp(queue_id(), queue));
+    ctx.request_repaint();
     true
 }
 
-pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let key = egui::Id::unique("filmcraft.imageSequenceDrop");
-    let mut ids = ctx.data_mut(|data| data.remove_temp::<Vec<egui::Id>>(key)).unwrap_or_default();
-    let requests = ctx.data_mut(|data| data.remove_temp::<Vec<DropRequest>>(ready())).unwrap_or_default();
-    for request in requests {
-        if request.first.is_none() || !request.valid(app) {
-            request.apply(app, ctx, false);
-            continue;
+impl DropRequest {
+    /// Only the oldest request scans, keeping at most one worker alive.
+    fn start_scan(&mut self, ctx: &egui::Context) {
+        let (Some(frame), Some(path)) = (self.frame.take(), self.paths.first()) else { return };
+        let path = path.clone();
+        let result = Arc::new(std::sync::OnceLock::new());
+        let worker = result.clone();
+        let wake = ctx.clone();
+        let task = std::thread::Builder::new().name("filmcraft-numbered-drop".into()).spawn(move || {
+            let first = std::panic::catch_unwind(|| first_frame(&path, &frame)).unwrap_or_else(|_| {
+                log::warn!("Could not check a dropped picture for adjacent frames");
+                None
+            });
+            let _ = worker.set(first);
+            wake.request_repaint();
+        });
+        match task {
+            Ok(_) => self.scan = Some(result),
+            // A failed spawn is still a normal drop in its original position.
+            Err(error) => log::warn!("Could not check a dropped picture for adjacent frames: {error}"),
         }
-        let file = std::path::Path::new(&request.still).file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        let prompt = StandardPrompt::custom(tlf!("Import {file} as part of an image sequence?", file = file))
-            .title(tl!("Image Sequence"))
-            .button(PromptChoice::Proceed, tl!("Import Image Sequence"))
-            .button(PromptChoice::Alternate, tl!("Import Still"))
-            .button(PromptChoice::Cancel, tl!("Cancel"))
-            .automation_key("imageSequenceDrop")
-            .tag(request)
-            .instance(("imageSequenceDrop", ctx.cumulative_pass_nr(), ids.len()));
-        ids.push(dialogs::host(ctx).with(|host| host.open(prompt)));
     }
-    ids.retain(|id| {
-        let Some(result) = dialogs::host(ctx).with(|host| host.take_by_id::<StandardPrompt>(*id)) else { return true };
-        if let DialogResult::Ok(mut answer) = result
-            && matches!(answer.choice, PromptChoice::Proceed | PromptChoice::Alternate)
-            && let Some(request) = answer.take_tag::<DropRequest>()
-        {
-            request.apply(app, ctx, answer.choice == PromptChoice::Proceed);
+
+    /// Returns false while the worker or the user's answer is outstanding.
+    fn advance(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
+        self.start_scan(ctx);
+        let mut sequence = false;
+        if let Some(scan) = &self.scan {
+            let Some(first) = scan.get() else {
+                return false;
+            };
+            if let Some(first) = first {
+                if let Some(id) = self.dialog {
+                    let Some(result) = dialogs::host(ctx).with(|host| host.take_by_id::<StandardPrompt>(id)) else {
+                        return false;
+                    };
+                    match result {
+                        DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed => {
+                            self.paths = vec![first.clone()];
+                            sequence = true;
+                        }
+                        DialogResult::Ok(answer) if answer.choice == PromptChoice::Alternate => {}
+                        _ => return true,
+                    }
+                } else if self.valid(app) {
+                    let file = self.paths.first().and_then(|path| std::path::Path::new(path).file_name()).and_then(|s| s.to_str()).unwrap_or_default();
+                    let prompt = StandardPrompt::custom(tlf!("Import {file} as part of an image sequence?", file = file))
+                        .title(tl!("Image Sequence"))
+                        .button(PromptChoice::Proceed, tl!("Import Image Sequence"))
+                        .button(PromptChoice::Alternate, tl!("Import Still"))
+                        .button(PromptChoice::Cancel, tl!("Cancel"))
+                        .automation_key("imageSequenceDrop")
+                        .instance(("imageSequenceDrop", ctx.cumulative_pass_nr()));
+                    self.dialog = Some(dialogs::host(ctx).with(|host| host.open(prompt)));
+                    return false;
+                }
+            }
         }
-        false
+        self.apply(app, ctx, sequence);
+        true
+    }
+}
+
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(mut queue) = ctx.data_mut(|data| data.remove_temp::<Queue>(queue_id())) else { return };
+    if let Some(front) = queue.front_mut()
+        && front.advance(app, ctx)
+    {
+        queue.pop_front();
+        ctx.request_repaint();
+    }
+    if !queue.is_empty() {
+        ctx.data_mut(|data| data.insert_temp(queue_id(), queue));
+    }
+}
+
+#[test]
+fn numbered_drop_cannot_overwrite_a_later_drop_at_the_same_time() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut session = filmcraft_engine::Session::default();
+    session.prefs.timeline.clip_mismatch_warning = false;
+    session.execute("file.newSequence", serde_json::json!({"width":640,"height":360})).unwrap();
+    let mut app = FilmcraftApp::new(session, &ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = Destination::Timeline(Spot { track: None, new_track: None, at: filmcraft_time::Tick::ZERO, cmd: false });
+    for name in ["first0001.png", "later.png"] {
+        let path = dir.path().join(name);
+        image::RgbaImage::new(64, 36).save(&path).unwrap();
+        assert!(defer(&mut app, &ctx, &[path.to_string_lossy().to_string()], dest.clone()));
+    }
+    // Hold the first scan incomplete while the second (plain) file is ready.
+    let scan = Arc::new(std::sync::OnceLock::new());
+    ctx.data_mut(|data| {
+        let head = data.get_temp_mut_or_default::<Queue>(queue_id()).front_mut().unwrap();
+        head.frame = None;
+        head.scan = Some(scan.clone());
     });
-    if !ids.is_empty() {
-        ctx.data_mut(|data| data.insert_temp(key, ids));
+    poll(&mut app, &ctx);
+    assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
+    scan.set(None).unwrap();
+    for name in ["first0001.png", "later.png"] {
+        poll(&mut app, &ctx);
+        let clips = &app.session.active_sequence().unwrap().video_tracks[0].items;
+        assert_eq!(clips.len(), 1);
+        assert_eq!(app.session.project.item(clips[0].item).unwrap().name, name);
     }
 }

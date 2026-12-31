@@ -572,3 +572,21 @@ fn numbered_drop_with_placement_off_imports_only_to_the_bin() {
     assert!(d.app().session.project.items.values().filter_map(|i| i.as_media()).any(|m| m.info.kind == filmcraft_media::MediaKind::ImageSequence));
     assert_eq!(d.clip_counts(), (0, 0));
 }
+
+#[test]
+fn numbered_drop_keeps_its_original_bin_after_navigation() {
+    let mut d = Driver::new_sequence();
+    d.app().session.prefs.timeline.drop_import_to_timeline = false;
+    let bin = d.exec("file.newBin", json!({"name":"Later"}))["bin"].as_u64().unwrap();
+    let files: Vec<_> = (1..=2).map(|n| still(&format!("drop_saved_bin_{n:04}.png"))).collect();
+    let before: Vec<_> = d.app().session.project.items.keys().copied().collect();
+    let root = d.app().session.project.root.id;
+    assert_eq!(d.app().import_bin(), root);
+    d.drop_on_row("timeline.track.V1.target", &files[0]);
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin,"how":"inPlace"}}));
+    assert_eq!(d.app().import_bin().0, bin);
+    d.answer_numbered_drop("Import Still");
+    let project = &d.app().session.project;
+    let item = *project.items.keys().find(|id| !before.contains(id)).expect("import despite bin navigation");
+    assert!(project.root.children.contains(&filmcraft_project::BinEntry::Item(item)));
+}

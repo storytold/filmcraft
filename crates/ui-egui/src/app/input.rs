@@ -107,13 +107,12 @@ impl FilmcraftApp {
     /// opens instead, as File ▸ Open would (asking first about unsaved changes, #3843), and makes
     /// no items.
     pub(crate) fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) -> Vec<ItemId> {
-        self.import_paths_as(ctx, paths, false)
-    }
-
-    pub(crate) fn import_paths_as(&mut self, ctx: &egui::Context, paths: Vec<String>, image_sequence: bool) -> Vec<ItemId> {
         // a project opened since the last pass shows its top
         self.ui.project_panel.sync_project(&self.session.project_instance);
-        let bin = self.import_bin();
+        self.import_paths_as(ctx, paths, false, self.import_bin())
+    }
+
+    pub(crate) fn import_paths_as(&mut self, ctx: &egui::Context, paths: Vec<String>, image_sequence: bool, bin: filmcraft_project::BinId) -> Vec<ItemId> {
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either
