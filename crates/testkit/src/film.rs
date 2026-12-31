@@ -14,9 +14,14 @@ pub enum Take {
     HardCut {
         at: f64,
     },
-    /// From `at` on the square stands a tenth of the picture's width further on.
+    /// From `at` on the square stands `by` further on (pixels of a 1920 wide picture).
     JumpCut {
         at: f64,
+        by: f64,
+    },
+    /// The camera pans: the whole scene goes left this many pixels a second (of a 1920 wide picture).
+    Pan {
+        speed: f64,
     },
     /// White from `from` to `to`.
     Flash {
@@ -30,6 +35,36 @@ pub enum Take {
     },
     /// A lamp that flickers ten times a second.
     Lamp,
+    /// From `at` on the camera is this much closer: a punch-in about the middle (1.1 is 110 %).
+    PunchIn {
+        at: f64,
+        by: f64,
+    },
+    /// A title on a plain card that stands 30 % of the height lower from `at` on.
+    TitleJump {
+        at: f64,
+    },
+    /// Black before `at`, and from `at` on the scene.
+    FromBlack {
+        at: f64,
+    },
+    /// The scene, and black from `at` on.
+    ToBlack {
+        at: f64,
+    },
+    /// The scene at `before` of its brightness, and at `after` of it from `at` on.
+    Exposure {
+        at: f64,
+        before: f64,
+        after: f64,
+    },
+    /// Black turns into the scene between `from` and `to`.
+    FadeIn {
+        from: f64,
+        to: f64,
+    },
+    /// The square waves like a hand: one and a half times a second, up to 8 % of the width a picture at 30 fps.
+    Wave,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,8 +147,21 @@ impl Film {
         let (other, jump) = match self.take {
             Take::HardCut { at } => (f64::from(u8::from(seconds >= at)), 0.0),
             Take::Dissolve { from, to } => (((seconds - from) / (to - from)).clamp(0.0, 1.0), 0.0),
-            Take::JumpCut { at } => (0.0, if seconds >= at { 192.0 } else { 0.0 }),
+            Take::JumpCut { at, by } => (0.0, if seconds >= at { by } else { 0.0 }),
             _ => (0.0, 0.0),
+        };
+        if let Take::TitleJump { at } = self.take {
+            let down = if seconds >= at { 324.0 } else { 0.0 };
+            let ink = text(TEXT.0 + (x - 96.0) / 3.0, TEXT.1 + (y - 240.0 - down) / 3.0, px / 3.0);
+            return 0.45 + (0.95 - 0.45) * ink;
+        }
+        let (x, y) = match self.take {
+            Take::PunchIn { at, by } if seconds >= at => (960.0 + (x - 960.0) / by, 540.0 + (y - 540.0) / by),
+            _ => (x, y),
+        };
+        let x = match self.take {
+            Take::Pan { speed } => x + speed * seconds,
+            _ => x,
         };
         let u = x + 300.0 * seconds;
         let mut v = match other {
@@ -122,7 +170,10 @@ impl Film {
             o => texture(u, y, px, false) * (1.0 - o) + texture(u, y, px, true) * o,
         };
         // the square crossing the other way, with a darker heart
-        let left = 700.0 + 200.0 * seconds + jump;
+        let left = match self.take {
+            Take::Wave => 840.0 + 500.0 * (std::f64::consts::TAU * 1.5 * seconds).sin(),
+            _ => 700.0 + 200.0 * seconds + jump,
+        };
         let outer = cover(x, px, left, left + 240.0) * cover(y, px, 440.0, 680.0);
         let inner = cover(x, px, left + 70.0, left + 170.0) * cover(y, px, 510.0, 610.0);
         v += (0.92 - v) * outer;
@@ -134,6 +185,10 @@ impl Film {
         }
         v += (1.0 - v) * text(x, y, px);
         match self.take {
+            Take::FromBlack { at } if seconds < at => 0.0,
+            Take::ToBlack { at } if seconds >= at => 0.0,
+            Take::Exposure { at, before, after } => v * if seconds >= at { after } else { before },
+            Take::FadeIn { from, to } => v * ((seconds - from) / (to - from)).clamp(0.0, 1.0),
             Take::Lamp if ((seconds * 20.0 + 1e-6).floor() as i64).rem_euclid(2) == 1 => v * 0.7,
             Take::Flash { from, to } if seconds >= from && seconds < to => 0.97,
             _ => v,
@@ -152,6 +207,11 @@ impl Film {
                 if !inside { 0.5 } else { f64::from((number >> block) & 1) }
             } else {
                 self.value(rx, ry, seconds)
+            };
+            // a fade takes the number with it: a whole picture goes to black
+            let v = match self.take {
+                Take::FadeIn { from, to } if ry < STRIP => v * ((seconds - from) / (to - from)).clamp(0.0, 1.0),
+                _ => v,
             };
             let g = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             *out = [g, g, g, 255];

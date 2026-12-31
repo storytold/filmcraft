@@ -267,6 +267,9 @@ chip is not run. The measured numbers are printed:
 cargo test -p filmcraft-render --lib interpolation_film_tests -- --nocapture
 ```
 
+The check that tells two different pictures from movement (`src/cut.rs`) has its own tests on the same film, in
+`src/cut_tests.rs`.
+
 ## 4. UI: control channel and screenshots
 
 ### Scripted UI tests (headless)

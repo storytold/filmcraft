@@ -14,6 +14,7 @@ pub mod audio_fx;
 pub mod blend;
 pub mod color_match;
 pub mod colorman;
+pub mod cut;
 pub mod effects;
 mod exact;
 pub mod flow;

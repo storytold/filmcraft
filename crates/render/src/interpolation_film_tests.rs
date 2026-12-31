@@ -528,7 +528,7 @@ fn like_a_whole_picture(rig: &Rig, k: i64, n: usize) -> f64 {
 fn today_a_cut_inside_the_clip_is_mixed_until_cuts_are_looked_for() {
     for c in 8..=12usize {
         let at = (c as f64 - 0.5) / 30.0;
-        for (what, take) in [("hard cut", Take::HardCut { at }), ("jump cut", Take::JumpCut { at })] {
+        for (what, take) in [("hard cut", Take::HardCut { at }), ("jump cut", Take::JumpCut { at, by: 192.0 })] {
             let mut rig = Setup::new(FrameRate::FPS_30, FrameRate::FPS_25).take(take).rig();
             for method in [Blending, Flow] {
                 rig.with(method);
