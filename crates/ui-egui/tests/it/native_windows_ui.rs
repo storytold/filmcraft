@@ -566,6 +566,29 @@ fn floating_project_select_all_after_switching_windows_without_a_click() {
     assert!(d.app().session.state.project_selection.iter().any(|id| id.0 == 5), "Ctrl+A selects the visible project item");
 }
 
+#[test]
+fn floating_project_shortcut_uses_the_visible_tab_instead_of_the_hidden_window_anchor() {
+    use craft::behavior::dock::{Action, DockPlacement};
+    use filmcraft_ui_egui::dock::{LayoutExt, PanelKind};
+
+    let mut d = Driver::new(5);
+    let root = d.app().session.project.root.id.0;
+    d.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": [5], "bin": root}}));
+    d.float("Info", [900.0, 120.0, 680.0, 420.0]);
+    let action = Action::move_beside(PanelKind::Project, PanelKind::Info, DockPlacement::tab(None));
+    d.ok("ui.menu.invoke", json!({"id":"window.dockAction","params":{"action":action}}));
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.activate","params":{"panel":"Project"}}));
+    d.frames(3);
+    assert!(d.app().ui.dock.is_visible(PanelKind::Project));
+    assert!(!d.app().ui.dock.is_visible(PanelKind::Info));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    d.harness.state_mut().session.state.project_selection.clear();
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    window_command(&mut d, egui::Key::A);
+    assert!(d.app().session.state.project_selection.iter().any(|id| id.0 == 5));
+}
+
 /// Keys pressed in a floating Timeline run their commands, once: the dock hands over the keys
 /// nothing in the window took, and the app runs them as the main window's. Docked before
 /// undocking, floating and after redocking behave alike; a text field keeps its own keys.
