@@ -10,7 +10,7 @@ const SHORT: Limits = Limits { answer: Duration::from_millis(300), grace: Durati
 const LONG: Limits = Limits { answer: Duration::from_secs(30), grace: Duration::from_millis(100) };
 
 fn health() -> &'static Health {
-    Box::leak(Box::new(Health::new()))
+    Box::leak(Box::new(Health::new(|| {})))
 }
 
 /// The made-up session: says when it is dropped.

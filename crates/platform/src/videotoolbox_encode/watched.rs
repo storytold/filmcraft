@@ -4,8 +4,8 @@
 //! new session on the same hardware makes it worse. So a session lives on a thread of its own ([`Watched`]), every use
 //! of it is a job sent there, and the caller waits for the answer for a bounded time and hears a cancel meanwhile. A
 //! session that did not answer is never touched again: its thread keeps it (dropping it would call into the hung
-//! encoder), and [`Health`] refuses every later session of the process. Nothing here joins such a thread, so quitting
-//! does not wait for it.
+//! encoder), and [`Health`] refuses every later session, also after the app is started again ([`super::marker`]). Nothing
+//! here joins such a thread, so quitting does not wait for it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,17 +28,20 @@ pub(super) struct Health {
     hung: AtomicBool,
     /// Jobs whose caller was cancelled and that have not answered yet.
     unanswered: AtomicUsize,
+    /// Told once, when the encoder has stopped answering.
+    tell: fn(),
 }
 
 /// The app's.
-pub(super) static HARDWARE: Health = Health::new();
+pub(super) static HARDWARE: Health = Health::new(super::encoder_hung);
 
 impl Health {
-    pub(super) const fn new() -> Health {
-        Health { hung: AtomicBool::new(false), unanswered: AtomicUsize::new(0) }
+    pub(super) const fn new(tell: fn()) -> Health {
+        Health { hung: AtomicBool::new(false), unanswered: AtomicUsize::new(0), tell }
     }
 
-    /// Whether a job went without an answer for the whole limit. It stays so until the process ends.
+    /// Whether a job went without an answer for the whole limit. It stays so until the Mac is restarted
+    /// ([`super::marker`]).
     pub(super) fn hung(&self) -> bool {
         self.hung.load(Ordering::SeqCst)
     }
@@ -49,9 +52,10 @@ impl Health {
         self.hung() || self.unanswered.load(Ordering::SeqCst) > 0
     }
 
-    fn trip(&self) {
+    pub(super) fn trip(&self) {
         if !self.hung.swap(true, Ordering::SeqCst) {
-            log::error!("the hardware video encoder stopped answering: no further hardware session in this run");
+            log::error!("the hardware video encoder stopped answering: no further hardware session until the Mac is restarted");
+            (self.tell)();
         }
     }
 }

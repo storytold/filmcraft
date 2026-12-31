@@ -872,6 +872,10 @@ fn register_gpu_frame_renderer() {
 /// a log macro does not evaluate its arguments while no logger takes its level, which left the
 /// hardware decoders out of every run.
 fn register_hardware_decoders() -> filmcraft_platform::Availability {
+    // first: an encoder that stopped answering earlier in this boot is not asked again, not even by the probe
+    if let Some(data) = filmcraft_engine::autosave::default_data_dir() {
+        filmcraft_platform::heed_encoder_note(&data);
+    }
     let hardware = filmcraft_platform::register();
     log::info!("hardware decoding: {hardware:?}");
     hardware

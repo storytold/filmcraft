@@ -80,6 +80,16 @@ pub enum Availability {
     Unavailable(&'static str),
 }
 
+/// Call before [`register`] with the app's data folder. On macOS, a note there that the hardware video encoder stopped
+/// answering in this boot of the Mac keeps every encoder session, the probe's too, from being opened, and one that stops
+/// answering later in this run leaves that note. Elsewhere this does nothing.
+pub fn heed_encoder_note(data_dir: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    videotoolbox_encode::heed_note(data_dir);
+    #[cfg(not(target_os = "macos"))]
+    let _ = data_dir;
+}
+
 /// Register the platform's hardware video decoders and scale the default GOP frame budget
 /// with physical RAM (call once at startup; repeated calls are harmless). Streams they do not
 /// take, and every stream while hardware decoding is Off, keep using FilmCraft's own decoders.

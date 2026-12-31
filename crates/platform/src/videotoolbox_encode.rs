@@ -542,6 +542,30 @@ pub struct VtEncoder {
 // is used by one thread at a time (`&mut self`), so moving it to another thread (the export job's) is sound.
 unsafe impl Send for VtEncoder {}
 
+/// The data folder the watchdog leaves its note in ([`marker`]).
+static NOTE_FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Called once, before any session: where the note of a hung encoder lives. One left in this boot of the Mac refuses
+/// every session of this run.
+pub(crate) fn heed_note(folder: &std::path::Path) {
+    let folder = NOTE_FOLDER.get_or_init(|| folder.to_path_buf());
+    if folder.join(marker::NAME).symlink_metadata().is_ok()
+        && let Some(boot) = marker::boot_id()
+    {
+        marker::heed(&watched::HARDWARE, folder, &boot);
+    }
+}
+
+/// What the app's watchdog does once: tell the process, and leave the note for the next start of the app.
+fn encoder_hung() {
+    filmcraft_export::note_hardware_silent();
+    if let (Some(folder), Some(boot)) = (NOTE_FOLDER.get(), marker::boot_id())
+        && let Err(why) = marker::leave(folder, &boot)
+    {
+        log::warn!("could not note that the video encoder stopped answering: {why}");
+    }
+}
+
 /// Why there is no answer, in the words of the export.
 fn silent(why: Silent) -> String {
     match why {
@@ -1120,6 +1144,7 @@ use watched::{Silent, Watched};
 
 #[cfg(test)]
 mod hang_tests;
+mod marker;
 #[cfg(test)]
 mod property_tests;
 #[cfg(test)]

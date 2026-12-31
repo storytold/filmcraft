@@ -11,7 +11,7 @@ use crate::hardware_encode::HardwareEncoder;
 
 #[test]
 fn an_export_whose_encoder_never_answers_fails_and_does_not_wait_for_it_again() {
-    static HEALTH: Health = Health::new();
+    static HEALTH: Health = Health::new(|| {});
     let limits = Limits { answer: Duration::from_millis(200), grace: Duration::from_millis(40) };
     let config = VtConfig {
         width: 160,
