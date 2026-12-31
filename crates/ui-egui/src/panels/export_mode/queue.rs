@@ -78,15 +78,15 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         };
         match action {
             Some((command @ ("export.queue.start" | "export.queue.retry"), params)) => super::ask::start_queue(app, ui.ctx(), command, params),
-            Some((command, params)) => run(app, command, params),
+            Some((command, params)) => {
+                run(app, command, params);
+            }
             None => {}
         }
     }
 }
 
-/// Runs a command of the queue and says why it could not.
-pub(super) fn run(app: &mut FilmcraftApp, command: &str, params: Value) {
-    if let Err(e) = app.session.execute(command, params) {
-        app.ui.status = e.to_string();
-    }
+/// Runs a command of the queue: its reply, or `None` with why it could not in the status line.
+pub(super) fn run(app: &mut FilmcraftApp, command: &str, params: Value) -> Option<Value> {
+    app.session.execute(command, params).map_err(|e| app.ui.status = e.to_string()).ok()
 }

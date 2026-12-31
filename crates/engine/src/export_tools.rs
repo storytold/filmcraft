@@ -400,7 +400,8 @@ pub fn single_frame_in_out(q: &filmcraft_project::Sequence, range: TimeRange) ->
     (q.mark_in.is_some() || q.mark_out.is_some()) && range.duration > Tick::ZERO && rate.frame_at(range.start) == rate.frame_at(range.end() - Tick(1))
 }
 
-const SINGLE_FRAME_WARNING: &str = "In/Out range is 1 frame; pass range: entire for the whole sequence";
+/// The warning of an In/Out range of one frame.
+pub const SINGLE_FRAME_WARNING: &str = "In/Out range is 1 frame; pass range: entire for the whole sequence";
 
 fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&Value>, p: &Value, cmd: &str) -> Result<(Option<TimeRange>, Vec<&'static str>)> {
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
@@ -1091,7 +1092,8 @@ fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
     s.export_queue.items.iter().position(|i| i.id == id).ok_or_else(|| bad(cmd, format!("no queued export {id}")))
 }
 
-pub(crate) const RENAMED_WARNING: &str = "another queued export writes to this file; numbered to keep both";
+/// The warning of a queued export whose name got a number.
+pub const RENAMED_WARNING: &str = "another queued export writes to this file; numbered to keep both";
 
 /// How a queued output is compared: case-insensitively, as on Windows and macOS (elsewhere this only
 /// numbers a few more names).

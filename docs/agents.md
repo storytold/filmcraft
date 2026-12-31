@@ -268,6 +268,8 @@ progress and stop it:
   warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
   also prints the warning on stderr and suggests `--range entire`; the warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
+  In the window, the warnings of an export started there (the Export page, the queue, Quick Export) are shown until
+  closed (`export.warnings.close`); a command only returns them.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
   finished item of `export.queue.list` and `export.queue.add`) names the video encoder that ran in `encoder`: `"NVENC"` or `"VideoToolbox"`, or `"software"` for
   FilmCraft's own (absent for audio, image sequences and GIF). `hardwareEncoding: "auto"` asks for

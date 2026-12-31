@@ -2,19 +2,40 @@
 //! started or queued, again as the queue starts, and when the queue stops before an export that would replace a file
 //! made or changed since. An export started by command does not ask.
 //!
-//! Automation ids: `export.replace.ok`, `export.replace.cancel`.
+//! What an export the window started says about itself (its warnings) is shown in a window until it is closed. A command
+//! answers with its warnings and opens nothing.
+//!
+//! Automation ids: `export.replace.ok`, `export.replace.cancel`, `export.warnings.close`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
-use filmcraft_engine::export_tools::{ReplacedFile, queue_replaces};
+use craft::ui::dialog::{DialogId, DialogResult, Prompt, PromptChoice, StandardPrompt};
+use craft::ui::sections::{DialogRole, FooterButton};
+use filmcraft_engine::export_tools::{QueueStatus, RENAMED_WARNING, ReplacedFile, SINGLE_FRAME_WARNING, queue_replaces};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
 /// The most files one question lists after the first: enough for a 5.1 OP-Atom export with its caption file.
 const NAMED: usize = 7;
+
+/// The most warnings the window lists; the Events panel has all of them.
+const TOLD: usize = 6;
+
+/// An export of the window whose warnings are still to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Followed {
+    Job(u64),
+    Queued(u64),
+}
+
+/// What an export said about itself: the file and one warning.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExportWarning {
+    pub file: String,
+    pub warning: String,
+}
 
 /// An export command of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +58,9 @@ enum Asked {
 #[derive(Default)]
 pub(crate) struct ExportAsk {
     question: Option<(DialogId, Asked)>,
+    followed: Vec<Followed>,
+    /// The warnings window is open.
+    telling: bool,
     /// The files each queued export may replace, as they were when the user agreed: another file under the name of one is
     /// asked about again.
     agreed: HashMap<u64, HashSet<ReplacedFile>>,
@@ -91,7 +115,19 @@ pub(super) fn start_queue(app: &mut FilmcraftApp, ctx: &egui::Context, command: 
         // the queue stops before an export whose files change from these
         let mut params = params;
         params["asked"] = json!(true);
-        super::queue::run(app, command, params);
+        let retried = params["id"].as_u64().filter(|_| command == "export.queue.retry");
+        if let Some(id) = retried {
+            follow(app, Followed::Queued(id));
+        }
+        let reply = super::queue::run(app, command, params);
+        // a retry can give its export another name
+        if let Some(reply) = reply
+            && let Some(id) = retried
+        {
+            let path = app.session.export_queue.items.iter().find(|item| item.id == id).map(|item| item.settings.path.clone());
+            let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            tell(app, &file_name(path.as_deref().unwrap_or_default()), warnings);
+        }
     } else {
         let replaces = replaces.into_iter().map(|(id, files)| (id, files.into_iter().collect())).collect();
         ask(app, ctx, &files, Asked::Queue(command, params, replaces));
@@ -139,17 +175,112 @@ fn run(app: &mut FilmcraftApp, start: Start, mut params: Value, agreed: HashSet<
                 Start::Queue => tl!("Added to the export queue").into(),
                 Start::Quick => tlf!("Quick Export: {path}", path),
             };
-            if let Some(id) = reply["added"][0].as_u64() {
+            let queued = reply["added"][0].as_u64();
+            if let Some(id) = queued {
                 app.export_ask.agreed.insert(id, agreed);
+            }
+            let queued_path = queued.and_then(|id| app.session.export_queue.items.iter().find(|item| item.id == id)).map(|item| item.settings.path.clone());
+            let file = file_name(queued_path.as_deref().unwrap_or(path));
+            // the Export page itself warns of a range of one frame
+            let warnings = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let warnings = warnings.filter(|warning| start == Start::Quick || *warning != SINGLE_FRAME_WARNING).map(str::to_owned).collect();
+            tell(app, &file, warnings);
+            if let Some(job) = reply["job"].as_u64() {
+                follow(app, Followed::Job(job));
+            }
+            for id in reply["added"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+                follow(app, Followed::Queued(id));
             }
         }
         Err(error) => app.ui.status = error.to_string(),
     }
 }
 
-/// Every frame: acts on the answer to the question. Replace looks again: a file made or changed while the question was
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+
+fn follow(app: &mut FilmcraftApp, export: Followed) {
+    if !app.export_ask.followed.contains(&export) {
+        app.export_ask.followed.push(export);
+    }
+}
+
+fn tell(app: &mut FilmcraftApp, file: &str, warnings: Vec<String>) {
+    app.ui.export_warnings.extend(warnings.into_iter().map(|warning| ExportWarning { file: file.to_owned(), warning: warning_text(&warning) }));
+}
+
+/// An engine warning in the interface language. The range and the queue's name are told in the window's words: the
+/// engine's name its command parameters.
+fn warning_text(warning: &str) -> String {
+    match warning {
+        SINGLE_FRAME_WARNING => tl!("Only 1 frame is exported: the In and Out points are that close.").to_owned(),
+        RENAMED_WARNING => tl!("Another export in the queue has the name you chose, so this one got a number. Both are kept.").to_owned(),
+        other => crate::i18n::t(other).to_owned(),
+    }
+}
+
+/// The file and the warnings of an export that has ended, `None` while it waits or runs. One that is gone or was
+/// cancelled has none.
+fn ended(app: &FilmcraftApp, export: Followed) -> Option<(String, Vec<String>)> {
+    let nothing = Some(Default::default());
+    let (id, file) = match export {
+        Followed::Job(id) => (id, None),
+        Followed::Queued(id) => {
+            let Some(item) = app.session.export_queue.items.iter().find(|item| item.id == id) else { return nothing };
+            match item.status {
+                QueueStatus::Ready | QueueStatus::Encoding => return None,
+                QueueStatus::Cancelled => return nothing,
+                _ => {}
+            }
+            let Some(job) = item.job else { return nothing };
+            (job, Some(file_name(&item.settings.path)))
+        }
+    };
+    let Some(job) = app.session.jobs.iter().find(|job| job.id == id) else { return nothing };
+    let result = job.result.lock().unwrap_or_else(|e| e.into_inner());
+    let warnings = match result.as_ref()? {
+        Ok(report) => report.warnings.clone(),
+        Err(reason) if reason == crate::jobs::CANCELLED => return nothing,
+        Err(_) => job.progress.warnings.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+    };
+    Some((file.unwrap_or_else(|| crate::i18n::t(&job.label).to_owned()), warnings))
+}
+
+/// The window listing what the exports said about themselves, until Close or Escape. It does not open while the mouse is
+/// held down, as an export can end in the middle of a drag; once open it stays for the press on its button.
+pub(crate) fn show_warnings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let told = &app.ui.export_warnings;
+    if told.is_empty() || !app.export_ask.telling && ui.input(|input| input.pointer.any_down()) {
+        return;
+    }
+    app.export_ask.telling = true;
+    let mut lines: Vec<String> = told.iter().take(TOLD).map(|told| format!("{}: {}", told.file, told.warning)).collect();
+    if let more @ 1.. = told.len().saturating_sub(TOLD) {
+        lines.push(tlf!("and {more} more, in the Events panel", more));
+    }
+    let mut still_open = true;
+    let prompt = Prompt::new(tl!("Export Warnings"), tl!("Not everything about these exports is as you may expect:"))
+        .lines(lines.into_iter().map(Into::into))
+        .automation_key("export.warnings")
+        .opened(craft::ui::contract::Bind::bound(&mut still_open))
+        .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
+    let answer = craft::ui::runtime::env::with_env(ui, super::super::dialogs::small_window, |ui| prompt.show(ui));
+    if answer.picked.is_some() || answer.closed.is_some() || !still_open {
+        app.ui.export_warnings.clear();
+        app.export_ask.telling = false;
+    }
+}
+
+/// Every frame: collects the warnings of the exports that ended, and acts on the answer to the question. Replace looks again: a file made or changed while the question was
 /// open is asked about in turn. Asks when the queue has stopped before an export, and Replace starts it again.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    for export in std::mem::take(&mut app.export_ask.followed) {
+        match ended(app, export) {
+            None => app.export_ask.followed.push(export),
+            Some((file, warnings)) => tell(app, &file, warnings),
+        }
+    }
     if app.export_ask.held && app.export_ask.question.is_none() {
         app.export_ask.held = false;
         start_queue(app, ctx, "export.queue.start", json!({}));
@@ -167,5 +298,38 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
             start_queue(app, ctx, command, params);
         }
         Asked::Export(..) | Asked::Queue(..) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_engine::{Job, JobKind};
+
+    /// The warnings an export ends with are shown once, also those of one that failed; not those of a cancelled one.
+    #[test]
+    fn an_export_the_window_started_tells_its_warnings_as_it_ends() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let warned = |text: &str| vec![text.to_owned()];
+        for id in 1..=4 {
+            app.session.jobs.push(Job::new(id, format!("Export {id}.mp4"), JobKind::Export));
+        }
+        app.export_ask.followed = vec![Followed::Job(1), Followed::Job(2), Followed::Job(3)];
+        poll(&mut app, &ctx);
+        assert!(app.ui.export_warnings.is_empty(), "they run");
+        let report = |text| Ok(filmcraft_engine::export::Report { warnings: warned(text), ..Default::default() });
+        let end = |app: &FilmcraftApp, at: usize, result| *app.session.jobs[at].result.lock().unwrap() = Some(result);
+        end(&app, 0, report("software encoder"));
+        *app.session.jobs[1].progress.warnings.lock().unwrap() = warned("before it failed");
+        end(&app, 1, Err("disk full".to_owned()));
+        *app.session.jobs[2].progress.warnings.lock().unwrap() = warned("before it was cancelled");
+        end(&app, 2, Err(crate::jobs::CANCELLED.to_owned()));
+        end(&app, 3, report("a command started this one"));
+        for _ in 0..2 {
+            poll(&mut app, &ctx);
+        }
+        let told: Vec<_> = app.ui.export_warnings.iter().map(|told| told.warning.as_str()).collect();
+        assert_eq!(told, ["software encoder", "before it failed"]);
     }
 }

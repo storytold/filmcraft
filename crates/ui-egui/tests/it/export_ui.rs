@@ -923,6 +923,8 @@ fn the_queue_asks_about_files_made_or_changed_while_it_waited() {
     d.click("export.sendToQueue");
     assert!(!d.has("export.replace.ok"), "it gets a number, so it replaces nothing");
     assert_eq!(d.queue().len(), 2);
+    assert!(d.has("export.warnings.close"), "the number is told");
+    d.click("export.warnings.close");
 
     // the second one's file appears while it waits
     let second = d.path("clip_2.wav");
@@ -1032,4 +1034,47 @@ fn quick_export_asks_once_and_comes_back_after_cancel() {
         d.click("export.replace.cancel");
         d.frames(3);
     }
+}
+
+/// What an export the window started says about itself is shown until it is closed, not only written to the log. A
+/// command answers with its warnings instead.
+#[test]
+fn the_warnings_of_an_export_are_shown() {
+    let mut d = Driver::new("warnings");
+    d.exec("markers.markIn", json!({"frame": 12}));
+    d.exec("markers.markOut", json!({"frame": 12}));
+    d.click("header.quickExport");
+    let file = d.path("quick.wav");
+    d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": file}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    assert!(d.has("export.warnings.close"), "one frame only: {}", d.app().ui.status);
+    // a real click holds the button for some frames: the window stays under it
+    let close = json!({"id": "export.warnings.close"});
+    d.ok("ui.drag", json!({"from": close, "to": close, "steps": 6, "hold": true}));
+    d.frames(3);
+    assert!(d.has("export.warnings.close"), "it stays while its button is held");
+    d.ok("ui.release", json!({}));
+    d.frames(2);
+    assert!(!d.has("export.warnings.close"));
+    d.wait_until("the export", exports_done);
+    d.exec("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path("command.wav"), "wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.warnings.close"), "a command answers with its warnings instead");
+}
+
+/// A retry that finds its name taken gets a number, and the window says so.
+#[test]
+fn a_retry_that_gets_a_number_says_so() {
+    let mut d = Driver::new("warnings-retry");
+    short_wave(&mut d);
+    d.click("export.sendToQueue");
+    let first = d.queue()[0]["id"].as_u64().unwrap();
+    d.click(&format!("export.queue.item.{first}.cancel"));
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.warnings.close"), "the cancelled one let go of the name");
+    d.frames(2);
+    d.click(&format!("export.queue.item.{first}.retry"));
+    assert!(d.has("export.warnings.close"), "the new name is told: {}", d.app().ui.status);
+    d.wait_until("the queue", exports_done);
 }
