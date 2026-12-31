@@ -46,6 +46,13 @@ which follows the [DaVinci Resolve 21.1 Reference Manual, chapter 43, pp. 909–
 Other panels keep their own shortcuts. Undo restores the clips and their positions.
 On keyboards that use the function row for system controls, you may need Fn for F9 and F10.
 
+## Number keys
+
+The number keys, bare or with Shift, run what the shortcut set in force has on them: the command of
+the focused panel, else the application-wide one, else nothing. So 1–9 pick a camera in FilmCraft
+Default, and step the playhead on 1–4 in the built-in set that has the frame steps there. In a text or
+number field they type.
+
 ## Keyboard-only commands (M3.12)
 
 Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_engine::keyboard`

@@ -2,6 +2,7 @@
 //! interface runs reaches `menus::invoke_with_paste` from here, once per frame. The rules a key press adds on top
 //! apply to `FireSource::Key` only.
 
+use craft::keymap::{Active, Chord, Key, Lookup, Mods};
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 use serde_json::{Value, json};
 
@@ -40,12 +41,16 @@ impl FilmcraftApp {
             "edit.select_all" => "edit.selectAll".to_string(),
             other => other.to_string(),
         };
-        // The canvas's number keys (`toolOpacity.opacity_<digit>`, registered by the framework on the digits) set a
-        // tool's opacity; FilmCraft's tools have none, so a bare digit is the engine's own number-key command: pick
-        // camera N (multicam.selectCameraN).
-        let id = match id.strip_prefix("toolOpacity.opacity_").and_then(digit_of) {
-            Some(n) if (1..=9).contains(&n) && fired.source == FireSource::Key => format!("multicam.selectCamera{n}"),
-            _ => id,
+        // The framework takes the bare and Shift number keys for a canvas tool's opacity (`toolOpacity.*`), which
+        // FilmCraft's tools do not have: run what FilmCraft's own keymap has on that key for the panel in focus, else
+        // for the application. With neither, the key does nothing.
+        let id = match opacity_chord(&id).filter(|_| fired.source == FireSource::Key) {
+            Some(chord) => {
+                let active = Active::panel(self.ui.focused.context_name());
+                let Lookup::Run(command) = self.session.shortcuts.keymap().lookup(&chord, false, &active) else { return };
+                command.id.to_string()
+            }
+            None => id,
         };
         let pasted = fired.pasted.take();
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
@@ -213,9 +218,26 @@ pub(super) fn is_cut_chord(events: &[egui::Event]) -> bool {
     events.iter().any(|e| matches!(e, egui::Event::Cut)) && !events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Delete, pressed: true, .. }))
 }
 
-/// The digit a `toolOpacity.opacity_<name>` command types: `one` to `nine`, `zero`.
-fn digit_of(name: &str) -> Option<u8> {
-    ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().position(|n| *n == name).map(|n| n as u8)
+/// The number key, bare or with Shift, that fires the tool opacity command `id`.
+fn opacity_chord(id: &str) -> Option<Chord> {
+    let (mods, name) = match id.strip_prefix("toolOpacity.")?.split_once('_')? {
+        ("opacity", name) => (Mods::NONE, name),
+        ("second", name) => (Mods { shift: true, ..Mods::NONE }, name),
+        _ => return None,
+    };
+    let digits = [
+        ("zero", Key::Num0),
+        ("one", Key::Num1),
+        ("two", Key::Num2),
+        ("three", Key::Num3),
+        ("four", Key::Num4),
+        ("five", Key::Num5),
+        ("six", Key::Num6),
+        ("seven", Key::Num7),
+        ("eight", Key::Num8),
+        ("nine", Key::Num9),
+    ];
+    digits.iter().find(|(word, _)| *word == name).map(|(_, key)| Chord::new(mods, *key))
 }
 
 /// Whether `id` is a transport command.
@@ -263,6 +285,19 @@ mod tests {
         assert!(first > start, "the press steps");
         press(&mut app, &ctx, "playhead.stepForward", FirePhase::Repeat);
         assert!(app.session.playhead() > first, "a repeat steps again");
+    }
+
+    /// A number key can arrive as the framework's opacity command while the panel in focus has a command of its own
+    /// on it: that one runs, not the application's.
+    #[test]
+    fn a_number_key_prefers_the_focused_panels_command() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        app.session.execute("shortcuts.set", json!({"command": "tool.razor", "keys": "5"})).unwrap();
+        app.session.execute("shortcuts.set", json!({"command": "tool.ripple", "keys": "5", "panel": "Timeline"})).unwrap();
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        press(&mut app, &ctx, "toolOpacity.opacity_five", FirePhase::Press);
+        assert_eq!(app.ui.tool.command_id(), "tool.ripple");
     }
 
     /// With the preference on and nothing selected, Ripple Delete removes the targeted clip under the playhead once per
