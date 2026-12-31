@@ -392,6 +392,8 @@ impl Face {
 
 struct Db {
     faces: Vec<Arc<Face>>,
+    /// Known native Bengali families, indexed while reading names. No font files opened here.
+    bengali: Vec<Arc<Face>>,
     /// Served by [`face`] if no face is registered (the bundled faces always are).
     fallback: Arc<Face>,
     scanned: bool,
@@ -410,7 +412,7 @@ fn db() -> &'static RwLock<Db> {
             origin: "bundled",
         };
         let fallback = Arc::new(Face { id: 0, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
-        let mut db = Db { faces: Vec::new(), fallback, scanned: false };
+        let mut db = Db { faces: Vec::new(), bengali: Vec::new(), fallback, scanned: false };
         for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR] {
             for n in read_faces_bytes(b) {
                 push(&mut db, info_from(n, FaceData::Static(b), "bundled"));
@@ -429,7 +431,15 @@ fn db() -> &'static RwLock<Db> {
 
 fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     let id = db.faces.len();
-    db.faces.push(Arc::new(Face { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() }));
+    let face = Arc::new(Face { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
+    if face.info.origin == "system"
+        && ["Noto Sans Bengali", "Noto Serif Bengali", "Nirmala UI", "Vrinda", "Bangla Sangam MN", "Kohinoor Bangla"]
+            .iter()
+            .any(|family| face.info.family.eq_ignore_ascii_case(family))
+    {
+        db.bengali.push(face.clone());
+    }
+    db.faces.push(face);
     id
 }
 
@@ -729,6 +739,19 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
     }
     for f in faces.iter().filter(|f| f.info.origin != "bundled" && f.bytes.get().is_some()) {
         if f.has_char(c) {
+            return f.id;
+        }
+    }
+    // Exact matches for bundled families do not trigger system discovery. On a
+    // Bengali miss, also consider installed faces the user has never selected.
+    if !cfg!(target_arch = "wasm32") && ('\u{0980}'..='\u{09ff}').contains(&c) {
+        if !system_scanned() {
+            scan_system();
+        }
+        // Release the database lock before lazy file reads. Face caches its bytes.
+        let mut candidates = db().read().unwrap_or_else(PoisonError::into_inner).bengali.clone();
+        candidates.sort_by_key(|f| (is_serif(&f.info.family) != serif, f.info.italic != p.info.italic, f.info.weight.abs_diff(p.info.weight)));
+        if let Some(f) = candidates.iter().find(|f| f.has_char(c)) {
             return f.id;
         }
     }

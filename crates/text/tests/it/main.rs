@@ -1,0 +1,66 @@
+//! A separate process keeps the native font database cold for the first lookup.
+#![cfg(not(target_arch = "wasm32"))]
+
+use filmcraft_text::fonts::{self, FaceData, FaceInfo, FontSource};
+
+struct Installed(Vec<FaceInfo>);
+
+impl FontSource for Installed {
+    fn faces(&self) -> Vec<FaceInfo> {
+        self.0.clone()
+    }
+}
+
+// A synthetic sfnt with just a Unicode format 12 cmap. No font file or outlines are copied.
+// This exercises lookup, not shaping. Give every character in one range a nonzero glyph.
+fn coverage(first: char, last: char) -> Vec<u8> {
+    let words = [
+        0x00010000,
+        0x00010010,
+        0, // sfnt header, one table
+        u32::from_be_bytes(*b"cmap"),
+        0,
+        28,
+        40, // directory
+        1,
+        0x0003000a,
+        12, // one Windows Unicode full-repertoire subtable
+        0x000c0000,
+        28,
+        0,
+        1,
+        first as u32,
+        last as u32,
+        1,
+    ];
+    words.into_iter().flat_map(u32::to_be_bytes).collect()
+}
+
+#[test]
+fn bengali_title_finds_a_cold_system_face_without_opening_unrelated_fonts() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = |family: &str, bytes: Vec<u8>| {
+        let path = dir.path().join(format!("{family}.ttf"));
+        std::fs::write(&path, bytes).unwrap();
+        FaceInfo { family: family.into(), style: "Regular".into(), weight: 400, italic: false, index: 0, data: FaceData::File(path), origin: "system" }
+    };
+    let other = installed("Unrelated Fixture", coverage('ক', 'ক'));
+    let unused = other.data.clone();
+    let missing = installed("Noto Sans Bengali", coverage('A', 'Z'));
+    let bengali = installed("Nirmala UI", coverage('ঀ', '৿'));
+    let preferred = fonts::resolve("Inter", "Regular").face;
+    assert!(!fonts::system_scanned());
+    fonts::add_source(&Installed(vec![other, missing, bengali]));
+    assert_eq!(fonts::fallback_for('A', preferred), preferred);
+    assert!(!fonts::system_scanned());
+    let selected = fonts::face(fonts::fallback_for('ক', preferred));
+    assert!(selected.has_char('ক'), "a cold face must be considered before reporting a missing glyph");
+    assert_ne!(selected.info.family, "Unrelated Fixture");
+    for c in "খিচুড়ি".chars() {
+        assert!(fonts::face(fonts::fallback_for(c, preferred)).has_char(c));
+    }
+    let FaceData::File(path) = unused else { unreachable!() };
+    std::fs::remove_file(path).unwrap();
+    let unrelated = fonts::all_faces().into_iter().find(|f| f.info.family == "Unrelated Fixture").unwrap();
+    assert!(unrelated.data().is_none(), "do not load all installed fonts looking for one script");
+}
