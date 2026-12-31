@@ -605,9 +605,9 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
         let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));
         match edit {
-            ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
+            ClipEdit::Move { clips, delta, track_delta, copy, insert, .. } => {
                 let named: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
-                let carried = carried_move(self.app, self.seq, &named, *delta, *track_delta, *copy);
+                let carried = carried_move(self.app, self.seq, &named, *delta, *track_delta, *copy, *insert);
                 let ids: Vec<ClipId> = carried.clips.iter().map(|(c, _)| *c).collect();
                 let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
                 !all.iter().any(|c| home_locked(*c)) && !carried.clips.iter().any(|(_, to)| to.is_some_and(locked)) && !carried.collides(self.seq)

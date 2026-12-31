@@ -185,7 +185,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 let Some(seq) = app.session.active_sequence() else { return };
                 let mut seen = std::collections::HashSet::new();
                 let named: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
-                let carried = carried_move(app, seq, &named, *delta, *track_delta, copy);
+                let carried = carried_move(app, seq, &named, *delta, *track_delta, copy, insert);
                 let delta = carried.delta;
                 let changes_track = carried.clips.iter().any(|&(c, to)| to.is_some() && seq.find_item(c).map(|(tid, _)| tid) != to);
                 let to: std::collections::HashMap<u64, Option<TrackId>> = carried.clips.iter().map(|&(c, to)| (c.0, to)).collect();
