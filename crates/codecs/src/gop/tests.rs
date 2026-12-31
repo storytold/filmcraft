@@ -1723,6 +1723,9 @@ impl VideoDecoder for DamagedDec {
     fn name(&self) -> &str {
         "damaged"
     }
+    fn is_disposable(&self, sample: &[u8]) -> bool {
+        self.0.is_disposable(sample)
+    }
 }
 
 impl VideoSamples for Damaged {
@@ -1771,13 +1774,27 @@ fn healthy_pictures_after_a_damaged_stretch_are_the_files_own() {
 #[test]
 fn pictures_behind_a_damaged_sample_do_not_decode_the_group_again() {
     for (bad, unreadable) in [(200..201, 0..0), (0..0, 200..201)] {
-        let damaged = Damaged { samples: samples(250, 250, 0, false), bad, unreadable };
-        let cache = GopCache::new(None);
-        let shown = (0..250).filter(|&i| cache.frame(&damaged, i * 1000).is_ok()).count();
-        assert_eq!(shown, 200);
-        let decodes = damaged.samples.decodes.load(Ordering::Relaxed);
-        assert!(decodes <= 250, "{decodes} decodes for 250 pictures");
+        for delay in [0, 8] {
+            let damaged = Damaged { samples: samples(250, 250, delay, false), bad: bad.clone(), unreadable: unreadable.clone() };
+            let cache = GopCache::new(None);
+            let shown = (0..250).filter(|&i| cache.frame(&damaged, i * 1000).is_ok()).count();
+            // a decoder that works ahead never gets fed the last pictures before a sample that cannot be read
+            assert!(shown >= 200 - delay, "delay {delay}: {shown} pictures shown");
+            let decodes = damaged.samples.decodes.load(Ordering::Relaxed);
+            // one walk, and at most one more to fetch what the decoder still held
+            assert!(decodes <= 500, "{decodes} decodes for 250 pictures");
+        }
     }
+}
+
+/// A damaged picture that nothing refers to is left out when it is late, and costs no other picture.
+#[test]
+fn a_late_damaged_picture_nothing_refers_to_costs_only_itself() {
+    let damaged = Damaged { samples: samples(250, 250, 0, false), bad: 5..6, unreadable: 0..0 };
+    let cache = GopCache::new(None);
+    let shown = (0..250).filter(|&i| cache.frame_late(&damaged, i * 1000, Some(i * 1000)).is_ok()).count();
+    assert_eq!(shown, 249);
+    assert!(damaged.samples.decodes.load(Ordering::Relaxed) <= 250);
 }
 
 /// 60 pictures of a real stream, a key picture every 25, with the samples from `zeroed` on wiped.

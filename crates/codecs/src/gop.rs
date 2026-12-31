@@ -214,19 +214,13 @@ fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
 // no output must not grow the history without bound.
 const SKIP_HISTORY: usize = 128;
 
-/// The sample a run could not get past, in the group of pictures that starts at `key`.
-#[derive(Clone, Copy)]
-struct Broken {
-    key: usize,
-    sample: usize,
-    /// It could not be read (which may pass), as against not decoded.
-    unread: bool,
-}
-
 struct State {
-    /// Where the last run of its own group of pictures broke. Later pictures of that group need the same sample, so they
-    /// fail at once; forgotten on leaving the group or the decoder.
-    broken: Option<Broken>,
+    /// The group of pictures the current run was made for (its [`decode_start`]).
+    group: usize,
+    /// The decoder failed a sample in this run. It is gone on with for pictures of that group only; any other starts anew.
+    failed: bool,
+    /// The pictures before the failed sample were already fetched again in this run ([`GopCache::before_failure`]).
+    rescued: bool,
     decoder: Option<Box<dyn VideoDecoder>>,
     /// The decoder only produces intra pictures: frames decode independently and in parallel.
     intra: bool,
@@ -289,7 +283,6 @@ impl State {
             out.push(d);
         }
         self.next = usize::MAX;
-        self.broken = None;
         out
     }
 
@@ -750,7 +743,9 @@ impl GopCache {
     fn in_pool(explicit_color: Option<ColorInfo>, pool: Arc<Pool>) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                broken: None,
+                group: 0,
+                failed: false,
+                rescued: false,
                 decoder: None,
                 intra: false,
                 spare: Vec::new(),
@@ -1089,33 +1084,14 @@ impl GopCache {
         if st.intra {
             return self.intra_frame(st, s, i, want_pts, exact);
         }
-        let group = decode_start(s, i);
-        match st.broken {
-            // a sample that could not be read is asked for again: that costs no decoding, and a drive may be back
-            Some(b) if b.key == group && i >= b.sample => match b.unread.then(|| s.read(b.sample)) {
-                Some(Ok(_)) => st.broken = None,
-                Some(Err(why)) => return Err(why),
-                None => return Err(CodecError::Decode(format!("sample {} could not be decoded", b.sample))),
-            },
-            Some(b) if b.key != group => st.broken = None,
-            _ => {}
-        }
         // with the lock held: see `isolated`
         let st = &mut *st;
         isolated(|| {
-            let continued = st.next != usize::MAX;
-            let mut taken = self.decode_until(st, s, i, want_pts, late_before, draft);
-            // A run that broke is not gone on with: it stands at the sample that broke it, and would fail there again.
-            // The next run starts at its own key picture. A decoder that was carrying on from an earlier group may also
-            // have reported a sample of that one (frame threads say it late), so this picture gets one such run now.
-            if taken.as_ref().is_err_and(|e| !matches!(e, CodecError::Cancelled)) {
-                st.next = usize::MAX;
-                if continued && st.broken.is_none_or(|b| b.key != group) {
-                    taken = self.decode_until(st, s, i, want_pts, late_before, draft);
-                    if taken.is_err() {
-                        st.next = usize::MAX;
-                    }
-                }
+            let taken = self.decode_until(st, s, i, want_pts, late_before, draft);
+            // A run carried over from another group may fail at a sample of that one (frame threads say it late), so this
+            // picture gets a run of its own.
+            if st.failed && st.group != decode_start(s, i) && taken.as_ref().is_err_and(|e| !matches!(e, CodecError::Cancelled)) {
+                return self.decode_until(st, s, i, want_pts, late_before, draft);
             }
             taken
         })
@@ -1134,8 +1110,12 @@ impl GopCache {
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        let continuing = running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
+        let group = key;
+        let continuing = running && (!st.failed || st.group == group) && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
         if !continuing {
+            st.group = group;
+            st.failed = false;
+            st.rescued = false;
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
             if let Some(d) = st.decoder.as_mut() {
@@ -1167,15 +1147,7 @@ impl GopCache {
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
-            let data = match s.read(k) {
-                Ok(data) => data,
-                Err(why) => {
-                    if st.start == key {
-                        st.broken = Some(Broken { key: decode_start(s, i), sample: k, unread: true });
-                    }
-                    return Err(why);
-                }
-            };
+            let data = s.read(k)?;
             if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
                 st.next += 1;
                 if st.skipped.len() == SKIP_HISTORY {
@@ -1191,18 +1163,16 @@ impl GopCache {
             let out = match timed(|| decoder.decode(&data, s.pts(k))) {
                 Ok(out) => out,
                 Err(why) => {
-                    // A decoder that works ahead still holds pictures it finished before this sample: they are the
-                    // file's own, so they are taken out before the run is given up.
-                    let held = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
-                    self.store_output(st, held, want_pts);
-                    st.next = usize::MAX;
-                    if st.start == key && !matches!(why, CodecError::Cancelled) {
-                        st.broken = Some(Broken { key: decode_start(s, i), sample: k, unread: false });
+                    st.failed = !matches!(why, CodecError::Cancelled);
+                    // The pictures before this sample that the decoder had not given out yet are the file's own.
+                    if st.failed && !st.rescued && i < k {
+                        st.rescued = true;
+                        self.before_failure(st, s, k, want_pts, draft);
+                        if let Some(frame) = st.cached(want_pts, draft).cloned() {
+                            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
+                        }
                     }
-                    return match st.cached(want_pts, draft).cloned() {
-                        Some(frame) => Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) }),
-                        None => Err(why),
-                    };
+                    return Err(why);
                 }
             };
             st.next += 1;
@@ -1225,6 +1195,25 @@ impl GopCache {
             (None, Some(m)) => Ok(m),
             (None, None) => Err(CodecError::Decode("frame not produced".into())),
         }
+    }
+
+    /// Cache what the samples of this run before sample `end` give, from a decoder of their own: the running one is left
+    /// as it is, so a request it can answer is still answered. A failure here only leaves pictures out.
+    fn before_failure(&self, st: &mut State, s: &dyn VideoSamples, end: usize, want_pts: i64, draft: bool) {
+        let Ok(mut d) = decoder_for(s, filmcraft_media::cancel::exact()) else { return };
+        st.inexact |= d.tolerance();
+        d.set_draft(draft);
+        for k in st.start..end {
+            if filmcraft_media::cancel::cancelled() {
+                return;
+            }
+            let Ok(data) = s.read(k) else { break };
+            let Ok(out) = timed(|| d.decode(&data, s.pts(k))) else { break };
+            DECODED.fetch_add(1, Ordering::Relaxed);
+            self.store_output(st, out, want_pts);
+        }
+        let held = timed(|| d.flush());
+        self.store_output(st, held, want_pts);
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
