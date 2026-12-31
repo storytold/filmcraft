@@ -540,10 +540,20 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
     };
     // An effect dropped on one of several selected clips applies to the whole selection, in one
     // undo step; `effects.apply` skips the selected clips it doesn't fit (a video effect on
-    // audio). Dropped on any other clip, it applies to that clip alone and selects it.
+    // audio). Selected clips on locked tracks are left out, as other selection edits leave them;
+    // a drop on a clip of a locked track, or a selection of fewer than two unlocked clips, applies
+    // to the dropped clip alone, as a drop on a clip outside the selection does, and selects it.
     let plain_effect = transition.is_none() && !effect.starts_with("preset:") && !effect.starts_with(crate::drag::LUMETRI_PRESET_PREFIX);
     let selection = &app.session.state.selection;
-    let whole_selection: Option<Vec<u64>> = (plain_effect && selection.len() > 1 && selection.contains(&clip)).then(|| selection.iter().map(|c| c.0).collect());
+    let whole_selection: Option<Vec<u64>> = app
+        .session
+        .active_sequence()
+        .filter(|_| plain_effect && selection.contains(&clip))
+        .map(|seq| {
+            let unlocked = |id: &filmcraft_project::ClipId| seq.find_item(*id).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked));
+            if unlocked(&clip) { selection.iter().filter(|c| unlocked(c)).map(|c| c.0).collect() } else { Vec::new() }
+        })
+        .filter(|clips: &Vec<u64>| clips.len() > 1);
     let result = if let Some(name) = effect.strip_prefix("preset:") {
         app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {

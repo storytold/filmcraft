@@ -562,11 +562,14 @@ fn an_effect_dropped_on_a_selected_clip_applies_to_the_whole_selection() {
     let seq = d.exec("sequence.inspect", json!({}));
     let clip = |i: usize| seq["video"][0]["items"][i]["clip"].as_u64().unwrap_or_else(|| panic!("no clip {i}: {seq}"));
     let (a, b, c) = (clip(0), clip(1), clip(2));
-    d.exec("timeline.select", json!({"clips": [a, b]}));
+    // a selected clip on a locked track keeps its effects
+    let locked = seq["video"][1]["items"][0]["clip"].as_u64().unwrap_or_else(|| panic!("no V2 clip: {seq}"));
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": true}));
+    d.exec("timeline.select", json!({"clips": [a, b, locked]}));
     d.frames(2);
     let blurred = |d: &mut Driver, id: u64| -> bool {
         let seq = d.exec("sequence.inspect", json!({}));
-        let items = seq["video"][0]["items"].as_array().unwrap().clone();
+        let items: Vec<Value> = seq["video"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).collect();
         let it = items.into_iter().find(|i| i["clip"] == id).unwrap();
         it["effects"].as_array().unwrap().iter().any(|e| e["effect"] == "gaussian_blur")
     };
@@ -577,6 +580,7 @@ fn an_effect_dropped_on_a_selected_clip_applies_to_the_whole_selection() {
     d.frames(3);
     assert!(blurred(&mut d, a) && blurred(&mut d, b), "both selected clips have the effect");
     assert!(!blurred(&mut d, c), "an unselected clip is untouched");
+    assert!(!blurred(&mut d, locked), "a selected clip on a locked track is untouched");
     assert_eq!(undo_len(&d), undo + 1, "one undo step");
     let sel = d.harness.state().session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>();
     assert!(sel.contains(&a) && sel.contains(&b), "the selection stays: {sel:?}");
