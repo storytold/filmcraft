@@ -944,3 +944,91 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
 }
+
+/// Animated captions: a highlight colour turns the spoken-word
+/// highlight on, "none" turns it off, a bad value is refused and changes nothing; the project
+/// file keeps it.
+#[test]
+fn set_style_highlight_turns_animated_captions_on_and_off() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "Animated words", "seconds": 1.0})).unwrap();
+    let style = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    assert_eq!(style(&s).highlight, None, "plain captions by default");
+    s.execute("captions.setStyle", json!({"highlight": "#ffc800"})).unwrap();
+    assert_eq!(style(&s).highlight, Some([255, 200, 0, 255]));
+    assert_eq!(s.execute("captions.list", json!({})).unwrap()["tracks"][0]["style"]["highlight"], "#ffc800ff");
+    let saved = serde_json::to_string(&style(&s)).unwrap();
+    assert_eq!(serde_json::from_str::<filmcraft_project::CaptionStyle>(&saved).unwrap(), style(&s));
+    for bad in [json!("yellowish"), json!(42), json!({"r": 1}), json!([255, 200, 0, "bad"]), json!([255, 200, 0]), json!("ffc800"), json!("#ffc8"), json!("#")]
+    {
+        assert!(s.execute("captions.setStyle", json!({"highlight": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(style(&s).highlight, Some([255, 200, 0, 255]), "a refused value changes nothing");
+    s.execute("captions.setStyle", json!({"highlight": "none"})).unwrap();
+    assert_eq!(style(&s).highlight, None);
+    // older projects without the field read as plain captions
+    let old: filmcraft_project::CaptionStyle = serde_json::from_str(r#"{"font":"Inter"}"#).unwrap();
+    assert_eq!(old.highlight, None);
+}
+
+/// Animated caption styles: each name is accepted and reported, an unknown name is refused and
+/// changes nothing, and the project round-trips the chosen style; older projects play as the
+/// word highlight.
+#[test]
+fn set_style_animation_selects_each_style_and_refuses_unknown_names() {
+    use filmcraft_project::{CaptionAnimation, CaptionStyle};
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "Animated words", "seconds": 1.0})).unwrap();
+    let style = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    assert_eq!(style(&s).animation, CaptionAnimation::Highlight, "the word highlight by default");
+    for animation in CaptionAnimation::ALL {
+        let name = animation.name();
+        s.execute("captions.setStyle", json!({"animation": name})).unwrap();
+        assert_eq!(style(&s).animation, animation);
+        assert_eq!(s.execute("captions.list", json!({})).unwrap()["tracks"][0]["style"]["animation"], name);
+    }
+    s.execute("captions.setStyle", json!({"animation": "karaoke"})).unwrap();
+    for bad in ["wobble", "", "1"] {
+        assert!(s.execute("captions.setStyle", json!({"animation": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(style(&s).animation, CaptionAnimation::Karaoke, "a refused value changes nothing");
+    let saved = serde_json::to_string(&style(&s)).unwrap();
+    assert_eq!(serde_json::from_str::<CaptionStyle>(&saved).unwrap(), style(&s));
+    let old: CaptionStyle = serde_json::from_str(r#"{"font":"Inter"}"#).unwrap();
+    assert_eq!(old.animation, CaptionAnimation::Highlight, "older projects play as the word highlight");
+}
+
+/// Animation settings: intensity and speed clamp to their ranges, direction and mode validate,
+/// `captions.list` reports them, a reset restores the defaults and the project keeps them.
+#[test]
+fn set_style_animation_settings_clamp_validate_and_report() {
+    use filmcraft_project::{CaptionAnimationMode, CaptionDirection, CaptionStyle};
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "Animated words", "seconds": 1.0})).unwrap();
+    let style = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    let initial = style(&s);
+    assert_eq!((initial.animation_intensity, initial.animation_speed), (1.0, 1.0));
+    assert_eq!(initial.animation_direction, CaptionDirection::Bottom);
+    assert_eq!(initial.animation_mode, CaptionAnimationMode::Continuous);
+    s.execute("captions.setStyle", json!({"animationIntensity": 5.0, "animationSpeed": 0.0, "animationDirection": "left", "animationMode": "entry"})).unwrap();
+    assert_eq!(style(&s).animation_intensity, 3.0, "clamped high");
+    assert!((style(&s).animation_speed - 0.1).abs() < 1e-6, "clamped low");
+    assert_eq!(style(&s).animation_direction, CaptionDirection::Left);
+    assert_eq!(style(&s).animation_mode, CaptionAnimationMode::Entry);
+    let listed = s.execute("captions.list", json!({})).unwrap();
+    let shown = &listed["tracks"][0]["style"];
+    assert_eq!(shown["animationIntensity"], 3.0);
+    assert!((shown["animationSpeed"].as_f64().unwrap() - 0.1).abs() < 1e-6, "{shown}");
+    assert_eq!(shown["animationDirection"], "left");
+    assert_eq!(shown["animationMode"], "entry");
+    for (key, bad) in
+        [("animationDirection", json!("diagonal")), ("animationMode", json!("loop")), ("animationIntensity", json!("high")), ("animationSpeed", json!("fast"))]
+    {
+        assert!(s.execute("captions.setStyle", json!({key: bad})).is_err(), "{key}: {bad}");
+    }
+    assert_eq!(style(&s).animation_direction, CaptionDirection::Left, "refused values change nothing");
+    let saved = serde_json::to_string(&style(&s)).unwrap();
+    assert_eq!(serde_json::from_str::<CaptionStyle>(&saved).unwrap(), style(&s));
+    s.execute("captions.setStyle", json!({"reset": true})).unwrap();
+    assert_eq!(style(&s), CaptionStyle::default());
+}

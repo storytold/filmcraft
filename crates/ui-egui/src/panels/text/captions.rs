@@ -13,7 +13,7 @@ use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
-use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
+use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionAnimation, CaptionAnimationMode, CaptionDirection, CaptionFormat};
 
 /// Shows the track font picker and returns a committed family.
 pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
@@ -349,6 +349,45 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
     });
 }
 
+/// The animated caption style's name in the interface language.
+fn animation_label(animation: CaptionAnimation) -> &'static str {
+    match animation {
+        CaptionAnimation::Highlight => tl!("Word highlight"),
+        CaptionAnimation::Karaoke => tl!("Karaoke"),
+        CaptionAnimation::Pop => tl!("Pop"),
+        CaptionAnimation::Reveal => tl!("Reveal"),
+        CaptionAnimation::Pulse => tl!("Pulse"),
+        CaptionAnimation::Bounce => tl!("Bounce"),
+        CaptionAnimation::Pill => tl!("Pill"),
+        CaptionAnimation::Typewriter => tl!("Typewriter"),
+        CaptionAnimation::Slide => tl!("Slide in"),
+        CaptionAnimation::Zoom => tl!("Zoom"),
+        CaptionAnimation::Shake => tl!("Shake"),
+        CaptionAnimation::Glow => tl!("Glow"),
+        CaptionAnimation::Underline => tl!("Animated underline"),
+        CaptionAnimation::Spin => tl!("Spin"),
+        CaptionAnimation::Rainbow => tl!("Rainbow"),
+    }
+}
+
+/// The side a sliding word enters from, in the interface language.
+fn direction_label(direction: CaptionDirection) -> &'static str {
+    match direction {
+        CaptionDirection::Bottom => tl!("From bottom"),
+        CaptionDirection::Top => tl!("From top"),
+        CaptionDirection::Left => tl!("From left"),
+        CaptionDirection::Right => tl!("From right"),
+    }
+}
+
+/// Whether a word's animation runs over its whole duration or only on entry, in the interface language.
+fn mode_label(mode: CaptionAnimationMode) -> &'static str {
+    match mode {
+        CaptionAnimationMode::Continuous => tl!("Continuous"),
+        CaptionAnimationMode::Entry => tl!("Entry"),
+    }
+}
+
 /// The track style controls, wrapping at the width of the panel.
 fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &StyleMenu, actions: &mut Vec<(String, Value)>) {
     let st = &tr.style;
@@ -397,6 +436,83 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
         for event in &bg.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
+            }
+        }
+        // animated captions: the word being spoken lights up in its own colour
+        let animate = craft::ui::choice::Checkbox::new(Bind::given(st.highlight.is_some()))
+            .label(tl!("Word by word"))
+            .automation_key("text.captions.style.highlight")
+            .show(ui);
+        for event in &animate.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let highlight = if *after { json!("#ffc800") } else { json!("none") };
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "highlight": highlight})));
+            }
+        }
+        if let Some([r, g, b, a]) = st.highlight {
+            let channel = |v: u8| f32::from(v) / 255.0;
+            let color = craft::theme::Srgba::new(channel(r), channel(g), channel(b), channel(a));
+            let picked = craft::color_ui::ui::ColorPopover::new(tl!("Highlight colour"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+                .automation_key("text.captions.style.highlightColor")
+                .picker(|picker| picker.automation_key("text.captions.style.highlightColor.picker"))
+                .show(ui);
+            for event in &picked.events {
+                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                    let [r, g, b, _] = after.color.to_rgba().0;
+                    actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "highlight": format!("#{r:02x}{g:02x}{b:02x}{a:02x}")})));
+                }
+            }
+            let animations: Vec<Entry<CaptionAnimation>> =
+                CaptionAnimation::ALL.iter().map(|&animation| Entry::new(animation, animation_label(animation))).collect();
+            if let Some(animation) =
+                Select::new(tl!("Animation"), Bind::given(st.animation), &animations).automation_key("text.captions.style.animation").show(ui).value()
+            {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "animation": animation.name()})));
+            }
+            let intensity = craft::ui::text::NumberField::new(tl!("Animation intensity"), Bind::given(Some(f64::from(st.animation_intensity))))
+                .range(0.0..=3.0)
+                .scrub_step(0.05)
+                .fixed_decimals(2)
+                .unit("×")
+                .automation_key("text.captions.style.animationIntensity")
+                .show(ui);
+            for event in &intensity.events {
+                if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                    && after.is_finite()
+                    && *after != f64::from(st.animation_intensity)
+                {
+                    actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "animationIntensity": after})));
+                }
+            }
+            let speed = craft::ui::text::NumberField::new(tl!("Animation speed"), Bind::given(Some(f64::from(st.animation_speed))))
+                .range(0.1..=5.0)
+                .scrub_step(0.05)
+                .fixed_decimals(2)
+                .unit("×")
+                .automation_key("text.captions.style.animationSpeed")
+                .show(ui);
+            for event in &speed.events {
+                if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                    && after.is_finite()
+                    && *after != f64::from(st.animation_speed)
+                {
+                    actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "animationSpeed": after})));
+                }
+            }
+            let directions: Vec<Entry<CaptionDirection>> =
+                CaptionDirection::ALL.iter().map(|&direction| Entry::new(direction, direction_label(direction))).collect();
+            if let Some(direction) = Select::new(tl!("Animation direction"), Bind::given(st.animation_direction), &directions)
+                .automation_key("text.captions.style.animationDirection")
+                .show(ui)
+                .value()
+            {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "animationDirection": direction.name()})));
+            }
+            let modes: Vec<Entry<CaptionAnimationMode>> = CaptionAnimationMode::ALL.iter().map(|&mode| Entry::new(mode, mode_label(mode))).collect();
+            if let Some(mode) =
+                Select::new(tl!("Animation mode"), Bind::given(st.animation_mode), &modes).automation_key("text.captions.style.animationMode").show(ui).value()
+            {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "animationMode": mode.name()})));
             }
         }
         outline_controls(ui, tr, actions);

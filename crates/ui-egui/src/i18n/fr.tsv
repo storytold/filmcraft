@@ -3789,6 +3789,26 @@
 	{added} added to the export queue	{added} ajoutés à la file d'attente d'exportation
 	{added} added to the export queue, {skipped} skipped: {details}	{added} ajoutés à la file d'attente d'exportation, {skipped} ignorés : {details}
 	bin must be a Project bin id, not {value}	Le chutier doit être un identifiant de chutier du projet, et non {value}
+	Word by word	Mot à mot
+	Animated captions: the word being spoken is shown in another colour	Sous-titres animés : le mot prononcé s’affiche dans une autre couleur
+	Word highlight	Surbrillance
+	Karaoke	Karaoké
+	Pop	Pop
+	Reveal	Révélation
+	Pulse	Pulsation
+	Pill	Pastille
+	Slide in	Glissement
+	Rainbow	Arc-en-ciel
+	Entry	À l'entrée
+	Animated underline	Soulignement animé
+	Animation intensity	Intensité de l'animation
+	Animation speed	Vitesse de l'animation
+	Animation direction	Direction de l'animation
+	Animation mode	Mode d'animation
+	From bottom	Depuis le bas
+	From top	Depuis le haut
+	From left	Depuis la gauche
+	From right	Depuis la droite
 
 # Capture panel
 	Capture preview	Aperçu de la capture

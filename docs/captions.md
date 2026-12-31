@@ -13,7 +13,23 @@ version 2; version 1 projects open with no caption tracks).
   nearest weight when the family has no face of that name), font size (pixels at 1080 lines, scaled to the frame), text colour, background box and its colour,
   outline width and colour, alignment (left/centre/right), position (top/middle/bottom) and
   margin (a fraction of the frame height, default 0.08; `captions.setStyle` clamps it to 0–0.45),
-  line spacing.
+  line spacing, and an optional **highlight colour** for animated captions: the word being spoken
+  is drawn in it as the caption plays, each word timed in proportion to its length (captions store
+  no word timing). `animation` chooses how they move: `highlight` (default: the spoken word takes
+  the highlight colour), `karaoke` (the colour sweeps through each line), `pop` (the spoken word
+  grows briefly), `reveal` (words appear one at a time, later words hidden), `pulse` (the spoken
+  word pulses in opacity), `bounce` (the spoken word bounces up), `pill` (a rounded
+  highlight-coloured pill sits behind the spoken word), `typewriter` (characters appear one by
+  one, the newest in the highlight colour), `slide` (the spoken word slides in from
+  `animationDirection`, fading in), `zoom` (the spoken word grows while spoken), `shake` (the
+  spoken word jitters), `glow` (a soft highlight-coloured halo surrounds the spoken word),
+  `underline` (an underline grows beneath the spoken word), `spin` (the spoken word rocks around
+  its centre) or `rainbow` (the text cycles through the colour wheel along the line). Without a
+  highlight colour no animation runs. `animationIntensity` (0–3, default 1) scales the motion,
+  `animationSpeed` (0.1–5, default 1) sets pulses, shakes, rocks and hue turns per word,
+  `animationDirection` (`bottom`, `top`, `left`, `right`) is the side a sliding word enters from,
+  and `animationMode` is `continuous` (animations play across the word's whole duration, the
+  default) or `entry` (they play during the word's first 35 % and then rest in their final pose).
 - **Caption**: in/out in exact `Tick`s, text (lines separated by `\n`; `<i>`, `<b>`, `<u>` kept
   as written), optional speaker, and the WebVTT cue id and cue settings, kept for round trips.
   Captions on a track never overlap.
@@ -84,7 +100,7 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `edit.copy` / `edit.cut` / `edit.paste` / `edit.pasteInsert` | ⌘C / ⌘X / ⌘V / ⇧⌘V with only captions selected | captions paste at the playhead on the tracks they came from, overwriting (Paste Insert pushes later captions on); Paste places whichever of clips or captions was copied last |
 | `captions.select`, `captions.goTo` | click / number button | `captions`, `add` / `caption` |
 | `captions.setTrack` | caption track header (eye, lock) | `track`, `name`, `format`, `language`, `enabled`, `locked`, `syncLock` |
-| `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `reset` |
+| `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `highlight` (`#rrggbb[aa]` or `none`: animated captions), `animation` (`highlight`, `karaoke`, `pop`, `reveal`, `pulse`, `bounce`, `pill`, `typewriter`, `slide`, `zoom`, `shake`, `glow`, `underline`, `spin`, `rainbow`), `animationIntensity` (0–3), `animationSpeed` (0.1–5), `animationDirection` (`bottom`, `top`, `left`, `right`), `animationMode` (`continuous`, `entry`), `reset` |
 | `captions.deleteTrack` | | `track` |
 | `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`; import: `name`, `language` (default: the file's TTML `xml:lang`, else `en`); export: `format`, `track`, `dropFrame`, `everyFrame` (MCC). TTML and DFXP exports write the track's language as `xml:lang` |
 | `captions.list` | (query) | `track` — tracks, styles and captions with timecodes (a `track` that names no caption track is an error) |
@@ -104,7 +120,7 @@ also splits captions.
 - **Text panel ▸ Captions**: search, track picker (also creates tracks of each format), add /
   split / merge / delete / export buttons, the list of segments with editable in/out timecodes
   and text (committed when the field loses focus), and the track style strip (font, font style, size, colour, box,
-  alignment, position). The list keeps the caption under the playhead in view (centred as the
+  word-by-word highlight and its colour, animation style, intensity, speed, direction, mode, outline, alignment, position). The list keeps the caption under the playhead in view (centred as the
   playhead reaches it, not while a field is being edited). Automation ids: `text.tab.Captions`, `text.captions.add|split|merge|delete|export|search|track`,
   `text.captions.<id>.in|out|text|goto|row`, `text.captions.style.*`.
 
