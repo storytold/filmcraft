@@ -140,8 +140,8 @@ is, to find it again. An explicit `time` keeps its place, outside the clip too, 
 only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
-`effects.moveKeyframes` keeps destinations on the clip's frames. A keyframe that a trim left outside the
-clip can be moved in towards it, never further out.
+`effects.moveKeyframes` does not snap the delta to a frame. A keyframe inside the clip stays within the
+source times the clip shows. One that a trim left outside can stay or move towards them, never further out.
 
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts

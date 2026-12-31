@@ -77,7 +77,9 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         let db = (a.max(b).max(key.time) - key.time).0 as f64 / speed;
         low = low.max(da.min(db).ceil() as i64);
         high = high.min(da.max(db).floor() as i64);
-        saved.push((k.clone(), speed));
+        // the delta is bounded in floating point: past 2^53 ticks that can be a tick out, so
+        // the destination is held to the range in ticks as well
+        saved.push((k.clone(), speed, a.min(b).min(key.time), a.max(b).max(key.time)));
     }
     if low > high {
         return Err(bad(COMMAND, "keyframes have no common movement range"));
@@ -87,9 +89,9 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"delta":0,"keyframes":keys}));
     }
     let mut lanes: BTreeMap<Lane, Vec<(Tick, Keyframe)>> = BTreeMap::new();
-    for (key, (mut k, speed)) in keys.iter_mut().zip(saved) {
+    for (key, (mut k, speed, first, last)) in keys.iter_mut().zip(saved) {
         let from = key.time;
-        k.time += Tick((delta as f64 * speed).round() as i64);
+        k.time = (k.time + Tick((delta as f64 * speed).round() as i64)).clamp(first, last);
         key.time = k.time;
         lanes.entry((key.clip, key.effect, key.mask, key.param.clone())).or_default().push((from, k));
     }

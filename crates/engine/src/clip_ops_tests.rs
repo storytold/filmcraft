@@ -2436,3 +2436,26 @@ fn volumes_of_several_clips_are_one_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }
+
+#[test]
+fn a_key_past_the_exact_float_range_does_not_move_before_the_clip() {
+    let mut s = demo();
+    let first = v1(&s)[0].clone();
+    let a = first.id.0;
+    let inside = first.moving_source_time_at(first.start);
+    // 2^53 + 3: the distance to the clip start rounds up as a float
+    let far = Tick(inside.0 + 9_007_199_254_740_995);
+    let time = first.start.0 + 9_007_199_254_740_995;
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 50.0, "keyframe": true, "time": time})).unwrap();
+    let index = first.effects.iter().position(|e| e.effect == "motion").unwrap();
+    // exactly there: the command that added it may have put it on a frame
+    s.edit_sequence("Place Key", |q, _, _| {
+        q.find_item_mut(ClipId(a)).unwrap().1.effects[index].params.get_mut("scale").unwrap().keyframes[0].time = far;
+        Ok(())
+    })
+    .unwrap();
+    let key = far;
+    s.execute("effects.moveKeyframes", json!({"keyframes": [{"clip": a, "effect": index, "param": "scale", "time": key.0}], "delta": i64::MIN / 2})).unwrap();
+    let moved = clip(&s, a).effects[index].param("scale").unwrap().keyframes[0].time;
+    assert!(moved >= inside, "moved to {moved:?}, before the clip's first frame {inside:?}");
+}
