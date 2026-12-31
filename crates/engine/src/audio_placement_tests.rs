@@ -229,3 +229,124 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
     assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, "test").is_err());
     assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, "test").is_err());
 }
+
+/// Generated OP1a with a different constant on each sound track. The deliberately
+/// undecodable picture also exercises transcription's audio-only reopen.
+fn mxf_pcm(path: &std::path::Path, layout: &[u32], bits: u32) {
+    use craft_media::mxf::{FrameInfo, MxfWriter, PackageIds, Pattern, PictureCoding, PictureDesc, Rational, SoundDesc, WriterConfig, encode_pcm};
+    let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("audio", "audio"));
+    cfg.picture = Some(PictureDesc::new(PictureCoding::CinemaDng { linear_raw: true }, 64, 32));
+    cfg.sound = layout.iter().map(|&channels| SoundDesc { sample_rate: 48_000, channels, bits }).collect();
+    let mut w = MxfWriter::new(std::io::Cursor::new(Vec::new()), cfg).unwrap();
+    w.push_picture(&[0; 64], FrameInfo::intra()).unwrap();
+    for (i, &channels) in layout.iter().enumerate() {
+        let planes = vec![vec![if i == 0 { 0.25 } else { -0.5 }; 1920]; channels as usize];
+        w.push_sound(i, &encode_pcm(&planes, bits)).unwrap();
+    }
+    std::fs::write(path, w.finish().unwrap().into_inner()).unwrap();
+}
+
+#[test]
+fn mxf_places_and_reopens_independent_linked_pcm_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.mxf");
+    mxf_pcm(&file, &[1, 1], 16);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [file]})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    s.execute("file.newSequence", json!({"name":"Mix", "fromItem":item, "video":1, "audio":1})).unwrap();
+    let path = dir.path().join("mix.fcproj");
+    s.execute("file.save", json!({"path":path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path":path})).unwrap();
+    for s in [&s, &reopened] {
+        let mut q = s.active_sequence().unwrap().clone();
+        assert_eq!(q.audio_tracks.len(), 2);
+        let link = q.video_tracks[0].items[0].link.unwrap();
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        for i in 0..2 {
+            let a = &q.audio_tracks[i].items[0];
+            assert_eq!(a.audio_stream, i);
+            assert_eq!(a.link, Some(link));
+            q.audio_tracks[0].muted = i != 0;
+            q.audio_tracks[1].muted = i != 1;
+            let mix = filmcraft_render::audio::mix_sequence(&s.project, &q, 0, 960, &provider);
+            assert!(if i == 0 { mix.channels[0][480] > 0.1 } else { mix.channels[0][480] < -0.2 });
+        }
+    }
+}
+
+/// A saved project from before the sound tracks were separate. Channel 2 of stream
+/// zero used to mean the second mono track.
+pub(crate) fn legacy_mxf(dir: &std::path::Path) -> (Session, ItemId) {
+    let file = dir.join("legacy.mxf");
+    mxf_pcm(&file, &[1, 1], 16);
+    let (mut s, items, seq) = crate::media_test_util::session_with(&[&file]);
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let info = &mut project.item_mut(items[0]).unwrap().as_media_mut().unwrap().info;
+    info.audio_streams.truncate(1);
+    info.audio_streams[0].channels = 2;
+    project.sequence_mut(seq).unwrap().audio_tracks[0].items[0].source_channels = vec![1];
+    let path = dir.join("legacy.fcproj");
+    s.execute("file.save", json!({"path":path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path":path})).unwrap();
+    (reopened, items[0])
+}
+
+#[test]
+fn mxf_preserves_old_channel_maps_with_and_without_proxies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = legacy_mxf(dir.path());
+    let second_channel = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        let mix = filmcraft_render::audio::mix_sequence(&s.project, q, 0, 960, &provider);
+        assert!(mix.channels[0][480] < -0.2, "the second channel must come from the second sound track");
+    };
+    second_channel(&s);
+    s.media.set_use_proxies(true);
+    for (name, layout) in [("silent", &[][..]), ("split", &[1, 1][..]), ("wrong", &[1, 2][..])] {
+        let proxy = dir.path().join(format!("{name}.mxf"));
+        mxf_pcm(&proxy, layout, 24);
+        let media = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.proxy = Some(filmcraft_project::MediaRef::File { path: proxy.to_string_lossy().into_owned() });
+        let (src, path) = s.source_and_audio_path(item).unwrap();
+        assert_eq!(path.ends_with(&format!("{name}.mxf")), name == "split", "{path}");
+        assert_eq!(src.audio(0, 8, 48_000).unwrap().channels.len(), 2);
+        second_channel(&s);
+    }
+}
+
+#[test]
+fn mxf_relink_checks_every_stream_when_metadata_must_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.mxf");
+    let replacement = dir.path().join("replacement.mxf");
+    for (layout, other) in [([1, 1], &[1][..]), ([1, 2], &[1, 1][..])] {
+        mxf_pcm(&file, &layout, 16);
+        mxf_pcm(&replacement, other, 16);
+        let (mut s, items, _) = crate::media_test_util::session_with(&[&file]);
+        let mut params = json!({"item": items[0].0, "path": replacement, "match":{"fileName":false, "clipId":false}});
+        let err = s.execute("media.relink", params.clone()).unwrap_err();
+        assert!(err.to_string().contains("audio channels differ"), "{err}");
+        params["force"] = json!(true);
+        s.execute("media.relink", params).unwrap();
+    }
+}
+
+#[test]
+fn mxf_proxy_must_supply_every_channel_of_the_second_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("take.mxf");
+    let proxy = dir.path().join("proxy.mxf");
+    mxf_pcm(&original, &[1, 2], 16);
+    mxf_pcm(&proxy, &[1, 1], 16);
+    let (mut s, items, _) = crate::media_test_util::session_with(&[&original]);
+    let media = std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap();
+    media.proxy = Some(filmcraft_project::MediaRef::File { path: proxy.to_string_lossy().into_owned() });
+    s.media.set_use_proxies(true);
+    let (src, path) = s.source_and_audio_path(items[0]).unwrap();
+    assert_eq!(std::path::Path::new(&path), original);
+    assert_eq!(src.audio_stream(1, 0, 8, 48_000).unwrap().channels.len(), 2);
+}

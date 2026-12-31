@@ -295,6 +295,15 @@ const WHOLE_READ_MAX: u64 = 256 << 20;
 /// MP3 and other byte-opened formats, or an unsupported container).
 pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 
+/// Apply the item's saved channel numbering before a fresh decoder is cached or wrapped.
+/// Both MXF openers return a newly allocated source owned by this call.
+pub(crate) fn with_saved_audio(mut src: SharedSource, saved: &MediaInfo) -> SharedSource {
+    if let Some(source) = Arc::get_mut(&mut src) {
+        source.restore_audio_layout(saved);
+    }
+    src
+}
+
 /// Cache key of a media clip's full-resolution reference ("" matches anything: sources inserted
 /// without a key). A generator's key holds its parameters, so a Color Matte whose color changes
 /// (or comes back with undo) is generated again.
@@ -942,11 +951,11 @@ impl MediaPool {
     }
 
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
-    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+    pub(crate) fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             open_image_sequence_with_rate(file, services, sequence_rate(m), name)
         } else {
-            self.open_file(file, services)
+            self.open_file(file, services).map(|src| with_saved_audio(src, &m.info))
         }
     }
 
@@ -972,7 +981,7 @@ impl MediaPool {
             run_seam(&AFTER_SEQUENCE_READ);
             return Ok((image_sequence_source(file, services, sequence_rate(m), name, Some(first))?, record));
         }
-        self.open_file_recorded(file, services, identify)
+        self.open_file_recorded(file, services, identify).map(|(src, record)| (with_saved_audio(src, &m.info), record))
     }
 
     /// The last change any item's source saw. A job takes it with its copy of the project: what the
@@ -1032,6 +1041,7 @@ impl MediaPool {
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        let src = with_saved_audio(src, &m.info);
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Some(OwnCopy { source, state })
@@ -1046,13 +1056,18 @@ impl MediaPool {
         }
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
             Ok(s) => {
-                // a proxy with fewer audio streams than the original (say one track of an OBS
-                // recording's seven) still stands in for the picture; the audio comes from the
-                // original, so every clip keeps the stream it plays
-                let audio_from = if s.info().audio_streams.len() < m.info.audio_streams.len() {
-                    log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
+                let s = with_saved_audio(s, &m.info);
+                // The proxy may have the right stream count but lack a channel the clip maps.
+                let streams = &s.info().audio_streams;
+                let required = &m.info.audio_streams;
+                let audio_from = if streams.len() < required.len()
+                    || (m.info.container.starts_with("MXF ") && streams.iter().zip(required).any(|(a, b)| a.channels != b.channels))
+                {
+                    log::warn!("proxy audio layout differs: {path}; audio from full-resolution media");
                     match &m.media {
-                        MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
+                        MediaRef::File { path: original } if !m.offline => {
+                            self.follow_media(original).and_then(|file| self.open_media_file(m, &file, &m.info.name, services)).ok()
+                        }
                         _ => None,
                     }
                 } else {
@@ -1486,7 +1501,7 @@ const MAX_PROXY_RESAMPLE_PIXELS: u64 = 1 << 28;
 pub struct ProxySource {
     pub proxy: SharedSource,
     pub info: MediaInfo,
-    /// Where audio comes from when the proxy has fewer audio streams than the original.
+    /// Where audio comes from when the proxy cannot supply the original audio layout.
     pub audio_from: Option<SharedSource>,
 }
 

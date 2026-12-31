@@ -378,7 +378,7 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
                 // if it opens, read its audio; if not, the pool's source is the silent slate.
                 Some(st) if st.reason == filmcraft_render::offline::OfflineReason::Unreadable => {
                     let filmcraft_project::MediaRef::File { path } = &m.media else { return Err(original_unreadable()) };
-                    let fresh = s.media.follow(path).ok().and_then(|file| s.media.open_file(&file, &*s.services).ok());
+                    let fresh = s.media.follow(path).ok().and_then(|file| s.media.open_media_file(m, &file, &name, &*s.services).ok());
                     Some(fresh.ok_or_else(original_unreadable)?)
                 }
                 Some(_) => return Err(original_unreadable()),
@@ -1890,6 +1890,19 @@ mod tests {
         let frames = audio_chunk_frames_with_usize_limit(16_000, 48_000, 2, u64::from(u32::MAX)).unwrap() as u64;
         let resample_product = frames * 48_000 + 15_999;
         assert!(resample_product <= u64::from(u32::MAX), "frames={frames}, checked arithmetic={resample_product}");
+    }
+
+    #[test]
+    fn mxf_transcription_keeps_the_saved_channel_on_picture_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, item) = crate::audio_placement_tests::legacy_mxf(dir.path());
+        let source = s.source(item).unwrap();
+        source.video_frame(filmcraft_media::FrameRequest::full(filmcraft_time::Tick::ZERO)).unwrap();
+        assert_eq!(s.media.offline_status(item).unwrap().reason, filmcraft_render::offline::OfflineReason::Unreadable);
+        let range = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, source.info().duration);
+        let audio = super::audio_source(&s, item, Channel::One(1), &[range]).unwrap().unwrap();
+        let Ok((samples, _)) = super::read_audio(&audio, range, Channel::One(1), &|| false) else { panic!("second channel unavailable") };
+        assert!(samples[100] < -0.2);
     }
 
     struct MismatchedAudioSource {
