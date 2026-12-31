@@ -525,6 +525,27 @@ fn window_command(d: &mut Driver, key: egui::Key) {
 }
 
 #[test]
+fn floating_timeline_keeps_steps_and_cuts_in_input_order() {
+    let mut d = Driver::new(5);
+    d.ok("engine.execute", json!({"command":"timeline.place","params":{"item":5,"track":"V1","frame":0,"audio":false}}));
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    let tracks = rect(&d.element("timeline.tracks")).center();
+    click_in(&mut d, true, tracks);
+    let rate = d.app().session.sequence_rate();
+    let cmd = craft::keymap::Mods::CMD.to_egui(craft::keymap::Platform::current());
+    let step = (egui::Key::ArrowRight, egui::Modifiers::NONE);
+    let cut = (egui::Key::K, cmd);
+    for (at, order, expected) in [(0, [step, cut], 1), (5, [cut, step], 5)] {
+        d.harness.state_mut().session.set_playhead(rate.tick_of(at));
+        let events = order.into_iter().flat_map(|(key, mods)| [key_event(key, true, mods), key_event(key, false, mods)]).collect();
+        window_frame(&mut d, events);
+        d.frames(2);
+        let q = d.app().session.active_sequence().unwrap();
+        assert_eq!(q.video_tracks[0].items.last().unwrap().start, rate.tick_of(expected));
+    }
+}
+
+#[test]
 fn floating_timeline_respects_shortcut_scope() {
     let mut d = Driver::new(5);
     d.ok("engine.execute", json!({"command": "timeline.place", "params": {"item": 5, "track": "V1", "frame": 0, "audio": false}}));

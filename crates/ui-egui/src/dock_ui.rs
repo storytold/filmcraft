@@ -538,7 +538,7 @@ impl FilmcraftApp {
     /// however many passes the dock runs in it: later passes get no new input, so only the first
     /// pass runs them, and the frame marker held here (not egui temp storage) also stops a
     /// repeated run of the body within that pass from running them again.
-    fn run_forwarded_keys(&mut self, ctx: &egui::Context, batches: Vec<WindowKeys>, windows: Vec<WindowEvents<PanelKind>>) {
+    fn run_forwarded_keys(&mut self, ctx: &egui::Context, mut batches: Vec<WindowKeys>, windows: Vec<WindowEvents<PanelKind>>) {
         if (batches.is_empty() && windows.is_empty()) || self.control_input_only || self.dialog_holds_input() {
             return;
         }
@@ -553,34 +553,20 @@ impl FilmcraftApp {
         let Some(keymap) = craft::ui::runtime::commands::keymap(ctx) else { return };
         let platform = keymap.platform();
         let layout = craft::keymap::Layout::new();
-        for batch in batches {
-            let Some(panel) = self.key_panel(batch.panel) else { continue };
-            let active = craft::keymap::Active::panel(panel.context_name());
-            let shortcuts = self.session.shortcuts.keymap();
-            for mut fired in batch.commands {
-                // The runtime may use a binding from another panel. FilmCraft's shortcut map
-                // disables panel fallthrough. Recheck only ordinary presses it defines.
-                let event = batch.events.iter().find(|(at, _)| Some(*at) == fired.place);
-                if !fired.from_hold
-                    && !fired.alt_variant
-                    && !fired.cycle
-                    && let Some((_, e @ egui::Event::Key { pressed: true, .. })) = event
-                    && let Some(input) = craft::keymap::KeyInput::from_egui(e, platform)
-                    && let Some(chord) = layout.candidates(&input).into_iter().find(|c| shortcuts.holders(c).contains(&fired.command))
-                {
-                    match shortcuts.lookup_where(&chord, false, &active, &[], &|c| craft::ui::runtime::commands::resolve(ctx, c.clone()).enabled) {
-                        craft::keymap::Lookup::Run(command) => fired.command = command,
-                        craft::keymap::Lookup::None => continue,
-                        _ => {}
-                    }
-                }
-                self.fired.push((Some(panel), fired));
-                ctx.request_repaint_of(egui::ViewportId::ROOT);
-            }
-        }
         for window in windows {
             let Some(panel) = self.key_panel(window.panel) else { continue };
             let active = craft::keymap::Active::panel(panel.context_name());
+            // A step left to the dock and a cut already fired by the runtime can arrive
+            // together. Match each leftover to its own event before merging the two streams.
+            let batch = match batches.iter().position(|b| self.key_panel(b.panel) == Some(panel)) {
+                Some(i) => &mut batches[i],
+                None => {
+                    let i = batches.len();
+                    batches.push(WindowKeys { panel, commands: Vec::new(), events: Vec::new() });
+                    &mut batches[i]
+                }
+            };
+            let mut events = batch.events.iter();
             for event in window.events {
                 let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
                 let Some(input) = craft::keymap::KeyInput::from_egui(&event, platform) else { continue };
@@ -604,8 +590,34 @@ impl FilmcraftApp {
                 });
                 let Some((command, chord)) = run else { continue };
                 let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
-                self.fired.push((Some(panel), Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods)));
-                // The root logic pass that drains the queue has already run this frame.
+                let mut fired = Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods);
+                fired.place = events.find(|(at, e)| *e == event && !batch.commands.iter().any(|f| f.place == Some(*at))).map(|(at, _)| *at);
+                batch.commands.push(fired);
+            }
+        }
+        for mut batch in batches {
+            let Some(panel) = self.key_panel(batch.panel) else { continue };
+            let active = craft::keymap::Active::panel(panel.context_name());
+            let shortcuts = self.session.shortcuts.keymap();
+            batch.commands.sort_by_key(|f| f.place.unwrap_or(usize::MAX));
+            for mut fired in batch.commands {
+                // The runtime may use a binding from another panel. FilmCraft's shortcut map
+                // disables panel fallthrough. Recheck only ordinary presses it defines.
+                let event = batch.events.iter().find(|(at, _)| Some(*at) == fired.place);
+                if !fired.from_hold
+                    && !fired.alt_variant
+                    && !fired.cycle
+                    && let Some((_, e @ egui::Event::Key { pressed: true, .. })) = event
+                    && let Some(input) = craft::keymap::KeyInput::from_egui(e, platform)
+                    && let Some(chord) = layout.candidates(&input).into_iter().find(|c| shortcuts.holders(c).contains(&fired.command))
+                {
+                    match shortcuts.lookup_where(&chord, false, &active, &[], &|c| craft::ui::runtime::commands::resolve(ctx, c.clone()).enabled) {
+                        craft::keymap::Lookup::Run(command) => fired.command = command,
+                        craft::keymap::Lookup::None => continue,
+                        _ => {}
+                    }
+                }
+                self.fired.push((Some(panel), fired));
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
         }
