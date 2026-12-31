@@ -128,10 +128,13 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
     // plain commands whose check state is the command's (`menus::state_of`: open or not).
-    for p in PanelKind::ALL {
+    // The panels go A to Z by the name shown, in the order of the interface language.
+    let mut panels = PanelKind::ALL.map(|p| {
         let label = menus::panel_menu_label(p);
-        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
-    }
+        Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label)
+    });
+    craft::i18n::Collator::new(&crate::i18n::bcp47(crate::i18n::lang())).sort_by_key(&mut panels, |row| row.label.as_str());
+    rows.extend(panels);
     // Window ▸ Workspaces: every workspace, then the layout commands the command table gave.
     let workspaces = crate::panels::workspaces::workspace_rows(app);
     let actions = rows.iter().position(|r| r.path == ["Window", "Workspaces"]).unwrap_or(rows.len());
@@ -451,6 +454,33 @@ mod tests {
         let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
         let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");
+    }
+
+    /// Window lists its panels A to Z by the name shown, in the order of the interface language,
+    /// so accented first letters sit beside the plain ones.
+    #[test]
+    fn window_menu_lists_the_panels_by_the_name_shown() {
+        let _english = crate::i18n::English::hold();
+        let app = default_app();
+        let panels = || -> Vec<(String, String)> {
+            rows(&build(&app), &["Window"])
+                .iter()
+                .filter_map(|n| match n {
+                    Node::Item(it) if it.command.id.starts_with("window.panel.") => Some((it.command.id.clone(), it.label.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let english = panels();
+        crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("fr").expect("French is offered"));
+        let french = panels();
+        for (code, list) in [("en", &english), ("fr", &french)] {
+            let collator = craft::i18n::Collator::new(code);
+            assert_eq!(list.len(), crate::dock::PanelKind::ALL.len(), "the premise: every panel has a row: {list:?}");
+            assert!(list.is_sorted_by(|a, b| collator.compare(&a.1, &b.1).is_le()), "Window panels are not A to Z in {code}: {list:?}");
+        }
+        let ids = |list: &[(String, String)]| list.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        assert_ne!(ids(&english), ids(&french), "each language has its own order");
     }
 
     /// Edit ▸ Label rows carry the colour Settings ▸ Labels gives the label now; other Edit rows
