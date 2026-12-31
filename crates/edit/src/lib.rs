@@ -93,14 +93,20 @@ pub enum TrimMode {
 /// `links` maps old link groups to the new group for right-hand pieces (so linked partners split
 /// in the same operation stay linked to each other).
 pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    split_with_transitions(track, t, ctx, links, false)
+}
+
+fn split_with_transitions(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>, razor: bool) -> Option<ClipId> {
     let (old_id, new_id) = split_track_item(track, t, ctx, links)?;
-    // transitions: those after the cut that referenced the left piece now reference the right one;
-    // a transition spanning the cut on this clip's interior is removed.
+    // A one-sided fade spanning the split is removed.
     track
         .transitions
         .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
     for tr in &mut track.transitions {
-        if tr.start >= t && tr.from == Some(old_id) {
+        // A razor leaves the right piece touching the next clip. Keep their two-sided
+        // transition on that cut even if it starts before the razor (#6933). Range edits
+        // can open a gap or replace part of the transition, so retain their split rule.
+        if tr.from == Some(old_id) && (tr.start >= t || (razor && tr.to.is_some())) {
             tr.from = Some(new_id);
         }
     }
@@ -402,7 +408,7 @@ pub fn razor(seq: &mut Sequence, tracks: &[TrackId], t: Tick, ctx: &mut EditCtx)
         if tr.locked || (!tracks.is_empty() && !tracks.contains(&tr.id)) {
             continue;
         }
-        if let Some(id) = split_track_at(tr, t, ctx, &mut links) {
+        if let Some(id) = split_with_transitions(tr, t, ctx, &mut links, true) {
             out.push(id);
         }
     }
@@ -420,7 +426,7 @@ pub fn razor_items(seq: &mut Sequence, items: &[ClipId], t: Tick, ctx: &mut Edit
         }
         // only split if the item at t is one of ours
         if tr.item_at(t).is_some_and(|i| items.contains(&i.id))
-            && let Some(id) = split_track_at(tr, t, ctx, &mut links)
+            && let Some(id) = split_with_transitions(tr, t, ctx, &mut links, true)
         {
             out.push(id);
         }

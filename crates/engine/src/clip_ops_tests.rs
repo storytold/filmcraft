@@ -1919,7 +1919,8 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let a = s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": Tick::ZERO.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
         .as_u64()
         .unwrap();
-    let b = s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": dur.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+    let second = s.execute("file.newColorMatte", json!({"color": "#aa0000", "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+    let b = s.execute("timeline.place", json!({"item": second, "track": "V1", "time": dur.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
         .as_u64()
         .unwrap();
     s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
@@ -1941,13 +1942,21 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let tr = &q.video_tracks[0].transitions[0];
     let cut = q.video_tracks[0].items.iter().find(|i| i.id.0 == b).unwrap().start;
     assert_eq!(tr.start + rate.tick_of(12), cut, "still centred on the surviving cut");
-    // a razor through the crossfade's outgoing half splits a away from b
+    // A razor opens no gap. Either half of the dissolve must look the same after the split.
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(transitions(&s), 1);
-    s.execute("timeline.razor", json!({"frame": 54})).unwrap();
-    assert_eq!(transitions(&s), 0, "a cut through the outgoing clip drops the crossfade");
+    let frames = |s: &Session| [51, 57, 63, 69].map(|f| s.render_program_at(0.0625, rate.tick_of(f)).unwrap());
+    let before = frames(&s);
+    assert!(mean_abs_diff(&before[0], &before[3]) > 0.01);
+    for frame in [54, 66] {
+        s.execute("timeline.razor", json!({"frame": frame})).unwrap();
+        assert_eq!(transitions(&s), 1);
+        for (old, new) in before.iter().zip(frames(&s)) {
+            assert_eq!(mean_abs_diff(old, &new), 0.0);
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(v1(&s).len(), 2);
+    }
     // a clip inserted on the cut pushes b away from a
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": dur.0, "insert": true, "duration": rate.tick_of(5).0})).unwrap();
     assert_eq!(transitions(&s), 0, "an insert on the cut drops the crossfade");
 }

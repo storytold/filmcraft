@@ -140,6 +140,37 @@ fn insert_ripples_sync_locked_tracks() {
 }
 
 #[test]
+fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
+    for cut in [9, 11] {
+        let mut fx = Fx::new();
+        let track = fx.a(0);
+        let a = fx.put(track, 0, 10, 5);
+        let b = fx.put(track, 10, 10, 5);
+        let mut expected = Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("constant_power").unwrap().instance(),
+            start: f(8),
+            duration: f(4),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(track).unwrap().transitions.push(expected.clone());
+        // Fx stores the last used id, while EditCtx takes the first free one.
+        let mut next = fx.next + 1;
+        let ids = razor_items(&mut fx.seq, &[a, b], f(cut), &mut Fx::ctx(&mut next));
+        assert_eq!(ids.len(), 1);
+        if cut < 10 {
+            expected.from = Some(ids[0]);
+        }
+        let t = fx.seq.track_mut(track).unwrap();
+        remove_orphan_transitions(t);
+        assert_eq!(t.transitions, [expected]);
+    }
+}
+
+#[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
