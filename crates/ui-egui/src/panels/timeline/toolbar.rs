@@ -106,6 +106,12 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
                 .label(tl!("Show Audio Names"))
                 .automation_key("timeline.settings.showAudioNames")
                 .show(ui);
+            if crate::dock::is_quick_edit(&app.ui.workspace) {
+                Checkbox::new(Bind::bound(&mut app.ui.timeline.show_overview))
+                    .label(tl!("Show Timeline Overview"))
+                    .automation_key("timeline.settings.showOverview")
+                    .show(ui);
+            }
             Divider::horizontal().show(ui);
             let mut through = app.session.state.show_through_edits;
             let shown = Checkbox::new(Bind::bound(&mut through)).label(tl!("Show Through Edits")).automation_key("timeline.settings.showThroughEdits").show(ui);

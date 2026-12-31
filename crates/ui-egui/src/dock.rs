@@ -193,11 +193,30 @@ pub fn display_name(name: &str) -> &str {
     filmcraft_engine::shortcuts::panel_label(name)
 }
 
-pub const WORKSPACES: [&str; 12] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Capture", "Vertical", "Learning", "Review", "All Panels"];
+pub const WORKSPACES: [&str; 13] = [
+    "Editing",
+    "Assembly",
+    "Color",
+    "Effects",
+    "Audio",
+    "Captions and Graphics",
+    "Lined Script",
+    "Vertical",
+    "Quick Edit",
+    "Capture",
+    "Learning",
+    "Review",
+    "All Panels",
+];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
+
+/// Whether the workspace named `name` is the built-in Quick Edit one: the only workspace that
+/// shows the Timeline overview, so other layouts stay as they were.
+pub fn is_quick_edit(name: &str) -> bool {
+    name == "Quick Edit"
+}
 
 /// Where a bin panel first floats, as `[x, y, width, height]`: the one rule for its window.
 pub const BIN_WINDOW: [f32; 4] = [120.0, 120.0, 520.0, 360.0];
@@ -910,6 +929,17 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             tabs(&[Program], 0),
         ),
+        // Quick Edit: the short-form layout: media, effects and text on the left, the Program
+        // monitor in the middle, clip properties on the right, and the timeline across the bottom.
+        "Quick Edit" => vsplit(
+            Ratio(0.56),
+            hsplit(
+                Ratio(0.27),
+                tabs(&[Project, MediaBrowser, Effects, Text, Libraries], 0),
+                hsplit(Ratio(0.62), tabs(&[Program], 0), tabs(&[Properties, EffectControls, EssentialGraphics, Markers, History], 0)),
+            ),
+            bottom_editing(),
+        ),
         // Capture: screen recording over the timeline, with the capture panel across the top
         // (the Program monitor is a tab beside it for checking the sequence while recording).
         "Capture" => vsplit(Ratio(0.58), tabs(&[Capture, Program], 0), bottom_editing()),
@@ -917,11 +947,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             Ratio(0.5),
             hsplit(
                 Ratio(0.33),
-                vsplit(
-                    Ratio(0.5),
-                    tabs(&[Source, EffectControls, AudioClipMixer], 0),
-                    tabs(&[Metadata, LumetriScopes, Text], 0),
-                ),
+                vsplit(Ratio(0.5), tabs(&[Source, EffectControls, AudioClipMixer], 0), tabs(&[Metadata, LumetriScopes, Text], 0)),
                 hsplit(
                     Ratio(0.4),
                     tabs(&[Program], 0),
@@ -1018,6 +1044,21 @@ mod tests {
         // #1822: Program alone on the right of the root split, spanning the window's height
         let Some(Node::Split { axis: Axis::X, second, .. }) = workspace("Vertical").root else { panic!("a side-by-side root split") };
         assert!(matches!(*second, Node::Tabs { ref panels, .. } if panels == &[PanelKind::Program]), "{second:?}");
+    }
+
+    /// Quick Edit is the short-form layout: media, effects and text on the left, Program alone in
+    /// the middle, clip properties on the right, and the timeline below them all.
+    #[test]
+    fn quick_edit_workspace_is_media_preview_properties_over_timeline() {
+        let Some(Node::Split { axis: Axis::Y, first: top, second: bottom, .. }) = workspace("Quick Edit").root else { panic!("a top/bottom root split") };
+        assert!(Layout::new(Some(*bottom), Vec::new()).contains(&PanelKind::Timeline), "the timeline is below");
+        let Node::Split { axis: Axis::X, first: left, second: rest, .. } = *top else { panic!("a row of columns: {top:?}") };
+        let Node::Tabs { panels: left_panels, .. } = *left else { panic!("{left:?}") };
+        assert!(left_panels.contains(&PanelKind::Project) && left_panels.contains(&PanelKind::Effects), "{left_panels:?}");
+        let Node::Split { axis: Axis::X, first: program, second: properties, .. } = *rest else { panic!("the preview beside the inspector: {rest:?}") };
+        assert_eq!(*program, tabs(&[PanelKind::Program], 0), "the preview has the middle to itself");
+        let Node::Tabs { panels: right_panels, .. } = *properties else { panic!("{properties:?}") };
+        assert!(right_panels.contains(&PanelKind::Properties), "{right_panels:?}");
     }
 
     /// A panel opened beside one already docked takes the last tab of that panel's group, after the tabs already there,

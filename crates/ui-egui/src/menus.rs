@@ -162,6 +162,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("window.workspace.quickedit", "Quick Edit", ["Window", "Workspaces"], Some("Alt+Shift+9")),
     uic!("window.workspace.capture", "Capture", ["Window", "Workspaces"], None),
     uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),

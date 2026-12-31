@@ -212,6 +212,7 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Effects",
             "Learning",
             "Lined Script",
+            "Quick Edit",
             "Review",
             "Vertical",
             "Reset to Saved Layout",

@@ -10,10 +10,10 @@ use craft::timeline::ui::ruler::SplitMarks as UiSplitMarks;
 use craft::timeline::ui::ruler::{RenderBarState, RenderSpan};
 use craft::timeline::ui::stack;
 use craft::timeline::ui::view::WheelScroll;
-use craft::timeline::ui::{Timeline, TimelineTool};
-use egui::Rect;
+use craft::timeline::ui::{OverviewRuns, Timeline, TimelineOverview, TimelineTool, overview_runs};
+use egui::{Rect, pos2};
 use filmcraft_project::{ItemId, Label, Sequence};
-use filmcraft_time::TimeRange;
+use filmcraft_time::{Tick, TimeRange};
 
 use crate::FilmcraftApp;
 use crate::panels::labels;
@@ -52,6 +52,8 @@ pub struct TlState {
     pub peaks: waveforms::PeakCache,
     /// The Duplicate Frame Markers.
     pub duplicates: clips::DuplicateCache,
+    /// The minimap's runs over the whole sequence, cached by document, sequence, width and palette.
+    overview: OverviewCache,
     /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them.
     pub thumbs: clips::ThumbWants,
     /// The live gesture preview.
@@ -82,6 +84,7 @@ impl TlState {
         self.waveforms.get_mut().clear();
         self.duplicates.clear();
         self.thumbs.clear();
+        self.overview = OverviewCache::default();
     }
 
     /// Whether the cached rows, axis and zones lay out `sequence`: after a switch to another sequence
@@ -90,6 +93,68 @@ impl TlState {
         sequence.is_some() && self.laid_out == sequence
     }
 }
+
+/// The input the cached overview runs were built from: everything that changes their pixels.
+#[derive(Clone, PartialEq)]
+struct OverviewKey {
+    project: usize,
+    sequence: ItemId,
+    revision: u64,
+    end: Tick,
+    width: u32,
+    palette: LabelPalette,
+    caption: egui::Color32,
+}
+
+/// The last overview runs, kept across passes while the project, sequence, width and colours stay put.
+#[derive(Default)]
+struct OverviewCache {
+    key: Option<OverviewKey>,
+    runs: std::sync::Arc<OverviewRuns>,
+}
+
+impl OverviewCache {
+    /// The runs for `key`, building them with `build` only when the cache holds another document, width or palette.
+    fn runs(&mut self, key: OverviewKey, build: impl FnOnce() -> OverviewRuns) -> std::sync::Arc<OverviewRuns> {
+        if self.key.as_ref() != Some(&key) {
+            self.runs = std::sync::Arc::new(build());
+            self.key = Some(key);
+        }
+        self.runs.clone()
+    }
+}
+
+/// The tracks of `seq` in the Timeline's row order (caption tracks, video top to bottom, audio)
+/// with each clip's range and the colour the Timeline paints it: the caption colour for captions,
+/// the label palette for the others.
+fn overview_tracks(seq: &Sequence, palette: &LabelPalette, caption: egui::Color32) -> Vec<Vec<(TimeRange, egui::Color32)>> {
+    let mut tracks = Vec::with_capacity(seq.caption_tracks.len() + seq.video_tracks.len() + seq.audio_tracks.len());
+    for tr in &seq.caption_tracks {
+        tracks.push(tr.captions.iter().map(|c| (TimeRange::new(c.start, c.duration), caption)).collect());
+    }
+    for tr in seq.video_tracks.iter().rev().chain(&seq.audio_tracks) {
+        tracks.push(
+            tr.items
+                .iter()
+                .map(|it| {
+                    let color = palette.0[usize::from(labels::marker_color(it.label).0) % palette.0.len()];
+                    (TimeRange::new(it.start, it.duration), color)
+                })
+                .collect(),
+        );
+    }
+    tracks
+}
+
+/// The theme token colour of a caption clip as an egui colour.
+fn caption_color(tokens: &craft::theme::Tokens) -> egui::Color32 {
+    let [r, g, b, a] = tokens.color.data.clip_caption.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The overview's height, in control heights: the framework `TimelineOverview` style's own ratio,
+/// measured here so the Timeline below starts where the overview ends.
+const OVERVIEW_HEIGHT_IN_CONTROLS: f32 = 1.5;
 
 /// Each native viewport begins its own pass. Claim header gestures in the viewport
 /// that drew the rows, before the framework routes them to the scrolling panes.
@@ -271,6 +336,52 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let tip = app.tl.preview.tip();
     let palette = label_palette(app);
     let render_bar = render_bar(app, seq_id);
+    // The overview sits in a band over the time area, aligned with the lanes and not the headers;
+    // the Timeline takes the room under it. It is part of Quick Edit only: its wrench option turns
+    // it off there, and the other workspaces keep their layout untouched. It edits only the view,
+    // so there is no undo step.
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let overview_height = craft::ui::style::StyleCx::of_env(ui.ctx(), &env).control().height * OVERVIEW_HEIGHT_IN_CONTROLS;
+    let header_w = app.ui.timeline.header_w;
+    let mut body_rect = rect;
+    let mut overview_band = None;
+    if crate::dock::is_quick_edit(&app.ui.workspace) && app.ui.timeline.show_overview && rect.height() > overview_height {
+        let band = Rect::from_min_max(pos2(rect.min.x + header_w, rect.min.y), pos2(rect.max.x, rect.min.y + overview_height));
+        if band.width() > 1.0 {
+            overview_band = Some(band);
+            body_rect.min.y += overview_height;
+        }
+    }
+    if let Some(band) = overview_band {
+        let end = seq.duration();
+        let caption = caption_color(&env.tokens);
+        let key = OverviewKey {
+            project: std::sync::Arc::as_ptr(&app.session.project) as usize,
+            sequence: seq_id,
+            revision: app.session.revision,
+            end,
+            width: band.width().to_bits(),
+            palette: palette.clone(),
+            caption,
+        };
+        let runs = app.tl.overview.runs(key, || overview_runs(&overview_tracks(seq, &palette, caption), end, band.width()));
+        let playhead = app.shown_playhead();
+        let view = &mut app.ui.timeline.time;
+        let _ = craft::ui::runtime::env::with_env(
+            ui,
+            |scope| {
+                scope.values.set(palette.clone());
+            },
+            |ui| {
+                use craft::ui::contract::{Bind, Props as _, Show as _};
+                TimelineOverview::new(tl!("Timeline overview"), &runs, Bind::bound(view), end)
+                    .shown_width(band.width())
+                    .playhead(playhead)
+                    .automation_key("timeline.overview")
+                    .show_at(ui, band)
+            },
+        );
+    }
     let storage = model::Storage::new(app, seq);
     let (output, (view, v_scroll, a_scroll)) = {
         let shared: &FilmcraftApp = app;
@@ -324,7 +435,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     Some(tip) => timeline.drag_tip(tip),
                     None => timeline,
                 }
-                .show_at(ui, rect)
+                .show_at(ui, body_rect)
             },
         );
         (output, model.finish())
@@ -345,7 +456,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         wheel.last = (!app.control_input_only).then_some((ctx.viewport_id(), ctx.cumulative_frame_nr(), ui.layer_id(), seq_id));
         wheel.pointer = ctx.pointer_hover_pos();
         wheel.headers.clear();
-        let clip = rect.intersect(ui.clip_rect());
+        let clip = body_rect.intersect(ui.clip_rect());
         wheel.headers.extend(output.rows.iter().filter_map(|row| {
             if !matches!(row.kind, craft::timeline::TrackKind::Video | craft::timeline::TrackKind::Audio) {
                 return None;

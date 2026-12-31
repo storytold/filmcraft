@@ -90,6 +90,7 @@ mod timeline_gap_ui;
 mod timeline_marker_drag_ui;
 mod timeline_marquee_ui;
 mod timeline_option_drag_ui;
+mod timeline_overview_ui;
 mod timeline_ruler_menu_ui;
 mod timeline_scroll_ui;
 mod timeline_show_names_ui;

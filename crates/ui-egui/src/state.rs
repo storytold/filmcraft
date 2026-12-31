@@ -218,6 +218,10 @@ pub struct TimelineView {
     pub show_video_names: bool,
     #[serde(default = "yes")]
     pub show_audio_names: bool,
+    /// The wrench menu's Show Timeline Overview: the whole sequence in miniature above the time
+    /// area (on by default).
+    #[serde(default = "yes")]
+    pub show_overview: bool,
     /// Follow during playback (page scroll).
     pub follow: bool,
     /// Audio tracks showing track keyframes instead of clip keyframes: track id → lane
@@ -241,6 +245,7 @@ pub struct TimelineSetup {
     pub show_waveforms: bool,
     pub show_video_names: bool,
     pub show_audio_names: bool,
+    pub show_overview: bool,
     pub dynamic_waveforms: bool,
 }
 
@@ -264,6 +269,7 @@ impl TimelineSetup {
             show_waveforms: v.show_waveforms,
             show_video_names: v.show_video_names,
             show_audio_names: v.show_audio_names,
+            show_overview: v.show_overview,
             dynamic_waveforms: extras.dynamic_waveforms,
         }
     }
@@ -272,7 +278,7 @@ impl TimelineSetup {
         (v.split, v.header_w) = (self.split, self.header_width);
         (v.video_track_h, v.audio_track_h) = (self.video_track_height, self.audio_track_height);
         (v.show_thumbnails, v.thumbnail_mode, v.show_waveforms) = (self.show_thumbnails, self.thumbnail_mode, self.show_waveforms);
-        (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
+        (v.show_video_names, v.show_audio_names, v.show_overview) = (self.show_video_names, self.show_audio_names, self.show_overview);
         extras.dynamic_waveforms = self.dynamic_waveforms;
     }
 
@@ -327,6 +333,7 @@ impl Default for TimelineView {
             show_waveforms: true,
             show_video_names: true,
             show_audio_names: true,
+            show_overview: true,
             follow: true,
             track_lanes: Default::default(),
         }

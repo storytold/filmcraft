@@ -175,7 +175,9 @@ Timeline selection, then the last capture clip, and times are clip-local seconds
 See [capture.md](capture.md).
 
 **Timeline thumbnails.** `ui.set {timeline: {thumbnails}}` sets the Timeline wrench menu's Show Video
-Thumbnails: `off`, `head`, `headAndTail` or `continuous`.
+Thumbnails: `off`, `head`, `headAndTail` or `continuous`. `showOverview` turns the Timeline overview
+band (`timeline.overview`) off or on: it is part of the Quick Edit workspace only, shown there by
+default, and the other workspaces leave it out.
 
 **Selection or explicit targets.** A command that acts on the selection is "not available right now" when
 nothing is selected. When `params` name the targets under a key the command documents (`clips` /
