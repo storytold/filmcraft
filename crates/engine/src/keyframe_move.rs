@@ -71,11 +71,10 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let a = it.moving_source_time_at(it.start);
         let b = it.moving_source_time_at(it.end() - frame);
-        if key.time < a.min(b) || key.time > a.max(b) {
-            return Err(bad(COMMAND, "keyframe is outside the visible clip range"));
-        }
-        let da = (a - key.time).0 as f64 / speed;
-        let db = (b - key.time).0 as f64 / speed;
+        // Destinations stay on the frames inside the clip. A key a trim left outside them can move
+        // in or stay, never further out.
+        let da = (a.min(b).min(key.time) - key.time).0 as f64 / speed;
+        let db = (a.max(b).max(key.time) - key.time).0 as f64 / speed;
         low = low.max(da.min(db).ceil() as i64);
         high = high.min(da.max(db).floor() as i64);
         saved.push((k.clone(), speed));
@@ -187,6 +186,30 @@ mod tests {
     fn values(s: &Session, key: &Value) -> Vec<Keyframe> {
         let it = s.active_sequence().unwrap().find_item(ClipId(key["clip"].as_u64().unwrap())).unwrap().1;
         it.effects[key["effect"].as_u64().unwrap() as usize].params[key["param"].as_str().unwrap()].keyframes.clone()
+    }
+
+    #[test]
+    fn a_key_a_trim_left_past_the_clip_can_be_dragged_in() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let effect = keys[0]["effect"].as_u64().unwrap() as usize;
+        let frame = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let (last, past) = (it.moving_source_time_at(it.end() - frame), it.moving_source_time_at(it.end() + Tick(frame.0 * 3)));
+        s.edit_sequence("test trimmed key", |q, _, _| {
+            let param = q.find_item_mut(clip).unwrap().1.effects[effect].params.get_mut("scale").unwrap();
+            let mut k = param.keyframes[0].clone();
+            k.time = past;
+            param.keyframes.push(k);
+            Ok(())
+        })
+        .unwrap();
+        let key = json!({"clip":clip.0,"effect":effect,"param":"scale","time":past.0});
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":frame.0})).unwrap();
+        assert_eq!(out["delta"], 0, "never further out");
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":-10 * frame.0})).unwrap();
+        let moved = Tick(out["keyframes"][0]["time"].as_i64().unwrap());
+        assert!(moved <= last, "dragged in: {moved:?} {last:?}");
     }
 
     #[test]
