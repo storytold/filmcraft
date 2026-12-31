@@ -87,3 +87,29 @@ fn clearing_a_clip_on_a_locked_track_adds_no_undo_step() {
     assert_eq!(*s.project, *project);
     assert_eq!(s.history.undo.len(), undo);
 }
+
+/// vangel76 on #4908: a clip whose Motion anchor is still "auto" (NaN, as an interchange import
+/// with offline media leaves it) made the sequence unequal to itself, so a razor where no clip is
+/// still recorded a step and cleared Redo.
+#[test]
+fn an_auto_anchor_does_not_turn_a_no_op_razor_into_an_undo_step() {
+    let (mut s, clip, _, _) = fixture();
+    let seq_id = s.state.active_sequence.unwrap();
+    {
+        let p = std::sync::Arc::make_mut(&mut s.project);
+        let q = p.sequence_mut(seq_id).unwrap();
+        let it = q.video_tracks[0].items.iter_mut().find(|i| i.id.0 == clip).unwrap();
+        let motion = it.effects.iter_mut().find(|e| e.effect == "motion").expect("a Motion effect");
+        motion.params.get_mut("anchor").expect("an anchor").value = filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2 { x: f64::NAN, y: f64::NAN });
+    }
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": -10})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let text = format!("{:?}", s.project);
+    let (undo, redo, revision) = (s.history.undo.len(), s.history.redo.len(), s.revision);
+    let reply = s.execute("timeline.razor", json!({"time": 100 * FRAME, "track": "V1"})).unwrap();
+    assert_eq!(reply["cuts"], json!(0));
+    assert_eq!(format!("{:?}", s.project), text, "the razor changes nothing");
+    assert_eq!(s.history.undo.len(), undo, "no undo step");
+    assert_eq!(s.history.redo.len(), redo, "Redo kept");
+    assert_eq!(s.revision, revision);
+}
