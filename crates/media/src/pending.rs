@@ -14,10 +14,23 @@ use std::cell::Cell;
 
 thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    static READ_FAILED: Cell<bool> = const { Cell::new(false) };
     /// Bytes the last deferral reported available, when its reader counts them.
     static AVAILABLE: Cell<Option<u64>> = const { Cell::new(None) };
     /// First unavailable chunk the last deferral requested, when its reader reports ranges.
     static REQUESTED_CHUNK: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// An asynchronous source exhausted its retries. This is independent of
+/// pending: a renderer can discard an I/O error and return an empty picture
+/// or silence, but an export must reject that result.
+pub fn mark_failed() {
+    READ_FAILED.with(|failed| failed.set(true));
+}
+
+/// Return and clear the terminal read flag on the worker that did the read.
+pub fn take_failure() -> bool {
+    READ_FAILED.with(Cell::take)
 }
 
 /// Record that a read on this thread could not be served yet (its data is being fetched).

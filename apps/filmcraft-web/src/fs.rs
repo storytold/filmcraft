@@ -363,7 +363,13 @@ impl ByteReader for BlobReader {
             let remote = matches!(fs.sources.get(&self.id), Some(Source::Remote(_)));
             missing.iter().find_map(|c| {
                 let key = (self.id, *c);
-                if remote { fs.failed.remove(&key) } else { fs.failed.get(&key).cloned() }
+                if remote {
+                    let reason = fs.failed.remove(&key)?;
+                    filmcraft_media::pending::mark_failed();
+                    Some(reason)
+                } else {
+                    fs.failed.get(&key).cloned()
+                }
             })
         }) {
             return Err(io::Error::other(format!("file read failed: {e}")));

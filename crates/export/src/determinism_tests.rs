@@ -307,6 +307,47 @@ impl SourceProvider for Flaky<'_> {
 }
 
 #[test]
+fn terminal_remote_failure_stops_an_export_before_the_affected_batch() {
+    use filmcraft_media::{FrameRequest, MediaError, MediaSource};
+    struct Interrupted(SharedSource, bool);
+    impl MediaSource for Interrupted {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            self.0.info()
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            if !self.1 {
+                filmcraft_media::pending::mark_failed();
+                return Err(MediaError::Io("range read failed".into()));
+            }
+            self.0.video_frame(req)
+        }
+        fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.1 {
+                filmcraft_media::pending::mark_failed();
+                return Err(MediaError::Io("range read failed".into()));
+            }
+            self.0.audio(start, frames, rate)
+        }
+    }
+    for audio in [false, true] {
+        let (p, seq, mut sources) = project();
+        let s = ExportSettings { format: Format::Mjpeg, path: tmp(&format!("interrupted-{audio}.mov")), include_audio: true, ..Default::default() };
+        let progress = Progress::default();
+        for source in sources.0.values_mut() {
+            *source = Arc::new(Interrupted(source.clone(), audio));
+        }
+        let result = pool(2).install(|| {
+            let mut ex = Exporter::new(p, seq, &s, &progress).unwrap();
+            ex.set_overlap(false);
+            ex.set_batch(crate::job::INTERLEAVE);
+            ex.step(&sources, &progress)
+        });
+        assert!(matches!(result, Err(ExportError::Io(_))), "terminal failure, audio={audio}");
+        assert_eq!(progress.done.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
 fn a_batch_rendered_ahead_with_missing_media_is_never_encoded() {
     let settings = |name: &str| ExportSettings { format: Format::Mjpeg, path: tmp(name), include_audio: false, ..Default::default() };
     let (reference, _) = export_overlapped(3, 3, false, &settings("pending-ref.mov"));

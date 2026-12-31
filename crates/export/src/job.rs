@@ -129,12 +129,12 @@ fn render_batch(
     prepare: Option<&PrepareAhead>,
     f0: i64,
     accepts_gpu: bool,
-) -> Option<Vec<Frame>> {
+) -> Result<Option<Vec<Frame>>> {
     let pending = AtomicBool::new(false);
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
-            let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
+            let frame = crate::check_reads(|| pipe.frame_for_encoder(fi, sources, accepts_gpu))?;
             if filmcraft_media::pending::take() {
                 pending.store(true, Ordering::Relaxed);
             }
@@ -142,10 +142,10 @@ fn render_batch(
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }
-            frame
+            Ok(frame)
         })
-        .collect();
-    (!pending.load(Ordering::Relaxed)).then_some(frames)
+        .collect::<Result<_>>()?;
+    Ok((!pending.load(Ordering::Relaxed)).then_some(frames))
 }
 
 /// What encoding a batch came to.
@@ -630,7 +630,7 @@ impl Exporter {
             }
             let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
             let settings = &self.settings;
-            timed(Stage::Loudness, || a.measure(settings, sources, &|| progress.cancel.load(Ordering::Relaxed)))?;
+            timed(Stage::Loudness, || crate::check_reads(|| a.measure(settings, sources, &|| progress.cancel.load(Ordering::Relaxed))))??;
             if filmcraft_media::pending::take() {
                 return Ok(Step::Pending);
             }
@@ -658,7 +658,7 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         let finishing = web_time::Instant::now();
-        let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
+        let mixed = crate::check_reads(|| self.audio.as_mut().and_then(|a| a.rest(sources)))?;
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
@@ -751,7 +751,7 @@ impl Exporter {
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, accepts_gpu)) {
+                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, accepts_gpu))? {
                     Some(frames) => (f, frames),
                     None => return Ok(Step::Pending),
                 }
@@ -775,7 +775,7 @@ impl Exporter {
             };
         };
         let pipe = self.pipe.clone();
-        let mut slot: Option<std::thread::Result<Option<Vec<Frame>>>> = None;
+        let mut slot = None;
         let mut encode_done: Option<web_time::Instant> = None;
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
@@ -789,18 +789,19 @@ impl Exporter {
         if let Some(t) = encode_done {
             note_stage(Stage::Wait, t.elapsed());
         }
+        let rendered = match slot {
+            Some(Ok(result)) => result?,
+            None => None,
+            Some(Err(_)) => return Err(ExportError::Encode("internal error while rendering a frame (the panic was logged by the panic hook)".into())),
+        };
         match encoded? {
             Encoded::Pending => Ok(Step::Pending),
             Encoded::Done => {
                 self.overlapped_steps += 1;
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
                 self.next = end;
-                match slot {
-                    Some(Ok(Some(frames))) => self.ahead = Some(Ahead { first: a, frames }),
-                    // a source was not ready: the next step renders this batch again
-                    Some(Ok(None)) | None => {}
-                    Some(Err(_)) => return Err(ExportError::Encode("internal error while rendering a frame (the panic was logged by the panic hook)".into())),
-                }
+                // An incomplete batch is rendered again on the next step.
+                self.ahead = rendered.map(|frames| Ahead { first: a, frames });
                 Ok(Step::Progress)
             }
         }
@@ -825,7 +826,7 @@ impl Exporter {
             let t = web_time::Instant::now();
             for &g in &cuts {
                 let until = self.sample_at_frame(g, sr);
-                mixed.push(self.audio.as_mut().and_then(|a| a.pull(until, sources)));
+                mixed.push(crate::check_reads(|| self.audio.as_mut().and_then(|a| a.pull(until, sources)))?);
             }
             note_stage(Stage::Audio, t.elapsed());
         }
@@ -871,7 +872,7 @@ impl Exporter {
                 } else {
                     // A device failure can prevent readback too. The usual pipeline can still
                     // render the picture on the CPU. Don't encode a pending source as a blank.
-                    let pixels = self.pipe.cpu_frame(f, sources);
+                    let pixels = crate::check_reads(|| self.pipe.cpu_frame(f, sources))?;
                     if filmcraft_media::pending::take() {
                         return Err(ExportError::Encode("source not ready after GPU readback failed".into()));
                     }
