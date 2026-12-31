@@ -34,6 +34,7 @@ fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
 /// ambiguous even when only one of them would open. Never choose by iteration order.
 #[derive(Default)]
 struct PickedMedia<'a> {
+    paths: std::collections::HashSet<&'a str>,
     names: BTreeMap<&'a str, Option<&'a str>>,
     stems: BTreeMap<(&'static str, &'a str), Option<&'a str>>,
 }
@@ -42,6 +43,7 @@ impl<'a> PickedMedia<'a> {
     fn new(paths: &'a [(String, String)]) -> Self {
         let mut picked = Self::default();
         for (name, path) in paths {
+            picked.paths.insert(path);
             let file = std::path::Path::new(name);
             if let (Some(name), Some(stem)) = (file.file_name().and_then(|n| n.to_str()), file.file_stem().and_then(|s| s.to_str())) {
                 picked.names.entry(name).and_modify(|candidate| *candidate = None).or_insert(Some(path));
@@ -54,6 +56,11 @@ impl<'a> PickedMedia<'a> {
     }
 
     fn matching(&self, path: &str) -> Option<&str> {
+        // A saved virtual key identifies a particular pick even when its original
+        // name is ambiguous. Wait for that pick before committing the timeline.
+        if let Some(exact) = self.paths.get(path) {
+            return Some(*exact);
+        }
         if self.names.is_empty() {
             return None;
         }

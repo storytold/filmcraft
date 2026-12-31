@@ -269,6 +269,33 @@ fn picked_media_pending_read_retries_without_a_second_timeline() {
     assert_eq!(s.project.items, before.items);
 }
 
+/// A saved virtual path wins over the original names, even when its bytes are cold.
+#[test]
+fn picked_media_defers_an_exact_path_despite_ambiguous_names() {
+    let root = tmp_dir("cold-pick");
+    let doc = root.join("cut.xml");
+    let mut files = Vec::new();
+    for name in ["shot.mov", "shot (2).mov"] {
+        let shot = root.join(name);
+        make_movie(&shot, DemoScene::Aurora, W, H, 12);
+        files.push(("shot.mov".into(), crate::doc_path::spelled_out(&shot.to_string_lossy())));
+    }
+    for (_, path) in &files {
+        std::fs::write(&doc, xml(&filmcraft_interchange::path_to_file_url(path, false))).unwrap();
+        let mut s = Session::new(Arc::new(Picked { files: files.clone(), defer: true.into() }));
+        let before = s.project.clone();
+        let _ = filmcraft_media::pending::take();
+        let mut import = crate::interchange::BrowserImport::new(doc.to_string_lossy().into_owned(), s.project.root.id.0);
+        assert!(import.attempt(&mut s).is_err());
+        assert!(filmcraft_media::pending::take());
+        assert!(Arc::ptr_eq(&before, &s.project));
+        let result = import.attempt(&mut s).unwrap();
+        assert_eq!(result["documents"][0]["linkedMedia"], 1);
+        let clip = s.project.items.values().find_map(|i| i.as_media()).unwrap();
+        assert!(matches!(&clip.media, MediaRef::File {path: p} if p == path));
+    }
+}
+
 /// Only one picked file fits in the browser cache. After opening the first, the
 /// pending read of the second evicts it. Reopening both on every attempt would loop.
 #[test]
