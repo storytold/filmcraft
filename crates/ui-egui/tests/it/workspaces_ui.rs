@@ -111,7 +111,7 @@ fn the_social_media_script_workspace_opens_its_script_led_layout_and_restores() 
     d.frames(2);
     let menu = d.ok("ui.menu.list", json!({}));
     let row = menu.as_array().unwrap().iter().find(|row| row["id"] == json!("window.workspace.socialmediascript")).expect("Social Media Script workspace row");
-    assert_eq!((&row["label"], &row["checked"]), (&json!("Social Media Script"), &json!(true)), "{row}");
+    assert_eq!((&row["label"], &row["checked"]), (&json!("Social Media Script [Fork]"), &json!(true)), "{row}");
     d.app().remember_layout();
     drop(d);
     let mut reopened = Driver::launch(&data);
@@ -227,17 +227,17 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Assembly",
             "Audio",
             "Captions and Graphics",
-            "Capture",
+            "Capture [Fork]",
             "Color",
-            "Compositing",
+            "Compositing [Fork]",
             "Cutting",
             "Editing",
             "Effects",
             "Learning",
             "Lined Script",
-            "Quick Edit",
+            "Quick Edit [Fork]",
             "Review",
-            "Social Media Script",
+            "Social Media Script [Fork]",
             "Vertical",
             "Reset to Saved Layout",
             "Save Changes to this Workspace",

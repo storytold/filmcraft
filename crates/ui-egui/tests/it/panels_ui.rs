@@ -99,6 +99,27 @@ fn every_panel_opens_from_the_window_menu() {
     }
 }
 
+/// Fork additions carry a visible badge in menus, workspaces and panels, and Help ▸ Fork
+/// Additions opens the overview panel listing them with their counts.
+#[test]
+fn fork_additions_badges_and_overview_panel() {
+    let mut d = Driver::demo();
+    let menu = d.ok("ui.menu.list", json!({}));
+    let label = |id: &str| menu.as_array().unwrap().iter().find(|m| m["id"] == id).and_then(|m| m["label"].as_str()).unwrap_or_default().to_string();
+    for id in ["file.exportPremiereProject", "window.panel.GraphicTemplates", "window.workspace.quickedit", "window.workspace.socialmediascript"] {
+        assert!(label(id).ends_with(" [Fork]"), "{id}: {:?}", label(id));
+    }
+    assert!(!label("file.save").contains("Fork"), "upstream items keep their labels");
+    d.menu("help.forkAdditions");
+    d.frames(4);
+    assert!(d.has("panel.tab.ForkAdditions"), "Help ▸ Fork Additions opens the overview panel");
+    assert!(d.has("fork.additions.count"), "the overview shows its total");
+    let ids = d.ids("fork.additions.");
+    assert!(ids.contains(&"fork.additions.premiere-projects".to_string()), "{ids:?}");
+    assert!(ids.contains(&"fork.additions.teleprompter".to_string()), "{ids:?}");
+    assert!(ids.contains(&"fork.additions.fork-overview".to_string()), "{ids:?}");
+}
+
 /// #284 point 3: the panel menu's Maximize Frame keeps the layout (Restore Frame brings it back),
 /// and closing every panel still leaves a dock that Window ▸ can reopen panels into.
 #[test]

@@ -3930,3 +3930,50 @@
 	Palettes	Paletas
 	Select a graphic layer to apply or save a style	Seleccione una capa gráfica para aplicar o guardar un estilo
 	Select a graphic layer to link its colours or create a palette	Seleccione una capa gráfica para vincular sus colores o crear una paleta
+
+# Fork additions overview
+	Premiere Pro projects (.prproj)	Proyectos de Premiere Pro (.prproj)
+	Open, save and export Premiere Pro projects with captions, text graphics, common effects and keyframes.	Abrir, guardar y exportar proyectos de Premiere Pro con subtítulos, gráficos de texto, efectos comunes y fotogramas clave.
+	EffectCraft linked projects (.ecproj)	Proyectos EffectCraft vinculados (.ecproj)
+	Open linked .ecproj compositions, follow external edits, resolve conflicts, inspect the write lease and render cached frames.	Abrir composiciones .ecproj vinculadas, seguir cambios externos, resolver conflictos, consultar el contrato de escritura y renderizar fotogramas en caché.
+	Capture workspace	Espacio Captura
+	Record the screen and sources with scenes, layers, a live preview, transport, takes and automatic sequence creation.	Grabar la pantalla y las fuentes con escenas, capas, vista previa en vivo, transporte, tomas y creación automática de secuencia.
+	Resizable Capture columns	Columnas de Captura redimensionables
+	Drag dividers to resize the scenes/layers and inspector columns, collapse either side and remember the layout.	Arrastrar los separadores para redimensionar las columnas de escenas/capas e inspector, plegar un lado y recordar la disposición.
+	Capture review, overlays and tools	Revisión, superposiciones y herramientas de Captura
+	Setup/Review inspector, filmstrip trim, cursor effects, overlays, annotations, presets, assisted edits, layouts, GIF and thumbnail exports, and recovery.	Inspector Setup/Review, recorte en tira de miniaturas, efectos de cursor, superposiciones, anotaciones, ajustes preestablecidos, edición asistida, diseños, exportación GIF y miniatura, y recuperación.
+	Capture triggers and capabilities	Disparadores y capacidades de Captura
+	Application and window-title scene triggers on macOS with explicit platform capability reporting.	Disparadores de escena por aplicación y título de ventana en macOS con informe explícito de las capacidades de la plataforma.
+	Layer compositing	Composición por capas
+	Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights and trackers.	Documentos de capas por clip en el compositor CPU de EffectCraft con 308 efectos, máscaras, fotogramas clave, capas 3D, cámaras, luces y rastreadores.
+	Standalone compositions	Composiciones independientes
+	Create reusable composition items, insert them as nested clips, edit their settings and keep documents across cuts and copies.	Crear composiciones reutilizables, insertarlas como clips anidados, editar sus ajustes y conservar los documentos al cortar y copiar.
+	Social Media Script workspace and pacing	Espacio Social Media Script y ritmo
+	Script-led workspace with roles, Markdown import, target durations and generated markers, captions and text clips.	Espacio guiado por el guion con roles, importación Markdown, duraciones objetivo y marcadores, subtítulos y clips de texto generados.
+	Teleprompter	Teleprompter
+	Large-type prompter with a target timer, line stepping, pacing alerts, fullscreen and a synchronized second display window.	Teleprompter en letra grande con temporizador objetivo, avance línea a línea, alertas de ritmo, pantalla completa y segunda ventana sincronizada.
+	Graphics templates v2	Plantillas gráficas v2
+	Control groups, choices, defaults, validation, built-in presets and saved presets on placed graphics.	Grupos de controles, opciones, valores predeterminados, validación, ajustes integrados y ajustes guardados en los gráficos colocados.
+	Graphic styles and linked palettes	Estilos gráficos y paletas vinculadas
+	Reusable layer styles and project colour palettes that follow every linked layer and apply to the selected layers.	Estilos de capa reutilizables y paletas de color del proyecto que siguen cada capa vinculada y se aplican a las capas seleccionadas.
+	Templates, Graphic Styles and Palettes panels	Paneles Plantillas, Estilos gráficos y Paletas
+	Standalone dockable panels with their own automation ids and a roomier All Panels workspace.	Paneles acoplables independientes con sus propios identificadores de automatización y un espacio All Panels más despejado.
+	Animated captions	Subtítulos animados
+	Word-by-word highlight and 15 animation styles with intensity, speed, direction and entry or continuous modes.	Resaltado palabra por palabra y 15 estilos de animación con intensidad, velocidad, dirección y modos de entrada o continuo.
+	Quick Edit workspace and timeline overview	Espacio Quick Edit y vista general de la línea de tiempo
+	Short-form editing workspace with the timeline overview band, toggled from the Timeline wrench menu.	Espacio de edición corta con la banda de vista general de la línea de tiempo, activable desde el menú de la llave de la línea de tiempo.
+	All Panels workspace spacing	Distribución despejada de All Panels
+	Templates, Graphic Styles and Palettes grouped together so every panel stays visible without overflow.	Plantillas, Estilos gráficos y Paletas agrupados para que cada panel permanezca visible sin desbordamiento.
+	VectorCraft and PhotoCraft stills	Imágenes fijas VectorCraft y PhotoCraft
+	Import .vectorcraft and legacy .drawcraft previews as stills and refresh changed PhotoCraft and VectorCraft files in place.	Importar las vistas previas .vectorcraft y .drawcraft como imágenes fijas y actualizar en el lugar los archivos PhotoCraft y VectorCraft modificados.
+	Fork additions overview	Resumen de las adiciones del fork
+	This visual guide, opened from Help > Fork Additions… and Window > Fork Additions, with Fork badges on added commands, workspaces and panels.	Esta guía visual, abierta desde Ayuda > Adiciones del fork… y Ventana > Adiciones del fork, con las insignias Fork en los comandos, espacios y paneles añadidos.
+	Fork	Fork
+	Fork addition	Adición del fork
+	Overview of fork additions	Resumen de las adiciones del fork
+	Added in this fork	Añadido en este fork
+	Fork Additions	Adiciones del fork
+	Fork Additions…	Adiciones del fork…
+	{n} fork additions	{n} adiciones del fork
+	Premiere Pro & interchange	Premiere Pro e intercambio
+	Timeline & workspaces	Línea de tiempo y espacios de trabajo

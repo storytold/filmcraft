@@ -22,6 +22,7 @@ pub mod export_mode;
 pub mod eyedropper;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod folder_recovery;
+pub(crate) mod fork_additions;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
@@ -191,6 +192,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
         }
         PanelKind::Timeline => timeline::show(app, ui, rect),
         PanelKind::Capture => capture::show(app, ui, rect),
+        PanelKind::ForkAdditions => fork_additions::panel(app, ui, rect),
         PanelKind::Compositing => compositing::viewer(app, ui, rect),
         PanelKind::CompositingLayers => compositing::layers(app, ui, rect),
         PanelKind::CompositingControls => compositing::controls(app, ui, rect),

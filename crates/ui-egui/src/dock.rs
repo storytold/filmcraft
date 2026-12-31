@@ -44,6 +44,7 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    ForkAdditions,
     Compositing,
     CompositingLayers,
     CompositingControls,
@@ -56,7 +57,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 39] = [
+    pub const ALL: [PanelKind; 40] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -90,6 +91,7 @@ impl PanelKind {
         PanelKind::ReferenceMonitor,
         PanelKind::Timecode,
         PanelKind::ProjectNotes,
+        PanelKind::ForkAdditions,
         PanelKind::Compositing,
         PanelKind::CompositingLayers,
         PanelKind::CompositingControls,
@@ -136,6 +138,7 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::ForkAdditions => "Fork Additions",
             PanelKind::Compositing => "Compositing",
             PanelKind::CompositingLayers => "Layers",
             PanelKind::CompositingControls => "Compositing Controls",

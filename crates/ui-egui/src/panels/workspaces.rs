@@ -216,9 +216,12 @@ pub(crate) fn workspace_rows(app: &FilmcraftApp) -> Vec<craft::menu::Row> {
             let on = n == app.ui.workspace;
             let command = format!("window.workspace.{}", slug(&n));
             let label = crate::menus::UI_COMMANDS.iter().find(|cmd| cmd.id == command).map_or(n.as_str(), |cmd| cmd.label);
-            craft::menu::Row::new(&["Window", "Workspaces"], command.as_str(), crate::i18n::I18N.t(crate::i18n::lang(), label).to_string())
-                .english(label)
-                .kind(craft::menu::ItemKind::Check(on))
+            crate::fork::mark_workspace_row(
+                craft::menu::Row::new(&["Window", "Workspaces"], command.as_str(), crate::i18n::I18N.t(crate::i18n::lang(), label).to_string())
+                    .english(label)
+                    .kind(craft::menu::ItemKind::Check(on)),
+                &n,
+            )
         })
         .collect()
 }

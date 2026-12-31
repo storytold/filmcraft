@@ -77,6 +77,12 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         // is in it, over the application's.
         let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.context_name()).map(|name| CommandScope::new(name));
         let spec = PanelSpec::new(title).window_kind(kind).allow_native(true).host_body().command_scope(scope);
+        let spec = if crate::fork::is_fork_panel(*panel) {
+            let caption = if *panel == PanelKind::ForkAdditions { "Overview of fork additions" } else { "Fork addition" };
+            spec.caption(crate::i18n::t(caption))
+        } else {
+            spec
+        };
         match panel {
             PanelKind::Bin(_) => spec.float_size(crate::dock::bin_float_size()),
             _ => spec,

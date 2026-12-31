@@ -108,13 +108,13 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
             }
             None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
         };
-        rows.push(hint(row));
+        rows.push(crate::fork::mark_row(hint(row)));
     }
     for c in UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS) {
         if c.menu.is_empty() || own(c.menu, c.id) {
             continue;
         }
-        rows.push(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label)));
+        rows.push(crate::fork::mark_row(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label))));
     }
     // File ▸ Open Recent after Open Project…: the recent projects, newest first, then Clear
     // Recent Files, which is always there so the submenu exists before the first save.
@@ -133,14 +133,16 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         let recent = &prefs.general.recent_effectcraft_projects;
         let mut sub: Vec<Row> =
             recent.iter().enumerate().map(|(i, p)| Row::new(&path, format!("composition.openRecentEffectCraft.{i}").as_str(), menus::recent_name(p))).collect();
-        sub.push(Row::new(&path, "composition.clearRecentEffectCraft", translate("Clear Recent EffectCraft Files")).english("Clear Recent EffectCraft Files"));
+        sub.push(crate::fork::mark_row(
+            Row::new(&path, "composition.clearRecentEffectCraft", translate("Clear Recent EffectCraft Files")).english("Clear Recent EffectCraft Files"),
+        ));
         rows.splice(at + 1..at + 1, sub);
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
     // plain commands whose check state is the command's (`menus::state_of`: open or not).
     for p in PanelKind::ALL {
         let label = menus::panel_menu_label(p);
-        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
+        rows.push(crate::fork::mark_row(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label)));
     }
     // Window ▸ Workspaces: every workspace, then the layout commands the command table gave.
     let workspaces = crate::panels::workspaces::workspace_rows(app);
@@ -463,6 +465,31 @@ mod tests {
         let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
         let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");
+    }
+
+    /// Features added in this fork carry the visible `[Fork]` badge in menus, workspaces and
+    /// panels, while upstream items and the English name lookups stay unchanged.
+    #[test]
+    fn fork_additions_carry_visible_badges_in_menus_workspaces_and_panels() {
+        let _english = crate::i18n::English::hold();
+        let bar = build(&default_app());
+        let label = |id: &str| bar.find(&CommandRef::new(id)).map(|it| it.label.clone()).unwrap_or_default();
+        for id in
+            ["file.exportPremiereProject", "window.panel.GraphicTemplates", "window.panel.Compositing", "window.workspace.quickedit", "help.forkAdditions"]
+        {
+            assert!(label(id).ends_with(" [Fork]"), "{id}: {:?}", label(id));
+        }
+        assert!(!label("file.save").contains("Fork"), "upstream Save keeps its label");
+        let ws = rows(&bar, &["Window", "Workspaces"]);
+        let quick = ws
+            .iter()
+            .find_map(|node| match node {
+                Node::Item(item) if item.command.id == "window.workspace.quickedit" => Some(item),
+                _ => None,
+            })
+            .expect("Quick Edit workspace row");
+        assert!(quick.label.ends_with(" [Fork]"), "workspace badge: {:?}", quick.label);
+        assert_eq!(quick.english.as_deref(), Some("Quick Edit"), "the English name stays the base label");
     }
 
     /// Edit ▸ Label rows carry the colour Settings ▸ Labels gives the label now; other Edit rows

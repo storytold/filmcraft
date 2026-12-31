@@ -2,6 +2,15 @@
 
 Ce document décrit les fonctionnalités ajoutées dans ce fork par rapport à FilmCraft en amont, à partir de l'état actuel de l'arbre de travail. Il ne remplace pas les docs détaillées : voir aussi [`docs/capture.md`](capture.md), [`docs/compositing.md`](compositing.md), [`docs/control-protocol.md`](control-protocol.md), [`docs/project-files.md`](project-files.md) et [`docs/performance.md`](performance.md).
 
+## Indicateur visuel des ajouts
+
+L'interface signale les ajouts du fork sans les confondre avec les commandes d'origine :
+
+- les commandes, espaces de travail et panneaux ajoutés portent le badge visible **`[Fork]`** dans les menus et le menu Fenêtre ▸ Workspaces (survol : « Ajouté dans ce fork ») ;
+- les panneaux ajoutés affichent la légende **Fork addition** sous leur en-tête (Fork Additions : **Overview of fork additions**) ;
+- **Aide ▸ Ajouts du fork…** (`help.forkAdditions`) ouvre le panneau **Ajouts du fork** (`window.panel.ForkAdditions`), qui liste les ajouts par catégorie avec leur nombre et des badges Fork. Ses identifiants d'automatisation sont `fork.additions.count`, `fork.additions.<id>` (`premiere-projects`, `effectcraft-links`, `capture-workspace`, `capture-columns`, `capture-review`, `capture-triggers`, `layer-compositing`, `standalone-compositions`, `social-media-script`, `teleprompter`, `graphics-templates-v2`, `graphic-styles-palettes`, `graphic-panels`, `animated-captions`, `quick-edit`, `all-panels`, `vectorcraft-stills`, `fork-overview`) ;
+- la source unique de cette liste et des correspondances commandes/espaces/panneaux est `crates/ui-egui/src/fork.rs`.
+
 ## 0. Projets Premiere Pro (`.prproj`)
 
 - **Ouvrir** : `file.open` et Fichier ▸ Ouvrir un projet… acceptent un `.prproj` ; le projet est converti en projet FilmCraft, les médias sont sondés et liés, les avertissements d'import sont renvoyés dans `report`.
