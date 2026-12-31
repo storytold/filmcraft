@@ -164,17 +164,26 @@ fn xml(pathurl: &str) -> String {
 }
 
 /// The virtual host can offer already picked files, without granting a folder search.
-struct Picked(Vec<String>);
+struct Picked {
+    files: Vec<(String, String)>,
+    defer: std::sync::atomic::AtomicBool,
+}
 
 impl Services for Picked {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if self.files.iter().any(|(_, p)| p == path) && self.defer.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(filmcraft_media::pending::would_block());
+        }
         FsServices.read_file(path)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         FsServices.write_file(path, data)
     }
-    fn picked_media(&self) -> Vec<String> {
-        self.0.clone()
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        FsServices.file_size(path)
+    }
+    fn picked_media(&self) -> Vec<(String, String)> {
+        self.files.clone()
     }
 }
 
@@ -198,7 +207,8 @@ fn interchange_matches_picked_media_by_decoded_name_then_unique_stem() {
         ("Clip%20A.mov", vec![shot.clone(), root.join("second/Clip A.mov").to_string_lossy().into_owned()], None),
     ] {
         std::fs::write(&doc, xml(&format!("file:///other-machine/card/{name}"))).unwrap();
-        let mut s = Session::new(Arc::new(Picked(picks)));
+        let files = picks.into_iter().map(|p| (Path::new(&p).file_name().unwrap().to_string_lossy().into_owned(), p)).collect();
+        let mut s = Session::new(Arc::new(Picked { files, defer: false.into() }));
         let r = s.execute("file.import", json!({"paths": [doc]})).unwrap();
         let report = &r["documents"][0];
         assert_eq!(report["linkedMedia"], usize::from(expected.is_some()), "{name}: {r}");
@@ -212,6 +222,48 @@ fn interchange_matches_picked_media_by_decoded_name_then_unique_stem() {
             assert!(!clip.offline);
         }
     }
+}
+
+/// The virtual table numbers collisions, but the timeline names the original files.
+#[test]
+fn picked_media_keeps_original_names_when_the_browser_numbers_a_collision() {
+    let root = tmp_dir("numbered-picks");
+    let doc = root.join("cut.xml");
+    let mut files = Vec::new();
+    for name in ["shot.mov", "shot (2).mov"] {
+        let path = root.join(name);
+        make_movie(&path, DemoScene::Aurora, W, H, 12);
+        files.push(("shot.mov".into(), path.to_string_lossy().into_owned()));
+    }
+    let mut s = Session::new(Arc::new(Picked { files, defer: false.into() }));
+    for name in ["shot.mov", "shot (2).mov"] {
+        std::fs::write(&doc, xml(&format!("file:///card/{name}"))).unwrap();
+        let r = s.execute("file.import", json!({"paths": [doc]})).unwrap();
+        assert_eq!(r["documents"][0]["linkedMedia"], 0, "{r}");
+    }
+}
+
+/// A cache miss must leave the project untouched so the browser can safely retry the import.
+#[test]
+fn picked_media_pending_read_retries_without_a_second_timeline() {
+    let root = tmp_dir("pending-pick");
+    let doc = root.join("cut.xml");
+    std::fs::write(&doc, xml("file:///card/shot.mov")).unwrap();
+    let shot = root.join("shot.mov");
+    make_movie(&shot, DemoScene::Aurora, W, H, 12);
+    // The reader sees the resolved path even when the temporary folder is a symlink.
+    let files = vec![("shot.mov".into(), crate::doc_path::spelled_out(&shot.to_string_lossy()))];
+    let mut s = Session::new(Arc::new(Picked { files, defer: true.into() }));
+    let before = s.project.clone();
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("file.import", json!({"paths": [doc]}));
+    assert!(filmcraft_media::pending::take());
+    assert!(first.is_err(), "a pending import has to signal a retry: {first:?}");
+    assert!(Arc::ptr_eq(&before, &s.project));
+    let retry = s.execute("file.import", json!({"paths": [doc]})).unwrap();
+    assert_eq!(retry["documents"][0]["linkedMedia"], 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.items, before.items);
 }
 
 #[test]

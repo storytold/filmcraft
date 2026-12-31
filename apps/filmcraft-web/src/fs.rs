@@ -31,7 +31,7 @@ pub const CACHE_BUDGET: usize = 384 << 20;
 const WHOLE_FILE_MAX: u64 = 256 << 20;
 
 enum Entry {
-    Blob { id: u32, size: u64 },
+    Blob { id: u32, size: u64, name: String },
     Mem(Arc<[u8]>),
 }
 
@@ -82,7 +82,7 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
         let id = fs.next_id;
         fs.next_id += 1;
         fs.blobs.insert(id, blob);
-        fs.entries.insert(path.clone(), Entry::Blob { id, size });
+        fs.entries.insert(path.clone(), Entry::Blob { id, size, name: name.to_owned() });
         fs.recount();
         path
     })
@@ -170,7 +170,7 @@ pub async fn sleep(ms: i32) {
 /// Load `[a, b)` of a registered Blob into the chunk cache (import prewarm: container index).
 pub async fn prefetch(path: &str, a: u64, b: u64) {
     let Some((id, size)) = FS.with(|fs| match fs.borrow().entries.get(path) {
-        Some(Entry::Blob { id, size }) => Some((*id, *size)),
+        Some(Entry::Blob { id, size, .. }) => Some((*id, *size)),
         _ => None,
     }) else {
         return;
@@ -334,7 +334,7 @@ pub struct WebServices;
 impl WebServices {
     fn entry_reader(path: &str) -> io::Result<SharedReader> {
         FS.with(|fs| match fs.borrow().entries.get(path) {
-            Some(Entry::Blob { id, size }) => Ok(Arc::new(BlobReader { id: *id, size: *size }) as SharedReader),
+            Some(Entry::Blob { id, size, .. }) => Ok(Arc::new(BlobReader { id: *id, size: *size }) as SharedReader),
             Some(Entry::Mem(b)) => Ok(Arc::new(MemReader(b.clone())) as SharedReader),
             None => Err(not_found(path)),
         })
@@ -446,17 +446,19 @@ impl Services for WebServices {
         Some(Self::entry_reader(path))
     }
 
-    fn picked_media(&self) -> Vec<String> {
+    fn picked_media(&self) -> Vec<(String, String)> {
         // Only browser picks are candidates. Saved projects and generated files can also
         // live in the table and must not stand in for a missing clip.
         FS.with(|fs| {
             fs.borrow()
                 .entries
                 .iter()
-                .filter(|(path, entry)| {
-                    matches!(entry, Entry::Blob { .. }) && matches!(filmcraft_engine::media_browser::kind_of(path), Some("video" | "audio" | "image"))
+                .filter_map(|(path, entry)| {
+                    // The virtual path may have a collision suffix. Match the name the
+                    // user picked so two different shots called shot.mov stay ambiguous.
+                    let Entry::Blob { name, .. } = entry else { return None };
+                    filmcraft_media::is_importable(std::path::Path::new(name)).then(|| (name.clone(), path.clone()))
                 })
-                .map(|(path, _)| path.clone())
                 .collect()
         })
     }
@@ -561,7 +563,7 @@ mod exclusive_write_tests {
             let mut fs = fs.borrow_mut();
             fs.on_write = None;
             fs.entries.remove(written);
-            fs.entries.insert(imported.into(), Entry::Blob { id: 0, size: 1 });
+            fs.entries.insert(imported.into(), Entry::Blob { id: 0, size: 1, name: "remove-test-imported.mp4".into() });
         });
         host.write_file_new(written, b"caption").unwrap();
         host.remove_file(written).unwrap();
