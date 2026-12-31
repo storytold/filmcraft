@@ -4007,7 +4007,7 @@
 	Pulse the layer's scale once and return to its current scale.	Pulsa una vez la escala de la capa y vuelve a su escala actual.
 	Rotate and fade the layer into place.	Rota y funde la capa hasta su posición.
 	Text animation presets	Ajustes de animación de texto
-	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep, mask reveal, neon pulse, zoom blur and glitch presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, revelación palabra por palabra, interletrado, sacudida, rebote, pulso, giro, barrido de luz, revelación por máscara, pulso de neón, zoom desenfocado y glitch en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.
+	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep, mask reveal, neon pulse, zoom blur, glitch and per-glyph cascade, wave, bounce and spin presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, revelación palabra por palabra, interletrado, sacudida, rebote, pulso, giro, barrido de luz, revelación por máscara, pulso de neón, zoom desenfocado, glitch y cascada/onda/rebote/giro por glifo en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.
 	Lower Third – Reveal	Rótulo inferior – Revelación
 	Title – Reveal	Título – Revelación
 	Callout – Pop	Llamada – Pop
@@ -4021,7 +4021,7 @@
 	Subtitle Color	Color del subtítulo
 	Label Size	Tamaño de la etiqueta
 	Animated built-in templates	Plantillas integradas animadas
-	Lower Third Reveal, Title Reveal, Callout Pop, Counter Count Up, Neon Title and Blur Backdrop built-in templates with baked keyframes and presets.	Plantillas integradas Rótulo inferior – Revelación, Título – Revelación, Llamada – Pop, Contador – Incremento, Título – Neón y Título – Fondo desenfocado con fotogramas clave predefinidos y ajustes.
+	Lower Third Reveal, Title Reveal, Callout Pop, Counter Count Up, Neon Title, Blur Backdrop and Cascade Title built-in templates with baked keyframes and presets.	Plantillas integradas Rótulo inferior – Revelación, Título – Revelación, Llamada – Pop, Contador – Incremento, Título – Neón, Título – Fondo desenfocado y Título – Cascada con fotogramas clave predefinidos y ajustes.
 	Mask Reveal	Revelación por máscara
 	Wipe the layer in from the chosen side with its own reveal mask.	Barre la capa desde el lado elegido con su propia máscara de revelación.
 	Counter – Count Up	Contador – Incremento
@@ -4048,3 +4048,13 @@
 	Zoom Blur In	Zoom desenfocado de entrada
 	Zoom the layer in while its blur clears.	Acerca la capa con zoom mientras se aclara su desenfoque.
 	Jitter the layer sideways and flicker its opacity like a brief signal glitch.	Sacude la capa lateralmente y parpadea su opacidad como un breve fallo de señal.
+	Title – Cascade	Título – Cascada
+	Each letter rises and scales into place in a cascade behind a drawing accent rule.	Cada letra sube y escala en cascada detrás de una línea de acento que se dibuja.
+	Cascade	Cascada
+	Rise and scale each glyph into place in a cascade.	Hace subir y escalar cada glifo en cascada hasta su sitio.
+	Send a travelling wave through the glyphs.	Envía una onda que recorre los glifos.
+	Bounce each glyph into place from below.	Hace rebotar cada glifo desde abajo hasta su sitio.
+	Rotate each glyph into place around its centre.	Rota cada glifo alrededor de su centro hasta su sitio.
+	Glyph Animation	Animación de glifos
+	Glyph Progress	Progreso de glifos
+	Glyph Stagger	Desfase de glifos

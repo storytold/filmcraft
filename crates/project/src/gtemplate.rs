@@ -1339,6 +1339,48 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         ];
         v.push(t);
     }
+    // Kinetic title: every letter rises and scales into place in a cascade.
+    {
+        let mut title = text(1, "Title", "MOTION TITLE", (960.0, 530.0), 130.0, "Bold");
+        set(&mut title, "align", ParamValue::Choice(1));
+        set(&mut title, "tracking", ParamValue::Float(60.0));
+        set(&mut title, "fill_color", rgb(0xffffff));
+        set(&mut title, "glyph_anim", ParamValue::Choice(1));
+        set(&mut title, "glyph_stagger", ParamValue::Float(45.0));
+        key_animation(&mut title, "glyph_progress", &[(0.1, ParamValue::Float(0.0)), (1.5, ParamValue::Float(100.0))], true);
+        let mut rule = shape(3, "Rule", 0, (960.0, 570.0), (200.0, 4.0), 0x38bdf8);
+        set(&mut rule, "uniform_scale", ParamValue::Bool(false));
+        key_animation(&mut rule, "opacity", &[(0.20, ParamValue::Float(0.0)), (0.55, ParamValue::Float(90.0))], true);
+        key_animation(&mut rule, "scale_width", &[(0.20, ParamValue::Float(0.0)), (1.10, ParamValue::Float(100.0))], true);
+        let mut sub = text(2, "Subtitle", "built letter by letter", (960.0, 630.0), 42.0, "Italic");
+        set(&mut sub, "align", ParamValue::Choice(1));
+        set(&mut sub, "fill_color", rgb(0xcbd5e1));
+        key_animation(&mut sub, "opacity", &[(0.80, ParamValue::Float(0.0)), (1.50, ParamValue::Float(100.0))], true);
+        key_animation(&mut sub, "position", &[(0.80, ParamValue::Vec2(Vec2::new(960.0, 642.0))), (1.50, ParamValue::Vec2(Vec2::new(960.0, 630.0)))], true);
+        let mut t = builtin(
+            "title-cascade",
+            "Title – Cascade",
+            "Titles",
+            "Each letter rises and scales into place in a cascade behind a drawing accent rule.",
+            5,
+            vec![title, rule, sub],
+            vec![
+                grouped(with_default(ctl("title", "Title", 1, "text"), json!("MOTION TITLE")), "Text"),
+                grouped(with_default(ctl("subtitle", "Subtitle", 2, "text"), json!("built letter by letter")), "Text"),
+                grouped(with_default(ctl("font", "Font", 1, "font"), json!({"family": "Inter", "style": "Bold"})), "Text"),
+                grouped(with_default(slider("title_size", "Title Size", 1, "size", 60.0, 240.0), json!(130)), "Text"),
+                grouped(with_default(ctl("title_color", "Title Color", 1, "fill_color"), json!("#ffffff")), "Colors"),
+                grouped(with_default(ctl("subtitle_color", "Subtitle Color", 2, "fill_color"), json!("#cbd5e1")), "Colors"),
+                grouped(with_default(ctl("accent_color", "Accent Color", 3, "fill_color"), json!("#38bdf8")), "Colors"),
+            ],
+        );
+        t.presets = vec![
+            preset("midnight", "Midnight", &[("title_color", json!("#f8fafc")), ("subtitle_color", json!("#cbd5e1")), ("accent_color", json!("#38bdf8"))]),
+            preset("ocean", "Ocean", &[("title_color", json!("#ffffff")), ("subtitle_color", json!("#e0f2fe")), ("accent_color", json!("#fde68a"))]),
+            preset("forest", "Forest", &[("title_color", json!("#f0fdf4")), ("subtitle_color", json!("#dcfce7")), ("accent_color", json!("#a7f3d0"))]),
+        ];
+        v.push(t);
+    }
     v
 }
 
@@ -1411,6 +1453,18 @@ mod tests {
     }
 
     #[test]
+    fn cascade_builtin_animates_glyph_progress() {
+        let t = builtin_templates().into_iter().find(|t| t.id == "builtin:title-cascade").expect("cascade title");
+        let title = t.layers.iter().find(|l| matches!(l.params.get("name").map(|p| &p.value), Some(ParamValue::Text(name)) if name == "Title")).unwrap();
+        assert_eq!(title.params["glyph_anim"].value, ParamValue::Choice(1));
+        assert_eq!(title.params["glyph_stagger"].value, ParamValue::Float(45.0));
+        assert!(title.params["glyph_progress"].is_animated());
+        let mid = graphic::eval_layer(title, Tick(TICKS_PER_SECOND / 2), (1920, 1080)).unwrap().glyph_anim.unwrap();
+        assert_eq!(mid.mode, graphic::GlyphAnimMode::Cascade);
+        assert!(mid.progress > 0.0 && mid.progress < 1.0);
+    }
+
+    #[test]
     fn animated_builtins_carry_entrance_keyframes() {
         let all = builtin_templates();
         for id in [
@@ -1420,6 +1474,7 @@ mod tests {
             "builtin:counter-count-up",
             "builtin:title-neon",
             "builtin:title-blur-backdrop",
+            "builtin:title-cascade",
         ] {
             let t = all.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id} is built in"));
             assert!(t.layers.iter().any(|layer| layer.params.values().any(|param| param.is_animated())), "{id} animates at least one layer");

@@ -26,7 +26,7 @@ kerning and ligatures, bidi, line breaking, all drawn as vectors in linear light
 
 | Group | Properties (parameter ids) |
 |---|---|
-| Text | `text` (Source Text), `font`, `font_style`, `size` (px), `align` (Left/Center/Right/Justify), `tracking` (1/1000 em), `kerning`, `ligatures`, `leading` (px added to the natural line height), `baseline_shift`, `faux_bold`, `faux_italic`, `caps` (Normal/All Caps/Small Caps), `underline`, `strikethrough`, `box_width` (0 = point text, else paragraph text wrapped at that width), `box_height` (paragraph text: lines that do not fit are not shown; 0 = as tall as the text) |
+| Text | `text` (Source Text), `font`, `font_style`, `size` (px), `align` (Left/Center/Right/Justify), `tracking` (1/1000 em), `kerning`, `ligatures`, `leading` (px added to the natural line height), `baseline_shift`, `faux_bold`, `faux_italic`, `caps` (Normal/All Caps/Small Caps), `underline`, `strikethrough`, `box_width` (0 = point text, else paragraph text wrapped at that width), `box_height` (paragraph text: lines that do not fit are not shown; 0 = as tall as the text), `glyph_anim` (None/Cascade/Wave/Bounce/Spin), `glyph_progress` (0–100% animatable), `glyph_stagger` (0–100% delay spread across glyphs) |
 | Shape | `shape` (Rectangle/Ellipse/Polygon/Path), `size` [w, h], `sides`, `corner_radius` (one radius for all four corners, at most half the shorter side; on the Program monitor, drag one of the four small circles just inside a selected rectangle's corners), `points` (path vertices relative to the layer origin) |
 | Appearance | `fill`, `fill_color`; `stroke`, `stroke_color`, `stroke_width`, `stroke_type` (Outer/Center/Inner) and the same for `stroke2`; `background`, `background_color`, `background_opacity`, `background_size` (padding), `background_radius`; `shadow`, `shadow_color`, `shadow_opacity`, `shadow_angle` (135° = down-right), `shadow_distance`, `shadow_size`, `shadow_blur` |
 | Blur | `blur` (Gaussian blur radius in layer pixels, animatable; the layer's fill, strokes, background and shadow blur together, and the blur turns and scales with the layer) |
@@ -258,8 +258,9 @@ a stroke and a colour-matched glow to the title and pulses Shadow Blur / Shadow 
 five-second halo (presets Magenta, Cyan, Amber); **Title – Blur Backdrop** puts a slowly drifting,
 breathing blurred shape backdrop behind a title that focuses in from blur, with presets Midnight,
 Ocean and Forest. Its backdrop is a blurred shape layer, not a blur of the media underneath the
-graphic. All animations stay editable in Effect Controls. Thumbnails are rendered by the engine at
-runtime.
+graphic. **Title – Cascade** animates each glyph of its title into place with staggered rise and
+scale, over a drawing accent rule and a delayed subtitle (presets Midnight, Ocean, Forest). All
+animations stay editable in Effect Controls. Thumbnails are rendered by the engine at runtime.
 
 | Command | Menu | Params |
 |---|---|---|
@@ -376,16 +377,31 @@ Gradient Position +100 → −100 → +100 so a light pass crosses the layer and
 colour, **Neon Pulse** turns on a lightened stroke and a glow shadow in the layer's fill colour and
 pulses Shadow Blur (24 → 58 → 24) and Shadow Opacity (65 → 100 → 65), **Zoom Blur In** zooms in
 from 118% while a 28 px blur clears, **Glitch** jumps position horizontally and flickers opacity
-with Hold keyframes like a brief signal glitch, **Mask Reveal** wipes the layer in from the chosen
+with Hold keyframes like a brief signal glitch, the per-glyph presets **Cascade**, **Wave**,
+**Bounce** and **Spin** set Glyph Animation and animate Glyph Progress from 0% to 100% (Cascade
+raises and scales each glyph into place in sequence, Wave sends a vertical sine wave through the
+glyphs and returns to rest, Bounce drops each glyph from below with a bounce, Spin rotates each
+glyph around its centre from −180° to 0°), **Mask Reveal** wipes the layer in from the chosen
 side by animating its Reveal parameter from 0% to 100% (with Reveal Direction set to the side it
 comes from), **Shake** jitters position, **Bounce In** drops and bounces into place, **Pulse**
 scales once and returns, and **Spin In** rotates −180° while fading in. The generated keyframes
 appear in Effect Controls like any other animation and can be edited or removed; **Clear
 Animation** removes every keyframe on the selected layer while keeping its value at the playhead.
 Fade, Slide, Pop, Zoom, Light Sweep, Neon Pulse, Zoom Blur, Glitch, Mask Reveal, Shake, Bounce,
-Pulse and Spin work on any graphic layer; Typewriter, Word Reveal and Tracking In require a text
-layer with text. Mask Reveal's Reveal Direction and layer Blur work in layer space, so they turn
-and scale with the layer; the mask cuts the whole layer (fill, strokes, background and shadow).
+Pulse and Spin work on any graphic layer; Typewriter, Word Reveal, Tracking In and the per-glyph
+presets require a text layer with text. Mask Reveal's Reveal Direction and layer Blur work in
+layer space, so they turn and scale with the layer; the mask cuts the whole layer (fill, strokes,
+background and shadow).
+
+Per-glyph animation is rendered in the text layer's own geometry: every glyph gets a local
+transform around its outline centre or baseline, applied to the fill, strokes, gradient fill,
+background and shadow through the same coverage mask. Whitespace glyphs do not take a stagger
+slot; `glyph_stagger` spreads the start times across the glyphs (with 40% and ten glyphs, the last
+starts at 40% of the progress and every glyph animates over the remaining 60%). At
+`glyph_progress` 100% all transforms are identity, so the text renders exactly as its static
+layout. Underlines and strikethroughs stay static, and per-glyph opacity or colour animation
+beyond Source Text/character styles is not implemented yet; use **Typewriter** / **Word Reveal**
+for opacity-free content reveals or **Mask Reveal** for a wipe over the whole layer.
 
 Every preset has a default duration (0.5–1.5 s); the UI and commands accept **Duration** (seconds),
 **Delay** (seconds from the clip start for start-placed presets, or before the clip end for

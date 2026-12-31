@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::graphic::{
-    LayerContent, LayerSpec, LinearGradient, RevealDirection, RevealMask, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer,
+    GlyphAnim, GlyphAnimMode, LayerContent, LayerSpec, LinearGradient, RevealDirection, RevealMask, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer,
 };
 use filmcraft_project::graphic_design::{GraphicMeta, PinNode, remap_time, resolve_pins, roll_offset};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_text::raster::{Xform, apply, fill_into, xform_scale};
-use filmcraft_text::{Align, Caps, Layout, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, layout_rich, mask, render};
+use filmcraft_text::{Align, Caps, Glyph, Layout, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, layout_rich, mask, render};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
@@ -99,6 +99,117 @@ pub fn text_runs(t: &TextProps, base: &TextStyle) -> Vec<StyleRun> {
             },
         })
         .collect()
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+fn bounce_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    const N: f32 = 7.5625;
+    const D: f32 = 2.75;
+    if t < 1.0 / D {
+        N * t * t
+    } else if t < 2.0 / D {
+        let u = t - 1.5 / D;
+        N * u * u + 0.75
+    } else if t < 2.5 / D {
+        let u = t - 2.25 / D;
+        N * u * u + 0.9375
+    } else {
+        let u = t - 2.625 / D;
+        N * u * u + 0.984375
+    }
+}
+
+fn is_identity_xform(m: &Xform) -> bool {
+    (m[0] - 1.0).abs() < 1e-4 && m[1].abs() < 1e-4 && m[2].abs() < 1e-4 && (m[3] - 1.0).abs() < 1e-4 && m[4].abs() < 1e-3 && m[5].abs() < 1e-3
+}
+
+/// Local glyph transforms (glyph-local pixels, origin on the baseline) for a text layer's glyph
+/// animation. Whitespace glyphs are skipped when numbering the animation delay.
+fn glyph_transforms(anim: GlyphAnim, layout: &Layout, text: &TextProps) -> Vec<Option<Xform>> {
+    let mut out = vec![None; layout.glyphs.len()];
+    if anim.mode == GlyphAnimMode::None || layout.glyphs.is_empty() {
+        return out;
+    }
+    let is_space = |g: &Glyph| text.text.get(g.cluster..).and_then(|s| s.chars().next()).is_some_and(char::is_whitespace);
+    let shape = |g: &Glyph, seq: usize, u: f32| -> Option<Xform> {
+        let transform = match anim.mode {
+            GlyphAnimMode::None => return None,
+            GlyphAnimMode::Wave => {
+                let envelope = (anim.progress * std::f32::consts::PI).sin();
+                if envelope <= 1e-4 {
+                    return None;
+                }
+                let phase = anim.progress * std::f32::consts::TAU - seq as f32 * anim.stagger * std::f32::consts::TAU;
+                [1.0, 0.0, 0.0, 1.0, 0.0, phase.sin() * g.size * 0.18 * envelope]
+            }
+            GlyphAnimMode::Cascade => {
+                let e = ease_out_cubic(u);
+                let scale = 0.85 + 0.15 * e;
+                let dy = (1.0 - e) * g.size * 0.55;
+                let (cx, cy) = render::glyph_center(g);
+                [scale, 0.0, 0.0, scale, cx * (1.0 - scale), cy * (1.0 - scale) + dy]
+            }
+            GlyphAnimMode::Bounce => [1.0, 0.0, 0.0, 1.0, 0.0, (1.0 - bounce_out(u)) * g.size * 0.65],
+            GlyphAnimMode::Spin => {
+                let angle = -(1.0 - ease_out_cubic(u)) * std::f32::consts::PI;
+                if angle.abs() < 1e-4 {
+                    return None;
+                }
+                let (sin, cos) = angle.sin_cos();
+                let (cx, cy) = render::glyph_center(g);
+                [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy]
+            }
+        };
+        (!is_identity_xform(&transform)).then_some(transform)
+    };
+    let count = layout.glyphs.iter().filter(|g| !is_space(g)).count();
+    if anim.mode == GlyphAnimMode::Wave {
+        let mut seq = 0usize;
+        for (i, g) in layout.glyphs.iter().enumerate() {
+            if is_space(g) {
+                continue;
+            }
+            out[i] = shape(g, seq, anim.progress);
+            seq += 1;
+        }
+        return out;
+    }
+    let window = (1.0 - anim.stagger).max(0.05);
+    let mut seq = 0usize;
+    for (i, g) in layout.glyphs.iter().enumerate() {
+        if is_space(g) {
+            continue;
+        }
+        let delay = if count > 1 { anim.stagger * seq as f32 / (count - 1) as f32 } else { 0.0 };
+        let u = ((anim.progress - delay) / window).clamp(0.0, 1.0);
+        out[i] = shape(g, seq, u);
+        seq += 1;
+    }
+    out
+}
+
+fn glyph_motion_state(anim: Option<GlyphAnim>, props: Option<&TextProps>, layout: Option<&Layout>) -> (Option<Vec<Option<Xform>>>, f32) {
+    if let (Some(anim), Some(props), Some(layout)) = (anim, props, layout) {
+        let transforms = glyph_transforms(anim, layout, props);
+        if transforms.iter().any(Option::is_some) {
+            let pad = layout.glyphs.iter().map(|g| g.size).fold(0.0f32, f32::max) * 1.4;
+            return (Some(transforms), pad);
+        }
+    }
+    (None, 0.0)
+}
+
+fn draw_text(layout: &Layout, m: &Xform, out: &mut Mask, origin: (i32, i32), run: Option<u16>, motion: Option<&[Option<Xform>]>) {
+    if let Some(transforms) = motion {
+        render::draw_motion(layout, m, out, origin, run, &|i, _| transforms.get(i).copied().flatten());
+    } else {
+        render::draw_run(layout, m, out, origin, run);
+    }
 }
 
 /// The laid-out text of a text layer (cached by the text engine).
@@ -280,7 +391,16 @@ fn color_groups(color: [f32; 4], overrides: &[Option<[f32; 4]>], used: &[bool], 
 }
 
 /// Solid fill, one mask per distinct colour when text runs carry their own.
-fn paint_solid(px: &mut [f32], cover: &Mask, color: [f32; 4], text: Option<&Layout>, m: &Xform, run_fills: &[Option<[f32; 4]>], origin: (i32, i32)) {
+fn paint_solid(
+    px: &mut [f32],
+    cover: &Mask,
+    color: [f32; 4],
+    text: Option<&Layout>,
+    m: &Xform,
+    run_fills: &[Option<[f32; 4]>],
+    origin_and_motion: ((i32, i32), Option<&[Option<Xform>]>),
+) {
+    let (origin, motion) = origin_and_motion;
     let Some(layout) = text.filter(|_| run_fills.iter().any(Option::is_some)) else {
         over_mask(px, cover, premul_linear(color));
         return;
@@ -288,7 +408,7 @@ fn paint_solid(px: &mut [f32], cover: &Mask, color: [f32; 4], text: Option<&Layo
     for (col, runs) in color_groups(color, run_fills, &used_runs(layout), max_groups(cover)) {
         let mut m_run = Mask::new(cover.w, cover.h);
         for r in runs {
-            render::draw_run(layout, m, &mut m_run, origin, Some(r));
+            draw_text(layout, m, &mut m_run, origin, Some(r), motion);
         }
         over_mask(px, &m_run, premul_linear(col));
     }
@@ -303,6 +423,7 @@ struct StrokeCoverage<'a> {
     origin: (i32, i32),
     scale: f32,
     filled: bool,
+    motion: Option<&'a [Option<Xform>]>,
 }
 
 struct StrokeGroup {
@@ -361,7 +482,7 @@ impl StrokeCoverage<'_> {
             let Some(layout) = self.text else { continue };
             let mut coverage = Mask::new(self.cover.w, self.cover.h);
             for &run in &group.runs {
-                render::draw_run(layout, self.transform, &mut coverage, self.origin, Some(run));
+                draw_text(layout, self.transform, &mut coverage, self.origin, Some(run), self.motion);
             }
             paint(&self.mask(&coverage, &group.style), group.style);
         }
@@ -379,12 +500,13 @@ struct MixedGradient<'a> {
     layout: &'a Layout,
     transform: &'a Xform,
     run_fills: &'a [Option<[f32; 4]>],
+    motion: Option<&'a [Option<Xform>]>,
 }
 
 fn paint_mixed_gradient(input: MixedGradient<'_>) {
-    let MixedGradient { px, cover, grad, bounds, inverse, origin, layout, transform, run_fills } = input;
+    let MixedGradient { px, cover, grad, bounds, inverse, origin, layout, transform, run_fills, motion } = input;
     let mut grad_mask = Mask::new(cover.w, cover.h);
-    render::draw_run(layout, transform, &mut grad_mask, origin, Some(0));
+    draw_text(layout, transform, &mut grad_mask, origin, Some(0), motion);
     let mut solids: Vec<([f32; 4], Vec<u16>)> = Vec::new();
     let used = used_runs(layout);
     let max = max_groups(cover);
@@ -400,14 +522,14 @@ fn paint_mixed_gradient(input: MixedGradient<'_>) {
                 None => {}
             }
         } else {
-            render::draw_run(layout, transform, &mut grad_mask, origin, Some(run));
+            draw_text(layout, transform, &mut grad_mask, origin, Some(run), motion);
         }
     }
     over_linear_gradient(px, &grad_mask, grad, bounds, inverse, origin);
     for (col, runs) in solids {
         let mut m_run = Mask::new(cover.w, cover.h);
         for r in runs {
-            render::draw_run(layout, transform, &mut m_run, origin, Some(r));
+            draw_text(layout, transform, &mut m_run, origin, Some(r), motion);
         }
         over_mask(px, &m_run, premul_linear(col));
     }
@@ -423,6 +545,10 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     let blur_sigma = layer_blur * s;
     let blur_pad = if layer_blur > 0.0 { layer_blur * 2.5 } else { 0.0 };
     let ap = &spec.appearance;
+    let text_props = match &spec.content {
+        LayerContent::Text(t) => Some(t),
+        LayerContent::Shape(_) => None,
+    };
     let text = match &spec.content {
         LayerContent::Text(t) => {
             let l = text_layout(t);
@@ -433,6 +559,7 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         }
         LayerContent::Shape(_) => None,
     };
+    let (glyph_motion, glyph_pad) = glyph_motion_state(spec.glyph_anim, text_props, text.as_deref());
     let lb = match &text {
         Some(l) => l.bounds,
         None => layer_local_bounds(spec),
@@ -457,7 +584,7 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         })
         .fold(0.0f32, f32::max);
     let overhang = text.as_ref().map_or(0.0, |l| l.glyphs.iter().map(|g| g.size).fold(0.0f32, f32::max) * 0.35);
-    let mut bb = bbox_of(m, lb, overhang + stroke_out + 2.0 / s + blur_pad);
+    let mut bb = bbox_of(m, lb, overhang + stroke_out + glyph_pad + 2.0 / s + blur_pad);
     if let Some((_, pad, _)) = ap.background {
         bb = union(bb, bbox_of(m, lb, pad + 1.0 / s + blur_pad));
     }
@@ -483,12 +610,20 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     }
     let mut cover = Mask::new(w, h);
     if let Some(l) = &text {
-        render::draw(l, m, &mut cover, (x0, y0));
+        draw_text(l, m, &mut cover, (x0, y0), None, glyph_motion.as_deref());
     }
     if let Some(p) = &shape {
         fill_into(p, &mut cover, -x0 as f32, -y0 as f32);
     }
-    let stroke_cover = StrokeCoverage { cover: &cover, text: text.as_deref(), transform: m, origin: (x0, y0), scale: s, filled: ap.fill.is_some() };
+    let stroke_cover = StrokeCoverage {
+        cover: &cover,
+        text: text.as_deref(),
+        transform: m,
+        origin: (x0, y0),
+        scale: s,
+        filled: ap.fill.is_some(),
+        motion: glyph_motion.as_deref(),
+    };
     let strokes: Vec<_> = ap.strokes.iter().map(|stroke| stroke_cover.prepare(stroke)).collect();
     let outer = |k: u32| k != 1 && k != 2;
     let bg = ap.background.map(|(c, pad, r)| {
@@ -540,12 +675,13 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
                 layout,
                 transform: m,
                 run_fills: &run_fills,
+                motion: glyph_motion.as_deref(),
             });
         } else {
             over_linear_gradient(&mut px, &cover, grad, lb, &inv, (x0, y0));
         }
     } else if let Some(c) = ap.fill {
-        paint_solid(&mut px, &cover, c, text.as_deref(), m, &run_fills, (x0, y0));
+        paint_solid(&mut px, &cover, c, text.as_deref(), m, &run_fills, ((x0, y0), glyph_motion.as_deref()));
     }
     for stroke in strokes.iter().rev() {
         stroke_cover.visit(stroke, |k| !outer(k), |sm, style| over_mask(&mut px, sm, premul_linear(style.color)));
@@ -563,7 +699,7 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         && reveal.progress < 1.0
         && let Some(inv) = invert_xform(m)
     {
-        let mut pad = stroke_out + blur_pad;
+        let mut pad = stroke_out + blur_pad + glyph_pad;
         if let Some((_, bg_pad, _)) = ap.background {
             pad = pad.max(bg_pad);
         }

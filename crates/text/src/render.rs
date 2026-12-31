@@ -120,6 +120,57 @@ pub fn glyph_path(g: &Glyph, m: &Xform) -> Path {
     p
 }
 
+/// Bounds of a glyph outline in font units (y up), cached per glyph.
+fn outline_bounds(face: FaceId, gid: u32) -> [f32; 4] {
+    static C: OnceLock<Mutex<HashMap<(FaceId, u32), [f32; 4]>>> = OnceLock::new();
+    let c = C.get_or_init(Default::default);
+    if let Some(&b) = c.lock().unwrap_or_else(PoisonError::into_inner).get(&(face, gid)) {
+        return b;
+    }
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut add = |x: f32, y: f32| {
+        b[0] = b[0].min(x);
+        b[1] = b[1].min(y);
+        b[2] = b[2].max(x);
+        b[3] = b[3].max(y);
+    };
+    if let Some(cmds) = outline(face, gid) {
+        for cmd in cmds.iter() {
+            match *cmd {
+                Cmd::M(x, y) | Cmd::L(x, y) => add(x, y),
+                Cmd::Q(cx, cy, x, y) => {
+                    add(cx, cy);
+                    add(x, y);
+                }
+                Cmd::C(cx0, cy0, cx1, cy1, x, y) => {
+                    add(cx0, cy0);
+                    add(cx1, cy1);
+                    add(x, y);
+                }
+                Cmd::Z => {}
+            }
+        }
+    }
+    if b[0] > b[2] || b[1] > b[3] {
+        b = [0.0; 4];
+    }
+    let mut m = c.lock().unwrap_or_else(PoisonError::into_inner);
+    if m.len() > 20_000 {
+        m.clear();
+    }
+    m.insert((face, gid), b);
+    b
+}
+
+/// Centre of a glyph's outline in glyph-local pixels (origin at the pen position on the baseline,
+/// y down), for rotating or scaling a letter around itself.
+pub fn glyph_center(g: &Glyph) -> (f32, f32) {
+    let b = outline_bounds(g.face, g.id);
+    let upm = fonts::face(g.face).units_per_em().max(1.0);
+    let k = g.size / upm;
+    (((b[0] + b[2]) * 0.5 * k), -((b[1] + b[3]) * 0.5 * k))
+}
+
 /// A rasterised glyph: coverage placed with its top-left at `(left, top)` relative to the
 /// pen's whole-pixel position.
 #[derive(Debug)]
@@ -280,6 +331,35 @@ pub fn draw_run(l: &Layout, m: &Xform, out: &mut Mask, origin: (i32, i32), run: 
     } else {
         let p = layout_path_run(l, m, run);
         fill_into(&p, out, -ox as f32, -oy as f32);
+    }
+}
+
+/// Like [`layout_path_run`], with a per-glyph local transform in glyph-local pixels (origin at
+/// the pen position on the baseline, y down). `None` leaves that glyph untransformed.
+pub fn layout_path_motion(l: &Layout, m: &Xform, run: Option<u16>, motion: &dyn Fn(usize, &Glyph) -> Option<Xform>) -> Path {
+    let mut p = Path::new();
+    for (i, g) in l.glyphs.iter().enumerate().filter(|(_, g)| run.is_none_or(|r| g.run == r)) {
+        let base = [1.0, 0.0, 0.0, 1.0, g.x, g.y];
+        let gm = match motion(i, g) {
+            Some(local) => compose(m, &compose(&base, &local)),
+            None => compose(m, &base),
+        };
+        p.extend(&glyph_path(g, &gm));
+    }
+    for (i, u) in l.underlines.iter().enumerate() {
+        if run.is_none_or(|r| l.underline_runs.get(i).copied().unwrap_or(0) == r) {
+            p.extend(&Path::rect(u[0], u[1], u[2], u[3]).transformed(m));
+        }
+    }
+    p
+}
+
+/// Draw a layout with per-glyph local transforms (see [`layout_path_motion`]), limited to `run`
+/// when given.
+pub fn draw_motion(l: &Layout, m: &Xform, out: &mut Mask, origin: (i32, i32), run: Option<u16>, motion: &dyn Fn(usize, &Glyph) -> Option<Xform>) {
+    let p = layout_path_motion(l, m, run, motion);
+    if !p.is_empty() {
+        fill_into(&p, out, -origin.0 as f32, -origin.1 as f32);
     }
 }
 

@@ -168,6 +168,46 @@ pub const PRESETS: &[AnimationPreset] = &[
         default_direction: None,
     },
     AnimationPreset {
+        id: "glyph-cascade",
+        name: "Cascade",
+        description: "Rise and scale each glyph into place in a cascade.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.4,
+        needs_direction: false,
+        text_only: true,
+        default_direction: None,
+    },
+    AnimationPreset {
+        id: "glyph-wave",
+        name: "Wave",
+        description: "Send a travelling wave through the glyphs.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.5,
+        needs_direction: false,
+        text_only: true,
+        default_direction: None,
+    },
+    AnimationPreset {
+        id: "glyph-bounce",
+        name: "Bounce",
+        description: "Bounce each glyph into place from below.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.2,
+        needs_direction: false,
+        text_only: true,
+        default_direction: None,
+    },
+    AnimationPreset {
+        id: "glyph-spin",
+        name: "Spin",
+        description: "Rotate each glyph into place around its centre.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.4,
+        needs_direction: false,
+        text_only: true,
+        default_direction: None,
+    },
+    AnimationPreset {
         id: "mask-reveal",
         name: "Mask Reveal",
         description: "Wipe the layer in from the chosen side with its own reveal mask.",
@@ -628,6 +668,14 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
             );
             push("opacity", opacity.clone(), timed_keys(start, duration, &[(0.0, ParamValue::Float(0.0)), (1.0, opacity)]), true);
         }
+        "glyph-cascade" | "glyph-wave" | "glyph-bounce" | "glyph-spin" => {
+            push(
+                "glyph_progress",
+                ParamValue::Float(100.0),
+                timed_keys(start, duration, &[(0.0, ParamValue::Float(0.0)), (1.0, ParamValue::Float(100.0))]),
+                true,
+            );
+        }
         "glitch" => {
             let amplitude = (frame.0 as f64 * 0.012).max(1.0);
             let pattern = [
@@ -798,6 +846,20 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
                 param.keyframes.clear();
             }
         }
+        if preset.id.starts_with("glyph-") {
+            let choice = match preset.id {
+                "glyph-cascade" => 1,
+                "glyph-wave" => 2,
+                "glyph-bounce" => 3,
+                "glyph-spin" => 4,
+                _ => 0,
+            };
+            for (id, value) in [("glyph_anim", ParamValue::Choice(choice)), ("glyph_stagger", ParamValue::Float(40.0))] {
+                let param = param_mut(e, id).ok_or_else(|| bad(cmd, format!("the layer has no `{id}` property")))?;
+                param.value = value;
+                param.keyframes.clear();
+            }
+        }
         if preset.id == "mask-reveal" {
             let choice = match direction {
                 Direction::Left => 0,
@@ -935,6 +997,10 @@ mod tests {
             "neon-pulse",
             "zoom-blur-in",
             "glitch",
+            "glyph-cascade",
+            "glyph-wave",
+            "glyph-bounce",
+            "glyph-spin",
             "mask-reveal",
             "tracking-in",
             "shake",
@@ -1049,6 +1115,26 @@ mod tests {
         assert!(matches!(offset.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(0.5)), ParamValue::Float(v) if (v + 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(1.0)), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn glyph_presets_set_the_mode_and_animate_the_progress() {
+        let mut s = demo("ga-glyph");
+        let clip = text_clip(&mut s, "Hello");
+        let rate = frame_rate(&s);
+        let one = rate.tick_of(((1.0 * rate.as_f64()).round() as i64).max(1));
+        for (preset, mode) in [("glyph-cascade", 1), ("glyph-wave", 2), ("glyph-bounce", 3), ("glyph-spin", 4)] {
+            let applied = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": preset, "duration": 1.0})).unwrap();
+            assert_eq!(applied["properties"]["glyph_progress"], json!(2), "{applied}");
+            let e = layer(&s, clip, 0);
+            assert_eq!(e.params["glyph_anim"].value, ParamValue::Choice(mode), "{preset}");
+            assert_eq!(e.params["glyph_stagger"].value, ParamValue::Float(40.0), "{preset}");
+            assert!(e.params["glyph_stagger"].keyframes.is_empty(), "{preset}: stagger is static");
+            let progress = e.params["glyph_progress"].clone();
+            assert!(matches!(progress.value_at(Tick::ZERO), ParamValue::Float(v) if v.abs() < 1e-6));
+            assert!(matches!(progress.value_at(Tick(one.0 / 2)), ParamValue::Float(v) if (v - 50.0).abs() < 0.01));
+            assert!(matches!(progress.value_at(one), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
+        }
     }
 
     #[test]

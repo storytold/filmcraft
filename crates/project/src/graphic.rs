@@ -26,6 +26,7 @@ pub const STROKE_OPTS: &[&str] = &["Outer", "Center", "Inner"];
 pub const SHAPE_OPTS: &[&str] = &["Rectangle", "Ellipse", "Polygon", "Path"];
 pub const FILL_KIND_OPTS: &[&str] = &["Solid", "Linear Gradient"];
 pub const REVEAL_DIRECTION_OPTS: &[&str] = &["Left", "Right", "Top", "Bottom"];
+pub const GLYPH_ANIM_OPTS: &[&str] = &["None", "Cascade", "Wave", "Bounce", "Spin"];
 
 /// Whether an effect instance is a graphic layer.
 pub fn is_layer_id(id: &str) -> bool {
@@ -157,6 +158,7 @@ fn layer_def(id: &'static str, name: &'static str, mut params: Vec<ParamDef>) ->
 pub(crate) fn layer_defs() -> Vec<EffectDef> {
     const X: &str = "Text";
     const S: &str = "Shape";
+    const G: &str = "Glyph Animation";
     vec![
         layer_def(
             TEXT_LAYER,
@@ -181,6 +183,9 @@ pub(crate) fn layer_defs() -> Vec<EffectDef> {
                 fl("box_width", "Text Box Width", 0.0, (0.0, 100_000.0), (0.0, 3840.0), "", X),
                 fl("box_height", "Text Box Height", 0.0, (0.0, 100_000.0), (0.0, 2160.0), "", X),
                 bo("vertical", "Vertical Text", false, X),
+                chc("glyph_anim", "Glyph Animation", GLYPH_ANIM_OPTS, 0, G),
+                fl("glyph_progress", "Glyph Progress", 100.0, (0.0, 100.0), (0.0, 100.0), "%", G),
+                fl("glyph_stagger", "Glyph Stagger", 40.0, (0.0, 100.0), (0.0, 100.0), "%", G),
             ],
         ),
         layer_def(
@@ -352,6 +357,42 @@ pub struct RevealMask {
     pub direction: RevealDirection,
 }
 
+/// How the glyphs of a text layer animate individually.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlyphAnimMode {
+    #[default]
+    None,
+    /// Each glyph rises and scales into place, one after the other.
+    Cascade,
+    /// A vertical wave travels through the glyphs and returns to rest.
+    Wave,
+    /// Each glyph bounces into place from below, one after the other.
+    Bounce,
+    /// Each glyph rotates into place around its centre, one after the other.
+    Spin,
+}
+
+impl GlyphAnimMode {
+    pub fn from_choice(index: u32) -> Self {
+        match index {
+            1 => GlyphAnimMode::Cascade,
+            2 => GlyphAnimMode::Wave,
+            3 => GlyphAnimMode::Bounce,
+            4 => GlyphAnimMode::Spin,
+            _ => GlyphAnimMode::None,
+        }
+    }
+}
+
+/// Per-glyph animation evaluated on a text layer: `progress` runs 0→1 over the animation, and
+/// `stagger` (0–0.95) is the fraction of that time spread as a delay across the glyphs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphAnim {
+    pub mode: GlyphAnimMode,
+    pub progress: f32,
+    pub stagger: f32,
+}
+
 /// A layer evaluated at one time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerSpec {
@@ -366,6 +407,8 @@ pub struct LayerSpec {
     /// Gaussian blur radius in layer pixels applied to the layer's rendered content.
     pub blur: f32,
     pub reveal: Option<RevealMask>,
+    /// Per-glyph animation of a text layer, when enabled.
+    pub glyph_anim: Option<GlyphAnim>,
     pub transform: LayerTransform,
 }
 
@@ -482,6 +525,12 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
     let reveal_progress = (ff(e, "reveal", t) / 100.0).clamp(0.0, 1.0);
     let reveal =
         (reveal_progress < 1.0).then_some(RevealMask { progress: reveal_progress, direction: RevealDirection::from_choice(ch(e, "reveal_direction", t)) });
+    let glyph_mode = if e.effect == TEXT_LAYER { GlyphAnimMode::from_choice(ch(e, "glyph_anim", t)) } else { GlyphAnimMode::None };
+    let glyph_anim = (glyph_mode != GlyphAnimMode::None).then(|| GlyphAnim {
+        mode: glyph_mode,
+        progress: (ff(e, "glyph_progress", t) / 100.0).clamp(0.0, 1.0),
+        stagger: (ff(e, "glyph_stagger", t) / 100.0).clamp(0.0, 0.95),
+    });
     Some(LayerSpec {
         name: ss(e, "name", t),
         enabled: e.enabled,
@@ -502,6 +551,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
         },
         blur,
         reveal,
+        glyph_anim,
         transform: LayerTransform {
             position,
             anchor: vv(e, "anchor", t),

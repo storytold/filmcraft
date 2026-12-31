@@ -476,6 +476,36 @@ fn layer_blur_softens_pixels_beyond_the_sharp_bounds() {
 }
 
 #[test]
+fn glyph_animation_moves_letters_and_returns_to_rest() {
+    let mut e = new_text_layer("WAVE", Vec2::new(40.0, 110.0), 64.0);
+    let render = |e: &EffectInstance| {
+        let mut img = Image::new(360, 220);
+        render_graphic_layers(std::slice::from_ref(e), Tick::ZERO, (360, 220), &Affine::IDENTITY, &mut img);
+        img
+    };
+    let base = render(&e);
+    for (choice, mode) in [(1, "cascade"), (2, "wave"), (3, "bounce"), (4, "spin")] {
+        set(&mut e, "glyph_anim", ParamValue::Choice(choice));
+        set(&mut e, "glyph_stagger", ParamValue::Float(40.0));
+        set(&mut e, "glyph_progress", ParamValue::Float(100.0));
+        let rest = render(&e);
+        assert_eq!(rest.px, base.px, "{mode} at 100% returns to the static layout");
+        set(&mut e, "glyph_progress", ParamValue::Float(35.0));
+        let mid = render(&e);
+        let changed = base.px.iter().zip(&mid.px).filter(|(a, b)| (*a - *b).abs() > 0.01).count();
+        assert!(changed > 50, "{mode} moves glyphs mid-animation ({changed} pixels changed)");
+    }
+    // Cascade staggers the glyphs: at the same progress the left letter is ahead of the right one.
+    set(&mut e, "glyph_anim", ParamValue::Choice(1));
+    set(&mut e, "glyph_progress", ParamValue::Float(50.0));
+    let mid = render(&e);
+    let bottom_of = |img: &Image, x0: usize, x1: usize| -> Option<usize> { (0..img.h).rfind(|&y| (x0..x1).any(|x| img.get(x, y)[3] > 0.5)) };
+    let left = bottom_of(&mid, 0, 180).expect("left glyphs");
+    let right = bottom_of(&mid, 180, 360).expect("right glyphs");
+    assert!(left < right, "cascade left glyphs settle before right ones: {left} vs {right}");
+}
+
+#[test]
 fn reveal_mask_wipes_a_layer_from_each_side() {
     let mut e = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(120.0, 60.0), vec![]);
     let render = |e: &EffectInstance| {

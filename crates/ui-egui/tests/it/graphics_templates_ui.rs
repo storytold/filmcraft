@@ -160,6 +160,7 @@ fn animated_builtin_templates_apply_from_browse_with_entrance_keyframes() {
         ("builtin:callout-pop", "Callout – Pop", 2, "pop"),
         ("builtin:title-neon", "Title – Neon", 2, "neon"),
         ("builtin:title-blur-backdrop", "Title – Blur Backdrop", 3, "blur"),
+        ("builtin:title-cascade", "Title – Cascade", 3, "cascade"),
     ]
     .into_iter()
     .enumerate()
