@@ -410,6 +410,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-31 | minor | G10: CinemaDNG highlights can be recovered |
 | 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |

@@ -62,6 +62,7 @@ contents). Percent is ready-for-real-work for that codec: depth, profiles, speed
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-31 | minor | CinemaDNG / DNG: clipped highlights can be recovered; the parity score is not re-measured |
 | 2026-12-09 | minor | HEVC: Dolby Vision plays as its base layer and the clip's information names the configuration; profile 5 is refused at import, and a clip that has one shows the unreadable slate and keeps its sound (#5735) |
 | 2026-12-09 | minor | H.264: High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); interlaced, 4:4:4 and lossless are still refused; the parity score is not re-measured |
 | 2026-12-07 | minor | HEVC: Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); the parity score is not re-measured |

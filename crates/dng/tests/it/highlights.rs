@@ -80,3 +80,27 @@ fn recover_leaves_a_saturated_light_its_colour() {
     let p = at(&develop(&bytes, ProcessOptions { highlights: Highlights::Recover, ..Default::default() }), 16);
     assert!(p[0] >= 1.99 && (p[1] - 0.2).abs() < 0.01 && (p[2] - 0.15).abs() < 0.01, "{p:?}");
 }
+
+#[test]
+fn recover_knows_what_the_sensor_clipped_after_an_opcode_lowered_it() {
+    // LinearRaw, a grey of 1.5 times the display white: red and blue hold it, green is clipped
+    let (w, h) = (16, 8);
+    let px: Vec<u16> = (0..w * h).flat_map(|_| [3000u16, 4000, 3000]).collect();
+    // ScalePerRow 0.5 on the three planes of every row
+    let params = [0u32, 0, h as u32, w as u32, 0, 3, 1, 1, h as u32];
+    let mut data: Vec<u8> = params.iter().flat_map(|v| v.to_be_bytes()).collect();
+    data.extend((0..h).flat_map(|_| 0.5f32.to_be_bytes()));
+    let list = filmcraft_dng::opcode::encode(&[(12, 0, data)]).unwrap();
+    let o = Options {
+        width: w,
+        height: h,
+        samples_per_pixel: 3,
+        bits: 12,
+        cfa: None,
+        raw_tags: vec![(tags::WHITE_LEVEL, Value::Short(vec![WHITE as u16; 3])), (tags::OPCODE_LIST_2, Value::Undefined(list))],
+        main_tags: vec![(tags::AS_SHOT_NEUTRAL, Value::rationals(&[0.5, 1.0, 0.5]))],
+        ..Default::default()
+    };
+    let p = at(&develop(&write(&px, &o), ProcessOptions { highlights: Highlights::Recover, apply_opcodes: true, ..Default::default() }), w / 2);
+    assert!(neutral_within_2_percent(p) && (p[1] - 0.75).abs() < 0.01, "{p:?}");
+}

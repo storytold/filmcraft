@@ -230,7 +230,11 @@ fn normalise(raw: &RawImage, p: &Params, rect: Rect, neutral: &V3, planes: usize
 /// level: a grey stays grey for as long as one colour still measures it, and a saturated light
 /// keeps its colour. Where every other colour has a clipped sample too, the result is neutral, at
 /// the highest level any colour could have measured.
-fn rebuild(norm: &[f32], (aw, ah, spp): (usize, usize, usize), cfa: Option<&Pattern>, gain: &[f32]) -> Vec<f32> {
+///
+/// `sensor` marks the samples the sensor clipped where an opcode may have moved them since (empty
+/// otherwise): their clip level is the value they have now.
+fn rebuild(norm: &[f32], (aw, ah, spp): (usize, usize, usize), cfa: Option<&Pattern>, gain: &[f32], sensor: &[bool]) -> Vec<f32> {
+    let marked = |i: usize| sensor.get(i).copied().unwrap_or(false);
     let gain = |c: usize| gain.get(c).copied().unwrap_or(1.0);
     let top = gain(0).max(gain(1)).max(gain(2));
     // a 2 × 2 Bayer pattern has all colours in every 3 × 3; other patterns need a wider look
@@ -241,8 +245,9 @@ fn rebuild(norm: &[f32], (aw, ah, spp): (usize, usize, usize), cfa: Option<&Patt
         for (i, out) in row.iter_mut().enumerate() {
             let (x, s) = (i / spp, i % spp);
             let c = colour(x, y, s);
-            let Some(&v) = norm.get((y * aw + x) * spp + s) else { continue };
-            if v < 1.0 {
+            let here = (y * aw + x) * spp + s;
+            let Some(&v) = norm.get(here) else { continue };
+            if v < 1.0 && !marked(here) {
                 *out = v * gain(c);
                 continue;
             }
@@ -253,11 +258,12 @@ fn rebuild(norm: &[f32], (aw, ah, spp): (usize, usize, usize), cfa: Option<&Patt
                 for nx in x.saturating_sub(near)..=(x + near).min(aw.saturating_sub(1)) {
                     for ns in 0..spp {
                         let k = colour(nx, ny, ns);
-                        let Some(&other) = norm.get((ny * aw + nx) * spp + ns) else { continue };
+                        let there = (ny * aw + nx) * spp + ns;
+                        let Some(&other) = norm.get(there) else { continue };
                         if k == c {
                             continue;
                         }
-                        if other >= 1.0 {
+                        if other >= 1.0 || marked(there) {
                             if let Some(seen) = clipped.get_mut(k) {
                                 *seen = true;
                             }
@@ -269,7 +275,8 @@ fn rebuild(norm: &[f32], (aw, ah, spp): (usize, usize, usize), cfa: Option<&Patt
                 }
             }
             let all = n == 0 || clipped.iter().enumerate().all(|(k, &seen)| k == c || seen);
-            *out = if all { top } else { (sum / n as f32).max(gain(c)) };
+            let level = v.min(1.0);
+            *out = if all { top * level } else { (sum / n as f32).max(gain(c) * level) };
         }
     });
     out
@@ -380,11 +387,13 @@ pub fn develop_with(raw: &RawImage, p: &Params, neutral: &V3, matrix: &M3, o: &P
     let norm = if active(&p.opcodes.list2, preview) {
         // OpcodeList2 works on the linear reference values, before the white balance
         let mut norm = normalise_with(raw, p, active_r, neutral, planes, false)?;
+        // what the sensor clipped, before an opcode moves it
+        let sensor: Vec<bool> = if recover { norm.iter().map(|&v| v >= 1.0).collect() } else { Vec::new() };
         let mut img =
             opcode::Image { data: &mut norm, width: aw, height: ah, planes: spp, max: 1.0, mosaic: p.cfa.is_some(), allow_trim: false, origin: (0, 0) };
         opcode::apply(&p.opcodes.list2, &mut img, preview)?;
         if recover {
-            rebuild(&norm, (aw, ah, spp), p.cfa.as_ref(), &inv)
+            rebuild(&norm, (aw, ah, spp), p.cfa.as_ref(), &inv, &sensor)
         } else {
             for_rows(&mut norm, aw * spp, |y, row| {
                 for (i, v) in row.iter_mut().enumerate() {
@@ -399,7 +408,7 @@ pub fn develop_with(raw: &RawImage, p: &Params, neutral: &V3, matrix: &M3, o: &P
         }
     } else if recover {
         let norm = normalise_with(raw, p, active_r, neutral, planes, false)?;
-        rebuild(&norm, (aw, ah, spp), p.cfa.as_ref(), &inv)
+        rebuild(&norm, (aw, ah, spp), p.cfa.as_ref(), &inv, &[])
     } else {
         normalise(raw, p, active_r, neutral, planes)?
     };
