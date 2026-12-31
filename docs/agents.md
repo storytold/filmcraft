@@ -441,6 +441,10 @@ frames: the warning stays and the exit status is 0. The export result lists the 
 `offline` or `unreadable`), and `[]` when every clip it drew was online; check before exporting with
 `exec media.status` or `exec media.findMissing`.
 
+`markers.goNext`, `markers.goPrev` and `markers.clearCurrent` compare by frame: a marker that
+stands between two frames (from an import, or after a change of frame rate) belongs to the frame
+before it, where the playhead lands.
+
 `markers.exportCsv {path}` exports all markers in the active sequence, including colours hidden
 in the UI and markers outside In/Out, sorted by start then id. The UTF-8 CSV has a header and CRLF
 records; quotes, commas and embedded newlines are escaped. Columns are Sequence, Marker ID, Name,

@@ -3494,9 +3494,11 @@ fn build() -> Vec<CommandSpec> {
             if let Some(v) = crate::source_monitor::route(s, "markers.goNext", p)? {
                 return Ok(v);
             }
-            let t = s.playhead();
+            let rate = s.sequence_rate();
+            let f = rate.frame_at(s.playhead());
             s.active_sequence().ok_or(EngineError::NoSequence)?;
-            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().map(|m| m.start).find(|m| *m > t)) {
+            // by frame: the playhead lands on the frame before a marker that stands between two
+            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().map(|m| m.start).find(|m| rate.frame_at(*m) > f)) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
@@ -3505,9 +3507,11 @@ fn build() -> Vec<CommandSpec> {
             if let Some(v) = crate::source_monitor::route(s, "markers.goPrev", p)? {
                 return Ok(v);
             }
-            let t = s.playhead();
+            let rate = s.sequence_rate();
+            let f = rate.frame_at(s.playhead());
             s.active_sequence().ok_or(EngineError::NoSequence)?;
-            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().map(|m| m.start).find(|m| *m < t)) {
+            // by frame: the playhead lands on the frame before a marker that stands between two
+            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().map(|m| m.start).find(|m| rate.frame_at(*m) < f)) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
@@ -3516,9 +3520,10 @@ fn build() -> Vec<CommandSpec> {
             if let Some(v) = crate::source_monitor::route(s, "markers.clearCurrent", p)? {
                 return Ok(v);
             }
-            let t = s.playhead();
+            let rate = s.sequence_rate();
+            let f = rate.frame_at(s.playhead());
             s.edit_sequence("Clear Marker", |q, _, _| {
-                q.markers.retain(|m| m.start != t);
+                q.markers.retain(|m| rate.frame_at(m.start) != f);
                 Ok(())
             })?;
             Ok(Value::Null)

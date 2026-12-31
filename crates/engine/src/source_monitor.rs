@@ -178,10 +178,12 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             s.execute("project.setMarks", marks)?;
         }
         "markers.goNext" | "markers.goPrev" => {
+            // by frame: the playhead lands on the frame before a marker that stands between two
+            let f = view.rate.frame_at(cursor);
             let time = if id.ends_with("Next") {
-                view.markers.iter().map(|m| m.start).filter(|t| *t > cursor).min()
+                view.markers.iter().map(|m| m.start).filter(|t| view.rate.frame_at(*t) > f).min()
             } else {
-                view.markers.iter().map(|m| m.start).filter(|t| *t < cursor).max()
+                view.markers.iter().map(|m| m.start).filter(|t| view.rate.frame_at(*t) < f).max()
             };
             if let Some(t) = time {
                 s.execute("source.setPlayhead", json!({"time":t.0}))?;
@@ -230,7 +232,8 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                 if id.ends_with("All") {
                     list.clear();
                 } else {
-                    list.retain(|m| m.start != cursor);
+                    let f = view.rate.frame_at(cursor);
+                    list.retain(|m| view.rate.frame_at(m.start) != f);
                 }
                 Ok(())
             })?;
@@ -285,6 +288,33 @@ mod tests {
         s.execute("file.openDemoProject", json!({})).unwrap();
         s.execute("source.open", json!({"item":5})).unwrap();
         s
+    }
+    /// A marker can stand between two frames (an imported one, or a sequence whose frame rate was
+    /// changed). The playhead lands on the frame before it, and that frame is where the marker is.
+    #[test]
+    fn a_marker_between_two_frames_can_be_stepped_past_and_cleared() {
+        for target in ["program", "source"] {
+            let mut s = fixture();
+            s.execute("markers.clearAll", json!({"target":target})).unwrap();
+            let rate = if target == "source" { source_view(&s, ItemId(5)).unwrap().rate } else { s.sequence_rate() };
+            let between = |frame: i64| Tick(rate.tick_of(frame).0 + rate.frame_duration().0 / 2);
+            for frame in [24, 48] {
+                s.execute("markers.add", json!({"target":target,"time":between(frame).0})).unwrap();
+            }
+            let playhead = |s: &Session| if target == "source" { s.state.source_playhead } else { s.playhead() };
+            let put = if target == "source" { "source.setPlayhead" } else { "playhead.set" };
+            s.execute(put, json!({"time":0})).unwrap();
+            for (command, frame) in [("markers.goNext", 24), ("markers.goNext", 48), ("markers.goPrev", 24)] {
+                s.execute(command, json!({"target":target})).unwrap();
+                assert_eq!(playhead(&s), rate.tick_of(frame), "{target}: {command}");
+            }
+            let count = |s: &Session| match target {
+                "source" => source_view(s, ItemId(5)).unwrap().markers.len(),
+                _ => s.active_sequence().unwrap().markers.len(),
+            };
+            s.execute("markers.clearCurrent", json!({"target":target})).unwrap();
+            assert_eq!(count(&s), 1, "{target}: the marker on the playhead's frame goes");
+        }
     }
     #[test]
     fn ranges_snap_and_clamp_without_crossing_or_changing_move_duration() {
