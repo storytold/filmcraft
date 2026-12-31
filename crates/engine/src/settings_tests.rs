@@ -40,6 +40,18 @@ fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
 }
 
 #[test]
+fn bilingual_labels_are_optional_and_round_trip_independently_of_language() {
+    let key = "general.showEnglishLabels";
+    let mut s = Session { prefs: Preferences::from_value(json!({"general":{"interfaceLanguage":"de"}})), ..Session::default() };
+    assert_eq!(s.prefs.to_value()["general"]["showEnglishLabels"], false);
+    set(&mut s, key, json!(true));
+    let restored = Preferences::from_value(s.prefs.to_value());
+    assert_eq!(restored.to_value()["general"]["showEnglishLabels"], true);
+    assert_eq!(restored.general.interface_language, "de");
+    assert!(s.execute("prefs.set", json!({"key": key, "value": "yes"})).is_err());
+}
+
+#[test]
 fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");

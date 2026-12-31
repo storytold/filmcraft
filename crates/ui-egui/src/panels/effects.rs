@@ -60,8 +60,8 @@ impl Row {
         row.open = Some(open);
         row
     }
-    fn display_label(&self) -> std::borrow::Cow<'_, str> {
-        effect_display_label(&self.label, self.translate, self.legacy)
+    fn display_label(&self, show_english: bool) -> std::borrow::Cow<'_, str> {
+        effect_display_label(&self.label, self.translate, self.legacy, show_english)
     }
     fn automation_key(&self) -> String {
         match &self.kind {
@@ -76,13 +76,13 @@ impl Row {
     }
 }
 
-fn effect_display_label(label: &str, translate: bool, legacy: bool) -> std::borrow::Cow<'_, str> {
+fn effect_display_label(label: &str, translate: bool, legacy: bool, show_english: bool) -> std::borrow::Cow<'_, str> {
     let marked = label.ends_with(" (Legacy)");
-    let label = if translate { crate::i18n::t(label) } else { label };
-    if legacy && !marked { std::borrow::Cow::Owned(format!("{label} ({})", crate::i18n::t("Legacy"))) } else { std::borrow::Cow::Borrowed(label) }
+    let label = if translate { crate::i18n::display_name(label, show_english) } else { std::borrow::Cow::Borrowed(label) };
+    if legacy && !marked { std::borrow::Cow::Owned(format!("{label} ({})", crate::i18n::t("Legacy"))) } else { label }
 }
 
-struct TreeRows<'a>(&'a [Row]);
+struct TreeRows<'a>(&'a [Row], bool);
 impl DisplayOrder<RowKind> for TreeRows<'_> {
     fn len(&self) -> usize {
         self.0.len()
@@ -100,7 +100,7 @@ impl DisplayOrder<RowKind> for TreeRows<'_> {
         self.0[at].open.unwrap_or(false)
     }
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        Some(self.0[at].display_label())
+        Some(self.0[at].display_label(self.1))
     }
 }
 impl ItemSource<RowKind> for TreeRows<'_> {}
@@ -347,13 +347,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
 
 fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
     let entries = rows(app, ui.ctx(), filter);
-    let source = TreeRows(&entries);
+    let show_english = app.session.prefs.general.show_english_labels;
+    let source = TreeRows(&entries, show_english);
     let out = List::new(tl!("Effects")).tree(true).automation_key("effects.list").drag_payload(|drag: &ListDrag<RowKind>| payload(&drag.grabbed)).show_items(
         ui,
         &source,
         &mut |_, cx| {
             let row = &entries[cx.at];
-            let mut item = ListRow::new(row.display_label().into_owned()).depth(row.depth).automation_key(row.automation_key());
+            let mut item = ListRow::new(row.display_label(show_english).into_owned()).depth(row.depth).automation_key(row.automation_key());
             if let Some(open) = row.open {
                 item = item.group(open).icon(IconSpec::svg(IconId::new("folder")));
             }
@@ -437,7 +438,7 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .show_items(ui, &source, &mut |_, cx| {
             let preset = &presets[cx.at];
             let texture = textures[cx.at];
-            Tile::new(crate::i18n::t(preset.name).to_string())
+            Tile::new(crate::i18n::display_name(preset.name, app.session.prefs.general.show_english_labels).into_owned())
                 .automation_key(format!("effects.presetGrid.{}", preset.name))
                 .tooltip(crate::i18n::t(preset.description).to_string())
                 .thumb(ThumbAspect::new(16, 9), move |cx, rect| cx.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0))
@@ -460,7 +461,7 @@ fn matches_effect(d: &filmcraft_project::EffectDef, filter: &str) -> bool {
     let source_label = if legacy && !d.name.ends_with(" (Legacy)") { format!("{} (Legacy)", d.name) } else { d.name.to_string() };
     crate::i18n::matches_query(d.name, filter)
         || crate::i18n::matches_query(&source_label, filter)
-        || crate::i18n::matches_query(&effect_display_label(d.name, true, legacy), filter)
+        || crate::i18n::matches_query(&effect_display_label(d.name, true, legacy, false), filter)
         || filmcraft_project::search_aliases(d).iter().any(|alias| crate::i18n::matches_query(alias, filter))
 }
 
@@ -639,6 +640,9 @@ mod tests {
         crate::i18n::set_lang(&ctx, fr);
         assert_eq!(crate::i18n::t("Channel Mix"), "Mixage des canaux", "sanity check: Channel Mix is a French catalog key");
         assert_eq!(crate::i18n::t("Clone"), "Cloner", "sanity check: Clone is a French catalog key");
+        assert_eq!(effect_display_label("Clone", true, false, true), "Cloner (Clone)");
+        assert_eq!(effect_display_label("Clone", false, false, true), "Clone", "user presets keep their names");
+        assert_eq!(effect_display_label("Unlisted XYZ", true, false, true), "Unlisted XYZ", "no duplicate on fallback");
 
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 600.0));

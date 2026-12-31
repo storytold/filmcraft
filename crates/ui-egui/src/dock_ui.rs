@@ -57,6 +57,7 @@ pub(crate) struct FilmSpecs {
     bin_titles: Vec<(u32, String)>,
     /// The code of the language the titles are in: the dock reads the specs again when it changes.
     language: String,
+    show_english_labels: bool,
 }
 
 impl PanelSpecs<PanelKind> for FilmSpecs {
@@ -65,7 +66,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         let title = match (panel, &self.timeline_title) {
             (PanelKind::Timeline, Some(title)) => title.clone(),
             (PanelKind::Bin(n), _) if let Some(title) = bin_title(*n) => title,
-            _ => crate::i18n::I18N.t(crate::i18n::lang(), panel.title()).to_string(),
+            _ => crate::i18n::display_name(panel.title(), self.show_english_labels).into_owned(),
         };
         // The video viewers float as document windows, say on a second display; the other panels
         // are tool windows.
@@ -329,8 +330,12 @@ impl FilmcraftApp {
             self.dock_specs.edit(|specs| specs.bin_titles = bin_titles);
         }
         let language = crate::i18n::code(crate::i18n::lang());
-        if self.dock_specs.language != language {
-            self.dock_specs.edit(|specs| specs.language = language.to_owned());
+        let show_english = self.session.prefs.general.show_english_labels;
+        if self.dock_specs.language != language || self.dock_specs.show_english_labels != show_english {
+            self.dock_specs.edit(|specs| {
+                specs.language = language.to_owned();
+                specs.show_english_labels = show_english;
+            });
         }
         // A bin panel whose bin is gone closes.
 
