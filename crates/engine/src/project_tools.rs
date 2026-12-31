@@ -534,22 +534,46 @@ enum Hit {
 
 fn timeline_hits(s: &Session, f: &FindState) -> Vec<Hit> {
     let Some(q) = s.active_sequence() else { return Vec::new() };
-    let test = |text: &str| {
-        f.query.rows.iter().filter(|r| !r.text.is_empty()).fold(f.query.match_all, |acc, r| {
-            let (h, n) = if f.query.case_sensitive { (text.to_string(), r.text.clone()) } else { (text.to_lowercase(), r.text.to_lowercase()) };
-            let ok = match r.op {
-                FindOp::Contains => h.contains(&n),
-                FindOp::Matches => h == n,
-                FindOp::BeginsWith => h.starts_with(&n),
-                FindOp::EndsWith => h.ends_with(&n),
-                FindOp::DoesNotContain => !h.contains(&n),
-            };
-            if f.query.match_all { acc && ok } else { acc || ok }
-        })
-    };
     if f.query.is_empty() {
         return Vec::new();
     }
+    // A file name can be decomposed on disk while the keyboard enters composed
+    // syllables. Keep accent distinctions and fold each query once for the whole search.
+    let folder = craft::i18n::Folder::new("und").keep_accents();
+    let fold = |text: &str| (!f.query.case_sensitive).then(|| folder.fold(text));
+    let rows: Vec<_> = f.query.rows.iter().filter(|r| !r.text.is_empty()).map(|r| (r, fold(&r.text))).collect();
+    let test = |text: &str| {
+        let folded = fold(text);
+        let mut results = rows.iter().map(|(row, needle)| {
+            if let (Some(h), Some(n)) = (&folded, needle) {
+                // A format character alone can fold to nothing. It must not match every clip.
+                if n.as_str().is_empty() {
+                    return false;
+                }
+                // A byte prefix could stop in the middle of an accented letter or Hangul syllable.
+                match row.op {
+                    FindOp::Contains => h.find(n).is_some(),
+                    FindOp::DoesNotContain => h.find(n).is_none(),
+                    FindOp::Matches => h.as_str() == n.as_str(),
+                    FindOp::BeginsWith => h.find(n).is_some_and(|m| m.start == 0),
+                    FindOp::EndsWith => h.as_str().strip_suffix(n.as_str()).is_some_and(|prefix| {
+                        // Search only the suffix so overlapping matches (aaa ending in aa) count.
+                        let span = h.source_range(prefix.len()..h.as_str().len());
+                        text.get(span).is_some_and(|tail| folder.fold(tail).find(n).is_some())
+                    }),
+                }
+            } else {
+                match row.op {
+                    FindOp::Contains => text.contains(&row.text),
+                    FindOp::DoesNotContain => !text.contains(&row.text),
+                    FindOp::Matches => text == row.text,
+                    FindOp::BeginsWith => text.starts_with(&row.text),
+                    FindOp::EndsWith => text.ends_with(&row.text),
+                }
+            }
+        });
+        if f.query.match_all { results.all(|ok| ok) } else { results.any(|ok| ok) }
+    };
     let mut hits = Vec::new();
     if f.within != "markers" {
         for t in q.all_tracks() {
