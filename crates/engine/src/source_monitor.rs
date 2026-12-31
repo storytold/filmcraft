@@ -233,7 +233,8 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                     list.clear();
                 } else {
                     let f = view.rate.frame_at(cursor);
-                    list.retain(|m| view.rate.frame_at(m.start) != f);
+                    // only what the view shows: a subclip leaves its parent's markers outside its range alone
+                    list.retain(|m| view.rate.frame_at(m.start) != f || view.markers.iter().all(|shown| shown.id != m.id));
                 }
                 Ok(())
             })?;
@@ -315,6 +316,20 @@ mod tests {
             s.execute("markers.clearCurrent", json!({"target":target})).unwrap();
             assert_eq!(count(&s), 1, "{target}: the marker on the playhead's frame goes");
         }
+    }
+    #[test]
+    fn clearing_in_a_subclip_leaves_the_parent_marker_before_its_start() {
+        let mut s = fixture();
+        s.execute("markers.clearAll", json!({"target":"source"})).unwrap();
+        let rate = source_view(&s, ItemId(5)).unwrap().rate;
+        let after = |quarters: i64| Tick(rate.tick_of(24).0 + rate.frame_duration().0 * quarters / 4);
+        s.execute("markers.add", json!({"target":"source","time":after(1).0})).unwrap();
+        let made = s.execute("clip.makeSubclip", json!({"item":5,"start":after(2).0,"end":rate.tick_of(72).0})).unwrap();
+        let subclip = made["item"].as_u64().unwrap();
+        s.execute("source.open", json!({"item":subclip})).unwrap();
+        assert!(source_view(&s, ItemId(subclip)).unwrap().markers.is_empty(), "the marker is outside the subclip");
+        s.execute("markers.clearCurrent", json!({"target":"source"})).unwrap();
+        assert_eq!(source_view(&s, ItemId(5)).unwrap().markers.len(), 1, "the parent keeps it");
     }
     #[test]
     fn ranges_snap_and_clamp_without_crossing_or_changing_move_duration() {
