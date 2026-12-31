@@ -152,6 +152,55 @@ fn obs_remuxed_mp4_plays_back_to_back() {
     }
 }
 
+/// NVIDIA desktop recordings can timestamp AAC packets almost a whole frame late, then
+/// return to the continuous clock. These are timing fluctuations, not missing access units.
+#[test]
+fn mp4_aac_subframe_capture_jitter_plays_back_to_back() {
+    let rate = 48_000;
+    let (asc, units) = aac(rate);
+    let want = continuous(&asc, rate, &units);
+    let bytes = mp4_with_capture_timestamps(&asc, rate, &units, false);
+    let src = Mp4Source::open("capture-jitter.mp4", bytes.clone()).unwrap();
+    let frames = units.len().saturating_sub(1) * 1024;
+    assert_eq!(mismatches(&played(&src, rate, frames), &want, 0).0, 0);
+    let src = Mp4Source::open("capture-jitter.mp4", bytes).unwrap();
+    for start in [18_000usize, 7_000] {
+        let got = src.audio(start as i64, 4_800, rate).unwrap().channels;
+        let at: Vec<Vec<f32>> = want.iter().map(|c| c[start..start + 4_800].to_vec()).collect();
+        assert_eq!(mismatches(&got, &at, 0).0, 0, "seek to {start}");
+    }
+}
+
+/// Widening the jitter tolerance must not absorb a missing complete AAC access unit.
+#[test]
+fn mp4_aac_a_missing_complete_frame_stays_silent() {
+    let rate = 48_000;
+    let (asc, units) = aac(rate);
+    let want = continuous(&asc, rate, &units);
+    let src = Mp4Source::open("missing-frame.mp4", mp4_with_capture_timestamps(&asc, rate, &units, true)).unwrap();
+    let gap_at = 20 * 1024;
+    let got = played(&src, rate, units.len().saturating_sub(1) * 1024 + 1024);
+    let before: Vec<Vec<f32>> = got.iter().map(|c| c[..gap_at].to_vec()).collect();
+    assert_eq!(mismatches(&before, &want, 0).0, 0);
+    assert!(got.iter().all(|c| c[gap_at..gap_at + 1024].iter().all(|x| *x == 0.0)));
+    let after: Vec<Vec<f32>> = got.iter().map(|c| c[gap_at + 1024..].to_vec()).collect();
+    let rest: Vec<Vec<f32>> = want.iter().map(|c| c[gap_at..].to_vec()).collect();
+    assert_eq!(mismatches(&after, &rest, 0).0, 0);
+}
+
+fn mp4_with_capture_timestamps(asc: &[u8], rate: u32, units: &[Vec<u8>], gap: bool) -> Arc<[u8]> {
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+    let t = w.add_track(TrackConfig::new(SampleEntry::aac(asc.to_vec(), 2, rate), rate)).unwrap();
+    let at = |k: usize| {
+        let jitter = if gap { 0 } else { [0, 410, 452, 406, 408, 900, 954, 407][k % 8] };
+        k * 1024 + jitter + if gap && k >= 20 { 1024 } else { 0 }
+    };
+    for (k, u) in units.iter().enumerate() {
+        w.write_sample(t, WriteSample { data: u, duration: (at(k + 1) - at(k)) as u32, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
 #[test]
 fn a_real_gap_stays_where_the_timestamps_put_it() {
     let rate = 48_000;

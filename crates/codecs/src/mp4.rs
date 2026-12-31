@@ -130,7 +130,8 @@ fn held_end(t: &filmcraft_isobmff::Track, held: usize, offset: i64) -> Option<Ti
 /// Audio packet start positions in source sample frames at `rate`: the running total of the sample
 /// durations, except that packets which all decode to the same length (AAC, MPEG audio, AC-3,
 /// E-AC-3) run on from one another, resynchronising to the total only across gaps of more than half
-/// a packet.
+/// a packet. AAC packets stamped further off than that also run on when the stamps soon return (see
+/// [`capture_jitter`]).
 /// A remux from Matroska (OBS's) carries the millisecond rounding of its timestamps into the
 /// durations: 1008, 1008, 1056… for 1024-sample AAC frames at 48 kHz (see
 /// [`crate::audio::contiguous_starts`]).
@@ -159,8 +160,79 @@ fn audio_starts(file: &Mp4File, bytes: &crate::Src, ti: usize, rate: u32) -> Vec
     let Some(frame) = frame else { return stamps };
     // samples per track timescale unit, rounded up: how coarse the running total is
     let unit = i64::try_from((i128::from(rate) + ts - 1) / ts).unwrap_or(i64::MAX);
-    let packets = stamps.iter().map(|&stamp| PacketTime { stamp, stamped: true, samples: Some(frame) });
-    contiguous_starts(packets, (frame / 2).max(unit.saturating_mul(2).saturating_add(1)))
+    let tolerance = (frame / 2).max(unit.saturating_mul(2).saturating_add(1));
+    let jitter = match t.entries.first().map(|e| &e.codec) {
+        Some(CodecConfig::Aac(_)) => capture_jitter(&stamps, frame, tolerance),
+        _ => vec![false; stamps.len()],
+    };
+    let packets = stamps.iter().zip(jitter).map(|(&stamp, jitter)| PacketTime { stamp, stamped: !jitter, samples: Some(frame) });
+    contiguous_starts(packets, tolerance)
+}
+
+/// How many packets a capture's timestamps may stay off the continuous clock (see [`capture_jitter`]).
+const CAPTURE_JITTER_PACKETS: usize = 16;
+
+/// Which packets of `frame` samples carry a timestamp to ignore: one more than `tolerance` but less
+/// than a whole packet off the continuous clock, when a stamp within the next
+/// [`CAPTURE_JITTER_PACKETS`] is back on it. NVIDIA's desktop recordings stamp some AAC packets up to
+/// 954 samples late and then catch up, with no audio missing. A shift that stays (an edit, damage) and
+/// a missing whole packet are not jitter.
+fn capture_jitter(stamps: &[i64], frame: i64, tolerance: i64) -> Vec<bool> {
+    let near = |a: i64, b: i64, limit: i64| a.abs_diff(b) <= limit.max(0).unsigned_abs();
+    let mut next: Option<i64> = None;
+    stamps
+        .iter()
+        .enumerate()
+        .map(|(i, &stamp)| {
+            let on_clock = next.is_some_and(|n| near(n, stamp, tolerance));
+            let jitter = !on_clock
+                && next.is_some_and(|n| {
+                    near(n, stamp, frame.saturating_sub(1))
+                        && stamps
+                            .iter()
+                            .skip(i + 1)
+                            .take(CAPTURE_JITTER_PACKETS)
+                            .zip(1i64..)
+                            .any(|(&later, k)| frame.checked_mul(k).and_then(|d| n.checked_add(d)).is_some_and(|clock| near(clock, later, tolerance)))
+                });
+            let start = next.filter(|_| on_clock || jitter).unwrap_or(stamp);
+            next = start.checked_add(frame);
+            jitter
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod capture_jitter_tests {
+    use super::{CAPTURE_JITTER_PACKETS, capture_jitter};
+
+    /// Stamps of 60 packets of 1024 samples, those in `off` shifted by `by`.
+    fn stamps(off: std::ops::Range<usize>, by: i64) -> Vec<i64> {
+        (0..60).map(|k| k as i64 * 1024 + if off.contains(&k) { by } else { 0 }).collect()
+    }
+
+    fn ignored(stamps: &[i64]) -> Vec<usize> {
+        capture_jitter(stamps, 1024, 512).iter().enumerate().filter_map(|(k, &j)| j.then_some(k)).collect()
+    }
+
+    #[test]
+    fn stamps_that_return_to_the_clock_are_ignored() {
+        for by in [-900, 513, 954, 1023] {
+            assert_eq!(ignored(&stamps(20..27, by)), (20..27).collect::<Vec<_>>(), "{by}");
+        }
+        assert_eq!(ignored(&stamps(20..20 + CAPTURE_JITTER_PACKETS, 700)).len(), CAPTURE_JITTER_PACKETS);
+    }
+
+    #[test]
+    fn shifts_that_stay_and_whole_packets_are_kept() {
+        assert!(ignored(&stamps(20..60, 700)).is_empty());
+        assert!(ignored(&stamps(20..60, 1024)).is_empty());
+        assert!(ignored(&stamps(20..21, 1024)).is_empty());
+        assert!(ignored(&stamps(20..27, 512)).is_empty());
+        assert!(ignored(&[0, 1024, 1424]).is_empty());
+        assert!(ignored(&[i64::MAX, i64::MIN, 0, i64::MAX]).is_empty());
+        assert!(ignored(&[]).is_empty());
+    }
 }
 
 /// Return source-rate buffer indices overlapped by a failed packet's concealment span.
