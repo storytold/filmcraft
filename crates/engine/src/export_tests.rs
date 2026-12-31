@@ -496,7 +496,9 @@ fn num(v: &Value) -> f64 {
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    // Skip macOS AppleDouble metadata sidecars (created on FAT/exFAT volumes), not exported stills.
+    let mut v: Vec<String> =
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|name| !name.starts_with("._")).collect();
     v.sort();
     v
 }

@@ -21,7 +21,7 @@ fn sources() -> Vec<(String, String)> {
                 }
                 continue;
             }
-            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" || name == "media_test_util.rs" {
+            if !name.ends_with(".rs") || name.starts_with("._") || name.ends_with("_tests.rs") || name == "tests.rs" || name == "media_test_util.rs" {
                 continue;
             }
             out.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
