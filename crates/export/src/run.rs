@@ -144,9 +144,15 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let batch = rayon::current_num_threads().clamp(2, 16) as i64;
+    // the sound of an audio-only export
+    let mut heard = None;
     let (bytes, nframes) = match settings.format {
-        Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
-        Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
+        Format::Aac | Format::Mp3 => {
+            let export = if settings.format == Format::Aac { aac_out::export } else { mp3_out::export };
+            let (bytes, frames, peak) = export(project, seq, settings, range, sources, progress)?;
+            heard = Some(peak);
+            (bytes, frames)
+        }
         Format::Wav | Format::Aiff | Format::Flac => {
             let mut a = audio_out::AudioOut::new(project.clone(), seq, settings, range)?;
             let (ch, sr, fmt) = (a.channels as u16, a.sr, settings.audio.sample_format());
@@ -206,6 +212,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     out.seek(SeekFrom::End(0)).map_err(io)?;
                 }
             }
+            heard = Some(a.peak);
             let n = out.finish(settings)?;
             if settings.part_of_batch {
                 progress.done.store(1, Ordering::Relaxed);
@@ -299,5 +306,6 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
     // still, the name `file.import` and `probe --image-sequence` take for the sequence (#4009)
     let path = if settings.format.is_image_sequence() && nframes > 0 { pcm::image_sequence_path(&settings.path, 0, nframes) } else { settings.path.clone() };
-    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), ..Default::default() })
+    let warnings = heard.and_then(|peak| peak.warning(settings, project, seq)).into_iter().collect();
+    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), warnings, ..Default::default() })
 }

@@ -718,6 +718,8 @@ impl Exporter {
         note_stage(Stage::Finish, finishing.elapsed());
         let secs = self.t0.elapsed().as_secs_f64();
         let nframes = self.frames();
+        let over = self.audio.as_ref().and_then(|a| a.peak.warning(&self.settings, &self.project, self.seq));
+        self.warnings.extend(over);
         if !self.settings.part_of_batch {
             progress.finished.store(true, Ordering::Relaxed);
             // The status says which encoder wrote the file: a hardware encoder that declined leaves the

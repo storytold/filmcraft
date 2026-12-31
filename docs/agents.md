@@ -250,6 +250,9 @@ progress and stop it:
   add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
   `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
+- A finished export whose sound goes over 0 dB says so in `result.warnings`, with the highest level, the number of
+  places (stretches a second or more apart) and the first timecode. Whole-number PCM and FLAC cut the peaks off.
+  The level is not changed.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).
