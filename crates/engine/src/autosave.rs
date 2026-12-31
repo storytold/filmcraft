@@ -1148,11 +1148,16 @@ fn full_volume_retries_slow_down_without_hiding_a_different_error() {
 /// connected. Whether the folder exists does not tell: a recording or a render can have made it again. With earlier
 /// auto-saves there, new ones go on beside them, so renaming or deleting only the project file does not stop them.
 pub(crate) fn check_project_folder(dir: &Path, project: Option<&str>, name: &str) -> io::Result<()> {
-    // The project's path can be relative while a chosen auto-save folder is absolute.
-    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let Some(project) = project.map(|p| absolute(Path::new(p))) else { return Ok(()) };
-    let home = project.parent().filter(|home| !home.as_os_str().is_empty());
-    let in_home = home.is_some_and(|home| absolute(dir).starts_with(home));
+    // The project's path can be relative, or go through a link, while a chosen auto-save folder does not.
+    let real = |p: &Path| {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let there = p.ancestors().find_map(|a| Some(fs::canonicalize(a).ok()?.join(p.strip_prefix(a).ok()?)));
+        there.unwrap_or(p)
+    };
+    let Some(project) = project.map(Path::new) else { return Ok(()) };
+    let file = real(project);
+    let home = file.parent().filter(|home| !home.as_os_str().is_empty());
+    let in_home = home.is_some_and(|home| real(dir).starts_with(home));
     if in_home && !project.exists() && names::list_auto_saves(dir, name).is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("the project file {} is not there", project.display())));
     }
@@ -1619,6 +1624,18 @@ mod worker_failure_tests {
     fn a_chosen_folder_in_the_missing_folder_of_a_relative_project_path_is_refused() {
         let versions = std::path::absolute("no-such-film/versions").unwrap();
         assert!(check_project_folder(&versions, Some("no-such-film/cut.fcproj"), "cut").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_folder_in_the_missing_folder_of_a_project_opened_through_a_link_is_refused() {
+        let (mut s, dir) = session("folder-away-link", |_| 0);
+        let films = dir.join("films");
+        fs::create_dir(&films).unwrap();
+        std::os::unix::fs::symlink(&films, dir.join("link")).unwrap();
+        assert!(check_project_folder(&films.join("film/versions"), dir.join("link/film/cut.fcproj").to_str(), "cut").is_err());
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

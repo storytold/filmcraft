@@ -394,8 +394,9 @@ like Premiere's:
 At each interval, if the project changed since the last auto-save, a copy is written to the
 `Auto-Save` folder next to the project as `<name>-YYYY-MM-DD_HH-MM-SS-<unix seconds>.fcproj` (local time, then the real time that orders
 the copies, so a clock change at the end of daylight saving time cannot reorder them). An
-unsaved project uses `<data dir>/Auto-Save/`. When the project file is no longer there and neither is an earlier auto-save of it
-(for example because the folder was moved or renamed), the auto-save fails with a message and makes no folder there.
+unsaved project uses `<data dir>/Auto-Save/`. When the auto-save folder is in the project's folder, and the project file is no longer
+there and neither is an earlier auto-save of it (for example because the folder was moved or renamed), the auto-save fails with a message
+and makes no folder there.
 After each write the oldest copies beyond the limit are
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
