@@ -233,6 +233,34 @@ fn changing_hardware_recovers_wall_clock_playback_without_rewinding() {
     app.stop();
 }
 
+#[test]
+fn ripple_playhead_follows_the_picture_on_the_next_audio_tick() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.execute("timeline.setTrack", json!({"track": "A2", "syncLock": false})).unwrap();
+    session.prefs.timeline.move_playhead_on_ripple_delete = true;
+    let first = &session.active_sequence().unwrap().video_tracks[0].items[0];
+    let (clip, cut) = (first.id, first.duration);
+    let offset = session.sequence_rate().tick_of(10);
+    session.set_playhead(cut + offset);
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &ctx);
+    let starts = Arc::new(AtomicUsize::new(0));
+    app.audio = Some(Box::new(Device { ready: true, starts: starts.clone(), reading: Some(0) }));
+    app.set_now_for_test(1.0);
+    app.play(1.0);
+    app.end_preroll(1.0);
+    let before = starts.load(Ordering::Relaxed);
+
+    crate::menus::invoke(&mut app, &ctx, "edit.rippleDelete", json!({"clip": clip.0})).unwrap();
+    let mut pass = ctx.run_ui(egui::RawInput::default(), |ui| app.advance_playback(ui.ctx()));
+    pass.textures_delta.clear();
+    assert!(app.playback.playing && app.playback.audio_clock);
+    assert!(starts.load(Ordering::Relaxed) > before, "the old mix was replaced after the cut");
+    assert_eq!(app.session.playhead(), offset, "the previous playback clock must not undo the move");
+    app.stop();
+}
+
 /// #1622: `playhead.set` while playback runs moves the playing playhead, and the clock
 /// continues from the new position — it used to report success and be overwritten by the
 /// next playback tick.

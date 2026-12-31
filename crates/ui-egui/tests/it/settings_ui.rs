@@ -152,6 +152,30 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
 }
 
 #[test]
+fn ripple_playhead_preference_can_be_changed_by_keyboard() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut d = Driver::demo();
+    d.menu("app.settings.timeline");
+    let label = "Move playhead with ripple deletes";
+    let key = "timeline.movePlayheadOnRippleDelete";
+    let checkbox = d.harness.get_by_role_and_label(Role::CheckBox, label);
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::False));
+    checkbox.focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(Role::CheckBox, label).is_focused());
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(3);
+    let checkbox = d.harness.get_by_role_and_label(Role::CheckBox, label);
+    assert!(checkbox.is_focused());
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(d.pref(key), false);
+    d.click("settings.ok");
+    assert_eq!(d.pref(key), true);
+}
+
+#[test]
 fn snap_playhead_and_return_to_beginning() {
     let mut d = Driver::demo();
     // At playback end, return to beginning

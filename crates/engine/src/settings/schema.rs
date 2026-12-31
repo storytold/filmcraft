@@ -609,6 +609,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             Row::Note(
                 "The Ripple Delete shortcut deletes the clip under the playhead on the targeted tracks when nothing is selected. On Windows, assign a shortcut other than Shift+Delete to delete without a selection.",
             ),
+            b("timeline.movePlayheadOnRippleDelete", "Move playhead with ripple deletes", true),
             b("timeline.snapPlayhead", "Snap playhead in Timeline when Snap is enabled", true),
             b("timeline.returnToBeginning", "At playback end, return to beginning when restarting playback", true),
             b("timeline.outOfSyncUnlinked", "Display out of sync indicators for unlinked clips", false),

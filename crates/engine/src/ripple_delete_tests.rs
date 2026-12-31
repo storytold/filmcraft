@@ -24,6 +24,66 @@ fn four_clips(s: &mut Session) -> [(ClipId, ClipId); 4] {
     [0, 1, 2, 3].map(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
 }
 
+#[test]
+fn ripple_playhead_tracks_the_surviving_frame_or_the_join() {
+    let mut s = Session::default();
+    s.prefs.timeline.move_playhead_on_ripple_delete = true;
+    let [_, (second, _), (third, _), (fourth, _)] = four_clips(&mut s);
+    let rate = s.sequence_rate();
+    let before = s.project.clone();
+    // A linked 48-frame picture/sound pair removes just 48 frames.
+    for (from, to) in [(25, 25), (48, 48), (73, 48), (96, 48), (112, 64)] {
+        s.set_playhead(rate.tick_of(from));
+        s.execute("timeline.select", json!({"clips": [second.0]})).unwrap();
+        s.execute("edit.rippleDelete", json!({})).unwrap();
+        assert_eq!(s.playhead(), rate.tick_of(to), "from frame {from}");
+        assert_eq!(s.undo().as_deref(), Some("Ripple Delete"));
+        assert_eq!(*s.project, *before);
+    }
+    s.execute("sequence.selectionFollowsPlayhead", json!({"on": true})).unwrap();
+    s.set_playhead(rate.tick_of(167));
+    s.execute("timeline.delete", json!({"clips": [second.0, third.0], "ripple": true})).unwrap();
+    assert_eq!(s.playhead() - range(&s, fourth).0, rate.tick_of(23), "same frame of the surviving clip");
+    assert!(s.state.selection.is_empty(), "a held Delete should not select another clip");
+}
+
+#[test]
+fn ripple_playhead_counts_only_removed_time_before_it() {
+    let mut s = Session::default();
+    s.prefs.timeline.move_playhead_on_ripple_delete = true;
+    let [(first, _), _, (third, _), _] = four_clips(&mut s);
+    let rate = s.sequence_rate();
+    // Work in the original coordinates even when the selection is out of order.
+    for (from, to) in [(12, 0), (74, 26), (104, 48), (168, 72)] {
+        s.set_playhead(rate.tick_of(from));
+        s.execute("edit.rippleDelete", json!({"clips": [third.0, first.0]})).unwrap();
+        assert_eq!(s.playhead(), rate.tick_of(to), "from frame {from}");
+        s.undo();
+    }
+}
+
+#[test]
+fn ripple_playhead_ignores_failed_deletes_plain_clear_and_opt_out() {
+    let mut s = Session::default();
+    s.prefs.timeline.move_playhead_on_ripple_delete = true;
+    let [_, (second, _), (third, _), _] = four_clips(&mut s);
+    let rate = s.sequence_rate();
+    let original = rate.tick_of(120);
+    s.set_playhead(original);
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    assert!(s.execute("edit.rippleDelete", json!({"clip": second.0})).is_err(), "sync-locked sound blocks the cut");
+    assert_eq!(s.playhead(), original);
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    s.execute("edit.clear", json!({"clip": second.0})).unwrap();
+    assert_eq!(s.playhead(), original);
+    assert_eq!(range(&s, third).0, rate.tick_of(96));
+    s.undo();
+    s.execute("prefs.set", json!({"key": "timeline.movePlayheadOnRippleDelete", "value": false})).unwrap();
+    s.execute("edit.rippleDelete", json!({"clip": second.0})).unwrap();
+    assert_eq!(s.playhead(), original);
+    assert_eq!(range(&s, third).0, rate.tick_of(48));
+}
+
 /// Move one sound edge alone, as a split edit does (Linked Selection off for the trim).
 fn trim_sound(s: &mut Session, sound: ClipId, edge: &str, frames: i64) {
     s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
@@ -38,12 +98,14 @@ fn trim_sound(s: &mut Session, sound: ClipId, edge: &str, frames: i64) {
 #[test]
 fn ripple_delete_of_a_j_cut_clip_closes_one_gap() {
     let mut s = Session::default();
+    s.prefs.timeline.move_playhead_on_ripple_delete = true;
     let [(_, sound1), (picture2, sound2), (picture3, sound3), (picture4, sound4)] = four_clips(&mut s);
     let f = |n: i64| s.sequence_rate().tick_of(n);
     let (f36, f48, f72, f96, f120, f144) = (f(36), f(48), f(72), f(96), f(120), f(144));
     trim_sound(&mut s, sound1, "out", -12);
     trim_sound(&mut s, sound2, "in", -12);
     assert_eq!((range(&s, picture2).0, range(&s, sound2).0), (f48, f36), "the sound leads by 12 frames");
+    s.set_playhead(f120);
     s.state.ripple_sequence_markers = true;
     let marker = s.execute("markers.add", json!({"time": f120.0, "name": "Later"})).unwrap()["marker"].clone();
     let before = s.project.clone();
@@ -59,6 +121,7 @@ fn ripple_delete_of_a_j_cut_clip_closes_one_gap() {
     assert_eq!(q.duration(), f144);
     let at = q.markers.iter().find(|m| json!(m.id.0) == marker).map(|m| m.start);
     assert_eq!(at, Some(f72), "a later marker moves up once, by the same amount");
+    assert_eq!(s.playhead(), f72, "the 12 frames still covered by picture were not removed");
     let after = s.project.clone();
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(*s.project, *before, "one undo step restores it");

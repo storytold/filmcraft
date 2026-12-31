@@ -46,6 +46,15 @@ which follows the [DaVinci Resolve 21.1 Reference Manual, chapter 43, pp. 909–
 Other panels keep their own shortcuts. Undo restores the clips and their positions.
 On keyboards that use the function row for system controls, you may need Fn for F9 and F10.
 
+**Edit → Preferences → Timeline → Move playhead with ripple deletes** keeps
+the same frame under the playhead when possible. A playhead before the
+deleted clip or gap stays put. Inside it, the playhead lands at the join.
+After it, the playhead moves back by the duration removed. For separate
+cuts, only the time closed before the playhead counts.
+
+This option is off by default, so the playhead normally keeps its timeline
+position. The preference key is `timeline.movePlayheadOnRippleDelete`.
+
 ## Keyboard-only commands (M3.12)
 
 Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_engine::keyboard`
