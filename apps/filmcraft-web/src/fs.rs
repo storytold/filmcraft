@@ -446,6 +446,21 @@ impl Services for WebServices {
         Some(Self::entry_reader(path))
     }
 
+    fn picked_media(&self) -> Vec<String> {
+        // Only browser picks are candidates. Saved projects and generated files can also
+        // live in the table and must not stand in for a missing clip.
+        FS.with(|fs| {
+            fs.borrow()
+                .entries
+                .iter()
+                .filter(|(path, entry)| {
+                    matches!(entry, Entry::Blob { .. }) && matches!(filmcraft_engine::media_browser::kind_of(path), Some("video" | "audio" | "image"))
+                })
+                .map(|(path, _)| path.clone())
+                .collect()
+        })
+    }
+
     fn export_in_memory(&self) -> bool {
         true
     }

@@ -163,6 +163,57 @@ fn xml(pathurl: &str) -> String {
     )
 }
 
+/// The virtual host can offer already picked files, without granting a folder search.
+struct Picked(Vec<String>);
+
+impl Services for Picked {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+    fn picked_media(&self) -> Vec<String> {
+        self.0.clone()
+    }
+}
+
+#[test]
+fn interchange_matches_picked_media_by_decoded_name_then_unique_stem() {
+    let root = tmp_dir("picked-media");
+    let doc = root.join("cut.xml");
+    let shot = root.join("Clip A.mov");
+    let other = root.join("Clip A.mp4");
+    make_movie(&shot, DemoScene::Aurora, W, H, 12);
+    make_movie(&other, DemoScene::Aurora, W, H, 12);
+    let shot = shot.to_string_lossy().into_owned();
+    let other = other.to_string_lossy().into_owned();
+    for (name, picks, expected) in [
+        ("Clip%20A.mov", vec![other.clone(), shot.clone()], Some(&shot)),
+        ("Clip%20A.mxf", vec![shot.clone()], Some(&shot)),
+        ("Clip%20A.mxf", vec![other.clone(), shot.clone()], None),
+        ("Clip%20B.mov", vec![shot.clone()], None),
+        ("Clip%20A.wav", vec![shot.clone()], None),
+        ("Clip%20A.mov", vec![], None),
+        ("Clip%20A.mov", vec![shot.clone(), root.join("second/Clip A.mov").to_string_lossy().into_owned()], None),
+    ] {
+        std::fs::write(&doc, xml(&format!("file:///other-machine/card/{name}"))).unwrap();
+        let mut s = Session::new(Arc::new(Picked(picks)));
+        let r = s.execute("file.import", json!({"paths": [doc]})).unwrap();
+        let report = &r["documents"][0];
+        assert_eq!(report["linkedMedia"], usize::from(expected.is_some()), "{name}: {r}");
+        assert_eq!(report["offlineMedia"].as_array().unwrap().len(), usize::from(expected.is_none()));
+        if expected.is_none() {
+            assert!(report["offlineMedia"][0].as_str().unwrap().ends_with(&name.replace("%20", " ")));
+        }
+        if let Some(path) = expected {
+            let clip = s.project.items.values().find_map(|i| i.as_media()).unwrap();
+            assert!(matches!(&clip.media, MediaRef::File { path: p } if p == path));
+            assert!(!clip.offline);
+        }
+    }
+}
+
 #[test]
 fn interchange_media_paths_open_only_on_this_computer_or_beside_the_document() {
     let root = tmp_dir("stored-paths-xml");

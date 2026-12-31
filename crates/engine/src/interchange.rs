@@ -30,6 +30,42 @@ fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
     matches!(&item.kind, ItemKind::Media(m) if matches!(m.media, MediaRef::File { .. }))
 }
 
+/// Index the browser's picks once per document. Two files of the same stem are
+/// ambiguous even when only one of them would open. Never choose by iteration order.
+#[derive(Default)]
+struct PickedMedia<'a> {
+    names: BTreeMap<&'a str, Option<&'a str>>,
+    stems: BTreeMap<&'a str, Option<&'a str>>,
+}
+
+impl<'a> PickedMedia<'a> {
+    fn new(paths: &'a [String]) -> Self {
+        let mut picked = Self::default();
+        for path in paths {
+            let file = std::path::Path::new(path);
+            if let (Some(name), Some(stem)) = (file.file_name().and_then(|n| n.to_str()), file.file_stem().and_then(|s| s.to_str())) {
+                picked.names.entry(name).and_modify(|candidate| *candidate = None).or_insert(Some(path));
+                picked.stems.entry(stem).and_modify(|candidate| *candidate = None).or_insert(Some(path));
+            }
+        }
+        picked
+    }
+
+    fn matching(&self, path: &str) -> Option<&str> {
+        if self.names.is_empty() {
+            return None;
+        }
+        let name = path.rsplit(['/', '\\']).next()?;
+        if let Some(file) = self.names.get(name) {
+            return *file;
+        }
+        let stem = std::path::Path::new(name).file_stem()?.to_str()?;
+        let file = self.stems.get(stem).copied().flatten()?;
+        // A recording and a separate sound track can have the same stem.
+        (crate::media_browser::kind_of(name) == crate::media_browser::kind_of(file)).then_some(file)
+    }
+}
+
 /// Write embedded audio without replacing an occupied path; return the path used. A numbered
 /// name changes only the file name: the folder keeps its separators as written (`/` or `\`).
 fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
@@ -119,6 +155,8 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         let mut offline = Vec::new();
         // Link media: probe each new file-backed item that exists, through the host's reader as a
         // direct import does (only the container index is read now, not the whole file: #461).
+        let paths = services.picked_media();
+        let picked = PickedMedia::new(&paths);
         for (id, mpath) in new_media {
             let file = match media.follow(&mpath) {
                 Ok(file) => file,
@@ -128,16 +166,24 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                     continue;
                 }
             };
+            // A present file wins even when damaged or still loading. Only substitute a
+            // user-picked path when the original is missing, and keep the original on failure.
+            let replacement =
+                picked.matching(&file).filter(|&p| p != file && services.file_size(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
             // Only a file that won't open is offline: one whose identity is still loading (the
             // browser) is linked all the same, its identity unknown until the file is next read.
-            let Ok((src, record)) = media.open_file_recorded(&file, &*services, crate::media_pool::Identify::IfReadable) else {
+            let Ok((src, record)) = media.open_file_recorded(replacement.unwrap_or(&file), &*services, crate::media_pool::Identify::IfReadable) else {
                 offline.push(mpath);
                 continue;
             };
+            let mpath = replacement.map(str::to_owned).unwrap_or(mpath);
             let info = src.info().clone();
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
             let rate = info.video.as_ref().map(|v| v.frame_rate);
             if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
+                if replacement.is_some() {
+                    m.media = MediaRef::File { path: mpath.clone() };
+                }
                 m.info = info;
                 m.offline = false;
                 m.identity = record.identity;

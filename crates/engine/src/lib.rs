@@ -270,6 +270,11 @@ pub trait Services: Send + Sync {
     fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
         None
     }
+    /// Media the user gave a virtual file system, for matching missing interchange paths by name.
+    /// Native hosts must never search the local file system on behalf of an imported document.
+    fn picked_media(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// File names in a directory (image sequence detection). `None`: the host cannot list
     /// directories; sequences are then found by probing consecutive frame numbers.
     fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {

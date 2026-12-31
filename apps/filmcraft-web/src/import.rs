@@ -129,19 +129,22 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     let mut paths = Vec::new();
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
+    // A timeline can precede its media in the picker. Make the whole batch readable
+    // first, then import in picker order so returned paths still line up with the files.
+    let mut batch = Vec::new();
     for f in files {
-        let name = f.name();
-        let size = f.size() as u64;
-        let path = fs::register_blob(&name, f.clone().into());
-        prewarm(&path, size).await;
+        let path = fs::register_blob(&f.name(), f.clone().into());
+        prewarm(&path, f.size() as u64).await;
+        batch.push((path, f));
+    }
+    for (path, f) in batch {
         match import_path(path.clone(), bin).await {
             Ok(v) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
-                if crate::host::is_project(&name) {
-                    sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
-                    documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
-                } else {
+                sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
+                documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
+                if !crate::host::is_project(&f.name()) {
                     crate::recovery::keep_media(&path, &f);
                 }
             }
