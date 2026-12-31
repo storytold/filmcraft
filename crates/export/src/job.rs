@@ -1,7 +1,7 @@
 //! Step-wise export of the encoded-video formats (H.264 MP4/MOV, ProRes / DNxHR / Motion-JPEG MOV).
 //!
-//! [`Exporter::step`] renders, encodes and muxes one batch of frames (plus the audio up to its
-//! end) per call, so a host without threads (the web app) can run an export a slice at a time
+//! [`Exporter::step`] renders, encodes and muxes a batch of frames or delivers the next audio
+//! window. A host without threads (the web app) can run an export a slice at a time
 //! between UI frames; [`crate::export`] simply loops it on a worker thread.
 //!
 //! Before the first batch, loudness normalization (when enabled) measures the export range. A
@@ -10,8 +10,7 @@
 //!
 //! When a source's bytes are not available yet (asynchronous web reads mark
 //! [`filmcraft_media::pending`]), the video batch is rendered again on the next call: nothing is encoded
-//! from frames with missing media. Known, pre-existing web issue (TODO, separate fix): the audio pull
-//! has already advanced its position when it hits a pending source, so a retried group loses its audio.
+//! from frames with missing media. A pending audio window keeps its sample position and limiter state.
 //!
 //! The file does not depend on how many frames a step renders (one per core natively, one on the
 //! web): packets go to the muxer in fixed groups of [`INTERLEAVE`] output frames, each followed by
@@ -26,8 +25,8 @@
 //! audio of batch *k*, and keeps the finished frames in `ahead` for the next step: the wall time
 //! is about `max(render, encode + audio + mux)`. Design points:
 //!
-//! * **Bytes do not change.** Batches are cut exactly as before (`next .. next + batch`), frames
-//!   are encoded in order, and the audio / mux interleave still follows [`INTERLEAVE`] groups, so
+//! * **Bytes do not depend on the batch size.** Frames are encoded in order, and the audio / mux
+//!   interleave follows [`INTERLEAVE`] groups, so
 //!   the file is identical with or without overlap, on any core count and for any step size
 //!   (`determinism_tests`).
 //! * **The encode side stays on the thread that called [`Exporter::step`].** Encoders (hardware
@@ -39,10 +38,8 @@
 //!   every step is the sequential render-then-encode of before). The render of a batch takes the
 //!   flag after every frame, on whatever thread drew it, and a batch that saw it is discarded:
 //!   a prefetched batch that hit pending is dropped and rendered again by the next step, and
-//!   nothing is ever encoded from it. The audio pull checks the flag on the encoding thread right
-//!   after pulling, before a frame is encoded (the batch is then not encoded; its audio is not
-//!   recovered, see the known issue above) and the prefetched batch is dropped too, because the step
-//!   did not advance `next`.
+//!   nothing is ever encoded from it. The first audio window must be ready before the batch is
+//!   encoded. The remaining windows resume after the video packets, without encoding them again.
 //! * **Cancellation** is checked at the start of every step, which drops the prefetched frames;
 //!   the prefetch is not started once it is set.
 //! * **Panics.** The prefetch runs under `catch_unwind` and becomes an [`ExportError`]; a panic of
@@ -163,7 +160,7 @@ enum Encoded {
 /// What one [`Exporter::step`] did.
 #[derive(Debug)]
 pub enum Step {
-    /// A batch was encoded; call again.
+    /// The export advanced. Call again.
     Progress,
     /// Media bytes are still loading: nothing was encoded, call again later.
     Pending,
@@ -192,6 +189,9 @@ pub struct Exporter {
     venc: Box<dyn VideoEncoder>,
     aenc: Option<Box<dyn AudioEncoder>>,
     audio: Option<AudioOut>,
+    /// End sample of a group whose video is written but whose audio still has windows to deliver.
+    audio_until: Option<i64>,
+    video_flushed: bool,
     /// The loudness pass ran (or is not needed).
     measured: bool,
     /// The first pass of a two-pass encode is running.
@@ -398,6 +398,8 @@ impl Exporter {
             venc,
             aenc,
             audio,
+            audio_until: None,
+            video_flushed: false,
             measured,
             first_pass: two_pass,
             warnings,
@@ -457,36 +459,40 @@ impl Exporter {
         self.ahead.as_ref().map_or(0, |a| a.frames.len())
     }
 
-    /// Frames in the next batch, bounded before Rayon can steal nested frame tasks.
-    fn batch_len(&self) -> i64 {
+    fn next_cut(&self, first: i64) -> i64 {
+        first.saturating_add(INTERLEAVE - (first - self.f0) % INTERLEAVE)
+    }
+
+    /// End of the next batch, bounded before Rayon can steal nested frame tasks.
+    fn batch_end(&self, first: i64) -> i64 {
         let batch = self.pipe.render_batch_limit(self.batch);
-        if self.overlapping() {
+        let batch = if self.overlapping() {
             overlap_batch(batch, frame_bytes(self.pipe.w, self.pipe.h, self.pipe.float_frames, self.pipe.keeps_rgba_with_floats()), self.budget)
         } else {
             batch
-        }
+        };
+        let end = first.saturating_add(batch).min(self.f1);
+        let cut = self.next_cut(first);
+        // A pending pull can retry the batch only if it has not consumed an earlier group's audio.
+        if !self.first_pass && self.audio.is_some() && end.saturating_sub(cut) >= INTERLEAVE { cut } else { end }
     }
 
     fn sample_at_frame(&self, f: i64, sr: u32) -> i64 {
         self.pipe.rate.tick_of(f).to_units_floor(sr as i64)
     }
 
-    /// The audio up to sample `until` of a group too long to mix whole, mixed and written
-    /// [`AUDIO_WINDOW_SECONDS`] at a time.
-    fn write_audio_windows(&mut self, until: i64, sources: &dyn SourceProvider) -> Result<()> {
-        let Some((sr, mut at)) = self.audio.as_ref().map(|a| (a.sr, a.out)) else { return Ok(()) };
-        let window = AUDIO_WINDOW_SECONDS.saturating_mul(i64::from(sr)).max(1);
-        while at < until {
-            at = at.saturating_add(window).min(until);
-            let pcm = timed(Stage::Audio, || self.audio.as_mut().and_then(|a| a.pull(at, sources)));
-            // The encoder has already advanced. Retrying this batch would duplicate
-            // packets, so stop before writing silence for a source that is still loading.
-            if filmcraft_media::pending::take() {
-                return Err(ExportError::Encode("audio source not ready while writing an interleave window".into()));
-            }
-            timed(Stage::Audio, || self.write_audio(pcm))?;
-        }
-        Ok(())
+    /// Mix one window up to the group cut, or up to the range end for the video tail.
+    fn pull_audio_window(&mut self, until: Option<i64>, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
+        let a = self.audio.as_mut()?;
+        let window = (AUDIO_WINDOW_SECONDS * i64::from(a.sr)).max(1);
+        let end = a.out.saturating_add(window);
+        let pcm = timed(Stage::Audio, || match until {
+            Some(cut) => a.pull_ready(cut.min(end), sources),
+            None if a.remaining() > window as u64 => a.pull_ready(end, sources),
+            None => a.rest(sources),
+        })?;
+        self.audio_until = until.filter(|&cut| a.out < cut && a.remaining() > 0);
+        Some(pcm)
     }
 
     fn write_audio(&mut self, planar: Option<Vec<Vec<f32>>>) -> Result<()> {
@@ -640,13 +646,21 @@ impl Exporter {
         Ok(())
     }
 
-    /// Render, encode and mux the next batch (or finish the file).
+    /// Render the next batch, deliver an audio window, or finish the file.
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         if progress.cancel.load(Ordering::Relaxed) {
             self.ahead = None;
             return Err(ExportError::Cancelled);
         }
         let _ = filmcraft_media::pending::take();
+        if let Some(until) = self.audio_until {
+            let pcm = self.pull_audio_window(Some(until), sources);
+            if filmcraft_media::pending::take() {
+                return Ok(Step::Pending);
+            }
+            timed(Stage::Audio, || self.write_audio(pcm))?;
+            return Ok(Step::Progress);
+        }
         if !self.measured {
             if !self.settings.part_of_batch {
                 progress.set_status("Measuring loudness");
@@ -681,35 +695,18 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         let finishing = web_time::Instant::now();
-        let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
+        let mixed = self.pull_audio_window(None, sources);
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
-        let unopened = self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none();
-        // An encoder that has no codec headers yet is flushed before the container is created: a
-        // short export then opens with the real sample entry, and a failed flush writes no file.
-        let flush_first = unopened && !self.venc.sample_entry_ready();
-        let mut tail = std::mem::take(&mut self.queued);
-        if flush_first {
-            tail.extend(self.venc.flush()?);
+        if !self.video_flushed {
+            self.flush_video()?;
+            self.video_flushed = true;
         }
-        if unopened {
-            self.open_mux()?;
-        }
-        if !flush_first {
-            tail.extend(self.venc.flush()?);
-        }
-        if self.mux_entry_pending {
-            // The encoder has its codec headers now (a QSV one errors in flush when it never
-            // had any): the track opened before them gets the real sample entry.
-            let entry = self.venc.sample_entry();
-            if let Some(mux) = self.mux.as_mut() {
-                mux.set_sample_entry(self.vt, entry).map_err(|e| ExportError::Io(e.to_string()))?;
-            }
-            self.mux_entry_pending = false;
-        }
-        self.write_video(tail)?;
         self.write_audio(mixed)?;
+        if self.audio.as_ref().is_some_and(|a| a.remaining() > 0) {
+            return Ok(Step::Progress);
+        }
         if let Some(m) = self.mkv.as_mut()
             && let Some(a) = self.aenc.as_mut()
         {
@@ -764,6 +761,33 @@ impl Exporter {
         }))
     }
 
+    fn flush_video(&mut self) -> Result<()> {
+        let unopened = self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none();
+        // An encoder that has no codec headers yet is flushed before the container is created: a
+        // short export then opens with the real sample entry, and a failed flush writes no file.
+        let flush_first = unopened && !self.venc.sample_entry_ready();
+        let mut tail = std::mem::take(&mut self.queued);
+        if flush_first {
+            tail.extend(self.venc.flush()?);
+        }
+        if unopened {
+            self.open_mux()?;
+        }
+        if !flush_first {
+            tail.extend(self.venc.flush()?);
+        }
+        if self.mux_entry_pending {
+            // The encoder has its codec headers now (a QSV one errors in flush when it never
+            // had any): the track opened before them gets the real sample entry.
+            let entry = self.venc.sample_entry();
+            if let Some(mux) = self.mux.as_mut() {
+                mux.set_sample_entry(self.vt, entry).map_err(|e| ExportError::Io(e.to_string()))?;
+            }
+            self.mux_entry_pending = false;
+        }
+        self.write_video(tail)
+    }
+
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         let prepare = self.venc.prepare_ahead();
@@ -772,7 +796,7 @@ impl Exporter {
         let (f, frames) = match self.ahead.take() {
             Some(a) if a.first == self.next => (a.first, a.frames),
             _ => {
-                let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
+                let (f, end) = (self.next, self.batch_end(self.next));
                 let pipe = &self.pipe;
                 match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, accepts_gpu)) {
                     Some(frames) => (f, frames),
@@ -785,8 +809,7 @@ impl Exporter {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
         }
         // the batch after this one, when the pool can render it while this one is encoded
-        let plan =
-            (end < self.f1 && self.overlapping() && !progress.cancel.load(Ordering::Relaxed)).then(|| (end, end.saturating_add(self.batch_len()).min(self.f1)));
+        let plan = (end < self.f1 && self.overlapping() && !progress.cancel.load(Ordering::Relaxed)).then(|| (end, self.batch_end(end)));
         let Some((a, b)) = plan else {
             return match self.encode_batch(f, frames, sources)? {
                 Encoded::Pending => Ok(Step::Pending),
@@ -839,34 +862,22 @@ impl Exporter {
             return Ok(Encoded::Done);
         }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
-        // the audio of every interleave group that ends in this batch, mixed before encoding so a
-        // pending source stops the step before any frame of the batch is encoded (the audio position has
-        // already moved though: known web issue, see the module docs)
-        let cuts: Vec<i64> = (f + 1..=end).filter(|&g| (g - self.f0) % INTERLEAVE == 0).collect();
-        let mut mixed = Vec::with_capacity(cuts.len());
-        // for each cut: the sample it ends at, when its group is too long to be mixed in one piece
-        let mut windowed: Vec<Option<i64>> = Vec::with_capacity(cuts.len());
-        if let Some(sr) = self.audio.as_ref().map(|a| a.sr) {
-            let t = web_time::Instant::now();
-            for &g in &cuts {
-                let until = self.sample_at_frame(g, sr);
-                let long = self.audio.as_ref().is_some_and(|a| until.saturating_sub(a.out) > AUDIO_WINDOW_SECONDS.saturating_mul(i64::from(sr)));
-                windowed.push(long.then_some(until));
-                mixed.push(if long { None } else { self.audio.as_mut().and_then(|a| a.pull(until, sources)) });
+        let cut = self.next_cut(f);
+        let mut mixed = None;
+        if cut <= end
+            && let Some(sr) = self.audio.as_ref().map(|a| a.sr)
+        {
+            let until = self.sample_at_frame(cut, sr);
+            mixed = self.pull_audio_window(Some(until), sources);
+            if filmcraft_media::pending::take() {
+                return Ok(Encoded::Pending);
             }
-            note_stage(Stage::Audio, t.elapsed());
         }
-        let mut windowed = windowed.into_iter();
-        // taken right here, on the thread that pulled, before other work can touch the flag
-        if filmcraft_media::pending::take() {
-            return Ok(Encoded::Pending);
-        }
-        let mut mixed = mixed.into_iter();
         for (k, frame) in frames.into_iter().enumerate() {
             let fi = f + k as i64;
             let packets = timed(Stage::Encode, || self.encode(frame, fi, sources))?;
             self.queued.extend(packets);
-            if cuts.contains(&(fi + 1)) {
+            if (fi + 1 - self.f0) % INTERLEAVE == 0 {
                 timed(Stage::Mux, || -> Result<()> {
                     if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
                         self.open_mux()?;
@@ -874,11 +885,7 @@ impl Exporter {
                     let packets = std::mem::take(&mut self.queued);
                     self.write_video(packets)
                 })?;
-                let pcm = mixed.next().flatten();
-                timed(Stage::Audio, || self.write_audio(pcm))?;
-                if let Some(until) = windowed.next().flatten() {
-                    self.write_audio_windows(until, sources)?;
-                }
+                timed(Stage::Audio, || self.write_audio(mixed.take()))?;
             }
         }
         Ok(Encoded::Done)

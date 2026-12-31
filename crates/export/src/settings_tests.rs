@@ -2394,3 +2394,68 @@ fn a_group_of_frames_longer_than_the_audio_window_is_written_whole() {
     }
     assert!((src.info().duration.seconds() - 40.0).abs() < 1.0, "all 40 s: {}", src.info().duration.seconds());
 }
+
+#[test]
+fn pending_audio_windows_resume_through_the_last_sample() {
+    let dir = Scratch::new("resume-audio");
+    // Web readers mark pending on the thread that runs the export.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    for (seconds, fps, windows) in [(2, 24, 3), (28, 1, 4)] {
+        let (p, seq, sources) = matte_of([0.0, 0.0, 1.0, 1.0], 32, 24, Some(-12.0), seconds);
+        let tone = p.sequence(seq).unwrap().audio_tracks[0].items[0].item;
+        let loading = |item| {
+            if item == tone {
+                filmcraft_media::pending::mark();
+                None
+            } else {
+                sources.source(item)
+            }
+        };
+        let mut s = ExportSettings {
+            format: Format::Mjpeg,
+            path: dir.path("ready.mov"),
+            frame_rate: Some(FrameRate::new(fps, 1)),
+            audio: AudioSettings { sample_rate: Some(8_000), ..Default::default() },
+            ..Default::default()
+        };
+        export(&p, seq, &s, &sources, &Progress::default()).unwrap();
+        let reference = std::fs::read(&s.path).unwrap();
+        s.path = dir.path("resumed.mov");
+        let frames = seconds * fps;
+        let waits = pool.install(|| {
+            let progress = Progress::default();
+            let mut job = Exporter::new(p, seq, &s, &progress).unwrap();
+            job.set_batch(frames);
+            let mut waits = 0;
+            for _ in 0..=frames + windows {
+                let before = progress.done.load(Ordering::Relaxed);
+                let step = match job.step(&loading, &progress).unwrap() {
+                    Step::Pending => {
+                        assert_eq!(progress.done.load(Ordering::Relaxed), before);
+                        waits += 1;
+                        job.step(&sources, &progress).unwrap()
+                    }
+                    step => step,
+                };
+                assert!(!matches!(step, Step::Pending), "the source is ready on the retry");
+                if let Step::Done(report) = step {
+                    assert_eq!(report.frames, frames as u64);
+                    return waits;
+                }
+            }
+            panic!("audio delivery did not finish");
+        });
+        assert_eq!(waits, windows);
+        let bytes = std::fs::read(&s.path).unwrap();
+        assert!(bytes == reference, "the resumed movie differs from the uninterrupted movie at {fps} fps");
+        let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        let video = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+        let audio = file.track_of_kind(filmcraft_isobmff::TrackKind::Audio).unwrap();
+        assert_eq!(file.tracks[video].samples.len(), frames as usize);
+        let pcm_bytes: u64 = file.tracks[audio].samples.iter().map(|s| u64::from(s.size)).sum();
+        assert_eq!(pcm_bytes, seconds as u64 * 8_000 * 4, "16-bit stereo PCM");
+        let src = filmcraft_codecs::open_bytes("resumed.mov", bytes.into()).unwrap();
+        let tail = src.audio((seconds - 1) * 8_000, 8_000, 8_000).unwrap();
+        assert!(tail.channels[0].iter().any(|v| v.abs() > 0.01), "missing tone in the final second");
+    }
+}
