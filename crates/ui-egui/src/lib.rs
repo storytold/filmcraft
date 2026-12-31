@@ -446,6 +446,8 @@ pub struct FilmcraftApp {
     pending_web_font: Option<i18n::WebFontRequest>,
     /// The id of the latest web font request; a late answer to an older request is ignored.
     web_font_request_id: u64,
+    /// Project the Timeline last showed. A different project can reuse the same sequence ids.
+    timeline_project: Option<Arc<()>>,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,

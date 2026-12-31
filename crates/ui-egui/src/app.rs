@@ -153,6 +153,7 @@ impl FilmcraftApp {
             font_source: appearance::FontSource::default(),
             pending_web_font: None,
             web_font_request_id: 0,
+            timeline_project: None,
             timeline_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,

@@ -609,6 +609,7 @@ mod tests {
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
+            timeline_split: Some(0.25),
             script_tabs: Default::default(),
             open_sequences: vec![seq],
             active_sequence: Some(seq),

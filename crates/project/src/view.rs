@@ -61,6 +61,10 @@ impl ScriptTabsView {
 /// not in it: it is not part of the edit and never an undo step.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectView {
+    /// Video's share of the Timeline panel, common to the project's sequence tabs.
+    /// An older project without a divider starts with the application's last layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_split: Option<f32>,
     #[serde(default)]
     pub script_tabs: ScriptTabsView,
     #[serde(default)]

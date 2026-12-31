@@ -174,6 +174,7 @@ fn a_damaged_view_in_a_project_file_is_cleaned_up_or_ignored() {
     };
 
     let t = with_view(json!({
+        "timeline_split": 1e30,
         "open_sequences": [c.0, 999_999, footage.0, c.0, b.0],
         "active_sequence": 999_999,
         "sequences": {
@@ -189,6 +190,7 @@ fn a_damaged_view_in_a_project_file_is_cleaned_up_or_ignored() {
             footage.0.to_string(): TICKS_PER_SECOND,
         },
     }));
+    assert_eq!(t.state.timeline_split, None, "an unusable divider leaves the application layout in place");
     assert_eq!(t.state.open_sequences, [c, b]);
     assert_eq!(t.state.active_sequence, Some(c), "an active tab that is not open: the first tab");
     assert_eq!(t.state.timeline_views.len(), 1);

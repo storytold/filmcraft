@@ -342,6 +342,34 @@ fn the_timeline_comes_back_as_it_was_set_up() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Save As retains sequence ids, so the divider and track heights must follow the
+/// project even when switching between two copies of the same sequence.
+#[test]
+fn timeline_divider_follows_the_project_across_restarts() {
+    let data = data_dir("timeline-divider");
+    let a = data.join("audio.fcproj");
+    let b = data.join("video.fcproj");
+    let mut d = Driver::launch(&data);
+    for (path, split, height) in [(&a, 0.25, 96.0), (&b, 0.75, 40.0)] {
+        d.ok("ui.set", json!({"timeline": {"audioTrackHeight": height}}));
+        d.app().ui.timeline.split = split;
+        d.frames(3);
+        d.exec("file.saveAs", json!({"path": path}));
+    }
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(d.app().ui.timeline.split, 0.75, "no saved project layout uses the application setup");
+    for (path, split, height) in [(&a, 0.25, 96.0), (&b, 0.75, 40.0), (&a, 0.25, 96.0)] {
+        d.exec("file.open", json!({"path": path}));
+        d.frames(3);
+        let tv = &d.app().ui.timeline;
+        assert_eq!((tv.split, tv.audio_track_h), (split, height), "{path:?}");
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A project's own track heights win over the setup kept beside the preferences: after a restart the Timeline opens
 /// with the heights last used, and opening the project shows the heights it was saved with.
 #[test]
