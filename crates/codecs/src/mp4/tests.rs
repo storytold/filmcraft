@@ -227,35 +227,49 @@ fn unedited_composition_delay_starts_at_the_first_picture() {
     assert!(seen.windows(2).all(|w| w[0] < w[1]), "one picture per frame, in order: {seen:?}");
 }
 
-/// #2183. Generated RGB pictures and mono PCM, with an edit starting exactly on picture 1.
+/// #2183. Generated RGB pictures and mono PCM. Picture 1 starts at 8034.
 /// The earlier picture is 2700 units before it, not a full 3000-unit nominal frame.
-#[test]
-fn edited_video_keeps_the_picture_change_at_the_pcm_impulse() {
+fn edited_movie(media_time: i64) -> Arc<[u8]> {
     use filmcraft_isobmff::{Edit, PcmConfig};
 
-    const IMPULSE: i64 = 1680;
     let options = WriterOptions { movie_timescale: 90_000, ..WriterOptions::new(Brand::Mov) };
     let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), options).expect("writer");
     let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
     entry.video.as_mut().expect("video").depth = 24;
     let mut cfg = TrackConfig::new(entry, 90_000);
-    cfg.edits = vec![Edit { segment_duration: 12_000, media_time: 8034, media_rate: 0x10000 }];
+    cfg.edits = vec![Edit { segment_duration: 12_000, media_time, media_rate: 0x10000 }];
     let video = mux.add_track(cfg).expect("video");
     let pcm = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48_000.0 });
     let audio = mux.add_track(TrackConfig::new(pcm, 48_000)).expect("audio");
 
-    // In decode order. After the edit the presentation times are -2700, 0, 6000, 3150, 9000.
+    // In decode order. Relative to picture 1 the presentation times are -2700, 0, 6000, 3150, 9000.
     for (id, duration, composition_offset) in [(0, 2700, 5334), (1, 3150, 5334), (3, 3000, 8184), (2, 2850, 2334), (4, 3300, 5334)] {
         mux.write_sample(video, WriteSample { data: &[id; 6], duration, composition_offset, is_sync: true }).expect("picture");
     }
     // 3150 / 90000 s is sample 1680 at 48 kHz.
-    let samples: Vec<u8> = (0..6400).flat_map(|i| (if i == IMPULSE { i16::MAX } else { 0 }).to_le_bytes()).collect();
+    let samples: Vec<u8> = (0..6400).flat_map(|i| (if i == 1680 { i16::MAX } else { 0 }).to_le_bytes()).collect();
     mux.write_sample(audio, WriteSample { data: &samples, duration: 6400, composition_offset: 0, is_sync: true }).expect("PCM");
     let mut bytes = mux.finish().expect("finish").into_inner();
     // Retype the plain visual entry as RGB24, as in raw_mov_depth_controls_alpha_and_channel_order.
     patch_u32(&mut bytes, b"stsd", 12, u32::from_be_bytes(*b"raw "));
-    let bytes: Arc<[u8]> = bytes.into();
+    bytes.into()
+}
 
+#[test]
+fn an_edit_inside_a_picture_opens_on_that_picture() {
+    let src = Mp4Source::open("inside.mov", edited_movie(8039)).expect("open");
+    // The second visible picture starts 3145 track units into the edit.
+    for (at, expected) in [(0, 1), (3144, 1), (3145, 2), (0, 1)] {
+        let frame = src.video_frame(FrameRequest::full(Tick::from_rational(at, 1, 90_000))).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(pixels[0], expected, "picture at track time {at}");
+    }
+}
+
+#[test]
+fn edited_video_keeps_the_picture_change_at_the_pcm_impulse() {
+    const IMPULSE: i64 = 1680;
+    let bytes = edited_movie(8034);
     for order in [[0, 1679, 1680, 1681, 3200, 4800], [1680, 4800, 1679, 3200, 0, 1681]] {
         let src = Mp4Source::open("edited.mov", bytes.clone()).expect("open");
         for at in order {

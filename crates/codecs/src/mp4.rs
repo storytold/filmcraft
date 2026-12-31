@@ -1007,7 +1007,7 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     if let Some(start) = t.edit_offset.checked_neg()
         && start > 0
         && first < start
-        && t.samples.iter().zip(&snapped).any(|(s, &(_, p))| s.pts == start && p > start)
+        && t.samples.iter().zip(&snapped).any(|(s, &(_, p))| s.pts <= start && p > start)
     {
         return;
     }
