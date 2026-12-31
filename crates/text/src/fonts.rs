@@ -429,14 +429,17 @@ fn db() -> &'static RwLock<Db> {
     })
 }
 
+fn is_bengali_system_face(info: &FaceInfo) -> bool {
+    info.origin == "system"
+        && ["Noto Sans Bengali", "Noto Serif Bengali", "Nirmala UI", "Vrinda", "Bangla Sangam MN", "Kohinoor Bangla"]
+            .iter()
+            .any(|family| info.family.eq_ignore_ascii_case(family))
+}
+
 fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     let id = db.faces.len();
     let face = Arc::new(Face { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
-    if face.info.origin == "system"
-        && ["Noto Sans Bengali", "Noto Serif Bengali", "Nirmala UI", "Vrinda", "Bangla Sangam MN", "Kohinoor Bangla"]
-            .iter()
-            .any(|family| face.info.family.eq_ignore_ascii_case(family))
-    {
+    if is_bengali_system_face(&face.info) {
         db.bengali.push(face.clone());
     }
     db.faces.push(face);
@@ -737,14 +740,18 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
             return f.id;
         }
     }
+    let bengali = !cfg!(target_arch = "wasm32") && ('\u{0980}'..='\u{09ff}').contains(&c);
     for f in faces.iter().filter(|f| f.info.origin != "bundled" && f.bytes.get().is_some()) {
+        // Rank cached Bengali faces together with unopened styles. A prior Regular
+        // lookup must not hide an installed Bold face.
+        if bengali && is_bengali_system_face(&f.info) {
+            continue;
+        }
         if f.has_char(c) {
             return f.id;
         }
     }
-    // Exact matches for bundled families do not trigger system discovery. On a
-    // Bengali miss, also consider installed faces the user has never selected.
-    if !cfg!(target_arch = "wasm32") && ('\u{0980}'..='\u{09ff}').contains(&c) {
+    if bengali {
         if !system_scanned() {
             scan_system();
         }
