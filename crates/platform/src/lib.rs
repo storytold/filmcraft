@@ -39,7 +39,6 @@ pub mod amf;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
 pub mod awake;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
