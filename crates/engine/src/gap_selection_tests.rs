@@ -392,6 +392,31 @@ fn close_gap_shared_overlays_carry_a_stacked_title_with_its_shot_and_sound() {
 }
 
 #[test]
+fn close_gap_inside_the_marks_does_not_pull_a_later_title_onto_the_base() {
+    let mut s = layered_clips("V2", false);
+    s.edit_sequence("End the background at frame 192", |q, _, _| {
+        for (i, len) in [4, 2].into_iter().enumerate() {
+            q.video_tracks[i].items.truncate(len);
+            q.audio_tracks[i].items.truncate(len);
+        }
+        Ok(())
+    })
+    .unwrap();
+    place_overlay(&mut s, 192, 48);
+    let rate = s.sequence_rate();
+    s.execute("markers.markIn", json!({"time": 0})).unwrap();
+    s.execute("markers.markOut", json!({"time": rate.tick_of(167).0})).unwrap();
+    let before = s.project.clone();
+    assert_eq!(s.execute("sequence.closeGap", json!({})).unwrap(), json!({"gaps": 1, "closed": rate.tick_of(48).0}));
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[1].items[1].start, rate.tick_of(72));
+    assert_eq!(q.audio_tracks[1].items[1].start, rate.tick_of(72));
+    assert_eq!(q.video_tracks[2].items[0].start, rate.tick_of(192));
+    s.undo();
+    assert_eq!(s.project.to_json(), before.to_json());
+}
+
+#[test]
 fn close_gap_only_packs_upper_gaps_wholly_inside_the_marks() {
     let mut s = layered_clips("V2", false);
     let rate = s.sequence_rate();
