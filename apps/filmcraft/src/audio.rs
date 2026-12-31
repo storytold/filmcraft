@@ -637,7 +637,8 @@ impl AudioOut for CpalOut {
                 (0, 0)
             }
         });
-        AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels, output_rate }
+        let mix_rate = if output_rate == 0 { 0 } else { mix_rate(wanted_rate(&self.hw, self.document_rate), output_rate) };
+        AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels, output_rate, mix_rate }
     }
     fn configure(&mut self, hw: &AudioHardwarePrefs, document_rate: Option<u32>) {
         self.hw = hw.clone();

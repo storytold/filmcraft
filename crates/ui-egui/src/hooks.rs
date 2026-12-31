@@ -48,6 +48,9 @@ pub struct AudioDevices {
     /// Sample rate (Hz) the selected output device's stream runs at; 0 = unknown.
     #[serde(default)]
     pub output_rate: u32,
+    /// Sample rate (Hz) playback is mixed at with the settings in use ([`AudioOut::configure`]); 0 = unknown.
+    #[serde(default)]
+    pub mix_rate: u32,
 }
 
 /// Host hooks for native file dialogs etc.

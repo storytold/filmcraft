@@ -31,7 +31,7 @@ pub struct StreamResampler {
 /// Maximum source frames fetched in a single resampler pull.
 pub const MAX_RESAMPLE_SOURCE_SPAN: usize = 384_000 * 10;
 
-/// Most channels [`StreamResampler::process_interleaved`] converts.
+/// Most channels [`StreamResampler::process_interleaved`] converts; a device's further ones are silent.
 const MAX_CHANNELS: usize = 64;
 
 impl StreamResampler {
@@ -104,17 +104,18 @@ impl StreamResampler {
     }
 
     /// [`process`](Self::process) for interleaved frames of `channels` channels, written into
-    /// `dst` (a partial frame at its end is silent). `pull(start, block)` writes the source frames
+    /// `dst` (a partial frame at its end is silent, and so are channels past the first 64). `pull(start, block)` writes the source frames
     /// from `start` into the zeroed interleaved `block`. The buffers are reused, so once they have
     /// grown to the block size this does not allocate. Another channel count starts afresh.
     pub fn process_interleaved(&mut self, out: i64, dst: &mut [f32], channels: usize, mut pull: impl FnMut(i64, &mut [f32])) {
         dst.fill(0.0);
         let n = dst.len().checked_div(channels).unwrap_or(0);
-        if n == 0 || channels > MAX_CHANNELS {
+        if n == 0 {
             return;
         }
-        if self.next_out != Some(out) || self.held.len() != channels {
-            self.held.resize_with(channels, Vec::new);
+        let converted = channels.min(MAX_CHANNELS);
+        if self.next_out != Some(out) || self.held.len() != converted {
+            self.held.resize_with(converted, Vec::new);
             self.restart(out);
         }
         if let Some((start, want)) = self.wanted(out, n) {
@@ -126,7 +127,7 @@ impl StreamResampler {
             }
         }
         let mut planar = std::mem::take(&mut self.planar);
-        planar.resize_with(channels, Vec::new);
+        planar.resize_with(converted, Vec::new);
         planar.iter_mut().for_each(|p| p.resize(n, 0.0));
         self.emit(out, n, &mut planar);
         for (c, plane) in planar.iter().enumerate() {
@@ -207,6 +208,26 @@ mod tests {
                         .collect();
                     assert_eq!(got[1].iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want, "{from}→{to} at {pos} + {n}");
                     pos += n as i64;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interleaved_output_is_the_planar_output_also_on_a_device_with_very_many_channels() {
+        for channels in [1, 2, 6, 100] {
+            let (mut planar, mut interleaved) = (StreamResampler::new(48_000, 44_100), StreamResampler::new(48_000, 44_100));
+            for block in 0..4i64 {
+                let want = planar.process(block * 300, 300, sine(440.0, 48_000, &mut Vec::new())).swap_remove(1);
+                let mut got = vec![9.0f32; 300 * channels];
+                interleaved.process_interleaved(block * 300, &mut got, channels, |start, dst| {
+                    let src = sine(440.0, 48_000, &mut Vec::new())(start, dst.len() / channels).swap_remove(1);
+                    for (frame, x) in dst.chunks_mut(channels).zip(src) {
+                        frame.fill(x);
+                    }
+                });
+                for (frame, x) in got.chunks(channels).zip(&want) {
+                    assert!(frame.iter().take(MAX_CHANNELS).all(|v| v == x) && frame.iter().skip(MAX_CHANNELS).all(|v| *v == 0.0), "{channels} channels");
                 }
             }
         }

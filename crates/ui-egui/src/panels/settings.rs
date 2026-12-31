@@ -756,14 +756,12 @@ impl<'a> SettingsModel<'a> {
                 text_line(ui, &tlf!("Currently: {loc} — {files} file(s), {size}", loc, files, size));
             }
             "playbackRate" => {
-                let device = self.draft.devices.as_ref().map_or(0, |x| x.output_rate);
-                if device > 0 {
-                    let document = self.app.session.active_sequence().map(|q| q.settings.sample_rate);
-                    // the rate the draft asks for, as the platform layer will read it once applied
-                    let rate = serde_json::from_value::<settings::AudioHardwarePrefs>(get(&self.draft.values, "audioHardware").clone())
-                        .ok()
-                        .and_then(|hw| hw.playback_rate(document))
-                        .unwrap_or(device);
+                let (rate, device) = self.draft.devices.as_ref().map_or((0, 0), |x| (x.mix_rate, x.output_rate));
+                // The rates are those of the settings in use. Which rate a device opens at is known
+                // only once a changed page is applied, so until then there is nothing to say.
+                let in_use = serde_json::from_value::<settings::AudioHardwarePrefs>(get(&self.draft.values, "audioHardware").clone())
+                    .is_ok_and(|hw| hw == self.app.session.prefs.audio_hardware);
+                if rate > 0 && device > 0 && in_use {
                     if rate == device {
                         text_line(ui, &tlf!("Playback and the output device both run at {rate} Hz.", rate));
                     } else {
