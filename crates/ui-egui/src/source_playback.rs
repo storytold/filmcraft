@@ -73,7 +73,9 @@ pub(crate) fn scrub_mix(
             if media.offline {
                 return Err(tl!("Source media is offline: use Link Media first").into());
             }
-            let failed = move |e: String| failed(tlf!("Source audio decoding failed: {error}", error = e));
+            // Translated here: the callback runs on an audio thread, whose interface language is always English.
+            let message = tl!("Source audio decoding failed: {error}");
+            let failed = move |e: String| failed(craft::i18n::fmt(message, &[("error", &e)]));
             let mix = media_mix(session, view.media, media, view.end.to_units_floor(i64::from(sr)), sr, failed)
                 .ok_or(tl!("Source audio is unavailable: check Link Media"))?;
             Ok(Some(Box::new(mix)))
@@ -220,8 +222,10 @@ impl FilmcraftApp {
                     .stop_at
                     .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
                     .to_units_floor(i64::from(sr));
+                // Translated here: the callback runs on an audio thread, whose interface language is always English.
+                let message = tl!("Source audio decoding failed: {error}");
                 let failed = move |e: String| {
-                    *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tlf!("Source audio decoding failed: {error}", error = e));
+                    *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(craft::i18n::fmt(message, &[("error", &e)]));
                 };
                 let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
                     self.ui.status = tl!("Source audio is unavailable: check Link Media").into();
