@@ -200,6 +200,9 @@ fn interchange_matches_picked_media_by_decoded_name_then_unique_stem() {
     for (name, picks, expected) in [
         ("Clip%20A.mov", vec![other.clone(), shot.clone()], Some(&shot)),
         ("Clip%20A.mxf", vec![shot.clone()], Some(&shot)),
+        ("Clip%20A.mxf", vec![shot.clone(), root.join("Clip A.wav").to_string_lossy().into_owned()], Some(&shot)),
+        #[cfg(not(windows))]
+        ("weird%5CClip%20A.mov", vec![shot.clone()], None),
         ("Clip%20A.mxf", vec![other.clone(), shot.clone()], None),
         ("Clip%20B.mov", vec![shot.clone()], None),
         ("Clip%20A.wav", vec![shot.clone()], None),
@@ -214,7 +217,7 @@ fn interchange_matches_picked_media_by_decoded_name_then_unique_stem() {
         assert_eq!(report["linkedMedia"], usize::from(expected.is_some()), "{name}: {r}");
         assert_eq!(report["offlineMedia"].as_array().unwrap().len(), usize::from(expected.is_none()));
         if expected.is_none() {
-            assert!(report["offlineMedia"][0].as_str().unwrap().ends_with(&name.replace("%20", " ")));
+            assert!(report["offlineMedia"][0].as_str().unwrap().ends_with(&name.replace("%20", " ").replace("%5C", "/")));
         }
         if let Some(path) = expected {
             let clip = s.project.items.values().find_map(|i| i.as_media()).unwrap();
@@ -262,6 +265,64 @@ fn picked_media_pending_read_retries_without_a_second_timeline() {
     assert!(Arc::ptr_eq(&before, &s.project));
     let retry = s.execute("file.import", json!({"paths": [doc]})).unwrap();
     assert_eq!(retry["documents"][0]["linkedMedia"], 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.items, before.items);
+}
+
+/// Only one picked file fits in the browser cache. After opening the first, the
+/// pending read of the second evicts it. Reopening both on every attempt would loop.
+#[test]
+fn picked_media_probes_survive_eviction_between_attempts() {
+    struct Window {
+        files: Vec<(String, String)>,
+        current: Mutex<Option<String>>,
+    }
+    impl Services for Window {
+        fn picked_media(&self) -> Vec<(String, String)> {
+            self.files.clone()
+        }
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            if self.files.iter().any(|(_, p)| p == path) {
+                let mut current = self.current.lock().unwrap();
+                if current.as_deref() != Some(path) {
+                    *current = Some(path.to_owned());
+                    return Err(filmcraft_media::pending::would_block());
+                }
+            }
+            FsServices.read_file(path)
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            FsServices.write_file(path, data)
+        }
+        fn file_size(&self, path: &str) -> std::io::Result<u64> {
+            FsServices.file_size(path)
+        }
+    }
+    let root = tmp_dir("picked-window");
+    let doc = root.join("cut.xml");
+    let first = xml("file:///card/shot.mov");
+    let clip = first.split_once("<track>").unwrap().1.split_once("</track>").unwrap().0;
+    let second =
+        clip.replace("shot", "other").replace("item-1", "item-2").replace("file-1", "file-2").replace("<start>0</start><end>12", "<start>12</start><end>24");
+    std::fs::write(&doc, first.replacen("<duration>12", "<duration>24", 1).replace("</track>", &format!("{second}</track>"))).unwrap();
+    let mut files = Vec::new();
+    for name in ["shot.mov", "other.mov"] {
+        let shot = root.join(name);
+        make_movie(&shot, DemoScene::Aurora, W, H, 12);
+        files.push((name.into(), crate::doc_path::spelled_out(&shot.to_string_lossy())));
+    }
+    let mut s = Session::new(Arc::new(Window { files, current: Mutex::new(None) }));
+    let before = s.project.clone();
+    let _ = filmcraft_media::pending::take();
+    let mut import = crate::interchange::BrowserImport::new(doc.to_string_lossy().into_owned(), s.project.root.id.0);
+    for _ in 0..2 {
+        assert!(import.attempt(&mut s).is_err());
+        assert!(filmcraft_media::pending::take());
+        assert!(Arc::ptr_eq(&before, &s.project));
+    }
+    let imported = import.attempt(&mut s).unwrap();
+    assert_eq!(imported["documents"][0]["linkedMedia"], 2, "{imported}");
+    assert_eq!(imported["sequences"].as_array().unwrap().len(), 1);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project.items, before.items);
 }

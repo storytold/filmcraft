@@ -687,6 +687,8 @@ pub struct Session {
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
     pub media: Arc<MediaPool>,
+    /// Set only while dispatching one synchronous attempt of a browser import.
+    import_probes: Option<interchange::PickProbes>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
     /// Commands executed (for macros/debugging): (id, params).
@@ -896,6 +898,7 @@ impl Session {
                 ..Default::default()
             },
             media: Arc::new(MediaPool::default()),
+            import_probes: None,
             services,
             events: Vec::new(),
             journal: Vec::new(),

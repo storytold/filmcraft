@@ -30,12 +30,12 @@ fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
     matches!(&item.kind, ItemKind::Media(m) if matches!(m.media, MediaRef::File { .. }))
 }
 
-/// Index the browser's picks once per document. Two files of the same stem are
+/// Index the browser's picks once per document. Two files of the same kind and stem are
 /// ambiguous even when only one of them would open. Never choose by iteration order.
 #[derive(Default)]
 struct PickedMedia<'a> {
     names: BTreeMap<&'a str, Option<&'a str>>,
-    stems: BTreeMap<&'a str, Option<&'a str>>,
+    stems: BTreeMap<(&'static str, &'a str), Option<&'a str>>,
 }
 
 impl<'a> PickedMedia<'a> {
@@ -45,7 +45,9 @@ impl<'a> PickedMedia<'a> {
             let file = std::path::Path::new(name);
             if let (Some(name), Some(stem)) = (file.file_name().and_then(|n| n.to_str()), file.file_stem().and_then(|s| s.to_str())) {
                 picked.names.entry(name).and_modify(|candidate| *candidate = None).or_insert(Some(path));
-                picked.stems.entry(stem).and_modify(|candidate| *candidate = None).or_insert(Some(path));
+                if let Some(kind) = crate::media_browser::kind_of(name) {
+                    picked.stems.entry((kind, stem)).and_modify(|candidate| *candidate = None).or_insert(Some(path));
+                }
             }
         }
         picked
@@ -55,30 +57,67 @@ impl<'a> PickedMedia<'a> {
         if self.names.is_empty() {
             return None;
         }
-        let name = path.rsplit(['/', '\\']).next()?;
+        // A decoded backslash is part of a Unix filename. Only a Windows root
+        // identifies a foreign path whose backslashes separate directories.
+        let windows = path.starts_with(r"\\") || matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]);
+        let name = if windows { path.rsplit(['/', '\\']).next()? } else { std::path::Path::new(path).file_name()?.to_str()? };
         if let Some(file) = self.names.get(name) {
             return *file;
         }
         let stem = std::path::Path::new(name).file_stem()?.to_str()?;
-        let file = self.stems.get(stem).copied().flatten()?;
-        // A recording and a separate sound track can have the same stem.
-        (crate::media_browser::kind_of(name) == crate::media_browser::kind_of(file)).then_some(file)
+        self.stems.get(&(crate::media_browser::kind_of(name)?, stem)).copied().flatten()
+    }
+}
+
+type Probes = BTreeMap<String, (filmcraft_media::SharedSource, filmcraft_project::FileRecord)>;
+
+#[derive(Default)]
+pub(crate) struct PickProbes {
+    paths: Vec<(String, String)>,
+    ready: Probes,
+}
+
+/// One browser file.import, including retries while its virtual files load.
+/// The future owns the completed probes, so cancellation and timeout release them
+/// and concurrent imports never share sources.
+pub struct BrowserImport {
+    path: String,
+    bin: u64,
+    project: Option<std::sync::Arc<()>>,
+    probes: PickProbes,
+}
+
+impl BrowserImport {
+    pub fn new(path: String, bin: u64) -> Self {
+        Self { path, bin, project: None, probes: PickProbes::default() }
+    }
+
+    pub fn attempt(&mut self, s: &mut Session) -> Result<Value> {
+        let project = self.project.get_or_insert_with(|| s.project_instance.clone());
+        if !std::sync::Arc::ptr_eq(project, &s.project_instance) {
+            return Err(EngineError::Other("The project changed while the file was loading".into()));
+        }
+        s.import_probes = Some(std::mem::take(&mut self.probes));
+        let result = s.execute("file.import", json!({"paths": [self.path], "bin": self.bin}));
+        self.probes = s.import_probes.take().unwrap_or_default();
+        result
     }
 }
 
 /// Resolve browser picks before either merging the timeline or writing embedded audio.
 /// A cache miss asks the browser to retry the command, so neither can happen on that pass.
-fn prepare_picks(
-    s: &Session,
-    project: &mut filmcraft_project::Project,
-    extracted: &[filmcraft_interchange::ExtractedMedia],
-) -> Result<BTreeMap<String, (filmcraft_media::SharedSource, filmcraft_project::FileRecord)>> {
+fn prepare_picks(s: &mut Session, project: &mut filmcraft_project::Project, extracted: &[filmcraft_interchange::ExtractedMedia]) -> Result<Probes> {
     use filmcraft_media::pending;
-    let mut ready = BTreeMap::new();
     let paths = s.services.picked_media();
     if paths.is_empty() {
-        return Ok(ready);
+        return Ok(Probes::new());
     }
+    // The browser never replaces a registered pick. Recheck the batch in case
+    // another import added a second candidate while this one was waiting.
+    let mut ready = match &mut s.import_probes {
+        Some(saved) if saved.paths == paths => std::mem::take(&mut saved.ready),
+        _ => Probes::new(),
+    };
     let picked = PickedMedia::new(&paths);
     let embedded: std::collections::HashSet<_> = extracted.iter().map(|m| m.item).collect();
     for (id, item) in &mut project.items {
@@ -104,7 +143,12 @@ fn prepare_picks(
                 Ok(source) => {
                     ready.insert(candidate.to_owned(), source);
                 }
-                Err(e) if deferred => return Err(e.into()),
+                Err(e) if deferred => {
+                    if let Some(saved) = &mut s.import_probes {
+                        *saved = PickProbes { paths, ready };
+                    }
+                    return Err(e.into());
+                }
                 Err(_) => continue,
             }
         }
@@ -161,8 +205,9 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             sequence.settings.validate().map_err(|e| EngineError::Other(format!("{path}: invalid imported sequence settings: {e}")))?;
         }
     }
-    crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
+    // Match the decoded names before desktop path handling normalizes separators.
     let ready = prepare_picks(s, &mut fragment.project, &extracted)?;
+    crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
     // AAF / OMF can carry audio to extract beside the document.
     let has_embedded_audio = !extracted.is_empty();
     for m in extracted {

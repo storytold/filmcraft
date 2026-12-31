@@ -75,10 +75,15 @@ pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
+    register_named_blob(name, name, blob)
+}
+
+/// Restored files have a saved virtual name and a possibly different original pick.
+pub fn register_named_blob(virtual_name: &str, name: &str, blob: web_sys::Blob) -> String {
     let size = blob.size() as u64;
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        let path = crate::names::virtual_path(name, |p| fs.entries.contains_key(p));
+        let path = crate::names::virtual_path(virtual_name, |p| fs.entries.contains_key(p));
         let id = fs.next_id;
         fs.next_id += 1;
         fs.blobs.insert(id, blob);

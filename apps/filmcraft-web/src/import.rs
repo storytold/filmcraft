@@ -91,14 +91,15 @@ async fn prewarm(path: &str, size: u64) {
 
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
+    let mut import = filmcraft_engine::interchange::BrowserImport::new(path.clone(), bin);
     for _ in 0..2000 {
-        let p = path.clone();
-        let (r, pending) = on_ui(move |w, _| {
+        let (r, pending, next) = on_ui(move |w, _| {
             let _ = filmcraft_media::pending::take();
-            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take())
+            let r = import.attempt(&mut w.app.session).map_err(|e| e.to_string());
+            (r, filmcraft_media::pending::take(), import)
         })
         .await;
+        import = next;
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
