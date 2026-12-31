@@ -213,9 +213,9 @@ pub struct FilmcraftApp {
     pub session: Session,
     /// Help's practice script and its private example monitor while Lined Script shows Help (#5364).
     pub(crate) script_practice: Option<panels::script::Practice>,
-    /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
-    /// drained once per frame by `handle_shortcuts`.
-    pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// Commands drained once per frame by `handle_shortcuts`. A key from a floating window
+    /// keeps its panel until dispatch, even if another window supplied a command that frame.
+    pub(crate) fired: Vec<(Option<PanelKind>, craft::ui::runtime::commands::Fired)>,
     /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
     /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
     pub(crate) cut_chords: [bool; 2],

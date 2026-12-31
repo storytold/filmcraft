@@ -388,6 +388,7 @@ impl FilmcraftApp {
             open,
             active,
             seq_events: Vec::new(),
+            window_keys: Vec::new(),
             deferred_scopes: Vec::new(),
             previous_program,
             scopes_ran_early: false,
@@ -409,7 +410,7 @@ impl FilmcraftApp {
         for (panel, mut child, rect) in std::mem::take(&mut panels.deferred_scopes) {
             panels::show(panels.app, &mut child, panel, rect);
         }
-        let FilmPanels { seq_events, scopes_ran_early, .. } = panels;
+        let FilmPanels { seq_events, scopes_ran_early, window_keys, .. } = panels;
         // Scopes that ran before Program saw the last pass's selection: draw them again once it changed.
         if scopes_ran_early && previous_program != (self.program_shown, self.program_plan_requested) {
             ctx.request_repaint();
@@ -459,7 +460,6 @@ impl FilmcraftApp {
                 self.raise_program_for_timeline();
             }
         }
-        self.run_forwarded_keys(&ctx, output.window_events);
         let focused_now = self.ui.focused;
         ctx.data_mut(|d| d.insert_temp(focus_id, focused_now));
         // The fallback delivers a drop once. Keep it until root input drains it, even if
@@ -503,6 +503,8 @@ impl FilmcraftApp {
             self.raise_program_for_timeline();
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
+        // Use the visible tabs after this pass's dock actions.
+        self.run_forwarded_keys(&ctx, window_keys, output.window_events);
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,
@@ -523,7 +525,12 @@ impl FilmcraftApp {
         closed.into_iter().filter(|panel| *panel != PanelKind::Timeline).map(Action::close).collect()
     }
 
-    /// Runs the key presses a floating window left over through the app's command path: the press
+    fn key_panel(&self, anchor: PanelKind) -> Option<PanelKind> {
+        let window = self.ui.dock.floating.iter().find(|w| w.contains(&anchor))?;
+        window.panels().copied().filter(|&p| self.ui.dock.is_visible(p)).min_by_key(|&p| p != self.ui.focused)
+    }
+
+    /// Runs both the commands the window fired and the key presses it left over: the press
     /// of each chord bound to a command that runs now, once, with the phase the press has (a repeat
     /// stays a repeat, so a transport command runs once per press as it does in the main window).
     /// The dock gives each window's events with the modifiers held in it; a window whose text field
@@ -531,8 +538,8 @@ impl FilmcraftApp {
     /// however many passes the dock runs in it: later passes get no new input, so only the first
     /// pass runs them, and the frame marker held here (not egui temp storage) also stops a
     /// repeated run of the body within that pass from running them again.
-    fn run_forwarded_keys(&mut self, ctx: &egui::Context, windows: Vec<WindowEvents<PanelKind>>) {
-        if windows.is_empty() || self.control_input_only || self.dialog_holds_input() {
+    fn run_forwarded_keys(&mut self, ctx: &egui::Context, batches: Vec<WindowKeys>, windows: Vec<WindowEvents<PanelKind>>) {
+        if (batches.is_empty() && windows.is_empty()) || self.control_input_only || self.dialog_holds_input() {
             return;
         }
         if ctx.current_pass_index() != 0 {
@@ -546,12 +553,33 @@ impl FilmcraftApp {
         let Some(keymap) = craft::ui::runtime::commands::keymap(ctx) else { return };
         let platform = keymap.platform();
         let layout = craft::keymap::Layout::new();
+        for batch in batches {
+            let Some(panel) = self.key_panel(batch.panel) else { continue };
+            let active = craft::keymap::Active::panel(panel.context_name());
+            let shortcuts = self.session.shortcuts.keymap();
+            for mut fired in batch.commands {
+                // The runtime may use a binding from another panel. FilmCraft's shortcut map
+                // disables panel fallthrough. Recheck only ordinary presses it defines.
+                let event = batch.events.iter().find(|(at, _)| Some(*at) == fired.place);
+                if !fired.from_hold
+                    && !fired.alt_variant
+                    && !fired.cycle
+                    && let Some((_, e @ egui::Event::Key { pressed: true, .. })) = event
+                    && let Some(input) = craft::keymap::KeyInput::from_egui(e, platform)
+                    && let Some(chord) = layout.candidates(&input).into_iter().find(|c| shortcuts.holders(c).contains(&fired.command))
+                {
+                    match shortcuts.lookup_where(&chord, false, &active, &[], &|c| craft::ui::runtime::commands::resolve(ctx, c.clone()).enabled) {
+                        craft::keymap::Lookup::Run(command) => fired.command = command,
+                        craft::keymap::Lookup::None => continue,
+                        _ => {}
+                    }
+                }
+                self.fired.push((Some(panel), fired));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
         for window in windows {
-            // The first tab identifies the window, even when hidden. Use its focused panel,
-            // falling back to the first visible group as the dock's window menu does.
-            let Some(float) = self.ui.dock.floating.iter().find(|w| w.contains(&window.panel)) else { continue };
-            let shown = float.panels().copied().filter(|&p| self.ui.dock.is_visible(p));
-            let Some(panel) = shown.min_by_key(|&p| p != self.ui.focused) else { continue };
+            let Some(panel) = self.key_panel(window.panel) else { continue };
             let active = craft::keymap::Active::panel(panel.context_name());
             for event in window.events {
                 let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
@@ -575,10 +603,8 @@ impl FilmcraftApp {
                     Some((command, chord))
                 });
                 let Some((command, chord)) = run else { continue };
-                // Panel-sensitive commands such as Select All read this when the queue drains.
-                self.ui.focused = panel;
                 let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
-                self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods));
+                self.fired.push((Some(panel), Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods)));
                 // The root logic pass that drains the queue has already run this frame.
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
@@ -586,8 +612,15 @@ impl FilmcraftApp {
     }
 }
 
+struct WindowKeys {
+    panel: PanelKind,
+    commands: Vec<Fired>,
+    events: Vec<(usize, egui::Event)>,
+}
+
 /// FilmCraft's side of the dock area for one pass.
 struct FilmPanels<'a> {
+    window_keys: Vec<WindowKeys>,
     deferred_scopes: Vec<(PanelKind, egui::Ui, Rect)>,
     /// Program's picture and whether it asked for a plan, as the last pass left them.
     previous_program: (Option<crate::frames::FrameKey>, Option<i64>),
@@ -634,6 +667,14 @@ impl FilmPanels<'_> {
 impl DockPanels<PanelKind> for FilmPanels<'_> {
     fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         crate::framework::app_style(ui);
+        // A key the child runtime dispatched is absent from the dock's leftover events.
+        // Take it before the frame output loses the viewport that supplied it.
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            let commands = craft::ui::runtime::commands::take_key_fired(ui.ctx());
+            if !commands.is_empty() {
+                self.window_keys.push(WindowKeys { panel: *panel, commands, events: craft::ui::runtime::keys::pass_events(ui.ctx()) });
+            }
+        }
         let rect = ui.max_rect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));

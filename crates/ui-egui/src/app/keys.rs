@@ -24,7 +24,10 @@ impl FilmcraftApp {
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
-        for fired in std::mem::take(&mut self.fired) {
+        for (panel, fired) in std::mem::take(&mut self.fired) {
+            if let Some(panel) = panel {
+                self.ui.focused = panel;
+            }
             self.run_fired(ctx, fired);
         }
         crate::panels::multicam::after_input(self, ctx);
@@ -232,7 +235,7 @@ mod tests {
     use crate::FilmcraftApp;
 
     fn press(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, phase: FirePhase) {
-        app.fired.push(Fired::new(CommandRef::new(id), FireSource::Key, phase, 0.0));
+        app.fired.push((None, Fired::new(CommandRef::new(id), FireSource::Key, phase, 0.0)));
         app.handle_shortcuts(ctx);
     }
 

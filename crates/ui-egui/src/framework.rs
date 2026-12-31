@@ -198,7 +198,7 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let host = Host::try_of_ctx(ctx);
     let system = system_appearance(ctx);
     embed::before_input(ctx, |output| {
-        app.fired.extend(output.fired);
+        app.fired.extend(output.fired.into_iter().map(|f| (None, f)));
         // Paste and Paste Insert stay disabled while FilmCraft's own clipboard is empty, as the menu shows them, but
         // their keys still paste files or an image from the system clipboard in the Timeline and the Project panel
         // (#611); `menus::route` tries the system clipboard first and otherwise says why nothing was pasted. Ripple
@@ -211,7 +211,7 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
                 menus::pastes_system_media(app, fired.command.id.as_ref()) || (fired.command.id == "edit.rippleDelete" && app.playhead_ripple_delete_enabled())
             })
             .collect();
-        app.fired.extend(pastes);
+        app.fired.extend(pastes.into_iter().map(|f| (None, f)));
         links::drain_open_requests(app, ctx, output.opened, output.open_failures);
         let mut commands = CommandInput::new();
         // The catalog is rebuilt only when its generation moves (shortcuts, language, source history): every input
