@@ -333,7 +333,7 @@
 	Show row colors	სტრიქონების ფერების ჩვენება
 	Show: Search fields	ჩვენება: ველების ძიება
 	Signal scale	სიგნალის შკალა
-	Slip Monitor	ცურვის მონიტორი
+	Slip Monitor	გაცურების მონიტორი
 	Source and sequence	წყარო და სეკვენცია
 	Spatial AQ	სივრცითი AQ
 	Start	დასაწყისი
@@ -1635,7 +1635,7 @@
 	Open in Source Monitor	წყაროს მონიტორში გახსნა
 	Open in Timeline	ტაიმლაინზე გახსნა
 	New Sequence From Clip	ახალი სეკვენცია კლიპიდან
-	Set Poster Frame	პოსტერის ჩარჩოს დაყენება
+	Set Poster Frame	პოსტერის კადრის დაყენება
 	Proxy	პროქსი
 	Open in Place	ადგილზე გახსნა
 	Open in New Tab	ახალ ჩანართში გახსნა
@@ -2441,7 +2441,7 @@
 	Magenta	მეწამული
 	Magnify	გადიდება
 	Magnify (Legacy)	გადიდება (მოძველებული)
-	Maintain pitch while shuttling	სიმაღლის შენარჩუნება შატლით გადახვევისას
+	Maintain pitch while shuttling	სიმაღლის შენარჩუნება სწრაფი გადახვევისას
 	Major Radius	დიდი რადიუსი
 	Male	მამაკაცი
 	Mango	მანგო
@@ -2497,7 +2497,7 @@
 	Mirror Alternate	სარკე მონაცვლეობით
 	Missing font replacement	მიუწვდომელი შრიფტის ჩანაცვლება
 	Miter join	მახვილი შეერთება
-	Miter limit	მახვილის ზღვარი
+	Miter limit	მახვილი კუთხის ზღვარი
 	Mixed Crystals	შერეული კრისტალები
 	Mode	რეჟიმი
 	Modern High Gain	თანამედროვე მაღალი გაძლიერება
@@ -2583,7 +2583,7 @@
 	Page Peel	გვერდის აშრევება
 	Page Scroll	გვერდის გადახვევა
 	Page Turn	გვერდის გადაფურცვლა
-	Paint Bucket	საღებავის ვედრო
+	Paint Bucket	საღებავის სათლი
 	Paint On Black	ხატვა შავზე
 	Paint On Original Image	ხატვა ორიგინალ გამოსახულებაზე
 	Paint On Transparent	ხატვა გამჭვირვალეზე
@@ -2852,7 +2852,7 @@
 	Soften Harshness	სიმკაცრის შერბილება
 	Softness	სირბილე
 	Solarize	სოლარიზაცია
-	Solid Colors	მყარი ფერები
+	Solid Colors	ერთგვაროვანი ფერები
 	Source Point	წყაროს წერტილი
 	Source Text	წყარო ტექსტი
 	Spacer	გამყოფი
@@ -3459,7 +3459,7 @@
 	Clear All Events	ყველა მოვლენის გასუფთავება
 	Clear Edit Point Selection	ჭრილების მონიშვნის მოხსნა
 	Clear Finished Exports	დასრულებული ექსპორტების გასუფთავება
-	Clear Poster Frame	პოსტერის ჩარჩოს მოხსნა
+	Clear Poster Frame	პოსტერის კადრის მოხსნა
 	Close Bin	ბინის დახურვა
 	Close Sequence	სეკვენციის დახურვა
 	Contains	შეიცავს
@@ -3695,21 +3695,21 @@
 	Show Next Screen	შემდეგი ეკრანის ჩვენება
 	Show Previous Screen	წინა ეკრანის ჩვენება
 	Show Program Transcript	პროგრამის ტრანსკრიპტის ჩვენება
-	Shuttle Left	შატლი მარცხნივ
-	Shuttle Right	შატლი მარჯვნივ
-	Shuttle Slow Left	ნელი შატლი მარცხნივ
-	Shuttle Slow Right	ნელი შატლი მარჯვნივ
-	Shuttle Stop	შატლის შეჩერება
+	Shuttle Left	სწრაფი გადახვევა მარცხნივ
+	Shuttle Right	სწრაფი გადახვევა მარჯვნივ
+	Shuttle Slow Left	ნელი გადახვევა მარცხნივ
+	Shuttle Slow Right	ნელი გადახვევა მარჯვნივ
+	Shuttle Stop	სწრაფი გადახვევის შეჩერება
 	Slide Clip Selection Left Five Frames	მონიშნული კლიპების სრიალი მარცხნივ ხუთი კადრით
 	Slide Clip Selection Left One Frame	მონიშნული კლიპების სრიალი მარცხნივ ერთი კადრით
 	Slide Clip Selection Right Five Frames	მონიშნული კლიპების სრიალი მარჯვნივ ხუთი კადრით
 	Slide Clip Selection Right One Frame	მონიშნული კლიპების სრიალი მარჯვნივ ერთი კადრით
 	Slide Tool	სრიალის ხელსაწყო
-	Slip Clip Selection Left Five Frames	მონიშნული კლიპების ცურვა მარცხნივ ხუთი კადრით
-	Slip Clip Selection Left One Frame	მონიშნული კლიპების ცურვა მარცხნივ ერთი კადრით
-	Slip Clip Selection Right Five Frames	მონიშნული კლიპების ცურვა მარჯვნივ ხუთი კადრით
-	Slip Clip Selection Right One Frame	მონიშნული კლიპების ცურვა მარჯვნივ ერთი კადრით
-	Slip Tool	ცურვის ხელსაწყო
+	Slip Clip Selection Left Five Frames	მონიშნული კლიპების გაცურება მარცხნივ ხუთი კადრით
+	Slip Clip Selection Left One Frame	მონიშნული კლიპების გაცურება მარცხნივ ერთი კადრით
+	Slip Clip Selection Right Five Frames	მონიშნული კლიპების გაცურება მარჯვნივ ხუთი კადრით
+	Slip Clip Selection Right One Frame	მონიშნული კლიპების გაცურება მარჯვნივ ერთი კადრით
+	Slip Tool	გაცურების ხელსაწყო
 	Social Vertical 1080×1920	სოციალური ვერტიკალური 1080×1920
 	Soft Vignette	რბილი ვინეტი
 	Source In/Out	წყაროს შესვლა/გამოსვლა
