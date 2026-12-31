@@ -1807,9 +1807,27 @@ pub(crate) fn source_range(s: &Session) -> Option<(ItemId, TimeRange)> {
 }
 
 fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
-    let (item, range) = source_range(s).ok_or_else(|| EngineError::Other("no source clip".into()))?;
+    let (item, mut range) = source_range(s).ok_or_else(|| EngineError::Other("no source clip".into()))?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
+    // With the sequence In and Out both set, the marked span sets the length of a source that leaves an end open: an
+    // open Out ends the span after the source In, an open In back-times it from the source Out. With all four marks the
+    // source length wins; a subclip's range counts as marked.
+    if let (Some(i), Some(end)) = (mark_in, marked_end(mark_out, s.sequence_rate()))
+        && end > i
+    {
+        let span = end - i;
+        let (src_in, src_out) = match s.project.item(item).map(|pi| &pi.kind) {
+            Some(ItemKind::Media(m)) => (m.mark_in, m.mark_out),
+            Some(ItemKind::Sequence(q)) => (q.mark_in, q.mark_out),
+            _ => (Some(range.start), Some(range.end())),
+        };
+        if src_out.is_none() {
+            range.duration = range.duration.min(span);
+        } else if src_in.is_none() {
+            range = TimeRange::from_bounds((range.end() - span).max(Tick::ZERO), range.end());
+        }
+    }
     let tg = s.targeting();
     let label = if insert { "Insert" } else { "Overwrite" };
     // split points: each channel takes its own range, offset by the difference of the In points;

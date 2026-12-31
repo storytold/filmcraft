@@ -500,3 +500,49 @@ fn program_out_alone_back_times_by_the_channels_placed() {
         }
     }
 }
+
+/// Three-point editing: with the Program In and Out set, Insert and Overwrite of a source without an
+/// Out fill just the marked span, from the source In or the source start. The cut after the Out
+/// stays as it was, or with Insert moves by the marked span.
+#[test]
+fn program_in_and_out_limit_a_source_edit_without_an_out() {
+    let forest = ItemId(9);
+    for command in ["source.insert", "source.overwrite"] {
+        for source_in in [None, Some(5)] {
+            let mut s = Session::default();
+            s.execute("file.openDemoProject", json!({})).unwrap();
+            let src_in = source_in.map(|f| s.project.item_rate(forest).tick_of(f));
+            if let Some(t) = src_in {
+                s.execute("project.setMarks", json!({"item": forest.0, "in": t.0})).unwrap();
+            }
+            s.execute("source.open", json!({"item": forest.0})).unwrap();
+            s.execute("markers.markIn", json!({"frame": 10, "target": "program"})).unwrap();
+            s.execute("markers.markOut", json!({"frame": 20, "target": "program"})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let at = q.mark_in.unwrap();
+            let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+            let later: Vec<_> =
+                q.all_tracks().flat_map(|t| t.items.iter().filter(|c| c.start >= end).map(|c| (t.id, c.id, c.start, c.duration, c.source_in))).collect();
+            let v = s.execute(command, json!({})).unwrap();
+            let ids: Vec<ClipId> = v["clips"].as_array().unwrap().iter().map(|id| ClipId(id.as_u64().unwrap())).collect();
+            assert!(!ids.is_empty());
+            let q = s.active_sequence().unwrap();
+            let mut lanes = Vec::new();
+            for id in &ids {
+                let (track, clip) = q.find_item(*id).unwrap();
+                assert_eq!((clip.start, clip.end()), (at, end), "{command} {source_in:?}");
+                assert_eq!(clip.source_in, src_in.unwrap_or(Tick::ZERO), "{command} {source_in:?}");
+                assert!(clip.duration < s.project.item(forest).unwrap().duration());
+                lanes.push(track);
+            }
+            let shift = if command == "source.insert" { end - at } else { Tick::ZERO };
+            let moved: Vec<_> = later.iter().filter(|l| lanes.contains(&l.0)).collect();
+            assert!(!moved.is_empty());
+            for (track, id, start, duration, sin) in moved {
+                let (now_track, clip) = q.find_item(*id).unwrap();
+                assert_eq!(now_track, *track);
+                assert_eq!((clip.start, clip.duration, clip.source_in), (*start + shift, *duration, *sin), "{command} {source_in:?}");
+            }
+        }
+    }
+}
