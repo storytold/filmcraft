@@ -252,6 +252,24 @@ fn gesture(s: &mut Session, strip: &str, pts: &[(f64, f64)]) {
     }
 }
 
+/// A pass left running when another project replaces the open one ends with its project: the new one
+/// gets no keyframes it never recorded, its faders are not held, and it can start its own pass.
+#[test]
+fn an_automation_pass_does_not_follow_into_another_project() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Write");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    s.execute("multicam.recordStart", json!({"time": 0})).unwrap();
+    gesture(&mut s, "A1", &[(1.0, -10.0), (2.0, -20.0)]);
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    let before = (s.history.undo.len(), vol_at(&s, 1.5));
+    assert!(!s.previews.live.is_active(), "no fader is held in the new project");
+    assert!(!s.mcrec.active(), "a camera switching pass ends with its project too");
+    s.execute("mixer.recordStop", json!({"time": sec(3.0)})).unwrap();
+    assert_eq!((s.history.undo.len(), vol_at(&s, 1.5)), before, "stopping wrote nothing");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+}
+
 #[test]
 fn touch_records_while_held_and_returns_over_automatch() {
     let mut s = demo();
