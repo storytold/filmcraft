@@ -1,9 +1,11 @@
 //! The system's H.264 Encoder MFT ("Microsoft H.264 Encoder MFT", Windows 7 and later) as an
-//! Export encoder: registered in front of the software H.264 encoder after NVENC, it takes an
-//! export only when Export ▸ Hardware encoding is Auto and NVENC declined (this machine's NVIDIA
-//! driver is too old for NVENC, but Windows' encoder MFT is always there). It codes at several
-//! times the speed of FilmCraft's own encoder, so an export whose encode was the bottleneck
-//! finishes sooner.
+//! Export encoder: registered in front of FilmCraft's own software encoder after the GPU
+//! encoders, it takes an export only when Export ▸ Hardware encoding is Auto and the GPU
+//! encoders declined (this machine's NVIDIA driver is too old for NVENC, but Windows' encoder
+//! MFT is always there). This is a *synchronous software* MFT (multi-threaded CPU encoding),
+//! not a GPU hardware encoder, so it reports `hardware() == None` and `id() ==
+//! "media_foundation"`. It codes at several times the speed of FilmCraft's own encoder, so an
+//! export whose encode was the bottleneck finishes sooner.
 //!
 //! - SDR 8-bit 4:2:0 progressive only: HDR (floats) and High 10 stay with the software encoder,
 //!   as do two-pass, all-intra and MXF (in-band parameter sets, AUDs). No B-frames: packets come
@@ -14,25 +16,25 @@
 //! FFI module (docs/adr/0001-platform-ffi.md): every `unsafe` block has a `// SAFETY:` comment,
 //! the public items are safe.
 
-use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Media::MediaFoundation::{
     ICodecAPI, IMFActivate, IMFMediaType, IMFTransform, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-    MF_MT_FRAME_SIZE, MF_MT_FRAME_RATE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_SIZE, MF_MT_FRAME_RATE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
 };
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonQuality, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncNumWorkerThreads, eAVEncCommonRateControlMode_Quality,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4};
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 use windows::core::{Interface, PWSTR};
 
 use filmcraft_export::{
     BitrateMode, DEFAULT_CRF, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, HardwareEncoding, H264Pass, H264Profile, VideoEncoder,
-    note_hw_encode_declined_by, note_hw_encode_session, rgba_to_yuv420_8,
+    rgba_to_yuv420_8,
 };
 use filmcraft_isobmff::{AvcConfig, SampleEntry};
 use filmcraft_time::FrameRate;
@@ -45,16 +47,6 @@ fn variant_u32(v: u32) -> VARIANT {
     VARIANT {
         Anonymous: VARIANT_0 {
             Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 { vt: VT_UI4, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: VARIANT_0_0_0 { ulVal: v } }),
-        },
-    }
-}
-
-/// A `VARIANT` holding a boolean (VARIANT_TRUE is all ones, as OLE defines it).
-#[expect(dead_code, reason = "kept for the properties a future encoder turns out to take as booleans")]
-fn variant_bool(v: bool) -> VARIANT {
-    VARIANT {
-        Anonymous: VARIANT_0 {
-            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 { vt: VT_BOOL, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: VARIANT_0_0_0 { boolVal: VARIANT_BOOL(if v { -1 } else { 0 }) } }),
         },
     }
 }
@@ -165,6 +157,15 @@ fn length_prefixed(stream: &[u8], sps: &[Vec<u8>], pps: &[Vec<u8>]) -> (Vec<u8>,
     (out, idr)
 }
 
+/// The H.264 profile value `MF_MT_MPEG2_PROFILE` expects.
+fn mf_profile(p: H264Profile) -> u32 {
+    match p {
+        H264Profile::Baseline => 66,
+        H264Profile::Main => 77,
+        H264Profile::High | H264Profile::High10 => 100,
+    }
+}
+
 /// What settings the MFT cannot take, as `Err(reason)`.
 fn unsupported(s: &ExportSettings) -> std::result::Result<(), String> {
     if s.signal.is_hdr() {
@@ -178,6 +179,15 @@ fn unsupported(s: &ExportSettings) -> std::result::Result<(), String> {
     }
     if !matches!(s.h264_pass, H264Pass::Single) {
         return Err("two-pass encoding is not supported".into());
+    }
+    // This MFT ignores codec-API bitrate numbers on some Windows builds and honours only
+    // AVEncCommonQuality. It can approximate a variable-bitrate or constant-quality request, but
+    // it cannot honour strict CBR or CQP (s.qp); leave those contracts to the software encoder.
+    match s.bitrate_mode {
+        BitrateMode::Vbr1Pass | BitrateMode::Crf => {}
+        BitrateMode::Cbr => return Err("CBR is not honoured by this MFT".into()),
+        BitrateMode::Cqp => return Err("CQP is not honoured by this MFT".into()),
+        BitrateMode::Vbr2Pass => return Err("two-pass encoding is not supported".into()),
     }
     if s.format.is_mxf() {
         return Err("MXF wants in-band parameter sets and AUDs".into());
@@ -206,6 +216,10 @@ pub struct MfH264Encoder {
     /// Non-VCL bytes (parameter sets, SEI) held for the next coded picture: an encoder that emits
     /// them on their own must not create packets of their own.
     pending: Vec<u8>,
+    /// Number of input frames accepted so far; also the index for input sample timestamps.
+    frame_index: u64,
+    /// One frame's duration in Media Foundation's 100-nanosecond units.
+    frame_ticks: i64,
     label: String,
 }
 
@@ -248,21 +262,26 @@ impl MfH264Encoder {
             }
             let diag = std::env::var_os("FILMCRAFT_EXPORT_TIMING").is_some();
             let kbps = s.bitrate_kbps.max(100);
+            let avg_bitrate = kbps.saturating_mul(1000).clamp(1000, u32::MAX);
+            let profile = mf_profile(s.h264_profile);
             let fps = (rate.num as f64 / rate.den as f64).max(0.001);
+            let frame_ticks = ((10_000_000i128 * i128::from(rate.den) + i128::from(rate.num) / 2) / i128::from(rate.num))
+                .clamp(1, i64::MAX as i128) as i64;
             // This machine's Microsoft H.264 Encoder MFT accepts the codec-API bitrate properties
             // (CBR, peak VBR, unconstrained VBR) and MF_MT_AVG_BITRATE, but ignores their values:
             // CBR always lands near 10 Mbps and the VBR modes near 3 Mbps no matter the target.
-            // Only AVEncCommonQuality is honoured, monotonically. Translate the target bitrate into
+            // Only AVEncCommonQuality is honoured, monotonically. Translate a VBR / CRF request into
             // a quality level (1920x1080@25 at the default 20 Mbps -> quality 100 -> ~20 Mbps out).
             let quality = match s.bitrate_mode {
                 BitrateMode::Crf => {
                     let crf = if s.crf.is_finite() { s.crf } else { DEFAULT_CRF };
                     ((51.0 - crf) / 51.0 * 100.0).round().clamp(1.0, 100.0) as u32
                 }
-                _ => {
+                BitrateMode::Vbr1Pass => {
                     let bpp = (f64::from(kbps) * 1000.0) / (f64::from(w) * f64::from(h) * fps);
                     (100.0 + 25.0 * (bpp / 0.386).ln()).round().clamp(1.0, 100.0) as u32
                 }
+                _ => return Err(format!("{:?} bitrate control is not supported by this MFT", s.bitrate_mode)),
             };
             let keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
             // Applied twice: the rate control mode must be known before the media types are set,
@@ -277,7 +296,7 @@ impl MfH264Encoder {
                 };
                 let set = |api: &windows::core::GUID, v: u32, what: &str| {
                     // SAFETY: plain COM call on a live interface; the variant is valid for the call.
-                    let r = unsafe { codec.SetValue(api, &variant_u32(v)) };
+                    let r = codec.SetValue(api, &variant_u32(v));
                     if diag {
                         eprintln!("[mfenc] set {what}={v}: {}", match &r { Ok(()) => "ok".into(), Err(e) => e.to_string() });
                     }
@@ -286,7 +305,8 @@ impl MfH264Encoder {
                 set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32, "rateControlMode");
                 set(&CODECAPI_AVEncCommonQuality, quality, "quality");
                 set(&CODECAPI_AVEncMPVGOPSize, keyint.min(1024), "gopSize");
-                set(&CODECAPI_AVEncNumWorkerThreads, rayon::current_num_threads().clamp(1, 16) as u32, "workerThreads");
+                let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 16) as u32;
+                set(&CODECAPI_AVEncNumWorkerThreads, threads, "workerThreads");
             };
             apply_codec_api(&codec_api);
 
@@ -299,6 +319,11 @@ impl MfH264Encoder {
                 let t: IMFMediaType = api.media_type()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| e.to_string())?;
                 t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(|e| e.to_string())?;
+                t.SetUINT32(&MF_MT_AVG_BITRATE, avg_bitrate).map_err(|e| e.to_string())?;
+                if t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile).is_err() {
+                    last_why = format!("the MFT does not accept H.264 profile {profile}");
+                    continue;
+                }
                 if with_details {
                     t.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(w) << 32) | u64::from(h)).map_err(|e| e.to_string())?;
                     t.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(rate.num as u32) << 32) | u64::from(rate.den as u32)).map_err(|e| e.to_string())?;
@@ -307,11 +332,11 @@ impl MfH264Encoder {
                 if transform.SetOutputType(0, &t, 0).is_ok() {
                     output = Some(t);
                     if diag {
-                        eprintln!("[mfenc] output type: from scratch (details: {with_details})");
+                        eprintln!("[mfenc] output type: from scratch (details: {with_details}, profile: {profile})");
                     }
                     break;
                 }
-                last_why = format!("no plain H.264 output type (details: {with_details})");
+                last_why = format!("no plain H.264 output type (details: {with_details}, profile: {profile})");
             }
             if output.is_none() {
                 for i in 0..64u32 {
@@ -320,14 +345,18 @@ impl MfH264Encoder {
                         Ok(_) => continue,
                         Err(_) => break,
                     };
-                    if transform.SetOutputType(0, &t, 0).is_ok() {
-                        output = Some(t);
-                        if diag {
-                            eprintln!("[mfenc] output type: enumerated #{i}");
-                        }
-                        break;
+                    if t.SetUINT32(&MF_MT_AVG_BITRATE, avg_bitrate).is_err()
+                        || t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile).is_err()
+                        || transform.SetOutputType(0, &t, 0).is_err()
+                    {
+                        last_why = format!("no enumerated H.264 output type with profile {profile} was accepted");
+                        continue;
                     }
-                    last_why = "no enumerated H.264 output type was accepted".into();
+                    output = Some(t);
+                    if diag {
+                        eprintln!("[mfenc] output type: enumerated #{i}");
+                    }
+                    break;
                 }
             }
             let Some(output) = output else {
@@ -357,8 +386,8 @@ impl MfH264Encoder {
             if diag {
                 if let Some(codec) = &codec_api {
                     // SAFETY: plain COM call on a live interface; the variant is valid for the call.
-                    match unsafe { codec.GetValue(&CODECAPI_AVEncCommonQuality) } {
-                        Ok(v) => eprintln!("[mfenc] codec API quality reads back {}", unsafe { v.Anonymous.Anonymous.Anonymous.ulVal }),
+                    match codec.GetValue(&CODECAPI_AVEncCommonQuality) {
+                        Ok(v) => eprintln!("[mfenc] codec API quality reads back {}", v.Anonymous.Anonymous.Anonymous.ulVal),
                         Err(e) => eprintln!("[mfenc] codec API quality readback failed: {e}"),
                     }
                 }
@@ -393,6 +422,8 @@ impl MfH264Encoder {
                 sps,
                 pps,
                 pending: Vec::new(),
+                frame_index: 0,
+                frame_ticks,
                 label: friendly_name(activate),
             })
         }
@@ -401,36 +432,49 @@ impl MfH264Encoder {
     /// Feed one NV12 picture and take everything the encoder gives back (Annex B byte streams).
     fn encode_picture(&mut self, rgba: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String> {
         self.to_nv12(rgba);
-        let sample = self.api.sample_of(&self.nv12, 0)?;
-        // The encoder MFT requires an input sample with a duration (0xC00D36C9 otherwise).
+        let pts = (i128::from(self.frame_index) * i128::from(self.frame_ticks)).clamp(0, i64::MAX as i128) as i64;
+        let sample = self.api.sample_of(&self.nv12, pts)?;
+        // Media Foundation timestamps and durations are in 100-nanosecond units, and the MFT
+        // requires an input duration (0xC00D36C9 otherwise).
         // SAFETY: plain COM calls on live interfaces.
         unsafe {
-            sample.SetSampleDuration(self.rate.den as i64).map_err(|e| format!("{}: cannot stamp the input duration: {e}", self.label))?;
-        }
-        // SAFETY: plain COM calls on live interfaces; each output descriptor below holds one
-        // allocated sample and its references are taken once.
-        unsafe {
-            match self.transform.ProcessInput(0, &sample, 0) {
-                Ok(()) => {}
-                // already holding enough input: the poll loop below still runs
-                Err(e) if e.code() == MF_E_NOTACCEPTING => {}
-                Err(e) => return Err(format!("{}: ProcessInput failed: {e}", self.label)),
-            }
+            sample.SetSampleDuration(self.frame_ticks).map_err(|e| format!("{}: cannot stamp the input duration: {e}", self.label))?;
         }
         let mut out = Vec::new();
-        loop {
+        // SAFETY: plain COM calls on live interfaces; the sample is reused for the retry below.
+        unsafe {
+            let mut r = self.transform.ProcessInput(0, &sample, 0);
+            if let Err(ref e) = r {
+                if e.code() == MF_E_NOTACCEPTING {
+                    // The MFT still has queued input: collect what it produced, then resubmit the
+                    // same picture so it is not silently dropped.
+                    self.drain_output(&mut out)?;
+                    r = self.transform.ProcessInput(0, &sample, 0);
+                }
+                if let Err(e) = r {
+                    return Err(format!("{}: ProcessInput failed: {e}", self.label));
+                }
+            }
+        }
+        self.frame_index = self.frame_index.saturating_add(1);
+        self.drain_output(&mut out)?;
+        Ok(out)
+    }
+
+    /// Poll `ProcessOutput` until the MFT needs more input (or a safety cap is hit).
+    fn drain_output(&mut self, out: &mut Vec<Vec<u8>>) -> std::result::Result<(), String> {
+        for _ in 0..256 {
             match self.take_output() {
                 Ok(Some(bytes)) if bytes.is_empty() => continue, // an empty buffer: poll again
                 Ok(Some(bytes)) => out.push(bytes),
-                Ok(None) => break, // no more output: the next frame can be fed
+                Ok(None) => return Ok(()), // no more output: the next frame can be fed
                 Err(e) => return Err(e),
             }
             if out.len() >= 64 {
-                // a misbehaving MFT cannot make one encode call loop forever
-                break;
+                break; // a misbehaving MFT cannot make one encode call loop forever
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// One `ProcessOutput`, copying the output sample's bytes. `Ok(None)`: nothing out yet.
@@ -506,6 +550,10 @@ impl VideoEncoder for MfH264Encoder {
         e
     }
 
+    fn sample_entry_ready(&self) -> bool {
+        !self.sps.is_empty() && !self.pps.is_empty()
+    }
+
     fn timescale(&self) -> u32 {
         u32::try_from(self.rate.num).unwrap_or(u32::MAX)
     }
@@ -527,17 +575,30 @@ impl VideoEncoder for MfH264Encoder {
         // SAFETY: plain COM call on a live interface.
         unsafe { self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
             .map_err(|e| ExportError::Encode(format!("{}: drain failed: {e}", self.label)))?;
+        let mut bytes = Vec::new();
+        self.drain_output(&mut bytes).map_err(ExportError::Encode)?;
         let mut packets = Vec::new();
-        while let Some(bytes) = self.take_output().map_err(ExportError::Encode)? {
-            if let Some(p) = self.packet_of(bytes) {
+        for au in bytes {
+            if let Some(p) = self.packet_of(au) {
                 packets.push(p);
             }
+        }
+        // A stream with accepted frames must have both parameter sets for its avcC; fail rather
+        // than complete an export whose mp4 track cannot be decoded. Zero-frame exports have no
+        // encoded stream, so they are allowed to finish without them.
+        if self.frame_index > 0 && (self.sps.is_empty() || self.pps.is_empty()) {
+            return Err(ExportError::Encode(format!("{}: the encoded stream has no SPS/PPS", self.label)));
         }
         Ok(packets)
     }
 
+    fn id(&self) -> &'static str {
+        "media_foundation"
+    }
+
+    /// A synchronous software MFT (CPU multi-threaded), not a GPU hardware encoder.
     fn hardware(&self) -> Option<&'static str> {
-        Some("Media Foundation")
+        None
     }
 }
 
@@ -565,24 +626,26 @@ fn friendly_name(activate: &IMFActivate) -> String {
     }
 }
 
-/// The Export encoder factory: H.264, Hardware encoding Auto, SDR 8-bit. Declines (so the software
-/// encoder runs) when the settings ask for something the MFT cannot do, with the reason recorded
-/// the way NVENC's is.
+/// The Export encoder factory: H.264, Hardware encoding Auto, SDR 8-bit. Declines (so
+/// FilmCraft's own software encoder runs) when the settings ask for something this synchronous
+/// software MFT cannot do.
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<filmcraft_export::Result<Box<dyn VideoEncoder>>> {
     if s.hardware_encoding != HardwareEncoding::Auto || format != Format::H264 {
         return None;
     }
+    let diag = std::env::var_os("FILMCRAFT_EXPORT_TIMING").is_some();
     if let Err(why) = unsupported(s) {
-        note_hw_encode_declined_by("Media Foundation H.264", &why);
+        if diag {
+            eprintln!("[mfenc] decline: {why}");
+        }
         return None;
     }
     match MfH264Encoder::new(w, h, rate, s) {
-        Ok(enc) => {
-            note_hw_encode_session();
-            Some(Ok(Box::new(enc) as Box<dyn VideoEncoder>))
-        }
+        Ok(enc) => Some(Ok(Box::new(enc) as Box<dyn VideoEncoder>)),
         Err(why) => {
-            note_hw_encode_declined_by("Media Foundation H.264", &why);
+            if diag {
+                eprintln!("[mfenc] decline: {why}");
+            }
             None
         }
     }

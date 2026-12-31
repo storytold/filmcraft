@@ -143,8 +143,9 @@ pub fn register() -> Availability {
         static ENCODERS: std::sync::Once = std::sync::Once::new();
         // Registration prepends. Preserve the AMF/NVENC order and let QSV handle exports
         // that neither takes. AMF hands H.264 and H.265 off to NVENC on hybrid systems.
-        // The Media Foundation H.264 encoder MFT is the last hardware fallback: it covers
-        // Windows machines whose GPU encoder driver is too old for NVENC/QSV/AMF.
+        // The Media Foundation H.264 encoder MFT is a fast synchronous software fallback
+        // registered before FilmCraft's own software encoder: it covers Windows machines
+        // whose GPU encoder driver is too old for NVENC/QSV/AMF.
         ENCODERS.call_once(|| {
             filmcraft_export::register_encoder(media_foundation::encoder_factory);
             filmcraft_export::register_encoder(qsv::export::factory);
