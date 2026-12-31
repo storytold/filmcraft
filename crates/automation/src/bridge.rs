@@ -38,6 +38,7 @@ enum Auth {
 pub struct BridgeClient {
     addr: String,
     auth: Auth,
+    pub(crate) methods: Option<std::collections::BTreeSet<String>>,
     /// Connections with no request in flight. A request takes one (or opens one) for its whole
     /// round trip and puts it back only once the reply is read, so a slow or abandoned request
     /// never holds up the others or leaves its late reply for the next one to read (#1538).
@@ -63,7 +64,7 @@ impl BridgeClient {
         if !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
             return Err(AutomationError::BadRequest(format!("bridge address must be loopback, got `{addr}`")));
         }
-        Ok(Self { addr, auth, idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
+        Ok(Self { addr, auth, methods: None, idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
     }
 
     /// Run engine command `id` in the app. A blocking export (`file.exportMedia` with
@@ -109,6 +110,10 @@ impl BridgeClient {
     /// may have run, and the app keeps no request ids to drop a repeat, so a later failure (no
     /// reply, timeout, a reply it would not send) is reported instead of run twice.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, AutomationError> {
+        // A direct ui_control call also goes through here, even for a method without a named tool.
+        if self.methods.as_ref().is_some_and(|methods| !methods.contains(method)) {
+            return Err(AutomationError::BadRequest(format!("control method `{method}` is outside --methods")));
+        }
         let gone =
             |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected);
         for attempt in 0..2 {

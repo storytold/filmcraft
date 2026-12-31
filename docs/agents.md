@@ -63,6 +63,13 @@ and no token.
 on both sides ([control-protocol.md](control-protocol.md#desktop-control-channel)) still works for
 now; it is deprecated.
 
+For a host that serves a subset of the control protocol, add e.g.
+`--methods engine.execute,ui.inspect,ui.screenshot` to `mcp --bridge ADDR`. The bridge lists
+only tools it can serve and limits `ui_control` to the exact methods in the list. All command
+tools and both resources use `engine.execute` (including `command_list`). Rendering at a
+specific time needs that method and `ui.screenshot`. Without the flag the full list remains
+available. This filters control methods, not individual commands inside `engine.execute`.
+
 **Without a window.** The client starts `filmcraft-cli mcp --headless` (or `--demo`, or
 `--project /abs/path/p.fcproj`): an engine session of its own, no FilmCraft window needed.
 

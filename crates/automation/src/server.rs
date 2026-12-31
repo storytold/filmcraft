@@ -215,7 +215,41 @@ impl FilmcraftMcp {
         Self { backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
     }
     pub fn bridge(addr: &str) -> Result<Self, AutomationError> {
-        Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
+        Self::bridge_with_methods(addr, None)
+    }
+
+    /// A host embedding FilmCraft may serve only some control methods.
+    pub fn bridge_with_methods(addr: &str, methods: Option<&str>) -> Result<Self, AutomationError> {
+        let mut client = BridgeClient::new(addr)?;
+        let mut router = Self::tool_router();
+        if let Some(list) = methods {
+            // Bound the schema advertised on each tools/list request.
+            if list.len() > 8192 {
+                return Err(AutomationError::BadRequest("--methods exceeds 8192 bytes".into()));
+            }
+            let allowed: std::collections::BTreeSet<_> = list.split(',').map(|s| s.trim().to_owned()).collect();
+            if allowed.iter().any(|name| name.split('.').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))) {
+                return Err(AutomationError::BadRequest("--methods takes comma-separated control method names, e.g. engine.execute,ui.inspect".into()));
+            }
+            let engine = allowed.contains("engine.execute");
+            router.map.retain(|name, route| match name.as_ref() {
+                "agent_folders" => true, // answered locally
+                "ui_control" => {
+                    route.attr.description = Some("Call one of the control methods served by this bridge.".into());
+                    let schema = Arc::make_mut(&mut route.attr.input_schema);
+                    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                        properties.insert("method".into(), json!({"type":"string", "enum":allowed}));
+                    }
+                    true
+                }
+                // Rendering at a time also inspects, moves and restores the playhead.
+                "render_frame" | "render_preview" => engine && allowed.contains("ui.screenshot"),
+                name if name.starts_with("ui_") => allowed.contains(&name.replacen('_', ".", 1)),
+                _ => engine,
+            });
+            client.methods = Some(allowed);
+        }
+        Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(client))), render_lock: Arc::default(), tool_router: router })
     }
     /// Plain `mcp`: the open window while agents may use it, otherwise headless ([`crate::live`]).
     pub fn live(config: LiveConfig) -> Self {
@@ -692,7 +726,10 @@ impl ServerHandler for FilmcraftMcp {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         rmcp::model::ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(rmcp::model::Implementation::new("filmcraft", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS.to_string())
+            .with_instructions(match &*self.backend {
+                Backend::Bridge(b) if b.methods.is_some() => "Use tools/list to discover the operations served by this FilmCraft bridge.".to_string(),
+                _ => INSTRUCTIONS.to_string(),
+            })
     }
 
     /// Strict arguments and long exports in front of the tool router.
@@ -707,6 +744,7 @@ impl ServerHandler for FilmcraftMcp {
         // A blocking export reports progress and can be cancelled (docs/agents.md § Long exports).
         // Bridge mode too: the app runs it as a job, so it stays responsive (#91, #92).
         if request.name == "command_run"
+            && self.tool_router.has_route("command_run")
             && let Some(a) = &request.arguments
             && let Some(id) = a.get("id").and_then(Value::as_str)
         {
@@ -735,6 +773,10 @@ impl ServerHandler for FilmcraftMcp {
                 .with_description("Every command with id, label, menu path, shortcut, params and enabled state (same as command_list).")
                 .with_mime_type("application/json"),
         ]);
+        // Both resources run commands via engine.execute.
+        if !self.tool_router.has_route("command_list") {
+            r.resources.clear();
+        }
         if let Some((ttl, scope)) = cache_hints(&context, 600_000) {
             r = r.with_ttl_ms(ttl).with_cache_scope(scope);
         }
@@ -746,6 +788,9 @@ impl ServerHandler for FilmcraftMcp {
         request: rmcp::model::ReadResourceRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, McpError> {
+        if !self.tool_router.has_route("command_list") {
+            return Err(McpError::resource_not_found(format!("resource not found: {}", request.uri), None));
+        }
         let v = match request.uri.as_str() {
             DOCUMENT_URI => self.document().await,
             COMMANDS_URI => self.run("command.list", json!({})).await,
