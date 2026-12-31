@@ -406,6 +406,10 @@ four-way handle where two dividers meet, `panel.float.<index>.gutter.<path>` and
 `panel.float.<index>.corner.<outer path>.<inner path>` the same inside a floating window;
 `ui.docking` lists every docking gesture source. Named workspace saves include floating windows.
 
+Every panel in the Window menu is a docking target; the Templates, Graphic Styles and Palettes
+panels (`Templates`, `Graphic Styles`, `Palettes`; panel ids `GraphicTemplates`,
+`GraphicStyles`, `GraphicPalettes`) are independent panels alongside Essential Graphics.
+
 The panels use craft-ui's shared docking with its split-tree settings. Its control commands
 (`window.panel.move`, `.float`, `.dock`, `.activate`, `.close`, `.closeGroup`, `.closeOthers`,
 `.minimize`, `.layout`; see craft-libs `docs/ui-docking.md`) route here too; the three

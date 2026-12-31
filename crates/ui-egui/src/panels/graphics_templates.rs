@@ -80,6 +80,7 @@ struct LibraryRows {
     revision: u64,
     language_revision: u64,
     category: String,
+    item_prefix: String,
     #[memo_props(covered_by = "revision", reason = "`library_changed` bumps the revision whenever the shared library is read again")]
     library: Arc<Vec<LibraryEntry>>,
 }
@@ -108,7 +109,7 @@ fn library_rows(input: &LibraryRows, _: &Env) -> Vec<PresetRow<String>> {
                 .caption(caption)
                 .tooltip(translate(&template.description))
                 .keywords(words)
-                .automation_key(format!("gfxTemplates.item.{}", template.id))
+                .automation_key(format!("{}.{}", input.item_prefix, template.id))
                 .preview_face(
                     ThumbAspect::new(16, 9),
                     FacePaint::new(identity, move |cx, rect| {
@@ -141,12 +142,24 @@ impl DisplayOrder<usize> for TemplateTabs {
 }
 impl ItemSource<usize> for TemplateTabs {}
 
-/// The Essential Graphics panel: Browse and Edit tabs.
-pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+fn refresh_templates(app: &mut FilmcraftApp) {
     app.template_watch.set(graphic_templates::user_templates_dir(&app.session).map(|path| ((), path)));
     if !app.template_watch.take_changes().is_empty() {
         graphic_templates::library_changed(&mut app.session);
     }
+}
+
+/// The Templates panel: the Graphics Templates library (Browse) as its own dockable panel.
+pub fn templates_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    refresh_templates(app);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("graphic-templates-panel"));
+    child.set_clip_rect(rect);
+    Panel::new(tl!("Templates").to_string()).show(&mut child, |ui, _| browse(app, ui, "graphicTemplates"));
+}
+
+/// The Essential Graphics panel: Browse and Edit tabs.
+pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    refresh_templates(app);
     let tab = match app.ui.gfx_templates.tab.as_str() {
         "browse" => "browse",
         "edit" => "edit",
@@ -182,12 +195,12 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
             let rect = ui.available_rect_before_wrap();
             crate::panels::graphics::properties(app, ui, rect);
         } else {
-            browse(app, ui);
+            browse(app, ui, "gfxTemplates");
         }
     });
 }
 
-fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
     let (revision, library) = graphic_templates::shared_library(&mut app.session);
     let mut categories: Vec<String> = library.iter().map(|entry| entry.template.category.clone()).collect();
     categories.sort();
@@ -195,7 +208,13 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut choices = vec![Entry::new(String::new(), tl!("All Categories").to_string())];
     choices.extend(categories.into_iter().map(|category| Entry::new(category.clone(), crate::i18n::I18N.t(crate::i18n::lang(), &category).to_string())));
     let source = PresetSource::new(
-        LibraryRows { revision, language_revision: crate::i18n::generation(), category: app.ui.gfx_templates.category.clone(), library: Arc::clone(&library) },
+        LibraryRows {
+            revision,
+            language_revision: crate::i18n::generation(),
+            category: app.ui.gfx_templates.category.clone(),
+            item_prefix: format!("{prefix}.item"),
+            library: Arc::clone(&library),
+        },
         PresetFns::new(library_rows),
     );
     let selection = app.ui.gfx_templates.selected.clone().map(Selection::single).unwrap_or_default();
@@ -213,12 +232,12 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .card_mark(craft::ui::tile_grid::CardMark::Card)
         .cell_shape(CellShape::ratio(16, 9))
         .toolbar(true)
-        .search_key("gfxTemplates.search")
+        .search_key(format!("{prefix}.search"))
         .tools(|ui| {
-            Select::new(tl!("Category").to_string(), Bind::bound(&mut *category), &choices).automation_key("gfxTemplates.category").show(ui);
+            Select::new(tl!("Category").to_string(), Bind::bound(&mut *category), &choices).automation_key(format!("{prefix}.category")).show(ui);
             install = Button::new(tl!("Install…").to_string())
                 .tooltip(tl!("Install Motion Graphics Template (.fcgt)").to_string())
-                .automation_key("gfxTemplates.install")
+                .automation_key(format!("{prefix}.install"))
                 .show(ui)
                 .clicked();
         })
@@ -249,7 +268,7 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut preset_changed: Option<String> = None;
     let mut remove = false;
     Row::new().show(ui, |ui, _| {
-        if Button::new(tl!("Apply").to_string()).enabled(selected.is_some()).automation_key("gfxTemplates.apply").show(ui).clicked() {
+        if Button::new(tl!("Apply").to_string()).enabled(selected.is_some()).automation_key(format!("{prefix}.apply")).show(ui).clicked() {
             apply = selected.clone();
         }
         if !template_presets.is_empty() {
@@ -259,7 +278,8 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .iter()
                     .map(|preset| Entry::new(preset.id.clone(), crate::i18n::I18N.t(crate::i18n::lang(), &preset.name).to_string()).key(preset.id.clone())),
             );
-            let out = Select::new(tl!("Preset").to_string(), Bind::bound(&mut preset_choice), &entries).automation_key("gfxTemplates.browsePreset").show(ui);
+            let out =
+                Select::new(tl!("Preset").to_string(), Bind::bound(&mut preset_choice), &entries).automation_key(format!("{prefix}.browsePreset")).show(ui);
             for event in &out.events {
                 let picked = event.value().cloned().unwrap_or_else(|| preset_choice.clone());
                 if picked != committed_preset {
@@ -268,7 +288,7 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
             }
         }
-        remove = Button::new(tl!("Remove").to_string()).enabled(user).automation_key("gfxTemplates.remove").show(ui).clicked();
+        remove = Button::new(tl!("Remove").to_string()).enabled(user).automation_key(format!("{prefix}.remove")).show(ui).clicked();
         if let Some(entry) = selected_entry {
             Text::new(tlf!("{n} editable properties", n = entry.template.controls.len())).shade(Shade::Faint).show(ui);
         }
@@ -753,5 +773,5 @@ pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, cli
 
 mod styles;
 mod template_dialogs;
-pub(crate) use styles::{palette_section, styles_section};
+pub(crate) use styles::{palette_section, palettes_panel, styles_panel, styles_section};
 pub(crate) use template_dialogs::route;

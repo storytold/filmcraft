@@ -279,6 +279,81 @@ fn browse_preset_and_style_palette_sections() {
     d.shot("templates-v2-palette-created");
 }
 
+/// The template library, Graphic Styles and Palettes are independent dockable panels: they open
+/// from the Window menu, work on their own, and float/dock like every other panel.
+#[test]
+fn templates_styles_and_palettes_are_dockable_panels() {
+    use filmcraft_ui_egui::dock::PanelKind;
+    let mut d = Driver::demo("dockable");
+    let menu = d.ok("ui.menu.list", json!({}));
+    let window: Vec<String> =
+        menu.as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).filter(|id| id.starts_with("window.panel.")).map(str::to_string).collect();
+    for id in ["window.panel.GraphicTemplates", "window.panel.GraphicStyles", "window.panel.GraphicPalettes"] {
+        assert!(window.iter().any(|w| w == id), "{id} not in Window: {window:?}");
+    }
+    d.ok("ui.set", json!({"workspace": "All Panels"}));
+    d.frames(4);
+    for tab in ["GraphicTemplates", "GraphicStyles", "GraphicPalettes"] {
+        assert!(d.has(&format!("panel.tab.{tab}")), "{tab} is a visible tab in All Panels");
+    }
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    d.ok("ui.set", json!({"gfxTemplates": {"browser": {"filter": "slab"}}}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.GraphicTemplates"}));
+    d.frames(4);
+    assert!(d.has("panel.tab.GraphicTemplates"), "Templates panel tab");
+    let items = d.ids("graphicTemplates.item.");
+    assert!(items.contains(&"graphicTemplates.item.builtin:lower-third-slab".to_string()), "{items:?}");
+    d.ok("ui.click", json!({"id": "graphicTemplates.item.builtin:lower-third-slab"}));
+    d.ok("ui.click", json!({"id": "graphicTemplates.apply"}));
+    d.frames(3);
+    let clip = d.clips_named("Lower Third – Slab")[0];
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [2]}));
+    d.ok("ui.set", json!({"gfxTemplates": {"browser": {"filter": ""}}}));
+
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.GraphicStyles"}));
+    d.frames(3);
+    assert!(d.has("panel.tab.GraphicStyles"), "Graphic Styles panel tab");
+    assert!(d.ids("graphicStyles.").contains(&"graphicStyles.name".to_string()));
+    d.ok("ui.click", json!({"id": "graphicStyles.name"}));
+    d.ok("ui.type", json!({"text": "Dock Hero"}));
+    d.ok("ui.click", json!({"id": "graphicStyles.save"}));
+    d.frames(3);
+    let styles = d.exec("graphics.styles.list", json!({}));
+    assert!(styles.as_array().unwrap().iter().any(|s| s["name"] == "Dock Hero"), "{styles}");
+
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.GraphicPalettes"}));
+    d.frames(3);
+    assert!(d.has("panel.tab.GraphicPalettes"), "Palettes panel tab");
+    assert!(d.ids("graphicPalettes.").contains(&"graphicPalettes.name".to_string()));
+    d.ok("ui.click", json!({"id": "graphicPalettes.name"}));
+    d.ok("ui.type", json!({"text": "Dock Brand"}));
+    d.ok("ui.click", json!({"id": "graphicPalettes.create"}));
+    d.frames(3);
+    let palettes = d.exec("graphics.palettes.list", json!({}));
+    assert!(palettes.as_array().unwrap().iter().any(|p| p["name"] == "Dock Brand"), "{palettes}");
+
+    // float then dock the Templates panel next to the Program monitor
+    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "GraphicTemplates", "rect": [80, 90, 420, 300]}}));
+    d.frames(2);
+    assert!(d.app().ui.dock.floating.iter().any(|g| g.panels().any(|p| *p == PanelKind::GraphicTemplates)), "Templates floats");
+    d.ok("ui.menu.invoke", json!({"id": "window.dockPanel", "params": {"panel": "GraphicTemplates", "anchor": "Program", "zone": "right"}}));
+    d.frames(2);
+    assert!(!d.app().ui.dock.floating.iter().any(|g| g.panels().any(|p| *p == PanelKind::GraphicTemplates)), "Templates docked again");
+    assert!(d.app().ui.dock.contains(&PanelKind::GraphicTemplates));
+
+    // with no selected layer the style panel still lists styles and enables Remove, while Save Style is disabled
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.GraphicStyles"}));
+    d.frames(3);
+    let ids = d.ids("graphicStyles.");
+    assert!(ids.contains(&"graphicStyles.select".to_string()), "{ids:?}");
+    assert!(ids.contains(&"graphicStyles.remove".to_string()), "{ids:?}");
+    let save = d.ok("ui.elements", json!({"prefix": "graphicStyles.save"}));
+    let save = save.as_array().unwrap().iter().find(|e| e["id"] == json!("graphicStyles.save")).expect("Save Style button");
+    assert_eq!(save["enabled"], json!(false), "{save}");
+}
+
 #[test]
 fn drag_template_onto_the_timeline() {
     let mut d = Driver::demo("drag");

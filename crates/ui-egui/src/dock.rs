@@ -31,6 +31,9 @@ pub enum PanelKind {
     LumetriColor,
     LumetriScopes,
     EssentialGraphics,
+    GraphicTemplates,
+    GraphicStyles,
+    GraphicPalettes,
     EssentialSound,
     TextToSpeech,
     Properties,
@@ -47,7 +50,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 30] = [
+    pub const ALL: [PanelKind; 33] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -68,6 +71,9 @@ impl PanelKind {
         PanelKind::LumetriColor,
         PanelKind::LumetriScopes,
         PanelKind::EssentialGraphics,
+        PanelKind::GraphicTemplates,
+        PanelKind::GraphicStyles,
+        PanelKind::GraphicPalettes,
         PanelKind::EssentialSound,
         PanelKind::TextToSpeech,
         PanelKind::Properties,
@@ -105,6 +111,9 @@ impl PanelKind {
             PanelKind::LumetriColor => "Color Grading",
             PanelKind::LumetriScopes => "Video Scopes",
             PanelKind::EssentialGraphics => "Essential Graphics",
+            PanelKind::GraphicTemplates => "Templates",
+            PanelKind::GraphicStyles => "Graphic Styles",
+            PanelKind::GraphicPalettes => "Palettes",
             PanelKind::EssentialSound => "Essential Sound",
             PanelKind::TextToSpeech => "Text to Speech",
             PanelKind::Properties => "Properties",
@@ -907,9 +916,21 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         "All Panels" => vsplit(
             Ratio(0.5),
             hsplit(
-                Ratio(0.5),
-                tabs(&[Source, EffectControls, AudioClipMixer, Metadata, LumetriScopes, Text], 0),
-                hsplit(Ratio(0.6), tabs(&[Program], 0), tabs(&[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech, Properties, AudioTrackMixer], 0)),
+                Ratio(0.33),
+                vsplit(
+                    Ratio(0.5),
+                    tabs(&[Source, EffectControls, AudioClipMixer], 0),
+                    tabs(&[Metadata, LumetriScopes, Text], 0),
+                ),
+                hsplit(
+                    Ratio(0.4),
+                    tabs(&[Program], 0),
+                    vsplit(
+                        Ratio(0.5),
+                        tabs(&[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech], 0),
+                        tabs(&[GraphicTemplates, GraphicStyles, GraphicPalettes, Properties, AudioTrackMixer], 0),
+                    ),
+                ),
             ),
             hsplit(Ratio(0.26), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),

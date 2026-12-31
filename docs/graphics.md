@@ -298,12 +298,27 @@ choice options, defaults and presets unless the export gives its own (`group: ""
 or `presets: []` clears them); editing presets is done through the `.fcgt` file or
 `graphics.template.export` (the dialog has no preset editor yet). Replace Fonts in Projects…
 lists the fonts in use (missing ones flagged) and replaces one.
+**Separate dockable panels.** The template library, graphic styles and linked palettes are also
+standalone panels: Window ▸ Templates, Window ▸ Graphic Styles and Window ▸ Palettes open
+`Templates`, `Graphic Styles` and `Palettes` (`window.panel.GraphicTemplates`,
+`window.panel.GraphicStyles`, `window.panel.GraphicPalettes`; `ui.panel.show` also accepts the
+panel titles). Like every FilmCraft panel they tab, split, float, dock and restore with a
+workspace. The Templates panel shows Browse; the Graphic Styles and Palettes panels edit the
+project's styles and palettes even without a selected layer (Remove works; Save Style, link and
+New Palette from Layer are disabled until a graphic layer is selected). In the built-in
+All Panels workspace Templates, Graphic Styles and Palettes share their own tab group below
+Essential Graphics, so all three stay visible beside it; in the other workspaces the Window
+menu opens them as tabs beside the Program monitor, ready to be dragged or docked anywhere.
 Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`, `gfxTemplates.category`,
 `gfxTemplates.item.<id>`, `gfxTemplates.apply|install|remove`, `gfxTemplates.browsePreset`,
 `gfxTemplates.control.<control id>`, `gfxTemplates.preset|reset|group.<group slug>`,
 `graphics.styles.select|name|save|remove`, `graphics.palettes.select|name|create|remove|slot.<param>`,
-`graphics.palettes.color.<slot id>`,
-`exportTemplate.*`, `replaceFonts.*`. Set the browser search with
+`graphics.palettes.color.<slot id>` (sections in Properties / Essential Graphics ▸ Edit).
+The standalone panels use their own ids so both can be visible at once:
+`graphicTemplates.search|category|item.<id>|apply|install|remove|browsePreset`,
+`graphicStyles.select|name|save|remove`, and
+`graphicPalettes.select|name|create|remove|slot.<param>|color.<slot id>`.
+Other ids: `exportTemplate.*`, `replaceFonts.*`. Set the browser search with
 `ui.set {"gfxTemplates": {"browser": {"filter": "..."}}}`. Set dialog fields with
 `ui.dialog.set` using `"top"` or the dialog ID from `ui.inspect`, with `field` and `value`
 or a `fields` list of `{field, value}` entries.
