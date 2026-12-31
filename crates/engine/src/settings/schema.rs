@@ -262,7 +262,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                 ]),
                 true,
             ),
-            b("general.showEnglishLabels", "Show English alongside translated menu, panel and effect names", false),
+            b("general.showEnglishLabels", "Show English alongside translated menu, panel and effect names", true),
             f("general.atStartup", "At Startup", Kind::Choice(STARTUP), true),
             f("general.whenOpeningProject", "When Opening a Project", Kind::Choice(OPENING), false),
             #[cfg(not(target_arch = "wasm32"))]

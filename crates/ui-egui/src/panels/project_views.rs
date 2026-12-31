@@ -533,7 +533,7 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
             Node::from(
                 Item::new(
                     CommandRef::with_params("projectPanel.forItems", json!({"items": [id.0], "command": "edit.label", "params": {"label": l.name()}})),
-                    super::labels::menu_name(prefs, l),
+                    super::labels::menu_name(prefs, l, app.session.prefs.general.show_english_labels),
                 )
                 .swatch(super::labels::rgba(prefs, l, None))
                 .key(format!("{prefix}.{}", l.name())),

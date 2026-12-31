@@ -36,7 +36,7 @@ pub(crate) fn name(labels: &LabelPrefs, label: Label, custom: Option<HexColor>) 
 /// The name of `label` in a right-click Label menu (Project panel items, Timeline clips; #786): a name the user typed
 /// is shown as typed, even when it is a word the catalog translates; a name FilmCraft ships (the built-in one, or one
 /// from a built-in preset) is translated (#5569); a preset's name counts only while that preset is selected.
-pub(crate) fn menu_name(labels: &LabelPrefs, label: Label) -> String {
+pub(crate) fn menu_name(labels: &LabelPrefs, label: Label, show_english: bool) -> String {
     let name = labels.name(label);
-    if labels.is_shipped_name(label) { crate::i18n::I18N.t(crate::i18n::lang(), &name).to_owned() } else { name }
+    if labels.is_shipped_name(label) { crate::i18n::display_name(&name, show_english).into_owned() } else { name }
 }

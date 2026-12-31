@@ -321,7 +321,7 @@ impl FilmcraftApp {
         let ctx = ui.ctx().clone();
         let open = self.open_sequences();
         let active = self.session.state.active_sequence.map(|id| id.0);
-        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::label(&open, active));
+        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::empty_label(self.session.prefs.general.show_english_labels));
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }

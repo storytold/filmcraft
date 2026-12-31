@@ -30,10 +30,11 @@ pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], acti
 
 /// The Timeline group's title: the active sequence's name, or a note that none is open.
 pub fn label(open: &[(u64, String)], active: Option<u64>) -> String {
-    active
-        .and_then(|id| open.iter().find(|(open_id, _)| *open_id == id))
-        .map(|(_, name)| name.clone())
-        .unwrap_or_else(|| tl!("Timeline: (no sequences)").into())
+    active.and_then(|id| open.iter().find(|(open_id, _)| *open_id == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| empty_label(false))
+}
+
+pub(crate) fn empty_label(show_english: bool) -> String {
+    crate::i18n::display_name("Timeline: (no sequences)", show_english).into_owned()
 }
 
 /// Shows sequence `id` in the Timeline: activates the panel, focuses it, and opens the sequence unless it is shown.

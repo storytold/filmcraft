@@ -332,9 +332,12 @@ fn label_node(app: &FilmcraftApp, label: &str, enabled: bool) -> Node {
         .into_iter()
         .map(|l| {
             Node::from(
-                Item::new(CommandRef::with_params("edit.label", json!({"label": l.name()})), crate::panels::labels::menu_name(prefs, l))
-                    .swatch(crate::panels::labels::rgba(prefs, l, None))
-                    .key(format!("timeline.clipMenu.label.{}", l.name())),
+                Item::new(
+                    CommandRef::with_params("edit.label", json!({"label": l.name()})),
+                    crate::panels::labels::menu_name(prefs, l, app.session.prefs.general.show_english_labels),
+                )
+                .swatch(crate::panels::labels::rgba(prefs, l, None))
+                .key(format!("timeline.clipMenu.label.{}", l.name())),
             )
         })
         .collect();

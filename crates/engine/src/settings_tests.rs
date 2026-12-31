@@ -42,6 +42,7 @@ fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
 #[test]
 fn bilingual_labels_are_optional_and_round_trip_independently_of_language() {
     let key = "general.showEnglishLabels";
+    assert!(settings::field(key).is_some_and(|field| field.wired));
     let mut s = Session { prefs: Preferences::from_value(json!({"general":{"interfaceLanguage":"de"}})), ..Session::default() };
     assert_eq!(s.prefs.to_value()["general"]["showEnglishLabels"], false);
     set(&mut s, key, json!(true));

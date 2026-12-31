@@ -135,6 +135,17 @@ fn bilingual_labels_follow_the_preference_on_the_live_menu_and_dock() {
     check(&mut d, file, panel);
     set(&mut d, "general.showEnglishLabels", json!(true));
     check(&mut d, &format!("{file} (File)"), &format!("{panel} (Effect Controls)"));
+    let menus = d.ok("ui.menu.list", json!({}));
+    for (id, name) in [("window.workspace.editing", "Editing"), ("edit.label.violet", "Violet")] {
+        let item = menus.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(item["label"], format!("{} ({name})", I18N.t(german, name)));
+    }
+    d.exec("sequence.close", json!({}));
+    d.frames(3);
+    let tree = d.ok("ui.accessTree", json!({}));
+    let empty = "Timeline: (no sequences)";
+    let expected = format!("{} ({empty})", I18N.t(german, empty));
+    assert!(tree["nodes"].as_array().unwrap().iter().any(|n| n["name"] == expected), "missing {expected}");
     set(&mut d, "general.interfaceLanguage", json!("en"));
     check(&mut d, "File", "Effect Controls");
     set(&mut d, "general.showEnglishLabels", json!(false));
