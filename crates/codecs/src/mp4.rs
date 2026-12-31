@@ -174,11 +174,13 @@ const CAPTURE_JITTER_PACKETS: usize = 16;
 
 /// Which packets of `frame` samples carry a timestamp to ignore: one more than `tolerance` but less
 /// than a whole packet off the continuous clock, when a stamp within the next
-/// [`CAPTURE_JITTER_PACKETS`] is back on it. NVIDIA's desktop recordings stamp some AAC packets up to
-/// 954 samples late and then catch up, with no audio missing. A shift that stays (an edit, damage) and
-/// a missing whole packet are not jitter.
+/// [`CAPTURE_JITTER_PACKETS`] is back on it and those before it are also less than a packet off: the
+/// packets up to there then run on from one another, in order. NVIDIA's desktop recordings stamp some
+/// AAC packets up to 954 samples late and then catch up, with no audio missing. A shift that stays (an
+/// edit, damage) and a missing whole packet are not jitter.
 fn capture_jitter(stamps: &[i64], frame: i64, tolerance: i64) -> Vec<bool> {
     let near = |a: i64, b: i64, limit: i64| a.abs_diff(b) <= limit.max(0).unsigned_abs();
+    let within = frame.saturating_sub(1);
     let mut next: Option<i64> = None;
     stamps
         .iter()
@@ -187,13 +189,15 @@ fn capture_jitter(stamps: &[i64], frame: i64, tolerance: i64) -> Vec<bool> {
             let on_clock = next.is_some_and(|n| near(n, stamp, tolerance));
             let jitter = !on_clock
                 && next.is_some_and(|n| {
-                    near(n, stamp, frame.saturating_sub(1))
-                        && stamps
-                            .iter()
-                            .skip(i + 1)
-                            .take(CAPTURE_JITTER_PACKETS)
-                            .zip(1i64..)
-                            .any(|(&later, k)| frame.checked_mul(k).and_then(|d| n.checked_add(d)).is_some_and(|clock| near(clock, later, tolerance)))
+                    // how the next stamps lie against the clock, as far as they stay near it
+                    let mut later = stamps
+                        .iter()
+                        .skip(i + 1)
+                        .take(CAPTURE_JITTER_PACKETS)
+                        .zip(1i64..)
+                        .map_while(|(&later, k)| Some((frame.checked_mul(k).and_then(|d| n.checked_add(d))?, later)))
+                        .take_while(|&(clock, later)| near(clock, later, within));
+                    near(n, stamp, within) && later.any(|(clock, later)| near(clock, later, tolerance))
                 });
             let start = next.filter(|_| on_clock || jitter).unwrap_or(stamp);
             next = start.checked_add(frame);
@@ -230,6 +234,9 @@ mod capture_jitter_tests {
         assert!(ignored(&stamps(20..21, 1024)).is_empty());
         assert!(ignored(&stamps(20..27, 512)).is_empty());
         assert!(ignored(&[0, 1024, 1424]).is_empty());
+        // a stamp a packet or more off comes before the one back on the clock: ignoring the first
+        // would start packet 1 after packet 2
+        assert!(ignored(&[0, 500, 600, 3072, 4096]).is_empty());
         assert!(ignored(&[i64::MAX, i64::MIN, 0, i64::MAX]).is_empty());
         assert!(ignored(&[]).is_empty());
     }
