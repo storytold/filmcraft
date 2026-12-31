@@ -9,8 +9,8 @@ use filmcraft_media::Generator;
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
-    ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
-    Transition, TransitionAlign, TransitionId, marked_end, resolve_auto_points,
+    ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, Sequence, SequenceSettings, Track, TrackId,
+    TrackKind, Transition, TransitionAlign, TransitionId, marked_end, resolve_auto_points,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecode};
 use serde_json::{Value, json};
@@ -2871,38 +2871,59 @@ fn build() -> Vec<CommandSpec> {
             let sel = s.state.selection.clone();
             let selected_here =
                 s.active_sequence().is_some_and(|q| sel.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start < t && t < it.start + it.duration)));
-            let n = if selected_here {
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |_, c| sel.contains(&c))))?
+            let pairs = if selected_here {
+                s.edit_sequence_project("Add Edit", |p, seq_id, ctx, _| {
+                    let pairs = {
+                        let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+                        add_edit(q, t, ctx, |_, c| sel.contains(&c))
+                    };
+                    inherit_split_documents(&mut p.compositing, &pairs);
+                    Ok(pairs)
+                })?
             } else {
                 let tg = s.targeting().targeted;
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |tr, _| tg.is_empty() || tg.contains(&tr))))?
+                s.edit_sequence_project("Add Edit", |p, seq_id, ctx, _| {
+                    let pairs = {
+                        let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+                        add_edit(q, t, ctx, |tr, _| tg.is_empty() || tg.contains(&tr))
+                    };
+                    inherit_split_documents(&mut p.compositing, &pairs);
+                    Ok(pairs)
+                })?
             };
-            Ok(json!({"cuts": n.len()}))
+            Ok(json!({"cuts": pairs.len()}))
         }),
         cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
             // a time between frames cuts on the nearest frame, as in sequence.addEdit
             let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
-            let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-                let mut n = add_edit(q, t, ctx, |_, _| true);
-                n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
-                Ok(n)
+            let cuts = s.edit_sequence_project("Add Edit to All Tracks", |p, seq_id, ctx, _| {
+                let (pairs, captions) = {
+                    let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+                    let pairs = add_edit(q, t, ctx, |_, _| true);
+                    let captions = edit::captions::split_captions_at(q, &[], t, ctx);
+                    (pairs, captions)
+                };
+                inherit_split_documents(&mut p.compositing, &pairs);
+                Ok(pairs.len() + captions.len())
             })?;
-            Ok(json!({"cuts": n.len()}))
+            Ok(json!({"cuts": cuts}))
         }),
         cmd!("sequence.lift", "Lift", ["Sequence"], Some(";"), "{}", has_in_out, |s, _| {
             let r = in_out_range(s)?;
             let tg = s.targeting().targeted;
+            let docs = s.project.compositing.clone();
             let cut = s.edit_sequence("Lift", |q, ctx, st| {
                 let cut = cut_range(q, &tg, r, ctx, st.copy_paste_sequence_markers);
                 edit::lift(q, &tg, r, ctx);
                 Ok(cut)
             })?;
-            let copied = store_cut(s, cut);
+            let copied = store_cut(s, cut, &docs);
             Ok(json!({"copied": copied}))
         }),
         cmd!("sequence.extract", "Extract", ["Sequence"], Some("'"), "{}", has_in_out, |s, _| {
             let r = in_out_range(s)?;
             let tg = s.targeting().targeted;
+            let docs = s.project.compositing.clone();
             let cut = s.edit_sequence("Extract", |q, ctx, st| {
                 let cut = cut_range(q, &tg, r, ctx, st.copy_paste_sequence_markers);
                 edit::extract(q, &tg, r, ctx);
@@ -2914,7 +2935,7 @@ fn build() -> Vec<CommandSpec> {
                 q.split = Default::default();
                 Ok(cut)
             })?;
-            let copied = store_cut(s, cut);
+            let copied = store_cut(s, cut, &docs);
             s.set_playhead(r.start);
             Ok(json!({"copied": copied}))
         }),
@@ -3792,14 +3813,28 @@ fn build() -> Vec<CommandSpec> {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
-            let n = if let Some(c) = clip {
+            let pairs = if let Some(c) = clip {
                 let clips = with_links(s, &[c]);
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor_items(q, &clips, t, ctx)))?
+                s.edit_sequence_project("Razor", |p, seq_id, ctx, _| {
+                    let pairs = {
+                        let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+                        razor_items_pairs(q, &clips, t, ctx)
+                    };
+                    inherit_split_documents(&mut p.compositing, &pairs);
+                    Ok(pairs)
+                })?
             } else {
                 let tracks: Vec<TrackId> = tr.into_iter().collect();
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor(q, &tracks, t, ctx)))?
+                s.edit_sequence_project("Razor", |p, seq_id, ctx, _| {
+                    let pairs = {
+                        let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+                        razor_tracks_pairs(q, &tracks, t, ctx)
+                    };
+                    inherit_split_documents(&mut p.compositing, &pairs);
+                    Ok(pairs)
+                })?
             };
-            Ok(json!({"cuts": n.len()}))
+            Ok(json!({"cuts": pairs.len()}))
         }),
         cmd!(
             "timeline.setTrack",
@@ -5007,19 +5042,68 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.attribute_choice = None;
 }
 
-/// Put a Lift or Extract cut on the clipboard; returns how many clips it holds (0 leaves the
-/// clipboard as it was).
-fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
-    let Some(cut) = cut else { return 0 };
+/// Splitting a clip gives its right-hand piece a fresh id: carry the clip's layer composition
+/// document to that new id too, so both halves keep their layers.
+fn inherit_split_documents(compositing: &mut std::collections::BTreeMap<ClipId, Value>, pairs: &[(ClipId, ClipId)]) {
+    for &(old, new) in pairs {
+        if let Some(doc) = compositing.get(&old).cloned() {
+            compositing.insert(new, doc);
+        }
+    }
+}
+
+/// Split the given clips at `t` with Razor's rules and report each `(left id, right id)`.
+fn razor_items_pairs(q: &mut Sequence, items: &[ClipId], t: Tick, ctx: &mut edit::EditCtx) -> Vec<(ClipId, ClipId)> {
+    let tracks: Vec<TrackId> = items.iter().filter_map(|c| q.find_item(*c).map(|(tid, _)| tid)).collect();
+    let mut links = std::collections::HashMap::new();
+    let mut pairs = Vec::new();
+    for tr in q.all_tracks_mut() {
+        if tr.locked || !tracks.contains(&tr.id) {
+            continue;
+        }
+        let Some(old) = tr.item_at(t).filter(|i| items.contains(&i.id)).map(|i| i.id) else { continue };
+        if let Some(new) = edit::split_track_at(tr, t, ctx, &mut links) {
+            pairs.push((old, new));
+        }
+    }
+    pairs
+}
+
+/// Split at `t` on every unlocked track in `tracks` (all unlocked tracks when empty), with the
+/// same rules as `filmcraft_edit::razor`, reporting each `(left id, right id)`.
+fn razor_tracks_pairs(q: &mut Sequence, tracks: &[TrackId], t: Tick, ctx: &mut edit::EditCtx) -> Vec<(ClipId, ClipId)> {
+    let mut links = std::collections::HashMap::new();
+    let mut pairs = Vec::new();
+    for tr in q.all_tracks_mut() {
+        if tr.locked || (!tracks.is_empty() && !tracks.contains(&tr.id)) {
+            continue;
+        }
+        let Some(old) = tr.item_at(t).map(|i| i.id) else { continue };
+        if let Some(new) = edit::split_track_at(tr, t, ctx, &mut links) {
+            pairs.push((old, new));
+        }
+    }
+    pairs
+}
+
+/// Put a Lift or Extract cut on the clipboard, with the layer compositions its clips carried;
+/// returns how many clips it holds (0 leaves the clipboard as it was).
+fn store_cut(s: &mut Session, cut: Option<(Clipboard, Vec<(ClipId, ClipId)>)>, project_docs: &std::collections::BTreeMap<ClipId, Value>) -> usize {
+    let Some((cut, parents)) = cut else { return 0 };
     let copied = cut.0.len();
     set_clipboard(&mut s.state, cut);
+    for (cut_id, parent) in parents {
+        if let Some(doc) = project_docs.get(&parent) {
+            s.state.clipboard_compositing.insert(cut_id, doc.clone());
+        }
+    }
     copied
 }
 
 /// Add Edit at `t`, a time on a frame, on the clips `wanted` accepts. A video clip whose own edge
 /// is between frames stays whole when the cut would leave less than a frame of it on either side.
-/// Audio is cut anyway: its pieces may be shorter than a frame.
-fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCtx, wanted: impl Fn(TrackId, ClipId) -> bool) -> Vec<ClipId> {
+/// Audio is cut anyway: its pieces may be shorter than a frame. Returns each `(left id, right id)`.
+fn add_edit(q: &mut Sequence, t: Tick, ctx: &mut edit::EditCtx, wanted: impl Fn(TrackId, ClipId) -> bool) -> Vec<(ClipId, ClipId)> {
     let rate = q.settings.frame_rate;
     let frame = rate.frame_at(t);
     let (before, after) = (rate.tick_of(frame.saturating_sub(1)), rate.tick_of(frame.saturating_add(1)));
@@ -5030,22 +5114,36 @@ fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCt
             (tr.kind == TrackKind::Audio || (i.start <= before && after <= i.end())).then_some(i.id)
         })
         .collect();
-    edit::razor_items(q, &clips, t, ctx)
+    razor_items_pairs(q, &clips, t, ctx)
 }
 
 /// What Lift and Extract put on the clipboard, as in Premiere (#3019): the clips of the unlocked
 /// `tracks` (the targeted ones) in `range`, cut at its edges and held the way Copy holds them.
 /// Extract also cuts sync-locked tracks only to keep them in sync; that material is not copied.
-/// Reads the sequence before the edit; None when the range has no clips on those tracks.
-fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut edit::EditCtx, with_markers: bool) -> Option<Clipboard> {
+/// The returned pairs map every cut clip id (a split piece gets a fresh id) to the original clip
+/// whose compositing document it carries. Reads the sequence before the edit; None when the range
+/// has no clips on those tracks.
+fn cut_range(
+    q: &filmcraft_project::Sequence,
+    tracks: &[TrackId],
+    range: TimeRange,
+    ctx: &mut edit::EditCtx,
+    with_markers: bool,
+) -> Option<(Clipboard, Vec<(ClipId, ClipId)>)> {
     let mut links = std::collections::HashMap::new();
     let mut clips = Vec::new();
+    let mut parents = Vec::new();
     for (kind, list) in [(TrackKind::Video, &q.video_tracks), (TrackKind::Audio, &q.audio_tracks)] {
         for (ti, t) in list.iter().enumerate().filter(|(_, t)| !t.locked && tracks.contains(&t.id)) {
+            let originals: Vec<(Tick, Tick, ClipId)> = t.items.iter().map(|i| (i.start, i.end(), i.id)).collect();
             let mut t = t.clone();
             edit::split_track_at(&mut t, range.start, ctx, &mut links);
             edit::split_track_at(&mut t, range.end(), ctx, &mut links);
-            clips.extend(t.items.into_iter().filter(|i| i.start >= range.start && i.end() <= range.end()).map(|i| (kind, ti, i)));
+            for item in t.items.into_iter().filter(|i| i.start >= range.start && i.end() <= range.end()) {
+                let parent = originals.iter().find(|(start, end, _)| *start <= item.start && item.end() <= *end).map_or(item.id, |(_, _, id)| *id);
+                parents.push((item.id, parent));
+                clips.push((kind, ti, item));
+            }
         }
     }
     let min = clips.iter().map(|c| c.2.start).min()?;
@@ -5058,7 +5156,7 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
     } else {
         Vec::new()
     };
-    Some((clips, markers))
+    Some(((clips, markers), parents))
 }
 
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of

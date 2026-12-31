@@ -1981,6 +1981,49 @@ mod tests {
     }
 
     #[test]
+    fn splitting_and_lifting_clips_keep_their_compositing_documents() {
+        let (mut s, clip) = session();
+        s.execute("compositing.layer.add", json!({"kind": "solid"})).unwrap();
+        let layers = |s: &Session, id: ClipId| s.project.compositing.get(&id).and_then(|d| crate::compositing::document_layers(d).ok()).map(|l| l.len());
+        let clips = |s: &Session| -> Vec<ClipId> {
+            let seq = s.state.active_sequence.unwrap();
+            s.project.sequence(seq).unwrap().video_tracks[0].items.iter().map(|i| i.id).collect()
+        };
+        assert_eq!(layers(&s, clip), Some(2));
+
+        // Add Edit splits the clip and both halves keep the layer composition.
+        s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+        let split = clips(&s);
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0], clip);
+        assert_eq!(layers(&s, split[0]), Some(2), "left half keeps its document");
+        assert_eq!(layers(&s, split[1]), Some(2), "right half inherits the document");
+        // Undo removes the right piece and prunes its document.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(!s.project.compositing.contains_key(&split[1]), "the undone right piece's document is pruned");
+
+        // Razor does the same.
+        s.execute("timeline.razor", json!({"seconds": 1.0, "track": "V1"})).unwrap();
+        let split = clips(&s);
+        assert_eq!(split.len(), 2);
+        assert_eq!(layers(&s, split[1]), Some(2), "razor gives the right piece the document");
+        s.execute("edit.undo", json!({})).unwrap();
+
+        // Lift puts the cut on the clipboard with its document, and Paste recreates it under a new id.
+        s.execute("markers.markIn", json!({"frame": 24})).unwrap();
+        s.execute("markers.markOut", json!({"frame": 72})).unwrap();
+        let cut = s.execute("sequence.lift", json!({})).unwrap();
+        assert!(cut["copied"].as_u64().is_some_and(|n| n >= 1), "{cut}");
+        assert_eq!(s.state.clipboard_compositing.len(), 1, "the lifted video clip's document is on the clipboard");
+        assert!(s.state.clipboard_compositing.values().next().and_then(|d| crate::compositing::document_layers(d).ok()).is_some_and(|l| l.len() == 2));
+        s.execute("playhead.set", json!({"seconds": 5.0})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        let pasted = s.state.selection.iter().copied().find(|id| layers(&s, *id) == Some(2));
+        let pasted = pasted.expect("a pasted clip carries the lifted composition");
+        assert_ne!(pasted, clip, "the pasted lift has its own clip id");
+    }
+
+    #[test]
     fn importing_a_project_remaps_compositing_documents() {
         let (mut s, clip) = session();
         s.execute("compositing.layer.add", json!({"kind": "solid"})).unwrap();

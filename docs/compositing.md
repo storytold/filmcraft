@@ -26,10 +26,12 @@ without it reads as empty and an older build ignores it. Saving, undo/redo, auto
 folder mode keep the documents with the project.
 
 Lifecycle rules keep the map aligned with the timeline: deleting a clip prunes its document in
-that same edit (undo restores both), copy/paste duplicates the document under the pasted clip's
-fresh id, duplicating a sequence item copies its clips' documents onto the copies, importing a
-project remaps the source documents onto the imported clips, and exporting a selection keeps only
-the documents of the kept sequences' clips. Resizing a sequence does not invalidate a document:
+that same edit (undo restores both), copy/paste and Lift/Extract carry the document under the
+pasted clip's fresh id, Add Edit, Add Edit to All Tracks and Razor give both halves of a split
+clip the document, duplicating a sequence item copies its clips' documents onto the copies,
+importing a project remaps the source documents onto the imported clips, and exporting a
+selection keeps only the documents of the kept sequences' clips. Resizing a sequence does not
+invalidate a document:
 the renderer scales the composition to the sequence's new output size (resampling if the aspect
 changed), and any compositing edit scales the document's comp size, layer positions, anchors and
 sizes so the layout keeps its relative place.
@@ -380,8 +382,8 @@ Current limits (stated rather than hidden):
   source time; they are not EffectCraft `LayerSource::Comp`/imported-footage layers, so per-layer
   effects on the referenced FilmCraft item itself do not apply (put them on the nested layer or
   inside the referenced composition), and nested layers do not expose per-instance overrides.
-- Cut/Lift/Extract put the clips on the timeline clipboard without their compositing documents
-  (Copy/Paste, duplicate and project import keep them).
+- Splits in dedicated commands outside Add Edit/Razor (multicam, scene detection, split video
+  options) do not copy the document to the newly created piece yet.
 - FilmCraft's own clip effects/motion do not stack around the composition's output (opacity and
   blend do); put the effects inside the composition. A nested composition clip's FilmCraft
   trim/speed/motion/opacity do apply around the composition's output.
@@ -392,8 +394,9 @@ Current limits (stated rather than hidden):
   composition's own timeline tracks hold FilmCraft clips and audio, while its visual layers live
   in the EffectCraft document.
 - Linked `.ecproj` files: no `.ecprojx` XML; only the active comp is editable here; external
-  in-memory edits are not seen until saved; no cross-app lock (stamp checks catch changes between
-  reloads, but simultaneous saves are last-writer-wins); duplication copies the link.
+  in-memory edits are not seen until saved; stamp checks catch changes between reloads and the
+  `.ecproj.lock` lease is advisory (an app that ignores it can still write simultaneously);
+  duplicating a linked composition keeps the document but drops the link.
 - Mask paths can be created as rectangle, ellipse or polygon (Pen + Finish mask) and their vertices
   edited on the preview or in Controls; per-vertex Bezier tangents and variable feather points are
   edited numerically in Controls, but tangent/feather handles are not yet draggable on the
