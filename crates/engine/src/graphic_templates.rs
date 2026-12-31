@@ -209,12 +209,12 @@ fn thumbnail_dimensions(canvas: [u32; 2], requested_width: u32) -> (u32, u32) {
     (w, h)
 }
 
-/// Cached thumbnails by template id + content + width (the UI asks every frame).
+/// Invalidate fallback thumbnails when a requested font arrives.
 pub fn thumbnail_cached(t: &GraphicsTemplate, w: u32) -> Arc<(u32, u32, Vec<u8>)> {
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<(String, u64, u32), Arc<(u32, u32, Vec<u8>)>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<(String, u64, u32, u64), Arc<(u32, u32, Vec<u8>)>>>> = OnceLock::new();
     let json = t.to_json();
     let h = json.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    let key = (t.id.clone(), h, w);
+    let key = (t.id.clone(), h, w, filmcraft_text::fonts::generation());
     if let Some(v) = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return v.clone();
     }

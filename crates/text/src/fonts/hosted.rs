@@ -56,15 +56,36 @@ fn note(status: Status) {
     EXPORT.with(|s| s.set(s.get().map(|prior| prior.max(status))));
 }
 
-/// A cached preview of fallback glyphs would bypass font resolution. On export
-/// check the actual text again while any file is missing, including failed files.
-pub fn recheck_for_export() -> bool {
-    HOST.get().is_some_and(|host| {
-        EXPORT.with(|s| s.get().is_some()) && host.files.lock().unwrap_or_else(PoisonError::into_inner).values().any(|s| *s != Status::Ready)
-    })
+/// A cached layout or raster remembers only the faces its own render used.
+/// Font generation changes invalidate the entry when a download completes.
+pub struct Cached<T> {
+    value: T,
+    status: Status,
+}
+
+impl<T: Clone> Cached<T> {
+    pub fn build(draw: impl FnOnce() -> T) -> Self {
+        // Do not retain a pending manifest as a dependency. If it is
+        // absent there will be no generation change to invalidate it.
+        let (value, status) = if HOST.get().is_some() { for_export(draw) } else { (draw(), Status::Ready) };
+        Self { value, status }
+    }
+
+    /// Report missing faces to the enclosing export or parent cache, even
+    /// when no font lookup was needed on this pass.
+    pub fn get(&self) -> T {
+        if self.status != Status::Ready {
+            note(self.status);
+        }
+        self.value.clone()
+    }
 }
 
 fn request(host: &'static Manifest, face: &'static Face) {
+    if face.unavailable.load(Ordering::Acquire) {
+        note(Status::Fallback);
+        return;
+    }
     let path = face.entry.file.as_str();
     let prior = {
         let mut files = host.files.lock().unwrap_or_else(PoisonError::into_inner);
@@ -81,12 +102,18 @@ fn request(host: &'static Manifest, face: &'static Face) {
     }
 }
 
-/// Record the final outcome once per file, including every face in a collection.
-/// Invalidate fallback layouts on failure too, so another family can cover the script.
-pub fn finish(path: &str, loaded: bool) {
+/// Complete one download. A collection can have valid faces alongside
+/// manifest rows that do not match any face in that file.
+pub fn finish(path: &str, names: &[super::FaceNames]) {
     let Some(host) = HOST.get() else { return };
     let mut files = host.files.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(state) = files.get_mut(path) {
+        let mut loaded = false;
+        for face in host.faces.iter().filter(|f| f.entry.file == path) {
+            let found = names.iter().any(|n| matches_face(&face.entry, n));
+            face.unavailable.store(!found, Ordering::Release);
+            loaded |= found;
+        }
         *state = if loaded { Status::Ready } else { Status::Fallback };
         super::GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -96,6 +123,7 @@ pub const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 const MAX_FACES: usize = 512;
 
 struct Face {
+    unavailable: AtomicBool,
     entry: ManifestEntry,
     digest: [u8; 32],
 }
@@ -141,7 +169,7 @@ fn parse(text: &str) -> Result<Vec<Face>, String> {
         if faces.iter().any(|f| f.entry.file == *file && f.digest != digest) {
             return Err("conflicting checksums for a font collection".into());
         }
-        faces.push(Face { entry, digest });
+        faces.push(Face { entry, digest, unavailable: AtomicBool::new(false) });
     }
     Ok(faces)
 }
@@ -173,7 +201,11 @@ pub(super) fn entries() -> impl Iterator<Item = &'static ManifestEntry> {
 
 /// Only add faces declared for this particular file and collection index.
 pub fn listed(path: &str, face: &super::FaceNames) -> bool {
-    entries().any(|f| f.file == path && f.index == face.index && f.family.eq_ignore_ascii_case(&face.family) && f.style.eq_ignore_ascii_case(&face.style))
+    entries().any(|f| f.file == path && matches_face(f, face))
+}
+
+fn matches_face(f: &ManifestEntry, face: &super::FaceNames) -> bool {
+    f.index == face.index && f.family.eq_ignore_ascii_case(&face.family) && f.style.eq_ignore_ascii_case(&face.style)
 }
 
 pub(super) fn request_family(family: &str, style: &str) {
@@ -207,14 +239,13 @@ pub(super) fn request_char(c: char, loaded: &[std::sync::Arc<super::Face>]) {
     let tag = buffer.script().tag().to_string();
     // A subset for the right script may lack this particular character.
     // If it has already been tried, move to the next matching face.
-    let files = host.files.lock().unwrap_or_else(PoisonError::into_inner);
     let mut failed = false;
     let best = host
         .faces
         .iter()
         .filter(|f| supports(&f.entry, &tag))
         .filter(|f| {
-            let unavailable = files.get(f.entry.file.as_str()) == Some(&Status::Fallback);
+            let unavailable = f.unavailable.load(Ordering::Acquire);
             failed |= unavailable;
             !unavailable
         })
@@ -223,7 +254,6 @@ pub(super) fn request_char(c: char, loaded: &[std::sync::Arc<super::Face>]) {
             let (weight, italic) = super::style_wants(&f.entry.style);
             (italic, weight.abs_diff(400))
         });
-    drop(files);
     if let Some(face) = best {
         request(host, face);
     } else if failed {

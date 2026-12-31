@@ -1003,8 +1003,9 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
     lay
 }
 
-fn cache() -> &'static Mutex<HashMap<u64, (u64, Arc<Layout>)>> {
-    static C: OnceLock<Mutex<HashMap<u64, (u64, Arc<Layout>)>>> = OnceLock::new();
+type LayoutCache = Mutex<HashMap<u64, (u64, crate::fonts::hosted::Cached<Arc<Layout>>)>>;
+fn cache() -> &'static LayoutCache {
+    static C: OnceLock<LayoutCache> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 
@@ -1016,9 +1017,6 @@ pub fn layout(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Arc<Layou
 /// Lay out `text` with per-character style runs (cached by text, styles and runs).
 pub fn layout_rich(text: &str, style: &TextStyle, runs: &[StyleRun], para: &ParagraphStyle) -> Arc<Layout> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    if crate::fonts::hosted::recheck_for_export() {
-        return Arc::new(layout_rich_uncached(text, style, runs, para));
-    }
     crate::fonts::generation().hash(&mut h);
     text.hash(&mut h);
     style.hash(&mut h);
@@ -1029,9 +1027,10 @@ pub fn layout_rich(text: &str, style: &TextStyle, runs: &[StyleRun], para: &Para
     let now = CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(e) = cache().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
         e.0 = now;
-        return e.1.clone();
+        return e.1.get();
     }
-    let l = Arc::new(layout_rich_uncached(text, style, runs, para));
+    let cached = crate::fonts::hosted::Cached::build(|| Arc::new(layout_rich_uncached(text, style, runs, para)));
+    let l = cached.get();
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     if c.len() >= 512 {
         // evict the oldest quarter
@@ -1040,7 +1039,7 @@ pub fn layout_rich(text: &str, style: &TextStyle, runs: &[StyleRun], para: &Para
         let cut = ages[ages.len() / 4];
         c.retain(|_, v| v.0 > cut);
     }
-    c.insert(key, (now, l.clone()));
+    c.insert(key, (now, cached));
     l
 }
 

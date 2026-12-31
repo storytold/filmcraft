@@ -100,7 +100,9 @@ fn enqueue(path: &'static str, digest: [u8; 32]) {
                 }
                 Ok(len)
             });
-            hosted::finish(path, result.is_ok());
+            if result.is_err() {
+                hosted::finish(path, &[]);
+            }
             match result {
                 Ok(len) => HOST.with(|q| q.borrow_mut().retained += len),
                 Err(e) => log::warn!("Could not load document font {path}: {e}"),
@@ -286,11 +288,11 @@ fn register_faces(bytes: &[u8], hosted_path: Option<&str>) -> bool {
     let names = filmcraft_text::sfnt::read_faces_bytes(&data);
     let count = names.len();
     let faces: Vec<filmcraft_text::fonts::FaceInfo> = names
-        .into_iter()
+        .iter()
         .filter(|n| hosted_path.is_none_or(|path| hosted::listed(path, n)))
         .map(|n| filmcraft_text::fonts::FaceInfo {
-            family: n.family,
-            style: n.style,
+            family: n.family.clone(),
+            style: n.style.clone(),
             weight: n.weight,
             italic: n.italic,
             index: n.index,
@@ -314,6 +316,9 @@ fn register_faces(bytes: &[u8], hosted_path: Option<&str>) -> bool {
             }
         }
         filmcraft_text::fonts::add_source(&BytesSource(faces));
+        if let Some(path) = hosted_path {
+            hosted::finish(path, &names);
+        }
         return true;
     }
     false

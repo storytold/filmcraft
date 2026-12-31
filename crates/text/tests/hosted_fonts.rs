@@ -19,22 +19,39 @@ fn hosted_fonts_list_before_loading_and_request_only_the_needed_file() {
     hosted::manifest_pending(false);
     let manifest = line("Bold", "fonts/bold.ttf", &digest)
         + &line("Regular", "fonts/text.ttc#2", &digest)
+        + &line("Italic", "fonts/text.ttc#1", &digest).replace("Arab,Latn", "Latn")
         + &line("Regular", "fonts/next.ttf", &digest).replace("Hosted Family", "Next Family");
     hosted::install(&manifest, move |path, hash| log.lock().unwrap().push((path, hash))).unwrap();
     assert!(fonts::generation() > generation);
     assert_eq!(hosted::families(), ["Hosted Family", "Next Family"]);
-    assert_eq!(hosted::styles("Hosted Family").collect::<Vec<_>>(), ["Bold", "Regular"]);
+    assert_eq!(hosted::styles("Hosted Family").collect::<Vec<_>>(), ["Bold", "Regular", "Italic"]);
     let (_, styles) = fonts::families().into_iter().find(|(family, _)| family == "Hosted Family").unwrap();
-    assert_eq!(styles, ["Regular", "Bold"]);
+    assert_eq!(styles, ["Regular", "Bold", "Italic"]);
     fonts::resolve("Inter", "Regular");
     assert!(calls.lock().unwrap().is_empty());
     let resolve = || fonts::resolve("hosted family", "Bold");
     assert!(resolve().missing);
     assert_eq!(hosted::for_export(resolve).1, Status::Loading);
     assert_eq!(hosted::for_export(|| fonts::resolve("Inter", "Regular")).1, Status::Ready);
-    hosted::finish("fonts/bold.ttf", false);
+    hosted::finish("fonts/bold.ttf", &[]);
     assert_eq!(hosted::for_export(resolve).1, Status::Fallback);
-    assert!(!hosted::recheck_for_export());
+    // A failed file must not defeat the layout cache for unrelated text.
+    let cached = || filmcraft_text::layout("ok", &filmcraft_text::TextStyle::default(), &Default::default());
+    let preview = cached();
+    let (exported, status) = hosted::for_export(cached);
+    assert_eq!(status, Status::Ready);
+    assert!(Arc::ptr_eq(&preview, &exported), "an unaffected layout was rebuilt");
+    let failed = || {
+        filmcraft_text::layout(
+            "X",
+            &filmcraft_text::TextStyle { family: "Hosted Family".into(), style: "Bold".into(), ..Default::default() },
+            &Default::default(),
+        )
+    };
+    let preview = failed();
+    let (exported, status) = hosted::for_export(failed);
+    assert_eq!(status, Status::Fallback, "cached fallback must still warn");
+    assert!(Arc::ptr_eq(&preview, &exported));
     assert_eq!(*calls.lock().unwrap(), [("fonts/bold.ttf", [0xab; 32])]);
     let mut face = filmcraft_text::sfnt::read_faces_bytes(fonts::INTER_REGULAR).remove(0);
     face.family = "Hosted Family".into();
@@ -47,11 +64,17 @@ fn hosted_fonts_list_before_loading_and_request_only_the_needed_file() {
         assert_eq!(calls.lock().unwrap().last(), Some(&("fonts/text.ttc", [0xab; 32])));
         let draw = || fonts::fallback_for('پ', inter);
         let before = fonts::generation();
-        hosted::finish("fonts/text.ttc", false);
+        // This collection contains only the italic face. The missing
+        // regular face must not block the next Arabic candidate.
+        face.index = 1;
+        face.style = "Italic".into();
+        hosted::finish("fonts/text.ttc", &[face]);
+        assert_eq!(hosted::for_export(|| fonts::resolve("Hosted Family", "Italic")).1, Status::Ready);
+        assert_eq!(hosted::for_export(|| fonts::resolve("Hosted Family", "Regular")).1, Status::Fallback);
         assert!(fonts::generation() > before);
         assert_eq!(hosted::for_export(draw).1, Status::Loading);
         assert_eq!(calls.lock().unwrap().last(), Some(&("fonts/next.ttf", [0xab; 32])));
-        hosted::finish("fonts/next.ttf", false);
+        hosted::finish("fonts/next.ttf", &[]);
         assert_eq!(hosted::for_export(draw).1, Status::Fallback);
         assert_eq!(calls.lock().unwrap().len(), 3);
     }

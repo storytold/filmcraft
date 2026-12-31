@@ -66,6 +66,7 @@ const THUMB_W: u32 = 192;
 #[derive(craft::ui::contract::MemoProps)]
 struct LibraryRows {
     revision: u64,
+    font_generation: u64,
     language_revision: u64,
     category: String,
     #[memo_props(covered_by = "revision", reason = "`library_changed` bumps the revision whenever the shared library is read again")]
@@ -183,7 +184,13 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut choices = vec![Entry::new(String::new(), tl!("All Categories").to_string())];
     choices.extend(categories.into_iter().map(|category| Entry::new(category.clone(), crate::i18n::I18N.t(crate::i18n::lang(), &category).to_string())));
     let source = PresetSource::new(
-        LibraryRows { revision, language_revision: crate::i18n::generation(), category: app.ui.gfx_templates.category.clone(), library: Arc::clone(&library) },
+        LibraryRows {
+            revision,
+            font_generation: filmcraft_text::fonts::generation(),
+            language_revision: crate::i18n::generation(),
+            category: app.ui.gfx_templates.category.clone(),
+            library: Arc::clone(&library),
+        },
         PresetFns::new(library_rows),
     );
     let selection = app.ui.gfx_templates.selected.clone().map(Selection::single).unwrap_or_default();
