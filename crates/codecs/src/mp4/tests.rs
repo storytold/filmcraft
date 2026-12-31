@@ -269,6 +269,30 @@ fn edited_video_keeps_the_picture_change_at_the_pcm_impulse() {
     }
 }
 
+/// Snapping the first visible picture slightly earlier already shows it at zero.
+/// Preserve the correction on later frames or the second request repeats the first picture.
+#[test]
+fn an_earlier_grid_point_at_the_edit_keeps_later_pictures_on_time() {
+    let options = WriterOptions { movie_timescale: 90_000, ..WriterOptions::new(Brand::Mov) };
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), options).expect("writer");
+    let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+    entry.video.as_mut().expect("video").depth = 24;
+    let mut cfg = TrackConfig::new(entry, 90_000);
+    cfg.edits = vec![filmcraft_isobmff::Edit { segment_duration: 11_910, media_time: 3090, media_rate: 0x10000 }];
+    let video = mux.add_track(cfg).expect("video");
+    for (id, duration) in (0u8..).zip([3090, 3090, 3000, 3000, 2820]) {
+        mux.write_sample(video, WriteSample { data: &[id; 6], duration, composition_offset: 0, is_sync: true }).expect("picture");
+    }
+    let mut bytes = mux.finish().expect("finish").into_inner();
+    patch_u32(&mut bytes, b"stsd", 12, u32::from_be_bytes(*b"raw "));
+    let src = Mp4Source::open("rounded.mov", bytes.into()).expect("open");
+    for n in 0..4 {
+        let frame = src.video_frame(FrameRequest::full(Tick::from_rational(n, 1, 30))).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(i64::from(pixels[0]), n + 1);
+    }
+}
+
 /// Overwrite the big-endian u32 `skip` bytes after the first `fourcc` box type.
 fn patch_u32(b: &mut [u8], fourcc: &[u8; 4], skip: usize, v: u32) {
     let k = b.windows(4).position(|x| x == fourcc).expect("box") + 4 + skip;
