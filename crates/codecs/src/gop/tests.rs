@@ -1787,6 +1787,21 @@ fn pictures_behind_a_damaged_sample_do_not_decode_the_group_again() {
     }
 }
 
+/// A decoder that works ahead says late that a picture is damaged. Fetching the pictures it still held starts at their
+/// own key picture, not at the one playback began with.
+#[test]
+fn damage_late_in_a_long_run_does_not_decode_the_run_again() {
+    let damaged = Damaged { samples: samples(600, 20, 8, false), bad: 590..591, unreadable: 0..0 };
+    let cache = GopCache::new(None);
+    for i in 0..590 {
+        let frame = cache.frame(&damaged, i as i64 * 1000).unwrap_or_else(|e| panic!("frame {i}: {e}"));
+        assert_eq!(index_of(&frame), i);
+    }
+    let _ = cache.frame(&damaged, 590_000);
+    let decodes = damaged.samples.decodes.load(Ordering::Relaxed);
+    assert!(decodes < 800, "{decodes} decodes to play 591 pictures");
+}
+
 /// A damaged picture that nothing refers to is left out when it is late, and costs no other picture.
 #[test]
 fn a_late_damaged_picture_nothing_refers_to_costs_only_itself() {

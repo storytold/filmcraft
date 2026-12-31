@@ -1113,11 +1113,12 @@ impl GopCache {
         let group = key;
         let continuing = running && (!st.failed || st.group == group) && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
         if !continuing {
+            SEEKS.fetch_add(1, Ordering::Relaxed);
+            key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
+            // only now: a probe that failed or was cancelled leaves the run that is there as it was
             st.group = group;
             st.failed = false;
             st.rescued = false;
-            SEEKS.fetch_add(1, Ordering::Relaxed);
-            key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
             if let Some(d) = st.decoder.as_mut() {
                 d.reset();
             }
@@ -1166,8 +1167,7 @@ impl GopCache {
                     st.failed = !matches!(why, CodecError::Cancelled);
                     // The pictures before this sample that the decoder had not given out yet are the file's own.
                     if st.failed && !st.rescued && i < k {
-                        st.rescued = true;
-                        self.before_failure(st, s, k, want_pts, draft);
+                        st.rescued = self.before_failure(st, s, i, k, want_pts, draft);
                         if let Some(frame) = st.cached(want_pts, draft).cloned() {
                             return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
                         }
@@ -1197,15 +1197,18 @@ impl GopCache {
         }
     }
 
-    /// Cache what the samples of this run before sample `end` give, from a decoder of their own: the running one is left
-    /// as it is, so a request it can answer is still answered. A failure here only leaves pictures out.
-    fn before_failure(&self, st: &mut State, s: &dyn VideoSamples, end: usize, want_pts: i64, draft: bool) {
-        let Ok(mut d) = decoder_for(s, filmcraft_media::cancel::exact()) else { return };
+    /// Cache what the samples before sample `end` give, from the key picture of the wanted sample `i` on (a long run is
+    /// not walked again), with a decoder of their own: the running one is left as it is, so a request it can answer is
+    /// still answered. A failure here only leaves pictures out. False when the walk did not finish: it may be asked again.
+    fn before_failure(&self, st: &mut State, s: &dyn VideoSamples, i: usize, end: usize, want_pts: i64, draft: bool) -> bool {
+        let probe = |data: &[u8]| st.decoder.as_ref().and_then(|d| d.is_random_access(data));
+        let Ok(key) = random_access_at_or_before(s, decode_start(s, i), probe) else { return false };
+        let Ok(mut d) = decoder_for(s, filmcraft_media::cancel::exact()) else { return false };
         st.inexact |= d.tolerance();
         d.set_draft(draft);
-        for k in st.start..end {
+        for k in st.start.max(key)..end {
             if filmcraft_media::cancel::cancelled() {
-                return;
+                return false;
             }
             let Ok(data) = s.read(k) else { break };
             let Ok(out) = timed(|| d.decode(&data, s.pts(k))) else { break };
@@ -1214,6 +1217,7 @@ impl GopCache {
         }
         let held = timed(|| d.flush());
         self.store_output(st, held, want_pts);
+        true
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
