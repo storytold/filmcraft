@@ -743,8 +743,9 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
     config
 }
 
-/// The files an export wrote, from its result: `path` of a direct export, or the `path` of each
-/// queued item it added (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`).
+/// The files an export wrote, from its result: `path` of a direct export, or of each queued item it added the path its
+/// report names, else its own (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`;
+/// a queued image sequence writes numbered stills, never the path asked for).
 /// `requested` when the result names none.
 fn written_paths(result: &Value, requested: &str) -> Vec<String> {
     let paths: Vec<String> = match result.get("path").and_then(Value::as_str) {
@@ -753,7 +754,10 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
             Some(last) => format!("{p} to {last}"),
             None => p.to_string(),
         }],
-        None => added_items(result).into_iter().filter_map(|i| i.get("path").and_then(Value::as_str)).map(str::to_string).collect(),
+        None => {
+            let made = |i: &Value| i["result"]["path"].as_str().or_else(|| i["path"].as_str()).map(str::to_string);
+            added_items(result).into_iter().filter_map(made).collect()
+        }
     };
     if paths.is_empty() { vec![requested.to_string()] } else { paths }
 }
@@ -912,6 +916,9 @@ mod format_tests {
         assert_eq!(super::written_paths(&direct, "out-apv.mp4"), ["out-apv.mp4.mov"]);
         let queued = json!({"added": [1, 2], "items": [{"id": 1, "path": "a.mp4.mov"}, {"id": 2, "path": "b.wav"}]});
         assert_eq!(super::written_paths(&queued, "a.mp4"), ["a.mp4.mov", "b.wav"]);
+        // a queued image sequence has the name of its first still in its report
+        let stills = json!({"added": [1], "items": [{"id": 1, "path": "f.png", "result": {"path": "f000.png"}}]});
+        assert_eq!(super::written_paths(&stills, "f.png"), ["f000.png"]);
         // `export.queue.add` answers with the whole queue: an item queued earlier wrote its own file
         let after_older = json!({"added": [2], "items": [{"id": 1, "path": "older.wav"}, {"id": 2, "path": "b.wav"}]});
         assert_eq!(super::written_paths(&after_older, "b.wav"), ["b.wav"]);
