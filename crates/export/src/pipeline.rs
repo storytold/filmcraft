@@ -382,7 +382,7 @@ impl Pipeline {
             }
             // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
             note_gpu_fallback();
-            return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
+            return self.finish(self.cpu_image(t, sources), t);
         }
         let gpu = match pool {
             Some(pool) => {
@@ -404,10 +404,20 @@ impl Pipeline {
                 if self.renderer.is_some() {
                     note_gpu_fallback();
                 }
-                filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources)
+                self.cpu_image(t, sources)
             }
         };
         self.finish(img, t)
+    }
+
+    /// The picture at `t` rendered on the CPU: read as the frames the renderers draw when this export
+    /// has any, so that a clip does not change between the two.
+    fn cpu_image(&self, t: Tick, sources: &dyn SourceProvider) -> Image {
+        if self.renderer.is_some() {
+            filmcraft_render::plan::render_whole_frame(&self.project, self.seq, t, self.opts, sources)
+        } else {
+            filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources)
+        }
     }
 
     /// The 8-bit picture a renderer returned for an export that does nothing else to it, if it has

@@ -84,9 +84,10 @@ pub struct RenderOptions {
     /// converting it for an SDR monitor. Only matters for HDR / wide-gamut sequences.
     pub working_output: bool,
     /// Read the subsampled chroma of video clips as the GPU compositor's shader does, bilinearly
-    /// ([`VideoFrame::with_full_chroma`]), instead of taking the nearest sample. For the layers the
-    /// CPU draws into a GPU plan ([`plan`]), which lie among layers the shader reads. Not passed
-    /// on to the tracks of a nested sequence.
+    /// ([`VideoFrame::with_full_chroma`]), instead of taking the nearest sample. For what the CPU
+    /// draws among pictures the shader reads: a layer of a GPU plan ([`plan`]) and a whole frame
+    /// between planned ones ([`plan::render_whole_frame`]), nested sequences included. A track read
+    /// as a matte or a map takes the nearest sample in either.
     pub smooth_chroma: bool,
 }
 
@@ -636,7 +637,7 @@ pub(crate) fn item_layer_ex(
         && !(opts.effects && item.has_standard_effects())
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
-    if allow_region && plain_media && !opts.smooth_chroma {
+    if allow_region && plain_media {
         let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
@@ -646,6 +647,12 @@ pub(crate) fn item_layer_ex(
             let cs = colorman::source_space(project, item.item, &frame);
             if !colorman::needs_management(&seq.settings.color, cs, &frame) {
                 let (op, bl) = opacity_blend(item, mt);
+                if let Some(full) = opts.smooth_chroma.then(|| frame.with_full_chroma()).flatten() {
+                    let full = Arc::new(full);
+                    let layer = plain_layer(&full, n, op, bl);
+                    pool::recycle(full);
+                    return Some(layer);
+                }
                 return Some(plain_layer(&frame, n, op, bl));
             }
         }
@@ -795,7 +802,14 @@ pub(crate) fn base_layer(
             media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, want }, opts)
         }
         ItemKind::Sequence(nested) => {
-            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true, smooth_chroma: false };
+            let sub = RenderOptions {
+                scale: want,
+                effects: opts.effects,
+                depth: opts.depth + 1,
+                captions: false,
+                working_output: true,
+                smooth_chroma: opts.smooth_chroma,
+            };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {
