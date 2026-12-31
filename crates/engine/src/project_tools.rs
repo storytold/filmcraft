@@ -242,7 +242,10 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
         (At::Before("file.closeProject"), vec!["file.close"]),
         (At::After("file.closeProject"), vec!["file.closeAllProjects", "file.closeAllOtherProjects"]),
         (At::After("file.saveCopy"), vec!["file.saveAsTemplate"]),
-        (At::After("file.exportEdl"), vec!["file.exportSelectionProject", "file.exportAle", "file.exportOtio", "file.exportFcp7Xml", "file.exportFcpxml"]),
+        (
+            At::After("file.exportEdl"),
+            vec!["file.exportSelectionProject", "file.exportPremiereProject", "file.exportAle", "file.exportOtio", "file.exportFcp7Xml", "file.exportFcpxml"],
+        ),
         (
             At::Before("file.projectManager"),
             vec![
@@ -888,6 +891,28 @@ fn export_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let stored = crate::doc_path::project_for_document(&sub, Some(&path), |p| s.media.follow(p));
     s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "items": keep.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+fn export_selection_premiere(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = str_p(p, "path").ok_or_else(|| bad("file.exportPremiereProject", "need `path`"))?.to_string();
+    let roots = match p.get("items").and_then(Value::as_array) {
+        Some(a) => a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect(),
+        None => s.state.project_selection.clone(),
+    };
+    if roots.is_empty() {
+        return Err(bad("file.exportPremiereProject", "select items in the Project panel"));
+    }
+    let keep = closure(&s.project, &roots);
+    if keep.is_empty() {
+        return Err(bad("file.exportPremiereProject", "the selection has no items to export"));
+    }
+    let mut sub = project_subset(&s.project, &keep);
+    let name = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| sub.name.clone());
+    sub.name = name.clone();
+    sub.root.name = name;
+    let (bytes, report) = crate::interchange::encode_premiere_project(&sub, &path, |p| s.media.follow(p))?;
+    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(json!({"path": path, "items": keep.iter().map(|i| i.0).collect::<Vec<_>>(), "bytes": bytes.len(), "report": report}))
 }
 
 fn export_ale(s: &mut Session, p: &Value) -> Result<Value> {

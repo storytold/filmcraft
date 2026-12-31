@@ -595,13 +595,17 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
     }
     let mut report = Report::default();
+    if format == Format::Prproj {
+        let bytes = prproj::export_sequence(project, sequence, opts, &mut report)?;
+        return Ok((bytes, report));
+    }
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
         Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,
         Format::Fcpxml => timeline_model::export_fcpxml(project, sequence, opts, &mut report)?,
         Format::Otio => timeline_model::export_otio(project, sequence, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
-        Format::Prproj => return Err(Error::Other("Premiere Pro projects are read, not written".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are binary documents".into())),
     };
     Ok((text.into_bytes(), report))
 }

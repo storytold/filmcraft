@@ -6076,6 +6076,17 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
         s.attach_folder(folder, baseline);
         return Ok(result);
     }
+    if crate::interchange::is_premiere_project(path) {
+        let (project, info) = crate::interchange::read_premiere_project(s, path)?;
+        let loaded = filmcraft_format::Loaded { project, schema_version: filmcraft_format::SCHEMA_VERSION, generator: None, view: None };
+        let mut result = install_loaded(s, path, discard, loaded, |_| {})?;
+        if let (Some(target), Some(extra)) = (result.as_object_mut(), info.as_object()) {
+            for (key, value) in extra {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        return Ok(result);
+    }
     let loaded = crate::project_import::read(&*s.services, path)?;
     install_loaded(s, path, discard, loaded, |_| {})
 }
