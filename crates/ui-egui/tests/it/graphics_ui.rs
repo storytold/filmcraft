@@ -1007,3 +1007,91 @@ fn switching_away_from_the_pen_keeps_its_draft_as_a_path() {
     let again = d.exec("graphics.list", json!({}));
     assert_eq!(again["layers"].as_array().map_or(0, Vec::len), before + 1, "the Pen comes back with no draft: {again}");
 }
+
+/// A new title, selected, with its clip and the Captions and Graphics workspace open.
+fn title(d: &mut Driver) -> u64 {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text": "Title"}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    clip
+}
+
+/// Drags from the check box `from` to `to`, the text parameters `params`, with the last move on the release frame or
+/// before it, and checks that both changed in one undo step, which one undo takes back.
+fn sweep_is_one_step(d: &mut Driver, clip: u64, (from, to): (&str, &str), params: [&str; 2], release_with_the_move: bool) {
+    let flags = |d: &mut Driver| params.map(|p| text_param(d, clip, p).and_then(|v| v.as_bool()).unwrap());
+    let undo = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let centre = |d: &mut Driver, id: &str| {
+        let [x, y, w, h] = d.rect(id);
+        egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32)
+    };
+    let (a, b) = (centre(d, from), centre(d, to));
+    let (before, steps) = (flags(d), undo(d));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let moved = egui::Event::PointerMoved;
+    let frames = if release_with_the_move {
+        vec![vec![moved(a)], vec![button(a, true)], vec![moved(b), button(b, false)]]
+    } else {
+        vec![vec![moved(a)], vec![button(a, true)], vec![moved(a.lerp(b, 0.5))], vec![moved(b)], vec![button(b, false)]]
+    };
+    for events in frames {
+        d.harness.input_mut().events.extend(events);
+        d.frames(1);
+    }
+    d.frames(3);
+    let case = format!("{from} to {to}, release with the move: {release_with_the_move}");
+    assert_eq!(flags(d), [!before[0]; 2], "both took the new state of the first: {case}");
+    assert_eq!(undo(d), steps + 1, "one undo step: {case}");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(flags(d), before, "one undo takes both back: {case}");
+}
+
+/// A drag across check boxes of the Properties panel is one undo step, also when it goes up from Shadow to
+/// Background, whose rows appear between the two.
+#[test]
+fn a_check_box_drag_in_properties_is_one_undo_step() {
+    for (from, to) in [("kerning", "ligatures"), ("shadow", "background")] {
+        for release_with_the_move in [false, true] {
+            let mut d = Driver::demo();
+            let clip = title(&mut d);
+            let ids = [from, to].map(|p| format!("graphics.prop.{p}"));
+            for _ in 0..30 {
+                if d.rect(&ids[0])[1] < 700.0 {
+                    break;
+                }
+                d.ok("ui.scroll", json!({"x": 1400.0, "y": 500.0, "dx": 0.0, "dy": -60.0}));
+                d.frames(2);
+            }
+            d.frames(3);
+            sweep_is_one_step(&mut d, clip, (&ids[0], &ids[1]), [from, to], release_with_the_move);
+        }
+    }
+}
+
+/// A drag across the check boxes of Effect Controls' rows sets each row it passes, as one undo step.
+#[test]
+fn a_check_box_drag_in_effect_controls_sets_each_row_in_one_undo_step() {
+    for release_with_the_move in [false, true] {
+        let mut d = Driver::demo();
+        let clip = title(&mut d);
+        d.exec("timeline.select", json!({"clips": [clip]}));
+        d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
+        d.frames(4);
+        // a row out of view has no element until the list reaches it
+        let mut rows = None;
+        for _ in 0..60 {
+            let ids = d.ids("effectControls.");
+            let find = |end: &str| ids.iter().find(|id| id.ends_with(end)).cloned();
+            rows = find(".kerning").zip(find(".ligatures"));
+            if rows.as_ref().is_some_and(|(_, below)| d.rect(below)[1] < 440.0) {
+                break;
+            }
+            d.ok("ui.scroll", json!({"x": 150.0, "y": 300.0, "dy": -60.0}));
+            d.frames(2);
+        }
+        d.frames(3);
+        let (from, to) = rows.expect("the Metrics Kerning and Ligatures rows");
+        sweep_is_one_step(&mut d, clip, (&from, &to), ["kerning", "ligatures"], release_with_the_move);
+    }
+}

@@ -317,7 +317,12 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                             .show(ui, |ui, _| Checkbox::new(Bind::bound(&mut value)).label(label.clone()).automation_key(id.clone()).show(ui));
                         if let Some(out) = row.inner {
                             for event in &out.events {
-                                send!(event, json!(event.value().copied().unwrap_or(value)));
+                                let params = json!({"clip": clip.0, "control": control.id, "value": event.value().copied().unwrap_or(value)});
+                                crate::value_edit::one_step_per_press(app, ui.ctx(), |app| {
+                                    if let Err(error) = crate::value_edit::run(app, event, "graphics.template.set", params, &merge) {
+                                        app.ui.status = error;
+                                    }
+                                });
                             }
                         }
                         continue;
@@ -472,10 +477,12 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
                                     Checkbox::new(Bind::bound(&mut value)).label(label.to_string()).automation_key(format!("graphics.roll.{name}")).show(ui);
                                 for event in &out.events {
                                     let chosen = event.value().copied().unwrap_or(value);
-                                    if let Err(error) = crate::value_edit::run(app, event, "graphics.setRoll", json!({"clip": clip.0, (name): chosen}), &merge)
-                                    {
-                                        app.ui.status = error;
-                                    }
+                                    let params = json!({"clip": clip.0, (name): chosen});
+                                    crate::value_edit::one_step_per_press(app, ui.ctx(), |app| {
+                                        if let Err(error) = crate::value_edit::run(app, event, "graphics.setRoll", params, &merge) {
+                                            app.ui.status = error;
+                                        }
+                                    });
                                 }
                             }
                         });

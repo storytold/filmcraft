@@ -58,6 +58,63 @@ pub(crate) fn track<V>(app: &mut FilmcraftApp, event: &EditEvent<V>) {
     }
 }
 
+/// One primary press, in the window it began in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Press {
+    viewport: egui::ViewportId,
+    /// The frame it began in.
+    began: u64,
+}
+
+/// The latest primary press, kept until the frame after its release: a check box that a drag reaches as the button
+/// comes up is set then, and the box the drag began on can follow a frame later.
+#[derive(Default)]
+pub(crate) struct Presses {
+    /// The press and the last frame that belongs to it.
+    latest: Option<(Press, u64)>,
+}
+
+impl egui::Plugin for Presses {
+    fn debug_name(&self) -> &'static str {
+        "filmcraft.presses"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let (viewport, frame) = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+        let (pressed, down, released) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released()));
+        if pressed {
+            self.latest = Some((Press { viewport, began: frame }, frame + 1));
+        } else if (down || released)
+            && let Some((press, last)) = &mut self.latest
+            && press.viewport == viewport
+        {
+            *last = frame + 1;
+        }
+    }
+}
+
+impl Presses {
+    fn current(&self, ctx: &egui::Context) -> Option<Press> {
+        self.latest.filter(|(press, last)| press.viewport == ctx.viewport_id() && ctx.cumulative_frame_nr() <= *last).map(|(press, _)| press)
+    }
+}
+
+/// Runs `edit`, the change of a check box. A drag across check boxes sets each with an edit of its own, in whichever
+/// panel or command it belongs to: the steps one press makes here are joined into one, unless another edit came between.
+pub(crate) fn one_step_per_press(app: &mut FilmcraftApp, ctx: &egui::Context, edit: impl FnOnce(&mut FilmcraftApp)) {
+    let before = app.session.undo_mark();
+    edit(app);
+    if app.session.undo_mark() == before {
+        return;
+    }
+    let press = ctx.plugin_or_default::<Presses>().lock().current(ctx);
+    if press.is_some_and(|press| app.press_step == Some((press, before))) {
+        app.session.join_since(before);
+    }
+    app.press_step = press.map(|press| (press, app.session.undo_mark()));
+}
+
 #[cfg(test)]
 mod tests {
     use craft::behavior::{CancelReason, GestureId, Mixed};
@@ -108,6 +165,65 @@ mod tests {
         set(&mut app, clip, &begin(8), 30.0, "opacity");
         set(&mut app, clip, &commit(8, 30.0), 30.0, "opacity");
         assert_eq!(app.session.history.undo.len(), base + 2, "a begun gesture's commit adds no second step");
+    }
+
+    /// The steps check boxes make under one press are one undo step, whichever panel runs first: a panel that changes
+    /// nothing on the release frame leaves the press to the one after it, and a first change on that frame begins the
+    /// step. The next press, an edit in between and a change without a press keep their own steps.
+    #[test]
+    fn the_check_boxes_of_one_press_are_one_undo_step() {
+        let ctx = egui::Context::default();
+        ctx.plugin_or_default::<Presses>();
+        let at = egui::pos2(10.0, 10.0);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let (mut app, clip) = demo();
+        let steps = |app: &FilmcraftApp| app.session.history.undo.len();
+        // one frame with `events`, in which each panel in turn runs its change, if it has one
+        let frame = |app: &mut FilmcraftApp, events: Vec<egui::Event>, panels: &[Option<f64>]| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                for value in panels {
+                    one_step_per_press(app, ui.ctx(), |app| {
+                        if let Some(value) = value {
+                            let params = json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": value});
+                            app.session.execute("effects.setParam", params).unwrap();
+                        }
+                    });
+                }
+            });
+            out.textures_delta.clear();
+        };
+        let start = opacity(&app, clip);
+        let base = steps(&app);
+
+        frame(&mut app, vec![egui::Event::PointerMoved(at), button(true)], &[None, None]);
+        frame(&mut app, vec![], &[None, Some(90.0)]);
+        frame(&mut app, vec![], &[None, None]);
+        frame(&mut app, vec![button(false)], &[None, Some(80.0)]);
+        frame(&mut app, vec![], &[Some(70.0), None]); // the box the drag began on follows a frame later
+        assert_eq!(steps(&app), base + 1, "one press");
+        app.session.undo();
+        assert_eq!(opacity(&app, clip), start);
+
+        frame(&mut app, vec![button(true)], &[None, None]);
+        frame(&mut app, vec![button(false)], &[None, Some(60.0)]);
+        frame(&mut app, vec![], &[Some(50.0), None]);
+        assert_eq!(steps(&app), base + 1, "the first change is on the release frame");
+
+        frame(&mut app, vec![button(true)], &[None, None]);
+        frame(&mut app, vec![button(false)], &[Some(40.0), None]);
+        assert_eq!(steps(&app), base + 2, "the next press is its own step");
+
+        frame(&mut app, vec![button(true)], &[Some(30.0), None]);
+        app.session.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "rotation", "value": 5.0})).unwrap();
+        frame(&mut app, vec![button(false)], &[Some(20.0), None]);
+        assert_eq!(steps(&app), base + 5, "an edit in between is not taken into the press");
+
+        for _ in 0..3 {
+            frame(&mut app, vec![], &[None, None]);
+        }
+        frame(&mut app, vec![], &[Some(15.0), None]);
+        frame(&mut app, vec![], &[Some(10.0), None]);
+        assert_eq!(steps(&app), base + 7, "changes without a press");
     }
 
     /// An undo step per gesture, not per update: the engine merges by key, and only the gesture's

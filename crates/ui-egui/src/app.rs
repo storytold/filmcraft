@@ -51,6 +51,7 @@ impl FilmcraftApp {
             fired: Vec::new(),
             cut_chords: [false; 2],
             edit_marks: Default::default(),
+            press_step: None,
             key_moves: Default::default(),
             line_grabs: Default::default(),
             volumes_drag: None,

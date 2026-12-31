@@ -1959,6 +1959,40 @@ fn reverting_to_a_lost_mark_does_nothing() {
     assert_eq!(s.history.undo.len(), base);
 }
 
+/// Steps joined since a mark undo and redo as one, and the steps up to the mark stay apart.
+#[test]
+fn steps_joined_since_a_mark_undo_as_one() {
+    let mut s = demo_unlocked();
+    let id = v1(&s)[0].0;
+    let opacity = |s: &Session| {
+        s.active_sequence().unwrap().find_item(ClipId(id)).unwrap().1.effects.iter().find(|e| e.effect == "opacity").unwrap().params["opacity"]
+            .value
+            .as_f64()
+            .unwrap()
+    };
+    let set = |s: &mut Session, v: f64| {
+        s.execute("effects.setParam", json!({"clip": id, "effect": "opacity", "param": "opacity", "value": v})).unwrap();
+    };
+    set(&mut s, 80.0); // an earlier edit, kept apart
+    let base = s.history.undo.len();
+    set(&mut s, 60.0);
+    let mark = s.undo_mark();
+    s.join_since(mark);
+    assert_eq!(s.history.undo.len(), base + 1, "nothing was made since the mark");
+    set(&mut s, 50.0);
+    set(&mut s, 40.0);
+    s.join_since(mark);
+    assert_eq!((s.history.undo.len(), s.undo_mark()), (base + 1, mark));
+    s.undo();
+    assert_eq!(opacity(&s), 80.0);
+    s.redo();
+    assert_eq!(opacity(&s), 40.0);
+    // a mark the history no longer holds joins nothing
+    s.undo();
+    s.join_since(mark);
+    assert_eq!(s.history.undo.len(), base);
+}
+
 /// Times before sequence start are unreachable in the GUI and cut off on export.
 #[test]
 fn negative_place_and_marker_times_are_refused() {
