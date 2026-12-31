@@ -4147,6 +4147,7 @@ dependencies = [
  "craft",
  "eframe",
  "egui",
+ "filmcraft-audio-dsp",
  "filmcraft-engine",
  "filmcraft-export",
  "filmcraft-format",

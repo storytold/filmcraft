@@ -1,15 +1,18 @@
 /// Audio output provided by the platform layer (cpal on desktop, WebAudio on web).
 pub trait AudioOut {
-    /// Start output; `fill(buffer, channels)` is called on the audio thread with interleaved f32.
+    /// Start output; `fill(buffer, channels)` is called on the audio thread with interleaved f32
+    /// at the mix rate, which is returned (see [`Self::sample_rate`]).
     fn start(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String>;
     fn stop(&mut self);
-    /// Device sample rate.
+    /// The mix rate: the rate `fill` is called for. It is the rate the audio settings ask for, or
+    /// the device's own; when the device runs at another rate, the platform layer converts.
     fn sample_rate(&self) -> u32;
     /// Device output channels (what `fill` will be called with).
     fn channels(&self) -> usize {
         2
     }
-    /// Frames played since `start` (the playback master clock), if the device reports it.
+    /// Frames played since `start` (the playback master clock), counted at [`Self::sample_rate`],
+    /// if the device reports it.
     fn played_frames(&self) -> Option<u64>;
     /// Called every frame while playing, before `played_frames`: restart a stream the device
     /// dropped (a driver error, an unplugged device), keeping the clock and `fill`. A stream that
@@ -42,6 +45,9 @@ pub struct AudioDevices {
     pub outputs: Vec<String>,
     /// Output channels of the selected output device.
     pub output_channels: u16,
+    /// Sample rate (Hz) the selected output device's stream runs at; 0 = unknown.
+    #[serde(default)]
+    pub output_rate: u32,
 }
 
 /// Host hooks for native file dialogs etc.

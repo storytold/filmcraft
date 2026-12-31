@@ -755,6 +755,22 @@ impl<'a> SettingsModel<'a> {
                 let files = info["files"].as_u64().unwrap_or(0);
                 text_line(ui, &tlf!("Currently: {loc} — {files} file(s), {size}", loc, files, size));
             }
+            "playbackRate" => {
+                let device = self.draft.devices.as_ref().map_or(0, |x| x.output_rate);
+                if device > 0 {
+                    let document = self.app.session.active_sequence().map(|q| q.settings.sample_rate);
+                    // the rate the draft asks for, as the platform layer will read it once applied
+                    let rate = serde_json::from_value::<settings::AudioHardwarePrefs>(get(&self.draft.values, "audioHardware").clone())
+                        .ok()
+                        .and_then(|hw| hw.playback_rate(document))
+                        .unwrap_or(device);
+                    if rate == device {
+                        text_line(ui, &tlf!("Playback and the output device both run at {rate} Hz.", rate));
+                    } else {
+                        text_line(ui, &tlf!("Playback runs at {rate} Hz and is converted to the output device's {device} Hz.", rate, device));
+                    }
+                }
+            }
             "outputMapping" => {
                 let ch = self.draft.devices.as_ref().map_or(0, |x| x.output_channels);
                 let l = get(&self.draft.values, "audioHardware.mapLeft").as_u64().unwrap_or(0) + 1;
@@ -839,7 +855,7 @@ impl PreferencesModel for SettingsModel<'_> {
             "appearanceModes" => self.appearance(ui),
             "agents" => self.agents_page(ui),
             "speechModelInfo" => self.speech_model_info(ui),
-            "memoryInfo" | "mediaCacheInfo" | "outputMapping" | "autoSaveStatus" => {
+            "memoryInfo" | "mediaCacheInfo" | "playbackRate" | "outputMapping" | "autoSaveStatus" => {
                 self.info(ui, key);
                 false
             }

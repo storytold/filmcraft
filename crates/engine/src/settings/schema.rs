@@ -80,7 +80,7 @@ pub enum Row {
         command: &'static str,
     },
     /// A page section the frontend draws itself (`labelColors`, `memoryInfo`, `mediaCacheInfo`,
-    /// `outputMapping`).
+    /// `outputMapping`, `playbackRate`).
     Custom(&'static str),
 }
 
@@ -347,6 +347,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("audioHardware.defaultOutput", "Default Output", Kind::Device(DeviceList::Outputs), true),
             f("audioHardware.bufferSize", "I/O Buffer Size", Kind::Choice(BUFFERS), true),
             f("audioHardware.sampleRate", "Sample Rate", Kind::Choice(RATES), true),
+            Row::Custom("playbackRate"),
             b("audioHardware.forceDocumentRate", "Attempt to force hardware to document sample rate", true),
             Row::Group(
                 "Output Mapping",

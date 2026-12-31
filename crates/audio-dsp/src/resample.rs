@@ -22,19 +22,24 @@ pub struct StreamResampler {
     held: Vec<Vec<f32>>,
     /// The output frame the next block is expected to start at (contiguous playback).
     next_out: Option<i64>,
-    /// Reused by [`SincKernel::convert`].
+    /// Reused buffers, so [`process_interleaved`](Self::process_interleaved) does not allocate.
     weights: Vec<f32>,
+    block: Vec<f32>,
+    planar: Vec<Vec<f32>>,
 }
 
 /// Maximum source frames fetched in a single resampler pull.
 pub const MAX_RESAMPLE_SOURCE_SPAN: usize = 384_000 * 10;
+
+/// Most channels [`StreamResampler::process_interleaved`] converts.
+const MAX_CHANNELS: usize = 64;
 
 impl StreamResampler {
     /// Rates of zero are treated as 1 Hz rather than dividing by zero.
     pub fn new(from: u32, to: u32) -> Self {
         let (from, to) = (from.max(1), to.max(1));
         let kernel = SincKernel::shared(from, to);
-        Self { from, to, kernel, held_start: 0, held: Vec::new(), next_out: None, weights: Vec::new() }
+        Self { from, to, kernel, held_start: 0, held: Vec::new(), next_out: None, weights: Vec::new(), block: Vec::new(), planar: Vec::new() }
     }
 
     pub fn rates(&self) -> (u32, u32) {
@@ -96,6 +101,40 @@ impl StreamResampler {
         let mut dst = vec![vec![0.0f32; n]; self.held.len()];
         self.emit(out, n, &mut dst);
         dst
+    }
+
+    /// [`process`](Self::process) for interleaved frames of `channels` channels, written into
+    /// `dst` (a partial frame at its end is silent). `pull(start, block)` writes the source frames
+    /// from `start` into the zeroed interleaved `block`. The buffers are reused, so once they have
+    /// grown to the block size this does not allocate. Another channel count starts afresh.
+    pub fn process_interleaved(&mut self, out: i64, dst: &mut [f32], channels: usize, mut pull: impl FnMut(i64, &mut [f32])) {
+        dst.fill(0.0);
+        let n = dst.len().checked_div(channels).unwrap_or(0);
+        if n == 0 || channels > MAX_CHANNELS {
+            return;
+        }
+        if self.next_out != Some(out) || self.held.len() != channels {
+            self.held.resize_with(channels, Vec::new);
+            self.restart(out);
+        }
+        if let Some((start, want)) = self.wanted(out, n) {
+            self.block.clear();
+            self.block.resize(want.saturating_mul(channels), 0.0);
+            pull(start, &mut self.block);
+            for (c, h) in self.held.iter_mut().enumerate() {
+                h.extend(self.block.iter().skip(c).step_by(channels).take(want));
+            }
+        }
+        let mut planar = std::mem::take(&mut self.planar);
+        planar.resize_with(channels, Vec::new);
+        planar.iter_mut().for_each(|p| p.resize(n, 0.0));
+        self.emit(out, n, &mut planar);
+        for (c, plane) in planar.iter().enumerate() {
+            for (x, v) in dst.iter_mut().skip(c).step_by(channels).zip(plane) {
+                *x = *v;
+            }
+        }
+        self.planar = planar;
     }
 }
 

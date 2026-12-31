@@ -22,6 +22,8 @@ neural-voices = ["filmcraft-engine/neural-voices"]
 [dependencies]
 # Agents in the open window: the agent link and the ArtCraft Launcher's switch (`automation-agents`).
 craft = { workspace = true, features = ["ui-app", "automation", "automation-agents", "control-protocol", "dialogs", "gpu-startup", "platform-clipboard-system", "font-catalog", "update", "nightly"] }
+# the resampler that converts playback to the device's rate
+filmcraft-audio-dsp = { workspace = true }
 filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
 # The durable no-follow session record (nightly_session.rs).
