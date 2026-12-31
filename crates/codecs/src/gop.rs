@@ -214,7 +214,19 @@ fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
 // no output must not grow the history without bound.
 const SKIP_HISTORY: usize = 128;
 
+/// The sample a run could not get past, in the group of pictures that starts at `key`.
+#[derive(Clone, Copy)]
+struct Broken {
+    key: usize,
+    sample: usize,
+    /// It could not be read (which may pass), as against not decoded.
+    unread: bool,
+}
+
 struct State {
+    /// Where the last run of its own group of pictures broke. Later pictures of that group need the same sample, so they
+    /// fail at once; forgotten on leaving the group or the decoder.
+    broken: Option<Broken>,
     decoder: Option<Box<dyn VideoDecoder>>,
     /// The decoder only produces intra pictures: frames decode independently and in parallel.
     intra: bool,
@@ -277,6 +289,7 @@ impl State {
             out.push(d);
         }
         self.next = usize::MAX;
+        self.broken = None;
         out
     }
 
@@ -737,6 +750,7 @@ impl GopCache {
     fn in_pool(explicit_color: Option<ColorInfo>, pool: Arc<Pool>) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                broken: None,
                 decoder: None,
                 intra: false,
                 spare: Vec::new(),
@@ -1075,9 +1089,36 @@ impl GopCache {
         if st.intra {
             return self.intra_frame(st, s, i, want_pts, exact);
         }
+        let group = decode_start(s, i);
+        match st.broken {
+            // a sample that could not be read is asked for again: that costs no decoding, and a drive may be back
+            Some(b) if b.key == group && i >= b.sample => match b.unread.then(|| s.read(b.sample)) {
+                Some(Ok(_)) => st.broken = None,
+                Some(Err(why)) => return Err(why),
+                None => return Err(CodecError::Decode(format!("sample {} could not be decoded", b.sample))),
+            },
+            Some(b) if b.key != group => st.broken = None,
+            _ => {}
+        }
         // with the lock held: see `isolated`
         let st = &mut *st;
-        isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
+        isolated(|| {
+            let continued = st.next != usize::MAX;
+            let mut taken = self.decode_until(st, s, i, want_pts, late_before, draft);
+            // A run that broke is not gone on with: it stands at the sample that broke it, and would fail there again.
+            // The next run starts at its own key picture. A decoder that was carrying on from an earlier group may also
+            // have reported a sample of that one (frame threads say it late), so this picture gets one such run now.
+            if taken.as_ref().is_err_and(|e| !matches!(e, CodecError::Cancelled)) {
+                st.next = usize::MAX;
+                if continued && st.broken.is_none_or(|b| b.key != group) {
+                    taken = self.decode_until(st, s, i, want_pts, late_before, draft);
+                    if taken.is_err() {
+                        st.next = usize::MAX;
+                    }
+                }
+            }
+            taken
+        })
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1126,7 +1167,15 @@ impl GopCache {
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
-            let data = s.read(k)?;
+            let data = match s.read(k) {
+                Ok(data) => data,
+                Err(why) => {
+                    if st.start == key {
+                        st.broken = Some(Broken { key: decode_start(s, i), sample: k, unread: true });
+                    }
+                    return Err(why);
+                }
+            };
             if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
                 st.next += 1;
                 if st.skipped.len() == SKIP_HISTORY {
@@ -1139,7 +1188,23 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
-            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            let out = match timed(|| decoder.decode(&data, s.pts(k))) {
+                Ok(out) => out,
+                Err(why) => {
+                    // A decoder that works ahead still holds pictures it finished before this sample: they are the
+                    // file's own, so they are taken out before the run is given up.
+                    let held = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
+                    self.store_output(st, held, want_pts);
+                    st.next = usize::MAX;
+                    if st.start == key && !matches!(why, CodecError::Cancelled) {
+                        st.broken = Some(Broken { key: decode_start(s, i), sample: k, unread: false });
+                    }
+                    return match st.cached(want_pts, draft).cloned() {
+                        Some(frame) => Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) }),
+                        None => Err(why),
+                    };
+                }
+            };
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));

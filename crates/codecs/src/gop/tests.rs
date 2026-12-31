@@ -1695,3 +1695,168 @@ fn bench_4k_multi_clip_scrub_across_ram_tiers() {
         drop(c);
     }
 }
+
+/// Samples `bad` cannot be decoded. The decoder says so where it would give their picture out, so a threaded one says it
+/// some samples after it was fed them.
+struct Damaged {
+    samples: Samples,
+    bad: std::ops::Range<usize>,
+    unreadable: std::ops::Range<usize>,
+}
+
+struct DamagedDec(Box<dyn VideoDecoder>, std::ops::Range<usize>);
+
+impl VideoDecoder for DamagedDec {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        let out = self.0.decode(sample, pts)?;
+        if out.iter().any(|d| self.1.contains(&((d.pts / 1000) as usize))) {
+            return Err(crate::CodecError::Decode("damaged".into()));
+        }
+        Ok(out)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.0.flush()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn name(&self) -> &str {
+        "damaged"
+    }
+}
+
+impl VideoSamples for Damaged {
+    fn count(&self) -> usize {
+        self.samples.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.samples.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.samples.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.samples.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        if self.unreadable.contains(&i) {
+            return Err(crate::CodecError::Decode("unreadable".into()));
+        }
+        self.samples.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(DamagedDec(self.samples.make_decoder()?, self.bad.clone())))
+    }
+}
+
+#[test]
+fn healthy_pictures_after_a_damaged_stretch_are_the_files_own() {
+    for delay in [0, 3, 12] {
+        let damaged = Damaged { samples: samples(90, 20, delay, false), bad: 25..35, unreadable: 0..0 };
+        for _ in 0..2 {
+            let cache = GopCache::new(None);
+            for i in 0..90 {
+                let got = cache.frame(&damaged, i as i64 * 1000);
+                // from the first key picture after the damage on, nothing of it is left
+                if !(20..40).contains(&i) {
+                    let frame = got.unwrap_or_else(|e| panic!("delay {delay}, frame {i}: {e}"));
+                    assert_eq!(index_of(&frame), i, "delay {delay}");
+                }
+            }
+        }
+    }
+}
+
+/// Playing on past a damaged sample does not decode its group again for every picture behind it.
+#[test]
+fn pictures_behind_a_damaged_sample_do_not_decode_the_group_again() {
+    for (bad, unreadable) in [(200..201, 0..0), (0..0, 200..201)] {
+        let damaged = Damaged { samples: samples(250, 250, 0, false), bad, unreadable };
+        let cache = GopCache::new(None);
+        let shown = (0..250).filter(|&i| cache.frame(&damaged, i * 1000).is_ok()).count();
+        assert_eq!(shown, 200);
+        let decodes = damaged.samples.decodes.load(Ordering::Relaxed);
+        assert!(decodes <= 250, "{decodes} decodes for 250 pictures");
+    }
+}
+
+/// 60 pictures of a real stream, a key picture every 25, with the samples from `zeroed` on wiped.
+struct Wiped {
+    entry: filmcraft_isobmff::SampleEntry,
+    packets: Vec<Vec<u8>>,
+    zeroed: std::ops::Range<usize>,
+}
+
+impl VideoSamples for Wiped {
+    fn count(&self) -> usize {
+        self.packets.len()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        i as i64 * 1000
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        i - i % 25
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        usize::try_from(t / 1000).ok().filter(|i| *i < self.count())
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        let packet = self.packets.get(i).ok_or_else(|| CodecError::Decode("no sample".into()))?;
+        Ok(if self.zeroed.contains(&i) { vec![0; packet.len()] } else { packet.clone() })
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        crate::software_video_decoder(&self.entry)
+    }
+}
+
+/// A flat grey that says which picture it is.
+fn wiped_streams() -> [Wiped; 2] {
+    use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig, SampleEntry};
+    let (w, h, n) = (64usize, 48usize, 60usize);
+    let h264 = {
+        use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, YuvFrame};
+        let mut config = EncoderConfig::new(w as u32, h as u32, 25, 1);
+        (config.keyint, config.bframes, config.format) = (25, 0, PacketFormat::LengthPrefixed);
+        let mut encoder = Encoder::new(config).expect("encoder");
+        let mut packets = Vec::new();
+        for i in 0..n {
+            let (y, uv) = (vec![20 + 3 * i as u8; w * h], vec![128; w * h / 4]);
+            packets.extend(encoder.encode(&YuvFrame { y: &y, u: &uv, v: &uv, y_stride: w, uv_stride: w / 2 }, i as i64).expect("frame"));
+        }
+        packets.extend(encoder.flush());
+        let avcc = AvcConfig::parse(&encoder.avcc()).expect("avcC");
+        (CodecConfig::Avc(avcc), packets.into_iter().map(|p| p.data).collect::<Vec<_>>())
+    };
+    let hevc = {
+        use craft_video::hevc::{Encoder, EncoderConfig, Frame};
+        let mut config = EncoderConfig::new(w as u32, h as u32, 25, 1);
+        config.keyint = 25;
+        let mut encoder = Encoder::new(config).expect("encoder");
+        let packets = (0..n)
+            .map(|i| {
+                let (y, uv) = (vec![20 + 3 * i as u16; w * h], vec![128u16; w * h / 4]);
+                encoder.encode(&Frame { y: &y, u: &uv, v: &uv, y_stride: w, uv_stride: w / 2 }).expect("frame").data
+            })
+            .collect();
+        (CodecConfig::Hevc(HevcConfig::parse(&encoder.hvcc()).expect("hvcC")), packets)
+    };
+    [(*b"avc1", h264), (*b"hvc1", hevc)].map(|(format, (codec, packets))| {
+        let entry = SampleEntry::video(filmcraft_isobmff::FourCc(format), codec, w as u16, h as u16);
+        Wiped { entry, packets, zeroed: 25..30 }
+    })
+}
+
+/// The pictures just before a damaged stretch are in the file, and the decoder had them: they are not lost with it.
+#[test]
+fn healthy_pictures_before_a_damaged_stretch_are_kept() {
+    for mut s in wiped_streams() {
+        let zeroed = std::mem::replace(&mut s.zeroed, 0..0);
+        let name = s.entry.codec.name().to_string();
+        let whole = |s: &Wiped, i: i64| format!("{:?}", GopCache::new(None).frame(s, i * 1000).unwrap_or_else(|e| panic!("{name} {i}: {e}")).data);
+        let sound: Vec<String> = [23, 24].map(|i| whole(&s, i)).into();
+        s.zeroed = zeroed;
+        for (i, sound) in [23, 24].into_iter().zip(&sound) {
+            assert_eq!(&whole(&s, i), sound, "{name}: picture {i}");
+        }
+    }
+}
