@@ -656,6 +656,8 @@ pub enum Event {
     CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// A Ripple Delete removed this many captions with the time it closed.
+    CaptionsRemoved(usize),
 }
 
 pub struct Session {

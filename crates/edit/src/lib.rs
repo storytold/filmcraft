@@ -8,8 +8,9 @@
 //! - **Overwrite** replaces whatever is under the new item on its track.
 //! - **Insert** pushes material right on the target tracks *and every sync-locked, unlocked track*.
 //! - **Lift** leaves a gap; **Extract** closes it (ripple) on targeted + sync-locked tracks.
-//! - **Ripple delete** removes items and closes the gap; fails if a sync-locked track has material in
-//!   the gap (it would lose sync).
+//! - **Ripple delete** removes items and closes the gap on their tracks and every sync-locked, unlocked track;
+//!   a clip that starts before the gap stays, unless it follows a linked clip that moves. It fails only when a clip
+//!   would land on another one or before the start of the sequence.
 //! - Trims: regular, ripple, roll, slip, slide and rate stretch, all limited by media handles and
 //!   neighbouring items.
 //!
@@ -40,6 +41,9 @@ pub enum EditError {
     /// Names the sync-locked track (`A2`) whose clip is in the way.
     #[error("this edit would break sync: {0} is sync-locked and has a clip in the way (turn off its sync lock, or lock the track, to make this edit)")]
     SyncLockConflict(String),
+    /// Names the clips a Ripple Delete would move onto another one (or before the start), with their tracks.
+    #[error("Ripple Delete would put clips on top of each other: {0} (move or trim one of them, or turn off that track's Sync Lock)")]
+    RippleBlocked(String),
     #[error("not enough media (handles) for this trim")]
     NoHandles,
     #[error("edit would make a clip shorter than one frame")]
@@ -551,21 +555,9 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
     }
     let mut work = seq.clone();
     delete_items(&mut work, items);
+    let moves = ripple_plan(&work, &spans, |t| affected.contains(&t))?;
+    move_clips_left(&mut work, moves);
     for span in spans.iter().rev() {
-        // the gap actually closable: from span.start to the next material on affected tracks
-        for tr in work.all_tracks_mut() {
-            if tr.locked {
-                continue;
-            }
-            let on_affected = affected.contains(&tr.id);
-            if !on_affected && !tr.sync_lock {
-                continue;
-            }
-            if !on_affected && !track_range_empty(tr, *span) {
-                return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
-            }
-            shift_track_from(tr, span.end(), -span.duration);
-        }
         for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
             captions::extract_range(ct, *span);
         }
@@ -574,24 +566,173 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
     Ok(spans)
 }
 
-/// Close the gap containing `t` on a track (Ripple Delete on a gap).
-pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
-    let gap = closable_gap(seq, track, t)?;
-    let mut work = seq.clone();
-    for tr in work.all_tracks_mut() {
-        if tr.locked || (tr.id != track && !tr.sync_lock) {
-            continue;
-        }
-        shift_track_from(tr, gap.end(), -gap.duration);
+/// How far left a clip starting at a given time moves when `gaps` (in time order, apart) close from the last to the
+/// first: each one takes along what then starts in or after it.
+fn ripple_shift(gaps: &[TimeRange]) -> impl Fn(Tick) -> Tick {
+    // for the first k gaps: their length together, and how late a clip, less that length, must start to move by all
+    let (mut closed, mut floor) = (vec![Tick::ZERO], vec![Tick(i64::MIN)]);
+    let (mut total, mut least) = (Tick::ZERO, Tick(i64::MIN));
+    for g in gaps {
+        total += g.duration;
+        least = least.max(g.start - total);
+        closed.push(total);
+        floor.push(least);
     }
-    *seq = work;
+    move |start| {
+        let k = gaps.partition_point(|g| g.start <= start);
+        if start - closed[k] >= floor[k] {
+            return closed[k];
+        }
+        // it starts in a gap, and moving by that one takes it to before an earlier one
+        let at = gaps[..k].iter().rev().fold(start, |at, g| if at >= g.start { at - g.duration } else { at });
+        start - at
+    }
+}
+
+/// The clips that move left when a Ripple Delete closes `gaps` (in time order, apart and empty on the `edited`
+/// tracks), each with how far.
+///
+/// On the edited and the sync-locked tracks a clip that starts before a gap stays where it is, also when it runs on
+/// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
+/// the edited track decides, or the first track's one when none is there, and its partners go as far as it does,
+/// wherever they start. Refused when a clip would land on another one or before the start of the sequence, naming
+/// them; clips that already overlap and move as far as each other are not in the way. Locked tracks take no part.
+///
+/// One pass over the clips for all the gaps: the menus ask this several times a frame while a gap is selected.
+fn ripple_plan(seq: &Sequence, gaps: &[TimeRange], edited: impl Fn(TrackId) -> bool) -> Result<Vec<(ClipId, Tick)>> {
+    let mut tracks: Vec<&Track> = seq.all_tracks().filter(|t| !t.locked && (edited(t.id) || t.sync_lock)).collect();
+    tracks.sort_by_key(|t| !edited(t.id));
+    // the clips that decide for their link: those on the first track that has it, by link and then by time
+    let mut deciding: Vec<(u64, usize, &TrackItem)> =
+        tracks.iter().enumerate().flat_map(|(n, t)| t.items.iter().filter_map(move |i| i.link.map(|l| (l, n, i)))).collect();
+    deciding.sort_by_key(|(link, n, _)| (*link, *n));
+    let mut first = None;
+    deciding.retain(|&(link, n, _)| {
+        let (first_link, first_track) = *first.get_or_insert((link, n));
+        if first_link != link {
+            first = Some((link, n));
+        }
+        first_link != link || first_track == n
+    });
+    let shared = |a: &TrackItem, b: &TrackItem| (a.end().min(b.end()) - a.start.max(b.start)).max(Tick::ZERO);
+    let shift = ripple_shift(gaps);
+    let mut moves = Vec::new();
+    let mut blocked = Blocked::default();
+    for (n, t) in tracks.iter().enumerate() {
+        let mut clips: Vec<(Tick, Tick, &TrackItem)> = Vec::with_capacity(t.items.len());
+        for i in &t.items {
+            // several clips can share one link: the one it plays with longest decides, else the nearest
+            let partner = i.link.and_then(|link| {
+                let from = deciding.partition_point(|d| d.0 < link);
+                let group = &deciding[from..];
+                let group = &group[..group.partition_point(|d| d.0 == link)];
+                if group.first().is_none_or(|d| d.1 == n) {
+                    return None;
+                }
+                // clips of one track are in time order and apart: the ones over `i`, or one on each side of it
+                let at = group.partition_point(|d| d.2.end() <= i.start);
+                let over = group[at..].partition_point(|d| d.2.start < i.end());
+                let near = if over > 0 { &group[at..at + over] } else { &group[at.saturating_sub(1)..group.len().min(at + 1)] };
+                near.iter().map(|d| d.2).min_by_key(|p| (-shared(p, i).0, (p.start.0 - i.start.0).abs()))
+            });
+            let by = shift(partner.map_or(i.start, |p| p.start));
+            if by != Tick::ZERO {
+                moves.push((i.id, by));
+            }
+            clips.push((i.start - by, by, i));
+        }
+        blocked.check(seq, t.id, clips);
+    }
+    match blocked.into_error() {
+        Some(e) => Err(e),
+        None => Ok(moves),
+    }
+}
+
+/// The collisions a Ripple Delete would cause: the first few in words, and how many there are.
+#[derive(Default)]
+struct Blocked {
+    named: Vec<String>,
+    count: usize,
+}
+
+impl Blocked {
+    fn add(&mut self, text: impl FnOnce() -> String) {
+        const NAMED: usize = 6;
+        if self.named.len() < NAMED {
+            self.named.push(text());
+        }
+        self.count += 1;
+    }
+
+    /// Look at one track's clips where they would end up: (new start, how far it moved left, clip).
+    fn check(&mut self, seq: &Sequence, track: TrackId, mut clips: Vec<(Tick, Tick, &TrackItem)>) {
+        clips.sort_by_key(|c| c.0);
+        // the clip that reaches furthest so far
+        let mut last: Option<(Tick, Tick, &TrackItem)> = None;
+        for (start, by, i) in clips {
+            // only the edit's own doing: a clip that stays may already start before the sequence (an imported project)
+            if by != Tick::ZERO && start < Tick::ZERO {
+                self.add(|| format!("{} \u{201c}{}\u{201d} would start before the sequence does", track_label(seq, track), i.name));
+            }
+            // two that move as far as each other overlap only if they already did (a project from an older build)
+            if let Some((other_start, other_by, other)) = last
+                && other_start + other.duration > start
+                && other_by != by
+            {
+                let (a, b) = if by != Tick::ZERO { (i, other) } else { (other, i) };
+                self.add(|| format!("{} \u{201c}{}\u{201d} would land on \u{201c}{}\u{201d}", track_label(seq, track), a.name, b.name));
+            }
+            if last.is_none_or(|(s, _, l)| start + i.duration > s + l.duration) {
+                last = Some((start, by, i));
+            }
+        }
+    }
+
+    fn into_error(self) -> Option<EditError> {
+        let more = self.count - self.named.len();
+        let mut text = self.named.join("; ");
+        if more > 0 {
+            text.push_str(&format!("; and {more} more"));
+        }
+        (self.count > 0).then_some(EditError::RippleBlocked(text))
+    }
+}
+
+/// Move each of the `moves` clips left, with the transitions into it and its fade out. A transition between two clips
+/// that no longer meet is dropped (linked sounds that follow different pictures can come apart).
+fn move_clips_left(seq: &mut Sequence, moves: Vec<(ClipId, Tick)>) {
+    let moves: HashMap<ClipId, Tick> = moves.into_iter().collect();
+    for t in seq.all_tracks_mut() {
+        for i in &mut t.items {
+            i.start -= moves.get(&i.id).copied().unwrap_or(Tick::ZERO);
+        }
+        for x in &mut t.transitions {
+            x.start -= x.to.or(x.from).and_then(|c| moves.get(&c).copied()).unwrap_or(Tick::ZERO);
+        }
+        t.sort();
+        remove_orphan_transitions(t);
+    }
+}
+
+/// Close the gap containing `t` on a track (Ripple Delete on a gap): what starts in or after it moves left on every
+/// sync-locked track, and a clip that starts before it stays unless it follows a linked clip that moves
+/// ([`ripple_plan`]).
+pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
+    let (_, moves) = gap_plan(seq, track, t)?;
+    move_clips_left(seq, moves);
     Ok(())
 }
 
-/// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
-/// gap there, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
-/// Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
+/// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no gap there, clips
+/// that would land on others). Changes nothing, so menus can grey out Ripple Delete on a gap that won't close
+/// (#2960).
 pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
+    gap_plan(seq, track, t).map(|(gap, _)| gap)
+}
+
+/// [`closable_gap`] with the clips that move.
+fn gap_plan(seq: &Sequence, track: TrackId, t: Tick) -> Result<(TimeRange, Vec<(ClipId, Tick)>)> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
         // the other tracks would move while this one stayed put
@@ -603,10 +744,8 @@ pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
     let gap = TimeRange::from_bounds(prev_end, next_start);
-    if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
-        return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
-    }
-    Ok(gap)
+    let moves = ripple_plan(seq, &[gap], |t| t == track)?;
+    Ok((gap, moves))
 }
 
 /// Move items by (track, time) offsets with overwrite (default drag) or insert (Cmd-drag) semantics.

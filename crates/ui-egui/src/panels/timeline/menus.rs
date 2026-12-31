@@ -539,7 +539,7 @@ fn caption_track_menu(app: &FilmcraftApp, track: TrackId) -> Option<Vec<Node>> {
 }
 
 /// The menu of a right-clicked gap: Ripple Delete closes it, greyed out with the reason as its tooltip when the gap
-/// can't close (a sync-locked track has a clip in the way, #2960).
+/// can't close (clips on a sync-locked track would land on each other, #2960).
 fn gap_nodes(app: &FilmcraftApp) -> Vec<Node> {
     let why = filmcraft_engine::find_command("edit.rippleDelete").map_or(Ok(()), |c| (c.enabled)(&app.session)).err();
     let item = plain("edit.rippleDelete", "Ripple Delete", "timeline.gapMenu.edit.rippleDelete".into())

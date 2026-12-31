@@ -130,3 +130,7 @@ clip: captions that run past it are cut there instead of adding black frames, an
 sidecar stops at the same point. Where no clip is left after the export's start (a sequence with
 only captions, or an In point placed in the captions past the last clip), it ends with the
 captions. An Out point or a custom range exports whatever it covers.
+
+When captions are removed with the time a Ripple Delete closes, the status line says how many ("2 captions removed"),
+once for the whole edit and in a live region; one undo brings them back. Captions selected for the Ripple Delete
+themselves are not counted.
