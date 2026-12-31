@@ -101,6 +101,15 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
         (
             "sequence.linkedSelection",
             vec![
+                spec(
+                    "sequence.selectByFrameRate",
+                    "Select Clips by Frame Rate…",
+                    &["Sequence"],
+                    None,
+                    r#"{"rates":[str]?} (names as listed without `rates`, such as "30"; without `rates` only lists them)"#,
+                    has_seq,
+                    crate::clip_ops::select_by_frame_rate,
+                ),
                 spec("sequence.selectionFollowsPlayhead", "Selection Follows Playhead", &["Sequence"], None, r#"{"on":bool?}"#, always, |s, p| {
                     // the preference is the source of truth (#3089: it persists across sessions);
                     // the session flag mirrors it through set_prefs

@@ -279,6 +279,11 @@ in that file's count: drop-frame when the clip counts drop-frame, and for a new 
 label uses `;` at 29.97 or 59.94 fps. A field that overflows carries into the next one first, so
 `01;00;00;30` is `01;00;01;00`.
 
+**Clips by frame rate.** `command sequence.selectByFrameRate {}` lists the frame rates of the video clips of the
+active sequence that are not the sequence's (`rate`, `clips`, `locked`) and selects nothing; with
+`{"rates": ["30", "50"]}` it selects those clips on unlocked tracks, with their linked sound, and answers their ids.
+`ui.menu.invoke {id: "sequence.selectByFrameRate"}` opens the window.
+
 ## Parameter dialogs
 
 From a menu, a shortcut or `ui.menu.invoke`, a command sent without parameters opens the dialog

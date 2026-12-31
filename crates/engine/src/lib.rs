@@ -1920,6 +1920,8 @@ mod export_tests;
 #[cfg(test)]
 mod file_tests;
 #[cfg(test)]
+mod frame_rate_tests;
+#[cfg(test)]
 mod gap_selection_tests;
 #[cfg(test)]
 mod history_tests;

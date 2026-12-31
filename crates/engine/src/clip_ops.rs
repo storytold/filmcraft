@@ -60,6 +60,7 @@ mod common;
 mod edit_menu;
 mod enabled;
 mod file;
+mod frame_rates;
 mod replace;
 mod subclip;
 mod video_options;
@@ -75,6 +76,8 @@ use enabled::{
 };
 pub(crate) use file::item_range;
 use file::{bin_from_selection, close_project, offline_file, sequence_from_clip};
+pub(crate) use frame_rates::select_by_frame_rate;
+pub use frame_rates::{FrameRateGroup, frame_rate_groups};
 use replace::{Replace, replace_with};
 pub(crate) use subclip::FILE_TC;
 pub use subclip::subclip_defaults;
