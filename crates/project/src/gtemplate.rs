@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use crate::effect::EffectInstance;
 use crate::graphic::{self, new_shape_layer, new_text_layer};
 use crate::graphic_design::{GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode};
-use crate::keyframe::{Param, ParamValue};
+use crate::keyframe::{Interpolation, Keyframe, Param, ParamValue};
 
 pub const TEMPLATE_FORMAT: &str = "filmcraft.graphicsTemplate";
 pub const TEMPLATE_VERSION: u32 = 2;
@@ -631,6 +631,21 @@ fn pin(e: &mut EffectInstance, to: u64, edges: [bool; 4], offsets: [f64; 4]) {
     e.layer.get_or_insert_with(Default::default).pin = Some(p);
 }
 
+/// Write an entrance animation on a layer parameter. Times are seconds from the clip start; with
+/// `ease` the first key eases out (slow start) and the last eases in (slow arrival).
+fn key_animation(e: &mut EffectInstance, id: &str, points: &[(f64, ParamValue)], ease: bool) {
+    let mut keys: Vec<Keyframe> = points.iter().map(|(seconds, value)| Keyframe::new(Tick::from_seconds_f64(*seconds), value.clone())).collect();
+    if ease && keys.len() >= 2 {
+        keys[0].interp = Interpolation::EaseOut;
+        if let Some(last) = keys.last_mut() {
+            last.interp = Interpolation::EaseIn;
+        }
+    }
+    if let Some(param) = e.params.get_mut(id) {
+        param.keyframes = keys;
+    }
+}
+
 fn ctl(id: &str, name: &str, layer: u64, param: &str) -> TemplateControl {
     TemplateControl {
         id: id.into(),
@@ -958,6 +973,133 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         t.graphic.roll = Roll { mode: RollMode::CrawlLeft, start_off_screen: true, end_off_screen: true, ..Default::default() };
         v.push(t);
     }
+    // Animated lower third: panel and text slide in, the accent bar follows, the role trails.
+    {
+        let mut panel = shape(1, "Panel", 0, (460.0, 900.0), (620.0, 150.0), 0x111827);
+        set(&mut panel, "corner_radius", ParamValue::Float(8.0));
+        key_animation(&mut panel, "opacity", &[(0.20, ParamValue::Float(0.0)), (0.65, ParamValue::Float(92.0))], true);
+        key_animation(&mut panel, "position", &[(0.20, ParamValue::Vec2(Vec2::new(340.0, 900.0))), (0.65, ParamValue::Vec2(Vec2::new(460.0, 900.0)))], true);
+        let mut bar = shape(2, "Accent", 0, (190.0, 900.0), (12.0, 150.0), 0xf59e0b);
+        key_animation(&mut bar, "opacity", &[(0.10, ParamValue::Float(0.0)), (0.35, ParamValue::Float(100.0))], true);
+        key_animation(&mut bar, "position", &[(0.10, ParamValue::Vec2(Vec2::new(160.0, 900.0))), (0.45, ParamValue::Vec2(Vec2::new(190.0, 900.0)))], true);
+        let mut name = text(3, "Name", "Jordan Blake", (224.0, 895.0), 62.0, "SemiBold");
+        set(&mut name, "fill_color", rgb(0xffffff));
+        key_animation(&mut name, "opacity", &[(0.30, ParamValue::Float(0.0)), (0.72, ParamValue::Float(100.0))], true);
+        key_animation(&mut name, "position", &[(0.30, ParamValue::Vec2(Vec2::new(180.0, 895.0))), (0.75, ParamValue::Vec2(Vec2::new(224.0, 895.0)))], true);
+        let mut role = text(4, "Role", "Executive Producer", (226.0, 950.0), 34.0, "Regular");
+        set(&mut role, "fill_color", rgb(0xcbd5e1));
+        key_animation(&mut role, "opacity", &[(0.48, ParamValue::Float(0.0)), (0.90, ParamValue::Float(100.0))], true);
+        key_animation(&mut role, "position", &[(0.48, ParamValue::Vec2(Vec2::new(196.0, 950.0))), (0.92, ParamValue::Vec2(Vec2::new(226.0, 950.0)))], true);
+        let mut lower_third = builtin(
+            "lower-third-reveal",
+            "Lower Third – Reveal",
+            "Lower Thirds",
+            "A lower third that slides in with a drawing accent bar and a delayed role line.",
+            5,
+            vec![panel, bar, name, role],
+            vec![
+                grouped(with_default(ctl("name", "Name", 3, "text"), json!("Jordan Blake")), "Text"),
+                grouped(with_default(ctl("role", "Role", 4, "text"), json!("Executive Producer")), "Text"),
+                grouped(with_default(ctl("show_role", "Show Role", 4, "enabled"), json!(true)), "Text"),
+                grouped(with_default(ctl("font", "Font", 3, "font"), json!({"family": "Inter", "style": "SemiBold"})), "Text"),
+                grouped(with_default(ctl("slab_color", "Slab Color", 1, "fill_color"), json!("#111827")), "Colors"),
+                grouped(with_default(ctl("accent_color", "Accent Color", 2, "fill_color"), json!("#f59e0b")), "Colors"),
+                grouped(with_default(ctl("name_color", "Name Color", 3, "fill_color"), json!("#ffffff")), "Colors"),
+                grouped(with_default(ctl("role_color", "Role Color", 4, "fill_color"), json!("#cbd5e1")), "Colors"),
+            ],
+        );
+        lower_third.presets = vec![
+            preset(
+                "midnight",
+                "Midnight",
+                &[("slab_color", json!("#111827")), ("accent_color", json!("#38bdf8")), ("name_color", json!("#f8fafc")), ("role_color", json!("#cbd5e1"))],
+            ),
+            preset(
+                "ocean",
+                "Ocean",
+                &[("slab_color", json!("#075985")), ("accent_color", json!("#fde68a")), ("name_color", json!("#ffffff")), ("role_color", json!("#e0f2fe"))],
+            ),
+            preset(
+                "forest",
+                "Forest",
+                &[("slab_color", json!("#14532d")), ("accent_color", json!("#a7f3d0")), ("name_color", json!("#f0fdf4")), ("role_color", json!("#dcfce7"))],
+            ),
+        ];
+        v.push(lower_third);
+    }
+    // Animated title: the title rises and scales in, the accent rule draws, the subtitle follows.
+    {
+        let mut title = text(1, "Title", "THE LONG WAY HOME", (960.0, 520.0), 112.0, "Bold");
+        set(&mut title, "align", ParamValue::Choice(1));
+        set(&mut title, "tracking", ParamValue::Float(60.0));
+        key_animation(&mut title, "opacity", &[(0.05, ParamValue::Float(0.0)), (0.70, ParamValue::Float(100.0))], true);
+        key_animation(&mut title, "scale", &[(0.05, ParamValue::Float(88.0)), (0.80, ParamValue::Float(100.0))], true);
+        key_animation(&mut title, "position", &[(0.05, ParamValue::Vec2(Vec2::new(960.0, 544.0))), (0.80, ParamValue::Vec2(Vec2::new(960.0, 520.0)))], true);
+        let mut rule = shape(2, "Rule", 0, (960.0, 556.0), (220.0, 4.0), 0xf59e0b);
+        key_animation(&mut rule, "opacity", &[(0.30, ParamValue::Float(0.0)), (0.52, ParamValue::Float(90.0))], true);
+        key_animation(&mut rule, "scale_width", &[(0.30, ParamValue::Float(0.0)), (0.85, ParamValue::Float(100.0))], true);
+        let mut sub = text(3, "Subtitle", "a story in three parts", (960.0, 628.0), 44.0, "Italic");
+        set(&mut sub, "align", ParamValue::Choice(1));
+        set(&mut sub, "fill_color", rgb(0xe5e7eb));
+        key_animation(&mut sub, "opacity", &[(0.55, ParamValue::Float(0.0)), (0.95, ParamValue::Float(100.0))], true);
+        key_animation(&mut sub, "position", &[(0.55, ParamValue::Vec2(Vec2::new(960.0, 644.0))), (0.95, ParamValue::Vec2(Vec2::new(960.0, 628.0)))], true);
+        v.push(builtin(
+            "title-reveal",
+            "Title – Reveal",
+            "Titles",
+            "A centred title that rises and scales in while the accent rule draws and the subtitle follows.",
+            5,
+            vec![title, rule, sub],
+            vec![
+                grouped(with_default(ctl("title", "Title", 1, "text"), json!("THE LONG WAY HOME")), "Text"),
+                grouped(with_default(ctl("subtitle", "Subtitle", 3, "text"), json!("a story in three parts")), "Text"),
+                grouped(with_default(ctl("font", "Font", 1, "font"), json!({"family": "Inter", "style": "Bold"})), "Text"),
+                grouped(with_default(slider("title_size", "Title Size", 1, "size", 40.0, 240.0), json!(112)), "Text"),
+                grouped(with_default(ctl("title_color", "Title Color", 1, "fill_color"), json!("#ffffff")), "Colors"),
+                grouped(with_default(ctl("subtitle_color", "Subtitle Color", 3, "fill_color"), json!("#e5e7eb")), "Colors"),
+                grouped(with_default(ctl("accent", "Accent Color", 2, "fill_color"), json!("#f59e0b")), "Colors"),
+            ],
+        ));
+    }
+    // Animated callout: the pointer pops, then the label follows with a soft overshoot.
+    {
+        let mut dot = shape(1, "Pointer", 1, (1200.0, 470.0), (34.0, 34.0), 0xdc2626);
+        set(&mut dot, "stroke", ParamValue::Bool(true));
+        set(&mut dot, "stroke_color", rgb(0xffffff));
+        set(&mut dot, "stroke_width", ParamValue::Float(5.0));
+        key_animation(&mut dot, "opacity", &[(0.10, ParamValue::Float(0.0)), (0.32, ParamValue::Float(100.0))], true);
+        key_animation(&mut dot, "scale", &[(0.10, ParamValue::Float(40.0)), (0.40, ParamValue::Float(112.0)), (0.52, ParamValue::Float(100.0))], true);
+        let mut label = text(2, "Label", "Look here", (1260.0, 380.0), 48.0, "SemiBold");
+        set(&mut label, "fill_color", rgb(0xffffff));
+        set(&mut label, "background", ParamValue::Bool(true));
+        set(&mut label, "background_color", rgb(0xdc2626));
+        set(&mut label, "background_opacity", ParamValue::Float(100.0));
+        set(&mut label, "background_size", ParamValue::Float(18.0));
+        set(&mut label, "background_radius", ParamValue::Float(6.0));
+        key_animation(&mut label, "opacity", &[(0.25, ParamValue::Float(0.0)), (0.62, ParamValue::Float(100.0))], true);
+        key_animation(&mut label, "scale", &[(0.25, ParamValue::Float(82.0)), (0.54, ParamValue::Float(105.0)), (0.64, ParamValue::Float(100.0))], true);
+        let mut callout = builtin(
+            "callout-pop",
+            "Callout – Pop",
+            "Callouts",
+            "A callout label and pointer that pop in one after the other.",
+            4,
+            vec![dot, label],
+            vec![
+                grouped(with_default(ctl("label", "Label", 2, "text"), json!("Look here")), "Text"),
+                grouped(with_default(slider("label_size", "Label Size", 2, "size", 24.0, 96.0), json!(48)), "Text"),
+                grouped(with_default(ctl("tag_color", "Tag Color", 2, "background_color"), json!("#dc2626")), "Style"),
+                grouped(with_default(ctl("pointer_color", "Pointer Color", 1, "fill_color"), json!("#dc2626")), "Style"),
+                grouped(with_default(ctl("position", "Position", 2, "position"), json!([1260, 380])), "Layout"),
+            ],
+        );
+        callout.presets = vec![
+            preset("live", "Live", &[("tag_color", json!("#0f172a")), ("pointer_color", json!("#0f172a"))]),
+            preset("alert", "Alert", &[("tag_color", json!("#7f1d1d")), ("pointer_color", json!("#7f1d1d"))]),
+            preset("info", "Info", &[("tag_color", json!("#1e3a8a")), ("pointer_color", json!("#1e3a8a"))]),
+        ];
+        v.push(callout);
+    }
     v
 }
 
@@ -990,6 +1132,18 @@ mod tests {
             t.validate().unwrap_or_else(|e| panic!("{}: {e}", t.name));
             let back = GraphicsTemplate::from_bytes(t.to_json().as_bytes()).unwrap();
             assert_eq!(back, t);
+        }
+    }
+
+    #[test]
+    fn animated_builtins_carry_entrance_keyframes() {
+        let all = builtin_templates();
+        for id in ["builtin:lower-third-reveal", "builtin:title-reveal", "builtin:callout-pop"] {
+            let t = all.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id} is built in"));
+            assert!(t.layers.iter().any(|layer| layer.params.values().any(|param| param.is_animated())), "{id} animates at least one layer");
+            assert!(
+                t.layers.iter().flat_map(|layer| layer.params.values()).flat_map(|param| &param.keyframes).all(|key| key.time <= Tick(5 * TICKS_PER_SECOND))
+            );
         }
     }
 

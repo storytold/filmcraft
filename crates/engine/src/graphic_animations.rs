@@ -118,6 +118,26 @@ pub const PRESETS: &[AnimationPreset] = &[
         default_direction: None,
     },
     AnimationPreset {
+        id: "word-reveal",
+        name: "Word Reveal",
+        description: "Reveal the text one word at a time.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.5,
+        needs_direction: false,
+        text_only: true,
+        default_direction: None,
+    },
+    AnimationPreset {
+        id: "light-sweep",
+        name: "Light Sweep",
+        description: "Sweep a light gradient across the layer and back to its fill colour.",
+        placement: AnimationPlacement::Start,
+        default_duration: 1.2,
+        needs_direction: false,
+        text_only: false,
+        default_direction: None,
+    },
+    AnimationPreset {
         id: "tracking-in",
         name: "Tracking In",
         description: "Tighten the letter spacing from wide to its current tracking.",
@@ -282,6 +302,28 @@ fn param_mut<'a>(e: &'a mut EffectInstance, id: &str) -> Option<&'a mut Param> {
         e.params.insert(id.to_string(), Param::new(value));
     }
     e.params.get_mut(id)
+}
+
+fn word_prefixes(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    for (index, ch) in chars.iter().enumerate() {
+        let ends_word = !ch.is_whitespace() && chars.get(index + 1).is_none_or(|next| next.is_whitespace());
+        if ends_word {
+            out.push(chars[..=index].iter().collect());
+        }
+    }
+    if out.last().is_none_or(|last| last != text) {
+        out.push(text.to_string());
+    }
+    out
+}
+
+fn sheen_color(base: [f32; 4]) -> [f32; 4] {
+    // Warm-white highlight: visible on dark fills and as a gentle warm tint on white fills.
+    const LIGHT: [f32; 3] = [1.0, 0.92, 0.65];
+    let mix = |a: f32, b: f32| a + (b - a) * 0.65;
+    [mix(base[0], LIGHT[0]), mix(base[1], LIGHT[1]), mix(base[2], LIGHT[2]), base[3]]
 }
 
 fn timed_keys(start: Tick, duration: Tick, points: &[(f64, ParamValue)]) -> Vec<Keyframe> {
@@ -475,6 +517,37 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
             }
             push("text", ParamValue::Text(text), keys, false);
         }
+        "word-reveal" => {
+            let text = match base_param(e, "text") {
+                Some(ParamValue::Text(text)) => text,
+                _ => String::new(),
+            };
+            let words = word_prefixes(&text);
+            if words.is_empty() || text.trim().is_empty() {
+                return Err(bad(cmd, "the text layer has no text to reveal"));
+            }
+            let steps = words.len().min(duration_frames.max(1) as usize).max(1);
+            let mut times: BTreeMap<Tick, ParamValue> = BTreeMap::new();
+            for step in 0..=steps {
+                let count = (words.len() * step).div_ceil(steps);
+                let prefix = if count == 0 { String::new() } else { words[count.min(words.len()) - 1].clone() };
+                let time = start + Tick((duration.0 as f64 * step as f64 / steps as f64).round() as i64);
+                times.insert(time, ParamValue::Text(prefix));
+            }
+            let mut keys: Vec<Keyframe> = times.into_iter().map(|(time, value)| Keyframe::new(time, value)).collect();
+            for key in &mut keys {
+                key.interp = Interpolation::Hold;
+            }
+            push("text", ParamValue::Text(text), keys, false);
+        }
+        "light-sweep" => {
+            push(
+                "gradient_offset",
+                ParamValue::Float(0.0),
+                timed_keys(start, duration, &[(0.0, ParamValue::Float(100.0)), (0.5, ParamValue::Float(-100.0)), (1.0, ParamValue::Float(100.0))]),
+                true,
+            );
+        }
         "shake" => {
             let amplitude = (frame.0.min(frame.1) as f64 * 0.025).max(1.0);
             let pattern = [
@@ -575,11 +648,29 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     let (start, duration_tick) = clip_bounds(duration_ticks, preset.placement, clip_start, clip_len, rate, delay_ticks)?;
     let duration_frames = ((duration_tick.0 as f64 / rate.frame_duration().0 as f64).round() as i64).max(1);
     let built = build_preset(preset, &e, frame, BuildTiming { start, duration: duration_tick, duration_frames, direction, easing }, cmd)?;
+    let fill_color = match base_param(&e, "fill_color") {
+        Some(ParamValue::Color(fill)) => fill,
+        _ => [1.0, 1.0, 1.0, 1.0],
+    };
+    let highlight_color = sheen_color(fill_color);
     let mut counts = serde_json::Map::new();
-    let total = built.len();
+    let mut total = 0;
     s.edit_sequence("Apply Text Animation", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let e = it.effects.get_mut(eidx).ok_or_else(|| bad(cmd, "no such layer"))?;
+        if preset.id == "light-sweep" {
+            for (id, value) in [
+                ("fill", ParamValue::Bool(true)),
+                ("fill_kind", ParamValue::Choice(1)),
+                ("gradient_start", ParamValue::Color(fill_color)),
+                ("gradient_end", ParamValue::Color(highlight_color)),
+                ("gradient_angle", ParamValue::Float(15.0)),
+            ] {
+                let param = param_mut(e, id).ok_or_else(|| bad(cmd, format!("the layer has no `{id}` property")))?;
+                param.value = value;
+                param.keyframes.clear();
+            }
+        }
         for property in &built {
             if property.id == "text"
                 && matches!(&property.base, ParamValue::Text(text) if !text.is_empty())
@@ -593,6 +684,7 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
             param.value = property.base.clone();
             param.keyframes = property.keys.clone();
             counts.insert(property.id.to_string(), json!(property.keys.len()));
+            total += 1;
         }
         Ok(())
     })?;
@@ -762,6 +854,41 @@ mod tests {
         let tracking = layer(&s, clip, 0).params["tracking"].clone();
         assert!(matches!(tracking.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 205.0).abs() < 1e-6));
         assert!(matches!(tracking.value_at(span(0.7)), ParamValue::Float(v) if (v - 5.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn word_reveal_and_light_sweep_animate_text_and_gradient() {
+        let mut s = demo("ga-word-sheen");
+        let clip = text_clip(&mut s, "One two three");
+        let rate = frame_rate(&s);
+        let span = |seconds: f64| rate.tick_of(((seconds * rate.as_f64()).round() as i64).max(1));
+        let typing = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "word-reveal", "duration": 1.0})).unwrap();
+        assert_eq!(typing["properties"]["text"], json!(4), "{typing}");
+        let text = layer(&s, clip, 0).params["text"].clone();
+        assert!(text.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert!(matches!(text.value_at(Tick::ZERO), ParamValue::Text(t) if t.is_empty()));
+        assert!(matches!(text.value_at(span(1.0 / 3.0)), ParamValue::Text(t) if t == "One"));
+        assert!(matches!(text.value_at(span(1.0)), ParamValue::Text(t) if t == "One two three"));
+        assert_eq!(filmcraft_project::graphic::layer_display_name(&layer(&s, clip, 0), 0), "One two three");
+    }
+
+    #[test]
+    fn light_sweep_animates_the_gradient_position() {
+        let mut s = demo("ga-sheen");
+        let clip = text_clip(&mut s, "Animated");
+        let rate = frame_rate(&s);
+        let span = |seconds: f64| rate.tick_of(((seconds * rate.as_f64()).round() as i64).max(1));
+        let sheen = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "light-sweep", "duration": 1.0})).unwrap();
+        assert_eq!(sheen["properties"]["gradient_offset"], json!(3), "{sheen}");
+        let e = layer(&s, clip, 0);
+        assert_eq!(e.params["fill_kind"].value, ParamValue::Choice(1), "the layer uses a linear gradient");
+        assert!(matches!(e.params["gradient_start"].value, ParamValue::Color(c) if c == [1.0, 1.0, 1.0, 1.0]));
+        assert!(matches!(e.params["gradient_end"].value, ParamValue::Color(c) if c[0] == 1.0 && c[1] < 1.0 && c[1] > 0.9));
+        let offset = e.params["gradient_offset"].clone();
+        assert_eq!(offset.keyframes.len(), 3);
+        assert!(matches!(offset.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
+        assert!(matches!(offset.value_at(span(0.5)), ParamValue::Float(v) if (v + 100.0).abs() < 1e-6));
+        assert!(matches!(offset.value_at(span(1.0)), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
     }
 
     #[test]

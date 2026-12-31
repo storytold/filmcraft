@@ -245,9 +245,11 @@ explicit values and keyframes are retained and scaled.
 **FilmCraft never reads or imports Adobe `.mogrt` files** (or any other application's template
 packages): Install refuses `.mogrt` paths without opening them, and the reader rejects ZIP
 archives. Built-in templates are original designs made for FilmCraft in code (no image, font or
-template files): lower thirds (Slab, Rule, Ticker crawl), titles (Centered, Boxed), end credits
-(Roll) and callouts (Pointer, Tag), with the bundled Inter font. Thumbnails are rendered by the
-engine at runtime.
+template files): lower thirds (Slab, Rule, Reveal, Ticker crawl), titles (Centered, Boxed, Reveal),
+end credits (Roll) and callouts (Pointer, Tag, Pop), with the bundled Inter font. **Lower Third –
+Reveal**, **Title – Reveal** and **Callout – Pop** carry entrance keyframes (slide/fade/scale and
+a drawing accent rule) baked into their layers; the animations finish within one second and stay
+editable in Effect Controls. Thumbnails are rendered by the engine at runtime.
 
 | Command | Menu | Params |
 |---|---|---|
@@ -358,7 +360,10 @@ layer's existing parameters in one undo step: **Fade In** / **Fade Out** animate
 **Slide In** / **Slide Out** animate position from or to the chosen side (25% of the frame),
 **Pop In** scales and fades with a soft overshoot, **Zoom In** grows from 60%, **Tracking In**
 tightens letter spacing from +200, **Typewriter** reveals Source Text character by character with
-Hold keyframes, **Shake** jitters position, **Bounce In** drops and bounces into place, **Pulse**
+Hold keyframes, **Word Reveal** reveals it one word at a time, **Light Sweep** switches the layer
+to a linear gradient (from its current fill colour to a warm highlight, angle 15°) and sweeps its
+Gradient Position +100 → −100 → +100 so a light pass crosses the layer and returns to its fill
+colour, **Shake** jitters position, **Bounce In** drops and bounces into place, **Pulse**
 scales once and returns, and **Spin In** rotates −180° while fading in. The generated keyframes
 appear in Effect Controls like any other animation and can be edited or removed; **Clear
 Animation** removes every keyframe on the selected layer while keeping its value at the playhead.

@@ -4007,4 +4007,18 @@
 	Pulse the layer's scale once and return to its current scale.	Pulsa una vez la escala de la capa y vuelve a su escala actual.
 	Rotate and fade the layer into place.	Rota y funde la capa hasta su posición.
 	Text animation presets	Ajustes de animación de texto
-	Fade, slide, pop, zoom, typewriter, tracking, shake, bounce, pulse and spin presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, interletrado, sacudida, rebote, pulso y giro en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.
+	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin and light sweep presets in Properties, written as editable keyframes in one undo step.	Ajustes de fundido, deslizamiento, pop, zoom, máquina de escribir, revelación palabra por palabra, interletrado, sacudida, rebote, pulso, giro y barrido de luz en Propiedades, escritos como fotogramas clave editables en un paso de deshacer.
+	Lower Third – Reveal	Rótulo inferior – Revelación
+	Title – Reveal	Título – Revelación
+	Callout – Pop	Llamada – Pop
+	A lower third that slides in with a drawing accent bar and a delayed role line.	Un rótulo inferior que se desliza con una barra de acento que se dibuja y una línea de rol retardada.
+	A centred title that rises and scales in while the accent rule draws and the subtitle follows.	Un título centrado que sube y escala mientras la línea de acento se dibuja y el subtítulo aparece después.
+	A callout label and pointer that pop in one after the other.	Una etiqueta y un indicador que aparecen uno tras otro con un efecto pop.
+	Word Reveal	Revelación palabra por palabra
+	Reveal the text one word at a time.	Revela el texto palabra por palabra.
+	Sweep a light gradient across the layer and back to its fill colour.	Barre un degradado de luz sobre la capa y vuelve a su color de relleno.
+	Role Color	Color del rol
+	Subtitle Color	Color del subtítulo
+	Label Size	Tamaño de la etiqueta
+	Animated built-in templates	Plantillas integradas animadas
+	Lower Third Reveal, Title Reveal and Callout Pop built-in templates with baked entrance keyframes and presets.	Plantillas integradas Rótulo inferior – Revelación, Título – Revelación y Llamada – Pop con fotogramas clave de entrada predefinidos y ajustes.

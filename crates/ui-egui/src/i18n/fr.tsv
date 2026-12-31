@@ -4009,4 +4009,18 @@
 	Pulse the layer's scale once and return to its current scale.	Pulse une fois l’échelle du calque puis revient à son échelle actuelle.
 	Rotate and fade the layer into place.	Fait tourner et apparaître le calque jusqu’à sa position.
 	Text animation presets	Préréglages d’animation de texte
-	Fade, slide, pop, zoom, typewriter, tracking, shake, bounce, pulse and spin presets in Properties, written as editable keyframes in one undo step.	Préréglages fondu, glissement, pop, zoom, machine à écrire, interlettrage, secousse, rebond, pulsation et rotation dans Propriétés, écrits en images clés éditables en une étape d’undo.
+	Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin and light sweep presets in Properties, written as editable keyframes in one undo step.	Préréglages fondu, glissement, pop, zoom, machine à écrire, révélation mot par mot, interlettrage, secousse, rebond, pulsation, rotation et balayage lumineux dans Propriétés, écrits en images clés éditables en une étape d’undo.
+	Lower Third – Reveal	Tiers inférieur – Révélation
+	Title – Reveal	Titre – Révélation
+	Callout – Pop	Légende – Pop
+	A lower third that slides in with a drawing accent bar and a delayed role line.	Un tiers inférieur qui glisse à l’entrée avec une barre d’accent qui se dessine et une ligne de rôle différée.
+	A centred title that rises and scales in while the accent rule draws and the subtitle follows.	Un titre centré qui monte et s’agrandit pendant que le filet d’accent se dessine et que le sous-titre suit.
+	A callout label and pointer that pop in one after the other.	Une étiquette et un pointeur qui apparaissent l’un après l’autre avec un effet pop.
+	Word Reveal	Révélation mot par mot
+	Reveal the text one word at a time.	Révèle le texte mot par mot.
+	Sweep a light gradient across the layer and back to its fill colour.	Balaye un dégradé lumineux sur le calque puis revient à sa couleur de remplissage.
+	Role Color	Couleur du rôle
+	Subtitle Color	Couleur du sous-titre
+	Label Size	Taille de l’étiquette
+	Animated built-in templates	Modèles intégrés animés
+	Lower Third Reveal, Title Reveal and Callout Pop built-in templates with baked entrance keyframes and presets.	Modèles intégrés Tiers inférieur – Révélation, Titre – Révélation et Légende – Pop avec keyframes d’entrée préenregistrées et préréglages.
