@@ -23,7 +23,7 @@ use filmcraft_engine::mixer::strip_label;
 use filmcraft_project::mixer::{
     FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, MASTER_STRIP,
 };
-use filmcraft_project::{AutomationMode, InputMap, Sequence, Track, TrackId};
+use filmcraft_project::{AutomationMode, EffectInstance, InputMap, Sequence, Track, TrackId};
 use filmcraft_render::mixer::Override;
 use filmcraft_time::format_time;
 use serde_json::{Value, json};
@@ -150,6 +150,11 @@ fn shown(app: &FilmcraftApp, tr: &Track, lane: &str, now: filmcraft_time::Tick) 
 
 fn shown_value(held: Option<Override>, now: filmcraft_time::Tick, auto: f64) -> f64 {
     held.map_or(auto, |o| o.at(now, auto))
+}
+
+/// [`shown_value`] of a clip effect set to `stored`; an effect playback doesn't hear counts as 0 for the ramp.
+fn shown_clip_value(held: Option<Override>, now: filmcraft_time::Tick, stored: f64, heard: bool) -> f64 {
+    if held.is_some() && !heard { shown_value(held, now, 0.0) } else { shown_value(held, now, stored) }
 }
 
 /// The DSP-backed audio effects that can go in an insert slot.
@@ -784,10 +789,14 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     let clip = tr.item_at(now).filter(|clip| clip.enabled);
     let clip_id = clip.map(|clip| clip.id.0);
     let mt = clip.map(|clip| clip.source_time_at(now));
-    let vol = clip.and_then(|clip| clip.effect("volume")).map(|effect| effect.f64_at("level", mt.unwrap_or_default())).unwrap_or(0.0);
-    let pan = clip.and_then(|clip| clip.effect("panner")).map(|effect| effect.f64_at("balance", mt.unwrap_or_default())).unwrap_or(0.0);
-    let vol = shown_value(app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_VOLUME), now, vol);
-    let pan = shown_value(app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_PAN), now, pan);
+    let effect_value = |effect: Option<&EffectInstance>, param: &str| effect.map_or(0.0, |e| e.f64_at(param, mt.unwrap_or_default()));
+    let (volume, panner) = (clip.and_then(|clip| clip.effect("volume")), clip.and_then(|clip| clip.effect("panner")));
+    let (vol, pan) = (effect_value(volume, "level"), effect_value(panner, "balance"));
+    // Playback leaves out a switched-off effect and a bypassed Volume, so an override ramps back to 0 there.
+    let heard_vol = volume.is_some_and(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
+    let heard_pan = panner.is_some_and(|e| e.enabled);
+    let vol = shown_clip_value(app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_VOLUME), now, vol, heard_vol);
+    let pan = shown_clip_value(app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_PAN), now, pan, heard_pan);
     let mode = filmcraft_engine::mixer::clip_mode(&app.session, tr.id);
     let keyframes = app.ui.clip_mixer_keyframes.contains(&tr.id.0);
     let gestures = app.session.mixrec.active();
@@ -945,7 +954,7 @@ impl ClipEdit<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::shown_value;
+    use super::{shown_clip_value, shown_value};
     use filmcraft_render::mixer::Override;
     use filmcraft_time::Tick;
 
@@ -957,5 +966,13 @@ mod tests {
         assert_eq!(shown_value(held, Tick(150), 0.0), 0.0);
         assert_eq!(shown_value(Some(Override { value: 1.0, release: None }), Tick(500), 0.0), 1.0);
         assert_eq!(shown_value(None, Tick(500), 0.25), 0.25);
+    }
+
+    #[test]
+    fn a_clip_effect_that_is_not_heard_ramps_back_to_zero() {
+        let held = Some(Override { value: 6.0, release: Some((Tick(100), Tick(50))) });
+        assert_eq!(shown_clip_value(held, Tick(125), -12.0, true), -3.0);
+        assert_eq!(shown_clip_value(held, Tick(125), -12.0, false), 3.0);
+        assert_eq!(shown_clip_value(None, Tick(125), -12.0, false), -12.0);
     }
 }
