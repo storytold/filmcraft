@@ -7,57 +7,100 @@ use filmcraft_time::{Tick, TimeRange};
 
 use super::{EditError, Result};
 
-/// A continuous picture under the whole run distinguishes overlays from alternating cuts.
-/// A caption or music bed alone must never cause a picture track to be packed.
-fn covers_run(track: &Track, start: Tick, end: Tick) -> bool {
-    let mut until = start;
-    for clip in &track.items {
-        if clip.start > until {
-            break;
-        }
-        if clip.enabled {
-            until = until.max(clip.end());
-            if until >= end {
-                return true;
+/// Contiguous enabled shots form one base even when they come from several clips.
+fn picture_runs(track: &Track) -> Vec<TimeRange> {
+    let mut runs: Vec<TimeRange> = Vec::new();
+    if track.enabled {
+        for clip in track.items.iter().filter(|clip| clip.enabled) {
+            if let Some(last) = runs.last_mut()
+                && last.end() == clip.start
+            {
+                last.duration += clip.duration;
+            } else {
+                runs.push(clip.range());
             }
         }
     }
-    false
+    runs
 }
 
-/// Close only time empty on *all* layers above a continuous base picture. A title
-/// starting late in a shot follows the shot even when it is the only item on its track.
-/// Returns the number and total duration of the gaps removed.
-pub fn close_gaps(q: &mut Sequence, within: TimeRange) -> Result<(usize, Tick)> {
-    let mut tracks = q.video_tracks.iter();
-    let Some(base) = tracks.find(|t| !t.items.is_empty()) else { return Ok((0, Tick::ZERO)) };
-    let mut clips: Vec<_> = tracks.flat_map(|t| &t.items).collect();
-    clips.sort_unstable_by_key(|c| c.start);
-    let Some(first) = clips.first() else { return Ok((0, Tick::ZERO)) };
-    let start = first.start;
-    let mut until = start;
-    let mut shifts = HashMap::new();
-    let mut count = 0;
-    let mut closed = Tick::ZERO;
-    for clip in clips {
-        if until < clip.start && until >= within.start && clip.start <= within.end() {
-            count += 1;
-            closed += clip.start - until;
-        }
-        until = until.max(clip.end());
-        if closed > Tick::ZERO {
-            shifts.insert(clip.id, closed);
-        }
-    }
-    if count == 0 || !base.enabled || !covers_run(base, start, until) {
-        return Ok((0, Tick::ZERO));
-    }
+#[derive(Default)]
+struct Plan {
+    shifts: HashMap<ClipId, Tick>,
+    count: usize,
+    closed: Tick,
+}
 
-    // An audio collision or a split group can invalidate the whole plan on a later track.
-    let mut next = q.clone();
-    apply_shifts(&mut next, shifts)?;
-    *q = next;
-    Ok((count, closed))
+impl Plan {
+    /// Sweep the union of the upper tracks. An overlapping stack belongs together,
+    /// including when it straddles a boundary and must stay where it is.
+    fn section(&mut self, upper: &[Track], base: TimeRange, within: TimeRange) {
+        let mut clips = Vec::new();
+        for track in upper {
+            let first = track.items.partition_point(|c| c.end() <= base.start);
+            clips.extend(track.items[first..].iter().take_while(|c| c.start < base.end()));
+        }
+        clips.sort_unstable_by_key(|c| c.start);
+        let mut rest = clips.as_slice();
+        let mut previous = None;
+        let mut shift = Tick::ZERO;
+        while let Some(first) = rest.first() {
+            let mut end = first.end();
+            let mut len = 1;
+            while let Some(next) = rest.get(len)
+                && next.start < end
+            {
+                end = end.max(next.end());
+                len += 1;
+            }
+            let (stack, tail) = rest.split_at(len);
+            rest = tail;
+            if first.start < base.start || end > base.end() {
+                continue;
+            }
+            if let Some(start) = previous
+                && start < first.start
+                && start >= within.start
+                && first.start <= within.end()
+            {
+                self.count += 1;
+                shift += first.start - start;
+            }
+            previous = Some(end);
+            if shift > Tick::ZERO {
+                self.shifts.extend(stack.iter().map(|c| (c.id, shift)));
+            }
+        }
+        self.closed += shift;
+    }
+}
+
+/// Close only gaps shared by all overlays above the lowest continuous picture.
+/// A break in that picture ends the ripple, even if later titles are on the same track.
+pub fn close_gaps(q: &mut Sequence, within: TimeRange) -> Result<(usize, Tick)> {
+    let mut plan = Plan::default();
+    let runs: Vec<_> = q.video_tracks.iter().map(picture_runs).collect();
+    for (index, sections) in runs.iter().enumerate() {
+        let upper = &q.video_tracks[index + 1..];
+        for &base in sections {
+            // A continuous overlay on a lower base fills the gap. It cannot also
+            // act as a new base and pack the tracks above it independently.
+            let covered = runs[..index].iter().any(|lower| {
+                let i = lower.partition_point(|r| r.end() <= base.start);
+                lower.get(i).is_some_and(|r| r.start <= base.start && r.end() >= base.end())
+            });
+            if !covered && base.start < within.end() && base.end() > within.start {
+                plan.section(upper, base, within);
+            }
+        }
+    }
+    if plan.count > 0 {
+        // An audio collision or a split group can invalidate the whole plan on a later track.
+        let mut next = q.clone();
+        apply_shifts(&mut next, plan.shifts)?;
+        *q = next;
+    }
+    Ok((plan.count, plan.closed))
 }
 
 fn apply_shifts(q: &mut Sequence, mut shifts: HashMap<ClipId, Tick>) -> Result<()> {

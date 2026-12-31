@@ -115,6 +115,50 @@ fn overlay_gaps_use_the_union_of_shots_and_reject_a_locked_title_atomically() {
 }
 
 #[test]
+fn overlay_gaps_use_the_lowest_continuous_picture_beneath_the_edit() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 12, 0);
+    x.put(x.v(1), 0, 192, 0);
+    x.put(x.v(2), 24, 48, 0);
+    x.put(x.v(2), 120, 48, 0);
+    let span = TimeRange::from_bounds(f(0), f(192));
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Ok((1, f(48))));
+    assert_eq!(x.spans(x.v(0)), [(0, 12)]);
+    assert_eq!(x.spans(x.v(1)), [(0, 192)]);
+    assert_eq!(x.spans(x.v(2)), [(24, 48), (72, 48)]);
+
+    // Once V1 covers the run, continuous V2 fills every potential gap above V1.
+    x.put(x.v(0), 12, 180, 0);
+    x.put(x.v(2), 150, 12, 0);
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Ok((0, Tick::ZERO)));
+}
+
+#[test]
+fn overlay_gaps_stop_at_the_end_of_the_base_picture() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 192, 0);
+    x.put(x.v(1), 24, 48, 0);
+    x.put(x.v(1), 120, 48, 0);
+    x.put(x.v(2), 192, 48, 0);
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(168))), Ok((1, f(48))));
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (72, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(192, 48)]);
+}
+
+#[test]
+fn overlay_gaps_restart_the_shift_after_a_break_in_the_base_picture() {
+    let mut x = Fx::new();
+    for start in [0, 240] {
+        x.put(x.v(0), start, 192, 0);
+        x.put(x.v(1), start + 24, 48, 0);
+        x.put(x.v(2), start + 120, 48, 0);
+    }
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(432))), Ok((2, f(96))));
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (264, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(72, 48), (312, 48)]);
+}
+
+#[test]
 fn move_rejects_repeated_clip_ids_without_mutation() {
     for insert_mode in [false, true] {
         let mut fx = Fx::new();
