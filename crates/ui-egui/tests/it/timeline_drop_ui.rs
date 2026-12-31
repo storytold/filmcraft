@@ -514,3 +514,61 @@ fn os_file_hover_of_a_rerendered_file_previews_its_new_length() {
     let after = bands["timeline.dropPreview.V1"][2];
     assert!((after - long).abs() < 2.0, "the late result is not previewed: {after} against {long}");
 }
+
+impl Driver {
+    fn answer_numbered_drop(&mut self, label: &str) {
+        for _ in 0..80 {
+            let dialogs = self.ok("ui.inspect", json!({}))["dialogs"].clone();
+            if dialogs.as_array().unwrap().iter().any(|d| d["key"] == "imageSequenceDrop") {
+                self.ok("ui.click", json!({"label": label}));
+                self.frames(3);
+                return;
+            }
+            self.frames(1);
+        }
+        panic!("the numbered drop offered no choice");
+    }
+}
+
+#[test]
+fn numbered_drop_offers_the_whole_sequence_even_from_the_middle() {
+    let mut d = Driver::empty();
+    let files: Vec<_> = (1..=3).map(|n| still(&format!("drop_dialog_mid_{n:04}.png"))).collect();
+    d.drop_on_empty_timeline(&files[1]);
+    d.answer_numbered_drop("Import Image Sequence");
+    assert_eq!(d.clip_counts(), (1, 0));
+    let project = &d.app().session.project;
+    let media = project.items.values().find_map(|item| item.as_media()).unwrap();
+    assert_eq!(media.info.kind, filmcraft_media::MediaKind::ImageSequence);
+    assert_eq!(media.info.duration, media.info.frame_rate().tick_of(3));
+}
+
+#[test]
+fn numbered_drop_can_keep_the_still_or_cancel_without_placing_anything() {
+    let mut d = Driver::new_sequence();
+    d.app().session.prefs.timeline.clip_mismatch_warning = false;
+    let files: Vec<_> = (1..=2).map(|n| still(&format!("drop_dialog_end_{n:04}.png"))).collect();
+    let before = d.app().session.project.items.len();
+    d.drop_on_row("timeline.track.V1.target", &files[1]);
+    d.answer_numbered_drop("Cancel");
+    assert_eq!(d.app().session.project.items.len(), before);
+    assert_eq!(d.clip_counts(), (0, 0));
+    d.drop_on_row("timeline.track.V1.target", &files[0]);
+    d.answer_numbered_drop("Import Still");
+    assert_eq!(d.clip_counts(), (1, 0));
+    let q = d.app().session.active_sequence().unwrap();
+    assert!(q.video_tracks[0].items[0].duration > q.settings.frame_rate.tick_of(2));
+}
+
+#[test]
+fn numbered_drop_with_placement_off_imports_only_to_the_bin() {
+    let mut d = Driver::new_sequence();
+    d.app().session.prefs.timeline.drop_import_to_timeline = false;
+    let files: Vec<_> = (1..=2).map(|n| still(&format!("drop_dialog_bin_{n:04}.png"))).collect();
+    let before = d.app().session.project.items.len();
+    d.drop_on_row("timeline.track.V1.target", &files[0]);
+    d.answer_numbered_drop("Import Image Sequence");
+    assert_eq!(d.app().session.project.items.len(), before + 1);
+    assert!(d.app().session.project.items.values().filter_map(|i| i.as_media()).any(|m| m.info.kind == filmcraft_media::MediaKind::ImageSequence));
+    assert_eq!(d.clip_counts(), (0, 0));
+}
