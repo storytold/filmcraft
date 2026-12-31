@@ -85,7 +85,7 @@ SUBCOMMANDS
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
                                 a format (h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
-                                from the extension); --range entire|inOut|workArea, or a custom
+                                from the extension unless --settings names one); --range entire|inOut|workArea, or a custom
                                 range in seconds; --settings is ExportSettings JSON merged over the
                                 preset; --scale renders at a fraction of the frame size (0.5 =
                                 half); --quality 0-100 for the formats that take one; --no-audio
@@ -281,6 +281,16 @@ fn format_for(path: &str) -> Option<&'static str> {
         "mp3" => "mp3",
         _ => return None,
     })
+}
+
+/// What to say when the format in `--settings` is not the one the output's name suggests. A format nothing knows is
+/// left to the export command, which refuses it.
+fn format_note(format: &str, out: &str) -> Option<String> {
+    use filmcraft_export::Format;
+    let (asked, named) = (Format::from_name(format)?, Format::from_name(format_for(out)?)?);
+    let name = std::path::Path::new(out).file_name().and_then(|n| n.to_str()).unwrap_or(out);
+    (asked != named)
+        .then(|| format!("filmcraft-cli: note: --settings says {} and the name {name} says {}: {} was used.", asked.label(), named.label(), asked.label()))
 }
 
 /// OS hardware video decoders (VideoToolbox on macOS, Media Foundation on Windows) in front of our
@@ -582,6 +592,7 @@ async fn cli_export(a: &Args) {
     }
     let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
     let mut p = json!({"path": out, "wait": true});
+    let settings = a.opt("--settings").map(|js| serde_json::from_str::<Value>(js).unwrap_or_else(|e| usage(format!("--settings: {e}"))));
     match (a.opt("--preset"), a.opt("--format")) {
         (Some(preset), f) => {
             p["preset"] = json!(preset);
@@ -589,10 +600,16 @@ async fn cli_export(a: &Args) {
                 p["format"] = json!(f);
             }
         }
-        (None, f) => {
-            let format = f.or_else(|| format_for(out)).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"));
-            p["format"] = json!(format);
-        }
+        (None, Some(f)) => p["format"] = json!(f),
+        // a format in `--settings` is the format: one guessed from the name would replace it
+        (None, None) => match settings.as_ref().and_then(|s| s.get("format")).and_then(Value::as_str) {
+            Some(format) => {
+                if let Some(note) = format_note(format, out) {
+                    diag(format_args!("{note}"));
+                }
+            }
+            None => p["format"] = json!(format_for(out).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"))),
+        },
     }
     for (k, key) in [("--scale", "scale"), ("--quality", "quality")] {
         if let Some(v) = a.opt(k) {
@@ -603,8 +620,8 @@ async fn cli_export(a: &Args) {
         p["range"] = json!(r);
     }
     set_custom_bounds(&mut p, a.opt("--start"), a.opt("--end"));
-    if let Some(js) = a.opt("--settings") {
-        p["settings"] = serde_json::from_str(js).unwrap_or_else(|e| usage(format!("--settings: {e}")));
+    if let Some(settings) = settings {
+        p["settings"] = settings;
     }
     if a.flag("--no-audio") {
         p["audio"] = json!(false);

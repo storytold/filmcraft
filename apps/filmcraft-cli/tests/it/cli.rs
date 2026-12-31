@@ -585,6 +585,47 @@ fn export_wav_waits_for_job() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A `format` inside `--settings` is the format, whatever the output's name suggests; `--format` still wins over both.
+/// When the two disagree and there is no `--format`, the command says which one it took.
+#[test]
+fn settings_format_wins_over_extension() {
+    let dir = private_dir("fc-cli-settings-format");
+    let export = |name: &str, more: &[&str]| {
+        let out = dir.join(name);
+        let mut args = vec!["--demo", "export", out.to_str().unwrap(), "--start", "0", "--end", "0.2"];
+        args.extend(more);
+        let o = cli(&args);
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.success(), "{name} {more:?}: {said}");
+        // the export puts the format's own extension on a name that has another one, as with `--format`
+        let written = json_out(&o)["path"].as_str().expect("the file written").to_string();
+        (std::fs::read(written).expect("the written file"), said)
+    };
+    let has = |bytes: &[u8], tag: &[u8]| bytes.windows(tag.len()).any(|w| w == tag);
+    let note = "--settings says";
+
+    let (file, said) = export("film.mov", &["--settings", r#"{"format":"h264","frameSize":[64,36]}"#]);
+    assert!(has(&file, b"avc1"), "a .mov asked for as H.264 holds H.264");
+    assert!(said.contains(note) && said.contains("H.264") && said.contains("was used"), "{said}");
+
+    let (file, said) = export("sound.wav", &["--settings", r#"{"format":"flac"}"#]);
+    assert!(file.starts_with(b"fLaC"), "a .wav asked for as FLAC holds FLAC");
+    assert!(said.contains(note), "{said}");
+
+    // a name without a known extension needs no --format once the settings name one
+    let (file, said) = export("sound.out", &["--settings", r#"{"format":"flac"}"#]);
+    assert!(file.starts_with(b"fLaC"));
+    assert!(!said.contains(note), "nothing disagrees: {said}");
+
+    let (_, said) = export("agree.flac.wav", &["--settings", r#"{"format":"wav"}"#]);
+    assert!(!said.contains(note), "nothing disagrees: {said}");
+
+    let (file, said) = export("asked.wav", &["--format", "wav", "--settings", r#"{"format":"flac"}"#]);
+    assert!(file.starts_with(b"RIFF"), "--format wins over --settings, as before");
+    assert!(!said.contains(note), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn run_waits_for_an_export_on_its_last_line() {
     // #2342: `file.exportMedia` as the last line of a script is written before `run` exits
