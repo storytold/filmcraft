@@ -4072,6 +4072,12 @@ fn build() -> Vec<CommandSpec> {
                     }
                     for i in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                         let mut inst = def.instance();
+                        // Start new clip effects at 35 without changing reset or preset defaults.
+                        if def.id == "directional_blur"
+                            && let Some(length) = inst.param_mut("length")
+                        {
+                            length.value = ParamValue::Float(35.0);
+                        }
                         let size = source_sizes.get(&i.id).copied().unwrap_or((fw, fh));
                         // intrinsic effects (Motion) are laid out in the sequence frame, as `reset_params` does
                         let frame = if def.intrinsic { (fw, fh) } else { size };
