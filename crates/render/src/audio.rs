@@ -1,7 +1,8 @@
 //! Clip-level audio: clip gain → clip effects → Volume / Channel Volume / Panner, audio transitions
-//! and speed changes (varispeed resampling, or a time stretch that keeps the pitch with Maintain
-//! Audio Pitch, see `stretch`), summed per track. The track/submix/Mix graph that
-//! consumes it is [`crate::mixer`].
+//! and speed changes (varispeed: the source read band-limited at each timeline sample's own media
+//! position; or a time stretch that keeps the pitch with Maintain Audio Pitch, see
+//! `stretch`), summed per track. The track/submix/Mix graph that consumes it is
+//! [`crate::mixer`].
 //!
 //! Stereo, mono and adaptive tracks carry two channels. 5.1 tracks carry six (L, R, C, LFE, Ls,
 //! Rs): their clips play the source's first six channels (or the six `source_channels` picked with
@@ -9,12 +10,14 @@
 //! speakers ([`filmcraft_audio_dsp::channels`]). The clip Panner (stereo balance) does not apply to
 //! 5.1 clips, and Channel Volume's left/right levels apply to L and R.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
+use filmcraft_audio_dsp::sinc::{SincKernel, VarispeedKernel};
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::mixer::Override;
 use crate::{SourceProvider, transitions};
@@ -307,10 +310,9 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
     // a damaged project can claim any rate: keep the buffer below sized by a real one
     let own = bounded_sample_rate(nested.settings.sample_rate);
     let sr = sr.max(1);
-    // the nested sequence's samples that cover [m0, m0 + len) at `sr`
-    let at = |i: i64| i as f64 * own as f64 / sr as f64;
-    let first = if own == sr { m0 } else { at(m0).floor() as i64 };
-    let count = if own == sr { len } else { (at(m0.saturating_add(len as i64)).ceil() as i64).saturating_sub(first).max(0) as usize + 2 };
+    // the nested sequence's samples that [m0, m0 + len) at `sr` reads: the same ones at its own rate
+    let kernel = SincKernel::shared(own, sr);
+    let (first, count) = kernel.window(m0, len);
     // nothing plays before the sequence starts
     let lead = first.min(0).unsigned_abs().min(count as u64) as usize;
     let mut mix = AudioBuffer::silence(own, w, count);
@@ -327,16 +329,9 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
         return mix;
     }
     let mut out = AudioBuffer::silence(sr, w, len);
-    for (dst, src) in out.channels.iter_mut().zip(&mix.channels) {
-        for (i, d) in dst.iter_mut().enumerate() {
-            let pos = (at(m0 + i as i64) - first as f64).max(0.0);
-            let i0 = pos.floor() as usize;
-            let fr = (pos - i0 as f64) as f32;
-            let a = src.get(i0).copied().unwrap_or(0.0);
-            let b = src.get(i0 + 1).copied().unwrap_or(a);
-            *d = a + (b - a) * fr;
-        }
-    }
+    // output before the nested sequence's time 0 stays silent: no filter ringing leads into it
+    let lead = m0.min(0).unsigned_abs().min(len as u64) as usize;
+    kernel.convert(&mix.channels, first, m0, &mut out.channels, lead..len, &mut Vec::new());
     out
 }
 
@@ -404,6 +399,60 @@ fn read_speed(item: &TrackItem) -> f64 {
     item.speed.abs().clamp(1e-6, MAX_CLIP_SPEED)
 }
 
+/// Varispeed and reverse: the source read at the media position of each timeline sample of `win`
+/// (inside the clip), at the speed `speed` the clip is read at. Each position comes from the
+/// absolute timeline sample alone, so the output is the same however the timeline is cut into
+/// requests. Reversed at 100 % copies whole samples; any other speed reads band-limited
+/// ([`VarispeedKernel`]). Source before sample 0 is silent, and so are the channels the clip does
+/// not play on a track of `w` channels.
+fn varispeed(item: &TrackItem, src: SourceAudio, win: Window, w: usize, speed: f64) -> Option<AudioBuffer> {
+    let Window { start: a0, frames: n, sr } = win;
+    // Positions follow the speed the clip is read at, or consecutive blocks of a clip above the cap would leave gaps.
+    let timed = if speed == item.speed.abs() { Cow::Borrowed(item) } else { Cow::Owned(TrackItem { speed, ..item.clone() }) };
+    let unity = (speed - 1.0).abs() < 1e-9;
+    // Reversed, `moving_source_time_at` steps one tick back so that a position on a sample boundary
+    // reads the sample before it. Between samples that is one whole sample back: put the tick back
+    // and step the sample off, so a reversed source of N samples starts at sample N - 1.
+    let (tick, sample) = if item.reverse && !unity { (1, 1) } else { (0, 0) };
+    let (rate, second) = (i128::from(sr), i128::from(TICKS_PER_SECOND));
+    // (whole source frame, fraction) per output sample, in exact integer maths
+    let positions: Vec<(i64, f32)> = (0..n as i64)
+        .map(|i| {
+            let t = timed.moving_source_time_at(Tick::from_units(a0 + i, i64::from(sr)));
+            let at = (i128::from(t.0) + tick) * rate;
+            // an i64 of ticks at a u32 rate is far inside i64 samples
+            ((at.div_euclid(second) - sample) as i64, (at.rem_euclid(second) as f64 / second as f64) as f32)
+        })
+        .collect();
+    let lo = positions.iter().map(|p| p.0).min()?;
+    let hi = positions.iter().map(|p| p.0).max()?;
+    let kernel = (!unity).then(|| VarispeedKernel::shared(speed));
+    let (before, after) = kernel.as_ref().map_or((0, 0), |k| (k.reach() as i64, k.reach() as i64 + 1));
+    // the source frames `[m0, m1)` those positions read, never before the source's first
+    let m0 = lo.saturating_sub(before).max(0);
+    let m1 = hi.saturating_add(after).saturating_add(1);
+    let len = usize::try_from(m1.saturating_sub(m0)).ok().filter(|l| *l > 0)?;
+    let mut raw = src(m0, len)?.channels;
+    let played = played_channels(item, raw.len(), w);
+    for (c, ch) in raw.iter_mut().enumerate() {
+        if !played.contains(&c) {
+            ch.clear();
+        }
+    }
+    let mut out = AudioBuffer::silence(sr, raw.len(), n);
+    match kernel {
+        Some(kernel) => kernel.read(&raw, m0, &positions, &mut out.channels),
+        None => {
+            for (dst, x) in out.channels.iter_mut().zip(&raw) {
+                for (d, &(s, _)) in dst.iter_mut().zip(&positions) {
+                    *d = usize::try_from(s.saturating_sub(m0)).ok().and_then(|i| x.get(i)).copied().unwrap_or(0.0);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// The clip's audio (after speed/reverse) for timeline samples `[x0, x0 + len)` as `w` channels
 /// (2: stereo, mono sources on both sides, 5.1 sources folded down; 6: 5.1), with silence outside
 /// the clip.
@@ -419,35 +468,16 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
     let n = (a1 - a0) as usize;
     let off = (a0 - x0) as usize;
     let speed = read_speed(item);
-    // Block starts follow the speed the span is read at, or consecutive blocks of a clip above the cap would leave gaps.
-    let at = Tick::from_units(a0, sr as i64);
-    let src_start_ticks = if speed == item.speed.abs() { item.source_time_at(at) } else { TrackItem { speed, ..item.clone() }.source_time_at(at) };
     let remixed = crate::remix::read(item, &|m0, len| src(m0, len), a0 - item_s0, n, sr);
     let buf = if remixed.is_some() {
         remixed
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
-        src(src_start_ticks.to_units_floor(sr as i64), n)
+        src(item.source_time_at(Tick::from_units(a0, sr as i64)).to_units_floor(sr as i64), n)
     } else if let Some(stretched) = crate::stretch::applies(item, speed).then(|| crate::stretch::read(item, src, a0, n, sr, w)).flatten() {
         // Maintain Audio Pitch: time-stretched (falls back to varispeed for a span too long to read)
         Some(stretched)
     } else {
-        // varispeed: read a longer span and resample linearly
-        let span = ((n as f64) * speed).ceil() as usize + 2;
-        let s0 = if item.reverse { src_start_ticks.to_units_floor(sr as i64) - span as i64 } else { src_start_ticks.to_units_floor(sr as i64) };
-        src(s0, span).map(|raw| {
-            let mut b = AudioBuffer::silence(sr, raw.channel_count(), n);
-            for (c, ch) in raw.channels.iter().enumerate() {
-                for i in 0..n {
-                    let pos = if item.reverse { span as f64 - 1.0 - i as f64 * speed } else { i as f64 * speed };
-                    let i0 = pos.floor().max(0.0) as usize;
-                    let fr = (pos - i0 as f64) as f32;
-                    let a = ch.get(i0).copied().unwrap_or(0.0);
-                    let bb = ch.get(i0 + 1).copied().unwrap_or(a);
-                    b.channels[c][i] = a + (bb - a) * fr;
-                }
-            }
-            b
-        })
+        varispeed(item, src, Window { start: a0, frames: n, sr }, w, speed)
     };
     let Some(buf) = buf else { return out };
     if buf.channels.is_empty() {
@@ -487,7 +517,8 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
 
 /// The source channels (of `available`) a clip plays on a track of `w` channels (2 or 6), as
 /// [`raw_channels`] picks them: a six-channel fold-down, its [`source_pair`], or its [`source_51`]
-/// channels. Maintain Audio Pitch aligns its grains on these and stretches only these.
+/// channels. Maintain Audio Pitch aligns its grains on these and stretches only these; varispeed
+/// reads only these.
 pub(crate) fn played_channels(item: &TrackItem, available: usize, w: usize) -> Vec<usize> {
     let mut v = if w == 2 {
         source_51_fold(item, available).unwrap_or_else(|| {
@@ -585,5 +616,128 @@ mod tests {
         let whole = raw_channels(&it, &ramp, 0, 200, 48_000, 2);
         let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2);
         assert!((second[0][0] - whole[0][100]).abs() < 1e-4, "block 2 starts at {}, the whole read has {} there", second[0][0], whole[0][100]);
+    }
+
+    /// Noise in [-0.5, 0.5) at source sample `m`, another sequence per channel.
+    fn noise(c: usize, m: i64) -> f32 {
+        let z = (m as u64).wrapping_add((c as u64) << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let z = (z ^ (z >> 31)).wrapping_mul(0xBF58_4476_D1CE_4E5B);
+        (z >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+    }
+
+    /// A two-channel noise source of `frames` samples: it returns fewer samples than asked past its
+    /// end, and must not be asked for any before sample 0.
+    fn noise_of(frames: i64) -> impl Fn(i64, usize) -> Option<AudioBuffer> {
+        move |m, len| {
+            assert!(m >= 0, "asked for source sample {m}");
+            let end = frames.min(m + len as i64);
+            Some(AudioBuffer { sample_rate: 48_000, channels: (0..2).map(|c| (m..end).map(|k| noise(c, k)).collect()).collect() })
+        }
+    }
+
+    /// Timeline samples `[0, total)` of `item`, read in blocks of the sizes in `blocks`, repeated.
+    fn in_blocks(item: &TrackItem, src: SourceAudio, total: usize, blocks: &[usize]) -> Vec<Vec<f32>> {
+        let mut out = vec![Vec::new(), Vec::new()];
+        for &block in blocks.iter().cycle() {
+            let at = out[0].len();
+            if at >= total {
+                break;
+            }
+            for (o, c) in out.iter_mut().zip(raw_channels(item, src, at as i64, block.min(total - at), 48_000, 2)) {
+                o.extend(c);
+            }
+        }
+        out
+    }
+
+    fn bits(x: &[Vec<f32>]) -> Vec<Vec<u32>> {
+        x.iter().map(|c| c.iter().map(|v| v.to_bits()).collect()).collect()
+    }
+
+    /// A clip of `frames` timeline samples from `start`, playing the source from sample `source_in`.
+    fn clip(speed: f64, reverse: bool, start: Tick, frames: i64, source_in: i64) -> TrackItem {
+        let mut it = item(speed);
+        it.reverse = reverse;
+        it.start = start;
+        it.duration = Tick::from_units(frames, 48_000);
+        it.source_in = Tick::from_units(source_in, 48_000);
+        it
+    }
+
+    #[test]
+    fn a_varispeed_clip_reads_the_same_whole_or_in_blocks() {
+        // the clip starts between two timeline samples, and the source ends inside it
+        let start = Tick::from_units(500, 48_000) + Tick(1_234_567);
+        let src = noise_of(4_000);
+        for speed in [1.5, 0.973, 0.5, 100.0] {
+            for reverse in [false, true] {
+                let it = clip(speed, reverse, start, 6_000, 100);
+                let whole = in_blocks(&it, &src, 7_000, &[7_000]);
+                assert!(whole[0][..500].iter().chain(&whole[0][6_501..]).all(|v| *v == 0.0), "silent outside the clip");
+                assert!(whole.iter().all(|c| c.iter().any(|v| v.abs() > 0.001) && c.iter().all(|v| v.is_finite())));
+                let cut = in_blocks(&it, &src, 7_000, &[1, 7, 333, 1024]);
+                assert_eq!(bits(&whole), bits(&cut), "{speed}x, reversed: {reverse}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversed_clip_at_full_speed_is_the_source_mirrored() {
+        let src = noise_of(4_800);
+        let it = clip(1.0, true, Tick::ZERO, 4_800, 0);
+        for blocks in [[4_800].as_slice(), &[1, 7, 333, 1024]] {
+            let out = in_blocks(&it, &src, 4_800, blocks);
+            for (c, out) in out.iter().enumerate() {
+                let want: Vec<f32> = (0..4_800).rev().map(|m| noise(c, m)).collect();
+                assert_eq!(out, &want, "channel {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversed_clip_at_another_speed_also_starts_at_the_last_source_sample() {
+        for speed in [2.0, 1.5, 0.5] {
+            let n = 4_800i64;
+            let it = clip(speed, true, Tick::ZERO, (n as f64 / speed) as i64, 0);
+            let out = raw_channels(&it, &ramp, 0, 200, 48_000, 2);
+            for (k, v) in out[0].iter().enumerate() {
+                let at = (n - 1) as f64 - k as f64 * speed;
+                assert!((f64::from(*v) * 1e6 - at).abs() < 0.1, "{speed}x: sample {k} is source {}, not {at}", f64::from(*v) * 1e6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_varispeed_tone_has_its_level_and_pitch_on_a_clip_off_the_sample_grid() {
+        let tone = |at: f64| (std::f64::consts::TAU * 1_000.0 * at / 48_000.0).sin() as f32;
+        let src = |m: i64, len: usize| {
+            let ch: Vec<f32> = (m..m + len as i64).map(|k| tone(k as f64)).collect();
+            Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch] })
+        };
+        // 0.4 of a sample past timeline sample 100
+        let start = Tick::from_units(100, 48_000) + Tick::from_units(2, 240_000);
+        for reverse in [false, true] {
+            let it = clip(1.5, reverse, start, 9_000, 1_000);
+            let out = raw_channels(&it, &src, 200, 4_800, 48_000, 2);
+            for (i, (l, r)) in out[0].iter().zip(&out[1]).enumerate() {
+                let along = (200.0 + i as f64 - 100.4) * 1.5;
+                // reversed it counts down from the out point, one whole sample back
+                let at = if reverse { 1_000.0 + 9_000.0 * 1.5 - along - 1.0 } else { 1_000.0 + along };
+                assert!((l - tone(at)).abs() < 1e-3 && l == r, "reversed: {reverse}, sample {i}: {l}, not {}", tone(at));
+            }
+        }
+    }
+
+    #[test]
+    fn a_varispeed_clip_is_silent_where_its_source_has_nothing() {
+        for (speed, reverse) in [(1.5, false), (0.5, true), (1.0, true)] {
+            // the whole clip, and more than it, lies past a 10-sample source
+            let it = clip(speed, reverse, Tick::ZERO, 4_800, 2_000);
+            let silent = |out: Vec<Vec<f32>>| out.len() == 2 && out.iter().all(|c| c.len() == 6_000 && c.iter().all(|v| *v == 0.0));
+            assert!(silent(raw_channels(&it, &noise_of(10), 0, 6_000, 48_000, 2)), "{speed}x: short source");
+            assert!(silent(raw_channels(&it, &|_, _| None, 0, 6_000, 48_000, 2)), "{speed}x: no source");
+            let empty = |_: i64, _: usize| Some(AudioBuffer { sample_rate: 48_000, channels: Vec::new() });
+            assert!(silent(raw_channels(&it, &empty, 0, 6_000, 48_000, 2)), "{speed}x: no channels");
+        }
     }
 }

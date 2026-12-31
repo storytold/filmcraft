@@ -1,6 +1,10 @@
 //! cpal audio output: the playback master clock. Settings ▸ Audio Hardware picks the host
 //! ("Device Class"), the output device, the I/O buffer size and the sample rate.
 //!
+//! Playback is mixed at the rate the settings ask for. A device that cannot open at it (WASAPI
+//! shared mode opens only at its own mix rate) opens at its own, and the mix is converted to it
+//! ([`at_device_rate`]); the clock is counted in mix frames either way.
+//!
 //! A stream the device drops while playing (an ALSA xrun the backend does not recover from, which
 //! cpal reports as `poll() returned POLLERR`; an unplugged device) is restarted by
 //! [`AudioOut::recover`], keeping the played-frame clock and the play-ahead mixer, so sound
@@ -17,6 +21,7 @@ use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use filmcraft_audio_dsp::resample::StreamResampler;
 use filmcraft_engine::settings::AudioHardwarePrefs;
 use filmcraft_ui_egui::scrub::ScrubOut;
 use filmcraft_ui_egui::{AudioDevices, AudioOut};
@@ -33,7 +38,10 @@ pub struct CpalOut {
     watchdog: Watchdog,
     /// Time base for the watchdog.
     epoch: Instant,
+    /// The mix rate: what `fill` is called for.
     rate: u32,
+    /// The rate the device stream runs at; `rate` is converted to it when they differ.
+    device_rate: u32,
     channels: u16,
     hw: AudioHardwarePrefs,
     /// Sequence sample rate for "Attempt to force hardware to document sample rate".
@@ -67,6 +75,49 @@ impl Note {
     }
 }
 
+/// The sample rate the settings ask playback to be mixed at; 0 = the device's own.
+fn wanted_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
+    hw.playback_rate(document_rate).unwrap_or(0)
+}
+
+/// The mix rate for the wanted one on a device running at `device_rate`.
+fn mix_rate(want: u32, device_rate: u32) -> u32 {
+    if want == 0 { device_rate } else { want }
+}
+
+/// `frames` counted at the device's rate, as frames of the mix.
+fn mix_frames(frames: u64, mix_rate: u32, device_rate: u32) -> u64 {
+    u64::try_from(u128::from(frames) * u128::from(mix_rate) / u128::from(device_rate.max(1))).unwrap_or(u64::MAX)
+}
+
+/// `fill`, which renders at `mix_rate`, as the callback of a device running at `device_rate`:
+/// `fill` itself when the rates are equal, else converted by the band-limited resampler. `fill`
+/// is then asked for consecutive blocks from its first frame on, a little ahead of the device.
+/// Once the buffers have grown to the block size the callback does not allocate.
+fn at_device_rate(mut fill: Fill, mix_rate: u32, device_rate: u32) -> Fill {
+    if mix_rate == device_rate {
+        return fill;
+    }
+    let mut resampler = StreamResampler::new(mix_rate, device_rate);
+    let mut next = 0i64;
+    Box::new(move |buf: &mut [f32], channels: usize| {
+        let Some(frames) = buf.len().checked_div(channels) else {
+            buf.fill(0.0);
+            return;
+        };
+        resampler.process_interleaved(next, buf, channels, |start, block| {
+            // the converter reads a little before the first frame: silence, `fill` not called
+            let silent = usize::try_from(start.saturating_neg()).unwrap_or(0).saturating_mul(channels);
+            if let Some(rest) = block.get_mut(silent..)
+                && !rest.is_empty()
+            {
+                fill(rest, channels);
+            }
+        });
+        next = next.saturating_add(frames as i64);
+    })
+}
+
 /// Whether the settings name a sample rate the device does not already run at, so its supported
 /// configurations have to be listed. `0` is the settings' "device default".
 fn needs_rate_search(default_rate: u32, want: u32) -> bool {
@@ -81,7 +132,7 @@ fn needs_rate_search(default_rate: u32, want: u32) -> bool {
 /// device does not already run at (#2633).
 fn stream_config(hw: &AudioHardwarePrefs, document_rate: Option<u32>, dev: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
     let default = dev.default_output_config().map_err(|e| e.to_string())?;
-    let want = if hw.force_document_rate { document_rate.unwrap_or(hw.sample_rate) } else { hw.sample_rate };
+    let want = wanted_rate(hw, document_rate);
     if !needs_rate_search(default.sample_rate(), want) {
         return Ok(default);
     }
@@ -343,6 +394,7 @@ impl CpalOut {
             watchdog: Watchdog::default(),
             epoch: Instant::now(),
             rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate()),
+            device_rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate()),
             channels: cfg.as_ref().map_or(2, |c| c.channels()),
             hw: AudioHardwarePrefs::default(),
             document_rate: None,
@@ -357,32 +409,29 @@ impl CpalOut {
         stream_config(&self.hw, self.document_rate, dev)
     }
 
-    /// Open the configured output device and play `fill` on it. `expect` is the (sample rate,
-    /// channels) a restarted stream must keep: the mixer was set up for them.
-    fn open(&mut self, fill: Arc<Mutex<Fill>>, expect: Option<(u32, u16)>) -> Result<(), String> {
+    /// The configured output device and the stream configuration to open it with.
+    fn device(&mut self) -> Result<(cpal::Device, cpal::SupportedStreamConfig), String> {
         let host = host(&self.hw.device_class);
         let DeviceChoice { device: dev, fallback } = output_device(&host, &self.hw.default_output, &self.fallback).ok_or("no output device")?;
         self.note = fallback;
         let cfg = self.config(&dev)?;
-        let channels = cfg.channels() as usize;
-        if channels == 0 || cfg.sample_rate() == 0 {
+        if cfg.channels() == 0 || cfg.sample_rate() == 0 {
             return Err("the output device returned an invalid channel count or sample rate".into());
         }
-        // A retry builds a fresh mixer from these values even if this mixer can no longer run.
-        self.rate = cfg.sample_rate();
-        self.channels = cfg.channels();
-        if let Some((rate, ch)) = expect
-            && (rate, ch) != (cfg.sample_rate(), cfg.channels())
-        {
-            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
-        }
-        let mut config: cpal::StreamConfig = cfg.into();
+        Ok((dev, cfg))
+    }
+
+    /// Open a stream on `dev` and play `fill`, which renders at `cfg`'s rate, on it.
+    fn open(&mut self, dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, fill: Arc<Mutex<Fill>>) -> Result<(), String> {
+        let mut config: cpal::StreamConfig = (*cfg).into();
         if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
             && (*min..=*max).contains(&self.hw.buffer_size)
         {
             config.buffer_size = cpal::BufferSize::Fixed(self.hw.buffer_size);
         }
-        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
+        self.device_rate = cfg.sample_rate();
+        self.channels = cfg.channels();
+        let stream = stream_for(dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
         self.stream = Some(stream);
         Ok(())
@@ -391,11 +440,20 @@ impl CpalOut {
     /// Replace a dropped stream with a new one on the same mixer, clock and format.
     fn restart(&mut self) -> Result<(), String> {
         let fill = self.fill.clone().ok_or("nothing is playing")?;
-        let expect = (self.rate, self.channels);
+        // the mixer (and its converter) was set up for this device rate and channel count
+        let expect = (self.device_rate, self.channels);
         // The old stream (and its audio thread) goes first: only one stream ever runs the mixer.
         self.stream = None;
         self.health.clear_errors();
-        self.open(fill, Some(expect))
+        let (dev, cfg) = self.device()?;
+        if expect != (cfg.sample_rate(), cfg.channels()) {
+            // A retry builds a fresh mixer from these values even if this mixer can no longer run.
+            self.device_rate = cfg.sample_rate();
+            self.rate = mix_rate(wanted_rate(&self.hw, self.document_rate), self.device_rate);
+            self.channels = cfg.channels();
+            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
+        }
+        self.open(&dev, &cfg, fill)
     }
 }
 
@@ -522,8 +580,10 @@ impl AudioOut for CpalOut {
         self.played.store(0, Ordering::SeqCst);
         self.health = Arc::new(Health::default());
         self.watchdog.reset(self.epoch.elapsed());
-        let fill = Arc::new(Mutex::new(fill));
-        self.open(fill.clone(), None)?;
+        let (dev, cfg) = self.device()?;
+        // the caller built `fill` for `sample_rate()`; the device may run at another rate
+        let fill = Arc::new(Mutex::new(at_device_rate(fill, self.rate, cfg.sample_rate())));
+        self.open(&dev, &cfg, fill.clone())?;
         self.fill = Some(fill);
         Ok(self.rate)
     }
@@ -560,30 +620,38 @@ impl AudioOut for CpalOut {
         self.channels as usize
     }
     fn played_frames(&self) -> Option<u64> {
-        self.stream.as_ref().filter(|_| !self.health.failed.load(Ordering::SeqCst)).map(|_| self.played.load(Ordering::SeqCst))
+        // the callback counts device frames; the clock is read in mix frames
+        self.stream
+            .as_ref()
+            .filter(|_| !self.health.failed.load(Ordering::SeqCst))
+            .map(|_| mix_frames(self.played.load(Ordering::SeqCst), self.rate, self.device_rate))
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
         let outputs = h.output_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
         let inputs = h.input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
-        let output_channels = output_device(&h, &self.hw.default_output, &self.fallback).map_or(0, |c| match self.config(&c.device) {
-            Ok(cfg) => cfg.channels(),
+        let (output_channels, output_rate) = output_device(&h, &self.hw.default_output, &self.fallback).map_or((0, 0), |c| match self.config(&c.device) {
+            Ok(cfg) => (cfg.channels(), cfg.sample_rate()),
             Err(e) => {
                 log::debug!("output device configuration unavailable: {e}");
-                0
+                (0, 0)
             }
         });
-        AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels }
+        let mix_rate = if output_rate == 0 { 0 } else { mix_rate(wanted_rate(&self.hw, self.document_rate), output_rate) };
+        AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels, output_rate, mix_rate }
     }
     fn configure(&mut self, hw: &AudioHardwarePrefs, document_rate: Option<u32>) {
         self.hw = hw.clone();
         self.document_rate = document_rate;
         // the rate playback mixes at must be known before `start`
+        let want = wanted_rate(&self.hw, self.document_rate);
+        self.rate = mix_rate(want, self.rate);
         let host = host(&self.hw.device_class);
         if let Some(choice) = output_device(&host, &self.hw.default_output, &self.fallback)
             && let Ok(cfg) = self.config(&choice.device)
         {
-            self.rate = cfg.sample_rate();
+            self.device_rate = cfg.sample_rate();
+            self.rate = mix_rate(want, self.device_rate);
             self.channels = cfg.channels();
             self.note = choice.fallback;
         }
@@ -620,7 +688,8 @@ pub struct CpalScrubOut {
 }
 
 enum ScrubCmd {
-    Play(Fill),
+    /// The grain's mixer and the rate it mixes at.
+    Play(Fill, u32),
     Stop,
     /// Close the stream now and say so: playback opens its own next.
     Release(Sender<()>),
@@ -639,7 +708,7 @@ impl CpalScrubOut {
         rate: u32,
         hw: AudioHardwarePrefs,
         document_rate: Option<u32>,
-        open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String> + Send + 'static,
+        open: impl FnMut(&AudioHardwarePrefs, Option<u32>, u32, Fill) -> Result<(S, Arc<Mutex<Fill>>, u32), String> + Send + 'static,
     ) -> Self {
         let (tx, rx) = channel();
         if let Err(e) = std::thread::Builder::new().name("filmcraft-scrub".into()).spawn(move || run_scrub(rx, hw, document_rate, open)) {
@@ -660,7 +729,7 @@ impl ScrubOut for CpalScrubOut {
         self.rate
     }
     fn play(&mut self, fill: Fill) {
-        self.send(ScrubCmd::Play(fill));
+        self.send(ScrubCmd::Play(fill, self.rate));
     }
     fn stop(&mut self) {
         self.send(ScrubCmd::Stop);
@@ -684,11 +753,12 @@ fn run_scrub<S>(
     rx: Receiver<ScrubCmd>,
     mut hw: AudioHardwarePrefs,
     mut document_rate: Option<u32>,
-    mut open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String>,
+    mut open: impl FnMut(&AudioHardwarePrefs, Option<u32>, u32, Fill) -> Result<(S, Arc<Mutex<Fill>>, u32), String>,
 ) {
     let mut stream: Option<S> = None;
-    // the mixer the open stream's callback runs: a new grain swaps in the current one
-    let mut slot: Option<Arc<Mutex<Fill>>> = None;
+    // the mixer the open stream's callback runs (a new grain swaps in the current one), and the
+    // rate its device runs at
+    let mut slot: Option<(Arc<Mutex<Fill>>, u32)> = None;
     loop {
         let cmd = if stream.is_some() {
             match rx.recv_timeout(SCRUB_KEEP) {
@@ -707,13 +777,16 @@ fn run_scrub<S>(
             }
         };
         match cmd {
-            ScrubCmd::Play(fill) => match slot.as_ref() {
+            ScrubCmd::Play(fill, rate) => match slot.as_ref() {
                 // the stream is still warm: play this grain's mixer on it
-                Some(slot) => *slot.lock().unwrap_or_else(PoisonError::into_inner) = fill,
-                None => match open(&hw, document_rate, fill) {
-                    Ok((s, f)) => {
+                Some((slot, device_rate)) => {
+                    let fill = at_device_rate(fill, rate, *device_rate);
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = fill;
+                }
+                None => match open(&hw, document_rate, rate, fill) {
+                    Ok((s, f, device_rate)) => {
                         stream = Some(s);
-                        slot = Some(f);
+                        slot = Some((f, device_rate));
                     }
                     Err(e) => log::warn!("audio output unavailable for scrubbing: {e}"),
                 },
@@ -735,10 +808,15 @@ fn run_scrub<S>(
     }
 }
 
-/// The rate the scrub grain is mixed at: the device's configuration, without opening a stream.
+/// The rate the scrub grain is mixed at: the settings', else the device's, read without opening
+/// a stream.
 fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
+    let want = wanted_rate(hw, document_rate);
+    if want != 0 {
+        return want;
+    }
     let host = host(&hw.device_class);
-    output_device(&host, &hw.default_output, &Mutex::new(None)).map_or(48_000, |c| match stream_config(hw, document_rate, &c.device) {
+    output_device(&host, &hw.default_output, &Mutex::new(None)).map_or(48_000, |c| match c.device.default_output_config() {
         Ok(cfg) => cfg.sample_rate(),
         Err(e) => {
             log::debug!("scrub stream configuration unavailable: {e}");
@@ -747,7 +825,8 @@ fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
     })
 }
 
-fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
+/// Open a scrub stream playing `fill`, which mixes at `rate`; also returns the device's rate.
+fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, rate: u32, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>, u32), String> {
     let host = host(&hw.device_class);
     let dev = output_device(&host, &hw.default_output, &Mutex::new(None)).ok_or("no output device")?.device;
     let cfg = stream_config(hw, document_rate, &dev)?;
@@ -757,10 +836,11 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -
     {
         config.buffer_size = cpal::BufferSize::Fixed(hw.buffer_size);
     }
-    let fill = Arc::new(Mutex::new(fill));
+    let device_rate = cfg.sample_rate();
+    let fill = Arc::new(Mutex::new(at_device_rate(fill, rate, device_rate)));
     let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(AtomicU64::new(0)), Arc::new(Health::default()))?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, fill))
+    Ok((stream, fill, device_rate))
 }
 
 #[cfg(test)]
@@ -865,10 +945,10 @@ mod tests {
     /// A scrub output whose open waits on a gate, reporting "opened" and "closed".
     fn fake_scrub_output(gate: Receiver<()>) -> (CpalScrubOut, Receiver<&'static str>) {
         let (log, events) = channel();
-        let open = move |_: &AudioHardwarePrefs, _: Option<u32>, fill: Fill| {
+        let open = move |_: &AudioHardwarePrefs, _: Option<u32>, rate: u32, fill: Fill| {
             let _ = gate.recv();
             let _ = log.send("opened");
-            Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill))))
+            Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill)), rate))
         };
         (CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open), events)
     }
@@ -922,6 +1002,108 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// The level of a 15 kHz tone mixed as a stereo stream at `rate` from the mix's own position,
+    /// as playback's mixer does.
+    fn tone_fill(rate: u32) -> Fill {
+        let mut cursor = 0u64;
+        Box::new(move |buf: &mut [f32], ch: usize| {
+            for frame in buf.chunks_mut(ch) {
+                frame.fill(tone(cursor, rate));
+                cursor += 1;
+            }
+        })
+    }
+
+    fn tone(frame: u64, rate: u32) -> f32 {
+        (0.5 * (std::f64::consts::TAU * 15_000.0 * frame as f64 / f64::from(rate)).sin()) as f32
+    }
+
+    /// `frames` stereo frames from `fill`, asked for in callbacks of the sizes in `blocks`.
+    fn callbacks(fill: &mut Fill, blocks: &[usize], frames: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        for &n in blocks.iter().cycle() {
+            if out.len() >= frames * 2 {
+                break;
+            }
+            let mut buf = vec![9.0; n.min(frames - out.len() / 2) * 2];
+            fill(&mut buf, 2);
+            out.extend(buf);
+        }
+        out
+    }
+
+    /// A 48 kHz mix on a 44.1 kHz device plays the same tone, at its level and without delay,
+    /// however large the callbacks are.
+    #[test]
+    fn a_mix_is_converted_to_the_device_rate() {
+        let play = |blocks: &[usize]| callbacks(&mut at_device_rate(tone_fill(48_000), 48_000, 44_100), blocks, 8_000);
+        let out = play(&[441]);
+        assert_eq!(out, play(&[1, 512, 33, 1024]));
+        // past the first 2 ms, where the filter also sees the silence before the mix
+        for (n, frame) in out.chunks(2).enumerate().skip(100) {
+            let want = tone(n as u64, 44_100);
+            assert!(frame.iter().all(|x| (x - want).abs() < 2e-3), "frame {n}: {frame:?} vs {want}");
+        }
+        // no channels: nothing to write, and no panic
+        let mut fill = at_device_rate(tone_fill(48_000), 48_000, 44_100);
+        let mut buf = [1.0; 3];
+        fill(&mut buf, 0);
+        assert_eq!(buf, [0.0; 3]);
+    }
+
+    #[test]
+    fn equal_rates_hand_the_callback_to_the_mixer_untouched() {
+        let got = callbacks(&mut at_device_rate(tone_fill(48_000), 48_000, 48_000), &[64, 7], 300);
+        assert_eq!(got, callbacks(&mut tone_fill(48_000), &[300], 300));
+    }
+
+    #[test]
+    fn the_clock_is_read_in_mix_frames() {
+        // one second of device frames is one second of the mix, and it never runs backwards
+        assert_eq!(mix_frames(44_100, 48_000, 44_100), 48_000);
+        assert_eq!(mix_frames(96_000, 44_100, 96_000), 44_100);
+        let at: Vec<u64> = (0..2_000).map(|n| mix_frames(n, 48_000, 44_100)).collect();
+        assert!(at.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] <= 2));
+        assert!(mix_frames(u64::MAX, 384_000, 1) == u64::MAX);
+    }
+
+    #[test]
+    fn the_settings_name_the_mix_rate_or_leave_it_to_the_device() {
+        let mix = |sample_rate, force_document_rate, document| {
+            let hw = AudioHardwarePrefs { sample_rate, force_document_rate, ..AudioHardwarePrefs::default() };
+            mix_rate(wanted_rate(&hw, document), 44_100)
+        };
+        assert_eq!(mix(48_000, false, Some(96_000)), 48_000);
+        assert_eq!(mix(48_000, true, Some(96_000)), 96_000, "the sequence's rate");
+        assert_eq!(mix(48_000, true, None), 48_000, "no sequence");
+        for nonsense in [0, 1, 7_999, 384_001, u32::MAX] {
+            assert_eq!(mix(nonsense, false, None), 44_100, "{nonsense}: the device's own rate");
+        }
+    }
+
+    /// A grain that swaps into a stream already open is converted like the one that opened it.
+    #[test]
+    fn grains_on_an_open_scrub_stream_are_converted() {
+        let (slots, opened) = channel();
+        let open = move |_: &AudioHardwarePrefs, _: Option<u32>, rate: u32, fill: Fill| {
+            let fill = Arc::new(Mutex::new(at_device_rate(fill, rate, 44_100)));
+            let _ = slots.send(fill.clone());
+            Ok(((), fill, 44_100))
+        };
+        let mut out = CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open);
+        out.play(silence());
+        let slot = opened.recv_timeout(ms(5_000)).unwrap();
+        let (asked, frames) = channel();
+        out.play(Box::new(move |buf: &mut [f32], ch: usize| {
+            let _ = asked.send(buf.len() / ch);
+        }));
+        out.release();
+        let mut buf = vec![0.0; 441 * 2];
+        (*slot.lock().unwrap())(&mut buf, 2);
+        let asked = frames.try_recv().unwrap();
+        assert!((480..700).contains(&asked), "441 device frames asked the 48 kHz grain for {asked}");
     }
 
     #[test]

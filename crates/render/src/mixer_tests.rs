@@ -775,6 +775,19 @@ fn a_nest_at_another_sample_rate_keeps_its_pitch_and_timing() {
 }
 
 #[test]
+fn a_nest_at_another_sample_rate_keeps_its_treble() {
+    let (p, outer, mut map, tone) = nested_tone(44_100);
+    let treble = Arc::new(Tone { info: tone.info.clone(), hz: 15_000.0 });
+    for source in map.0.values_mut() {
+        *source = treble.clone();
+    }
+    let start = 48_000 * 3 + 17;
+    let mix = mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None);
+    let off = worst(&mix, start, 0, |t| treble.at(t));
+    assert!(off < 0.01, "off by {off}");
+}
+
+#[test]
 fn speed_and_reverse_on_a_nest_change_its_sound_like_a_clips() {
     // speed and reverse used to be ignored for the sound of a nest
     let (mut p, outer, map, tone) = nested_tone(48_000);
@@ -790,8 +803,8 @@ fn speed_and_reverse_on_a_nest_change_its_sound_like_a_clips() {
     nest.duration = Tick(10 * TICKS_PER_SECOND);
     nest.reverse = true;
     let mix = mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None);
-    // (a reversed clip reads its source a sample or two off, media and nests alike)
-    let w = (0..4).map(|k| worst(&mix, start, 8, |t| tone.at(10.0 - t - k as f64 / 48_000.0))).fold(f32::MAX, f32::min);
+    // the first sample played is the last one before the 10 s out point
+    let w = worst(&mix, start, 8, |t| tone.at(10.0 - t - 1.0 / 48_000.0));
     assert!(w < 0.01, "reversed: off by {w}");
 }
 

@@ -40,7 +40,8 @@ const REFRESH_S: f64 = KEEP_S as f64 / 2.0;
 /// thread that then owns it. [`play`](ScrubOut::play) must return at once: it is called from the
 /// frame that moves the playhead.
 pub trait ScrubOut {
-    /// The rate the grain is mixed at, known without opening the stream.
+    /// The rate the grain is mixed at (`fill` is called for it; the output converts when the
+    /// device runs at another one), known without opening the stream.
     fn sample_rate(&self) -> u32;
     /// Play `fill`, opening the output if needed, until the next one; the stream closes [`KEEP_S`] seconds after the
     /// last command it gets. Returns at once.

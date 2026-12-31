@@ -90,7 +90,7 @@ fn playback_mix_with_sources(
         let mix = if seq_sr == sr {
             previews.mix_layout(&project, seq_id, cursor, n, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown })
         } else {
-            // Mix at the sequence rate as one continuous stream, interpolated to the device rate
+            // Mix at the sequence rate as one continuous stream, converted to the device rate
             // (started afresh when the rate or the channel layout changes while playing).
             let key = (seq_sr, layout);
             if resampler.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -125,6 +125,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use filmcraft_audio_dsp::resample::StreamResampler;
     use filmcraft_engine::Services;
     use filmcraft_media::wav::write_wav16;
     use filmcraft_project::ItemId;
@@ -240,14 +241,19 @@ mod tests {
 
         detach_proxy(&mut session, item);
         let after = mix_buffer(&mut mix, FRAMES as i64, &files);
-        assert!(after[CHANNELS..].iter().all(|&sample| sample > 0.05), "new source pulls must use the original");
-        for channel in 0..CHANNELS {
-            // Output frame 512 is at source position 557 + 41/147. It
-            // interpolates from retained proxy frame 556 to new original frame 557.
-            let proxy = before[CHANNELS + channel];
-            let original = after[CHANNELS + channel];
-            let expected = proxy + (original - proxy) * (41.0 / 147.0);
-            assert!((after[channel] - expected).abs() < 1e-5, "the boundary frame must retain its interpolation and phase");
+        // the filter reads 74 source frames on each side, so it has passed the retained ones by here
+        assert!(after[140 * CHANNELS..].iter().all(|&sample| sample > 0.05), "new source pulls must use the original");
+        // The converter keeps the proxy frames it pulled for the first block, so both blocks are one
+        // converted stream whose level changes where the new pulls begin.
+        let mut reference = StreamResampler::new(RATE, DEVICE_RATE);
+        let mut level = |out: usize, level: f32| {
+            let pull = |start: i64, n: usize| vec![(start..start + n as i64).map(|k| if k < 0 { 0.0 } else { level }).collect()];
+            reference.process(out as i64, FRAMES, pull).remove(0)
+        };
+        let expected = [level(0, before[before.len() - 1]), level(FRAMES, after[after.len() - 1])].concat();
+        let played = [before, after].concat();
+        for (n, (frame, expected)) in played.chunks(CHANNELS).zip(expected).enumerate() {
+            assert!(frame.iter().all(|x| (x - expected).abs() < 1e-5), "frame {n} must retain its interpolation and phase: {frame:?}, not {expected}");
         }
     }
 
@@ -259,8 +265,8 @@ mod tests {
         assert!(first[CHANNELS..].iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
         assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
-        let proxy_frame = &first[CHANNELS..2 * CHANNELS];
-        let (frames, _) = second.as_chunks::<CHANNELS>();
-        assert!(frames.iter().all(|frame| frame.as_slice() == proxy_frame), "an unchanged snapshot must keep the prewarmed proxy");
+        // the last frame: at the first ones the filter also reads the silence before the sequence
+        let proxy = first[first.len() - 1];
+        assert!(second.iter().all(|sample| (sample - proxy).abs() < 1e-6), "an unchanged snapshot must keep the prewarmed proxy");
     }
 }

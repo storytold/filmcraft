@@ -202,6 +202,16 @@ pub struct AudioHardwarePrefs {
     pub map_right: u32,
 }
 
+impl AudioHardwarePrefs {
+    /// The sample rate playback is mixed at: "Sample Rate", or `document_rate` (the sequence's)
+    /// with "Attempt to force hardware to document sample rate". `None` = the output device's own
+    /// rate: 0, or a rate no audio device runs at.
+    pub fn playback_rate(&self, document_rate: Option<u32>) -> Option<u32> {
+        let rate = if self.force_document_rate { document_rate.unwrap_or(self.sample_rate) } else { self.sample_rate };
+        (8_000..=384_000).contains(&rate).then_some(rate)
+    }
+}
+
 impl Default for AudioHardwarePrefs {
     fn default() -> Self {
         Self {
