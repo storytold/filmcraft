@@ -1906,9 +1906,58 @@ fn speed_duration_refuses_a_speed_that_is_not_a_number() {
     assert_ne!(clip(&s, c), before, "a number speed no longer applies");
 }
 
+#[test]
+fn add_frame_hold_in_the_first_half_of_a_dissolve_does_not_freeze_the_picture_before_the_playhead() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Hold dissolve", "video": 1, "audio": 0})).unwrap();
+    let rate = s.sequence_rate();
+    let dur = rate.tick_of(60);
+    let mut place = |color: &str, time: Tick| {
+        let matte = s.execute("file.newColorMatte", json!({"color": color, "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": time.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let a = place("#00aa00", Tick::ZERO);
+    place("#aa0000", dur);
+    s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
+    s.execute("playhead.set", json!({"time": rate.tick_of(54).0})).unwrap();
+    select(&mut s, &[a]);
+    s.execute("clip.frameHold", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].items.len(), 3);
+    assert!(q.video_tracks[0].transitions.is_empty(), "the outgoing side of the dissolve would play the held frame before the playhead");
+}
+
+#[test]
+fn add_frame_hold_in_the_second_half_of_a_dissolve_does_not_move_it() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Hold dissolve", "video": 1, "audio": 0})).unwrap();
+    let rate = s.sequence_rate();
+    let dur = rate.tick_of(60);
+    let mut place = |color: &str, time: Tick| {
+        let matte = s.execute("file.newColorMatte", json!({"color": color, "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": time.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let a = place("#00aa00", Tick::ZERO);
+    let b = place("#aa0000", dur);
+    s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
+    let spans = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect::<Vec<_>>();
+    let before = spans(&s);
+    assert_eq!(before.len(), 1);
+    s.execute("playhead.set", json!({"time": rate.tick_of(66).0})).unwrap();
+    select(&mut s, &[b]);
+    s.execute("clip.frameHold", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), 3);
+    assert_eq!(spans(&s), before);
+}
+
 /// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a
-/// regular trim opening a gap, a razor through the outgoing clip, an insert on the cut. Ripple
-/// trims keep the cut, so the crossfade stays on it. `Session::edit` does this for every command.
+/// regular trim opening a gap, an insert on the cut. Ripple trims keep the cut, so the crossfade
+/// stays on it, and so does a razor through the outgoing clip: it opens no gap and the right piece
+/// takes over. `Session::edit` does this for every command.
 #[test]
 fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let mut s = Session::default();
@@ -1919,7 +1968,8 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let a = s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": Tick::ZERO.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
         .as_u64()
         .unwrap();
-    let b = s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": dur.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+    let second = s.execute("file.newColorMatte", json!({"color": "#aa0000", "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+    let b = s.execute("timeline.place", json!({"item": second, "track": "V1", "time": dur.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
         .as_u64()
         .unwrap();
     s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
@@ -1941,13 +1991,32 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let tr = &q.video_tracks[0].transitions[0];
     let cut = q.video_tracks[0].items.iter().find(|i| i.id.0 == b).unwrap().start;
     assert_eq!(tr.start + rate.tick_of(12), cut, "still centred on the surviving cut");
-    // a razor through the crossfade's outgoing half splits a away from b
+    // A razor opens no gap. Either half of the dissolve must look the same after the split.
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(transitions(&s), 1);
-    s.execute("timeline.razor", json!({"frame": 54})).unwrap();
-    assert_eq!(transitions(&s), 0, "a cut through the outgoing clip drops the crossfade");
+    let frames = |s: &Session| [51, 57, 63, 69].map(|f| s.render_program_at(0.0625, rate.tick_of(f)).unwrap());
+    let before = frames(&s);
+    assert!(mean_abs_diff(&before[0], &before[3]) > 0.01);
+    for frame in [54, 66] {
+        let split = s.execute("timeline.razor", json!({"frame": frame})).unwrap();
+        assert_eq!(split["cuts"], 1);
+        assert_eq!(v1(&s).len(), 3);
+        assert_eq!(transitions(&s), 1);
+        for (old, new) in before.iter().zip(frames(&s)) {
+            assert_eq!(mean_abs_diff(old, &new), 0.0);
+        }
+        let id = s.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
+        s.execute("sequence.setTransition", json!({"transition": id, "frames": 20})).unwrap();
+        let resized = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
+        assert_eq!((resized.start, resized.end()), (rate.tick_of(50), rate.tick_of(70)));
+        s.execute("sequence.setTransition", json!({"transition": id, "frames": 24})).unwrap();
+        let restored = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
+        assert_eq!((restored.start, restored.end()), (rate.tick_of(48), rate.tick_of(72)));
+        s.execute("edit.undo", json!({})).unwrap(); // regrow
+        s.execute("edit.undo", json!({})).unwrap(); // resize
+        s.execute("edit.undo", json!({})).unwrap(); // razor
+        assert_eq!(v1(&s).len(), 2);
+    }
     // a clip inserted on the cut pushes b away from a
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": dur.0, "insert": true, "duration": rate.tick_of(5).0})).unwrap();
     assert_eq!(transitions(&s), 0, "an insert on the cut drops the crossfade");
 }
