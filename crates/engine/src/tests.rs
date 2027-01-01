@@ -362,6 +362,21 @@ fn zero_fps_is_refused() {
 }
 
 #[test]
+fn bleep_applies_to_an_audio_clip_and_supports_undo_and_redo() {
+    let mut s = demo_unlocked();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let applied = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().any(|e| e.effect == "bleep");
+    s.execute("effects.apply", json!({"clips":[clip.0],"effect":"bleep"})).unwrap();
+    assert!(applied(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!applied(&s));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(applied(&s));
+    let reply = s.execute("effects.setParam", json!({"clip":clip.0,"effect":"bleep","param":"level","value":-12})).unwrap();
+    assert_eq!(reply["value"], -12.0);
+}
+
+#[test]
 fn vr_point_count_accepts_a_zero_based_index_or_display_name() {
     let mut s = demo();
     let clip = s.active_sequence().unwrap().video_tracks[0].items[1].id;

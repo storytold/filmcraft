@@ -258,6 +258,7 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("vocal_enhancer", "vocal_enhancer", 0.3),
     ("stereo_expander", "stereo_expander", 0.0),
     ("balance_a", "balance", 0.0),
+    ("bleep", "bleep", GAIN_PREROLL_S),
     ("mute", "mute", 0.0),
     ("analog_delay", "analog_delay", 0.0),
     ("multitap_delay", "multitap_delay", 0.0),
@@ -398,7 +399,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
         }
         let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
         for d in chain.fx.iter_mut() {
-            d.process(&mut chans);
+            d.process_at(pos, &mut chans);
         }
         i = end;
     }

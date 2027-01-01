@@ -203,6 +203,7 @@ fn fft_filter() -> Vec<ParamDef> {
 pub(super) fn defs() -> Vec<EffectDef> {
     vec![
         // ---- Amplitude and Compression ----
+        audio("bleep", "Bleep", A_AMP, vec![fs("level", "Level", -18.0, (-96.0, 0.0), (-48.0, 0.0), "dB", 1)]),
         audio("amplify", "Amplify", A_AMP, vec![fs("gain", "Gain", 0.0, (-96.0, 24.0), (-24.0, 24.0), "dB", 1)]),
         audio(
             "channel_mixer_a",

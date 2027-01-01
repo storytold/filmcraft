@@ -44,6 +44,55 @@ impl AudioEffect for Amplify {
     }
 }
 
+/// Replace every input channel with the same 1 kHz tone.
+pub struct Bleep {
+    pv: ParamValues,
+    gain: Smoothed,
+    rate: i64,
+    position: i64,
+}
+
+impl Bleep {
+    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::new("level", "Level", -96.0, 0.0, -18.0, Unit::Decibels)];
+
+    pub fn new(sample_rate: f32, _channels: usize) -> Self {
+        // Keep the tone below Nyquist and the phase multiplication bounded even for a bad rate.
+        let rate = if (2_001.0..=768_000.0).contains(&sample_rate) { sample_rate.round() as i64 } else { 48_000 };
+        let mut s = Self { pv: ParamValues::new(Self::PARAMS), gain: Smoothed::with_ms(1.0, rate as f32, RAMP_MS), rate, position: 0 };
+        s.apply_params(true);
+        s
+    }
+    fn apply_params(&mut self, snap: bool) {
+        let db = self.pv.v("level");
+        self.gain.set(if db <= -96.0 { 0.0 } else { db_to_gain(db) });
+        if snap {
+            self.gain.snap();
+        }
+    }
+}
+
+impl AudioEffect for Bleep {
+    param_plumbing!("bleep");
+    fn reset(&mut self) {
+        self.position = 0;
+        self.gain.snap();
+    }
+    fn process_at(&mut self, start_sample: i64, channels: &mut [&mut [f32]]) {
+        self.position = start_sample.rem_euclid(self.rate);
+        self.process(channels);
+    }
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        for i in 0..block_len(channels) {
+            let phase = (self.position * 1000 % self.rate) as f64 / self.rate as f64;
+            let value = self.gain.tick() * (std::f64::consts::TAU * phase).sin() as f32;
+            for ch in channels.iter_mut() {
+                ch[i] = value;
+            }
+            self.position = (self.position + 1) % self.rate;
+        }
+    }
+}
+
 /// Per-channel volume (L R C LFE Ls Rs order).
 pub struct ChannelVolume {
     pv: ParamValues,

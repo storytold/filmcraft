@@ -425,6 +425,12 @@ echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --projec
 filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
 
+To bleep a word, split the audio at both ends of the word. Apply `effects.apply` with
+`{"effect":"bleep","clips":[42]}` using the middle audio clip's ID in place of 42.
+Bleep replaces all its channels with a 1 kHz tone. Adjust `level` with `effects.setParam`
+(default −18 dB, −96 dB for silence). The source stays intact. Check other tracks and
+listen to the export, since bypassing the effect or another copy can reveal the original.
+
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.
