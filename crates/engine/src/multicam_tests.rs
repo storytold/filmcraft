@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use filmcraft_media::DemoScene;
-use filmcraft_project::{ClipId, ItemId, Marker, MarkerId, MarkerKind, MulticamAudio, Sequence, TrackItem};
+use filmcraft_project::{ClipId, ItemId, Marker, MarkerId, MarkerKind, MulticamAudio, ParamValue, Sequence, TrackItem};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
@@ -969,6 +969,125 @@ fn flatten_replaces_with_camera_clips() {
     assert_eq!(q.video_tracks[0].items[1].link, q.audio_tracks[0].items[1].link);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(v1(&s).len(), 3);
+}
+
+/// Of Motion, Opacity and Volume, flattening keeps what either of the two clips changed: a camera that was moved in the
+/// source sequence stays there and gets the edit's Opacity.
+#[test]
+fn flattening_keeps_the_edits_opacity_on_a_camera_moved_in_the_source_sequence() {
+    let (mut s, _, src, _) = mc_session("camera1");
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.edit("Move the camera", |p, _| {
+        let camera = &mut p.sequence_mut(src).unwrap().video_tracks[0].items[0];
+        camera.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(0.0, 0.0));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 50.0})).unwrap();
+    let before = frame(&mut s, 10);
+    s.execute("clip.multicamFlatten", json!({"clips": [clip]})).unwrap();
+    assert!(psnr(&before, &frame(&mut s, 10)) > 45.0);
+}
+
+/// A multi-camera clip is placed by its own Motion and by the one of the camera's clip in the source sequence, each in
+/// the pixels and the time of its own. A flattened clip has one Motion: the picture stays where the two put it, also
+/// when the source sequence, the edited one and the camera differ in size, and when the camera started later.
+#[test]
+fn flattening_puts_the_camera_where_the_source_sequence_showed_it() {
+    use filmcraft_geom::{Affine, Vec2};
+    use filmcraft_render::{motion_matrix, source_par, source_size};
+
+    // source pixels to frame pixels at frame `f` of the edit, through the source sequence when the clip is one of it
+    fn placement(s: &Session, f: i64) -> Affine {
+        let p = &s.project;
+        let q = s.active_sequence().unwrap();
+        let of = |q: &Sequence, it: &TrackItem, t: Tick| motion_matrix(q, it, source_size(p, it.item).unwrap(), source_par(p, it.item), it.effect_time_at(t));
+        let t = q.settings.frame_rate.tick_of(f);
+        let it = q.video_tracks[0].item_at(t).unwrap();
+        let Some(nested) = p.sequence(it.item) else { return of(q, it, t) };
+        let inner_t = it.source_time_at(t);
+        of(q, it, t).then_apply(&of(nested, nested.video_tracks[0].item_at(inner_t).unwrap(), inner_t))
+    }
+    fn motion<'a>(it: &'a mut TrackItem, id: &str) -> &'a mut filmcraft_project::Param {
+        it.effect_mut("motion").unwrap().param_mut(id).unwrap()
+    }
+    let point = |x: f64, y: f64| ParamValue::Vec2(Vec2::new(x, y));
+    let (w, h) = (f64::from(W), f64::from(H));
+    let (mut s, _, src, edit) = mc_session("camera1");
+    let layer = ItemId(s.execute("file.newAdjustmentLayer", json!({})).unwrap()["item"].as_u64().unwrap());
+    let made = s.project.clone();
+
+    // changes to the camera's clip in the source sequence and to the multi-camera clip
+    type Change<'a> = &'a dyn Fn(&mut TrackItem, &mut TrackItem);
+    let cases: [(&str, Change); 9] = [
+        ("scaled down in the edit", &|_, clip| motion(clip, "scale").value = ParamValue::Float(50.0)),
+        ("Scale to Frame Size in the edit", &|_, clip| clip.scale_to_frame = true),
+        ("moved in the source sequence", &|cam, clip| {
+            motion(cam, "position").value = point(w * 0.5, h * 1.5);
+            clip.scale_to_frame = true;
+        }),
+        ("fitted in the source sequence, moved and turned in the edit", &|cam, clip| {
+            cam.scale_to_frame = true;
+            motion(clip, "position").value = point(w * 0.25, h);
+            motion(clip, "anchor").value = point(w * 0.5, h * 0.5);
+            motion(clip, "rotation").value = ParamValue::Float(30.0);
+        }),
+        ("moved, scaled and turned in both", &|cam, clip| {
+            motion(cam, "position").value = point(w * 0.5, h * 1.5);
+            motion(cam, "scale").value = ParamValue::Float(150.0);
+            motion(cam, "rotation").value = ParamValue::Float(10.0);
+            motion(clip, "position").value = point(w * 0.25, h);
+            motion(clip, "scale").value = ParamValue::Float(50.0);
+            motion(clip, "rotation").value = ParamValue::Float(30.0);
+        }),
+        ("animated in the edit, the camera started later", &|cam, clip| {
+            cam.source_in += FrameRate::FPS_24.tick_of(10);
+            motion(clip, "position").put_keyframe(Tick::ZERO, point(0.0, 0.0));
+            motion(clip, "position").put_keyframe(FrameRate::FPS_24.tick_of(24), point(w, h));
+        }),
+        ("animated in the edit, moved, scaled and turned in the source sequence", &|cam, clip| {
+            motion(cam, "position").value = point(w * 0.5, h * 1.5);
+            motion(cam, "scale").value = ParamValue::Float(120.0);
+            motion(cam, "rotation").value = ParamValue::Float(20.0);
+            motion(clip, "scale").put_keyframe(Tick::ZERO, ParamValue::Float(50.0));
+            motion(clip, "scale").put_keyframe(FrameRate::FPS_24.tick_of(24), ParamValue::Float(80.0));
+        }),
+        ("animated in the source sequence, scaled unevenly in the edit", &|cam, clip| {
+            motion(cam, "scale").put_keyframe(Tick::ZERO, ParamValue::Float(100.0));
+            motion(cam, "scale").put_keyframe(FrameRate::FPS_24.tick_of(24), ParamValue::Float(200.0));
+            motion(clip, "uniform_scale").value = ParamValue::Bool(false);
+            motion(clip, "scale").value = ParamValue::Float(50.0);
+            motion(clip, "scale_width").value = ParamValue::Float(75.0);
+        }),
+        ("drawn in the pixels of the sequence it is in", &|cam, _| cam.item = layer),
+    ];
+    for (name, change) in cases {
+        let mut p = (*made).clone();
+        // the source sequence's frame has twice as many pixels each way as the camera's picture and the edit's frame, and
+        // wider ones
+        let nested = p.sequence_mut(src).unwrap();
+        (nested.settings.width, nested.settings.height, nested.settings.par) = (W * 2, H * 2, (4, 3));
+        let mut cam = nested.video_tracks[0].items[0].clone();
+        motion(&mut cam, "position").value = point(w, h);
+        let mut clip = p.sequence(edit).unwrap().video_tracks[0].items[0].clone();
+        motion(&mut clip, "anchor").value = point(w, h);
+        change(&mut cam, &mut clip);
+        p.sequence_mut(src).unwrap().video_tracks[0].items[0] = cam;
+        p.sequence_mut(edit).unwrap().video_tracks[0].items[0] = clip.clone();
+        s.project = std::sync::Arc::new(p);
+
+        let frames = [0, 12, 24];
+        let before = frames.map(|f| placement(&s, f));
+        s.execute("clip.multicamFlatten", json!({"clips": [clip.id.0]})).unwrap();
+        assert!(s.active_sequence().unwrap().video_tracks[0].items[0].multicam.is_none());
+        for (f, was) in frames.into_iter().zip(before) {
+            let is = placement(&s, f);
+            for corner in [Vec2::ZERO, Vec2::new(w, 0.0), Vec2::new(0.0, h)] {
+                let (a, b) = (was.apply(corner), is.apply(corner));
+                assert!((a - b).length() < 1e-3, "{name}, frame {f}: {corner:?} was at {a:?}, is at {b:?}");
+            }
+        }
+    }
 }
 
 #[test]

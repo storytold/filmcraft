@@ -82,6 +82,7 @@ pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
 pub use source::{resolve_auto_points, resolve_frame_auto_points};
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
+    is_modified_intrinsic,
 };
 pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView};
 id_type!(ItemId);
