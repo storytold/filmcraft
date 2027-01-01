@@ -388,7 +388,14 @@ fn centering_grids_cross_the_frame_only_at_their_own_lines() {
         assert!(crossing.iter().any(|line| (line[0].x - first).abs() < 0.5), "{pattern:?} has a line at its first division");
     }
     let diagonals = center_grid_lines(pic, CenterGridPattern::Diagonals);
-    assert!(diagonals.iter().all(through_centre) && diagonals.len() == 2, "the diagonals alone, meeting at the centre");
+    let joins = |line: &[egui::Pos2; 2], from: egui::Pos2, to: egui::Pos2| {
+        let near = |a: egui::Pos2, b: egui::Pos2| (a - b).length() < 0.5;
+        (near(line[0], from) && near(line[1], to)) || (near(line[0], to) && near(line[1], from))
+    };
+    assert_eq!(diagonals.len(), 2, "the diagonals alone: {diagonals:?}");
+    for (from, to) in [(pic.left_top(), pic.right_bottom()), (pic.left_bottom(), pic.right_top())] {
+        assert!(diagonals.iter().any(|line| joins(line, from, to)), "a diagonal joins {from:?} and {to:?}: {diagonals:?}");
+    }
     let cross = center_grid_lines(pic, CenterGridPattern::Cross);
     assert_eq!(cross.len(), 2, "the centre cross is two lines: {cross:?}");
     assert!(cross.iter().all(through_centre), "both lines of the cross meet at the centre");
