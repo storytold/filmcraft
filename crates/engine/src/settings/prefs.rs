@@ -363,6 +363,14 @@ impl Default for MemoryPrefs {
     }
 }
 
+/// One-based track numbers so a patch can be recalled in a different sequence.
+/// Each stream can also be explicitly unpatched.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourcePatchPreset {
+    pub video: Option<usize>,
+    pub audio: Option<usize>,
+}
+
 /// Settings ▸ Timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -398,6 +406,8 @@ pub struct TimelinePrefs {
     /// Sequence ▸ Selection Follows Playhead: moving the playhead selects the clips under it on
     /// targeted tracks (#3089: persisted, so it survives a restart like the sibling toggles).
     pub selection_follows_playhead: bool,
+    /// Sequence ▸ Source Patch Presets. An empty slot differs from a saved patch with both streams off.
+    pub source_patch_presets: [Option<SourcePatchPreset>; 8],
     /// View ▸ Boost Quiet Audio Waveforms: raise quiet source peaks for display.
     pub boost_quiet_waveforms: bool,
 }
@@ -429,6 +439,7 @@ impl Default for TimelinePrefs {
             add_tracks_automatically: true,
             drop_import_to_timeline: true,
             selection_follows_playhead: false,
+            source_patch_presets: [None; 8],
             boost_quiet_waveforms: false,
         }
     }
