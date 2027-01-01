@@ -197,7 +197,7 @@ pub(crate) fn layer_defs() -> Vec<EffectDef> {
                 p("size", "Size", ParamKind::Point, ParamValue::Vec2(Vec2::new(400.0, 200.0)), true, S),
                 fl("sides", "Polygon Sides", 6.0, (3.0, 64.0), (3.0, 16.0), "", S),
                 fl("corner_radius", "Corner Radius", 0.0, (0.0, 10_000.0), (0.0, 200.0), "", S),
-                p("points", "Path Points", ParamKind::Curve { hue: false }, ParamValue::Curve(vec![]), false, S),
+                p("points", "Path Points", ParamKind::Curve { hue: false }, ParamValue::Curve(vec![]), true, S),
             ],
         ),
     ]

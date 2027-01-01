@@ -95,7 +95,7 @@ impl ParamValue {
     }
     /// Whether values of this kind can be interpolated (others hold).
     pub fn interpolates(&self) -> bool {
-        matches!(self, ParamValue::Float(_) | ParamValue::Vec2(_) | ParamValue::Color(_) | ParamValue::Path(_))
+        matches!(self, ParamValue::Float(_) | ParamValue::Vec2(_) | ParamValue::Color(_) | ParamValue::Curve(_) | ParamValue::Path(_))
     }
     pub fn as_path(&self) -> Option<&crate::mask::MaskPath> {
         match self {
@@ -108,6 +108,7 @@ impl ParamValue {
             ParamValue::Float(v) => vec![*v],
             ParamValue::Vec2(v) => vec![v.x, v.y],
             ParamValue::Color(c) => c.iter().map(|&x| x as f64).collect(),
+            ParamValue::Curve(points) => points.iter().flat_map(|p| [f64::from(p[0]), f64::from(p[1])]).collect(),
             ParamValue::Path(p) => p.components(),
             _ => vec![],
         }
@@ -117,6 +118,7 @@ impl ParamValue {
             ParamValue::Float(_) => ParamValue::Float(c[0]),
             ParamValue::Vec2(_) => ParamValue::Vec2(Vec2::new(c[0], c[1])),
             ParamValue::Color(_) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
+            ParamValue::Curve(_) => ParamValue::Curve(c.as_chunks::<2>().0.iter().map(|p| [p[0] as f32, p[1] as f32]).collect()),
             ParamValue::Path(p) => ParamValue::Path(p.with_components(c)),
             other => other.clone(),
         }
@@ -488,5 +490,22 @@ mod tests {
         p.toggle_animation(Tick(5));
         assert!(!p.is_animated());
         assert_eq!(p.value, ParamValue::Float(2.0));
+    }
+
+    #[test]
+    fn curve_values_interpolate_pointwise_and_hold_on_different_counts() {
+        let first = ParamValue::Curve(vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]]);
+        let second = ParamValue::Curve(vec![[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]]);
+        let mut p = Param::new(first.clone());
+        p.toggle_animation(Tick(0));
+        p.set_at(Tick(100), second);
+        let ParamValue::Curve(mid) = p.value_at(Tick(50)) else { panic!("curve at midpoint") };
+        assert_eq!(mid.len(), 3);
+        assert!((mid[0][0] - 0.0).abs() < 1e-6 && (mid[0][1] - 0.0).abs() < 1e-6);
+        assert!((mid[1][0] - 15.0).abs() < 1e-6 && (mid[1][1] - 0.0).abs() < 1e-6);
+        assert!((mid[2][0] - 0.0).abs() < 1e-6 && (mid[2][1] - 15.0).abs() < 1e-6);
+        // A different vertex count cannot morph: hold the earlier curve.
+        p.set_at(Tick(100), ParamValue::Curve(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]));
+        assert_eq!(p.value_at(Tick(50)), first);
     }
 }

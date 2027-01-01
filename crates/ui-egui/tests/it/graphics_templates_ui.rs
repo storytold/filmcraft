@@ -925,3 +925,91 @@ fn install_refused_shows_the_reason_on_the_status_bar() {
     let msg = st["ui"]["status"].as_str().unwrap_or_default().to_lowercase();
     assert!(msg.contains("zip archive"), "the refused install left no visible reason: {:?}", st["ui"]["status"]);
 }
+
+/// The animation builder on a shape layer edits a curve-valued parameter (Path Points), adding
+/// and removing control points; the saved custom preset applies and morphs the shape's points.
+#[test]
+fn shape_layer_animation_builder_edits_curve_keyframes() {
+    use filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue;
+    let mut d = Driver::demo("shape-curve-builder");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let shape = d.exec("graphics.newShape", json!({"shape": "path", "position": [500, 500], "points": [[-100.0, -50.0], [100.0, -50.0], [0.0, 80.0]]}))["clip"]
+        .as_u64()
+        .unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": shape, "layers": [0]}));
+    d.frames(4);
+    assert!(d.has("graphics.section.TextAnimation"), "shape layers show the animation section");
+    assert!(d.has("graphics.section.TextAnimationBuilder"), "the builder is available on shape layers");
+    d.ok(
+        "ui.set",
+        json!({"gfxTemplates": {
+            "animation_preset_name": "Morph Builder",
+            "animation_builder_parameter": "points",
+            "animation_builder_easing": "linear",
+            "animation_builder_placement": "start",
+            "animation_builder_keys": [
+                {"time": 0.0, "value": {"kind": "curve", "points": [[-100.0, -50.0], [100.0, -50.0], [0.0, 80.0]]}},
+                {"time": 0.5, "value": {"kind": "curve", "points": [[-50.0, -100.0], [50.0, -100.0], [0.0, 100.0]]}}
+            ],
+            "animation_builder_tracks": []
+        }}),
+    );
+    d.frames(4);
+    for id in [
+        "graphics.animation.builder.keyValue.0.point.0.x",
+        "graphics.animation.builder.keyValue.0.point.0.y",
+        "graphics.animation.builder.keyValue.1.point.2.x",
+        "graphics.animation.builder.keyValue.0.addPoint",
+        "graphics.animation.builder.easing",
+    ] {
+        assert!(d.has(id), "{id} is shown for curve keys");
+    }
+    assert!(d.has("graphics.animation.builder.keyCurve.1"), "curve keys show per-key curves");
+    d.click("graphics.animation.builder.keyValue.0.addPoint");
+    let point_count = |d: &mut Driver| match &d.app().ui.gfx_templates.animation_builder_keys[0].value {
+        AnimationBuilderValue::Curve { points } => points.len(),
+        other => panic!("expected curve value, got {other:?}"),
+    };
+    assert_eq!(point_count(&mut d), 4, "Add Point adds a control point");
+    d.click("graphics.animation.builder.keyValue.0.point.3.remove");
+    assert_eq!(point_count(&mut d), 3, "Remove point removes it");
+    d.click("graphics.animation.builder.addTrack");
+    d.click("graphics.animation.builder.savePreset");
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    let custom = list.as_array().unwrap().iter().find(|preset| preset["name"] == "Morph Builder").expect("builder curve preset listed").clone();
+    assert_eq!(custom["keyframed"], json!(true));
+    assert_eq!(custom["textOnly"], json!(false), "a shape curve preset applies to shape layers");
+    assert_eq!(custom["parameters"], json!(["points"]));
+    assert_eq!(custom["tracks"][0]["keys"][1]["value"], json!([[-50.0, -100.0], [50.0, -100.0], [0.0, 100.0]]));
+    d.click("graphics.animation.builder.loadPreset");
+    d.frames(4);
+    {
+        let builder = &d.app().ui.gfx_templates;
+        assert_eq!(builder.animation_builder_tracks.len(), 1);
+        match &builder.animation_builder_tracks[0].keys[0].value {
+            AnimationBuilderValue::Curve { points } => assert_eq!(points, &vec![[-100.0, -50.0], [100.0, -50.0], [0.0, 80.0]]),
+            other => panic!("loaded curve key, got {other:?}"),
+        }
+        assert_eq!(builder.animation_builder_tracks[0].keys[0].easing.as_deref(), None);
+    }
+    d.click("graphics.animation.apply");
+    d.frames(4);
+    let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(shape)).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let points = it.effects[indices[0]].params["points"].clone();
+    assert_eq!(points.keyframes.len(), 2);
+    assert!(points.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Linear));
+    let span = points.keyframes[1].time - points.keyframes[0].time;
+    match points.value_at(points.keyframes[0].time + filmcraft_time::Tick(span.0 / 2)) {
+        filmcraft_project::ParamValue::Curve(curve) => {
+            assert_eq!(curve.len(), 3);
+            assert!((curve[0][0] + 75.0).abs() < 1e-3 && (curve[0][1] + 75.0).abs() < 1e-3, "{curve:?}");
+            assert!((curve[2][1] - 90.0).abs() < 1e-3, "{curve:?}");
+        }
+        other => panic!("expected curve at midpoint, got {other:?}"),
+    }
+}

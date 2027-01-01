@@ -60,6 +60,7 @@ pub enum AnimationBuilderValue {
     Text { value: String },
     Bool { value: bool },
     Choice { value: String },
+    Curve { points: Vec<[f64; 2]> },
 }
 
 /// One keyframe row of the Text Animation keyframe builder.

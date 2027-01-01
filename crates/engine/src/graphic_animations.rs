@@ -286,9 +286,12 @@ const MAX_PRESET_TRACKS: usize = 16;
 const MAX_TRACK_KEYS: usize = 64;
 const MAX_KEY_VALUE: f64 = 1_000_000.0;
 const MAX_KEY_TEXT_CHARS: usize = 10_000;
+const MIN_KEY_CURVE_POINTS: usize = 3;
+const MAX_KEY_CURVE_POINTS: usize = 64;
 
 /// A value written by a free keyframe track: a scalar, a point `[x, y]`, a colour `[r, g, b, a]`,
-/// a text or choice option name, or a boolean.
+/// a text or choice option name, a boolean, or a curve (a list of `[x, y]` control points, such as
+/// a custom shape's Path Points).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AnimationKeyValue {
@@ -297,6 +300,7 @@ pub enum AnimationKeyValue {
     Color([f64; 4]),
     Text(String),
     Bool(bool),
+    Curve(Vec<[f64; 2]>),
 }
 
 /// One keyframe of a free track; `time` is in seconds from the start of the preset.
@@ -358,6 +362,7 @@ pub enum AnimationValueKind {
     Color,
     Text,
     Bool,
+    Curve,
     Choice(&'static [&'static str]),
 }
 
@@ -383,6 +388,7 @@ pub fn animatable_parameters(layer_effect: &str) -> Vec<LayerAnimationParameter>
                 ParamKind::Color => AnimationValueKind::Color,
                 ParamKind::Text => AnimationValueKind::Text,
                 ParamKind::Bool => AnimationValueKind::Bool,
+                ParamKind::Curve { .. } => AnimationValueKind::Curve,
                 ParamKind::Choice(options) => AnimationValueKind::Choice(options),
                 _ => return None,
             };
@@ -527,6 +533,7 @@ fn value_kind(value: &AnimationKeyValue) -> AnimationValueKind {
         AnimationKeyValue::Color(_) => AnimationValueKind::Color,
         AnimationKeyValue::Text(_) => AnimationValueKind::Text,
         AnimationKeyValue::Bool(_) => AnimationValueKind::Bool,
+        AnimationKeyValue::Curve(_) => AnimationValueKind::Curve,
     }
 }
 
@@ -537,6 +544,7 @@ fn param_value_kind(def: &ParamDef) -> Option<AnimationValueKind> {
         ParamKind::Color => Some(AnimationValueKind::Color),
         ParamKind::Text | ParamKind::Choice(_) => Some(AnimationValueKind::Text),
         ParamKind::Bool => Some(AnimationValueKind::Bool),
+        ParamKind::Curve { .. } => Some(AnimationValueKind::Curve),
         _ => None,
     }
 }
@@ -559,6 +567,9 @@ fn value_matches_param(def: &ParamDef, value: &AnimationKeyValue) -> bool {
         (ParamKind::Bool, AnimationKeyValue::Bool(_)) => true,
         (ParamKind::Choice(options), AnimationKeyValue::Text(option)) => options.iter().any(|o| o.eq_ignore_ascii_case(option.trim())),
         (ParamKind::Text, AnimationKeyValue::Text(text)) => text.chars().count() <= MAX_KEY_TEXT_CHARS,
+        (ParamKind::Curve { .. }, AnimationKeyValue::Curve(points)) => {
+            (MIN_KEY_CURVE_POINTS..=MAX_KEY_CURVE_POINTS).contains(&points.len()) && points.iter().all(|[x, y]| scalar(*x) && scalar(*y))
+        }
         _ => false,
     }
 }
@@ -605,7 +616,7 @@ fn clean_animation_tracks(mut tracks: Vec<CustomAnimationTrack>, duration: f64) 
         }
         let kind = value_kind(&track.keys[0].value);
         if track.keys.iter().any(|key| value_kind(&key.value) != kind) {
-            return Err(format!("track `{}` mixes scalar, point and colour keyframe values", track.parameter));
+            return Err(format!("track `{}` mixes keyframe value types", track.parameter));
         }
         let Some(matched) = defs.iter().find(|def| param_value_kind(def) == Some(kind) && track.keys.iter().all(|key| value_matches_param(def, &key.value)))
         else {
@@ -1497,6 +1508,11 @@ fn apply_segment_curves(keys: &mut [Keyframe], segments: &[KeyCurve]) {
     }
 }
 
+/// Fallback control points for a shape path that has none yet (a centred square).
+pub fn default_curve_value() -> ParamValue {
+    ParamValue::Curve(vec![[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]])
+}
+
 fn build_keyframed(
     custom: &CustomAnimationPreset,
     e: &EffectInstance,
@@ -1517,7 +1533,8 @@ fn build_keyframed(
         let base = if track.parameter == "position" {
             ParamValue::Vec2(base_position(e, frame))
         } else {
-            base_param(e, &track.parameter).unwrap_or_else(|| param_def.default.clone())
+            let base = base_param(e, &track.parameter).unwrap_or_else(|| param_def.default.clone());
+            if matches!(&base, ParamValue::Curve(points) if points.is_empty()) { default_curve_value() } else { base }
         };
         let mut entries: Vec<(Tick, &CustomAnimationKey, ParamValue)> = Vec::with_capacity(track.keys.len());
         for key in &track.keys {
@@ -1525,6 +1542,7 @@ fn build_keyframed(
                 (ParamKind::Float { .. } | ParamKind::Angle, AnimationKeyValue::Float(v)) => ParamValue::Float(*v),
                 (ParamKind::Point, AnimationKeyValue::Point([x, y])) => ParamValue::Vec2(Vec2::new(*x, *y)),
                 (ParamKind::Color, AnimationKeyValue::Color(c)) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
+                (ParamKind::Curve { .. }, AnimationKeyValue::Curve(points)) => ParamValue::Curve(points.iter().map(|[x, y]| [*x as f32, *y as f32]).collect()),
                 (ParamKind::Bool, AnimationKeyValue::Bool(value)) => ParamValue::Bool(*value),
                 (ParamKind::Text, AnimationKeyValue::Text(text)) => ParamValue::Text(text.clone()),
                 (ParamKind::Choice(options), AnimationKeyValue::Text(option)) => {
@@ -2577,5 +2595,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keyframe_preset_morphs_shape_path_points_and_validates_curves() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-curve");
+        s.animation_presets.set_dir(dir.path());
+        let shape = ClipId(
+            s.execute("graphics.newShape", json!({"shape": "path", "position": [500, 500], "points": [[-100.0, -50.0], [100.0, -50.0], [0.0, 80.0]]})).unwrap()
+                ["clip"]
+                .as_u64()
+                .unwrap(),
+        );
+        let saved = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({
+                    "name": "Morph Path",
+                    "tracks": [{"parameter": "points", "easing": "linear", "keys": [
+                        {"time": 0.0, "value": [[-100.0, -50.0], [100.0, -50.0], [0.0, 80.0]]},
+                        {"time": 0.5, "value": [[-50.0, -100.0], [50.0, -100.0], [0.0, 100.0]]}
+                    ]}]
+                }),
+            )
+            .unwrap();
+        assert_eq!(saved["preset"]["textOnly"], json!(false));
+        assert_eq!(saved["preset"]["parameters"], json!(["points"]));
+        assert_eq!(saved["preset"]["tracks"][0]["keys"][1]["value"], json!([[-50.0, -100.0], [50.0, -100.0], [0.0, 100.0]]));
+        let applied = s.execute("graphics.animation.apply", json!({"clip": shape.0, "preset": "Morph Path", "duration": 1.0})).unwrap();
+        assert_eq!(applied["properties"]["points"], json!(2));
+        let morphed = layer(&s, shape, 0);
+        let points = &morphed.params["points"];
+        assert_eq!(points.keyframes.len(), 2);
+        assert!(points.keyframes.iter().all(|key| key.interp == Interpolation::Linear), "curve keys interpolate");
+        let span = points.keyframes[1].time - points.keyframes[0].time;
+        let mid = points.keyframes[0].time + Tick(span.0 / 2);
+        let ParamValue::Curve(curve) = points.value_at(mid) else { panic!("curve at midpoint") };
+        assert_eq!(curve.len(), 3);
+        assert!((curve[0][0] + 75.0).abs() < 1e-3 && (curve[0][1] + 75.0).abs() < 1e-3, "{curve:?}");
+        assert!((curve[1][0] - 75.0).abs() < 1e-3 && (curve[1][1] + 75.0).abs() < 1e-3, "{curve:?}");
+        assert!((curve[2][0] - 0.0).abs() < 1e-3 && (curve[2][1] - 90.0).abs() < 1e-3, "{curve:?}");
+        // Different point counts hold the earlier curve instead of interpolating across vertices.
+        let held = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Reshape", "tracks": [{"parameter": "points", "easing": "linear", "keys": [
+                    {"time": 0.0, "value": [[-10.0, -10.0], [10.0, -10.0], [0.0, 10.0]]},
+                    {"time": 1.0, "value": [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]}
+                ]}]}),
+            )
+            .unwrap();
+        assert_eq!(held["preset"]["keyframed"], json!(true));
+        s.execute("graphics.animation.apply", json!({"clip": shape.0, "preset": "Reshape"})).unwrap();
+        let points = layer(&s, shape, 0).params["points"].clone();
+        let span = points.keyframes[1].time - points.keyframes[0].time;
+        assert_eq!(points.value_at(points.keyframes[0].time + Tick(span.0 / 2)), points.keyframes[0].value);
+        // Invalid curve tracks are refused without changing the library.
+        let before = s.animation_presets.all().len();
+        let too_many: Vec<[f64; 2]> = (0..65).map(|i| [f64::from(i), f64::from(i)]).collect();
+        let invalid = [
+            json!({"parameter": "points", "keys": [{"time": 0.0, "value": [[0.0, 0.0], [1.0, 0.0]]}, {"time": 1.0, "value": [[0.0, 0.0], [1.0, 0.0], [2.0, 2.0]]}]}),
+            json!({"parameter": "points", "keys": [{"time": 0.0, "value": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}, {"time": 1.0, "value": too_many}]}),
+            json!({"parameter": "opacity", "keys": [{"time": 0.0, "value": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}, {"time": 1.0, "value": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}]}),
+        ];
+        for track in invalid {
+            assert!(s.execute("graphics.animation.savePreset", json!({"name": "Bad Curve", "tracks": [track]})).is_err());
+        }
+        assert_eq!(s.animation_presets.all().len(), before);
+        let text = text_clip(&mut s, "No Points");
+        let wrong = s.execute("graphics.animation.apply", json!({"clip": text.0, "preset": "Morph Path"})).unwrap_err();
+        assert!(wrong.to_string().contains("points"), "{wrong}");
     }
 }

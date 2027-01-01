@@ -425,14 +425,18 @@ like the built-in it is based on and parameters can override duration, delay, di
 for one apply. A **keyframe** preset carries free tracks: `tracks` is a list of up to 16 tracks
 `{parameter, easing?, keys: [{time, value, easing?}]}` with 2–64 keys per track. `time` is in seconds from
 the start of the preset (within its duration); `value` is a number for scalar/angle parameters, `[x, y]`
-for points (`position`, `anchor`, shape `size`), `[r, g, b, a]` in 0–1 for colours, a string for
+for points (`position`, `anchor`, shape `size`), `[[x, y], …]` for a curve (3–64 points: shape `points`),
+`[r, g, b, a]` in 0–1 for colours, a string for
 Source Text (`text`) or a choice option name (`glyph_anim`, `fill_kind`, `align`, shape `shape`, …,
 matched case-insensitively and stored in canonical form) or `true`/`false` for boolean parameters
 (`underline`, `stroke`, `shadow`, `logical`…), matching the target layer parameter's type and
 allowed range; Source Text strings are limited to 10,000 characters. Parameter ids are the
 animatable text or shape layer parameters (`text`, `opacity`, `scale`, `rotation`, `position`,
 `anchor`, `blur`, `reveal`, `shadow_*`, `gradient_*`, `tracking`, `glyph_anim`, `glyph_progress`,
-`underline`, `fill_kind`, `size`, …; text `size` is the font size, shape `size` is a point). Each track has an optional `easing` (`linear`, `easeIn`, `easeOut`,
+`underline`, `fill_kind`, `size`, `points`, …; text `size` is the font size, shape `size` is a point, shape
+`points` are the Path vertices). Curve values interpolate point by point when both keys have the same
+number of points (morphing shape Path Points); keys with different point counts hold the earlier curve.
+Each track has an optional `easing` (`linear`, `easeIn`, `easeOut`,
 `easeInOut`) applied to its keys; a preset-level `easing` is the fallback, and an explicit
 `easing` on `apply` overrides every track's curve (including per-key curves) for that
 application. A keyframe can carry its own `easing` (`linear`, `easeIn`, `easeOut`, `easeInOut` or
@@ -450,7 +454,8 @@ or has a different type on the target layer is refused with the parameter named.
 and `textOnly` in `list` tell which tracks a keyframe preset writes and whether any of them is
 unavailable on shape layers.
 
-Both forms appear after the built-in presets in **Properties ▸ Text Animation**; selecting one
+Both forms appear after the built-in presets in **Properties ▸ Text Animation** on text layers (and as
+**Layer Animation** on shape layers, where text-only built-in presets are hidden); selecting one
 loads its values, **Save Preset** stores a based preset under a name (main **Save Preset** is
 disabled for a keyframe preset), **Load into Builder** loads a keyframe preset's tracks, timing,
 placement, delay and name into the builder so editing and saving updates that same preset (same
@@ -459,7 +464,8 @@ under Text Animation builds keyframe presets: choose a parameter, its track curv
 (`start`/`end`), set the preset duration (`0` = end of the last keyframe), add/edit/remove keys
 (time, value and optional curve fields for the parameter's type; Source Text uses a text field,
 boolean parameters an On/Off select and choice parameters an option select, all hold-only with no
-curve field), add the track, repeat for
+curve field; curve parameters such as shape **Path Points** show one X/Y pair per control point
+with **Remove** (disabled below 3 points) and **Add Point** (up to 64 points) buttons), add the track, repeat for
 further tracks (each stored track has **Edit Track** and **Remove** buttons), type a preset name
 above and click **Save Keyframe Preset**. Preset names are 1–100 characters, at most
 100 presets are stored, persisted in `text-animation-presets.json` (format
@@ -469,7 +475,9 @@ corrupt preset file is ignored and reported rather than blocking startup.
 
 Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear|presetName|savePreset|deletePreset`;
 keyframe builder: `graphics.section.TextAnimationBuilder`,
-`graphics.animation.builder.parameter|easing|placement|duration|addKey|addTrack|editTrack.<i>|removeTrack.<i>|keyTime.<i>|keyValue.<i>[.x|.y|.r|.g|.b|.a]|keyCurve.<i>|removeKey.<i>|loadPreset|savePreset`.
+`graphics.animation.builder.parameter|easing|placement|duration|addKey|addTrack|editTrack.<i>|removeTrack.<i>|keyTime.<i>|keyValue.<i>[.x|.y|.r|.g|.b|.a]|keyCurve.<i>|removeKey.<i>|loadPreset|savePreset`;
+curve keys add `graphics.animation.builder.keyValue.<i>.point.<j>.x|.y`, `.point.<j>.remove` and
+`.addPoint`.
 `keyValue.<i>` is a text field for Source Text, an On/Off select for boolean parameters and an
 option select for choice parameters. The custom UI state is
 `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name|animation_builder_parameter|animation_builder_easing|animation_builder_placement|animation_builder_duration|animation_builder_keys|animation_builder_tracks`.
@@ -495,6 +503,7 @@ media layers inside graphics. Presets can be saved and updated on a placed graph
 Properties, but there is no preset-delete control or template-wide preset editor for all future
 placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animation
 presets apply keyframes on the layer parameters (per-glyph presets animate Glyph Progress); there
-is no separate animation track, the keyframe builder animates existing layer parameters (not
-arbitrary mask paths, curves or Source Text text keys), and per-glyph opacity or colour animation
-beyond Source Text and character styles is not implemented yet.
+is no separate animation track, the keyframe builder animates existing layer parameters (shape
+Path Points and their curve lists are supported, but arbitrary mask paths and Source Text text
+keys are still hold-only), and per-glyph opacity or colour animation beyond Source Text and
+character styles is not implemented yet.
