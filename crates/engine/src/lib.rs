@@ -190,6 +190,14 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+/// How a project is saved: to its own file, by Save or Save As, or to a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Save,
+    SaveAs,
+    Copy,
+}
+
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
@@ -203,6 +211,12 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// [`Services::write_file`] for a project file, with how it is saved. A host that stores the
+    /// project itself can't tell by the path: in a browser Save As asks for no name, and the project
+    /// can be closed as soon as it is saved.
+    fn write_project(&self, path: &str, data: &[u8], _kind: SaveKind) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
     /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
     /// too large to build in memory first. The default collects them and calls `write_file`
     /// (hosts without a filesystem keep the file in memory anyway); `fill` failing writes nothing.
@@ -238,6 +252,11 @@ pub trait Services: Send + Sync {
     /// The default is for hosts that have no folders.
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
+    }
+    /// [`Services::write_file_new_in_folder`] for the file a new project starts in: the project's own, as the
+    /// one Save As writes ([`Services::write_project`]).
+    fn write_new_project(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new_in_folder(path, data)
     }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.

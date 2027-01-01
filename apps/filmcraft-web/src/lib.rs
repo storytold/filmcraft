@@ -122,8 +122,8 @@ impl eframe::App for WebApp {
         let actions = ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
             // An action may open another project, under the same file name even: what was saved
-            // before it goes out first, while the saved bytes and the project's path are still there.
-            self.saves.flush(ctx, &self.app.session);
+            // before it goes out first, while the host's document is still the one it was saved for.
+            self.saves.flush(ctx);
             f(self, ctx);
         }
         self.app.logic_inner(ctx);
@@ -138,7 +138,7 @@ impl eframe::App for WebApp {
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.
-        self.saves.flush(ctx, &self.app.session);
+        self.saves.flush(ctx);
         if let Some(host) = &self.host {
             host.sync(&self.app.session);
         }
@@ -249,7 +249,8 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
             web_options,
             Box::new(move |cc| {
                 let wake = cc.egui_ctx.clone();
-                let files = craft::platform::browser_files::BrowserFiles::new(move || wake.request_repaint()).page_saves(craft::web_host::files::page_save);
+                let files =
+                    craft::platform::browser_files::BrowserFiles::new(move || wake.request_repaint()).page_saves_for(craft::web_host::files::page_save_for);
                 let pass = cc.egui_ctx.clone();
                 let copy = cc.egui_ctx.clone();
                 let clipboard = craft::platform::clipboard::EventClipboard::new(
@@ -273,9 +274,9 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                 let ctx = cc.egui_ctx.clone();
                 let data_wake = ctx.clone();
                 fs::set_on_data(move || data_wake.request_repaint());
-                // Host mode: written files (saved projects, exports, …) are handed to the host
-                // instead of downloading, and it opens the files it sends. Otherwise the app
-                // offers what it writes as a browser download.
+                // Host mode: written files (saved projects, and exports when the host takes them) are
+                // handed to the host instead of downloading, and it opens the files it sends.
+                // Otherwise the app offers what it writes as a browser download.
                 let saves = host_for_app.as_ref().map(host::Bridge::saves).unwrap_or_default();
                 saves.install();
                 if let Some(bridge) = &host_for_app {
