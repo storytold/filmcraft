@@ -1091,11 +1091,12 @@ mod tests {
     #[test]
     fn bevel_alpha_draws_over_alpha_just_below_zero() {
         let mut img = Image::new(8, 8);
-        img.px[0..4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+        img.px[0..4].copy_from_slice(&[0.5, 0.5, 0.5, 1.0]);
         img.px[4..8].copy_from_slice(&[0.0, 0.0, 0.0, -8e-8]);
         let e = find_effect("bevel_alpha").unwrap().instance();
         apply(&mut img, &e, &cx());
         assert!(img.px.iter().all(|v| v.is_finite()));
+        assert_ne!(img.get(0, 0)[0], 0.5, "the visible pixel is bevelled");
         assert_eq!(img.get(1, 0)[0], 0.0, "nothing is lit where nothing is visible");
     }
 
