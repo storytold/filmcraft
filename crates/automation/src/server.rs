@@ -708,7 +708,9 @@ impl FilmcraftMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
+const COMMAND_GUIDANCE: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
+const WINDOW_GUIDANCE: &str = "`render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it.";
+const BRIDGE_GUIDANCE: &str = "Use tools/list to discover the operations served by this FilmCraft bridge.";
 
 /// Resources: the project (as `doc_inspect`) and the command catalog (as `command_list`).
 const DOCUMENT_URI: &str = "filmcraft://document";
@@ -727,8 +729,11 @@ impl ServerHandler for FilmcraftMcp {
         rmcp::model::ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(rmcp::model::Implementation::new("filmcraft", env!("CARGO_PKG_VERSION")))
             .with_instructions(match &*self.backend {
-                Backend::Bridge(b) if b.methods.is_some() => "Use tools/list to discover the operations served by this FilmCraft bridge.".to_string(),
-                _ => INSTRUCTIONS.to_string(),
+                Backend::Bridge(b) if b.methods.as_ref().is_some_and(|methods| methods.contains("engine.execute")) => {
+                    format!("{COMMAND_GUIDANCE} {BRIDGE_GUIDANCE}")
+                }
+                Backend::Bridge(b) if b.methods.is_some() => BRIDGE_GUIDANCE.to_string(),
+                _ => format!("{COMMAND_GUIDANCE} {WINDOW_GUIDANCE}"),
             })
     }
 
