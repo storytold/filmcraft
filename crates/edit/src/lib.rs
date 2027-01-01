@@ -253,13 +253,22 @@ fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     }
 }
 
-/// The two clips of a transition between clips as (first clip's start, cut, second clip's end),
-/// while they still overlap the cut's span.
+/// Extent of both sides of a cut, including contiguous through edits (#6933). Use the
+/// same limits when fitting a transition after a ripple and when resizing it. Basing
+/// them on the current duration would lose room each time the user shortens it.
 fn clips_span(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
-    match (tr.from.and_then(|c| track.item(c)), tr.to.and_then(|c| track.item(c))) {
-        (Some(f), Some(t)) if f.start < t.end() => Some((f.start, t.start, t.end())),
-        _ => None,
+    let (from, to) = (tr.from?, tr.to?);
+    let mut left = track.items.iter().position(|it| it.id == from)?;
+    let mut right = track.items.iter().position(|it| it.id == to)?;
+    let cut = track.items[right].start;
+    while left > 0 && through::is_through_edit(&track.items[left - 1], &track.items[left]) {
+        left -= 1;
     }
+    while right + 1 < track.items.len() && through::is_through_edit(&track.items[right], &track.items[right + 1]) {
+        right += 1;
+    }
+    let (lo, hi) = (track.items[left].start, track.items[right].end());
+    (lo < hi).then_some((lo, cut, hi))
 }
 
 /// Move a transition that reaches past its two clips (`span`, from [`clips_span`]) back inside

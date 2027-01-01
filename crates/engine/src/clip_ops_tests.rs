@@ -1959,6 +1959,10 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
         s.execute("sequence.setTransition", json!({"transition": id, "frames": 20})).unwrap();
         let resized = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
         assert_eq!((resized.start, resized.end()), (rate.tick_of(50), rate.tick_of(70)));
+        s.execute("sequence.setTransition", json!({"transition": id, "frames": 24})).unwrap();
+        let restored = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
+        assert_eq!((restored.start, restored.end()), (rate.tick_of(48), rate.tick_of(72)));
+        s.execute("edit.undo", json!({})).unwrap(); // regrow
         s.execute("edit.undo", json!({})).unwrap(); // resize
         s.execute("edit.undo", json!({})).unwrap(); // razor
         assert_eq!(v1(&s).len(), 2);

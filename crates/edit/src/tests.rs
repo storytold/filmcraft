@@ -146,6 +146,7 @@ fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
         let track = fx.a(0);
         let a = fx.put(track, 0, 10, 5);
         let b = fx.put(track, 10, 10, 5);
+        let c = fx.put(track, 20, 10, 5);
         let mut expected = Transition {
             id: TransitionId(1),
             effect: filmcraft_project::find_effect("constant_power").unwrap().instance(),
@@ -166,10 +167,12 @@ fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
         }
         let t = fx.seq.track_mut(track).unwrap();
         remove_orphan_transitions(t);
+        assert_eq!(t.transitions.as_slice(), std::slice::from_ref(&expected));
+        // A ripple trim at a later edit point must not push this crossfade off-centre.
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut Fx::ctx(&mut next)).unwrap();
+        let t = fx.seq.track_mut(track).unwrap();
         assert_eq!(t.transitions, [expected]);
-        let tr = &t.transitions[0];
-        let (lo, _, hi) = transitions::bounds(t, tr).unwrap();
-        assert_eq!(if cut < 10 { lo } else { hi }, if cut < 10 { f(8) } else { f(12) });
+        assert_eq!(transitions::bounds(t, &t.transitions[0]), Some((f(0), f(10), f(20))));
         // A different shot beside the split cannot supply the old handles.
         t.items[if cut < 10 { 0 } else { 2 }].item = ItemId(99);
         let (lo, _, hi) = transitions::bounds(t, &t.transitions[0]).unwrap();

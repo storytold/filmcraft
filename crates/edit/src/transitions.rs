@@ -54,46 +54,18 @@ impl Alignment {
     }
 }
 
-/// Where a transition may be: `(earliest start, cut, latest end)`. Between two clips that is the
-/// outgoing clip's start, the cut and the incoming clip's end; for a fade to or from nothing the cut
-/// is its clip's edge. A transition already spanning a through edit keeps that much room
-/// while the pieces still play as one. `None` when its clips are gone.
+/// Where a transition may be: `(earliest start, cut, latest end)`. Through edits
+/// remain usable on either side. A fade to or from nothing stays on its clip edge.
+/// Returns `None` when a referenced clip is gone.
 pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
     if let Some(span) = track.multicam_fade_span(tr) {
         let cut = if tr.to.is_some() { span.start } else { span.end() };
         return Some((span.start, cut, span.end()));
     }
-    let from = tr.from.and_then(|c| track.item(c));
-    let to = tr.to.and_then(|c| track.item(c));
-    match (from, to) {
-        (Some(f), Some(t)) => {
-            // A razor can leave either end of the transition on another piece (#6933).
-            // Permit a shorter span there, but never borrow space across a gap or a new shot.
-            let (mut left, mut right) = (f, t);
-            if tr.start < left.start {
-                for pair in track.items.windows(2).rev() {
-                    if pair[1].id == left.id && crate::through::is_through_edit(&pair[0], left) {
-                        left = &pair[0];
-                        if left.start <= tr.start {
-                            break;
-                        }
-                    }
-                }
-            }
-            if tr.end() > right.end() {
-                for pair in track.items.windows(2) {
-                    if pair[0].id == right.id && crate::through::is_through_edit(right, &pair[1]) {
-                        right = &pair[1];
-                        if right.end() >= tr.end() {
-                            break;
-                        }
-                    }
-                }
-            }
-            Some((left.start.max(f.start.min(tr.start)), t.start, right.end().min(t.end().max(tr.end()))))
-        }
-        (None, Some(t)) => Some((t.start, t.start, t.end())),
-        (Some(f), None) => Some((f.start, f.end(), f.end())),
+    match (tr.from, tr.to) {
+        (Some(_), Some(_)) => crate::clips_span(track, tr),
+        (None, Some(id)) => track.item(id).map(|t| (t.start, t.start, t.end())),
+        (Some(id), None) => track.item(id).map(|f| (f.start, f.end(), f.end())),
         (None, None) => None,
     }
 }
