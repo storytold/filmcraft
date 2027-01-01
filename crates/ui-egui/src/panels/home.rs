@@ -50,10 +50,10 @@ const SIDEBAR_CONTROLS: f32 = 9.0;
 const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Controls(SIDEBAR_CONTROLS), ColumnWidth::fill(1.0)];
 
 /// The sidebar beside the page: New Project and Open Project… at its top. Returns the starting point pressed (its
-/// command) and Open Project…'s id. The community links at its foot are drawn after the page (`community`), so Tab
-/// reaches the page before them.
-fn sidebar(ui: &mut egui::Ui) -> (Option<&'static str>, Option<egui::Id>) {
-    let (mut start, mut open_id) = (None, None);
+/// command), Open Project…'s id and the bottom of the buttons. The community links at its foot are drawn after the
+/// page (`community`), so Tab reaches the page before them.
+fn sidebar(ui: &mut egui::Ui) -> (Option<&'static str>, Option<egui::Id>, f32) {
+    let (mut start, mut open_id, mut bottom) = (None, None, ui.min_rect().top());
     Stack::new()
         .fill()
         .pad(Pad::Roomy)
@@ -66,6 +66,7 @@ fn sidebar(ui: &mut egui::Ui) -> (Option<&'static str>, Option<egui::Id>) {
                 let button =
                     Button::new(title).icon(IconSpec::svg(IconId::new(icon))).variant(variant).sizing(Sizing::FillWidth).automation_key(format!("home.{cmd}"));
                 let shown = button.show(ui);
+                bottom = bottom.max(shown.response.rect.bottom());
                 if cmd == OPEN {
                     open_id = Some(shown.response.id);
                 }
@@ -74,17 +75,21 @@ fn sidebar(ui: &mut egui::Ui) -> (Option<&'static str>, Option<egui::Id>) {
                 }
             }
         });
-    (start, open_id)
+    (start, open_id, bottom)
 }
 
 /// The community links at the foot of the sidebar, whose rect is `side`: the wordmark, "Community" and the links,
 /// drawn after the page so Tab reaches them last. Their height is kept from the pass before, to stand them on the
-/// sidebar's foot. Returns the link clicked.
-fn community(ui: &mut egui::Ui, side: egui::Rect, wordmark: &'static [u8]) -> Option<&'static str> {
+/// sidebar's foot. They never reach up over the buttons, which end at `buttons`: a window too short for both leaves
+/// them out, and the Help menu still has them. Returns the link clicked.
+fn community(ui: &mut egui::Ui, side: egui::Rect, buttons: f32, wordmark: &'static [u8]) -> Option<&'static str> {
     let height_id = egui::Id::unique("home.community.height");
     let pad = Env::of(ui).tokens.space.pad.roomy;
     let height: f32 = ui.ctx().data(|d| d.get_temp(height_id)).unwrap_or(0.0);
-    let top = (side.bottom() - pad - height).max(side.top());
+    let top = side.bottom() - pad - height;
+    if top < buttons + pad {
+        return None;
+    }
     let rect = egui::Rect::from_min_max(egui::pos2(side.left() + pad, top), egui::pos2(side.right() - pad, side.bottom() - pad));
     let mut link = None;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -321,9 +326,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let whole = ui.available_rect_before_wrap();
     paint_surround(ui.painter(), CheckerArea::Rect(whole, egui::CornerRadius::ZERO), &look);
     let mut sidebar_rect = None;
+    let mut buttons_bottom = 0.0;
     Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
         let side = ui.available_rect_before_wrap();
-        let (start, open_id) = sidebar(ui);
+        let (start, open_id, bottom) = sidebar(ui);
+        buttons_bottom = bottom;
         card_action = card_action.or(start);
         // A rule down the sidebar's end edge sets it apart from the page.
         let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
@@ -426,7 +433,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         });
     });
     if let Some(side) = sidebar_rect {
-        link_action = community(ui, side, svg);
+        link_action = community(ui, side, buttons_bottom, svg);
     }
     if close_action {
         close(app, &ctx);

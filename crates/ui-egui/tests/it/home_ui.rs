@@ -651,3 +651,30 @@ fn tab_goes_from_the_sidebar_buttons_to_the_page_before_the_community_links() {
     let first_link = order.iter().position(|(_, on_link)| on_link.is_some()).expect("Tab reaches the community links");
     assert!(demo < first_link, "the Demo card ({demo}) comes before the first community link ({first_link}): {order:?}");
 }
+
+/// In a window too short for the sidebar's buttons and the community links together, the links never cover New Project
+/// or Open Project…, which stay whole and clickable; in a tall one the links stand under them.
+#[test]
+fn the_community_links_never_cover_the_sidebar_buttons() {
+    for height in [200.0, 360.0, 900.0] {
+        let mut d = Driver::open(demo_session(), with_snapshots(builder().with_size(egui::vec2(1280.0, height))));
+        d.home();
+        d.frames(3);
+        let buttons: Vec<[f64; 4]> = ["home.file.newProject", "home.file.open"]
+            .iter()
+            .map(|id| crate::support::rect_of(&d.find_element(id).unwrap_or_else(|| panic!("{id} at height {height}"))))
+            .collect();
+        let bottom = buttons.iter().map(|r| r[1] + r[3]).fold(f64::MIN, f64::max);
+        for link in ["home.link.discord", "home.link.website", "home.link.appPage", "home.link.github"] {
+            if let Some(element) = d.find_element(link) {
+                let r = crate::support::rect_of(&element);
+                assert!(r[1] >= bottom, "at height {height} {link} {r:?} stands under the buttons, which end at {bottom}");
+            } else {
+                assert!(height < 900.0, "a tall window shows {link}");
+            }
+        }
+        d.click("home.file.newProject");
+        d.frames(3);
+        assert!(d.app().project_open(), "at height {height} New Project still opens a project");
+    }
+}
