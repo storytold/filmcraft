@@ -141,12 +141,16 @@ impl FxEnv for ItemEnv<'_> {
                 (resize(base, self.layer_size.0, self.layer_size.1), crate::source_size(self.project, self.item.item).unwrap_or((1, 1)))
             }
         };
+        let ss = &self.seq.settings;
+        let time = |display| format_time(t2, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
+        // an adjustment layer's burn-in shows the time of the frame it is on
+        let own = self.below.map(|_| time(TimeDisplay::Timecode));
         let cx = FxCtx {
             t: self.item.effect_time_at(t2),
             px_scale: (img.w as f32 / src.0.max(1) as f32).min(crate::MAX_EFFECT_PX_SCALE),
             mask_scale: img.w as f32 / src.0.max(1) as f32,
             seconds: (t2 - self.item.start).seconds(),
-            timecode: self.tc,
+            timecode: own.as_deref().unwrap_or(self.tc),
             clip_name: &self.item.name,
             project: Some(self.project),
             env: None,
@@ -158,7 +162,10 @@ impl FxEnv for ItemEnv<'_> {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                match film_time_format(e).filter(|_| self.below.is_some()) {
+                    Some(display) => crate::mask::apply_effect(&mut img, e, &FxCtx { timecode: &time(display), ..cx }),
+                    None => crate::mask::apply_effect(&mut img, e, &cx),
+                }
             }
         }
         Some(img)

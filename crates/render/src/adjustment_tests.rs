@@ -740,3 +740,20 @@ fn a_nested_layer_holds_the_same_pictures_and_the_gpu_plan_agrees() {
     place(&mut s.p, s.seq, 0, inside);
     assert!(max_diff(&shot(&s, 3), &inner) < 1e-4);
 }
+
+#[test]
+fn a_held_picture_has_the_burned_in_time_of_its_own_frame() {
+    // Timecode, and Frames, which is formatted apart
+    for format in [0, 3] {
+        let mut s = scene(2);
+        let black = matte(&mut s.p, &mut s.map, [0.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, black);
+        let adj = adjustment(&mut s.p, s.seq, 1);
+        fx(&mut s, adj, "metadata_burnin");
+        set(&mut s, adj, "metadata_burnin", "time_format", ParamValue::Choice(format));
+        let plain = [2, 3].map(|f| shot(&s, f));
+        assert!(max_diff(&plain[0], &plain[1]) > 0.1, "format {format}: the burn-in counts");
+        fx(&mut s, adj, "posterize_time");
+        assert!(max_diff(&shot(&s, 3), &plain[0]) < 1e-6, "format {format}");
+    }
+}

@@ -331,14 +331,42 @@ fn a_layer_showing_other_frames_depends_on_the_clips_at_those_frames() {
         let r = FrameRate::FPS_24;
         let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) }, None);
         let adj = place(&mut p, seq, 1, a, 0, 96);
-        let above = place(&mut p, seq, 2, ocean, 0, 48);
         let plain = by_frame(&video_segments(&p, seq), 60);
         add_fx(&mut p, seq, adj, id);
         let first = by_frame(&video_segments(&p, seq), 60);
         assert_ne!(first, plain);
-        add_fx(&mut p, seq, above, "invert");
-        assert_eq!(by_frame(&video_segments(&p, seq), 60), first, "{id}: an earlier clip above the layer doesn't show");
         add_fx(&mut p, seq, before, "invert");
         assert_eq!(by_frame(&video_segments(&p, seq), 60) != first, id != "invert", "{id}: an earlier clip under the layer");
     }
+}
+
+/// The project of the tests below: a clip, then another, under a layer with Echo.
+fn echo_layer(start: i64) -> (Project, ItemId, ClipId, ClipId) {
+    let (mut p, matte, ocean, seq) = setup();
+    let first = place(&mut p, seq, 0, ocean, start, 48);
+    place(&mut p, seq, 0, matte, start + 48, 48);
+    let r = FrameRate::FPS_24;
+    let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) }, None);
+    let adj = place(&mut p, seq, 1, a, start, 96);
+    add_fx(&mut p, seq, adj, "echo");
+    let other = place(&mut p, seq, 2, matte, start, 48);
+    (p, seq, first, other)
+}
+
+#[test]
+fn an_echo_near_the_start_of_the_sequence_depends_on_where_it_is() {
+    // no frame comes before the sequence, while a gap before the clip is an empty one
+    let (p, seq, ..) = echo_layer(0);
+    let (q, seq2, ..) = echo_layer(24);
+    assert_ne!(by_frame(&video_segments(&p, seq), 0), by_frame(&video_segments(&q, seq2), 24));
+}
+
+#[test]
+fn an_echo_depends_on_a_matte_on_a_track_that_is_off() {
+    let (mut p, seq, first, other) = echo_layer(0);
+    add_fx(&mut p, seq, first, "track_matte");
+    p.sequence_mut(seq).unwrap().video_tracks[2].enabled = false;
+    let before = by_frame(&video_segments(&p, seq), 60);
+    add_fx(&mut p, seq, other, "invert");
+    assert_ne!(by_frame(&video_segments(&p, seq), 60), before);
 }

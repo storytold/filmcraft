@@ -19,8 +19,9 @@
 //! Because positions are relative, a ripple edit that moves a segment along the timeline keeps
 //! its hash (and its preview); only the segments whose content changed get a new hash. Effects
 //! that print absolute sequence time (the Timecode effect) also hash the absolute start frame.
-//! An adjustment layer with Posterize Time or Echo shows the tracks under it at other times, so its
-//! segments hash everything on those tracks.
+//! An adjustment layer with Posterize Time or Echo shows the tracks under it at other times, and those
+//! may read any track (a matte, also on a track that is off). Its segments hash every video track, and
+//! the absolute start frame, as no frame comes before the sequence.
 //! The hash is computed from the serde JSON form of those values, so it is stable across
 //! save/load and across processes.
 //!
@@ -194,12 +195,12 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                 }
             }
         }
-        if let Some(top) = other_frames_below(project, &layers) {
-            for (ti, tr) in seq.video_tracks.iter().enumerate().take(top).filter(|(_, tr)| tr.enabled) {
-                h.json(&("below", ti, tr.items.len()));
+        if shows_other_frames(project, &layers) {
+            absolute = true;
+            for (ti, tr) in seq.video_tracks.iter().enumerate() {
+                h.json(&("other frames", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
                     hash_item(&mut h, project, it, t, TrackKind::Video, 0);
-                    absolute |= prints_time(it);
                 }
                 for x in &tr.transitions {
                     let mut xc = x.clone();
@@ -320,20 +321,16 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     out
 }
 
-/// The highest track with an adjustment layer among `layers` that shows other frames of the tracks
-/// under it.
-fn other_frames_below(project: &Project, layers: &[Layer]) -> Option<usize> {
+/// Whether an adjustment layer among `layers` shows other frames of the tracks under it.
+fn shows_other_frames(project: &Project, layers: &[Layer]) -> bool {
     let shows = |it: &TrackItem| {
         project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }))
             && it.effects.iter().any(|e| e.enabled && crate::vfx::shows_other_frames(&e.effect))
     };
-    layers
-        .iter()
-        .filter_map(|l| match l {
-            Layer::Item(ti, it) => shows(it).then_some(*ti),
-            Layer::Transition(ti, _, a, b) => [a, b].into_iter().flatten().any(|i| shows(i)).then_some(*ti),
-        })
-        .max()
+    layers.iter().any(|l| match l {
+        Layer::Item(_, it) => shows(it),
+        Layer::Transition(_, _, a, b) => [a, b].into_iter().flatten().any(|i| shows(i)),
+    })
 }
 
 fn prints_time(it: &TrackItem) -> bool {
