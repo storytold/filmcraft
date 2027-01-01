@@ -304,6 +304,30 @@ fn tracking_follows_known_motion_forward_and_backward() {
 }
 
 #[test]
+fn a_lost_mask_reports_why_tracking_stopped_once() {
+    let (mut s, _) = tracking_session();
+    // A two-pixel mask cannot hold three features spaced five pixels apart.
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [80, 80], "size": [2, 2]})).unwrap();
+    let r = s.execute("masks.track", json!({"frames": 1, "wait": true})).unwrap();
+    let why = r["status"]["result"]["error"].as_str().unwrap();
+    assert!(why.contains("not enough detail"), "{why}");
+    s.poll_persistence();
+    s.poll_persistence();
+    let errors: Vec<_> = s
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            crate::Event::Toast { message, error: true } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(why), "{errors:?}");
+    let progress = &s.jobs.last().unwrap().progress;
+    assert_eq!(progress.error.lock().unwrap().as_deref(), Some(why));
+}
+
+#[test]
 fn tracking_runs_in_the_background_and_can_be_cancelled() {
     let (mut s, _) = tracking_session();
     let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
@@ -324,6 +348,7 @@ fn tracking_runs_in_the_background_and_can_be_cancelled() {
     assert_eq!(j["finished"], true);
     let n = s.execute("masks.list", json!({})).unwrap()["masks"][0]["pathKeyframes"].as_array().unwrap().len();
     assert!(n < 48, "stopped early ({n} keyframes)");
+    assert!(!s.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { error: true, .. })), "a stop is not a tracking failure");
     assert!(s.execute("masks.track", json!({"direction": "backward"})).is_err(), "nothing before the first frame");
 }
 
