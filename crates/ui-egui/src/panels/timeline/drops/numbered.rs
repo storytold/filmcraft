@@ -50,9 +50,13 @@ impl DropRequest {
         }
     }
 
+    fn report_invalid(app: &mut FilmcraftApp) {
+        app.ui.status = tl!("The drop destination or import settings changed. Drop the file again.").into();
+    }
+
     fn apply(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, sequence: bool) {
         if !self.valid(app) {
-            app.ui.status = tl!("The drop destination or import settings changed. Drop the file again.").into();
+            Self::report_invalid(app);
             return;
         }
         let items = app.import_paths_as(ctx, std::mem::take(&mut self.paths), sequence, self.bin);
@@ -87,7 +91,8 @@ fn first_frame(path: &str, frame: &Numbered) -> Option<String> {
             continue;
         }
         let matches = if other.number < frame.number { other.number_of(name).is_some() } else { frame.number_of(sibling).is_some() };
-        if !matches || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        // follows links, as the importer does
+        if !matches || !entry.path().is_file() {
             continue;
         }
         another = true;
@@ -160,7 +165,8 @@ impl DropRequest {
         }
     }
 
-    /// Returns false while the worker or the user's answer is outstanding.
+    /// Returns false while the worker or the user's answer is outstanding. A question whose
+    /// drop is no longer valid is closed without waiting for the answer.
     fn advance(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         self.start_scan(ctx);
         let mut sequence = false;
@@ -171,7 +177,16 @@ impl DropRequest {
             if let Some(first) = first {
                 if let Some(id) = self.dialog {
                     let Some(result) = dialogs::host(ctx).with(|host| host.take_by_id::<StandardPrompt>(id)) else {
-                        return false;
+                        if self.valid(app) {
+                            return false;
+                        }
+                        dialogs::host(ctx).with(|host| {
+                            host.cancel_by_id(ctx, id);
+                            // the cancel files an answer nobody else takes
+                            host.take_by_id::<StandardPrompt>(id);
+                        });
+                        Self::report_invalid(app);
+                        return true;
                     };
                     match result {
                         DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed => {
@@ -190,7 +205,9 @@ impl DropRequest {
                         .button(PromptChoice::Cancel, tl!("Cancel"))
                         .automation_key("imageSequenceDrop")
                         .instance(("imageSequenceDrop", ctx.cumulative_pass_nr()));
-                    self.dialog = Some(dialogs::host(ctx).with(|host| host.open(prompt)));
+                    self.dialog = Some(dialogs::host(ctx).with(|host| host.open_in(ctx, prompt)));
+                    // the dialog host has already run in this pass
+                    ctx.request_repaint();
                     return false;
                 }
             }
@@ -210,18 +227,22 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let empty = matches!(front.destination, Destination::EmptyTimeline) && app.session.active_sequence().is_none();
         // apply takes the paths once. A mismatch keeps that completed import
         // at the head until the held placement is answered or cancelled.
-        if (front.paths.is_empty() || front.advance(app, ctx)) && !clip_mismatch::pending(ctx) {
-            queue.pop_front();
-            if empty && let Some(id) = app.session.state.active_sequence {
-                // Only this drop created the sequence. An external switch still
-                // fails validation, including after a later scan or dialog.
-                for later in &mut queue {
-                    if matches!(later.destination, Destination::EmptyTimeline) && Arc::ptr_eq(&later.project, &app.session.project_instance) {
-                        later.destination = Destination::Append(id);
+        if front.paths.is_empty() || front.advance(app, ctx) {
+            // The dialog host has already run in this pass: this draws a prompt that
+            // applying the drop opened, and moves on to the next drop.
+            ctx.request_repaint();
+            if !clip_mismatch::pending(ctx) {
+                queue.pop_front();
+                if empty && let Some(id) = app.session.state.active_sequence {
+                    // Only this drop created the sequence. An external switch still
+                    // fails validation, including after a later scan or dialog.
+                    for later in &mut queue {
+                        if matches!(later.destination, Destination::EmptyTimeline) && Arc::ptr_eq(&later.project, &app.session.project_instance) {
+                            later.destination = Destination::Append(id);
+                        }
                     }
                 }
             }
-            ctx.request_repaint();
         }
     }
     if !queue.is_empty() {
@@ -342,4 +363,29 @@ fn numbered_drop_queued_behind_a_clip_mismatch_waits_for_the_held_edit() {
         assert_eq!(clips.len(), if cancel { 1 } else { 2 });
         assert_eq!(app.session.project.item(clips.last().unwrap().item).unwrap().name, "later.png");
     }
+}
+
+#[test]
+fn numbered_drop_question_closes_when_its_project_is_replaced() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first0001.png");
+    image::RgbaImage::new(64, 36).save(&path).unwrap();
+    assert!(defer(&mut app, &ctx, &[path.to_string_lossy().to_string()], Destination::Bin));
+    // Supply a finished scan that found a sequence.
+    ctx.data_mut(|data| {
+        let head = data.get_temp_mut_or_default::<Queue>(queue_id()).front_mut().unwrap();
+        head.frame = None;
+        head.scan = Some(Arc::new(std::sync::OnceLock::from(head.paths.first().cloned())));
+    });
+    let asking = || dialogs::host(&ctx).with(|host| host.is_open::<StandardPrompt>());
+    poll(&mut app, &ctx);
+    assert!(asking());
+    app.session.project_instance = Arc::new(());
+    poll(&mut app, &ctx);
+    assert!(!asking());
+    assert!(ctx.data(|data| data.get_temp::<Queue>(queue_id()).is_none()));
+    assert!(!app.ui.status.is_empty());
 }
