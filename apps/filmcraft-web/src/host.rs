@@ -1,7 +1,8 @@
 //! Host modes: a page that runs FilmCraft (as an `<iframe>`, or in its own document) opens
-//! projects in it and stores what it saves instead of the browser downloading. The messages and
-//! the two transports are `craft-web-host`'s (storytold/craft-libs), the same contract as the
-//! other Craft apps' bridges, with the `filmcraft:` prefix. This module is FilmCraft's part of it.
+//! projects in it and stores what it saves instead of the browser downloading. The two transports
+//! and every message except `filmcraft:media-needed` (FilmCraft's own extension) are
+//! `craft-web-host`'s (storytold/craft-libs), the same contract as the other Craft apps' bridges,
+//! with the `filmcraft:` prefix. This module is FilmCraft's part of it.
 //!
 //! - `?host=parent` (an `<iframe>`, such as a Nextcloud app) talks to the same-origin parent over
 //!   `postMessage`; `data-host="page"` on the canvas (the page's own document) uses DOM
