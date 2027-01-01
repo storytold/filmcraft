@@ -95,17 +95,18 @@ pub fn validate_audio_buffer_shape(channels: usize, frames: usize) -> Result<()>
 }
 
 /// Number of source frames needed to resample `frames` output frames. Arithmetic is checked so
-/// corrupted rates cannot wrap into a small allocation.
+/// corrupted rates cannot wrap into a small allocation, and done in `u64`: a 32-bit `usize` (the
+/// browser, 32-bit Windows) holds the product for no more than 1.86 s of 48 kHz sound.
 pub fn resample_source_frames(frames: usize, source_rate: u32, output_rate: u32) -> Result<usize> {
     if output_rate == 0 {
         return Err(MediaError::Decode("zero requested audio sample rate".into()));
     }
-    let source = usize::try_from(source_rate).map_err(|_| MediaError::Decode("invalid source sample rate".into()))?;
-    let output = usize::try_from(output_rate).map_err(|_| MediaError::Decode("invalid output sample rate".into()))?;
-    frames
-        .checked_mul(source)
-        .and_then(|n| n.checked_add(output.saturating_sub(1)))
-        .map(|n| n / output)
+    let (source, output) = (u64::from(source_rate), u64::from(output_rate));
+    u64::try_from(frames)
+        .ok()
+        .and_then(|n| n.checked_mul(source))
+        .and_then(|n| n.checked_add(output - 1))
+        .and_then(|n| usize::try_from(n / output).ok())
         .ok_or_else(|| MediaError::Decode("resampled audio window overflows".into()))
 }
 
@@ -499,6 +500,20 @@ mod importable_tests {
         assert!(validate_audio_buffer_shape(MAX_AUDIO_CHANNELS as usize, MAX_AUDIO_BUFFER_BYTES / 4 / MAX_AUDIO_CHANNELS as usize).is_ok());
         assert!(validate_audio_buffer_shape(MAX_AUDIO_CHANNELS as usize, MAX_AUDIO_BUFFER_BYTES / 4 / MAX_AUDIO_CHANNELS as usize + 1).is_err());
         assert!(resample_source_frames(usize::MAX, MAX_AUDIO_SAMPLE_RATE, 1).is_err());
+    }
+
+    /// Reads that exports and Transcribe make. Their products fit a 64-bit `usize`, so only a run on
+    /// a 32-bit target notices when they are no longer counted in `u64`.
+    #[test]
+    fn source_frames_of_long_reads_are_counted_on_32_bit_targets() {
+        for (what, frames, source_rate, output_rate, expected) in [
+            ("a second of a 48 kHz clip at 187%", 89_762, 48_000, 48_000, 89_762),
+            ("a second of a 96 kHz clip", 96_000, 96_000, 96_000, 96_000),
+            ("the ten seconds an AAF or OMF export reads at a time", 480_000, 44_100, 48_000, 441_000),
+            ("a piece of a stereo recording for Transcribe", 2_796_202, 48_000, 16_000, 8_388_606),
+        ] {
+            assert_eq!(resample_source_frames(frames, source_rate, output_rate).ok(), Some(expected), "{what}");
+        }
     }
 
     /// A window decoded from any start gives the samples of the whole source, and cuts don't matter.

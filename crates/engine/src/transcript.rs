@@ -155,10 +155,6 @@ const AUDIO_CHUNK_SECONDS: i64 = 300;
 const MAX_AUDIO_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 
 fn audio_chunk_frames(rate: i64, source_rate: u32, channels: u32) -> Option<i64> {
-    audio_chunk_frames_with_usize_limit(rate, source_rate, channels, usize::MAX as u64)
-}
-
-fn audio_chunk_frames_with_usize_limit(rate: i64, source_rate: u32, channels: u32, usize_limit: u64) -> Option<i64> {
     if channels > filmcraft_media::MAX_AUDIO_CHANNELS {
         return None;
     }
@@ -175,9 +171,7 @@ fn audio_chunk_frames_with_usize_limit(rate: i64, source_rate: u32, channels: u3
     }
     let source_limited = (u128::from(source_frame_budget) * u128::from(rate) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
     let output_limited = i64::try_from(max_frames).unwrap_or(i64::MAX);
-    // resample_source_frames checks `frames * source_rate + output_rate - 1` in usize.
-    let arithmetic_limited = (u128::from(usize_limit).saturating_sub(u128::from(rate - 1)) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
-    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited).min(arithmetic_limited);
+    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited);
     while frames > 0 {
         let source_frames = filmcraft_media::resample_source_frames(frames as usize, source_rate, rate).ok()?.saturating_add(2);
         if u64::try_from(source_frames).ok()?.saturating_mul(bytes_per_frame) <= MAX_AUDIO_CHUNK_BYTES {
@@ -1853,10 +1847,7 @@ pub fn commands() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AudioSource, Basis, Channel, MAX_AUDIO_CHUNK_BYTES, RangeWork, TranscribeWork, audio_chunk_frames, audio_chunk_frames_with_usize_limit,
-        run_transcription,
-    };
+    use super::{AudioSource, Basis, Channel, MAX_AUDIO_CHUNK_BYTES, RangeWork, TranscribeWork, audio_chunk_frames, run_transcription};
     use crate::transcript_long::Mode;
     use filmcraft_media::MediaSource as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1883,13 +1874,6 @@ mod tests {
             let source_bytes = source_frames * channels.max(1) as usize * std::mem::size_of::<f32>();
             assert!(source_bytes <= MAX_AUDIO_CHUNK_BYTES as usize, "rate={source_rate}, channels={channels}, source window uses {source_bytes} bytes");
         }
-    }
-
-    #[test]
-    fn audio_chunks_keep_resampling_arithmetic_within_32_bit_usize() {
-        let frames = audio_chunk_frames_with_usize_limit(16_000, 48_000, 2, u64::from(u32::MAX)).unwrap() as u64;
-        let resample_product = frames * 48_000 + 15_999;
-        assert!(resample_product <= u64::from(u32::MAX), "frames={frames}, checked arithmetic={resample_product}");
     }
 
     struct MismatchedAudioSource {
