@@ -33,6 +33,41 @@ impl Driver {
     }
 }
 
+/// A click on a list row applies its preset, a click a screen reader asks for in a pass with a key press included. An
+/// arrow key moves through the list and applies nothing.
+#[test]
+fn presets_apply_on_a_click_and_not_on_an_arrow_key() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.frames(3);
+    d.click("essentialSound.tab.Browse");
+    d.frames(2);
+    let row = |name: &str| format!("essentialSound.browse.Dialogue.{name}");
+    let state = |d: &mut Driver| {
+        d.frames(3);
+        let undo = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+        (es(d, clip)["settings"]["preset"].as_str().unwrap_or_default().to_owned(), undo)
+    };
+    let arrow = || egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let selected = |d: &mut Driver, name: &str| d.find_element(&row(name)).is_some_and(|e| e["selected"] == true);
+
+    let (_, undo) = state(&mut d);
+    d.click(&row("(Default)"));
+    assert_eq!(state(&mut d), ("(Default)".to_owned(), undo + 1), "a click applies the preset");
+
+    d.harness.input_mut().events.push(arrow());
+    assert_eq!(state(&mut d), ("(Default)".to_owned(), undo + 1), "an arrow key applies nothing");
+    assert!(selected(&mut d, "Balanced Voice"), "the arrow key moved to the next preset");
+
+    let click = d.requested_click(&row("Podcast Voice"));
+    d.harness.input_mut().events.extend([arrow(), click]);
+    assert_eq!(state(&mut d), ("Podcast Voice".to_owned(), undo + 2), "the click applies its preset and the arrow key applies none");
+}
+
 fn es(d: &mut Driver, clip: u64) -> Value {
     d.exec("essentialSound.inspect", json!({"clips": [clip]}))["clips"][0].clone()
 }

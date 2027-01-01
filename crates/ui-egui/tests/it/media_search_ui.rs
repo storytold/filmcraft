@@ -119,6 +119,28 @@ fn every_result_is_reached_by_keyboard_past_the_first_screenful() {
     assert_eq!(d.app().session.state.source_playhead, rate.snap(filmcraft_time::Tick(tenth * 39)), "at the last result's words");
 }
 
+/// Arrow navigation leaves the Source monitor alone, while a requested click opens its result.
+#[test]
+fn a_requested_search_result_opens_beside_an_arrow_key() {
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let words = (0..3).map(|i| json!({"text":"hello", "start":i * second, "end":i * second + second / 2})).collect();
+    let (mut d, item) = Driver::search_tab(words);
+    d.ok("ui.click", json!({"id":"text.search.query"}));
+    d.ok("ui.type", json!({"text":"hello"}));
+    d.wait_until("the background query's results", |d| d.ids("text.search.result.").len() == 3);
+    press(&mut d, egui::Key::Tab);
+    press(&mut d, egui::Key::ArrowDown);
+    assert_eq!(d.app().session.state.source_item, None, "an arrow key opens no result");
+
+    let click = d.requested_click("text.search.result.2");
+    let arrow = egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    d.harness.input_mut().events.extend([arrow, click]);
+    d.frames(3);
+    assert_eq!(d.app().session.state.source_item, Some(item));
+    let rate = filmcraft_engine::clip_ops::source_view(&d.app().session, item).unwrap().rate;
+    assert_eq!(d.app().session.state.source_playhead, rate.snap(filmcraft_time::Tick(2 * second)), "at the clicked result");
+}
+
 #[test]
 fn query_limits_are_told_in_the_panels_words_and_a_long_query_is_kept_within_bytes() {
     let (mut d, _) = Driver::search_tab(Vec::new());

@@ -2,8 +2,8 @@ use super::HexColor;
 use super::label::Label;
 use super::sequence::bounded_time_range;
 use super::{
-    ClipId, Deserialize, EffectInstance, EssentialSound, GraphicMeta, ItemId, MarkerId, MixerStrip, MulticamSel, ParamValue, Serialize, Tick, TimeRange,
-    TrackId, TransitionId, graphic, mask,
+    ClipId, Deserialize, EffectInstance, EssentialSound, FrameRate, GraphicMeta, ItemId, MarkerId, MixerStrip, MulticamSel, ParamValue, Serialize, Tick,
+    TimeRange, TrackId, TransitionId, graphic, mask,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +189,50 @@ impl TrackItem {
     }
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
+    }
+    /// The timeline time an edit or a read at playhead `ph` uses on this clip when it has no
+    /// explicit time: the playhead held on one of the clip's sequence frames at `rate`. With the
+    /// playhead at or past the out point, that is the start of the clip's last frame, where the
+    /// keyframe navigator can stop, not the tick before the out point between two frames. A clip
+    /// with no sequence-frame start keeps the playhead pinned to `[start, end - 1]`.
+    pub fn playhead_edit_time(&self, ph: Tick, rate: FrameRate) -> Tick {
+        self.playhead_frame_in(ph, rate).unwrap_or_else(|| ph.clamp(self.start, (self.end() - Tick(1)).max(self.start)))
+    }
+    /// The playhead `ph` held on the first or last sequence frame that starts inside `[start, end)`,
+    /// or snapped to a frame between them; `None` when no frame starts inside it.
+    fn playhead_frame_in(&self, ph: Tick, rate: FrameRate) -> Option<Tick> {
+        if self.duration <= Tick::ZERO {
+            return None;
+        }
+        let end_minus_one = self.start.0.checked_add(self.duration.0)?.checked_sub(1)?;
+        let start = self.start.max(Tick::ZERO);
+        if end_minus_one < 0 || start.0 > end_minus_one {
+            return None;
+        }
+        let last = rate.snap(Tick(end_minus_one));
+        if last < start || last.0 > end_minus_one {
+            return None;
+        }
+        let snapped_start = rate.snap(start);
+        let first = if snapped_start >= start {
+            snapped_start
+        } else {
+            let next_tick = rate.tick_of(rate.frame_at(start).checked_add(1)?);
+            if next_tick < start || rate.snap(next_tick) != next_tick {
+                return None;
+            }
+            next_tick
+        };
+        if first > last {
+            return None;
+        }
+        Some(if ph <= first {
+            first
+        } else if ph >= last {
+            last
+        } else {
+            rate.snap(ph).clamp(first, last)
+        })
     }
     /// Media time displayed at timeline time `t` (ignores time remapping keyframes).
     pub fn source_time_at(&self, t: Tick) -> Tick {

@@ -180,10 +180,12 @@ struct Landing {
     locked: bool,
 }
 
-// The drop reports a row and a frame-snapped time, not a clip; the clip is the one on the row at that time
-fn landing(seq: &Sequence, spot: &Spot) -> Option<Landing> {
+fn landing(seq: &Sequence, spot: &Spot, transition: Option<TrackKind>) -> Option<Landing> {
     let track = seq.track(TrackId(spot.track?.0))?;
-    let it = track.items.iter().find(|i| i.start <= spot.at && spot.at < i.end())?;
+    // Snapping can put a fade drop exactly on the exclusive end. Prefer the incoming clip at a shared cut.
+    let it = track.items.iter().find(|i| i.start <= spot.at && spot.at < i.end()).or_else(|| {
+        if transition == Some(TrackKind::Audio) && track.kind == TrackKind::Audio { track.items.iter().find(|i| i.end() == spot.at) } else { None }
+    })?;
     Some(Landing { clip: it.id, start: it.start, end: it.end(), track: lane_id(track.id), kind: track.kind, locked: track.locked })
 }
 
@@ -216,6 +218,8 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     let track = seq.track(TrackId(l.track.0))?;
     // Picture-only multicam cuts can split the audio under a single fade.
     // The fade still names only its first or last piece.
+    // Hit-test a snapped out point inside the clip so replacing a fade preserves its span.
+    let at = at.min(l.end - Tick(1));
     let mut hits = track.transitions.iter().filter(|tr| {
         tr.range().contains(at) && (tr.from == Some(l.clip) || tr.to == Some(l.clip) || track.multicam_fade_span(tr).is_some_and(|span| span.contains(at)))
     });
@@ -254,8 +258,9 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
 }
 
 fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str) -> Option<DropPreview> {
-    let l = landing(seq, spot)?;
-    if transition_kind(effect).is_some() {
+    let kind = transition_kind(effect);
+    let l = landing(seq, spot, kind)?;
+    if kind.is_some() {
         let plan = transition_plan(app, seq, effect, &l, spot.at)?;
         return Some(DropPreview::span(l.track, plan.range, plan.cut, plan.label));
     }
@@ -529,8 +534,9 @@ fn apply_template(app: &mut FilmcraftApp, spot: &Spot, template: &str) {
 fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
     let (clip, transition) = {
         let Some(seq) = app.session.active_sequence() else { return };
-        let Some(l) = landing(seq, spot) else { return };
-        let transition = if transition_kind(effect).is_some() {
+        let kind = transition_kind(effect);
+        let Some(l) = landing(seq, spot, kind) else { return };
+        let transition = if kind.is_some() {
             let Some(plan) = transition_plan(app, seq, effect, &l, spot.at) else { return };
             Some((plan.command, plan.params))
         } else {
