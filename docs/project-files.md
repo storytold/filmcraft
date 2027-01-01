@@ -630,7 +630,7 @@ are recorded as this build reads their files.
 |---|---|
 | `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing\|proxyStale, duration, startTimecode}]}` |
 | `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy (`{path, online, stale}`) |
-| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing or out of date) |
+| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, starting on the first selected clip it lists, which it lists first; else its status line says all media is online and how many proxy files are missing or out of date) |
 | `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
