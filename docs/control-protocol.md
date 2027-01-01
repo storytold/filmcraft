@@ -208,12 +208,17 @@ edits its name, background or duration in one undo step;
 `composition.insert {item, sequence?, track?, time?, seconds?, duration?, sourceIn?, insert?}`
 places it into a sequence as a nested clip (sharing one document across occurrences, trim/speed
 with normal clip controls); `composition.delete {item}` removes the item and every clip that
-references it in one undo step. `composition.flatten {item?, composition?, path?}` renders a
-standalone composition (background, own tracks, layers and audio) to a ProRes QuickTime file
-(ProRes 4444 with straight alpha when the background is transparent, otherwise 422 HQ) and turns
+references it in one undo step. `composition.flatten {item?, composition?, path?, format?, width?,
+height?, proresProfile?, dnxProfile?, alpha?, wait?}` renders a standalone composition
+(background, own tracks, layers and audio) to ProRes QuickTime (default; ProRes 4444 with straight
+alpha when the background is transparent, otherwise 422 HQ), DNxHR QuickTime or H.264 MP4 and turns
 the composition item into a file media item in place, keeping its id, bin, name and every
-occurrence's clip id, trim and effects; `path` defaults to `<project dir>/<name> Flattened.mov`
-(unique name, system temp folder when the project is unsaved). Both flatten commands start a
+occurrence's clip id, trim and effects; `format` is `prores`/`dnxhr`/`h264`, `width`/`height`
+(passed together) choose the output size (default sequence size), `proresProfile` is
+`proxy|lt|standard|hq|4444|4444xq`, `dnxProfile` is `lb|sq|hq|hqx`, and `alpha` is accepted only
+for ProRes 4444/4444xq (DNxHR and H.264 are opaque). `path` defaults to
+`<project dir>/<name> Flattened.mov` (or `.mp4` for H.264; unique name, system temp folder when the
+project is unsaved). Both flatten commands start a
 background job by default and return `{job, item|clip, path, format, profile, alpha, width, height,
 duration, seconds, poll: "jobs.list", cancel: "jobs.cancel"}`; `jobs.list` reports progress/status
 and, once applied, `result` (report) plus `flatten` (the applied result: `{job, item|clip, path,
@@ -226,13 +231,14 @@ success. `wait: true` renders and applies synchronously and returns the applied 
 `compositing.status` reports `composition`, `duration`, `seconds`, `background` and `linked`
 (`{path, stamp, paths}` or `null`) for composition targets. Deleting a composition's document with
 `compositing.remove` turns the item into a plain sequence. `compositing.flatten {clip?, path?,
-wait?}` renders a clip through its layer-compositing document (over a transparent canvas at
-sequence size and rate for its timeline duration) to a ProRes 4444 QuickTime file and replaces
-the clip's source with a new file media item in the same bin, keeping the clip
+format?, width?, height?, proresProfile?, dnxProfile?, alpha?, wait?}` renders a clip through its
+layer-compositing document (over a transparent canvas at sequence rate for its timeline duration)
+to ProRes 4444 (default; other formats/sizes as for `composition.flatten`) and replaces the clip's
+source with a new file media item in the same bin, keeping the clip
 id/track/start/duration/markers/transitions/audio link; speed/reverse/frame hold are reset to 1:1
-playback, opacity is baked into alpha, the Opacity blend mode is kept on fresh intrinsic effects
-and ignored effects/masks are dropped (`droppedEffects`). It removes the clip's document in one
-undo step.
+playback (a custom output resolution sets Scale to Frame Size), opacity is baked into alpha, the
+Opacity blend mode is kept on fresh intrinsic effects and ignored effects/masks are dropped
+(`droppedEffects`). It removes the clip's document in one undo step.
 `composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
 project as a linked composition item (active comp normalized, external file kept as source of
 truth; `comp` picks another composition id, and source active/open ids and comp list are kept);

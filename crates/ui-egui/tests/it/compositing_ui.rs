@@ -267,6 +267,11 @@ fn flatten_button_bakes_a_clip_composition_to_media_in_place() {
     d.ok("ui.set", json!({"workspace": "Compositing"}));
     d.frames(4);
     assert!(d.has("compositing.flatten"), "the viewer offers Flatten to Media for a composition clip");
+    for id in
+        ["compositing.flatten.format", "compositing.flatten.profile", "compositing.flatten.width", "compositing.flatten.height", "compositing.flatten.alpha"]
+    {
+        assert!(d.has(id), "the flatten options show {id}");
+    }
     d.click("compositing.flatten");
     let job = wait_for_flatten_job(&mut d);
     assert!(job["result"]["error"].is_null(), "{job}");
@@ -278,6 +283,45 @@ fn flatten_button_bakes_a_clip_composition_to_media_in_place() {
     let path = path.clone();
     assert!(std::path::Path::new(&path).exists(), "{path}");
     assert!(d.app().ui.status.contains(&format!("{} Flattened", item.name)), "{}", d.app().ui.status);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn flatten_options_choose_h264_and_a_smaller_resolution() {
+    let mut s = Session::default();
+    let created = s
+        .execute("composition.create", json!({"name": "Option Bake", "width": 64, "height": 36, "durationSeconds": 0.25, "fps": 24, "background": "#00FF00"}))
+        .unwrap();
+    let item = created["item"].as_u64().unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.flatten.format");
+    d.click("compositing.flatten.format.option.h264");
+    d.frames(2);
+    d.click("compositing.flatten.width");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "32"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.click("compositing.flatten.height");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "18"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    d.click("compositing.flatten");
+    let job = wait_for_flatten_job(&mut d);
+    assert!(job["result"]["error"].is_null(), "{job}");
+    assert_eq!(job["flatten"]["format"], json!("h264"));
+    assert_eq!(job["flatten"]["width"], json!(32));
+    assert_eq!(job["flatten"]["height"], json!(18));
+    assert_eq!(job["flatten"]["alpha"], json!(false));
+    let project_item = d.app().session.project.item(filmcraft_project::ItemId(item)).expect("flattened item").clone();
+    let media = project_item.as_media().expect("composition became media");
+    assert_eq!(media.info.video.as_ref().map(|v| (v.width, v.height)), Some((32, 18)));
+    let filmcraft_project::MediaRef::File { path } = &media.media else { panic!("expected rendered media file") };
+    assert!(path.ends_with(".mp4"), "{path}");
+    let path = path.clone();
+    assert!(std::path::Path::new(&path).exists(), "{path}");
     let _ = std::fs::remove_file(&path);
 }
 

@@ -9,7 +9,8 @@
 //! Automation ids: `compositing.preview`, `compositing.zoom.fit|full`, `compositing.view.*`,
 //! `compositing.tool.*`, `compositing.add.*`, `compositing.layer.*`, `compositing.effect.*`,
 //! `compositing.prop.<uid>`, `compositing.key.<uid>`, `compositing.keyMarker.<uid>.<time>`,
-//! `compositing.effects.search|category`, `compositing.effect.item.<id>`.
+//! `compositing.effects.search|category`, `compositing.effect.item.<id>`,
+//! `compositing.flatten.format|profile|width|height|alpha`.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -272,6 +273,11 @@ struct PanelState {
     timeline_hide_shy: bool,
     pen_points: Vec<[f64; 2]>,
     hover: Option<HoverInfo>,
+    flatten_format: String,
+    flatten_profile: String,
+    flatten_width: String,
+    flatten_height: String,
+    flatten_alpha: String,
 }
 
 impl Default for PanelState {
@@ -308,12 +314,97 @@ impl Default for PanelState {
             timeline_hide_shy: false,
             pen_points: Vec::new(),
             hover: None,
+            flatten_format: "prores".into(),
+            flatten_profile: String::new(),
+            flatten_width: String::new(),
+            flatten_height: String::new(),
+            flatten_alpha: "auto".into(),
         }
     }
 }
 
 thread_local! {
     static STATE: RefCell<PanelState> = RefCell::new(PanelState::default());
+}
+
+fn flatten_options_ui(ui: &mut Ui) -> Value {
+    let (mut format, mut profile, mut width, mut height, mut alpha) = STATE.with(|s| {
+        let st = s.borrow();
+        (st.flatten_format.clone(), st.flatten_profile.clone(), st.flatten_width.clone(), st.flatten_height.clone(), st.flatten_alpha.clone())
+    });
+    let format_entries: Vec<Entry<String>> = [("prores", tl!("ProRes")), ("dnxhr", tl!("DNxHR")), ("h264", tl!("H.264"))]
+        .into_iter()
+        .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value).full_key(format!("compositing.flatten.format.option.{value}")))
+        .collect();
+    if let Some(pick) =
+        Select::new(tl!("Format"), Bind::given(format.clone()), &format_entries).automation_key("compositing.flatten.format").show(ui).value().cloned()
+        && pick != format
+    {
+        format = pick;
+        if format != "prores" {
+            profile.clear();
+            if alpha == "on" {
+                alpha = "off".into();
+            }
+        }
+    }
+    if format == "prores" {
+        let profile_entries: Vec<Entry<String>> =
+            [("", tl!("Auto")), ("proxy", "Proxy"), ("lt", "LT"), ("standard", "Standard"), ("hq", "HQ"), ("4444", "4444"), ("4444xq", "4444xq")]
+                .into_iter()
+                .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
+                .collect();
+        if let Some(pick) =
+            Select::new(tl!("Profile"), Bind::given(profile.clone()), &profile_entries).automation_key("compositing.flatten.profile").show(ui).value().cloned()
+        {
+            profile = pick;
+        }
+    }
+    let width_out = TextField::new(tl!("Width"), Bind::given(width.clone()).policy(EditPolicy::OnCommit)).automation_key("compositing.flatten.width").show(ui);
+    if let Some(text) = width_out.events.committed() {
+        width = text.trim().to_string();
+    }
+    let height_out =
+        TextField::new(tl!("Height"), Bind::given(height.clone()).policy(EditPolicy::OnCommit)).automation_key("compositing.flatten.height").show(ui);
+    if let Some(text) = height_out.events.committed() {
+        height = text.trim().to_string();
+    }
+    if format == "prores" {
+        let alpha_entries: Vec<Entry<String>> = [("auto", tl!("Auto")), ("on", tl!("On")), ("off", tl!("Off"))]
+            .into_iter()
+            .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
+            .collect();
+        if let Some(pick) =
+            Select::new(tl!("Alpha"), Bind::given(alpha.clone()), &alpha_entries).automation_key("compositing.flatten.alpha").show(ui).value().cloned()
+        {
+            alpha = pick;
+        }
+    }
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.flatten_format = format.clone();
+        st.flatten_profile = profile.clone();
+        st.flatten_width = width.clone();
+        st.flatten_height = height.clone();
+        st.flatten_alpha = alpha.clone();
+    });
+    let mut params = json!({"format": format});
+    if format == "prores" && !profile.is_empty() {
+        params["proresProfile"] = json!(profile);
+    }
+    if !width.is_empty() || !height.is_empty() {
+        let parse = |text: &str| text.parse::<u32>().map_or_else(|_| json!(text), |value| json!(value));
+        if !width.is_empty() {
+            params["width"] = parse(&width);
+        }
+        if !height.is_empty() {
+            params["height"] = parse(&height);
+        }
+    }
+    if format == "prores" && alpha != "auto" {
+        params["alpha"] = json!(alpha == "on");
+    }
+    params
 }
 
 fn run(app: &mut FilmcraftApp, command: &str, params: Value) -> Option<Value> {
@@ -1692,6 +1783,7 @@ pub fn viewer(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                     });
                 }
             }
+            let flatten_options = flatten_options_ui(ui);
             if ctx.comp_some {
                 let secs = ctx.duration as f64 / TICKS_PER_SECOND as f64;
                 if Button::new(tlf!("Composition duration {seconds} s", seconds = format!("{:.1}", secs)))
@@ -1736,7 +1828,7 @@ pub fn viewer(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                 }
                 if ctx.composition_item.is_some()
                     && Button::new(tl!("Flatten to Media")).variant(craft::theme::Variant::GHOST).automation_key("compositing.flatten").show(ui).clicked()
-                    && let Some(result) = run(app, "composition.flatten", target_with(&ctx.target, json!({})))
+                    && let Some(result) = run(app, "composition.flatten", target_with(&ctx.target, flatten_options.clone()))
                 {
                     let path = result["path"].as_str().unwrap_or_default();
                     let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
@@ -1745,7 +1837,7 @@ pub fn viewer(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
             }
             if !ctx.comp_some {
                 if Button::new(tl!("Flatten to Media")).variant(craft::theme::Variant::GHOST).automation_key("compositing.flatten").show(ui).clicked()
-                    && let Some(result) = run(app, "compositing.flatten", target_with(&ctx.target, json!({})))
+                    && let Some(result) = run(app, "compositing.flatten", target_with(&ctx.target, flatten_options.clone()))
                 {
                     let path = result["path"].as_str().unwrap_or_default();
                     let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);

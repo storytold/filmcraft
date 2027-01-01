@@ -81,17 +81,21 @@ like a clip document.
   restores it. `composition.delete {item}` deletes the project item and, in the same undo step,
   every clip in every sequence that references it (undo restores both); `project.delete` has the
   same effect. Deleting one occurrence on a timeline leaves the composition item and its other
-  occurrences untouched. `composition.flatten {item?, composition?, path?}` renders the composition
-  (canvas background, its own tracks, document layers and audio, at the sequence size, frame rate
-  and full duration) to a ProRes QuickTime file and turns the composition item into a file media
-  item in place (same item id, bin and name; undo restores the composition sequence and drops the
+  occurrences untouched. `composition.flatten {item?, composition?, path?, format?, width?, height?, proresProfile?,
+  dnxProfile?, alpha?, wait?}` renders the composition (canvas background, its own tracks, document
+  layers and audio, at the sequence frame rate and full duration) to a video file and turns the
+  composition item into a file media item in place (same item id, bin and name; undo restores the composition sequence and drops the
   media item). Existing nested clips keep their ids, trims, speed and effects and now play the
-  rendered media. Transparent backgrounds (`background` alpha < 255) use ProRes 4444 with straight
-  alpha; opaque ones use ProRes 422 HQ. `path` defaults to `<project folder>/<name> Flattened.mov`
+  rendered media. `format` is `prores` (default), `dnxhr` or `h264`; `width`/`height` (passed together) choose the
+  output resolution, defaulting to the sequence size, and `proresProfile` (`proxy`, `lt`, `standard`,
+  `hq`, `4444`, `4444xq`) or `dnxProfile` (`lb`, `sq`, `hq`, `hqx`) refine the codec. `alpha`
+  defaults to on only for ProRes when the background is transparent (ProRes 4444 / 4444 XQ); DNxHR
+  and H.264 are opaque, and requesting alpha with them or with a 4:2:2 ProRes profile is refused.
+  `path` defaults to `<project folder>/<name> Flattened.mov` for ProRes/DNxHR or `.mp4` for H.264
   (numbered when occupied, the system temp folder when the project is unsaved). A composition's
   own clips stay in the project bin; a linked `.ecproj` composition is detached from its file
   (`unlinked: true`; the external file is left on disk). Both `composition.flatten` and
-  `compositing.flatten {clip?, path?}` run as background jobs by default: the command returns
+  `compositing.flatten {clip?, path?, format?, width?, height?, proresProfile?, dnxProfile?, alpha?}` run as background jobs by default: the command returns
   `{job, ..., path, poll: "jobs.list", cancel: "jobs.cancel"}` immediately, the Progress panel /
   `jobs.list` show the render progress and status, and when it finishes the media replacement is
   applied as one undo step before the next command (and on the UI frame poll). `jobs.list` then
@@ -250,13 +254,16 @@ composition or media item.
 3. the composited frame is converted back to linear premultiplied RGBA f32, replaces the clip's
    source picture, and the clip's FilmCraft opacity and blend mode apply around it.
 
-`compositing.flatten {clip?, path?}` bakes that composited layer into a transparent ProRes 4444
-QuickTime file (sequence size and rate, over the clip's timeline duration; clip start is shifted to
-zero for rendering so Frame 0 stays at the clip's start) and replaces the clip's source with a new
+`compositing.flatten {clip?, path?, format?, width?, height?, proresProfile?, dnxProfile?,
+alpha?, wait?}` bakes that composited layer into a video file (sequence frame rate over the clip's
+timeline duration; clip start is shifted to zero for rendering so Frame 0 stays at the clip's
+start; default output ProRes 4444 with alpha at sequence size; `format`, `width`/`height`,
+profiles and `alpha` work as for `composition.flatten`) and replaces the clip's source with a new
 file media item in the item's bin. The clip keeps its id, track, start, duration, markers,
 transitions, enabled state and linked audio clip; its speed, reverse, frame hold, field options,
-scale-to-frame and multicam selection are reset to play the baked frames one to one. Opacity is
-baked into the alpha and the clip gets fresh intrinsic effects (Motion, Opacity at 100 % and Time
+scale-to-frame and multicam selection are reset to play the baked frames one to one (a custom
+output resolution sets Scale to Frame Size so the baked picture still fills the sequence frame).
+Opacity is baked into the alpha and the clip gets fresh intrinsic effects (Motion, Opacity at 100 % and Time
 Remap); its old Opacity blend mode is kept on the fresh Opacity effect, while standard effects,
 masks and other effect settings the composition ignored are dropped (`droppedEffects` counts
 them). The clip's `Project::compositing` document is removed; one undo step restores it, the
@@ -310,8 +317,8 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `composition.settings` | read or edit a composition's frame rate, duration, background, motion blur (`motionBlur`, `motionBlurSamples`, `shutterAngle`), work area, resolution and guides (`verticalGuides`, `horizontalGuides` or `guides`) |
 | `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
 | `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
-| `composition.flatten` | start a background job rendering a standalone composition to a ProRes QuickTime file (`path?`, `wait?`) and turning the item into media in place on completion (one undo step) |
-| `compositing.flatten` | start a background job rendering a clip through its compositing document to a transparent ProRes 4444 file (`clip?`, `path?`, `wait?`) and replacing its source with a new media item in place on completion (one undo step) |
+| `composition.flatten` | start a background job rendering a standalone composition to ProRes, DNxHR or H.264 (`path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `wait?`) and turning the item into media in place on completion (one undo step) |
+| `compositing.flatten` | start a background job rendering a clip through its compositing document to ProRes, DNxHR or H.264 (`clip?`, `path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `wait?`) and replacing its source with a new media item in place on completion (one undo step) |
 | `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
 | `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
 | `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
@@ -376,7 +383,10 @@ workspace; switch to another workspace for editing or audio. The viewer offers *
 Compositing** / **Remove compositing** for clip targets; a standalone composition item keeps its
 own document and shows **Composition duration**, **Composition background** and **Flatten to
 Media** (`compositing.flatten`) controls; a clip with a document shows **Flatten to Media** and
-**Remove compositing** on the viewer. The
+**Remove compositing** on the viewer. Flatten options in the viewer choose **Format**
+(`compositing.flatten.format`: ProRes / DNxHR / H.264), **Profile** (ProRes flavors,
+`compositing.flatten.profile`), **Width**/**Height** (`compositing.flatten.width|height`, empty =
+sequence size) and **Alpha** (`compositing.flatten.alpha`: Auto / On / Off). The
 keyframe strip shows the selected layer's animated properties: markers can be clicked to move the
 playhead or dragged to a new time (one `compositing.key.move` edit).
 
@@ -428,10 +438,11 @@ Current limits (stated rather than hidden):
 - FilmCraft's own clip effects/motion do not stack around the composition's output (opacity and
   blend do); put the effects inside the composition. A nested composition clip's FilmCraft
   trim/speed/motion/opacity do apply around the composition's output.
-- `composition.flatten` and `compositing.flatten` bake to ProRes QuickTime in background jobs
-  (progress and cancellation through `jobs.list`/`jobs.cancel`; no format/size choices);
-  cancelling or editing the project while a render runs discards that render, and
-  `compositing.flatten` resets clip timing flags to 1:1 playback of the baked frames and drops
+- `composition.flatten` and `compositing.flatten` bake to ProRes, DNxHR or H.264 in background
+  jobs (progress and cancellation through `jobs.list`/`jobs.cancel`; custom width/height scales
+  with the default Fit scaling, and a custom resolution sets Scale to Frame Size on affected
+  clips/occurrences); cancelling or editing the project while a render runs discards that render,
+  and `compositing.flatten` resets clip timing flags to 1:1 playback of the baked frames and drops
   clip effects/motion/masks that the composition did not apply.
 - EffectCraft's vendored reimport/expression/Lottie layers remain unavailable (see above); a
   composition's own timeline tracks hold FilmCraft clips and audio, while its visual layers live

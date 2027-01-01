@@ -149,7 +149,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "layer-compositing",
         category: ForkCategory::Compositing,
         title: "Layer compositing",
-        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition to ProRes media in place.",
+        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition to ProRes, DNxHR or H.264 media in place.",
         commands: &["compositing.*", "window.workspace.compositing"],
         workspaces: &["Compositing"],
         panels: &[
@@ -165,7 +165,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "standalone-compositions",
         category: ForkCategory::Compositing,
         title: "Standalone compositions",
-        description: "Create reusable composition items, insert them as nested clips, edit their settings, keep documents across cuts and copies, and flatten a composition to ProRes media in place.",
+        description: "Create reusable composition items, insert them as nested clips, edit their settings, keep documents across cuts and copies, and flatten a composition to ProRes, DNxHR or H.264 media in place.",
         commands: &[
             "composition.create",
             "composition.open",
@@ -247,7 +247,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "text-animations",
         category: ForkCategory::Graphics,
         title: "Text animation presets",
-        description: "Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep, mask reveal, neon pulse, zoom blur, glitch and per-glyph cascade, wave, bounce and spin presets in Properties, plus a saved library of named custom presets and a free keyframe builder (parameter, values, times and per-key curves, including character-by-character Source Text curves, hold keys on Source Text, boolean and choice parameters, morphing curve lists such as shape Path Points, graphic-layer mask paths and clip-effect opacity/video masks) that reloads saved presets for editing; written as editable keyframes in one undo step.",
+        description: "Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep, mask reveal, neon pulse, zoom blur, glitch and per-glyph cascade, wave, bounce and spin presets in Properties, plus a saved library of named custom presets and a free keyframe builder (parameter, values, times and per-key curves, including character-by-character Source Text curves, hold keys on Source Text, boolean and choice parameters, morphing curve lists such as shape Path Points, graphic-layer mask paths with editable Bézier tangents and clip-effect opacity/video masks) that reloads saved presets for editing; written as editable keyframes in one undo step.",
         commands: &["graphics.animation.*"],
         workspaces: &[],
         panels: ALL_PANELS,

@@ -1242,7 +1242,7 @@ fn composition_insert_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Default output path of a flattened composition: beside the saved project, or in the system temp
 /// folder when the project has no file yet; never overwrites an existing file.
-fn default_flatten_path(s: &Session, name: &str) -> String {
+fn default_flatten_path(s: &Session, name: &str, extension: &str) -> String {
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     let stem = safe.trim().trim_matches('_').trim();
     let stem = if stem.is_empty() { "Composition" } else { stem };
@@ -1255,7 +1255,7 @@ fn default_flatten_path(s: &Session, name: &str) -> String {
         .unwrap_or_else(|| std::env::temp_dir().join("FilmCraft Flattens"));
     let mut n = 1u64;
     loop {
-        let file = if n == 1 { format!("{stem} Flattened.mov") } else { format!("{stem} Flattened {n}.mov") };
+        let file = if n == 1 { format!("{stem} Flattened.{extension}") } else { format!("{stem} Flattened {n}.{extension}") };
         let candidate = dir.join(file).to_string_lossy().into_owned();
         if !std::path::Path::new(&candidate).exists() && !s.flatten_jobs.iter().any(|pending| pending.out_path == candidate) {
             return candidate;
@@ -1264,15 +1264,122 @@ fn default_flatten_path(s: &Session, name: &str) -> String {
     }
 }
 
-fn prores_flatten_settings(path: &str, duration: Tick, alpha: bool, include_audio: bool) -> filmcraft_export::ExportSettings {
+/// The chosen output format and size of a flatten job.
+#[derive(Clone, Copy)]
+pub(crate) struct FlattenRender {
+    pub format: &'static str,
+    pub profile: &'static str,
+    pub alpha: bool,
+    pub width: u32,
+    pub height: u32,
+    pub frame_size: Option<(u32, u32)>,
+}
+
+fn flatten_render_params(p: &Value, default_alpha: bool, seq_width: u32, seq_height: u32, cmd: &str) -> Result<FlattenRender> {
+    let format = match p.get("format").and_then(Value::as_str).unwrap_or("prores").trim().to_ascii_lowercase().as_str() {
+        "prores" => "prores",
+        "dnxhr" => "dnxhr",
+        "h264" => "h264",
+        other => return Err(bad(cmd, format!("unknown flatten format `{other}`: use prores, dnxhr or h264"))),
+    };
+    let supports_alpha = format == "prores";
+    let alpha = match p.get("alpha") {
+        None | Some(Value::Null) => supports_alpha && default_alpha,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(bad(cmd, "`alpha` must be true or false")),
+    };
+    if alpha && !supports_alpha {
+        return Err(bad(cmd, format!("format `{format}` does not carry alpha; use format `prores` with profile 4444/4444xq or set alpha:false")));
+    }
+    let profile_text = p.get("proresProfile").or_else(|| p.get("dnxProfile"));
+    if let Some(value) = profile_text.filter(|v| !v.is_null())
+        && !value.is_string()
+    {
+        return Err(bad(cmd, "`proresProfile` and `dnxProfile` must be strings"));
+    }
+    let profile: &'static str = match format {
+        "prores" => {
+            if p.get("dnxProfile").is_some_and(|v| !v.is_null()) {
+                return Err(bad(cmd, "`dnxProfile` applies to DNxHR output, not ProRes"));
+            }
+            let text = p.get("proresProfile").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+            let picked = match text.map(str::to_ascii_lowercase).as_deref() {
+                None => {
+                    if alpha {
+                        "4444"
+                    } else {
+                        "hq"
+                    }
+                }
+                Some("proxy") => "proxy",
+                Some("lt") => "lt",
+                Some("standard") => "standard",
+                Some("hq") => "hq",
+                Some("4444") => "4444",
+                Some("4444xq") => "4444xq",
+                Some(other) => return Err(bad(cmd, format!("unknown ProRes profile `{other}`: use proxy, lt, standard, hq, 4444 or 4444xq"))),
+            };
+            if alpha && !matches!(picked, "4444" | "4444xq") {
+                return Err(bad(cmd, "ProRes alpha requires `proresProfile` 4444 or 4444xq (or alpha:false)"));
+            }
+            picked
+        }
+        "dnxhr" => {
+            if p.get("proresProfile").is_some_and(|v| !v.is_null()) {
+                return Err(bad(cmd, "`proresProfile` applies to ProRes output, not DNxHR"));
+            }
+            match p.get("dnxProfile").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_ascii_lowercase).as_deref() {
+                None | Some("hq") => "hq",
+                Some("lb") => "lb",
+                Some("sq") => "sq",
+                Some("hqx") => "hqx",
+                Some(other) => return Err(bad(cmd, format!("unknown DNxHR profile `{other}`: use lb, sq, hq or hqx"))),
+            }
+        }
+        _ => {
+            if p.get("proresProfile").is_some_and(|v| !v.is_null()) || p.get("dnxProfile").is_some_and(|v| !v.is_null()) {
+                return Err(bad(cmd, "ProRes and DNxHR profiles apply only to format `prores` or `dnxhr`"));
+            }
+            ""
+        }
+    };
+    let parse_dim = |key: &str| -> Result<Option<u32>> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .filter(|v| (1..=16384).contains(v))
+                .map(|v| Some(v as u32))
+                .ok_or_else(|| bad(cmd, format!("`{key}` must be a whole number of pixels between 1 and 16384"))),
+        }
+    };
+    let (width, height) = match (parse_dim("width")?, parse_dim("height")?) {
+        (None, None) => (seq_width, seq_height),
+        (Some(width), Some(height)) => {
+            filmcraft_project::validate_frame_size(width, height).map_err(|e| bad(cmd, format!("invalid output size {width}x{height}: {e}")))?;
+            (width, height)
+        }
+        _ => return Err(bad(cmd, "`width` and `height` must be passed together")),
+    };
+    Ok(FlattenRender { format, profile, alpha, width, height, frame_size: (width != seq_width || height != seq_height).then_some((width, height)) })
+}
+
+fn flatten_export_settings(path: &str, duration: Tick, include_audio: bool, render: FlattenRender) -> filmcraft_export::ExportSettings {
+    let (format, multiplexer) = match render.format {
+        "prores" => (filmcraft_export::Format::ProRes, filmcraft_export::Multiplexer::Mov),
+        "dnxhr" => (filmcraft_export::Format::DnxHr, filmcraft_export::Multiplexer::Mov),
+        _ => (filmcraft_export::Format::H264, filmcraft_export::Multiplexer::Mp4),
+    };
     filmcraft_export::ExportSettings {
-        format: filmcraft_export::Format::ProRes,
+        format,
         path: path.to_string(),
         range: Some(filmcraft_time::TimeRange::new(Tick::ZERO, duration)),
         include_audio,
-        multiplexer: filmcraft_export::Multiplexer::Mov,
-        prores_profile: if alpha { "4444" } else { "hq" }.to_string(),
-        alpha,
+        multiplexer,
+        prores_profile: if render.format == "prores" { render.profile.to_string() } else { String::new() },
+        dnx_profile: if render.format == "dnxhr" { render.profile.to_string() } else { String::new() },
+        alpha: render.format == "prores" && render.alpha,
+        frame_size: render.frame_size,
         ..Default::default()
     }
 }
@@ -1283,11 +1390,10 @@ pub(crate) enum FlattenTarget {
     Composition {
         item: ItemId,
         name: String,
-        width: u32,
-        height: u32,
+        source_width: u32,
+        source_height: u32,
         duration: Tick,
-        alpha: bool,
-        profile: &'static str,
+        render: FlattenRender,
         linked: bool,
     },
     Clip {
@@ -1301,24 +1407,23 @@ pub(crate) enum FlattenTarget {
         media_name: String,
         bin: Option<BinId>,
         duration: Tick,
-        width: u32,
-        height: u32,
+        render: FlattenRender,
     },
 }
 
 impl FlattenTarget {
     fn started_json(&self, job: u64, path: &str) -> Value {
         match self {
-            FlattenTarget::Composition { item, name, width, height, duration, alpha, profile, .. } => json!({
-                "job": job, "item": item.0, "name": name, "path": path, "format": "prores",
-                "profile": profile, "alpha": alpha, "width": width, "height": height,
+            FlattenTarget::Composition { item, name, duration, render, .. } => json!({
+                "job": job, "item": item.0, "name": name, "path": path, "format": render.format,
+                "profile": render.profile, "alpha": render.alpha, "width": render.width, "height": render.height,
                 "duration": duration.0, "seconds": duration.seconds(),
                 "poll": "jobs.list", "cancel": "jobs.cancel",
             }),
-            FlattenTarget::Clip { clip, source_item, name, width, height, duration, .. } => json!({
+            FlattenTarget::Clip { clip, source_item, name, duration, render, .. } => json!({
                 "job": job, "clip": clip.0, "sourceItem": source_item.0, "name": name, "path": path,
-                "format": "prores", "profile": "4444", "alpha": true,
-                "width": width, "height": height, "duration": duration.0, "seconds": duration.seconds(),
+                "format": render.format, "profile": render.profile, "alpha": render.alpha,
+                "width": render.width, "height": render.height, "duration": duration.0, "seconds": duration.seconds(),
                 "poll": "jobs.list", "cancel": "jobs.cancel",
             }),
         }
@@ -1375,7 +1480,7 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
     }
     let (frames, bytes) = (report.frames, report.bytes);
     match target {
-        FlattenTarget::Composition { item, name, width, height, duration, alpha, profile, linked } => {
+        FlattenTarget::Composition { item, name, source_width, source_height, duration, render, linked } => {
             // Keep the item navigable for every trim the composition occurrences already had.
             info.duration = info.duration.max(*duration);
             let occurrences = s
@@ -1400,9 +1505,22 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 identity: record.identity,
                 last_read: Some(record),
             };
+            let resized = (render.width, render.height) != (*source_width, *source_height);
             s.edit("Flatten Composition", |project, state| -> Result<()> {
                 let it = project.item_mut(item).ok_or_else(|| err("the composition item vanished"))?;
                 it.kind = ItemKind::Media(Box::new(media));
+                if resized {
+                    for owner in project.items.values_mut() {
+                        let Some(seq) = owner.as_sequence_mut() else { continue };
+                        for track in seq.all_tracks_mut() {
+                            for clip in &mut track.items {
+                                if clip.item == item {
+                                    clip.scale_to_frame = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 if state.active_sequence == Some(item) {
                     let next = project.sequences().map(|sequence| sequence.id).find(|id| *id != item);
                     state.active_sequence = next;
@@ -1424,11 +1542,11 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 "item": item.0,
                 "name": name,
                 "path": out_path,
-                "format": "prores",
-                "profile": profile,
-                "alpha": alpha,
-                "width": width,
-                "height": height,
+                "format": render.format,
+                "profile": render.profile,
+                "alpha": render.alpha,
+                "width": render.width,
+                "height": render.height,
                 "duration": duration.0,
                 "seconds": duration.seconds(),
                 "frames": frames,
@@ -1437,7 +1555,7 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 "unlinked": linked,
             }))
         }
-        FlattenTarget::Clip { seq, clip, source_item, name, label, blend, dropped, media_name, bin, duration, width, height } => {
+        FlattenTarget::Clip { seq, clip, source_item, name, label, blend, dropped, media_name, bin, duration, render } => {
             info.duration = info.duration.max(*duration);
             let media = MediaClip {
                 media: MediaRef::File { path: out_path.to_string() },
@@ -1464,6 +1582,7 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 let media_item = project.add_item(&media_name, label, ItemKind::Media(Box::new(media)), bin);
                 project.compositing.remove(&clip);
                 let seq = project.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
+                let resized = (render.width, render.height) != (seq.settings.width, seq.settings.height);
                 let (_, item) = seq.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
                 item.item = media_item;
                 item.source_in = Tick::ZERO;
@@ -1473,7 +1592,7 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 item.time_interpolation = Default::default();
                 item.maintain_pitch = false;
                 item.hold_filters = false;
-                item.scale_to_frame = false;
+                item.scale_to_frame = resized;
                 item.field_options = None;
                 item.multicam = None;
                 item.graphic = None;
@@ -1491,11 +1610,11 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 "sourceItem": source_item.0,
                 "name": name,
                 "path": out_path,
-                "format": "prores",
-                "profile": "4444",
-                "alpha": true,
-                "width": width,
-                "height": height,
+                "format": render.format,
+                "profile": render.profile,
+                "alpha": render.alpha,
+                "width": render.width,
+                "height": render.height,
                 "duration": duration.0,
                 "seconds": duration.seconds(),
                 "frames": frames,
@@ -1659,16 +1778,16 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (name, duration, seq.settings.width, seq.settings.height, comp.background, comp.linked.is_some())
     };
+    let render = flatten_render_params(p, background[3] < 255, width, height, CMD)?;
+    let extension = if render.format == "h264" { "mp4" } else { "mov" };
     let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => path.to_string(),
-        None => default_flatten_path(s, &name),
+        None => default_flatten_path(s, &name, extension),
     };
     if let Some(dir) = std::path::Path::new(&out_path).parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;
     }
-    let alpha = background[3] < 255;
-    let profile = if alpha { "4444" } else { "hq" };
-    let target = FlattenTarget::Composition { item, name: name.clone(), width, height, duration, alpha, profile, linked };
+    let target = FlattenTarget::Composition { item, name: name.clone(), source_width: width, source_height: height, duration, render, linked };
     let pending = PendingFlatten {
         job: 0,
         epoch: s.document_epoch,
@@ -1677,7 +1796,7 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         out_path: out_path.clone(),
         outcome: Arc::new(Mutex::new(None)),
     };
-    let settings = prores_flatten_settings(&out_path, duration, alpha, true);
+    let settings = flatten_export_settings(&out_path, duration, true, render);
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
     let project = s.project.clone();
     match launch_flatten(s, wait, project, item, settings, pending, format!("Flattening composition {name}"))? {
@@ -1722,14 +1841,15 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (item.name.clone(), duration, seq.settings.clone(), item.item, item.label, blend, temp, dropped)
     };
+    let render = flatten_render_params(p, true, settings.width, settings.height, CMD)?;
+    let extension = if render.format == "h264" { "mp4" } else { "mov" };
     let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => path.to_string(),
-        None => default_flatten_path(s, &name),
+        None => default_flatten_path(s, &name, extension),
     };
     if let Some(dir) = std::path::Path::new(&out_path).parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;
     }
-    let (width, height) = (settings.width, settings.height);
     let mut temp_project = s.project.as_ref().clone();
     let temp_seq = temp_project.new_sequence("Flatten Clip", settings, 1, 0, None);
     temp_project
@@ -1741,7 +1861,7 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let temp_project = Arc::new(temp_project);
     let media_name = format!("{name} Flattened");
     let bin = s.project.root.parent_of(source_item);
-    let target = FlattenTarget::Clip { seq: seq_id, clip, source_item, name: name.clone(), label, blend, dropped, media_name, bin, duration, width, height };
+    let target = FlattenTarget::Clip { seq: seq_id, clip, source_item, name: name.clone(), label, blend, dropped, media_name, bin, duration, render };
     let pending = PendingFlatten {
         job: 0,
         epoch: s.document_epoch,
@@ -1750,7 +1870,7 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         out_path: out_path.clone(),
         outcome: Arc::new(Mutex::new(None)),
     };
-    let export = prores_flatten_settings(&out_path, duration, true, false);
+    let export = flatten_export_settings(&out_path, duration, false, render);
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
     match launch_flatten(s, wait, temp_project, temp_seq, export, pending, format!("Flattening clip {name}"))? {
         FlattenLaunch::Done(value) => Ok(value),
@@ -1914,7 +2034,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "composition.flatten",
             "Flatten Composition to Media",
-            r#"{"item":id?,"composition":id?,"path":str?,"wait":bool=false}"#,
+            r#"{"item":id?,"composition":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"wait":bool=false}"#,
             always,
             composition_flatten_cmd,
             true,
@@ -1952,7 +2072,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "compositing.flatten",
             "Flatten Clip Composition to Media",
-            r#"{"clip":id?,"path":str?,"wait":bool=false}"#,
+            r#"{"clip":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"wait":bool=false}"#,
             always,
             compositing_flatten_cmd,
             true,
@@ -3345,6 +3465,75 @@ mod tests {
         assert!(finished["result"]["error"].is_string(), "a cancelled flatten reports an error: {finished}");
         assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some(), "cancel keeps the composition");
         assert!(!std::path::Path::new(&out_b).exists(), "cancel removes the partial output");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flatten_jobs_choose_format_resolution_profile_and_alpha() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Outer", "width": 64, "height": 36, "fps": 24})).unwrap();
+        let outer = s.state.active_sequence.unwrap();
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Format Bake", "width": 64, "height": 36, "durationSeconds": 0.25, "fps": 24, "background": "#ff0000"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["composition"].as_u64().unwrap());
+        s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+        s.execute("composition.insert", json!({"item": comp.0, "sequence": outer.0, "time": 0, "seconds": 0.25})).unwrap();
+        for bad in [
+            json!({"item": comp.0, "format": "webm"}),
+            json!({"item": comp.0, "format": "h264", "alpha": true}),
+            json!({"item": comp.0, "format": "prores", "proresProfile": "lt", "alpha": true}),
+            json!({"item": comp.0, "format": "prores", "proresProfile": "bogus"}),
+            json!({"item": comp.0, "width": 32}),
+            json!({"item": comp.0, "width": 0, "height": 18}),
+            json!({"item": comp.0, "format": "h264", "proresProfile": "hq"}),
+            json!({"item": comp.0, "format": "dnxhr", "alpha": true}),
+        ] {
+            assert!(s.execute("composition.flatten", bad.clone()).is_err(), "refused: {bad}");
+        }
+        assert!(s.flatten_jobs.is_empty(), "refused parameters start no job");
+
+        let out_h264 = dir.path().join("flat.mp4").to_string_lossy().into_owned();
+        let h264 =
+            s.execute("composition.flatten", json!({"item": comp.0, "path": out_h264, "format": "h264", "width": 32, "height": 18, "wait": true})).unwrap();
+        assert_eq!((h264["format"].as_str(), h264["profile"].as_str(), h264["alpha"].as_bool()), (Some("h264"), Some(""), Some(false)));
+        assert_eq!((h264["width"].as_u64(), h264["height"].as_u64()), (Some(32), Some(18)));
+        let media = s.project.item(comp).and_then(|item| item.as_media()).expect("H.264 media");
+        assert_eq!(media.info.video.as_ref().map(|v| (v.width, v.height)), Some((32, 18)));
+        let occurrence = s.project.sequence(outer).and_then(|seq| seq.video_tracks[0].items.iter().find(|clip| clip.item == comp)).expect("occurrence kept");
+        assert!(occurrence.scale_to_frame, "a resized flatten fits the occurrence frame");
+        assert!(std::path::Path::new(&out_h264).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some());
+
+        let out_prores = dir.path().join("flat-prores.mov").to_string_lossy().into_owned();
+        let prores = s
+            .execute(
+                "composition.flatten",
+                json!({"item": comp.0, "path": out_prores, "format": "prores", "proresProfile": "lt", "alpha": false, "width": 32, "height": 18, "wait": true}),
+            )
+            .unwrap();
+        assert_eq!((prores["format"].as_str(), prores["profile"].as_str(), prores["alpha"].as_bool()), (Some("prores"), Some("lt"), Some(false)));
+        assert_eq!((prores["width"].as_u64(), prores["height"].as_u64()), (Some(32), Some(18)));
+        assert!(std::path::Path::new(&out_prores).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+
+        let out_dnx = dir.path().join("flat-dnx.mov").to_string_lossy().into_owned();
+        let dnx = s.execute("composition.flatten", json!({"item": comp.0, "path": out_dnx, "format": "dnxhr", "dnxProfile": "sq", "wait": true})).unwrap();
+        assert_eq!((dnx["format"].as_str(), dnx["profile"].as_str(), dnx["alpha"].as_bool()), (Some("dnxhr"), Some("sq"), Some(false)));
+        assert!(std::path::Path::new(&out_dnx).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+
+        // Transparent backgrounds default to ProRes 4444 with alpha; an explicit profile/alpha wins.
+        s.execute("composition.set", json!({"item": comp.0, "background": [0, 0, 0, 0]})).unwrap();
+        let out_alpha = dir.path().join("flat-alpha.mov").to_string_lossy().into_owned();
+        let alpha = s.execute("composition.flatten", json!({"item": comp.0, "path": out_alpha, "wait": true})).unwrap();
+        assert_eq!((alpha["profile"].as_str(), alpha["alpha"].as_bool()), (Some("4444"), Some(true)));
+        assert!(std::path::Path::new(&out_alpha).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
