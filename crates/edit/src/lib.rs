@@ -216,11 +216,18 @@ fn closed_before(spans: &[TimeRange]) -> Vec<Tick> {
 fn close_spans(track: &mut Track, spans: &[TimeRange]) {
     let closed = closed_before(spans);
     let ending_by = |t: Tick| spans.partition_point(|s| s.end() <= t);
+    let mut starts: HashMap<ClipId, Tick> = HashMap::new();
+    if !track.transitions.is_empty() {
+        for i in &track.items {
+            starts.entry(i.id).or_insert(i.start);
+        }
+    }
     for i in &mut track.items {
         i.start -= closed[ending_by(i.start)];
     }
     for tr in &mut track.transitions {
-        let mut n = ending_by(tr.start);
+        // with its incoming clip at least: it may start before a gap that clip comes after
+        let mut n = ending_by(tr.to.and_then(|c| starts.get(&c)).map_or(tr.start, |to| tr.start.max(*to)));
         if tr.from.is_none() {
             let end = tr.end();
             n = n.max(spans.partition_point(|s| s.end() < end));

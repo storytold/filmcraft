@@ -635,6 +635,25 @@ fn ripple_delete_of_clips_apart_carries_captions_and_transitions() {
     ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
     assert_eq!(fx.spans(v1), vec![(0, 10), (10, 10)]);
     assert_eq!(fx.seq.track(v1).unwrap().transitions[0].start, f(8));
+
+    // a dissolve that starts before a closed gap stays on its cut after it: a razor leaves the
+    // outgoing clip's left piece under it, and that piece is deleted with a clip further on
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let clips: Vec<ClipId> = [0, 10, 14, 20, 30, 40].iter().zip([10, 4, 6, 10, 10, 10]).map(|(s, d)| fx.put(v1, *s, d, 0)).collect();
+    fx.seq.track_mut(v1).unwrap().transitions = vec![Transition {
+        id: TransitionId(991),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(13),
+        duration: f(10),
+        from: Some(clips[2]),
+        to: Some(clips[3]),
+        align: TransitionAlign::CenterAtCut,
+        reverse: false,
+    }];
+    ripple_delete_items(&mut fx.seq, &[clips[1], clips[4]]).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 10), (10, 6), (16, 10), (26, 10)]);
+    assert_eq!(fx.seq.track(v1).unwrap().transitions[0].start, f(9), "four frames earlier, as its cut");
 }
 
 #[test]
