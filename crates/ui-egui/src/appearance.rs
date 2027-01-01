@@ -681,6 +681,11 @@ mod tests {
 
     /// The characters of `text` that draw as the replacement glyph in each text family of `ctx`,
     /// after a few passes that show `text` so faces registered on demand are in place.
+    #[expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        reason = "the test lays text out in a bare egui context, in each font family by name, with no craft-ui installed"
+    )]
     fn undrawn(ctx: &egui::Context, text: &str) -> Vec<(String, char)> {
         let families = [egui::FontFamily::Proportional, egui::FontFamily::Name(MEDIUM.into()), egui::FontFamily::Name(SEMIBOLD.into())];
         for _ in 0..4 {
