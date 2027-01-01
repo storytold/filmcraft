@@ -163,6 +163,8 @@ integrated, momentary and short-term loudness, loudness range, sample peak and t
 `of: "track"` takes a track ID or name such as `A1` and meters the strip before its destination bus.
 `of: "clips"` returns a reading per audio clip ID (or the selected audio clips in the active sequence),
 using Auto-Match's clip signal before Volume, including active proxies. Mono clips count as one channel.
+Nested sequences return `skipped: "nested sequence"` with null clip readings.
+Use `of: "track"` or `of: "mix"` to include their audio.
 When `range`, `startSeconds` and `endSeconds` are omitted, the range is `entire`. Supplying
 either seconds field without `range` selects `custom`, which requires both seconds fields.
 `range` also accepts `inOut` and `workArea`. For a clip, a subrange measures only its overlap

@@ -401,3 +401,19 @@ fn loudness_refuses_a_damaged_sequence_sample_rate_for_clips() {
         assert!(err.to_string().contains("sample rate must be between 1 and 384000 Hz"), "rate {rate}: {err}");
     }
 }
+
+#[test]
+fn loudness_distinguishes_nested_audio_from_silence() {
+    let mut s = session("Stereo", "Standard");
+    let (_, clip) = place(&mut s, &tone(2), 2, "A1");
+    let ordinary = s.execute(QUERY, json!({"of":"clips", "clips":[clip.0]})).unwrap();
+    assert!(ordinary["clips"][0].get("skipped").is_none());
+    s.execute("timeline.select", json!({"clips":[clip.0]})).unwrap();
+    s.execute("clip.nest", json!({"name":"Music"})).unwrap();
+    let nested = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let track = s.execute(QUERY, json!({"of":"track", "track":"A1"})).unwrap();
+    assert!(track["integratedLufs"].is_number());
+    let report = s.execute(QUERY, json!({"of":"clips", "clips":[nested.0]})).unwrap();
+    assert!(report["clips"][0]["integratedLufs"].is_null());
+    assert_eq!(report["clips"][0]["skipped"], "nested sequence");
+}

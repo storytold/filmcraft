@@ -78,6 +78,9 @@ pub(crate) fn measure(s: &Session, p: &Value) -> Result<Value> {
                     let summary = measured.and_then(|r| crate::essential_sound::clip_meter(clip, r, sr, &provider)).map(|m| m.summary());
                     let mut result = report(measured, summary);
                     result["clip"] = json!(clip.id.0);
+                    if s.project.sequence(clip.item).is_some() {
+                        result["skipped"] = json!("nested sequence");
+                    }
                     result
                 })
                 .collect();
