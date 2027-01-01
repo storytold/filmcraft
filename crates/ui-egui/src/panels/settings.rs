@@ -648,7 +648,9 @@ impl<'a> SettingsModel<'a> {
     fn font_row(&mut self, ui: &mut Ui, f: &Field) -> bool {
         let current = choice_text(get(&self.draft.values, f.key));
         let mut shown = current.clone();
-        FontPicker::new(UiLabel::from(t(f.label).to_string()), Bind::bound(&mut shown), Catalog::global()).show(ui);
+        FontPicker::new(UiLabel::from(t(f.label).to_string()), Bind::bound(&mut shown), Catalog::global())
+            .served(filmcraft_text::fonts::hosted::families())
+            .show(ui);
         if shown == current {
             return false;
         }

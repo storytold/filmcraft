@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use craft::ui::fonts::{FetchDone, FetchWake, FontFetcher};
-use filmcraft_text::fonts::FetchRetry;
+use filmcraft_text::fonts::{FetchRetry, hosted};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
@@ -21,6 +21,98 @@ thread_local! {
     static DOC_RETRY: RefCell<FetchRetry<(&'static str, &'static str)>> = RefCell::new(FetchRetry::default());
 }
 
+// The manifest can name many collections. Fetch one file at a time to bound
+// in-flight bytes, and charge each retained collection just once.
+#[derive(Default)]
+struct Downloads {
+    pending: std::collections::VecDeque<(&'static str, [u8; 32])>,
+    running: bool,
+    retained: usize,
+}
+
+thread_local! {
+    static HOST: RefCell<Downloads> = RefCell::new(Downloads::default());
+}
+
+const MANIFEST: &str = "fonts/manifest.txt";
+const MAX_FILE: usize = 32 * 1024 * 1024;
+const MAX_RETAINED: usize = 96 * 1024 * 1024;
+
+// A repaint alone can reuse the paused Program monitor's frame with the
+// previous fallback font. Refresh its revision without dirtying the project.
+fn refresh_titles() {
+    crate::post(|web, ctx| {
+        web.app.session.bump_view();
+        ctx.request_repaint();
+    });
+}
+
+fn load_manifest() {
+    hosted::manifest_pending(true);
+    wasm_bindgen_futures::spawn_local(async move {
+        let fetched = fetch_bytes(MANIFEST, "", FETCH_TIMEOUT_MS).await;
+        hosted::manifest_pending(false);
+        let bytes = match fetched {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                log::debug!("Optional font manifest unavailable: {e}");
+                return;
+            }
+        };
+        let result = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|text| hosted::install(text, enqueue));
+        match result {
+            Ok(()) if !hosted::families().is_empty() => refresh_titles(),
+            Ok(()) => {}
+            Err(e) => log::warn!("Invalid {MANIFEST}: {e}"),
+        }
+    });
+}
+
+fn enqueue(path: &'static str, digest: [u8; 32]) {
+    let start = HOST.with(|queue| {
+        let mut q = queue.borrow_mut();
+        q.pending.push_back((path, digest));
+        !std::mem::replace(&mut q.running, true)
+    });
+    if !start {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Some((path, digest)) = HOST.with(|q| q.borrow_mut().pending.pop_front()) {
+            let sri = format!("sha256-{}", filmcraft_engine::project::gtemplate::base64_encode(&digest));
+            // Retry a transport failure once even if a cached title never resolves
+            // its font again. Keep the request pending throughout the backoff.
+            let fetched = match fetch_attempt(path, &sri, FETCH_TIMEOUT_MS).await {
+                Err(FetchError::Transient(_)) => {
+                    let delay = FetchRetry::<&str>::RETRY_FIRST_SECS;
+                    crate::fs::sleep((delay * 1000.0) as i32).await;
+                    fetch_bytes(path, &sri, FETCH_TIMEOUT_MS).await
+                }
+                result => result.map_err(FetchError::message),
+            };
+            let result = fetched.and_then(|bytes| {
+                let len = bytes.len();
+                if HOST.with(|q| q.borrow().retained.saturating_add(len) > MAX_RETAINED) {
+                    return Err("document font byte limit reached".to_owned());
+                }
+                if !register_faces(&bytes, Some(path)) {
+                    return Err("no matching font face at the listed index".to_owned());
+                }
+                Ok(len)
+            });
+            if result.is_err() {
+                hosted::finish(path, &[]);
+            }
+            match result {
+                Ok(len) => HOST.with(|q| q.borrow_mut().retained += len),
+                Err(e) => log::warn!("Could not load document font {path}: {e}"),
+            }
+            refresh_titles();
+        }
+        HOST.with(|q| q.borrow_mut().running = false);
+    });
+}
+
 fn now_secs() -> f64 {
     craft::platform::clock::monotonic_ms() / 1000.0
 }
@@ -31,6 +123,7 @@ fn now_secs() -> f64 {
 /// after backoff while keeping in-flight requests deduplicated, so an unchanged title whose layout
 /// is already cached still recovers without an edit, UI font request, or reload.
 pub fn install_document_font_hook(ctx: egui::Context) {
+    load_manifest();
     filmcraft_text::fonts::set_missing_char_hook(move |c| {
         let Some(face) = filmcraft_text::fonts::SERVED_FONTS.iter().find(|f| f.covers(c)) else {
             return;
@@ -99,9 +192,39 @@ impl FontFetcher for BrowserFetcher {
     }
 }
 
+enum FetchError {
+    Transient(String),
+    Rejected(String),
+}
+
+impl FetchError {
+    fn message(self) -> String {
+        match self {
+            Self::Transient(e) | Self::Rejected(e) => e,
+        }
+    }
+    fn network(e: wasm_bindgen::JsValue) -> Self {
+        Self::Transient(js(e))
+    }
+}
+impl From<String> for FetchError {
+    fn from(e: String) -> Self {
+        Self::Rejected(e)
+    }
+}
+impl From<&str> for FetchError {
+    fn from(e: &str) -> Self {
+        Self::Rejected(e.to_owned())
+    }
+}
+
 /// GET `url` (resolved by [`crate::asset_url`]) with Subresource Integrity `integrity`, aborted
 /// after `timeout_ms`.
 async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<u8>, String> {
+    fetch_attempt(url, integrity, timeout_ms).await.map_err(FetchError::message)
+}
+
+async fn fetch_attempt(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<u8>, FetchError> {
     let window = web_sys::window().ok_or("no window")?;
     let abort = web_sys::AbortController::new().map_err(js)?;
     let init = web_sys::RequestInit::new();
@@ -117,15 +240,39 @@ async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<
     let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(on_timeout.as_ref().unchecked_ref(), timeout_ms).map_err(js)?;
     let result = async {
         let response: web_sys::Response =
-            JsFuture::from(window.fetch_with_str_and_init(&crate::asset_url(url), &init)).await.map_err(js)?.dyn_into().map_err(js)?;
+            JsFuture::from(window.fetch_with_str_and_init(&crate::asset_url(url), &init)).await.map_err(FetchError::network)?.dyn_into().map_err(js)?;
         if !response.ok() {
-            return Err(format!("HTTP {} for {url}", response.status()));
+            let message = format!("HTTP {} for {url}", response.status());
+            return Err(match response.status() {
+                408 | 429 | 500..=599 => FetchError::Transient(message),
+                _ => FetchError::Rejected(message),
+            });
         }
-        let buffer = JsFuture::from(response.array_buffer().map_err(js)?).await.map_err(js)?;
-        Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+        // Enforce the limit on decoded bytes, including chunked or compressed responses.
+        let limit = if url == MANIFEST { hosted::MAX_MANIFEST_BYTES } else { MAX_FILE };
+        let reader = web_sys::ReadableStreamDefaultReader::new(&response.body().ok_or("missing font body")?).map_err(js)?;
+        let mut bytes = Vec::new();
+        loop {
+            let part = JsFuture::from(reader.read()).await.map_err(FetchError::network)?;
+            if js_sys::Reflect::get(&part, &"done".into()).map_err(js)?.is_truthy() {
+                break;
+            }
+            let chunk: js_sys::Uint8Array = js_sys::Reflect::get(&part, &"value".into()).map_err(js)?.dyn_into().map_err(js)?;
+            let len = chunk.length() as usize;
+            let start = bytes.len();
+            if len == 0 || len > limit - start {
+                return Err("invalid or oversized font response".into());
+            }
+            bytes.resize(start + len, 0);
+            chunk.copy_to(&mut bytes[start..]);
+        }
+        Ok(bytes)
     }
     .await;
     window.clear_timeout_with_handle(timer);
+    if result.is_err() {
+        abort.abort();
+    }
     // Keep the closure alive until the timer can no longer fire.
     drop(on_timeout);
     result
@@ -133,12 +280,19 @@ async fn fetch_bytes(url: &str, integrity: &str, timeout_ms: i32) -> Result<Vec<
 
 /// Register fetched font bytes in the document font database, skipping duplicates already loaded.
 fn register_document_font(bytes: &[u8]) {
+    register_faces(bytes, None);
+}
+
+fn register_faces(bytes: &[u8], hosted_path: Option<&str>) -> bool {
     let data = std::sync::Arc::new(bytes.to_vec());
-    let faces: Vec<filmcraft_text::fonts::FaceInfo> = filmcraft_text::sfnt::read_faces_bytes(&data)
-        .into_iter()
+    let names = filmcraft_text::sfnt::read_faces_bytes(&data);
+    let count = names.len();
+    let faces: Vec<filmcraft_text::fonts::FaceInfo> = names
+        .iter()
+        .filter(|n| hosted_path.is_none_or(|path| hosted::listed(path, n)))
         .map(|n| filmcraft_text::fonts::FaceInfo {
-            family: n.family,
-            style: n.style,
+            family: n.family.clone(),
+            style: n.style.clone(),
             weight: n.weight,
             italic: n.italic,
             index: n.index,
@@ -153,8 +307,21 @@ fn register_document_font(bytes: &[u8]) {
                 self.0.clone()
             }
         }
+        // Catalog::add_bytes exposes an entire collection. Keep a partial
+        // collection in the served list so unlisted faces stay private.
+        if hosted_path.is_some() && count == faces.len() {
+            use craft::font_catalog::{Catalog, Limits, Source};
+            if let Err(e) = Catalog::global().add_bytes(bytes.to_vec(), Source::App, &Limits::default()) {
+                log::warn!("Could not add hosted font to the picker: {e}");
+            }
+        }
         filmcraft_text::fonts::add_source(&BytesSource(faces));
+        if let Some(path) = hosted_path {
+            hosted::finish(path, &names);
+        }
+        return true;
     }
+    false
 }
 
 fn js(e: wasm_bindgen::JsValue) -> String {

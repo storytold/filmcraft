@@ -144,6 +144,8 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let batch = rayon::current_num_threads().clamp(2, 16) as i64;
+    use filmcraft_text::fonts::hosted::{self, Status};
+    let fallback = std::sync::atomic::AtomicBool::new(false);
     let (bytes, nframes) = match settings.format {
         Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
         Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
@@ -223,6 +225,17 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
             }
             let mut total = 0u64;
+            // These formats run synchronously. A browser download can only
+            // finish after returning control to the host.
+            let picture = |fi| {
+                let (pixels, fonts) = hosted::for_export(|| pipe.frame(fi, sources).0);
+                match fonts {
+                    Status::Loading => return Err(ExportError::Io("A hosted font is still loading. Retry the export in a moment.".into())),
+                    Status::Fallback => fallback.store(true, Ordering::Relaxed),
+                    Status::Ready => {}
+                }
+                Ok(pixels)
+            };
             let gif_buf = SharedBuf::default();
             let mut gif = if settings.format == Format::Gif {
                 let mut enc = image::codecs::gif::GifEncoder::new_with_speed(gif_buf.clone(), 10);
@@ -238,7 +251,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 }
                 let end = (f + batch).min(f1);
                 if let Some(enc) = gif.as_mut() {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(picture).collect::<Result<_>>()?;
                     for (fi, mut rgba) in (f..end).zip(frames) {
                         // GIF89a has one transparent palette index, not partial alpha. Decide
                         // coverage before quantization and keep the straight colour of visible pixels.
@@ -259,15 +272,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     let written: Vec<Result<u64>> = (f..end)
                         .into_par_iter()
                         .map(|fi| {
-                            let data = encode_still_with(
-                                settings.format,
-                                pipe.frame(fi, sources).0,
-                                w,
-                                h,
-                                settings.alpha,
-                                settings.quality,
-                                settings.exr_compression,
-                            )?;
+                            let data = encode_still_with(settings.format, picture(fi)?, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
                             write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
                         })
                         .collect();
@@ -299,5 +304,6 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
     // still, the name `file.import` and `probe --image-sequence` take for the sequence (#4009)
     let path = if settings.format.is_image_sequence() && nframes > 0 { pcm::image_sequence_path(&settings.path, 0, nframes) } else { settings.path.clone() };
-    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), ..Default::default() })
+    let warnings = if fallback.load(Ordering::Relaxed) { vec![hosted::FALLBACK_WARNING.into()] } else { Vec::new() };
+    Ok(Report { path, frames: nframes, seconds: secs, bytes, render_fps: nframes as f64 / secs.max(1e-6), warnings, ..Default::default() })
 }

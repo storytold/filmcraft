@@ -552,7 +552,7 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     Some(LayerRaster { x: x0, y: y0, img: Image { w, h, px } })
 }
 
-type Cache = Mutex<HashMap<u64, (u64, Option<Arc<LayerRaster>>)>>;
+type Cache = Mutex<HashMap<u64, (u64, filmcraft_text::fonts::hosted::Cached<Option<Arc<LayerRaster>>>)>>;
 
 fn raster_cache() -> &'static Cache {
     static C: OnceLock<Cache> = OnceLock::new();
@@ -571,16 +571,17 @@ pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) ->
     let now = CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(e) = raster_cache().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
         e.0 = now;
-        return e.1.clone();
+        return e.1.get();
     }
-    let r = raster_layer(spec, m, cw, ch).map(Arc::new);
+    let cached = filmcraft_text::fonts::hosted::Cached::build(|| raster_layer(spec, m, cw, ch).map(Arc::new));
+    let r = cached.get();
     let mut c = raster_cache().lock().unwrap_or_else(|e| e.into_inner());
     if c.len() >= 96
         && let Some(k) = c.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k)
     {
         c.remove(&k);
     }
-    c.insert(key, (now, r.clone()));
+    c.insert(key, (now, cached));
     r
 }
 

@@ -34,6 +34,7 @@ pub struct CraftFont {
     pub bytes: &'static [u8],
 }
 
+pub mod hosted;
 pub use craft_fonts_build::ServedFace;
 
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
@@ -600,6 +601,13 @@ pub fn families() -> Vec<(String, Vec<String>)> {
             v.push((f.info.italic, f.info.weight, f.info.style.clone()));
         }
     }
+    for entry in hosted::entries() {
+        let styles = m.entry(entry.family.clone()).or_default();
+        if !styles.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(&entry.style)) {
+            let (weight, italic) = style_wants(&entry.style);
+            styles.push((italic, weight, entry.style.clone()));
+        }
+    }
     m.into_iter()
         .map(|(k, mut v)| {
             v.sort();
@@ -654,9 +662,13 @@ fn style_wants(style: &str) -> (u16, bool) {
 /// Resolve a family + style name. Family matching is case-insensitive; a style that the family
 /// lacks picks the nearest weight and synthesises bold (≥ 600 requested, ≤ 500 found) or italic.
 pub fn resolve(family: &str, style: &str) -> Resolved {
-    resolve_with(family, style, system_scanned(), || {
+    let result = resolve_with(family, style, system_scanned(), || {
         scan_system();
-    })
+    });
+    if !hosted::families().is_empty() && (result.missing || !face(result.face).info.style.eq_ignore_ascii_case(style)) {
+        hosted::request_family(family, style);
+    }
+    result
 }
 
 fn resolve_with(family: &str, style: &str, scanned: bool, scan: impl FnOnce()) -> Resolved {
@@ -732,6 +744,7 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
             return f.id;
         }
     }
+    hosted::request_char(c, &faces);
     if let Some(hook) = missing_char_hook().get() {
         hook(c);
     }

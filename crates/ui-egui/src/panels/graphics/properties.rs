@@ -642,6 +642,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     };
                                     Field::new(tl!("Font")).show(ui, |ui, _| {
                                         let out = FontPicker::new(tl!("Font"), Bind::given(family.clone()), Catalog::global())
+                                            .served(filmcraft_text::fonts::hosted::families())
                                             .automation_key("graphics.prop.font")
                                             .show(ui);
                                         for event in out.edit.events {
@@ -653,6 +654,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         .styles(&family)
                                         .into_iter()
                                         .map(|face| face.style)
+                                        .chain(filmcraft_text::fonts::hosted::styles(&family))
                                         .chain(["Bold", "Italic", "Bold Italic"].into_iter().map(String::from))
                                     {
                                         if !styles.contains(&name) {
