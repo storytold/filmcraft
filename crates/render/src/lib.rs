@@ -272,7 +272,11 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
     let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
     let adjust = |track: usize, item: &TrackItem, below: &Image| {
         let (want, layer_size, layer_to_output) = (1.0, (below.w, below.h), Affine::IDENTITY);
-        adjustment_layer(&vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size, layer_to_output, tc: &tc, below: Some(track) }, below)
+        adjustment_layer(
+            &vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size, layer_to_output, tc: &tc, below: Some(track) },
+            below,
+            !matches!(tracks, Tracks::Only(_)),
+        )
     };
     for (ti, track) in seq.video_tracks.iter().enumerate() {
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
@@ -382,7 +386,11 @@ fn is_adjustment(project: &Project, item: &TrackItem) -> bool {
 ///
 /// Posterize Time and Echo read the tracks under it at other times through `env`; the other effects
 /// that need an [`vfx::FxEnv`] have none here.
-fn adjustment_layer(env: &vfx::ItemEnv, below: &Image) -> (Image, Blend) {
+///
+/// Without `other_times` they leave the picture as it is. That is for a track drawn alone, which has
+/// nothing under it at any time. Reading the tracks there would also let a Track Matte Key under the
+/// layer that uses the layer's own track ask for itself, once per echo at every depth.
+fn adjustment_layer(env: &vfx::ItemEnv, below: &Image, other_times: bool) -> (Image, Blend) {
     let &vfx::ItemEnv { project, seq, item, t, opts, tc, .. } = env;
     let (w, h) = (below.w, below.h);
     let mt = item.effect_time_at(t);
@@ -402,7 +410,7 @@ fn adjustment_layer(env: &vfx::ItemEnv, below: &Image) -> (Image, Blend) {
     let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
         if vfx::shows_other_frames(&e.effect) {
-            mask::apply_effect(&mut adj, e, &effects::FxCtx { env: Some(env), ..cx });
+            mask::apply_effect(&mut adj, e, &effects::FxCtx { env: other_times.then_some(env as &dyn vfx::FxEnv), ..cx });
             continue;
         }
         // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in

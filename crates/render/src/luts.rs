@@ -142,6 +142,26 @@ pub fn resolve(project: Option<&Project>, spec: &str) -> Option<Arc<Lut>> {
     cached(key, || Lut::parse(&entry.text, fmt).ok())
 }
 
+/// A hash of the contents of a project LUT, the same in every run. `None` for other references and
+/// for a LUT that is not in the project. Kept per text, as a LUT can be megabytes long.
+pub(crate) fn digest(project: &Project, spec: &str) -> Option<String> {
+    static DIGESTS: OnceLock<Mutex<HashMap<CacheKey, String>>> = OnceLock::new();
+    let id = spec.trim().strip_prefix("lib:")?;
+    let entry = project.luts.iter().find(|l| l.id == id)?;
+    let key = CacheKey::Library { text: LutText(entry.text.clone()), format: entry.format.clone() };
+    let mut digests = DIGESTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(d) = digests.get(&key) {
+        return Some(d.clone());
+    }
+    let mut h = crate::preview::Fnv128::new();
+    h.json(&(&entry.format, &*entry.text));
+    if digests.len() > 64 {
+        digests.clear();
+    }
+    digests.insert(key, h.hex());
+    Some(h.hex())
+}
+
 /// Human-readable name of a LUT reference (for panels).
 pub fn label(project: Option<&Project>, spec: &str) -> String {
     if spec.is_empty() {

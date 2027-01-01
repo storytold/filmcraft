@@ -358,6 +358,14 @@ fn hash_item(h: &mut Fnv128, project: &Project, seq_name: &str, it: &TrackItem, 
     if names {
         h.json(&("names", project.item(it.item).map(|i| &i.name), seq_name));
     }
+    // a project LUT is named by its id, which says nothing of its contents or whether it is still there
+    for p in c.effects.iter().filter(|e| e.enabled).flat_map(|e| e.params.values()) {
+        if let filmcraft_project::ParamValue::Text(spec) = &p.value
+            && let Some(lut) = crate::luts::digest(project, spec)
+        {
+            h.json(&("lut", lut));
+        }
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -580,20 +588,20 @@ fn native(project: &Project, seq: &Sequence, it: &TrackItem) -> bool {
 // ---------------------------------------------------------------- hashing
 
 /// 128-bit FNV-1a over the serde JSON form of values.
-struct Fnv128(u128);
+pub(crate) struct Fnv128(u128);
 
 impl Fnv128 {
     const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
     const PRIME: u128 = 0x0000000001000000000000000000013B;
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Self::OFFSET)
     }
-    fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
+    pub(crate) fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
         let _ = serde_json::to_writer(&mut *self, v);
         self.0 ^= 0xff; // value separator
         self.0 = self.0.wrapping_mul(Self::PRIME);
     }
-    fn hex(&self) -> String {
+    pub(crate) fn hex(&self) -> String {
         format!("{:032x}", self.0)
     }
 }

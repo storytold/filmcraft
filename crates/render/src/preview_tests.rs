@@ -413,3 +413,34 @@ fn previews_depend_on_burned_in_names_and_an_echo_on_earlier_ones() {
         assert_eq!(renames(source, false), [[false; 2]; 3], "source {source}");
     }
 }
+
+#[test]
+fn previews_depend_on_the_contents_of_the_project_luts_in_use() {
+    for param in ["input_lut", "look_lut"] {
+        let (mut p, seq, first, _) = echo_layer(0);
+        add_fx(&mut p, seq, first, "lumetri");
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+        it.effects.last_mut().unwrap().params.get_mut(param).unwrap().value = ParamValue::Text("lib:lut1".into());
+        let lut = |id: &str, text: &str| filmcraft_project::ProjectLut {
+            id: id.into(),
+            name: id.into(),
+            source_path: None,
+            format: "cube".into(),
+            text: text.into(),
+        };
+        // the clip's own preview, and the later one that echoes it
+        let hashes = |p: &Project| [0, 60].map(|f| by_frame(&video_segments(p, seq), f));
+        let missing = hashes(&p);
+        p.luts.push(lut("lut1", "one"));
+        let one = hashes(&p);
+        p.luts.push(lut("lut2", "unused"));
+        assert_eq!(hashes(&p), one, "{param}: a LUT no clip uses");
+        p.luts[0].text = "two".into();
+        let two = hashes(&p);
+        for i in [0, 1] {
+            assert!(missing[i] != one[i] && one[i] != two[i] && two[i] != missing[i], "{param}, segment {i}");
+        }
+        p.luts[0].text = "one".into();
+        assert_eq!(hashes(&p), one, "{param}: the same contents again");
+    }
+}

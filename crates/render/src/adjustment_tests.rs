@@ -757,3 +757,30 @@ fn a_held_picture_has_the_burned_in_time_of_its_own_frame() {
         assert!(max_diff(&shot(&s, 3), &plain[0]) < 1e-6, "format {format}");
     }
 }
+
+#[test]
+fn a_clip_keyed_by_the_layer_that_echoes_it_does_not_ask_for_itself() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted<'a>(&'a SourceMap, AtomicUsize);
+    impl SourceProvider for Counted<'_> {
+        fn source(&self, item: ItemId) -> Option<SharedSource> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.source(item)
+        }
+    }
+    let reads = |echoes: u32| {
+        let (mut s, under, adj) = moving();
+        fx(&mut s, under, "track_matte");
+        set(&mut s, under, "track_matte", "matte", ParamValue::Choice(2));
+        fx(&mut s, adj, "echo");
+        set(&mut s, adj, "echo", "time", ParamValue::Float(0.01));
+        set(&mut s, adj, "echo", "count", ParamValue::Float(echoes as f64));
+        let sources = Counted(&s.map, AtomicUsize::new(0));
+        render_sequence(&s.p, s.seq, R.tick_of(12), RenderOptions { scale: 0.25, ..Default::default() }, &sources);
+        sources.1.into_inner()
+    };
+    // one more picture per echo, and not that many times as many at every depth
+    let [none, one, two] = [0, 1, 2].map(reads);
+    assert!(none > 0);
+    assert_eq!([one, two], [2 * none, 3 * none]);
+}
