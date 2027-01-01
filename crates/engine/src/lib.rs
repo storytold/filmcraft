@@ -727,6 +727,7 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
+    invalidated_stabilizers: Vec<stabilizer::InvalidatedStabilizer>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: media_watch::PendingReads,
@@ -861,6 +862,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.invalidated_stabilizers.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -913,6 +915,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
+            invalidated_stabilizers: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
             media_revisions: Default::default(),
@@ -1486,6 +1489,7 @@ impl Session {
         self.history.redo = to.redo;
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
+        stabilizer::restore_invalidated(self);
         self.note_transcript_changes(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
@@ -1516,6 +1520,7 @@ impl Session {
         }
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
+            stabilizer::restore_invalidated(self);
             self.note_transcript_changes(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
@@ -1601,6 +1606,7 @@ impl Session {
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
         let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));
+        stabilizer::restore_invalidated(self);
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));

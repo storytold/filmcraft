@@ -58,7 +58,7 @@ fn fake_analysis(s: &Session, clip: ClipId) -> StabilizerAnalysis {
 }
 /// Turn the flag on by hand, as the press does (without analysing).
 fn flag_by_hand(s: &mut Session, clip: ClipId, idx: usize) {
-    set_flag(s, clip, idx, true).unwrap();
+    set_flag(s, clip, idx, true, None).unwrap();
 }
 fn failed() -> Option<std::result::Result<filmcraft_export::Report, String>> {
     Some(Err("could not analyse".into()))
@@ -88,6 +88,163 @@ fn set_param_turns_stabilize_on_only_with_a_usable_analysis() {
     Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.source_in += Tick(1);
     assert!(on(&mut s, false).is_err());
     assert!(!flag(&s, clip, idx));
+}
+
+#[test]
+fn companions_need_their_own_usable_analysis_to_switch_on() {
+    let (mut s, a, idx) = with_stabilizer();
+    let items = &s.active_sequence().unwrap().video_tracks[0].items;
+    let (b, c) = (items[1].id, items[2].id);
+    s.execute("effects.apply", json!({"clips": [b.0, c.0], "effect": "warp_stabilizer"})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    for clip in [a, b] {
+        let stored = fake_analysis(&s, clip);
+        let seq = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap();
+        seq.find_item_mut(clip).unwrap().1.effect_mut("warp_stabilizer").unwrap().analysis = Some(stored);
+    }
+    let on = json!({"clip": a.0, "effect": idx, "param": "stabilize", "value": true, "with": [b.0, c.0]});
+    let result = s.execute("effects.setParam", on.clone()).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
+    assert_eq!(result["skipped"][0]["clip"], c.0);
+    assert!(flag(&s, a, idx) && flag(&s, b, bi));
+    assert!(!flag_on(item(&s, c).effect("warp_stabilizer").unwrap()));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!flag(&s, a, idx) && !flag(&s, b, bi));
+    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1.source_in += Tick(1);
+    let stale = effect(&s, b, bi);
+    let result = s.execute("effects.setParam", on).unwrap();
+    assert_eq!(result["skipped"].as_array().unwrap().len(), 2);
+    assert_eq!(effect(&s, b, bi), stale);
+}
+
+#[test]
+fn clamped_companion_edit_cancels_the_job_before_it_can_match_an_identical_neighbour() {
+    let (mut s, a, idx) = with_stabilizer();
+    let b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"clips": [b.0], "effect": "warp_stabilizer"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
+    flag_by_hand(&mut s, b, bi);
+    let sid = s.state.active_sequence.unwrap();
+    let effects = &mut Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1.effects;
+    effects[bi].param_mut("smoothness").unwrap().value = ParamValue::Float(1000.0);
+    effects.insert(bi + 1, effects[bi].clone());
+    let neighbour = effect(&s, b, bi + 1);
+    let job = pending_for_test(&mut s, b, bi, false, None, None);
+    assert!(running(&s, b, bi));
+    // The positive delta clamps at the cap. Only the flag distinguishes the edited instance.
+    let edit = json!({"clip": a.0, "effect": idx, "param": "smoothness", "value": 75.0, "with": [b.0]});
+    s.execute("effects.setParam", edit).unwrap();
+    assert!(!flag(&s, b, bi));
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
+    assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
+    poll(&mut s);
+    assert!(!running(&s, b, bi + 1));
+    // Undo while its worker is still stopping. The original and the neighbor had identical settings.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!flag(&s, b, bi));
+    assert_eq!(effect_identity(&effect(&s, b, bi).unwrap()), effect_identity(neighbour.as_ref().unwrap()));
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
+
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
+    poll(&mut s);
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!flag(&s, b, bi));
+    assert_eq!(effect(&s, b, bi + 1), neighbour);
+}
+
+#[test]
+fn invalidated_press_clears_older_undo_snapshot_after_removing_equal_neighbour() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    let sid = s.state.active_sequence.unwrap();
+    let effects = &mut Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.effects;
+    effects.insert(idx + 1, effects[idx].clone());
+    let neighbour = effect(&s, clip, idx);
+    let job = pending_for_test(&mut s, clip, idx + 1, false, None, None);
+
+    // The original effect is now in the slot occupied by its neighbor in the older snapshot.
+    s.execute("effects.remove", json!({"clip": clip.0, "index": idx})).unwrap();
+    assert!(running(&s, clip, idx));
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "smoothness", "value": 75.0})).unwrap();
+    assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
+    poll(&mut s);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!flag(&s, clip, idx));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effect(&s, clip, idx), neighbour);
+    assert!(!flag(&s, clip, idx + 1));
+    assert_eq!(effect_identity(&effect(&s, clip, idx + 1).unwrap()), effect_identity(neighbour.as_ref().unwrap()));
+}
+
+#[test]
+fn finished_press_skips_history_with_different_effect_settings() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    let result = fake_analysis(&s, clip);
+    let job = pending_for_test(&mut s, clip, idx, false, Some(result), None);
+    s.edit_sequence("Disable effect", |seq, _, _| {
+        seq.find_item_mut(clip).unwrap().1.effects[idx].enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.undo().as_deref(), Some("Disable effect"));
+
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.store(true, Ordering::Relaxed);
+    poll(&mut s);
+    assert!(analysis(&s, clip, idx).is_some());
+    assert_eq!(s.redo().as_deref(), Some("Disable effect"));
+    assert!(!effect(&s, clip, idx).unwrap().enabled);
+    assert!(analysis(&s, clip, idx).is_none());
+    assert!(!flag(&s, clip, idx));
+}
+
+#[test]
+fn rolled_back_stabilizer_parameter_group_does_not_restore_a_cancelled_press() {
+    let (mut s, clip, idx) = with_stabilizer();
+    flag_by_hand(&mut s, clip, idx);
+    pending_for_test(&mut s, clip, idx, false, None, None);
+    let original = effect_identity(&effect(&s, clip, idx).unwrap());
+
+    let result: crate::Result<()> = s.edit_group("Parameter group", |s| {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "smoothness", "value": 75.0}))?;
+        Err(EngineError::NoSequence)
+    });
+    assert!(matches!(result, Err(EngineError::NoSequence)));
+    assert_eq!(effect_identity(&effect(&s, clip, idx).unwrap()), original);
+    assert!(!flag(&s, clip, idx));
+    assert!(!running(&s, clip, idx));
+}
+
+#[test]
+fn companion_edits_stop_only_the_accepted_stabilizer_slot() {
+    for (param, value) in [("smoothness", json!(75.0)), ("stabilize", json!(false))] {
+        let (mut s, a, idx) = with_stabilizer();
+        let b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+        s.execute("effects.apply", json!({"clips": [b.0], "effect": "brightness_contrast"})).unwrap();
+        let locked = s.active_sequence().unwrap().video_tracks[1].items[0].id;
+        s.execute("effects.apply", json!({"clips": [b.0, locked.0], "effect": "warp_stabilizer"})).unwrap();
+        let bi = item(&s, b).effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
+        let li = item(&s, locked).effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
+        assert_ne!(idx, bi);
+        let stored = fake_analysis(&s, b);
+        let sid = s.state.active_sequence.unwrap();
+        Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1.effects[bi].analysis = Some(stored.clone());
+        flag_by_hand(&mut s, b, bi);
+        flag_by_hand(&mut s, locked, li);
+        Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().video_tracks[1].locked = true;
+        let job = pending_for_test(&mut s, b, bi, false, None, None);
+        pending_for_test(&mut s, locked, li, false, None, None);
+        let edit = json!({"clip": a.0, "effect": idx, "param": param, "value": value, "with": [b.0, locked.0]});
+        let result = s.execute("effects.setParam", edit).unwrap();
+        assert_eq!(result["skipped"][0]["clip"], locked.0);
+        assert!(flag(&s, locked, li) && running(&s, locked, li));
+        assert!(!flag(&s, b, bi));
+        assert_eq!(analysis(&s, b, bi), (param == "stabilize").then_some(stored));
+        assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.load(Ordering::Relaxed));
+    }
 }
 
 #[test]
