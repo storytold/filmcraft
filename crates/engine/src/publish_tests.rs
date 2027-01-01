@@ -513,10 +513,16 @@ fn an_old_credential_file_that_stays_is_reported() {
     s.execute("publish.youtube.signOut", json!({})).unwrap();
 }
 
-/// A store that answers `put` only when told to, or once nobody is left to tell it.
+/// A store that answers `put` and `remove` only when told to, or once nobody is left to tell it.
 struct Slow {
     entries: secrets::MemoryStore,
     go: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Slow {
+    fn wait(&self) {
+        let _ = self.go.lock().unwrap().recv();
+    }
 }
 
 impl SecretStore for Slow {
@@ -525,11 +531,12 @@ impl SecretStore for Slow {
     }
 
     fn put(&self, key: &str, value: &str) -> std::result::Result<(), String> {
-        let _ = self.go.lock().unwrap().recv();
+        self.wait();
         self.entries.put(key, value)
     }
 
     fn remove(&self, key: &str) -> std::result::Result<(), String> {
+        self.wait();
         self.entries.remove(key)
     }
 }
@@ -550,6 +557,33 @@ fn a_write_that_was_given_up_on_does_not_stay() {
         // From here on every write goes through.
         drop(go);
         // Asked after the write was undone, so an answer means that is over.
+        let patient = std::time::Instant::now();
+        let found = loop {
+            match impatient.get("account") {
+                Ok(found) => break found,
+                Err(e) => assert!(patient.elapsed() < Duration::from_secs(30), "{e}"),
+            }
+        };
+        assert_eq!(found.as_deref(), before);
+    }
+}
+
+/// A removal the caller gave up on, which the keyring carries out later, must not take the account
+/// away after the caller was told it failed: the account it held stays.
+#[test]
+fn a_removal_that_was_given_up_on_does_not_land() {
+    for before in [None, Some("1//before")] {
+        let (go, wait) = std::sync::mpsc::channel();
+        let slow = Arc::new(Slow { entries: secrets::MemoryStore::default(), go: Mutex::new(wait) });
+        if let Some(before) = before {
+            slow.entries.put("account", before).unwrap();
+        }
+        let impatient = secrets::queued::Queued::new(slow.clone(), Duration::from_millis(50));
+        assert!(impatient.remove("account").is_err());
+        assert!(impatient.get("account").is_err(), "still busy with the removal");
+        // From here on every call goes through.
+        drop(go);
+        // Asked after the removal was undone, so an answer means that is over.
         let patient = std::time::Instant::now();
         let found = loop {
             match impatient.get("account") {

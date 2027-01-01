@@ -91,7 +91,7 @@ pub(crate) fn system() -> Option<std::sync::Arc<dyn SecretStore>> {
 
 #[cfg(any(test, all(feature = "publish", not(target_arch = "wasm32"))))]
 pub(crate) mod queued {
-    use std::sync::mpsc::{Sender, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
@@ -143,6 +143,20 @@ pub(crate) mod queued {
             }))?;
             answer.recv_timeout(self.patience).map_err(|_| "it did not answer; unlock it and try again".to_string())?
         }
+
+        /// Wait for `answer`. If it is late, the request is marked as given up: the store skips it
+        /// if it has not started, and undoes it if it has.
+        fn await_or_give_up<T>(&self, answer: &Receiver<Result<T, String>>, given_up: &Mutex<bool>) -> Result<T, String> {
+            if let Ok(done) = answer.recv_timeout(self.patience) {
+                return done;
+            }
+            let mut flag = lock(given_up);
+            if let Ok(done) = answer.try_recv() {
+                return done;
+            }
+            *flag = true;
+            Err("it did not answer; unlock it and try again".into())
+        }
     }
 
     fn lock(given_up: &Mutex<bool>) -> MutexGuard<'_, bool> {
@@ -158,6 +172,15 @@ pub(crate) mod queued {
         };
         if let Err(e) = restored {
             log::warn!("a credential that was written too late is still stored: {e}");
+        }
+    }
+
+    /// Put back what a removal that was given up on took away. Nothing there before means nothing
+    /// to restore. If the store won't take it back, the entry stays gone and that is logged.
+    fn restore(store: &dyn SecretStore, key: &str, before: Option<String>) {
+        let Some(before) = before else { return };
+        if let Err(e) = store.put(key, &before) {
+            log::warn!("a credential that was removed too late is still missing: {e}");
         }
     }
 
@@ -187,20 +210,30 @@ pub(crate) mod queued {
                     }
                 }
             }))?;
-            if let Ok(done) = answer.recv_timeout(self.patience) {
-                return done;
-            }
-            let mut given_up = lock(&given_up);
-            if let Ok(done) = answer.try_recv() {
-                return done;
-            }
-            *given_up = true;
-            Err("it did not answer; unlock it and try again".into())
+            self.await_or_give_up(&answer, &given_up)
         }
 
+        /// A removal that is given up on may still land later, after the caller said it failed. It
+        /// is then undone: the entry goes back to what it was.
         fn remove(&self, key: &str) -> Result<(), String> {
-            let key = key.to_string();
-            self.ask(move |store| store.remove(&key))
+            let given_up = Arc::new(Mutex::new(false));
+            let (reply, answer) = channel();
+            let (k, dropped) = (key.to_string(), given_up.clone());
+            self.send(Box::new(move |store| {
+                if *lock(&dropped) {
+                    return;
+                }
+                let done = store.get(&k).and_then(|before| store.remove(&k).map(|()| before));
+                // Held while answering, so the caller has either given up by now or takes the answer.
+                let dropped = lock(&dropped);
+                match done {
+                    Ok(before) if *dropped => restore(store, &k, before),
+                    done => {
+                        let _ = reply.send(done.map(drop));
+                    }
+                }
+            }))?;
+            self.await_or_give_up(&answer, &given_up)
         }
     }
 }
