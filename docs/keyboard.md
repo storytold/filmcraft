@@ -29,7 +29,8 @@ and the [Windows and macOS shortcut reference](https://hotkeylab.com/shortcuts/c
 | Action | Windows and Linux | macOS |
 |---|---|---|
 | Selection and Razor tools | A and B | A and B |
-| Add Edit on targeted tracks or all tracks | Ctrl+B or Ctrl+Shift+B | Cmd+B or Cmd+Shift+B |
+| Add Edit on selected clips or targeted tracks | Ctrl+B | Cmd+B |
+| Add Edit to All Tracks | Ctrl+Shift+B | Cmd+Shift+B |
 | Ripple trim previous or next edit | Q or W | Q or W |
 | Clear or ripple delete in Timeline | Delete or Ctrl+Shift+D | Backspace or Cmd+Shift+D |
 | Nudge one frame or one track | Alt+Left/Right or Ctrl+Up/Down | Option+Left/Right or Cmd+Up/Down |
@@ -38,7 +39,9 @@ and the [Windows and macOS shortcut reference](https://hotkeylab.com/shortcuts/c
 | Speed/Duration, new text and redo | Ctrl+R, Ctrl+T, Ctrl+Shift+Z | Cmd+R, Cmd+T, Cmd+Shift+Z |
 
 Space toggles playback. J, K and L shuttle. Left and Right step a frame, or five with Shift.
-I and O mark the range. N toggles snapping. FilmCraft uses track targeting for Add Edit.
+I and O mark the range. N toggles snapping. Add Edit cuts only selected clips that span
+the playhead. When no selected clip spans it, Add Edit cuts targeted tracks, or all tracks
+if none are targeted. Add Edit to All Tracks ignores selection and targeting.
 The magnetic main track and template library have no direct equivalents. Other shortcuts
 keep FilmCraft defaults unless a mapping above takes their key.
 

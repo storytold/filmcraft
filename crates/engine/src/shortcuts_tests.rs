@@ -182,7 +182,12 @@ fn split_preset_maps_desktop_keys_and_exports_an_editable_copy() {
     s.execute("shortcuts.savePreset", json!({"name":"My split"})).unwrap();
     let path = dir.path().join("edit.json");
     s.execute("shortcuts.export", json!({"path":path})).unwrap();
-    assert!(std::fs::read_to_string(path).unwrap().contains("sequence.addEdit"));
+    let imported_dir = tempfile::tempdir().unwrap();
+    let mut imported = Session::default();
+    imported.shortcuts.set_dir(imported_dir.path());
+    imported.execute("shortcuts.import", json!({"path":path})).unwrap();
+    assert_eq!(imported.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Alt+B")));
+    assert_eq!(runs(&imported.shortcuts, "Cmd+Alt+B", Some("Timeline"), Platform::Mac).as_deref(), Some("sequence.addEdit"));
     s.execute("shortcuts.loadPreset", json!({"name":name})).unwrap();
     assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+B")));
 }
