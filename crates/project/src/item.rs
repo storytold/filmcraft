@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::HexColor;
 use super::ScriptDocument;
@@ -312,9 +313,13 @@ pub enum ItemKind {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectItem {
     pub id: ItemId,
+    /// Runtime-only identity of this item instance, so delayed work can tell it from a new item
+    /// that reused the id after an undo. Never saved in the project.
+    #[serde(skip, default = "ProjectItem::fresh_instance")]
+    pub instance: u64,
     pub name: String,
     pub label: Label,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,6 +335,19 @@ pub struct ProjectItem {
     /// item's In/Out for one channel (J- and L-cuts).
     #[serde(default, skip_serializing_if = "SplitMarks::is_empty")]
     pub split: SplitMarks,
+}
+
+impl PartialEq for ProjectItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.label == other.label
+            && self.custom_label_color == other.custom_label_color
+            && self.kind == other.kind
+            && self.metadata == other.metadata
+            && self.created == other.created
+            && self.split == other.split
+    }
 }
 
 impl ItemKind {
@@ -356,6 +374,11 @@ impl ItemKind {
 }
 
 impl ProjectItem {
+    pub fn fresh_instance() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Visit the id of each project item this one needs: a subclip's parent, a sequence's clips,
     /// camera angles and merged clips, a script's linked takes. Not transitive, and an id can repeat
     /// or name an item the project no longer has.
@@ -472,14 +495,29 @@ pub enum BinEntry {
     Bin(Bin),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Bin {
     pub id: BinId,
     pub name: String,
     pub children: Vec<BinEntry>,
+    /// Runtime-only identity of this bin instance, so work resumed against a bin can tell it from
+    /// a new bin that reused the id after an undo. Never saved in the project.
+    #[serde(skip, default = "Bin::fresh_instance")]
+    pub instance: u64,
+}
+
+impl PartialEq for Bin {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.children == other.children
+    }
 }
 
 impl Bin {
+    pub fn fresh_instance() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn find_bin_mut(&mut self, id: BinId) -> Option<&mut Bin> {
         if self.id == id {
             return Some(self);

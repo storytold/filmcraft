@@ -257,6 +257,7 @@ impl AnimatedSource {
                 color_assumed: None,
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order: None,
             }),
             audio_streams: Vec::new(),
             container: format.codec().into(),

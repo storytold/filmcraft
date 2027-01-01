@@ -175,6 +175,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
             color_assumed: None,
             dolby_vision: None,
             dolby_vision_switches: false,
+            field_order: None,
         }),
         audio_streams: has_a
             .then(|| filmcraft_media::AudioStreamInfo {

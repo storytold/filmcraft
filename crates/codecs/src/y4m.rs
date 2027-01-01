@@ -87,6 +87,8 @@ impl Y4mSource {
                 color_assumed: Some(filmcraft_color::ColorAssumed::ALL),
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                // craft-y4m doesn't report the header's `I` tag yet: the scan is unknown
+                field_order: None,
             }),
             audio_streams: Vec::new(),
             container: "Y4M".into(),

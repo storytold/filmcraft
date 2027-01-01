@@ -689,7 +689,7 @@ fn bin_records(project: &Project) -> io::Result<BTreeMap<u64, Value>> {
         if depth > MAX_BIN_DEPTH {
             return Err(invalid("bin nesting exceeds the supported depth"));
         }
-        let Bin { id, name, children } = bin;
+        let Bin { id, name, children, .. } = bin;
         let mut entries = Vec::with_capacity(children.len());
         for child in children {
             entries.push(match child {
@@ -709,7 +709,7 @@ fn bin_records(project: &Project) -> io::Result<BTreeMap<u64, Value>> {
 }
 
 fn root_of(project: &Project) -> Bin {
-    Bin { id: project.root.id, name: String::new(), children: Vec::new() }
+    Bin { id: project.root.id, name: String::new(), children: Vec::new(), instance: project.root.instance }
 }
 
 /// `project` without its items and bins, but for the root's id.
@@ -765,7 +765,7 @@ pub(super) fn same_item(before: &ProjectItem, after: &ProjectItem) -> bool {
     match (&before.kind, &after.kind) {
         // The timeline is the same one, so don't walk it.
         (ItemKind::Sequence(a), ItemKind::Sequence(b)) if Arc::ptr_eq(a, b) => {
-            let ProjectItem { id, name, label, custom_label_color, kind: _, metadata, created, split } = before;
+            let ProjectItem { id, name, label, custom_label_color, kind: _, metadata, created, split, instance: _ } = before;
             (id, name, label, custom_label_color, metadata, created, split)
                 == (&after.id, &after.name, &after.label, &after.custom_label_color, &after.metadata, &after.created, &after.split)
         }
