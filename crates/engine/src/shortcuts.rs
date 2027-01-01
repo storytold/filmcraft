@@ -70,7 +70,8 @@ pub const PREMIERE_PRESET: &str = "Premiere Pro Compatible";
 pub const FCP_PRESET: &str = "Final Cut Pro Compatible";
 pub const AVID_PRESET: &str = "Avid Media Composer Compatible";
 pub const RESOLVE_PRESET: &str = "Edit (A B T, F9 F10)";
-pub const BUILTIN_PRESETS: [&str; 5] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET, RESOLVE_PRESET];
+pub const SPLIT_PRESET: &str = "Split (B, Q W)";
+pub const BUILTIN_PRESETS: [&str; 6] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET, RESOLVE_PRESET, SPLIT_PRESET];
 
 /// The `format` tag of the per-set files earlier versions wrote.
 const FILE_FORMAT: &str = "filmcraft-keyboard-shortcuts";
@@ -301,11 +302,12 @@ fn check_panel(panel: Option<&str>) -> std::result::Result<Option<&'static str>,
 /// The overrides of each built-in set: its table applied to the catalog's defaults, so listed
 /// commands get exactly the listed keys and a listed key is taken from whatever else had it.
 fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str, Overrides)> {
-    let tables: [(&'static str, Vec<Entry>); 4] = [
+    let tables: [(&'static str, Vec<Entry>); 5] = [
         (PREMIERE_PRESET, presets::premiere()),
         (FCP_PRESET, presets::FINAL_CUT.to_vec()),
         (AVID_PRESET, presets::AVID.to_vec()),
         (RESOLVE_PRESET, presets::RESOLVE.to_vec()),
+        (SPLIT_PRESET, presets::split(platform.is_mac())),
     ];
     let mut sets = vec![(DEFAULT_PRESET, Overrides::new())];
     for (name, table) in tables {
@@ -324,7 +326,7 @@ fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str
             // Panel bindings win over application shortcuts, including the alternative
             // deletion key and the Timeline's track-height shortcuts. Assign only in
             // the Timeline so Script's Clear and the bare zoom keys still work.
-            if name == RESOLVE_PRESET && panel == "Timeline" {
+            if matches!(name, RESOLVE_PRESET | SPLIT_PRESET) && panel == "Timeline" {
                 if let Err(error) = km.assign(&CommandRef::new(id), b, Policy::Steal) {
                     log::warn!("keyboard preset {name} could not assign {keys} to {id} in {panel}: {error}");
                 }

@@ -446,6 +446,44 @@ pub const RESOLVE: &[Entry] = &[
     ("file.import", "Cmd+I", ""),
 ];
 
+/// Desktop split and trim controls (#3538). The platform resolves Cmd to Ctrl
+/// on Windows and Linux. The dedicated deletion key differs too.
+pub fn split(mac: bool) -> Vec<Entry> {
+    vec![
+        ("tool.selection", "A", ""),
+        ("tool.razor", "B", ""),
+        ("sequence.addEdit", "Cmd+B", ""),
+        ("sequence.addEditAllTracks", "Cmd+Shift+B", ""),
+        ("trim.ripplePrevious", "Q", ""),
+        ("trim.rippleNext", "W", ""),
+        ("edit.clear", if mac { "Backspace" } else { "Delete" }, "Timeline"),
+        ("edit.rippleDelete", "Cmd+Shift+D", "Timeline"),
+        ("timeline.nudgeLeft", "Alt+Left", "Timeline"),
+        ("timeline.nudgeRight", "Alt+Right", "Timeline"),
+        ("timeline.nudgeUp", "Cmd+Up", "Timeline"),
+        ("timeline.nudgeDown", "Cmd+Down", "Timeline"),
+        ("view.zoomIn", "Cmd+=", "Timeline"),
+        ("view.zoomOut", "Cmd+-", "Timeline"),
+        ("view.zoomToSequence", "Shift+Z", ""),
+        ("sequence.snap", "N", ""),
+        ("markers.markIn", "I", ""),
+        ("markers.markOut", "O", ""),
+        ("playback.toggle", "Space", ""),
+        ("playback.reverse", "J", ""),
+        ("playback.stop", "K", ""),
+        ("playback.forward", "L", ""),
+        ("playhead.stepBack", "Left", ""),
+        ("playhead.stepForward", "Right", ""),
+        ("playhead.stepBack5", "Shift+Left", ""),
+        ("playhead.stepForward5", "Shift+Right", ""),
+        ("file.import", "Cmd+I", ""),
+        ("mode.export", "Cmd+E", ""),
+        ("clip.speedDuration", "Cmd+R", ""),
+        ("graphics.newText", "Cmd+T", ""),
+        ("edit.redo", "Cmd+Shift+Z", ""),
+    ]
+}
+
 /// Avid Media Composer's default keys for the equivalent FilmCraft commands.
 pub const AVID: &[Entry] = &[
     ("playback.reverse", "J", ""),

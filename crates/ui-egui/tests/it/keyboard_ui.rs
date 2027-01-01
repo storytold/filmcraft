@@ -88,6 +88,9 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     for (id, keys, panel) in presets::RESOLVE {
         assert!(known(id), "Edit table: `{id}` ({keys} {panel}) is not a command");
     }
+    for (id, keys, panel) in presets::split(false).into_iter().chain(presets::split(true)) {
+        assert!(known(id), "Split table: `{id}` ({keys} {panel}) is not a command");
+    }
     for (id, _, _) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
         assert!(known(id), "panel table: `{id}` is not a command");
     }
