@@ -45,6 +45,8 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         }
         _ => None,
     };
+    // a sequence is mixed to one stream
+    let streams = s.project.resolve_media(new_item).map_or(1, |(_, m, _)| m.info.audio_streams.len());
     let src_ph = s.state.source_playhead;
     let ph = s.playhead();
     let targets = with_links(s, &crate::commands::target_clips_p(s, p, cmd)?.unwrap_or_else(|| s.state.selection.clone()));
@@ -85,6 +87,7 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             }
             out.push(c.0);
         }
+        play_a_stream_there_is(q, &out, streams);
         if out.is_empty() {
             return Err(EngineError::Other("the replacement has no video or audio for the selected clips".into()));
         }
@@ -96,6 +99,37 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         result["sourceInClamped"] = json!(clamped);
     }
     Ok(result)
+}
+
+/// Those of the replaced `clips` that play an audio stream their new media, with `streams` of them, doesn't have would be
+/// silent: they play the first one instead, unless a linked clip already plays over the same time.
+fn play_a_stream_there_is(q: &mut filmcraft_project::Sequence, clips: &[u64], streams: usize) {
+    let mut played = std::collections::HashMap::<_, Vec<_>>::new();
+    // a clip that is switched off or on a muted track leaves the sound to a linked one that is heard
+    for heard in [true, false] {
+        let mut silent = Vec::new();
+        for t in &mut q.audio_tracks {
+            let muted = t.muted;
+            for i in t.items.iter_mut().filter(|i| clips.contains(&i.id.0) && (i.enabled && !muted) == heard) {
+                if i.audio_stream >= streams {
+                    silent.push(i);
+                } else if let Some(link) = i.link {
+                    played.entry(link).or_default().push(i.range());
+                }
+            }
+        }
+        for i in silent {
+            if let Some(link) = i.link {
+                let ranges = played.entry(link).or_default();
+                let range = i.range();
+                if ranges.iter().any(|r| r.overlaps(&range)) {
+                    continue;
+                }
+                ranges.push(range);
+            }
+            i.audio_stream = 0;
+        }
+    }
 }
 
 /// The clips among `clips` that play past the end of their media, with how many sequence frames
