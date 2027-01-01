@@ -170,7 +170,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Audio Channels…",
             &["Clip", "Modify"],
             Some("Shift+G"),
-            r#"{"items":[id]?,"format":"mono|stereo|5.1|adaptive","clips":[[channel]]?,"channels":[channel]?}"#,
+            r#"{"item":id?,"items":[id]?,"format":"mono|stereo|5.1|adaptive"?,"clips":[id]? | [[channel]]?,"channels":[channel]?}"#,
             has_audio_target,
             audio_channels,
         ),
