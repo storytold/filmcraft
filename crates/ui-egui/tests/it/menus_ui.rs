@@ -136,7 +136,8 @@ fn bilingual_labels_follow_the_preference_on_the_live_menu_and_dock() {
     set(&mut d, "general.showEnglishLabels", json!(true));
     check(&mut d, &format!("{file} (File)"), &format!("{panel} (Effect Controls)"));
     let menus = d.ok("ui.menu.list", json!({}));
-    for (id, name) in [("window.workspace.editing", "Editing"), ("edit.label.violet", "Violet")] {
+    // Learning's command is in the keyboard table, Editing's in the menu table
+    for (id, name) in [("window.workspace.editing", "Editing"), ("window.workspace.learning", "Learning"), ("edit.label.violet", "Violet")] {
         let item = menus.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
         assert_eq!(item["label"], format!("{} ({name})", I18N.t(german, name)));
     }

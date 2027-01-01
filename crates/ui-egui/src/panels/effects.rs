@@ -76,7 +76,7 @@ impl Row {
     }
 }
 
-fn effect_display_label(label: &str, translate: bool, legacy: bool, show_english: bool) -> std::borrow::Cow<'_, str> {
+pub(super) fn effect_display_label(label: &str, translate: bool, legacy: bool, show_english: bool) -> std::borrow::Cow<'_, str> {
     let marked = label.ends_with(" (Legacy)");
     let label = if translate { crate::i18n::display_name(label, show_english) } else { std::borrow::Cow::Borrowed(label) };
     if legacy && !marked { std::borrow::Cow::Owned(format!("{label} ({})", crate::i18n::t("Legacy"))) } else { label }
@@ -112,10 +112,11 @@ pub(super) fn is_open(app: &FilmcraftApp, key: &str, filter: &str) -> bool {
 fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
     use filmcraft_render::lumetri_presets as lp;
     let mut rows = Vec::new();
+    let show_english = app.session.prefs.general.show_english_labels;
     let defs = filmcraft_project::effect_defs();
     for &top in filmcraft_project::vtransition::EFFECT_TOP_FOLDERS {
         if top == "Presets" {
-            let matching = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));
+            let matching = app.session.presets.all().iter().any(|p| super::presets::matches_preset(p, filter, show_english));
             if !filter.is_empty() && !matching {
                 continue;
             }
@@ -127,7 +128,12 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
             continue;
         }
         if top == filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY {
-            let presets: Vec<_> = lp::presets().into_iter().filter(|p| crate::i18n::matches_query(p.name, filter)).collect();
+            let presets: Vec<_> = lp::presets()
+                .into_iter()
+                .filter(|p| {
+                    crate::i18n::matches_query(p.name, filter) || crate::i18n::matches_query(&effect_display_label(p.name, true, false, show_english), filter)
+                })
+                .collect();
             if !filter.is_empty() && presets.is_empty() {
                 continue;
             }
@@ -155,7 +161,7 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
             }
             continue;
         }
-        let mut items: Vec<_> = defs.iter().filter(|d| d.category.first() == Some(&top) && matches_effect(d, filter)).collect();
+        let mut items: Vec<_> = defs.iter().filter(|d| d.category.first() == Some(&top) && matches_effect(d, filter, show_english)).collect();
         if top == "Video Effects" || top == "Legacy" {
             items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
         }
@@ -453,15 +459,16 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Whether the Effects panel's search shows `d` for `filter`: its label in the interface language,
-/// or a search alias (`"Lumetri"` still finds Color Grading, `"Color Mixer"` finds Channel Mix,
+/// Whether the Effects panel's search shows `d` for `filter`: its English name, the label its row
+/// shows (in the interface language, with the English beside it when `show_english` is set), or a
+/// search alias (`"Lumetri"` still finds Color Grading, `"Color Mixer"` finds Channel Mix,
 /// `"Motion Tile"` finds Clone).
-fn matches_effect(d: &filmcraft_project::EffectDef, filter: &str) -> bool {
+fn matches_effect(d: &filmcraft_project::EffectDef, filter: &str, show_english: bool) -> bool {
     let legacy = d.category.first() == Some(&"Legacy");
     let source_label = if legacy && !d.name.ends_with(" (Legacy)") { format!("{} (Legacy)", d.name) } else { d.name.to_string() };
     crate::i18n::matches_query(d.name, filter)
         || crate::i18n::matches_query(&source_label, filter)
-        || crate::i18n::matches_query(&effect_display_label(d.name, true, legacy, false), filter)
+        || crate::i18n::matches_query(&effect_display_label(d.name, true, legacy, show_english), filter)
         || filmcraft_project::search_aliases(d).iter().any(|alias| crate::i18n::matches_query(alias, filter))
 }
 
@@ -662,6 +669,10 @@ mod tests {
             assert_eq!(count(&mut app, query, key), 1, "in French, query `{query}` must find `{key}` exactly once");
         }
         assert_eq!(count(&mut app, "Color Mixer", "effects.item.channel_mixer_a"), 0, "in French, `Color Mixer` must not show the audio Channel Mixer");
+
+        app.session.prefs.general.show_english_labels = true;
+        assert_eq!(count(&mut app, "Cloner (Clone)", "effects.item.clone"), 1, "the label a row shows finds it");
+        assert_eq!(count(&mut app, "Entrée floue (Blur In)", "effects.preset.Blur In"), 1, "the label a preset row shows finds it");
     }
 
     /// User and imported preset leaves and folders whose text happens to match a UI catalog key
