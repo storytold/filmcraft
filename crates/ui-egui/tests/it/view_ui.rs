@@ -366,3 +366,19 @@ fn manage_guides_rows_keep_their_templates() {
     let names: Vec<Value> = d.exec("prefs.get", json!({"key": "guides.templates"})).as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
     assert_eq!(names, [json!("C")], "B went, C stayed");
 }
+
+/// The Program monitor's controls bar keeps the zoom right after the current time, and the playback resolution and
+/// Settings right before the duration, so the picture's choices stand at the bar's ends, not in its middle.
+#[test]
+fn the_monitor_bar_keeps_the_zoom_by_the_time_and_the_resolution_by_the_duration() {
+    let mut d = Driver::demo();
+    let centre = |r: [f64; 4]| r[0] + r[2] / 2.0;
+    let (time, zoom) = (d.rect("program.timecode"), d.rect("program.zoom"));
+    let (resolution, settings) = (d.rect("program.resolution"), d.rect("program.settings"));
+    let bar = d.rect("program.picture");
+    let middle = centre(bar);
+    assert!(zoom[0] >= time[0] + time[2], "the zoom {zoom:?} comes after the time {time:?}");
+    assert!(centre(zoom) < middle, "the zoom {zoom:?} stands in the bar's start half (middle {middle})");
+    assert!(resolution[0] + resolution[2] <= settings[0], "the resolution {resolution:?} comes before Settings {settings:?}");
+    assert!(centre(resolution) > middle, "the resolution {resolution:?} stands in the bar's end half (middle {middle})");
+}
