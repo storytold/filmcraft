@@ -430,8 +430,12 @@ after it ends. `timeline.razor` rounds to the nearest frame, so cutting at the e
 times can leave part of the word audible. Run `effects.apply` with
 `{"effect":"bleep","clips":[42]}` using the middle audio clip's ID in place of 42.
 Bleep replaces all its channels with a 1 kHz tone. Adjust `level` with `effects.setParam`
-(default −18 dB, −96 dB for silence). The source stays intact. Check other tracks and
-listen to the export. A bypassed effect or another copy of the audio can reveal the word.
+(default −18 dB, −96 dB for silence). The source stays intact.
+
+Before exporting, remove or shorten any audio fade or crossfade that overlaps the word.
+A transition can play audio beyond a neighboring clip’s cut and bring the word back.
+Check for other copies on the timeline and make sure Bleep is enabled. Listen to the
+export across both cuts to confirm that the whole word is covered.
 
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
