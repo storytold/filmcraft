@@ -124,11 +124,18 @@ fn asked_times(times: &Value, clock: Clock) -> Result<Vec<(Tick, Option<Edit>)>>
     times.iter().map(|t| Ok((time(t)?, None))).collect()
 }
 
+/// What `edits` can hold.
+const EDITS_FIELDS: [&str; 4] = ["start", "end", "tracks", "framesPerSide"];
+
 /// The last frames before and the first frames after every edit point `edits` asks for. An edit
 /// close to the start of the sequence has fewer frames before it, or none.
 fn frames_beside_edits(seq: &Sequence, edits: &Value) -> Result<Vec<(Tick, Option<Edit>)>> {
-    if !edits.is_object() {
+    let Some(fields) = edits.as_object() else {
         return Err(bad(CMD, "edits must be an object: {} for every edit point of the sequence"));
+    };
+    // `from` / `to`, as sequence.inspect has them, would otherwise give the whole sequence
+    if let Some(unknown) = fields.keys().find(|k| !EDITS_FIELDS.contains(&k.as_str())) {
+        return Err(bad(CMD, format!("edits has no `{unknown}`: it takes {}", EDITS_FIELDS.join(", "))));
     }
     let rate = seq.settings.frame_rate;
     let per_side = number_p(edits, "framesPerSide", 1, FRAMES_PER_SIDE)? as i64;

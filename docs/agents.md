@@ -205,8 +205,9 @@ the timecode under each.
   `edit` and `side` (`before` or `after`). There is no frame before the start of the sequence, so
   an edit there has only the `after` side. Timecodes read as the monitor shows them; to ask for a
   frame again pass its `time`, because a `timecode` in `times` counts from the start of the sequence.
-- With `path` the PNG is written there, without it the result holds it as `pngBase64`. Offline media
-  show the placeholder and are listed in `offlineMedia`.
+- With `path` the PNG is written there, without it the result holds it as `pngBase64`. `command_run`
+  returns that as text, so give a `path` and open the file to look at the sheet. Offline media show the
+  placeholder and are listed in `offlineMedia`.
 - A sheet has at most 200 frames and 32 columns. The project, playhead and selection stay as they are.
 - Every cell is rendered at full resolution first, like `file.exportFrame`, so many frames of 4K
   footage take a while: ask for them in several sheets when driving the open app, which must answer

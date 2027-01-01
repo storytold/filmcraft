@@ -324,6 +324,7 @@ fn what_does_not_fit_is_refused_and_nothing_is_written() {
         (json!({"times": [0], "sequence": 9999}), "unavailable"),
         (json!({"edits": null}), "edits must be an object"),
         (json!({"edits": ["V1"]}), "edits must be an object"),
+        (json!({"edits": {"from": 0, "to": 10}}), "edits has no `from`: it takes start, end, tracks, framesPerSide"),
         (json!({"edits": {"framesPerSide": 0}}), "framesPerSide must be 1 to 24"),
         (json!({"edits": {"start": 2, "end": 1}}), "end must not be before start"),
         (json!({"edits": {"start": 1, "end": 2}}), "no edit point"),
