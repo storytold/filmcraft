@@ -390,5 +390,16 @@ fn centering_grids_cross_the_frame_only_at_their_own_lines() {
     let diagonals = center_grid_lines(pic, CenterGridPattern::Diagonals);
     assert!(diagonals.iter().all(through_centre) && diagonals.len() == 2, "the diagonals alone, meeting at the centre");
     let cross = center_grid_lines(pic, CenterGridPattern::Cross);
-    assert!(cross.iter().all(|line| full(line) && through_centre(line)), "the centre cross runs edge to edge");
+    assert_eq!(cross.len(), 2, "the centre cross is two lines: {cross:?}");
+    assert!(cross.iter().all(through_centre), "both lines of the cross meet at the centre");
+    let spans = |line: &[egui::Pos2; 2], across: bool| {
+        let (a, b) = (line[0], line[1]);
+        if across {
+            (a.y - b.y).abs() < 0.5 && (a.x - b.x).abs() >= pic.width() - 0.5
+        } else {
+            (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() >= pic.height() - 0.5
+        }
+    };
+    assert!(cross.iter().any(|line| spans(line, true)), "one line runs edge to edge across the picture");
+    assert!(cross.iter().any(|line| spans(line, false)), "one line runs edge to edge down the picture");
 }
