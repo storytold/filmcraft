@@ -114,12 +114,18 @@ fn clip_beats(s: &Session, clip: &TrackItem) -> Result<ClipBeats> {
     Ok(ClipBeats { clip: clip.clone(), bpm: analysis.bpm, frames: frames_in_clip(attacks, clip, s.sequence_rate()) })
 }
 
-/// The frames of all beats. Two clips can meet on a beat and each place it a frame apart: it is one beat.
+/// The frames of all beats. Two clips can meet on a beat and each place it a frame apart: it is one beat, unless a frame
+/// lasts half a beat or more.
 fn beat_frames(found: &[ClipBeats], rate: FrameRate) -> Vec<Tick> {
-    let mut frames: Vec<Tick> = found.iter().flat_map(|beats| &beats.frames).copied().collect();
+    let frame = rate.frame_duration();
+    let mut frames: Vec<(Tick, bool)> = Vec::new();
+    for beats in found {
+        let one_beat = frame.seconds() < 30.0 / beats.bpm;
+        frames.extend(beats.frames.iter().map(|t| (*t, one_beat)));
+    }
     frames.sort();
-    frames.dedup_by(|later, earlier| *later <= rate.snap_nearest(*earlier + rate.frame_duration()));
-    frames
+    frames.dedup_by(|later, earlier| later.0 == earlier.0 || (later.1 && earlier.1 && later.0 <= rate.snap_nearest(earlier.0 + frame)));
+    frames.into_iter().map(|(t, _)| t).collect()
 }
 
 fn skipped_message(skipped: &[(TrackItem, EngineError)]) -> String {

@@ -271,6 +271,21 @@ fn a_cut_song_gets_the_markers_of_the_whole_one() {
     }
 }
 
+/// At few frames a second, beats on neighbouring frames are beats of their own.
+#[test]
+fn a_low_frame_rate_keeps_every_beat() {
+    for (fps, expected) in [(2, 64), (3, 64), (1, 32)] {
+        let (mut s, _) = session(&music().0, None);
+        s.edit_sequence("Change Rate", |q, _, _| {
+            q.settings.frame_rate = FrameRate::new(fps, 1);
+            Ok(())
+        })
+        .unwrap();
+        let r = s.execute(DETECT, json!({})).unwrap();
+        assert_eq!(r["count"], expected, "{fps} fps");
+    }
+}
+
 #[test]
 fn a_selected_clip_without_beats_is_skipped_and_named() {
     let (mut s, song) = session(&music().0, None);
