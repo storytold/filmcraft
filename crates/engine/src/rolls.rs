@@ -77,8 +77,8 @@ impl<'a> RollLimits<'a> {
     }
 
     /// The delta a roll of every cut in `cuts` can apply together: `delta` clamped by each cut's media and the frame
-    /// left in each clip. 0 when a cut would roll by another amount (a clip whose Out point is past the end of its
-    /// media rolls the other way).
+    /// left in each clip. 0 when a cut would roll by another amount (a clip less than a frame past the end of
+    /// its media rolls back to it).
     pub fn clamp(&self, cuts: &[Cut], delta: Tick, ctx: &EditCtx) -> Result<Tick> {
         let mut d = delta;
         for &cut in cuts {

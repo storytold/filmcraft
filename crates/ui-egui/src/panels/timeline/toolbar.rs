@@ -1,4 +1,4 @@
-//! The Timeline's toolbar host slot: the Nest member before the framework's buttons, the
+//! The Timeline's toolbar host slot: the Nest and Extend Audio With Silence members before the framework's buttons, the
 //! mapping of the framework buttons' responses to engine commands, and the display settings popover.
 
 use craft::behavior::IconId;
@@ -11,14 +11,15 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::layout_components::Stack;
 use craft::ui::popover::Popover;
-use craft::ui::primitives::IconSpec;
+use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::runtime::env::Env;
-use egui::{Response, Ui};
+use craft::ui::style::UiTokens;
+use egui::{Color32, Painter, Rect, Response, Stroke, Ui, Vec2, vec2};
 use serde_json::json;
 
 use crate::FilmcraftApp;
 
-/// Shows the Nest toggle, the toolbar's lead member, lit while sequences edit in as nests. The response
+/// Shows the Nest toggle, the toolbar's first lead member, lit while sequences edit in as nests. The response
 /// goes back through the lead slot to [`after`], which runs the command.
 pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
     ToggleButton::new(tl!("Insert and overwrite sequences as nests or individual clips"), Bind::given(on))
@@ -30,12 +31,57 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
         .response
 }
 
+/// The picture of Extend Audio With Silence: the bars of a sound, then a flat line with an arrow head, the silence it goes
+/// on in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft::ui::contract::MemoProps)]
+struct SoundGoesOn;
+
+impl Glyph for SoundGoesOn {
+    fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, _: bool) {
+        // Drawn in a unit square: every measure is a share of its side. Each bar stands at its x, as tall as its height.
+        const BARS: [(f32, f32); 3] = [(0.12, 0.36), (0.28, 0.70), (0.44, 0.44)];
+        const MIDDLE: f32 = 0.5;
+        const SILENCE: f32 = 0.55;
+        const TIP: f32 = 0.92;
+        const HEAD: f32 = 0.18;
+        let side = rect.width().min(rect.height());
+        let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
+        let at = |x: f32, y: f32| square.min + vec2(x, y) * side;
+        let stroke = Stroke::new(tokens.stroke.icon * side, color);
+        for (x, height) in BARS {
+            painter.line_segment([at(x, MIDDLE - height / 2.0), at(x, MIDDLE + height / 2.0)], stroke);
+        }
+        for (from, to) in [((SILENCE, MIDDLE), (TIP, MIDDLE)), ((TIP - HEAD, MIDDLE - HEAD), (TIP, MIDDLE)), ((TIP - HEAD, MIDDLE + HEAD), (TIP, MIDDLE))] {
+            painter.line_segment([at(from.0, from.1), at(to.0, to.1)], stroke);
+        }
+    }
+}
+
+/// Shows the Extend Audio With Silence toggle, the second lead member, lit while the end of an audio clip can be dragged
+/// past the end of its file. The response goes back through the lead slot to [`after`], which runs View ▸ Extend Audio
+/// With Silence.
+pub(crate) fn extend_audio(ui: &mut Ui, on: bool) -> Response {
+    ToggleButton::new(tl!("Extend Audio With Silence"), Bind::given(on))
+        .icon(IconSpec::glyph(&SoundGoesOn))
+        .icon_only()
+        .automation_key("timeline.toggle.extendAudio")
+        .show(ui)
+        .edit
+        .response
+}
+
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
-    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
+    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest, then Extend Audio With Silence.
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
+    }
+    // through the menu path, so the button and its View menu item stay one switch
+    if toolbar.lead.get(1).is_some_and(Response::clicked)
+        && let Err(e) = crate::menus::invoke(app, ctx, "view.extendAudioWithSilence", json!({}))
+    {
+        app.ui.status = e;
     }
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));

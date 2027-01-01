@@ -1,6 +1,7 @@
 //! The command registry. Ids follow Premiere's menu structure; every menu item, panel button,
 //! shortcut and timeline gesture maps to exactly one of these.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use filmcraft_edit as edit;
@@ -986,6 +987,10 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
     }
     for (c, d) in deltas {
         let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
+        // a group held at nothing stays: a slip of 0 brings a clip a rounding past its media back to it
+        if dd == Tick::ZERO {
+            continue;
+        }
         match edit::slip(q, *c, dd, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
@@ -1152,6 +1157,21 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     out
 }
 
+/// The items whose clips a trim of `edge` of `clips` may take past the end of their media, into silence: with `on`
+/// ([`Session::extend_audio`]) those of a trim that takes the end of sound alone (a picture has nothing to show there; one on
+/// a locked track is not trimmed). Not a subclip that restricts trims: its media goes on after its end. A reversed clip ends
+/// at its media's start, which stays its limit.
+fn into_silence(s: &Session, clips: &[ClipId], edge: Edge, on: bool) -> HashSet<ItemId> {
+    let Some(q) = s.active_sequence().filter(|_| on && edge == Edge::Out) else { return HashSet::new() };
+    let trimmed = || clips.iter().filter_map(|c| q.find_item(*c)).filter_map(|(t, it)| Some((q.track(t)?, it))).filter(|(t, _)| !t.locked);
+    if trimmed().any(|(t, _)| t.kind != TrackKind::Audio) {
+        return HashSet::new();
+    }
+    let restricted = |id: ItemId| crate::restricts_trims(&s.project, id);
+    let reversed: HashSet<ItemId> = trimmed().filter(|(_, it)| it.reverse).map(|(_, it)| it.item).collect();
+    trimmed().map(|(_, it)| it.item).filter(|id| !restricted(*id) && !reversed.contains(id)).collect()
+}
+
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
 /// clamped by each one's media and neighbours, then pulled back onto the video clip's frame grid
 /// when the group links picture with a non-video partner.
@@ -1170,11 +1190,12 @@ pub fn trim_delta(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, delta: 
 /// partners alone (#3300).
 pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, linked: bool) -> Result<Tick> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
+    let silent = into_silence(s, &clips, edge, s.extend_audio);
+    let durations = |id: ItemId| if silent.contains(&id) { None } else { crate::media_duration(&s.project, &s.media, id) };
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
-    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
     clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
 }
 
@@ -3740,7 +3761,7 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"silence":bool?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
@@ -3753,6 +3774,7 @@ fn build() -> Vec<CommandSpec> {
                     .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                     .unwrap_or_default();
                 let clips = with_links_p(s, p, c);
+                let silent = into_silence(s, &clips, edge, bool_p(p, "silence").unwrap_or(s.extend_audio));
                 // a ripple trim's step records the ripple id, whichever command runs it
                 let outer = s.command_origin.clone();
                 if mode == TrimMode::Ripple {
@@ -3762,6 +3784,14 @@ fn build() -> Vec<CommandSpec> {
                     if q.find_item(c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)) {
                         return Err(edit::EditError::Locked.into());
                     }
+                    let limits = ctx.media_duration;
+                    let durations = |id: ItemId| if silent.contains(&id) { None } else { limits(id) };
+                    let ctx = &mut edit::EditCtx {
+                        next_id: &mut *ctx.next_id,
+                        media_duration: &durations,
+                        media_start: ctx.media_start,
+                        min_duration: ctx.min_duration,
+                    };
                     let before = q.find_item(c).map(|(_, i)| i.range());
                     // clamp across all linked partners, then apply the common delta
                     let mut dd = clamp_trim_linked(q, &clips, edge, mode, d, ctx)?;

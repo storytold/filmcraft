@@ -385,6 +385,15 @@ Notes:
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.
+- `timeline.trim` with `"silence": true` takes the end of a sound past the end of its media: the clip plays silence
+  there, in which an effect such as a reverb rings out. It holds for `"edge": "out"` when sound alone is trimmed. A set
+  with a picture in it, a reversed clip or a subclip that restricts trims stops at the media's end as always. Without
+  `silence` the window's switch decides (View ▸ Extend Audio With Silence, `view.extendAudioWithSilence`, off by
+  default). Later trims, slips, rolls and slides change any clip that ends a frame or more past its media, picture or
+  sound, by the amount they are asked for, and never pull it back to its media.
+  The trims of selected edit points (`trim.nudge`, `trim.extendToPlayhead`, `trim.shuttle`) follow the switch, unless
+  the Out point or a roll of a picture is selected too; `trim.extendNextEdit` and `trim.extendPreviousEdit` stop at the media's
+  end.
 - Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 

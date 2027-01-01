@@ -229,3 +229,110 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
     assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, "test").is_err());
     assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, "test").is_err());
 }
+
+/// A session with the score alone on A1 of a new sequence, whole, and its clip.
+fn placed_score() -> (Session, filmcraft_project::ClipId, ItemId) {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let placed = s.execute("timeline.place", json!({"item": music.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    (s, clip, music)
+}
+
+fn duration_of(s: &Session, clip: filmcraft_project::ClipId) -> Tick {
+    s.active_sequence().unwrap().find_item(clip).unwrap().1.duration
+}
+
+/// The loudest sample of the active sequence's mix from `from` seconds for `secs`.
+fn loudest(s: &Session, from: f64, secs: f64) -> f32 {
+    let sources = s.media.provider(s.project.clone(), s.services.clone());
+    let seq = s.active_sequence().unwrap();
+    let rate = f64::from(seq.settings.sample_rate);
+    let mix = filmcraft_render::audio::mix_sequence(&s.project, seq, (from * rate) as i64, (secs * rate) as usize, &sources);
+    mix.channels.iter().flatten().fold(0.0, |peak, v| peak.max(v.abs()))
+}
+
+/// With Extend Audio With Silence the end of a sound goes past the end of its file in every way an edge is dragged, as
+/// far as asked, the preview says the same, one undo takes it back, and without it the file's end is the limit.
+#[test]
+fn a_sound_is_made_longer_than_its_file_with_silence() {
+    let second = Tick(filmcraft_time::TICKS_PER_SECOND);
+    let (mut s, clip, _) = placed_score();
+    let whole = duration_of(&s, clip);
+    let more = Tick(5 * second.0);
+    for params in [json!({"mode": "regular"}), json!({"mode": "ripple"})] {
+        let mut p = json!({"clip": clip.0, "edge": "out", "delta": more.0});
+        p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        s.extend_audio = false;
+        s.execute("timeline.trim", p.clone()).unwrap();
+        assert!(duration_of(&s, clip) <= whole, "{params}: off, the file's end is the limit");
+        for by_switch in [true, false] {
+            s.extend_audio = by_switch;
+            let before = duration_of(&s, clip);
+            if !by_switch {
+                p["silence"] = json!(true);
+            }
+            let r = s.execute("timeline.trim", p.clone()).unwrap();
+            assert_eq!(r["delta"], json!(more.0), "{params}, switch {by_switch}");
+            assert_eq!(duration_of(&s, clip), before + more);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(duration_of(&s, clip), before, "one undo takes it back");
+        }
+    }
+    s.extend_audio = true;
+    use filmcraft_edit::{Edge, TrimMode};
+    assert_eq!(crate::commands::trim_delta(&s, clip, Edge::Out, TrimMode::Regular, more).unwrap(), more, "the drag shows it");
+    let refused = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "delta": more.0, "silence": false})).unwrap();
+    assert!(refused["delta"].as_i64().unwrap() <= 0, "`silence` false wins over the switch");
+}
+
+/// Only sound alone goes on in silence: a picture stops its linked sound at the file's end, the sound without its
+/// picture goes on, and a reversed sound stops where its media starts.
+#[test]
+fn only_the_end_of_sound_alone_goes_on_in_silence() {
+    let more = Tick(30 * filmcraft_time::TICKS_PER_SECOND);
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Linked", "video": 1, "audio": 1})).unwrap();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    s.execute("timeline.place", json!({"item": item.0, "frame": 0})).unwrap();
+    s.extend_audio = true;
+    let q = s.active_sequence().unwrap();
+    let (video, audio) = (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id);
+    let (picture, sound) = (duration_of(&s, video), duration_of(&s, audio));
+    s.execute("timeline.trim", json!({"clip": audio.0, "edge": "out", "delta": more.0})).unwrap();
+    assert!(duration_of(&s, video) <= picture && duration_of(&s, audio) <= sound, "together they stop at the file's end");
+    let before = duration_of(&s, audio);
+    s.execute("timeline.trim", json!({"clip": audio.0, "edge": "out", "delta": more.0, "linked": false})).unwrap();
+    assert_eq!(duration_of(&s, audio), before + more, "the sound alone goes on");
+    assert!(duration_of(&s, video) <= picture);
+
+    let (mut s, clip, _) = placed_score();
+    let seq = active(&s);
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.reverse = true;
+    s.extend_audio = true;
+    let before = duration_of(&s, clip);
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "delta": more.0})).unwrap();
+    assert!(duration_of(&s, clip) <= before, "a reversed sound ends at its media's start");
+}
+
+/// The part past the file's end is silent, at any speed, and a reverb rings out in it.
+#[test]
+fn the_longer_part_is_silent_and_a_reverb_rings_out_in_it() {
+    for (speed, keep_pitch) in [(1.0, false), (2.0, false), (2.0, true)] {
+        let (mut s, clip, music) = placed_score();
+        let seq = active(&s);
+        let media = s.project.item(music).unwrap().duration();
+        let it = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        // the whole score at this speed, then five seconds after it
+        (it.speed, it.maintain_pitch) = (speed, keep_pitch);
+        it.duration = Tick((media.0 as f64 / speed) as i64);
+        s.extend_audio = true;
+        s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "delta": 5 * filmcraft_time::TICKS_PER_SECOND})).unwrap();
+        let end = media.seconds() / speed;
+        assert!(loudest(&s, end / 2.0, 1.0) > 0.001, "speed {speed}: the score sounds");
+        assert_eq!(loudest(&s, end + 0.1, 4.5), 0.0, "speed {speed}, pitch {keep_pitch}: silence after the file");
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": "studio_reverb"})).unwrap();
+        assert!(loudest(&s, end + 0.1, 0.5) > 0.0, "speed {speed}, pitch {keep_pitch}: the reverb rings out");
+    }
+}
