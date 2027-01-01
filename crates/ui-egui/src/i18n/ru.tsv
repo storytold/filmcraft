@@ -1,4 +1,204 @@
 @id	language.name	Русский
+	A centered title with a single editable text layer.	Титр по центру с одним редактируемым текстовым слоем.
+	AI Integrations	Интеграции с ИИ
+	Add Blue Marker	Добавить синий маркер
+	Add Brown Marker	Добавить коричневый маркер
+	Add Caribbean Marker	Добавить карибский маркер
+	Add Cerulean Marker	Добавить лазурный маркер
+	Add Chapter Marker	Добавить маркер главы
+	Add Colored Marker	Добавить цветной маркер
+	Add Forest Marker	Добавить лесной маркер
+	Add Green Marker	Добавить зелёный маркер
+	Add Iris Marker	Добавить ирисовый маркер
+	Add Lavender Marker	Добавить лавандовый маркер
+	Add Magenta Marker	Добавить маркер цвета маджента
+	Add Mango Marker	Добавить маркер цвета манго
+	Add Purple Marker	Добавить пурпурный маркер
+	Add Rose Marker	Добавить розовый маркер
+	Add Send	Добавить посыл
+	Add Tan Marker	Добавить бежевый маркер
+	Add Teal Marker	Добавить бирюзовый маркер
+	Add Track Effect	Добавить эффект дорожки
+	Add Track Keyframe	Добавить ключевой кадр дорожки
+	Add Violet Marker	Добавить фиолетовый маркер
+	Add Yellow Marker	Добавить жёлтый маркер
+	Advance Trim Playback	Шаг воспроизведения при подрезке
+	All releases are listed at	Список всех выпусков доступен по адресу
+	Animate Angle	Анимация угла
+	At its saved location first	Сначала по сохранённому расположению
+	Attached	Прикреплён
+	Audio Clip Mixer Adjust	Настройка микшера аудиоклипов
+	Audio Clip Mixer Automation Mode	Режим автоматизации микшера аудиоклипов
+	Camera Raw Info	Сведения о Camera Raw
+	Cannot auto-update this installation type. Please download manually.	Автоматическое обновление для этого типа установки невозможно. Скачайте обновление вручную.
+	Change Volume	Изменить громкость
+	Check Again	Проверить снова
+	Check Now	Проверить сейчас
+	Clear Track Keyframes	Очистить ключевые кадры дорожки
+	Colors	Цвета
+	Copy Caption Track Style	Копировать стиль дорожки субтитров
+	Corner Rounding	Скругление углов
+	Corner Sweep	Развёртка из угла
+	Cube	Куб
+	Cube LUT	LUT в формате Cube
+	Default Output Folder	Папка вывода по умолчанию
+	Delete Clips	Удалить клипы
+	Delete Keyframes	Удалить ключевые кадры
+	Delete Submix Track	Удалить дорожку подмикширования
+	Delete Track Keyframe	Удалить ключевой кадр дорожки
+	Desaturation	Обесцвечивание
+	Dissolve Duration	Длительность растворения
+	Dissolve Position	Позиция растворения
+	Dot Spacing	Шаг точек
+	Edge Behavior	Поведение краёв
+	Edit Metadata…	Редактировать метаданные…
+	Effect properties	Свойства эффекта
+	Fill Alpha	Заливка альфа-канала
+	Find Markers	Найти маркеры
+	Find Missing Media	Найти отсутствующие медиафайлы
+	Find media	Поиск медиафайлов
+	GitHub's request limit was reached. Try again later.	Достигнут лимит запросов GitHub. Повторите попытку позже.
+	Go to Marker	Перейти к маркеру
+	Grid Sizing	Размер сетки
+	H.264 (full size)	H.264 (полный размер)
+	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 10 Mbps, loudness normalized to −14 LUFS	H.264 9:16, вертикальное видео, с заполнением кадра, VBR, 1 проход, 10 Мбит/с, громкость нормализована до −14 LUFS
+	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 12 Mbps, loudness normalized to −14 LUFS	H.264 9:16, вертикальное видео, с заполнением кадра, VBR, 1 проход, 12 Мбит/с, громкость нормализована до −14 LUFS
+	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 8 Mbps, loudness normalized to −14 LUFS	H.264 9:16, вертикальное видео, с заполнением кадра, VBR, 1 проход, 8 Мбит/с, громкость нормализована до −14 LUFS
+	H.264, ¼ size	H.264, ¼ размера
+	H.264, ½ size	H.264, ½ размера
+	HDR10 base layer	Базовый слой HDR10
+	HLG base layer	Базовый слой HLG
+	Halftone Wipe	Полутоновое вытеснение
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API (H.264, HEVC and AV1) or NVDEC (H.264, HEVC and VP8) on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Аппаратное декодирование: в режиме «Авто» используется системный видеодекодер (VideoToolbox в macOS, Media Foundation в Windows, VA-API (H.264, HEVC и AV1) или NVDEC (H.264, HEVC и VP8) в Linux) для поддерживаемых им потоков, а для всего остального или при сбое оборудования используется собственный декодер FilmCraft. Уже открытые медиафайлы сохраняют свой декодер до повторного открытия.
+	Highlight Balance	Баланс светлых участков
+	Highlight Hue	Тон светлых участков
+	Highlight Level	Уровень светлых участков
+	Highlight Softness	Мягкость светлых участков
+	Hold Frames	Удержание, кадров
+	Inspect Audio Track Mixer	Сведения о микшере аудиодорожек
+	Inspect Multi-Camera	Сведения о мультикамере
+	Installing…	Установка…
+	Key Out Brights	Вырезать яркие области
+	Lift A	Подъём A
+	Lift B	Подъём B
+	Light Direction	Направление света
+	Light Strength	Сила света
+	Lined Script Pre-Roll Playback	Преролл при воспроизведении размеченного сценария
+	List Caption Style Presets	Список пресетов стиля субтитров
+	List Captions	Список субтитров
+	List Masks	Список масок
+	Media Status	Состояние медиафайлов
+	Midtone Balance	Баланс средних тонов
+	Midtone Hue	Тон в средних тонах
+	Midtone Level	Уровень средних тонов
+	Mirrored	Зеркально
+	Motion Strength	Сила движения
+	Move Track Keyframe	Переместить ключевой кадр дорожки
+	Multi-Camera Grid	Мультикамерная сетка
+	Next Mode	Следующий режим
+	Out of date	Устарел
+	Outline Opacity	Непрозрачность контура
+	Overlap	Перекрытие
+	Paste Caption Track Style	Вставить стиль дорожки субтитров
+	Paste Media	Вставить медиафайлы
+	Pattern Interval	Интервал узора
+	Pixels	Пиксели
+	Place Clip	Разместить клип
+	Point 4 Color	Цвет точки 4
+	Point 4 Latitude	Широта точки 4
+	Point 4 Longitude	Долгота точки 4
+	Point 5 Color	Цвет точки 5
+	Point 5 Latitude	Широта точки 5
+	Point 5 Longitude	Долгота точки 5
+	Point 6 Color	Цвет точки 6
+	Point 6 Latitude	Широта точки 6
+	Point 6 Longitude	Долгота точки 6
+	Point 7 Color	Цвет точки 7
+	Point 7 Latitude	Широта точки 7
+	Point 7 Longitude	Долгота точки 7
+	Point 8 Color	Цвет точки 8
+	Point 8 Latitude	Широта точки 8
+	Point 8 Longitude	Долгота точки 8
+	Point Count	Количество точек
+	ProRes 422 HQ (full size)	ProRes 422 HQ (полный размер)
+	ProRes 422 LT (full size)	ProRes 422 LT (полный размер)
+	ProRes 422 LT, ½ size	ProRes 422 LT, ½ размера
+	ProRes 422 Proxy, ¼ size	ProRes 422 Proxy, ¼ размера
+	ProRes 422 Proxy, ½ size	ProRes 422 Proxy, ½ размера
+	Proxy Presets	Пресеты прокси
+	QuickTime (Uncompressed)	QuickTime (без сжатия)
+	QuickTime, uncompressed 10-bit 4:2:2 (v210) from an 8-bit SDR render, 24-bit 48 kHz PCM	QuickTime, без сжатия, 10 бит, 4:2:2 (v210) из 8-битной визуализации SDR, PCM 24 бит, 48 кГц
+	QuickTime, uncompressed 24-bit RGB (raw), 24-bit 48 kHz PCM	QuickTime, без сжатия, 24 бит, RGB (raw), PCM 24 бит, 48 кГц
+	QuickTime, uncompressed 8-bit 4:2:2 (2vuy), 24-bit 48 kHz PCM	QuickTime, без сжатия, 8 бит, 4:2:2 (2vuy), PCM 24 бит, 48 кГц
+	Relative to the project first	Сначала относительно проекта
+	Release Clip Mixer Control	Отпустить регулятор микшера клипов
+	Release Mixer Control	Отпустить регулятор микшера
+	Release Notes	Примечания к выпуску
+	Relink Media	Пересвязать медиафайлы
+	Relink Moved Media	Пересвязать перемещённые медиафайлы
+	Remove Track Effect	Удалить эффект дорожки
+	Repeat	Повтор
+	Replace Footage…	Заменить материал…
+	Restart to Update	Перезапустить для обновления
+	Reveal	Проявление
+	Reverse Angle	Обратить угол
+	Reverse Direction	Обратное направление
+	Ripple Delete Clip Under Playhead	Удалять со сдвигом клип под курсором воспроизведения
+	Rolls	Обороты
+	SDR base layer	Базовый слой SDR
+	Save and Update	Сохранить и обновить
+	Saving your work…	Сохранение вашей работы…
+	Search for Media	Искать медиафайлы
+	Select Effect	Выбрать эффект
+	Select Mask	Выбрать маску
+	Send Settings	Параметры посыла
+	Set Mixer Control	Задать значение регулятора микшера
+	Set Selected as Default Transition	Сделать выбранный переходом по умолчанию
+	Shadow Balance	Баланс теней
+	Shadow Hue	Тон теней
+	Shadow Level	Уровень теней
+	Shadow Softness	Мягкость теней
+	Shadow Threshold	Порог теней
+	Source and sequence	Источник и последовательность
+	Start Automation Pass	Начать проход автоматизации
+	Stepped	Ступенчатый
+	Stop Stabilizing	Прекратить стабилизацию
+	Sync with System	Синхронизировать с системой
+	The Ripple Delete shortcut deletes the clip under the playhead on the targeted tracks when nothing is selected. On Windows, assign a shortcut other than Shift+Delete to delete without a selection.	Сочетание клавиш команды «Удалить со сдвигом» удаляет клип под курсором воспроизведения на целевых дорожках, если ничего не выбрано. Чтобы удалять без выделения в Windows, назначьте сочетание, отличное от Shift+Delete.
+	The update check failed.	Не удалось проверить обновления.
+	The update could not be installed: {reason}	Не удалось установить обновление: {reason}
+	The update is installed. Close {app} to finish; it restarts by itself.	Обновление установлено. Закройте {app}, чтобы завершить установку: приложение перезапустится само.
+	Three-Way Color Corrector	Трёхполосный цветокорректор
+	Tile Count	Количество плиток
+	Tile Rotation	Поворот плиток
+	Tile Shape	Форма плиток
+	Tiles Across	Плиток по ширине
+	Time Format	Формат времени
+	Timing Variation	Разброс по времени
+	Tint Amount	Степень оттенка
+	Tint Variation	Разброс оттенка
+	Title – Basic	Титр: простой
+	Tonal Range	Тональный диапазон
+	Touch Clip Mixer Control	Захватить регулятор микшера клипов
+	Touch Mixer Control	Захватить регулятор микшера
+	Track Effect Settings	Параметры эффекта дорожки
+	Track Mixer Settings	Параметры микшера дорожек
+	Transparent	Прозрачность
+	Ultra HD Blu-ray HDR base layer	Базовый слой HDR для Ultra HD Blu-ray
+	Uncompressed 10-bit 4:2:2 (v210)	Без сжатия, 10 бит, 4:2:2 (v210)
+	Uncompressed 8-bit 4:2:2 (UYVY)	Без сжатия, 8 бит, 4:2:2 (UYVY)
+	Uncompressed 8-bit RGB	Без сжатия, 8 бит, RGB
+	Update	Обновить
+	Update and Restart	Обновить и перезапустить
+	Update available	Доступно обновление
+	Update checks are turned off in {app}.	Проверка обновлений в {app} отключена.
+	Update ready. Close {app} to install it.	Обновление готово. Закройте {app}, чтобы установить его.
+	Updates have not been checked yet.	Обновления ещё не проверялись.
+	Wait for playback frames	Ожидание кадров для воспроизведения
+	What's New	Что нового
+	Wipe Feather	Растушёвка вытеснения
+	Write Automation Points	Записать точки автоматизации
+	by {developer}	разработчик: {developer}
 	(none)	(нет)
 	All files	Все файлы
 	Category	Категория
@@ -996,12 +1196,19 @@ audio.channel	Right	Правый
 	no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged	в системе нет шрифта для хинди (например, Nirmala UI или Noto Sans Devanagari); язык интерфейса не изменён
 	no Hindi font is installed on this system; the interface stays in English	в системе нет шрифта для хинди; интерфейс остаётся на английском
 	no clip	нет клипа
+	no compatible base layer	нет совместимого базового слоя
 	no sequence	нет последовательности
+	reserved base layer	зарезервированный базовый слой
 	the installed fonts cannot draw this language; the interface stays in English	установленные шрифты не могут отобразить этот язык; интерфейс остаётся на английском
 	the presets folder is not available in this session	папка пресетов недоступна в этом сеансе
 	track is locked	дорожка заблокирована
+	unlisted base layer	базовый слой вне списка
 	video	видео
 	video + audio	видео + аудио
+	v{running} to {version}	с v{running} до {version}
+	{app} updated to {version}.	{app}: выполнено обновление до версии {version}.
+	{app} {running} follows the version chosen in the launcher, so it does not update itself.	{app} {running}: версия задаётся в лаунчере, поэтому приложение не обновляется самостоятельно.
+	{app} {version} is available with the latest features and bug fixes.	Доступна версия {app} {version} с новыми функциями и исправлениями ошибок.
 	{count} matches lie outside their source and are not listed.	Совпадений за пределами своего источника (не показаны): {count}.
 	{count} results · {sources} transcribed · {missing} not transcribed	Результатов: {count} · расшифровано: {sources} · не расшифровано: {missing}
 	{count} words over 8 KB were not searched.	Слов больше 8 КБ, по которым поиск не выполнялся: {count}.
