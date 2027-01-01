@@ -134,6 +134,12 @@ edit reports the value written at the requested time, rather than the static fal
 For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
 
+`effects.setParam` and the keyframe commands `effects.addKeyframe`, `effects.setKeyframe` and `effects.moveKeyframe`
+refuse a number outside the parameter's range, a mask's feather, opacity and expansion included: nothing changes; at a
+keyframe that is already there, `effects.addKeyframe` removes it and doesn't look at `value`. A stored keyframe that is
+already outside the range can still be moved in time with `effects.moveKeyframe`, without a `value` or with the one it
+has, and `effects.setKeyframe` can keep that value while it changes something else.
+
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;
@@ -357,6 +363,8 @@ Notes:
   an audio track given as `track` places the sound alone, on that track.
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
+- `timeline.razor` and `captions.split` cut on the nearest frame, as the Razor tool does:
+  `seconds=3.5` in a 23.976 fps sequence cuts at frame 84.
 - `sequence.inspect` reports `durationFrames` as the number of frames, at the sequence's frame
   rate, that an Entire Sequence export renders: a sequence that ends partway through a frame
   counts that frame. An empty sequence is the exception: it reports 0, and its export renders one

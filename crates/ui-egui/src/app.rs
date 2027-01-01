@@ -8,6 +8,7 @@ pub(crate) mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod gpu_scopes;
 mod input;
 mod keys;
 mod playback;
@@ -81,6 +82,7 @@ impl FilmcraftApp {
             history_prompt: None,
             forms: Default::default(),
             mask_pen: None,
+            second_press: None,
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
             theme,
@@ -141,6 +143,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            program_plan_requested: None,
             ui_error: None,
             graphics_notice: None,
             notice: None,
@@ -573,6 +576,7 @@ impl eframe::App for FilmcraftApp {
     /// update that waits for the exit.
     fn on_exit(&mut self) {
         self.cancel_control();
+        self.frames.shutdown();
         self.remember_layout();
         self.keep_timeline_setup(false, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved

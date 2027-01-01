@@ -437,6 +437,11 @@ struct Db {
     faces: Vec<Arc<Face>>,
     /// Faces whose file changed or went away: only text that is already laid out still draws them.
     retired: HashSet<FaceId>,
+    /// Known native Bengali families, indexed while reading names. No font files opened here.
+    bengali: Vec<Arc<Face>>,
+    /// Characters no face in `bengali` covers, so its files are not probed for them again.
+    /// Cleared when a face joins `bengali`.
+    bengali_misses: HashSet<char>,
     /// Served by [`face`] if no face is registered (the bundled faces always are).
     fallback: Arc<Face>,
     scanned: bool,
@@ -445,6 +450,19 @@ struct Db {
 impl Db {
     fn current(&self) -> impl Iterator<Item = &Arc<Face>> {
         self.faces.iter().filter(|face| !self.retired.contains(&face.id))
+    }
+
+    fn add(&mut self, face: Arc<Face>) {
+        if is_bengali_system_face(&face.info) {
+            self.bengali.push(face.clone());
+            self.bengali_misses.clear();
+        }
+        self.faces.push(face);
+    }
+
+    fn retire(&mut self, faces: &[Arc<Face>]) {
+        self.retired.extend(faces.iter().map(|face| face.id));
+        self.bengali.retain(|face| !self.retired.contains(&face.id));
     }
 }
 
@@ -461,7 +479,7 @@ fn db() -> &'static RwLock<Db> {
             origin: "bundled",
         };
         let fallback = Arc::new(Face::new(0, info));
-        let mut db = Db { faces: Vec::new(), retired: HashSet::new(), fallback, scanned: false };
+        let mut db = Db { faces: Vec::new(), retired: HashSet::new(), bengali: Vec::new(), bengali_misses: HashSet::new(), fallback, scanned: false };
         for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR] {
             for n in read_faces_bytes(b) {
                 push(&mut db, info_from(n, FaceData::Static(b), "bundled"));
@@ -478,9 +496,16 @@ fn db() -> &'static RwLock<Db> {
     })
 }
 
+fn is_bengali_system_face(info: &FaceInfo) -> bool {
+    info.origin == "system"
+        && ["Noto Sans Bengali", "Noto Serif Bengali", "Nirmala UI", "Vrinda", "Bangla Sangam MN", "Kohinoor Bangla"]
+            .iter()
+            .any(|family| info.family.eq_ignore_ascii_case(family))
+}
+
 fn push(db: &mut Db, info: FaceInfo) -> Arc<Face> {
     let face = Arc::new(Face::new(db.faces.len(), info));
-    db.faces.push(face.clone());
+    db.add(face.clone());
     face
 }
 
@@ -605,8 +630,8 @@ fn change_faces(outdated: &HashSet<PathBuf>, faces: &[FaceInfo]) -> Option<usize
         added.push(Arc::new(face));
     }
     let changes = retired.len() + added.len();
-    d.retired.extend(retired.iter().map(|face| face.id));
-    d.faces.extend(added);
+    d.retire(&retired);
+    added.into_iter().for_each(|face| d.add(face));
     if changes > 0 {
         GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -828,8 +853,39 @@ fn is_serif(family: &str) -> bool {
     (f.contains("serif") && !f.contains("sans")) || f.contains("mincho")
 }
 
-/// A face that covers `c`, preferring `prefer`; bundled, craft-fonts and already-registered faces
-/// are searched, in that order.
+/// The listed Bengali system face that covers `c`, nearest in style to `like`.
+fn bengali_fallback(c: char, serif: bool, like: &FaceInfo) -> Option<FaceId> {
+    // Release the database lock before the file reads.
+    let mut candidates = {
+        let d = db().read().unwrap_or_else(PoisonError::into_inner);
+        if d.bengali_misses.contains(&c) {
+            return None;
+        }
+        d.bengali.clone()
+    };
+    candidates.sort_by_key(|f| (is_serif(&f.info.family) != serif, f.info.italic != like.italic, f.info.weight.abs_diff(like.weight)));
+    let mut buf = [0; 4];
+    let text: &str = c.encode_utf8(&mut buf);
+    // `covers_text` drops the bytes of a face that lacks `c`; `has_char` then keeps the chosen
+    // file loaded, so the next character does not read it again.
+    if let Some(f) = candidates.iter().find(|f| f.covers_text(text) && f.has_char(c)) {
+        return Some(f.id);
+    }
+    let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
+    // A face registered during the probe has not been asked.
+    if d.bengali.iter().all(|face| candidates.iter().any(|asked| asked.id == face.id)) {
+        d.bengali_misses.insert(c);
+    }
+    None
+}
+
+/// A face that covers `c`, preferring `prefer`, else `prefer` itself. Bundled, craft-fonts and
+/// already-loaded faces are searched, in that order.
+///
+/// Except on wasm, a character in the Bengali block, a danda or a double danda also looks among
+/// the listed Bengali system families, loaded or not, if no bundled, craft-fonts or other loaded
+/// face covers it. That lookup blocks on disk I/O: it may run the one-time system scan and read
+/// font files.
 pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
     let p = face(prefer);
     if p.has_char(c) || c.is_control() {
@@ -851,9 +907,24 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
             return f.id;
         }
     }
+    // Bengali text shares the danda and double danda with the Devanagari block.
+    let bengali = !cfg!(target_arch = "wasm32") && matches!(c, '\u{0964}' | '\u{0965}' | '\u{0980}'..='\u{09ff}');
     for f in faces.iter().filter(|f| f.info.origin != "bundled" && f.bytes.get().is_some()) {
+        // Rank cached Bengali faces together with unopened styles. A prior Regular
+        // lookup must not hide an installed Bold face.
+        if bengali && is_bengali_system_face(&f.info) {
+            continue;
+        }
         if f.has_char(c) {
             return f.id;
+        }
+    }
+    if bengali {
+        if !system_scanned() {
+            scan_system();
+        }
+        if let Some(id) = bengali_fallback(c, serif, &p.info) {
+            return id;
         }
     }
     if let Some(hook) = missing_char_hook().get() {
@@ -1142,6 +1213,34 @@ mod tests {
         assert_eq!(update_files(&source, &mut read), 1);
         assert!(resolve("Gonfn", "Regular").missing);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Bengali text looks for its font among the installed ones: one that changed or went away is not used any more, and
+    /// one that came is.
+    #[test]
+    fn bengali_text_follows_installed_fonts() {
+        // a font with one glyph, for an unassigned character that no other font has
+        let words = [0x00010000, 0x00010010, 0, u32::from_be_bytes(*b"cmap"), 0, 28, 40, 1, 0x0003000a, 12, 0x000c0000, 28, 0, 1, 0x9ff, 0x9ff, 1];
+        let folder = tempfile::tempdir().expect("temp dir");
+        let path = folder.path().join("bengali.ttf");
+        std::fs::write(&path, words.into_iter().flat_map(u32::to_be_bytes).collect::<Vec<u8>>()).expect("write");
+        let (family, style) = ("Kohinoor Bangla".to_string(), "Fixture".to_string());
+        let info = FaceInfo { family, style, weight: 400, italic: false, index: 0, data: FaceData::File(path.clone()), origin: "system" };
+        let (installed, file) = ([info], HashSet::from([path]));
+        let prefer = resolve("Inter", "Regular").face;
+        let found = || fallback_for('\u{9ff}', prefer);
+
+        assert_eq!(found(), prefer);
+        assert_eq!(change_faces(&HashSet::new(), &installed), Some(1));
+        let first = found();
+        assert!(face(first).has_char('\u{9ff}'));
+        assert_eq!(change_faces(&file, &installed), Some(2), "the file changed");
+        let second = found();
+        assert!(second != first && face(second).has_char('\u{9ff}'));
+        assert_eq!(change_faces(&file, &[]), Some(1), "removed");
+        assert_eq!(found(), prefer);
+        assert_eq!(change_faces(&HashSet::new(), &installed), Some(1), "installed again");
+        assert!(face(found()).has_char('\u{9ff}'));
     }
 
     #[test]
