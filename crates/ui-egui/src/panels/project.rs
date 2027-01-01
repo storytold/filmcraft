@@ -333,6 +333,17 @@ pub(crate) fn settings_of(app: &FilmcraftApp, panel: Panel) -> BinSettings {
     }
 }
 
+/// Opens `bin` in the main Project panel and selects `items` in it, the first brought into sight.
+fn open_with_selected(app: &mut FilmcraftApp, bin: u64, items: &[u64]) -> Result<(), String> {
+    if shown_bin_of(app, Panel::Main).0 != bin || app.ui.project_panel.active_tab.is_some() {
+        app.ui.project_panel.active_tab = None;
+        navigate(app, Panel::Main, Some(bin));
+    }
+    app.session.execute("project.select", json!({"items": items})).map_err(|e| e.to_string())?;
+    app.ui.project_panel.reveal = items.first().copied();
+    Ok(())
+}
+
 /// Show a bin in place in a panel (None = its top: the root or the bin it opened on).
 pub(crate) fn navigate(app: &mut FilmcraftApp, panel: Panel, bin: Option<u64>) {
     let top = top_of(app, panel).0;
@@ -861,6 +872,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             .drag_payload(payload_of)
             .header_commands(vec![CommandRef::new("projectPanel.metadataDisplay")])
             .list_thumb_zoom(true)
+            .takes_files(true)
             .automation_prefix(prefix.clone())
             .item_key(|key: &ProjectKey| match key {
                 ProjectKey::Item(id) => format!("item.{id}"),
@@ -881,7 +893,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let mut actions: Actions = Vec::new();
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     let new_item = out.footer.get(NEW_ITEM).map(|button| button.rect);
+    let shown_before = app.ui.project_panel.main.shown;
     apply_events(app, &ctx, panel, width, out.events, new_item, &mut actions);
+    // An event that opened another bin (files dropped on a folder open it) wins over the pass's own state.
+    let jumped = app.ui.project_panel.main.shown != shown_before;
     forget_stale_hover(app, &ctx);
     // Media Browser files dropped on the bin import into the bin it shows, once the drop lands: a drag let go
     // elsewhere imports nothing.
@@ -894,8 +909,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         // the settings are the preferences', written through the events
         Panel::Main => {
             let main = &mut app.ui.project_panel.main;
-            main.shown = state.shown;
-            main.search = state.search;
+            if !jumped {
+                main.shown = state.shown;
+                main.search = state.search;
+            }
             main.expanded = state.expanded;
         }
         Panel::Bin(n) => {
@@ -1076,6 +1093,25 @@ fn apply_events(
             BinEvent::Drop { items, into, .. } => {
                 let bin = drop_bin(app, panel, into.as_ref());
                 actions.push(("project.moveToBin".into(), json!({"items": ids_of(&items), "bin": bin})));
+            }
+            BinEvent::FileDrop { paths, into, .. } => {
+                let bin = drop_bin(app, panel, Some(&into)).map_or(app.session.project.root.id, BinId);
+                let came = app.import_into(ctx, paths.iter().map(|path| path.to_string_lossy().into_owned()).collect(), bin);
+                // The folder the files were dropped on opens with them selected, so they are in sight. A dropped
+                // folder came in as a folder inside it: that one shows, and nothing out of sight is selected.
+                let held = |item: &ItemId| {
+                    app.session
+                        .project
+                        .root
+                        .find_bin(bin)
+                        .is_some_and(|b| b.children.iter().any(|c| matches!(c, filmcraft_project::BinEntry::Item(i) if i == item)))
+                };
+                let shown: Vec<u64> = came.iter().filter(|item| held(item)).map(|item| item.0).collect();
+                if !came.is_empty()
+                    && let Err(e) = open_with_selected(app, bin.0, &shown)
+                {
+                    app.ui.status = e;
+                }
             }
             BinEvent::Remove(keys) => {
                 app.ui.project_panel.rename = None;
