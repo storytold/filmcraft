@@ -26,6 +26,10 @@ use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u
 use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
+mod versions;
+#[cfg(test)]
+pub(crate) use versions::MAX_FILES as MAX_VERSION_FILES;
+
 /// Bytes hashed at each end of the file.
 pub const FINGERPRINT_SPAN: usize = 1 << 20;
 
@@ -237,6 +241,18 @@ impl Candidate {
     }
 }
 
+/// The info a media item takes from a file it is linked to. A still has no rate of its own: it takes the Indeterminate
+/// Media Timebase, as an import does.
+fn linked_info(s: &Session, src: &filmcraft_media::SharedSource) -> MediaInfo {
+    let mut info = src.info().clone();
+    if info.kind == filmcraft_media::MediaKind::Still
+        && let Some(v) = info.video.as_mut()
+    {
+        v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
+    }
+    info
+}
+
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
@@ -284,7 +300,9 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if c.problems.is_empty() {
         match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
-                let info = src.info().clone();
+                let info = linked_info(s, &src);
+                // two stills are not told apart by their rate: the setting may have changed since the import
+                let stills = info.kind == filmcraft_media::MediaKind::Still && m.info.kind == filmcraft_media::MediaKind::Still;
                 let fd = m.info.frame_rate().frame_duration();
                 if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
                     c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
@@ -294,7 +312,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                 }
                 if o.metadata {
                     if let (Some(a), Some(b)) = (&info.video, &m.info.video)
-                        && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
+                        && ((a.width, a.height) != (b.width, b.height) || (!stills && a.frame_rate != b.frame_rate))
                     {
                         c.problems.push(format!(
                             "video differs ({}×{} {} vs {}×{} {})",
@@ -424,8 +442,22 @@ fn stabilizer_clips(s: &Session, changed: &BTreeSet<ItemId>) -> Vec<(ItemId, Cli
     out
 }
 
-/// Apply planned relinks as one undo step.
-fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
+/// The name of something named for the file at `old`, once it reads the file at `new`; `None`
+/// when `name` is not the file's name, with or without its extension.
+fn name_for_file(name: &str, old: &str, new: &str) -> Option<String> {
+    let (old, new) = (file_name(old), file_name(new));
+    if name == old {
+        Some(new.to_string())
+    } else if name == split_ext(old).0 {
+        Some(split_ext(new).0.to_string())
+    } else {
+        None
+    }
+}
+
+/// Apply planned relinks as one undo step. With `rename`, an item named for its old file, and the
+/// clips of it that still carry that name, take the new file's name.
+fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str, rename: bool) -> Result<Vec<Value>> {
     // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
     // before changing any media so both direct and nested references are checked together.
     let script_sources: Vec<_> = plans
@@ -455,6 +487,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     let stabilizers = stabilizer_clips(s, &changed);
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
+            if rename {
+                rename_for_file(proj, users, p.item, &p.cand.path);
+            }
             let old_size = proj.source_size(p.item);
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
@@ -539,6 +574,33 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     Ok(rows)
 }
 
+/// Media `item`, named for the file it reads, takes the name of the file at `new`, and so do the
+/// clips of `users` (the item and its subclips) that carry the item's name.
+fn rename_for_file(proj: &mut Project, users: &[ItemId], item: ItemId, new: &str) {
+    let Some(it) = proj.item(item) else { return };
+    let Some(MediaRef::File { path: old }) = it.as_media().map(|m| &m.media) else { return };
+    let Some(name) = name_for_file(&it.name, old, new) else { return };
+    let was = it.name.clone();
+    if name == was {
+        return;
+    }
+    let named = |clip: &filmcraft_project::TrackItem| clip.name == was && (clip.item == item || users.contains(&clip.item));
+    // only the sequences that show such a clip: taking a sequence to change it copies it for the undo step
+    let shows = |q: &&filmcraft_project::ProjectItem| q.as_sequence().is_some_and(|sequence| sequence.all_tracks().flat_map(|track| &track.items).any(named));
+    let sequences: Vec<ItemId> = proj.sequences().filter(shows).map(|q| q.id).collect();
+    for id in sequences {
+        let Some(sequence) = proj.sequence_mut(id) else { continue };
+        for clip in sequence.all_tracks_mut().flat_map(|track| &mut track.items) {
+            if named(clip) {
+                clip.name.clone_from(&name);
+            }
+        }
+    }
+    if let Some(it) = proj.item_mut(item) {
+        it.name = name;
+    }
+}
+
 /// Other missing items that the remap (or the new file's folder) finds, checked.
 fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
     let remap = derive_remap(old, new);
@@ -597,7 +659,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
             .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
             .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
-        c.info = Some(src.info().clone());
+        c.info = Some(linked_info(s, &src));
         c.source = Some(src);
         c.record = Some(record);
     }
@@ -615,7 +677,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
-    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
+    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media", false)?;
     Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
@@ -664,7 +726,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             true
         }
     });
-    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, "Link Media")? };
+    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, "Link Media", false)? };
     refresh(s);
     Ok(json!({"relinked": rows, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
@@ -966,6 +1028,20 @@ pub fn commands() -> Vec<CommandSpec> {
                 if any { Ok(()) } else { Err("select file-based media in the Project panel".into()) }
             },
             run: make_offline,
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "media.replaceFromFolder",
+            label: "Replace From Folder…",
+            menu: &["File"],
+            shortcut: None,
+            params: r#"{"items":[id]?,"item":id?,"folder":str,"dryRun":bool=false}|{"pairs":[{"item":id,"path":str}]}  (each clip takes the newest re-render of its file: the same name, or a higher version ending such as _r3; give `items` or `item`, not both; without either, the selected clips, or every clip when none is selected)"#,
+            enabled: |s| {
+                let any = s.project.items.values().any(|i| i.as_media().is_some_and(|m| matches!(m.media, MediaRef::File { .. })));
+                if any { Ok(()) } else { Err("the project has no file-based media".into()) }
+            },
+            run: versions::replace_from_folder,
             journal: true,
             named: crate::commands::NamedKeys::NONE,
         },

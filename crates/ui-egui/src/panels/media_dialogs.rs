@@ -1,6 +1,6 @@
 //! Media management dialogs: Link Media (craft-browse's relink dialog, the engine running its actions), Make Offline,
-//! Create Proxies and Project Manager (hosted forms). Their actions run engine commands (`media.*`,
-//! `file.projectManager`).
+//! Replace From Folder, Create Proxies and Project Manager (hosted forms). Their actions run engine commands
+//! (`media.*`, `file.projectManager`).
 //!
 //! Automation ids:
 //! - Link Media: `linkMedia.row.<n>`, `linkMedia.match.<fileName|extension|clipId|duration|mediaStart|metadata>`,
@@ -8,6 +8,8 @@
 //!   `linkMedia.exactName`, `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`,
 //!   `linkMedia.link`, `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`.
 //! - Make Offline: `makeOffline.deleteFiles.keep`, `makeOffline.deleteFiles.delete`, `makeOffline.ok`, `makeOffline.cancel`.
+//! - Replace From Folder: `replaceFromFolder.folder`, `replaceFromFolder.folder.browse`, `replaceFromFolder.find`, `replaceFromFolder.pair.<item>`,
+//!   `replaceFromFolder.ok`, `replaceFromFolder.cancel`.
 //! - Create Proxies: `proxies.preset.<id>`, `proxies.destination`, `proxies.destination.browse`, `proxies.ok`, `proxies.cancel`.
 //! - Project Manager: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `pm.excludeUnused`,
 //!   `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.destination.browse`,
@@ -92,6 +94,60 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 .shaped(super::command_forms::width(craft::ui::contract::LeastWidth::Points(323)))
             });
             super::command_forms::open(app, ctx, form, Box::new(MakeOfflineForm { items }))
+        })),
+        "media.replaceFromFolder" => Some(enabled(app, id).and_then(|_| {
+            // The selected clips, or every clip of the project when none is selected; the dialog keeps to them.
+            let selected = file_clips(app);
+            let all = selected.is_empty();
+            let project = &app.session.project;
+            let file = |item: &filmcraft_project::ProjectItem| match item.as_media().map(|m| &m.media) {
+                Some(filmcraft_project::MediaRef::File { path }) => Some(path.clone()),
+                _ => None,
+            };
+            let items: Vec<u64> = if all { project.items.values().filter(|item| file(item).is_some()).map(|item| item.id.0).collect() } else { selected };
+            let count = items.len();
+            // Re-renders are most often written next to the files they replace: the dialog opens on that folder.
+            let folder = items
+                .first()
+                .and_then(|id| project.item(filmcraft_project::ItemId(*id)).and_then(file))
+                .and_then(|path| std::path::Path::new(&path).parent().map(|dir| dir.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            let found = Arc::new(Mutex::new(Replacements::not_read(&folder)));
+            let form = HostedParamDialog::command(ctx, "replaceFromFolder", DialogFields::new(), {
+                let (found, folder) = (found.clone(), folder.clone());
+                move |fields| {
+                    let found = found.lock().unwrap_or_else(PoisonError::into_inner);
+                    let clips = if all {
+                        tlf!("All {n} clip(s) of the project are looked up.", n = count)
+                    } else {
+                        tlf!("{n} selected clip(s) are looked up.", n = count)
+                    };
+                    let mut rows = vec![
+                        Param::content_line("count", clips).full_width(),
+                        Param::section(tl!("Folder With the New Files")),
+                        Param::new("folder", tl!("Folder"), ParamKind::text(folder.clone()))
+                            .browse(craft::ui::runtime::requests::PathKind::Folder)
+                            .hide_caption(),
+                        Param::read_only_text("found", "", found.summary.clone()).hide_caption().action("find", tl!("Find New Files")),
+                    ];
+                    let (replace, refused): (Vec<&Replacement>, Vec<&Replacement>) = found.rows.iter().partition(|row| row.problems.is_empty());
+                    if !replace.is_empty() {
+                        rows.push(Param::section(tl!("Replace")));
+                        rows.extend(replace.iter().map(|row| Param::new(row.key(), row.pair(), ParamKind::bool(found.ticked()))));
+                    }
+                    if !refused.is_empty() {
+                        rows.push(Param::section(tl!("Not Replaced")));
+                        rows.extend(refused.iter().map(|row| Param::read_only_text(format!("refused.{}", row.item), row.pair(), row.problems.join("; "))));
+                    }
+                    let any = replace.iter().any(|row| fields.bool(&row.key()).unwrap_or(found.ticked()));
+                    ParamDialog::command("replaceFromFolder", tl!("Replace From Folder"), rows)
+                        .values(Bind::bound(fields))
+                        .ok_enabled(any)
+                        .shaped(super::command_forms::width(super::command_forms::MENU_DIALOG))
+                }
+            });
+            let owner = ReplaceFromFolderForm { items, epoch: app.session.document_epoch, folder, looked_in: None, found };
+            super::command_forms::open(app, ctx, form, Box::new(owner))
         })),
         "media.createProxies" => Some(enabled(app, id).and_then(|_| {
             let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
@@ -265,6 +321,176 @@ impl super::command_forms::FormOwner for MakeOfflineForm {
             app.ui.status = error.to_string();
         }
         super::command_forms::Accepted::Close
+    }
+}
+
+/// One clip and the newer file Replace From Folder found for it.
+struct Replacement {
+    item: u64,
+    /// The file the clip reads now, and the one found for it.
+    name: String,
+    to_name: String,
+    to: String,
+    /// Why the found file does not replace the clip's; empty when it does.
+    problems: Vec<String>,
+}
+
+impl Replacement {
+    /// The key of the pair's checkbox.
+    fn key(&self) -> String {
+        format!("pair.{}", self.item)
+    }
+
+    /// The pair as its row names it: the old file and the new one.
+    fn pair(&self) -> String {
+        // a re-render that kept the name: its folder tells it from the file in use
+        let folder = std::path::Path::new(&self.to).parent().and_then(|dir| dir.file_name()).filter(|_| self.name == self.to_name);
+        match folder {
+            Some(folder) => format!("{} → {}/{}", self.name, folder.to_string_lossy(), self.to_name),
+            None => format!("{} → {}", self.name, self.to_name),
+        }
+    }
+}
+
+/// What Replace From Folder found in the folder it last looked in, and the line that sums it up.
+#[derive(Default)]
+struct Replacements {
+    rows: Vec<Replacement>,
+    summary: String,
+    /// The folder holds more files than were read: a newer version may be among the others.
+    cut: bool,
+}
+
+impl Replacements {
+    /// Whether a pair starts ticked: not when the folder was not read whole, as the file it names may not be the
+    /// newest then. The user ticks what they have checked.
+    fn ticked(&self) -> bool {
+        !self.cut
+    }
+
+    /// No list yet: `folder` is read when the user asks for it, as a folder is walked and its files are opened,
+    /// which holds the window for a large one.
+    fn not_read(folder: &str) -> Self {
+        let summary = if folder.is_empty() { tl!("Choose the folder that holds the new files.") } else { tl!("This folder has not been read yet.") };
+        Self { rows: Vec::new(), summary: summary.to_string(), cut: false }
+    }
+
+    /// A dry run of `media.replaceFromFolder` for `items` in `folder`.
+    fn find(app: &mut FilmcraftApp, items: &[u64], folder: &str) -> Self {
+        if folder.is_empty() {
+            return Self::not_read(folder);
+        }
+        let folder = filmcraft_engine::export_tools::expand_home(folder);
+        let listed = match app.session.execute("media.replaceFromFolder", json!({"items": items, "folder": folder, "dryRun": true})) {
+            Ok(listed) => listed,
+            Err(error) => return Self { rows: Vec::new(), summary: error.to_string(), cut: false },
+        };
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        let rows: Vec<Replacement> = listed["pairs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| Replacement {
+                item: row["item"].as_u64().unwrap_or_default(),
+                name: text(row, "name"),
+                to_name: text(row, "toName"),
+                to: text(row, "to"),
+                problems: row["problems"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect(),
+            })
+            .collect();
+        let replace = rows.iter().filter(|row| row.problems.is_empty()).count();
+        let refused = rows.len() - replace;
+        let none = listed["unmatched"].as_array().map_or(0, Vec::len);
+        // only the counts that have something to say
+        let mut parts = Vec::new();
+        if replace > 0 {
+            parts.push(tlf!("{n} to replace", n = replace));
+        }
+        if refused > 0 {
+            parts.push(tlf!("{n} not replaced", n = refused));
+        }
+        if none > 0 {
+            parts.push(tlf!("{n} with no newer file", n = none));
+        }
+        let mut summary = if rows.is_empty() { tl!("This folder has no newer file for these clips.").to_string() } else { parts.join(", ") };
+        let cut = listed["truncated"].as_bool().unwrap_or(false);
+        if cut {
+            summary.push_str(". ");
+            summary
+                .push_str(tl!("Only the first 20,000 files of this folder were read: a newer file may be among the others. Choose a folder with fewer files."));
+        }
+        Self { rows, summary, cut }
+    }
+}
+
+struct ReplaceFromFolderForm {
+    /// The clips the dialog opened for.
+    items: Vec<u64>,
+    /// The document those clips are of: another project opened meanwhile closes the dialog.
+    epoch: u64,
+    /// The folder the dialog opened on, which the field holds until it is edited.
+    folder: String,
+    /// The folder the list on screen was made from; none while no folder has been read, or the field names another.
+    looked_in: Option<String>,
+    found: Arc<Mutex<Replacements>>,
+}
+
+impl ReplaceFromFolderForm {
+    /// Make the list for `folder`.
+    fn look_in(&mut self, app: &mut FilmcraftApp, folder: String) {
+        *self.found.lock().unwrap_or_else(PoisonError::into_inner) = Replacements::find(app, &self.items, &folder);
+        self.looked_in = Some(folder);
+    }
+}
+
+impl super::command_forms::FormOwner for ReplaceFromFolderForm {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, form: &mut HostedParamDialog) -> super::command_forms::ActionDone {
+        if app.session.document_epoch != self.epoch {
+            return super::command_forms::ActionDone::Close;
+        }
+        // a list is of the folder that was read: once the field names another, it goes
+        let folder = form.fields().text("folder").unwrap_or(&self.folder).trim().to_owned();
+        if self.looked_in.as_ref().is_some_and(|read| *read != folder) {
+            *self.found.lock().unwrap_or_else(PoisonError::into_inner) = Replacements::not_read(&folder);
+            self.looked_in = None;
+        }
+        super::command_forms::ActionDone::Stay
+    }
+
+    fn action(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) -> super::command_forms::ActionDone {
+        if id == "find" {
+            let folder = form.fields().text("folder").unwrap_or(&self.folder).trim().to_owned();
+            self.look_in(app, folder);
+        }
+        super::command_forms::ActionDone::Stay
+    }
+
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
+        // OK with no list of the folder the field names: nothing is replaced from a folder that was not read
+        let folder = result.fields.text("folder").unwrap_or(&self.folder).trim().to_owned();
+        if self.looked_in.as_deref() != Some(folder.as_str()) {
+            return super::command_forms::Accepted::Refused(tl!("Press Find New Files to read this folder first.").to_string());
+        }
+        // exactly the pairs the list showed ticked
+        let pairs: Vec<Value> = {
+            let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+            let ticked = |row: &&Replacement| row.problems.is_empty() && result.fields.bool(&row.key()).unwrap_or(found.ticked());
+            found.rows.iter().filter(ticked).map(|row| json!({"item": row.item, "path": row.to})).collect()
+        };
+        let asked = pairs.len();
+        match app.session.execute("media.replaceFromFolder", json!({"pairs": pairs})) {
+            Ok(done) => {
+                let replaced = done["replaced"].as_array().map_or(0, Vec::len);
+                let refused = asked.saturating_sub(replaced);
+                app.ui.status = if refused == 0 {
+                    tlf!("Replaced the file of {replaced} clip(s)", replaced)
+                } else {
+                    tlf!("Replaced the file of {replaced} clip(s); {refused} not replaced", replaced, refused)
+                };
+                super::command_forms::Accepted::Close
+            }
+            Err(error) => super::command_forms::Accepted::Refused(error.to_string()),
+        }
     }
 }
 

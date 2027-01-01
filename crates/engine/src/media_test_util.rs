@@ -34,6 +34,15 @@ pub fn make_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: i64) {
 /// [`make_movie`] at `rate`, whose first frame is at timecode `start_tc` (frames at `rate`). Only
 /// `.mxf` (OP1a, ProRes + PCM) records it: MOV and MP4 exports write no timecode track.
 pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameRate, frames: i64, start_tc: i64) {
+    make_movie_with(path, scene, (w, h), rate, frames, start_tc, true);
+}
+
+/// [`make_movie`] with picture only: the file has no sound.
+pub fn make_silent_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: i64) {
+    make_movie_with(path, scene, (w, h), FrameRate::FPS_24, frames, 0, false);
+}
+
+fn make_movie_with(path: &Path, scene: DemoScene, (w, h): (u32, u32), rate: FrameRate, frames: i64, start_tc: i64, sound: bool) {
     let dur = rate.tick_of(frames);
     let src = GeneratorSource::new(Generator::Demo(scene), w, h, rate, dur);
     let info = src.info().clone();
@@ -73,6 +82,7 @@ pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameR
         path: path.to_string_lossy().into_owned(),
         bitrate_kbps: 4000,
         mxf_video_codec: filmcraft_export::MxfVideoCodec::ProRes,
+        include_audio: sound,
         ..Default::default()
     };
     let shared: filmcraft_media::SharedSource = Arc::new(src);
