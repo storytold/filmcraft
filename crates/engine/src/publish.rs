@@ -14,6 +14,8 @@
 //! store and nowhere else ([`secrets`]): without one, choosing a client and signing in fail and say
 //! so. The access token stays in memory. No command, job or log line shows a token or the client
 //! secret. Each data directory has its own entries, so `--data-dir` keeps a run's account apart.
+//! A change that can't be finished or undone leaves the credentials in a state nobody chose: credential
+//! use is refused until a sign-out goes through.
 //!
 //! An upload belongs to the account that was signed in when it started, to its end: it uses only
 //! that account's tokens, and what Google says about them changes only that account. Signing out,
@@ -43,6 +45,8 @@ use secrets::SecretStore;
 /// Files of earlier builds of this feature, which held the credentials in plain text: removed when
 /// the app opens its data directory ([`State::set_dir`]), whether or not YouTube is used.
 const OLD_FILES: [&str; 4] = ["youtube-client.json", "youtube-client.json.part", "youtube-account.json", "youtube-account.json.part"];
+/// Refused credential use while a change could not be finished or undone ([`State::recovery`]).
+const NEEDS_RECOVERY: &str = "YouTube credentials need recovery: sign out of YouTube (publish.youtube.signOut) before using them again";
 /// Names the app to Google.
 const USER_AGENT: &str = concat!("FilmCraft/", env!("CARGO_PKG_VERSION"));
 const MAX_CLIENT_FILE: u64 = 64 * 1024;
@@ -69,6 +73,10 @@ pub struct State {
     dir: Option<PathBuf>,
     /// This session's own credential store instead of the app's ([`secrets::use_system`]).
     secrets: Option<Arc<dyn SecretStore>>,
+    /// Set when a change to the client or the account could not be undone, so the stored client and
+    /// account may not belong together. Credential use is refused ([`NEEDS_RECOVERY`]) until a
+    /// sign-out forgets the account.
+    recovery: Option<String>,
     /// Tests: the client (with a local token endpoint) and the upload endpoint.
     pub(crate) client: Option<ClientConfig>,
     pub(crate) upload_url: Option<String>,
@@ -293,9 +301,17 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
         "available": AVAILABLE,
         "client": client.map(|c| json!({"clientId": c.client_id})),
         "signedIn": signed_in,
-        "error": error,
+        "error": error.or_else(|| s.publish.recovery.clone()),
         "oldFiles": old_files_gone(s).err(),
     }))
+}
+
+/// Refuse credential use while [`State::recovery`] stands.
+fn check_recovery(s: &Session, cmd: &str) -> Result<()> {
+    match s.publish.recovery {
+        Some(_) => Err(bad(cmd, NEEDS_RECOVERY)),
+        None => Ok(()),
+    }
 }
 
 fn set_client(s: &mut Session, p: &Value) -> Result<Value> {
@@ -306,6 +322,7 @@ fn set_client(s: &mut Session, p: &Value) -> Result<Value> {
         _ => bad(cmd, format!("can't read {path}: {e}")),
     })?;
     let client = ClientConfig::from_google_json(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
+    check_recovery(s, cmd)?;
     old_files_gone(s).map_err(|e| bad(cmd, e))?;
     let vault = vault(s).map_err(|e| bad(cmd, e))?;
     let same_client = load_client(s).is_ok_and(|old| old.client_id == client.client_id);
@@ -314,14 +331,17 @@ fn set_client(s: &mut Session, p: &Value) -> Result<Value> {
     let before = vault.client().ok().flatten();
     vault.save_client(&client).map_err(|e| bad(cmd, e))?;
     // An account signed in through another client can't refresh through this one. If it can't be
-    // forgotten, its own client comes back: a change that fails changes nothing.
+    // forgotten, its own client comes back: a change that fails changes nothing. If that can't be
+    // done either, the client and the account no longer belong together: refuse until signed out.
     if !keeps_account && let Err(e) = vault.forget_account(&mut access) {
         let undone = match &before {
             Some(before) => vault.save_client(before),
             None => vault.store.remove(&vault.client_key()),
         };
-        if let Err(e) = undone {
-            log::warn!("the YouTube client was changed, but its old account is still stored: {e}");
+        if let Err(u) = undone {
+            log::warn!("the YouTube client could not be changed back after its account could not be forgotten: {u}");
+            s.publish.recovery = Some(NEEDS_RECOVERY.into());
+            return Err(bad(cmd, format!("{e}; the change could not be undone either. {NEEDS_RECOVERY}")));
         }
         return Err(bad(cmd, e));
     }
@@ -340,6 +360,8 @@ fn sign_out(s: &mut Session, _: &Value) -> Result<Value> {
     // Without a store there is no stored account to forget.
     if let Ok(vault) = vault {
         vault.forget_account(&mut access).map_err(|e| bad(cmd, format!("still signed in: {e}")))?;
+        // The account is gone, so nothing is left to belong with the client: the recovery is over.
+        s.publish.recovery = None;
     }
     old_files.map_err(|e| bad(cmd, e))?;
     Ok(json!({"signedIn": false}))
@@ -351,8 +373,11 @@ fn sign_in(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(unavailable(cmd));
     }
     old_files_gone(s).map_err(|e| bad(cmd, e))?;
+    check_recovery(s, cmd)?;
     let client = load_client(s).map_err(|e| bad(cmd, e))?;
     let vault = vault(s).map_err(|e| bad(cmd, e))?;
+    // Read the account first: a store that can't be read, or whose entry needs recovery, refuses.
+    vault.account(&client).map_err(|e| bad(cmd, e))?;
     let timeout = p
         .get("timeoutSeconds")
         .and_then(Value::as_f64)
@@ -472,8 +497,11 @@ fn metadata(p: &Value, cmd: &str) -> Result<VideoMetadata> {
     Ok(meta)
 }
 
-/// The client and the signed-in account.
+/// The client and the signed-in account. Refused while legacy plain-text files remain or a change
+/// needs recovery, as setting a client and signing in are.
 fn signed_in(s: &Session, cmd: &str) -> Result<(ClientConfig, Vault, Account)> {
+    old_files_gone(s).map_err(|e| bad(cmd, e))?;
+    check_recovery(s, cmd)?;
     let client = load_client(s).map_err(|e| bad(cmd, e))?;
     let vault = vault(s).map_err(|e| bad(cmd, e))?;
     let account = vault.account(&client).map_err(|e| bad(cmd, e))?.ok_or_else(|| bad(cmd, "sign in to YouTube first (publish.youtube.signIn)"))?;

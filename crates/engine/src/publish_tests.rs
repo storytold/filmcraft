@@ -4,7 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 const CLIENT_ID: &str = "123-test.apps.googleusercontent.com";
 
@@ -513,6 +513,27 @@ fn an_old_credential_file_that_stays_is_reported() {
     s.execute("publish.youtube.signOut", json!({})).unwrap();
 }
 
+/// Checking and uploading are refused while a plain-text file of an earlier build remains, as setting
+/// the client and signing in are; the status still says so.
+#[test]
+fn an_old_credential_file_refuses_check_and_upload() {
+    let fake = Fake::start();
+    let (mut s, dir) = signed_in("old-file-upload", &fake);
+    let (path, _) = video(&dir, 1000);
+    let old = dir.join("publish").join(OLD_FILES[2]);
+    std::fs::create_dir_all(&old).unwrap();
+    for (cmd, p) in [("publish.youtube.check", json!({"title": "Trip"})), ("publish.youtube.upload", json!({"path": path, "title": "Trip"}))] {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains(OLD_FILES[2]), "{cmd}: {e}");
+    }
+    assert!(s.jobs.is_empty(), "no upload was started");
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert!(st["oldFiles"].as_str().is_some_and(|e| e.contains(OLD_FILES[2])), "{st}");
+
+    std::fs::remove_dir(&old).unwrap();
+    s.execute("publish.youtube.check", json!({"title": "Trip"})).unwrap();
+}
+
 /// A store that answers `put` and `remove` only when told to, or once nobody is left to tell it.
 struct Slow {
     entries: secrets::MemoryStore,
@@ -593,6 +614,159 @@ fn a_removal_that_was_given_up_on_does_not_land() {
         };
         assert_eq!(found.as_deref(), before);
     }
+}
+
+/// A store whose writes and removals wait for `go` (once it is dropped they don't wait). Writes are
+/// numbered from 0 and refused from `allowed` on; removals are refused while `no_remove` is set.
+struct Late {
+    entries: secrets::MemoryStore,
+    go: Mutex<std::sync::mpsc::Receiver<()>>,
+    allowed: AtomicUsize,
+    writes: AtomicUsize,
+    no_remove: AtomicBool,
+}
+
+impl Late {
+    fn new(go: std::sync::mpsc::Receiver<()>, allowed: usize) -> Arc<Self> {
+        Arc::new(Self {
+            entries: secrets::MemoryStore::default(),
+            go: Mutex::new(go),
+            allowed: AtomicUsize::new(allowed),
+            writes: AtomicUsize::new(0),
+            no_remove: AtomicBool::new(false),
+        })
+    }
+
+    fn wait(&self) {
+        let _ = self.go.lock().unwrap().recv();
+    }
+}
+
+impl SecretStore for Late {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, String> {
+        self.entries.get(key)
+    }
+
+    fn put(&self, key: &str, value: &str) -> std::result::Result<(), String> {
+        self.wait();
+        let write = self.writes.fetch_add(1, Ordering::Relaxed);
+        if write >= self.allowed.load(Ordering::Relaxed) {
+            return Err("locked".into());
+        }
+        self.entries.put(key, value)
+    }
+
+    fn remove(&self, key: &str) -> std::result::Result<(), String> {
+        self.wait();
+        Faulty::check(&self.no_remove)?;
+        self.entries.remove(key)
+    }
+}
+
+/// Read `key` once the requests given up on before this read are over: while they run, the store
+/// does not answer.
+fn read_settled(store: &dyn SecretStore, key: &str) -> std::result::Result<Option<String>, String> {
+    let patient = std::time::Instant::now();
+    loop {
+        match store.get(key) {
+            Err(e) if e.contains("did not answer") => assert!(patient.elapsed() < Duration::from_secs(30), "{e}"),
+            done => break done,
+        }
+    }
+}
+
+/// A write the caller gave up on, which the keyring carries out late and cannot then undo, leaves its
+/// entry unknown: reads of it fail until a write of it goes through. Other entries are not affected.
+#[test]
+fn a_given_up_write_that_cannot_be_undone_needs_recovery() {
+    for (before, no_remove) in [(None, true), (Some("1//before"), false), (Some("1//before"), true)] {
+        let (go, wait) = std::sync::mpsc::channel();
+        // The late write is the first one; the restoration after it is refused.
+        let late = Late::new(wait, 1);
+        late.no_remove.store(no_remove, Ordering::Relaxed);
+        if let Some(before) = before {
+            late.entries.put("account", before).unwrap();
+        }
+        let impatient = secrets::queued::Queued::new(late.clone(), Duration::from_millis(50));
+        assert!(impatient.put("account", "1//late").is_err());
+        assert!(impatient.get("account").is_err(), "still busy with the write");
+        drop(go);
+        let e = read_settled(&impatient, "account").unwrap_err();
+        assert!(e.contains("could not be restored"), "{e}");
+        assert_eq!(read_settled(&impatient, "other"), Ok(None));
+        // Writes are accepted again: a write of the entry is what makes it known again.
+        late.allowed.store(usize::MAX, Ordering::Relaxed);
+        impatient.put("account", "1//new").unwrap();
+        assert_eq!(read_settled(&impatient, "account"), Ok(Some("1//new".into())));
+    }
+}
+
+/// A removal the caller gave up on, which the keyring carries out late and whose restoration is then
+/// refused, leaves its entry unknown too. With nothing to restore, nothing is unknown.
+#[test]
+fn a_given_up_removal_that_cannot_be_restored_needs_recovery() {
+    for before in [None, Some("1//before")] {
+        let (go, wait) = std::sync::mpsc::channel();
+        // No write is allowed, so the restoration is refused.
+        let late = Late::new(wait, 0);
+        if let Some(before) = before {
+            late.entries.put("account", before).unwrap();
+        }
+        let impatient = secrets::queued::Queued::new(late.clone(), Duration::from_millis(50));
+        assert!(impatient.remove("account").is_err());
+        assert!(impatient.get("account").is_err(), "still busy with the removal");
+        drop(go);
+        match before {
+            None => assert_eq!(read_settled(&impatient, "account"), Ok(None)),
+            Some(_) => {
+                let e = read_settled(&impatient, "account").unwrap_err();
+                assert!(e.contains("could not be restored"), "{e}");
+            }
+        }
+        // A removal of the entry goes through and makes it known again.
+        impatient.remove("account").unwrap();
+        assert_eq!(read_settled(&impatient, "account"), Ok(None));
+    }
+}
+
+/// A client change whose account cannot be forgotten, and whose change back is refused too, leaves
+/// the stored client and account apart: credential use is refused until a sign-out goes through.
+#[test]
+fn a_client_change_that_cannot_be_undone_needs_recovery() {
+    let (mut s, dir) = session("client-undo");
+    let (go, wait) = std::sync::mpsc::channel();
+    drop(go);
+    let store = Late::new(wait, usize::MAX);
+    s.publish.set_secrets(store.clone());
+    let (first, second) = (dir.join("first.json"), dir.join("second.json"));
+    std::fs::write(&first, desktop_client_file()).unwrap();
+    std::fs::write(&second, desktop_client_file().replace(CLIENT_ID, "456-other.apps.googleusercontent.com")).unwrap();
+    s.execute("publish.youtube.setClient", json!({"path": first})).unwrap();
+    store_account(&s, "1//stored");
+
+    // The change writes the new client; forgetting the account is refused, and so is writing back.
+    store.writes.store(0, Ordering::Relaxed);
+    store.allowed.store(1, Ordering::Relaxed);
+    store.no_remove.store(true, Ordering::Relaxed);
+    let e = s.execute("publish.youtube.setClient", json!({"path": second.clone()})).unwrap_err().to_string();
+    assert!(e.contains("need recovery"), "{e}");
+    for (cmd, p) in
+        [("publish.youtube.check", json!({"title": "Trip"})), ("publish.youtube.signIn", json!({})), ("publish.youtube.setClient", json!({"path": second}))]
+    {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains("need recovery"), "{cmd}: {e}");
+    }
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert!(st["error"].as_str().is_some_and(|e| e.contains("need recovery")), "{st}");
+    assert_eq!(st["signedIn"], false, "{st}");
+
+    // A sign-out the store refuses keeps the recovery; one that goes through ends it.
+    let e = s.execute("publish.youtube.signOut", json!({})).unwrap_err().to_string();
+    assert!(e.contains("still signed in"), "{e}");
+    store.no_remove.store(false, Ordering::Relaxed);
+    s.execute("publish.youtube.signOut", json!({})).unwrap();
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert_eq!(st["error"], Value::Null, "{st}");
 }
 
 #[test]

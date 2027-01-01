@@ -233,7 +233,11 @@ agents to folders yet (see above), so an upload can name any file the user can r
 The client and the account are kept in the operating system's credential store. Without one, or while
 it is locked, the commands fail and `publish.youtube.status` says why in `error`. Files in which an
 earlier build kept them are removed at start-up; if one can't be, `oldFiles` names it, and choosing a
-client or signing in is refused until it is gone.
+client, signing in, checking or uploading is refused until it is gone. If a change to the client or
+the account can't be finished or undone, `error` says the credentials need recovery, and choosing a
+client, signing in, checking and uploading are refused until `publish.youtube.signOut` goes through.
+An account whose write or removal was given up on and could not be undone is refused the same way
+until `publish.youtube.signOut` goes through.
 
 ### Long exports: progress and cancellation
 

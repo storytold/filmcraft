@@ -91,6 +91,7 @@ pub(crate) fn system() -> Option<std::sync::Arc<dyn SecretStore>> {
 
 #[cfg(any(test, all(feature = "publish", not(target_arch = "wasm32"))))]
 pub(crate) mod queued {
+    use std::collections::BTreeSet;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
@@ -103,17 +104,25 @@ pub(crate) mod queued {
 
     type Op = Box<dyn FnOnce(&dyn SecretStore) + Send>;
 
+    /// What a read says of a key whose entry may not be what it was: see [`Queued`].
+    const UNKNOWN: &str = "a YouTube credential could not be restored after a request ran late; sign out of YouTube, then sign in again";
+
     /// A store asked on one thread, in order, by callers who stop waiting after a while. The order
     /// is what makes giving up safe: whatever is asked next happens after the abandoned request.
+    ///
+    /// A given-up write or removal that can't be undone marks its key as unknown. Reads of a marked
+    /// key fail with [`UNKNOWN`] until a write or removal of that key goes through: a sign-in or a
+    /// sign-out does, and nothing else is trusted in the meantime.
     pub struct Queued {
         inner: Arc<dyn SecretStore>,
         patience: Duration,
         queue: Mutex<Option<Sender<Op>>>,
+        unknown: Arc<Mutex<BTreeSet<String>>>,
     }
 
     impl Queued {
         pub fn new(inner: Arc<dyn SecretStore>, patience: Duration) -> Self {
-            Self { inner, patience, queue: Mutex::new(None) }
+            Self { inner, patience, queue: Mutex::new(None), unknown: Arc::default() }
         }
 
         fn send(&self, op: Op) -> Result<(), String> {
@@ -163,39 +172,62 @@ pub(crate) mod queued {
         given_up.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Record whether `key`'s entry may differ from what its last caller left it as.
+    fn mark_unknown(unknown: &Mutex<BTreeSet<String>>, key: &str, is_unknown: bool) {
+        let mut keys = unknown.lock().unwrap_or_else(PoisonError::into_inner);
+        if is_unknown {
+            keys.insert(key.to_string());
+        } else {
+            keys.remove(key);
+        }
+    }
+
     /// Put `before` back under `key`. If the store won't take it, the entry goes: no account is
-    /// better than one the user was told isn't signed in.
-    fn undo(store: &dyn SecretStore, key: &str, before: Option<String>) {
-        let restored = match before {
-            Some(before) => store.put(key, &before).or_else(|_| store.remove(key)),
+    /// better than one the user was told isn't signed in. `Err` if the entry is not what it was,
+    /// even when the entry did go.
+    fn undo(store: &dyn SecretStore, key: &str, before: Option<String>) -> Result<(), String> {
+        match before {
             None => store.remove(key),
-        };
-        if let Err(e) = restored {
-            log::warn!("a credential that was written too late is still stored: {e}");
+            Some(before) => match store.put(key, &before) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(match store.remove(key) {
+                    Ok(()) => e,
+                    Err(r) => format!("{e}; {r}"),
+                }),
+            },
         }
     }
 
     /// Put back what a removal that was given up on took away. Nothing there before means nothing
-    /// to restore. If the store won't take it back, the entry stays gone and that is logged.
-    fn restore(store: &dyn SecretStore, key: &str, before: Option<String>) {
-        let Some(before) = before else { return };
-        if let Err(e) = store.put(key, &before) {
-            log::warn!("a credential that was removed too late is still missing: {e}");
+    /// to restore. `Err` if the store won't take it back: the entry stays gone.
+    fn restore(store: &dyn SecretStore, key: &str, before: Option<String>) -> Result<(), String> {
+        match before {
+            Some(before) => store.put(key, &before),
+            None => Ok(()),
         }
     }
 
     impl SecretStore for Queued {
+        /// Refused while the key is unknown (see [`Queued`]). The check runs in queue order, so a
+        /// request given up on earlier has finished before it.
         fn get(&self, key: &str) -> Result<Option<String>, String> {
-            let key = key.to_string();
-            self.ask(move |store| store.get(&key))
+            let (key, unknown) = (key.to_string(), self.unknown.clone());
+            self.ask(move |store| {
+                let is_unknown = unknown.lock().unwrap_or_else(PoisonError::into_inner).contains(&key);
+                if is_unknown {
+                    return Err(UNKNOWN.into());
+                }
+                store.get(&key)
+            })
         }
 
         /// A write that is given up on may still land later, after the caller said it failed. It is
-        /// then undone: the entry goes back to what it was.
+        /// then undone: the entry goes back to what it was. If that fails, the key is unknown.
         fn put(&self, key: &str, value: &str) -> Result<(), String> {
             let given_up = Arc::new(Mutex::new(false));
             let (reply, answer) = channel();
             let (k, v, dropped) = (key.to_string(), value.to_string(), given_up.clone());
+            let unknown = self.unknown.clone();
             self.send(Box::new(move |store| {
                 if *lock(&dropped) {
                     return;
@@ -204,8 +236,17 @@ pub(crate) mod queued {
                 // Held while answering, so the caller has either given up by now or takes the answer.
                 let dropped = lock(&dropped);
                 match done {
-                    Ok(before) if *dropped => undo(store, &k, before),
+                    Ok(before) if *dropped => {
+                        let undone = undo(store, &k, before);
+                        if let Err(e) = &undone {
+                            log::warn!("a credential that was written too late could not be restored: {e}");
+                        }
+                        mark_unknown(&unknown, &k, undone.is_err());
+                    }
                     done => {
+                        if done.is_ok() {
+                            mark_unknown(&unknown, &k, false);
+                        }
                         let _ = reply.send(done.map(drop));
                     }
                 }
@@ -214,11 +255,12 @@ pub(crate) mod queued {
         }
 
         /// A removal that is given up on may still land later, after the caller said it failed. It
-        /// is then undone: the entry goes back to what it was.
+        /// is then undone: the entry goes back to what it was. If that fails, the key is unknown.
         fn remove(&self, key: &str) -> Result<(), String> {
             let given_up = Arc::new(Mutex::new(false));
             let (reply, answer) = channel();
             let (k, dropped) = (key.to_string(), given_up.clone());
+            let unknown = self.unknown.clone();
             self.send(Box::new(move |store| {
                 if *lock(&dropped) {
                     return;
@@ -227,8 +269,17 @@ pub(crate) mod queued {
                 // Held while answering, so the caller has either given up by now or takes the answer.
                 let dropped = lock(&dropped);
                 match done {
-                    Ok(before) if *dropped => restore(store, &k, before),
+                    Ok(before) if *dropped => {
+                        let restored = restore(store, &k, before);
+                        if let Err(e) = &restored {
+                            log::warn!("a credential that was removed too late is still missing: {e}");
+                        }
+                        mark_unknown(&unknown, &k, restored.is_err());
+                    }
                     done => {
+                        if done.is_ok() {
+                            mark_unknown(&unknown, &k, false);
+                        }
                         let _ = reply.send(done.map(drop));
                     }
                 }
