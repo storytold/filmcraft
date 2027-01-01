@@ -4109,3 +4109,5 @@
 	Flattening clip to {name}	Acoplando clip en {name}
 	ProRes	ProRes
 	DNxHR	DNxHR
+	No audio	Sin audio
+	Track {number}	Pista {number}

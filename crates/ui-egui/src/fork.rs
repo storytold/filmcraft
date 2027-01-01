@@ -149,7 +149,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "layer-compositing",
         category: ForkCategory::Compositing,
         title: "Layer compositing",
-        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition to ProRes, DNxHR or H.264 media in place.",
+        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition to ProRes, DNxHR or H.264 media in place with output size, range, frame rate and audio choices.",
         commands: &["compositing.*", "window.workspace.compositing"],
         workspaces: &["Compositing"],
         panels: &[
@@ -165,7 +165,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "standalone-compositions",
         category: ForkCategory::Compositing,
         title: "Standalone compositions",
-        description: "Create reusable composition items, insert them as nested clips, edit their settings, keep documents across cuts and copies, and flatten a composition to ProRes, DNxHR or H.264 media in place.",
+        description: "Create reusable composition items, insert them as nested clips, edit their settings, keep documents across cuts and copies, and flatten a composition to ProRes, DNxHR or H.264 media in place with output size, range, frame rate and audio-track choices.",
         commands: &[
             "composition.create",
             "composition.open",

@@ -272,6 +272,10 @@ fn flatten_button_bakes_a_clip_composition_to_media_in_place() {
     {
         assert!(d.has(id), "the flatten options show {id}");
     }
+    for id in ["compositing.flatten.start", "compositing.flatten.duration", "compositing.flatten.fps"] {
+        assert!(d.has(id), "the flatten options show {id}");
+    }
+    assert!(!d.has("compositing.flatten.audio"), "clip flatten is video only and hides audio choices");
     d.click("compositing.flatten");
     let job = wait_for_flatten_job(&mut d);
     assert!(job["result"]["error"].is_null(), "{job}");
@@ -296,6 +300,9 @@ fn flatten_options_choose_h264_and_a_smaller_resolution() {
     let mut d = Driver::open(s, builder());
     d.ok("ui.set", json!({"workspace": "Compositing"}));
     d.frames(4);
+    for id in ["compositing.flatten.start", "compositing.flatten.duration", "compositing.flatten.fps", "compositing.flatten.audio"] {
+        assert!(d.has(id), "the flatten options show {id}");
+    }
     d.click("compositing.flatten.format");
     d.click("compositing.flatten.format.option.h264");
     d.frames(2);
@@ -320,6 +327,46 @@ fn flatten_options_choose_h264_and_a_smaller_resolution() {
     assert_eq!(media.info.video.as_ref().map(|v| (v.width, v.height)), Some((32, 18)));
     let filmcraft_project::MediaRef::File { path } = &media.media else { panic!("expected rendered media file") };
     assert!(path.ends_with(".mp4"), "{path}");
+    let path = path.clone();
+    assert!(std::path::Path::new(&path).exists(), "{path}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn flatten_options_choose_range_frame_rate_and_audio() {
+    let mut s = Session::default();
+    let created = s
+        .execute(
+            "composition.create",
+            json!({"name": "Range Options", "width": 64, "height": 36, "durationSeconds": 0.5, "fps": 24, "background": "#00FF00", "audio": true}),
+        )
+        .unwrap();
+    let item = created["item"].as_u64().unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    for (id, value) in [("compositing.flatten.start", "0.125"), ("compositing.flatten.duration", "0.25"), ("compositing.flatten.fps", "12")] {
+        d.click(id);
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.ok("ui.type", json!({"text": value}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(1);
+    }
+    d.click("compositing.flatten.audio");
+    d.click("compositing.flatten.audio.option.none");
+    d.frames(1);
+    d.click("compositing.flatten");
+    let job = wait_for_flatten_job(&mut d);
+    assert!(job["result"]["error"].is_null(), "{job}");
+    assert!((job["flatten"]["rangeStartSeconds"].as_f64().unwrap() - 0.125).abs() < 1e-6, "{job}");
+    assert!((job["flatten"]["seconds"].as_f64().unwrap() - 0.25).abs() < 1e-6, "{job}");
+    assert!((job["flatten"]["fps"].as_f64().unwrap() - 12.0).abs() < 1e-6, "{job}");
+    assert_eq!(job["flatten"]["audio"], json!(false));
+    assert_eq!(job["flatten"]["audioTracks"], json!([]));
+    let project_item = d.app().session.project.item(filmcraft_project::ItemId(item)).expect("flattened item").clone();
+    let media = project_item.as_media().expect("composition became media");
+    assert!(media.info.duration >= filmcraft_time::Tick::from_seconds_f64(0.25));
+    let filmcraft_project::MediaRef::File { path } = &media.media else { panic!("expected rendered media file") };
     let path = path.clone();
     assert!(std::path::Path::new(&path).exists(), "{path}");
     let _ = std::fs::remove_file(&path);

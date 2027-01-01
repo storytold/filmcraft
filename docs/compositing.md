@@ -82,20 +82,37 @@ like a clip document.
   every clip in every sequence that references it (undo restores both); `project.delete` has the
   same effect. Deleting one occurrence on a timeline leaves the composition item and its other
   occurrences untouched. `composition.flatten {item?, composition?, path?, format?, width?, height?, proresProfile?,
-  dnxProfile?, alpha?, wait?}` renders the composition (canvas background, its own tracks, document
-  layers and audio, at the sequence frame rate and full duration) to a video file and turns the
-  composition item into a file media item in place (same item id, bin and name; undo restores the composition sequence and drops the
-  media item). Existing nested clips keep their ids, trims, speed and effects and now play the
-  rendered media. `format` is `prores` (default), `dnxhr` or `h264`; `width`/`height` (passed together) choose the
+  dnxProfile?, alpha?, range?, startSeconds?/startFrame?/startTime?, endSeconds?/endFrame?/endTime?,
+  durationSeconds?/durationFrame?/durationTime?, fps?, audio?, audioTracks?, wait?}` renders the
+  composition (canvas background, its own tracks, document layers and audio, at the composition
+  frame rate by default and the chosen range) to a video file and turns the composition item into
+  a file media item in place (same item id, bin and name; undo restores the composition sequence
+  and drops the media item). Existing nested clips keep their ids and effects and now play the
+  rendered media; a custom range re-trims every occurrence to the rendered part (an occurrence
+  overlapping the range shifts by the range start, shortens to the overlap and advances its
+  source in; occurrences outside the range and transitions referencing them are removed, reported
+  as `occurrencesTrimmed`/`occurrencesRemoved`). A custom range refuses occurrences with speed
+  changes, reverse playback or frame hold. `format` is `prores` (default), `dnxhr` or `h264`; `width`/`height` (passed together) choose the
   output resolution, defaulting to the sequence size, and `proresProfile` (`proxy`, `lt`, `standard`,
   `hq`, `4444`, `4444xq`) or `dnxProfile` (`lb`, `sq`, `hq`, `hqx`) refine the codec. `alpha`
   defaults to on only for ProRes when the background is transparent (ProRes 4444 / 4444 XQ); DNxHR
   and H.264 are opaque, and requesting alpha with them or with a 4:2:2 ProRes profile is refused.
-  `path` defaults to `<project folder>/<name> Flattened.mov` for ProRes/DNxHR or `.mp4` for H.264
-  (numbered when occupied, the system temp folder when the project is unsaved). A composition's
-  own clips stay in the project bin; a linked `.ecproj` composition is detached from its file
-  (`unlinked: true`; the external file is left on disk). Both `composition.flatten` and
-  `compositing.flatten {clip?, path?, format?, width?, height?, proresProfile?, dnxProfile?, alpha?}` run as background jobs by default: the command returns
+  `range` is `entire` (default) or `custom`; a custom range is relative to the composition
+  timeline, starts at zero unless `start…` is given, and ends at the composition end unless
+  `end…` or `duration…` is given (`end` and `duration` cannot both be passed; the range must fit
+  the composition). The rendered media, result `duration`/`seconds` and flattened item cover the
+  range only; `sourceDuration`/`sourceSeconds` and `rangeStart`/`rangeStartSeconds` report the
+  original length and offset. `fps` (number or `"num/den"`) chooses the output frame rate
+  (default composition rate, reported as `fps`). `audio` defaults to true; `audioTracks` lists
+  1-based audio track numbers of the composition to mix (omitted = all tracks; the other tracks
+  are muted only in the render snapshot), cannot be empty or combined with `audio: false`, and
+  `audio: false` writes video only. `path` defaults to `<project folder>/<name> Flattened.mov`
+  for ProRes/DNxHR or `.mp4` for H.264 (numbered when occupied, the system temp folder when the
+  project is unsaved). A composition's own clips stay in the project bin; a linked `.ecproj`
+  composition is detached from its file (`unlinked: true`; the external file is left on disk).
+  Both `composition.flatten` and `compositing.flatten {clip?, path?, format?, width?, height?,
+  proresProfile?, dnxProfile?, alpha?, range?, start…?, end…?, duration…?, fps?, wait?}` run as
+  background jobs by default: the command returns
   `{job, ..., path, poll: "jobs.list", cancel: "jobs.cancel"}` immediately, the Progress panel /
   `jobs.list` show the render progress and status, and when it finishes the media replacement is
   applied as one undo step before the next command (and on the UI frame poll). `jobs.list` then
@@ -255,14 +272,19 @@ composition or media item.
    source picture, and the clip's FilmCraft opacity and blend mode apply around it.
 
 `compositing.flatten {clip?, path?, format?, width?, height?, proresProfile?, dnxProfile?,
-alpha?, wait?}` bakes that composited layer into a video file (sequence frame rate over the clip's
-timeline duration; clip start is shifted to zero for rendering so Frame 0 stays at the clip's
-start; default output ProRes 4444 with alpha at sequence size; `format`, `width`/`height`,
-profiles and `alpha` work as for `composition.flatten`) and replaces the clip's source with a new
-file media item in the item's bin. The clip keeps its id, track, start, duration, markers,
-transitions, enabled state and linked audio clip; its speed, reverse, frame hold, field options,
-scale-to-frame and multicam selection are reset to play the baked frames one to one (a custom
-output resolution sets Scale to Frame Size so the baked picture still fills the sequence frame).
+alpha?, range?, start…?, end…?, duration…?, fps?, wait?}` bakes that composited layer into a
+video file (sequence frame rate by default, or `fps`; over the clip's timeline duration or the
+chosen `range` relative to the clip start; clip start is shifted to zero for rendering so
+Frame 0 stays at the clip's start; default output ProRes 4444 with alpha at sequence size;
+`format`, `width`/`height`, profiles, `alpha` and range parameters work as for
+`composition.flatten`) and replaces the clip's source with a new file media item in the item's
+bin. A custom range shifts the clip's timeline start by the range start and shortens its duration
+to the range duration (the linked audio clip stays in place); clip flatten is video only
+(`audio: false`; `audio: true` or `audioTracks` are refused). Beyond that the clip keeps its id,
+track, markers, transitions, enabled state and linked audio clip; its speed, reverse, frame
+hold, field options, scale-to-frame and multicam selection are reset to play the baked frames
+one to one (a custom output resolution sets Scale to Frame Size so the baked picture still
+fills the sequence frame).
 Opacity is baked into the alpha and the clip gets fresh intrinsic effects (Motion, Opacity at 100 % and Time
 Remap); its old Opacity blend mode is kept on the fresh Opacity effect, while standard effects,
 masks and other effect settings the composition ignored are dropped (`droppedEffects` counts
@@ -317,8 +339,8 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `composition.settings` | read or edit a composition's frame rate, duration, background, motion blur (`motionBlur`, `motionBlurSamples`, `shutterAngle`), work area, resolution and guides (`verticalGuides`, `horizontalGuides` or `guides`) |
 | `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
 | `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
-| `composition.flatten` | start a background job rendering a standalone composition to ProRes, DNxHR or H.264 (`path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `wait?`) and turning the item into media in place on completion (one undo step) |
-| `compositing.flatten` | start a background job rendering a clip through its compositing document to ProRes, DNxHR or H.264 (`clip?`, `path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `wait?`) and replacing its source with a new media item in place on completion (one undo step) |
+| `composition.flatten` | start a background job rendering a standalone composition to ProRes, DNxHR or H.264 (`path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `range?`, `startSeconds?`/`startFrame?`, `endSeconds?`/`endFrame?`, `durationSeconds?`, `fps?`, `audio?`, `audioTracks?`, `wait?`) and turning the item into media in place on completion (one undo step) |
+| `compositing.flatten` | start a background job rendering a clip through its compositing document to ProRes, DNxHR or H.264 (`clip?`, `path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `range?`, `startSeconds?`, `endSeconds?`, `durationSeconds?`, `fps?`, `wait?`; video only) and replacing its source with a new media item in place on completion (one undo step) |
 | `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
 | `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
 | `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
@@ -386,7 +408,11 @@ Media** (`compositing.flatten`) controls; a clip with a document shows **Flatten
 **Remove compositing** on the viewer. Flatten options in the viewer choose **Format**
 (`compositing.flatten.format`: ProRes / DNxHR / H.264), **Profile** (ProRes flavors,
 `compositing.flatten.profile`), **Width**/**Height** (`compositing.flatten.width|height`, empty =
-sequence size) and **Alpha** (`compositing.flatten.alpha`: Auto / On / Off). The
+sequence size) and **Alpha** (`compositing.flatten.alpha`: Auto / On / Off). **Start** and
+**Duration** (`compositing.flatten.start|duration`, seconds; empty = whole composition/clip),
+**Frame Rate** (`compositing.flatten.fps`, empty = composition/clip rate) and, for a standalone
+composition, **Audio** (`compositing.flatten.audio`: All / No audio / Track n) choose the
+rendered range, output rate and audio tracks. The
 keyframe strip shows the selected layer's animated properties: markers can be clicked to move the
 playhead or dragged to a new time (one `compositing.key.move` edit).
 

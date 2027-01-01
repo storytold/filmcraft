@@ -10,7 +10,7 @@
 //! `compositing.tool.*`, `compositing.add.*`, `compositing.layer.*`, `compositing.effect.*`,
 //! `compositing.prop.<uid>`, `compositing.key.<uid>`, `compositing.keyMarker.<uid>.<time>`,
 //! `compositing.effects.search|category`, `compositing.effect.item.<id>`,
-//! `compositing.flatten.format|profile|width|height|alpha`.
+//! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -278,6 +278,10 @@ struct PanelState {
     flatten_width: String,
     flatten_height: String,
     flatten_alpha: String,
+    flatten_start: String,
+    flatten_duration: String,
+    flatten_fps: String,
+    flatten_audio: String,
 }
 
 impl Default for PanelState {
@@ -319,6 +323,10 @@ impl Default for PanelState {
             flatten_width: String::new(),
             flatten_height: String::new(),
             flatten_alpha: "auto".into(),
+            flatten_start: String::new(),
+            flatten_duration: String::new(),
+            flatten_fps: String::new(),
+            flatten_audio: "all".into(),
         }
     }
 }
@@ -327,10 +335,27 @@ thread_local! {
     static STATE: RefCell<PanelState> = RefCell::new(PanelState::default());
 }
 
-fn flatten_options_ui(ui: &mut Ui) -> Value {
-    let (mut format, mut profile, mut width, mut height, mut alpha) = STATE.with(|s| {
+fn flatten_number_or_text(text: &str) -> Value {
+    match text.parse::<f64>() {
+        Ok(value) => json!(value),
+        Err(_) => json!(text),
+    }
+}
+
+fn flatten_options_ui(ui: &mut Ui, audio_track_count: usize, show_audio: bool) -> Value {
+    let (mut format, mut profile, mut width, mut height, mut alpha, mut start, mut duration, mut fps, mut audio) = STATE.with(|s| {
         let st = s.borrow();
-        (st.flatten_format.clone(), st.flatten_profile.clone(), st.flatten_width.clone(), st.flatten_height.clone(), st.flatten_alpha.clone())
+        (
+            st.flatten_format.clone(),
+            st.flatten_profile.clone(),
+            st.flatten_width.clone(),
+            st.flatten_height.clone(),
+            st.flatten_alpha.clone(),
+            st.flatten_start.clone(),
+            st.flatten_duration.clone(),
+            st.flatten_fps.clone(),
+            st.flatten_audio.clone(),
+        )
     });
     let format_entries: Vec<Entry<String>> = [("prores", tl!("ProRes")), ("dnxhr", tl!("DNxHR")), ("h264", tl!("H.264"))]
         .into_iter()
@@ -369,6 +394,37 @@ fn flatten_options_ui(ui: &mut Ui) -> Value {
     if let Some(text) = height_out.events.committed() {
         height = text.trim().to_string();
     }
+    let start_out = TextField::new(tl!("Start"), Bind::given(start.clone()).policy(EditPolicy::OnCommit)).automation_key("compositing.flatten.start").show(ui);
+    if let Some(text) = start_out.events.committed() {
+        start = text.trim().to_string();
+    }
+    let duration_out =
+        TextField::new(tl!("Duration"), Bind::given(duration.clone()).policy(EditPolicy::OnCommit)).automation_key("compositing.flatten.duration").show(ui);
+    if let Some(text) = duration_out.events.committed() {
+        duration = text.trim().to_string();
+    }
+    let fps_out = TextField::new(tl!("Frame Rate"), Bind::given(fps.clone()).policy(EditPolicy::OnCommit)).automation_key("compositing.flatten.fps").show(ui);
+    if let Some(text) = fps_out.events.committed() {
+        fps = text.trim().to_string();
+    }
+    if show_audio {
+        let mut entries: Vec<Entry<String>> = vec![
+            Entry::new("all".to_string(), tl!("All").to_string()).full_key("compositing.flatten.audio.option.all"),
+            Entry::new("none".to_string(), tl!("No audio").to_string()).full_key("compositing.flatten.audio.option.none"),
+        ];
+        for number in 1..=audio_track_count {
+            let value = format!("track:{number}");
+            entries.push(
+                Entry::new(value.clone(), tlf!("Track {number}", number = number).to_string())
+                    .full_key(format!("compositing.flatten.audio.option.track.{number}")),
+            );
+        }
+        if let Some(pick) =
+            Select::new(tl!("Audio"), Bind::given(audio.clone()), &entries).automation_key("compositing.flatten.audio").show(ui).value().cloned()
+        {
+            audio = pick;
+        }
+    }
     if format == "prores" {
         let alpha_entries: Vec<Entry<String>> = [("auto", tl!("Auto")), ("on", tl!("On")), ("off", tl!("Off"))]
             .into_iter()
@@ -387,6 +443,10 @@ fn flatten_options_ui(ui: &mut Ui) -> Value {
         st.flatten_width = width.clone();
         st.flatten_height = height.clone();
         st.flatten_alpha = alpha.clone();
+        st.flatten_start = start.clone();
+        st.flatten_duration = duration.clone();
+        st.flatten_fps = fps.clone();
+        st.flatten_audio = audio.clone();
     });
     let mut params = json!({"format": format});
     if format == "prores" && !profile.is_empty() {
@@ -403,6 +463,25 @@ fn flatten_options_ui(ui: &mut Ui) -> Value {
     }
     if format == "prores" && alpha != "auto" {
         params["alpha"] = json!(alpha == "on");
+    }
+    if !start.is_empty() {
+        params["startSeconds"] = flatten_number_or_text(&start);
+    }
+    if !duration.is_empty() {
+        params["durationSeconds"] = flatten_number_or_text(&duration);
+    }
+    if !fps.is_empty() {
+        params["fps"] = flatten_number_or_text(&fps);
+    }
+    if show_audio {
+        match audio.as_str() {
+            "none" => params["audio"] = json!(false),
+            other => {
+                if let Some(track) = other.strip_prefix("track:").and_then(|n| n.parse::<u32>().ok()) {
+                    params["audioTracks"] = json!([track]);
+                }
+            }
+        }
     }
     params
 }
@@ -1783,7 +1862,9 @@ pub fn viewer(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                     });
                 }
             }
-            let flatten_options = flatten_options_ui(ui);
+            let composition_audio_tracks =
+                ctx.composition_item.and_then(|id| app.session.project.sequence(filmcraft_project::ItemId(id))).map(|seq| seq.audio_tracks.len()).unwrap_or(0);
+            let flatten_options = flatten_options_ui(ui, composition_audio_tracks, ctx.composition_item.is_some());
             if ctx.comp_some {
                 let secs = ctx.duration as f64 / TICKS_PER_SECOND as f64;
                 if Button::new(tlf!("Composition duration {seconds} s", seconds = format!("{:.1}", secs)))

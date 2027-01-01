@@ -216,29 +216,41 @@ the composition item into a file media item in place, keeping its id, bin, name 
 occurrence's clip id, trim and effects; `format` is `prores`/`dnxhr`/`h264`, `width`/`height`
 (passed together) choose the output size (default sequence size), `proresProfile` is
 `proxy|lt|standard|hq|4444|4444xq`, `dnxProfile` is `lb|sq|hq|hqx`, and `alpha` is accepted only
-for ProRes 4444/4444xq (DNxHR and H.264 are opaque). `path` defaults to
+for ProRes 4444/4444xq (DNxHR and H.264 are opaque). `range` is `entire` (default) or `custom`
+with times relative to the composition (`startSeconds`/`endSeconds`/`durationSeconds` and frame/
+tick/timecode variants; `end` and `duration` are exclusive); the media and item cover that range
+and occurrences are trimmed to its overlap (`occurrencesTrimmed`/`occurrencesRemoved`; speed
+changes, reverse and frame hold on occurrences are refused for a custom range). `fps` chooses
+the output frame rate, `audio` (default true) toggles audio and `audioTracks` (1-based composition
+audio track numbers, omitted = all) selects the tracks mixed into the render. `path` defaults to
 `<project dir>/<name> Flattened.mov` (or `.mp4` for H.264; unique name, system temp folder when the
 project is unsaved). Both flatten commands start a
 background job by default and return `{job, item|clip, path, format, profile, alpha, width, height,
-duration, seconds, poll: "jobs.list", cancel: "jobs.cancel"}`; `jobs.list` reports progress/status
+duration, seconds, sourceDuration, sourceSeconds, rangeStart, rangeStartSeconds, fps, audio,
+audioTracks, poll: "jobs.list", cancel: "jobs.cancel"}`; `jobs.list` reports progress/status
 and, once applied, `result` (report) plus `flatten` (the applied result: `{job, item|clip, path,
-format, profile, alpha, width, height, duration, frames, bytes, occurrences, unlinked}` for a
+format, profile, alpha, width, height, duration, sourceDuration, rangeStart, fps, audio,
+audioTracks, frames, bytes, occurrences, occurrencesTrimmed, occurrencesRemoved, unlinked}` for a
 composition or `{job, clip, media, sourceItem, path, format, profile, alpha, width, height,
-duration, frames, bytes, droppedEffects}` for a clip). The media replacement is one undo step
+duration, sourceDuration, rangeStart, fps, audio, audioTracks, frames, bytes, droppedEffects}` for
+a clip). The media replacement is one undo step
 applied when the job finishes before the next command or UI poll; cancelling or changing the
 project while it runs discards the render and removes its output; the file stays on disk on
 success. `wait: true` renders and applies synchronously and returns the applied result.
 `compositing.status` reports `composition`, `duration`, `seconds`, `background` and `linked`
 (`{path, stamp, paths}` or `null`) for composition targets. Deleting a composition's document with
 `compositing.remove` turns the item into a plain sequence. `compositing.flatten {clip?, path?,
-format?, width?, height?, proresProfile?, dnxProfile?, alpha?, wait?}` renders a clip through its
-layer-compositing document (over a transparent canvas at sequence rate for its timeline duration)
-to ProRes 4444 (default; other formats/sizes as for `composition.flatten`) and replaces the clip's
-source with a new file media item in the same bin, keeping the clip
-id/track/start/duration/markers/transitions/audio link; speed/reverse/frame hold are reset to 1:1
+format?, width?, height?, proresProfile?, dnxProfile?, alpha?, range?, start…?, end…?,
+duration…?, fps?, wait?}` renders a clip through its layer-compositing document (over a
+transparent canvas at sequence rate or `fps` for its timeline duration or the chosen range
+relative to the clip start) to ProRes 4444 (default; other formats/sizes/range parameters as for
+`composition.flatten`) and replaces the clip's source with a new file media item in the same bin,
+keeping the clip id/track/markers/transitions/audio link; a custom range shifts the clip start by
+the range start and shortens its duration to the range; speed/reverse/frame hold are reset to 1:1
 playback (a custom output resolution sets Scale to Frame Size), opacity is baked into alpha, the
 Opacity blend mode is kept on fresh intrinsic effects and ignored effects/masks are dropped
-(`droppedEffects`). It removes the clip's document in one undo step.
+(`droppedEffects`). Clip flatten is video only (`audio: false`; passing audio or audioTracks is
+refused). It removes the clip's document in one undo step.
 `composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
 project as a linked composition item (active comp normalized, external file kept as source of
 truth; `comp` picks another composition id, and source active/open ids and comp list are kept);

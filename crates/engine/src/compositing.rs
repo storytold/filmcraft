@@ -1264,8 +1264,8 @@ fn default_flatten_path(s: &Session, name: &str, extension: &str) -> String {
     }
 }
 
-/// The chosen output format and size of a flatten job.
-#[derive(Clone, Copy)]
+/// The chosen output format, size, range, frame rate and audio of a flatten job.
+#[derive(Clone)]
 pub(crate) struct FlattenRender {
     pub format: &'static str,
     pub profile: &'static str,
@@ -1273,9 +1273,117 @@ pub(crate) struct FlattenRender {
     pub width: u32,
     pub height: u32,
     pub frame_size: Option<(u32, u32)>,
+    pub start: Tick,
+    pub duration: Tick,
+    pub total_duration: Tick,
+    pub fps: FrameRate,
+    pub fps_requested: Option<FrameRate>,
+    pub audio: bool,
+    /// Selected audio tracks, numbered from 1. Empty when audio is off.
+    pub audio_tracks: Vec<u32>,
 }
 
-fn flatten_render_params(p: &Value, default_alpha: bool, seq_width: u32, seq_height: u32, cmd: &str) -> Result<FlattenRender> {
+fn frame_rate_value(rate: FrameRate) -> f64 {
+    rate.num as f64 / rate.den as f64
+}
+
+/// Strictly parse one time field (`start…`/`end…`/`duration…`): wrong types are refused instead
+/// of being ignored. Times are relative to the flattened composition or clip timeline.
+fn flatten_time_p(p: &Value, prefix: &str, rate: FrameRate, drop_frame: bool, cmd: &str) -> Result<Option<Tick>> {
+    let key = |n: &str| if prefix.is_empty() { n.to_string() } else { format!("{prefix}{}{}", n[..1].to_uppercase(), &n[1..]) };
+    if let Some(v) = p.get(key("time")).filter(|v| !v.is_null())
+        && v.as_i64().is_none()
+    {
+        return Err(bad(cmd, format!("`{}` must be an integer number of ticks", key("time"))));
+    }
+    if let Some(v) = p.get(key("frame")).filter(|v| !v.is_null())
+        && v.as_i64().is_none()
+    {
+        return Err(bad(cmd, format!("`{}` must be an integer frame number", key("frame"))));
+    }
+    if let Some(v) = p.get(key("seconds")).filter(|v| !v.is_null())
+        && !v.as_f64().is_some_and(|n| n.is_finite())
+    {
+        return Err(bad(cmd, format!("`{}` must be a finite number of seconds", key("seconds"))));
+    }
+    if let Some(v) = p.get(key("timecode")).filter(|v| !v.is_null())
+        && !v.is_string()
+    {
+        return Err(bad(cmd, format!("`{}` must be a timecode string", key("timecode"))));
+    }
+    Ok(crate::commands::time_p_at(p, prefix, rate, drop_frame, Tick::ZERO))
+}
+
+fn flatten_range_params(p: &Value, total: Tick, rate: FrameRate, drop_frame: bool, cmd: &str) -> Result<(Tick, Tick)> {
+    let range_mode = match p.get("range") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => match text.trim().to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
+            "entire" | "all" | "full" => Some(false),
+            "custom" => Some(true),
+            other => return Err(bad(cmd, format!("range `{other}`: entire | custom"))),
+        },
+        Some(other) => return Err(bad(cmd, format!("`range` must be \"entire\" or \"custom\", not {other}"))),
+    };
+    let start = flatten_time_p(p, "start", rate, drop_frame, cmd)?;
+    let end = flatten_time_p(p, "end", rate, drop_frame, cmd)?;
+    let duration = flatten_time_p(p, "duration", rate, drop_frame, cmd)?;
+    if end.is_some() && duration.is_some() {
+        return Err(bad(cmd, "give either an end or a duration, not both"));
+    }
+    let custom = start.is_some() || end.is_some() || duration.is_some();
+    if range_mode == Some(false) && custom {
+        return Err(bad(cmd, "`range: entire` cannot be combined with start/end/duration"));
+    }
+    if range_mode == Some(true) && !custom {
+        return Err(bad(cmd, "a custom range needs start, end or duration times"));
+    }
+    if !custom {
+        return Ok((Tick::ZERO, total));
+    }
+    let start = start.unwrap_or(Tick::ZERO);
+    if start < Tick::ZERO {
+        return Err(bad(cmd, "range start must not be negative"));
+    }
+    if start >= total {
+        return Err(bad(cmd, format!("range start must be before the end of the flattened media ({} s)", total.seconds())));
+    }
+    let duration = if let Some(end) = end {
+        if end <= start {
+            return Err(bad(cmd, "range end must be after start"));
+        }
+        end - start
+    } else if let Some(duration) = duration {
+        if duration <= Tick::ZERO {
+            return Err(bad(cmd, "range duration must be positive"));
+        }
+        duration
+    } else {
+        total - start
+    };
+    let end = start.checked_add(duration).ok_or_else(|| bad(cmd, "range overflows"))?;
+    if end > total {
+        return Err(bad(cmd, format!("range must end within the flattened media ({} s)", total.seconds())));
+    }
+    Ok((start, duration))
+}
+
+struct FlattenRequest<'a> {
+    p: &'a Value,
+    default_alpha: bool,
+    seq_width: u32,
+    seq_height: u32,
+    rate: FrameRate,
+    drop_frame: bool,
+    total: Tick,
+    default_audio: bool,
+    allow_audio_tracks: bool,
+    audio_track_count: usize,
+    cmd: &'a str,
+}
+
+fn flatten_render_params(request: FlattenRequest<'_>) -> Result<FlattenRender> {
+    let FlattenRequest { p, default_alpha, seq_width, seq_height, rate, drop_frame, total, default_audio, allow_audio_tracks, audio_track_count, cmd } =
+        request;
     let format = match p.get("format").and_then(Value::as_str).unwrap_or("prores").trim().to_ascii_lowercase().as_str() {
         "prores" => "prores",
         "dnxhr" => "dnxhr",
@@ -1361,10 +1469,70 @@ fn flatten_render_params(p: &Value, default_alpha: bool, seq_width: u32, seq_hei
         }
         _ => return Err(bad(cmd, "`width` and `height` must be passed together")),
     };
-    Ok(FlattenRender { format, profile, alpha, width, height, frame_size: (width != seq_width || height != seq_height).then_some((width, height)) })
+    let (start, duration) = flatten_range_params(p, total, rate, drop_frame, cmd)?;
+    let fps_requested = match p.get("fps").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(crate::export_tools::parse_rate(v).ok_or_else(|| bad(cmd, "`fps` must be a positive number or a \"num/den\" rate"))?),
+    };
+    let audio = match p.get("audio") {
+        None | Some(Value::Null) => default_audio,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(bad(cmd, "`audio` must be true or false")),
+    };
+    if !allow_audio_tracks && (audio || p.get("audioTracks").is_some_and(|v| !v.is_null())) {
+        return Err(bad(cmd, "`compositing.flatten` renders video only; pass audio:false or flatten the composition to bake audio"));
+    }
+    let audio_tracks = match p.get("audioTracks").filter(|v| !v.is_null()) {
+        None => {
+            if audio {
+                (1..=audio_track_count as u32).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        Some(value) => {
+            if !allow_audio_tracks {
+                return Err(bad(cmd, "`compositing.flatten` renders video only; audio tracks cannot be selected"));
+            }
+            if !audio {
+                return Err(bad(cmd, "`audioTracks` cannot be combined with `audio: false`"));
+            }
+            let list = value.as_array().ok_or_else(|| bad(cmd, "`audioTracks` must be an array of 1-based audio track numbers"))?;
+            if list.is_empty() {
+                return Err(bad(cmd, "`audioTracks` must name at least one audio track"));
+            }
+            let mut selected = Vec::with_capacity(list.len());
+            for entry in list {
+                let number = entry
+                    .as_u64()
+                    .filter(|n| *n >= 1 && *n <= audio_track_count as u64)
+                    .ok_or_else(|| bad(cmd, format!("`audioTracks` numbers must be between 1 and {audio_track_count}")))? as u32;
+                if selected.contains(&number) {
+                    return Err(bad(cmd, format!("audio track {number} is listed more than once")));
+                }
+                selected.push(number);
+            }
+            selected
+        }
+    };
+    Ok(FlattenRender {
+        format,
+        profile,
+        alpha,
+        width,
+        height,
+        frame_size: (width != seq_width || height != seq_height).then_some((width, height)),
+        start,
+        duration,
+        total_duration: total,
+        fps: fps_requested.unwrap_or(rate),
+        fps_requested,
+        audio,
+        audio_tracks,
+    })
 }
 
-fn flatten_export_settings(path: &str, duration: Tick, include_audio: bool, render: FlattenRender) -> filmcraft_export::ExportSettings {
+fn flatten_export_settings(path: &str, render: &FlattenRender) -> filmcraft_export::ExportSettings {
     let (format, multiplexer) = match render.format {
         "prores" => (filmcraft_export::Format::ProRes, filmcraft_export::Multiplexer::Mov),
         "dnxhr" => (filmcraft_export::Format::DnxHr, filmcraft_export::Multiplexer::Mov),
@@ -1373,13 +1541,14 @@ fn flatten_export_settings(path: &str, duration: Tick, include_audio: bool, rend
     filmcraft_export::ExportSettings {
         format,
         path: path.to_string(),
-        range: Some(filmcraft_time::TimeRange::new(Tick::ZERO, duration)),
-        include_audio,
+        range: Some(filmcraft_time::TimeRange::new(render.start, render.duration)),
+        include_audio: render.audio,
         multiplexer,
         prores_profile: if render.format == "prores" { render.profile.to_string() } else { String::new() },
         dnx_profile: if render.format == "dnxhr" { render.profile.to_string() } else { String::new() },
         alpha: render.format == "prores" && render.alpha,
         frame_size: render.frame_size,
+        frame_rate: render.fps_requested,
         ..Default::default()
     }
 }
@@ -1392,7 +1561,6 @@ pub(crate) enum FlattenTarget {
         name: String,
         source_width: u32,
         source_height: u32,
-        duration: Tick,
         render: FlattenRender,
         linked: bool,
     },
@@ -1406,7 +1574,6 @@ pub(crate) enum FlattenTarget {
         dropped: usize,
         media_name: String,
         bin: Option<BinId>,
-        duration: Tick,
         render: FlattenRender,
     },
 }
@@ -1414,16 +1581,23 @@ pub(crate) enum FlattenTarget {
 impl FlattenTarget {
     fn started_json(&self, job: u64, path: &str) -> Value {
         match self {
-            FlattenTarget::Composition { item, name, duration, render, .. } => json!({
+            FlattenTarget::Composition { item, name, render, .. } => json!({
                 "job": job, "item": item.0, "name": name, "path": path, "format": render.format,
                 "profile": render.profile, "alpha": render.alpha, "width": render.width, "height": render.height,
-                "duration": duration.0, "seconds": duration.seconds(),
+                "duration": render.duration.0, "seconds": render.duration.seconds(),
+                "sourceDuration": render.total_duration.0, "sourceSeconds": render.total_duration.seconds(),
+                "rangeStart": render.start.0, "rangeStartSeconds": render.start.seconds(),
+                "fps": frame_rate_value(render.fps), "audio": render.audio, "audioTracks": render.audio_tracks,
                 "poll": "jobs.list", "cancel": "jobs.cancel",
             }),
-            FlattenTarget::Clip { clip, source_item, name, duration, render, .. } => json!({
+            FlattenTarget::Clip { clip, source_item, name, render, .. } => json!({
                 "job": job, "clip": clip.0, "sourceItem": source_item.0, "name": name, "path": path,
                 "format": render.format, "profile": render.profile, "alpha": render.alpha,
-                "width": render.width, "height": render.height, "duration": duration.0, "seconds": duration.seconds(),
+                "width": render.width, "height": render.height,
+                "duration": render.duration.0, "seconds": render.duration.seconds(),
+                "sourceDuration": render.total_duration.0, "sourceSeconds": render.total_duration.seconds(),
+                "rangeStart": render.start.0, "rangeStartSeconds": render.start.seconds(),
+                "fps": frame_rate_value(render.fps), "audio": render.audio, "audioTracks": render.audio_tracks,
                 "poll": "jobs.list", "cancel": "jobs.cancel",
             }),
         }
@@ -1469,6 +1643,24 @@ pub(crate) fn cancel_flatten_job(s: &Session, job: u64) {
     }
 }
 
+/// A custom flatten range trims occurrences of the composition; speed changes, reverse
+/// playback and frame holds would map frames in ways this trim does not model.
+fn ensure_occurrences_support_range(project: &Project, item: ItemId, cmd: &str) -> Result<()> {
+    for seq in project.sequences().filter_map(|it| it.as_sequence()) {
+        for track in seq.all_tracks() {
+            for clip in &track.items {
+                if clip.item == item && ((clip.speed.abs() - 1.0).abs() > 1e-6 || clip.reverse || clip.frame_hold.is_some()) {
+                    return Err(bad(
+                        cmd,
+                        "a custom flatten range cannot trim occurrences with speed changes, reverse playback or frame hold; flatten the whole range or remove those settings first",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Apply a finished flatten render to the project and return its command result.
 fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report: &filmcraft_export::Report, job: u64) -> Result<Value> {
     s.media.allow(out_path);
@@ -1480,9 +1672,8 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
     }
     let (frames, bytes) = (report.frames, report.bytes);
     match target {
-        FlattenTarget::Composition { item, name, source_width, source_height, duration, render, linked } => {
-            // Keep the item navigable for every trim the composition occurrences already had.
-            info.duration = info.duration.max(*duration);
+        FlattenTarget::Composition { item, name, source_width, source_height, render, linked } => {
+            info.duration = info.duration.max(render.duration);
             let occurrences = s
                 .project
                 .sequences()
@@ -1506,17 +1697,51 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 last_read: Some(record),
             };
             let resized = (render.width, render.height) != (*source_width, *source_height);
+            let full_range = render.start == Tick::ZERO && render.duration == render.total_duration;
+            let (range_start, range_end) = (render.start, render.start + render.duration);
+            let mut trimmed_occurrences = 0usize;
+            let mut removed_occurrences = 0usize;
             s.edit("Flatten Composition", |project, state| -> Result<()> {
                 let it = project.item_mut(item).ok_or_else(|| err("the composition item vanished"))?;
                 it.kind = ItemKind::Media(Box::new(media));
-                if resized {
+                if resized || !full_range {
                     for owner in project.items.values_mut() {
                         let Some(seq) = owner.as_sequence_mut() else { continue };
                         for track in seq.all_tracks_mut() {
+                            let mut removed_ids: Vec<ClipId> = Vec::new();
                             for clip in &mut track.items {
-                                if clip.item == item {
+                                if clip.item != item {
+                                    continue;
+                                }
+                                if resized {
                                     clip.scale_to_frame = true;
                                 }
+                                if !full_range {
+                                    let (t0, d, si) = (clip.start, clip.duration, clip.source_in);
+                                    let lo = si.max(range_start);
+                                    let hi = (si + d).min(range_end);
+                                    if hi <= lo {
+                                        removed_ids.push(clip.id);
+                                    } else {
+                                        let new_start = t0 + (lo - si);
+                                        let new_duration = hi - lo;
+                                        let new_source_in = lo - range_start;
+                                        if new_start != t0 || new_duration != d || new_source_in != si {
+                                            clip.start = new_start;
+                                            clip.duration = new_duration;
+                                            clip.source_in = new_source_in;
+                                            trimmed_occurrences += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if !removed_ids.is_empty() {
+                                let before = track.items.len();
+                                track.items.retain(|clip| !removed_ids.contains(&clip.id));
+                                removed_occurrences += before - track.items.len();
+                                track
+                                    .transitions
+                                    .retain(|tr| !tr.from.is_some_and(|id| removed_ids.contains(&id)) && !tr.to.is_some_and(|id| removed_ids.contains(&id)));
                             }
                         }
                     }
@@ -1547,16 +1772,25 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 "alpha": render.alpha,
                 "width": render.width,
                 "height": render.height,
-                "duration": duration.0,
-                "seconds": duration.seconds(),
+                "duration": render.duration.0,
+                "seconds": render.duration.seconds(),
+                "sourceDuration": render.total_duration.0,
+                "sourceSeconds": render.total_duration.seconds(),
+                "rangeStart": render.start.0,
+                "rangeStartSeconds": render.start.seconds(),
+                "fps": frame_rate_value(render.fps),
+                "audio": render.audio,
+                "audioTracks": render.audio_tracks,
                 "frames": frames,
                 "bytes": bytes,
                 "occurrences": occurrences,
+                "occurrencesTrimmed": trimmed_occurrences,
+                "occurrencesRemoved": removed_occurrences,
                 "unlinked": linked,
             }))
         }
-        FlattenTarget::Clip { seq, clip, source_item, name, label, blend, dropped, media_name, bin, duration, render } => {
-            info.duration = info.duration.max(*duration);
+        FlattenTarget::Clip { seq, clip, source_item, name, label, blend, dropped, media_name, bin, render } => {
+            info.duration = info.duration.max(render.duration);
             let media = MediaClip {
                 media: MediaRef::File { path: out_path.to_string() },
                 info,
@@ -1584,6 +1818,9 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 let seq = project.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
                 let resized = (render.width, render.height) != (seq.settings.width, seq.settings.height);
                 let (_, item) = seq.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
+                let clip_start = item.start;
+                item.start = clip_start + render.start;
+                item.duration = render.duration;
                 item.item = media_item;
                 item.source_in = Tick::ZERO;
                 item.speed = 1.0;
@@ -1615,8 +1852,15 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 "alpha": render.alpha,
                 "width": render.width,
                 "height": render.height,
-                "duration": duration.0,
-                "seconds": duration.seconds(),
+                "duration": render.duration.0,
+                "seconds": render.duration.seconds(),
+                "sourceDuration": render.total_duration.0,
+                "sourceSeconds": render.total_duration.seconds(),
+                "rangeStart": render.start.0,
+                "rangeStartSeconds": render.start.seconds(),
+                "fps": frame_rate_value(render.fps),
+                "audio": render.audio,
+                "audioTracks": render.audio_tracks,
                 "frames": frames,
                 "bytes": bytes,
                 "droppedEffects": dropped,
@@ -1767,7 +2011,7 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         .map(ItemId)
         .or_else(|| s.state.active_sequence.filter(|id| s.project.sequence(*id).and_then(|q| q.composition.as_ref()).is_some()))
         .ok_or_else(|| bad(CMD, "need `item` (a composition project item)"))?;
-    let (name, duration, width, height, background, linked) = {
+    let (name, duration, width, height, rate, drop_frame, background, linked, audio_track_count) = {
         let seq = s.project.sequence(item).ok_or_else(|| bad(CMD, format!("item {} is not a composition", item.0)))?;
         let comp = seq.composition.as_ref().ok_or_else(|| bad(CMD, format!("item {} is not a composition", item.0)))?;
         ensure_linked_unchanged(&*s.services, comp)?;
@@ -1776,9 +2020,34 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if duration <= Tick::ZERO {
             return Err(bad(CMD, "the composition is empty"));
         }
-        (name, duration, seq.settings.width, seq.settings.height, comp.background, comp.linked.is_some())
+        (
+            name,
+            duration,
+            seq.settings.width,
+            seq.settings.height,
+            seq.settings.frame_rate,
+            seq.settings.drop_frame,
+            comp.background,
+            comp.linked.is_some(),
+            seq.audio_tracks.len(),
+        )
     };
-    let render = flatten_render_params(p, background[3] < 255, width, height, CMD)?;
+    let render = flatten_render_params(FlattenRequest {
+        p,
+        default_alpha: background[3] < 255,
+        seq_width: width,
+        seq_height: height,
+        rate,
+        drop_frame,
+        total: duration,
+        default_audio: true,
+        allow_audio_tracks: true,
+        audio_track_count,
+        cmd: CMD,
+    })?;
+    if render.start != Tick::ZERO || render.duration != duration {
+        ensure_occurrences_support_range(&s.project, item, CMD)?;
+    }
     let extension = if render.format == "h264" { "mp4" } else { "mov" };
     let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => path.to_string(),
@@ -1787,7 +2056,7 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(dir) = std::path::Path::new(&out_path).parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;
     }
-    let target = FlattenTarget::Composition { item, name: name.clone(), source_width: width, source_height: height, duration, render, linked };
+    let target = FlattenTarget::Composition { item, name: name.clone(), source_width: width, source_height: height, render: render.clone(), linked };
     let pending = PendingFlatten {
         job: 0,
         epoch: s.document_epoch,
@@ -1796,10 +2065,21 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         out_path: out_path.clone(),
         outcome: Arc::new(Mutex::new(None)),
     };
-    let settings = flatten_export_settings(&out_path, duration, true, render);
+    let settings = flatten_export_settings(&out_path, &render);
+    settings.validate().map_err(|e| bad(CMD, e.to_string()))?;
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
-    let project = s.project.clone();
-    match launch_flatten(s, wait, project, item, settings, pending, format!("Flattening composition {name}"))? {
+    let mut render_project = s.project.as_ref().clone();
+    if render.audio
+        && let Some(seq) = render_project.sequence_mut(item)
+    {
+        for (index, track) in seq.audio_tracks.iter_mut().enumerate() {
+            let selected = render.audio_tracks.contains(&(index as u32 + 1));
+            track.muted = !selected;
+            track.solo = false;
+        }
+    }
+    let render_project = Arc::new(render_project);
+    match launch_flatten(s, wait, render_project, item, settings, pending, format!("Flattening composition {name}"))? {
         FlattenLaunch::Done(value) => Ok(value),
         FlattenLaunch::Started(job) => Ok(target.started_json(job, &out_path)),
     }
@@ -1841,7 +2121,19 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (item.name.clone(), duration, seq.settings.clone(), item.item, item.label, blend, temp, dropped)
     };
-    let render = flatten_render_params(p, true, settings.width, settings.height, CMD)?;
+    let render = flatten_render_params(FlattenRequest {
+        p,
+        default_alpha: true,
+        seq_width: settings.width,
+        seq_height: settings.height,
+        rate: settings.frame_rate,
+        drop_frame: settings.drop_frame,
+        total: duration,
+        default_audio: false,
+        allow_audio_tracks: false,
+        audio_track_count: 0,
+        cmd: CMD,
+    })?;
     let extension = if render.format == "h264" { "mp4" } else { "mov" };
     let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => path.to_string(),
@@ -1861,7 +2153,7 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let temp_project = Arc::new(temp_project);
     let media_name = format!("{name} Flattened");
     let bin = s.project.root.parent_of(source_item);
-    let target = FlattenTarget::Clip { seq: seq_id, clip, source_item, name: name.clone(), label, blend, dropped, media_name, bin, duration, render };
+    let target = FlattenTarget::Clip { seq: seq_id, clip, source_item, name: name.clone(), label, blend, dropped, media_name, bin, render: render.clone() };
     let pending = PendingFlatten {
         job: 0,
         epoch: s.document_epoch,
@@ -1870,7 +2162,8 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         out_path: out_path.clone(),
         outcome: Arc::new(Mutex::new(None)),
     };
-    let export = flatten_export_settings(&out_path, duration, false, render);
+    let export = flatten_export_settings(&out_path, &render);
+    export.validate().map_err(|e| bad(CMD, e.to_string()))?;
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
     match launch_flatten(s, wait, temp_project, temp_seq, export, pending, format!("Flattening clip {name}"))? {
         FlattenLaunch::Done(value) => Ok(value),
@@ -2034,7 +2327,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "composition.flatten",
             "Flatten Composition to Media",
-            r#"{"item":id?,"composition":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"wait":bool=false}"#,
+            r#"{"item":id?,"composition":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"range":"entire"|"custom"?,"startSeconds":f?,"endSeconds":f?,"durationSeconds":f?,"fps":n|str?,"audio":bool?,"audioTracks":[n]?,"wait":bool=false}"#,
             always,
             composition_flatten_cmd,
             true,
@@ -2072,7 +2365,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "compositing.flatten",
             "Flatten Clip Composition to Media",
-            r#"{"clip":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"wait":bool=false}"#,
+            r#"{"clip":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"range":"entire"|"custom"?,"startSeconds":f?,"endSeconds":f?,"durationSeconds":f?,"fps":n|str?,"wait":bool=false}"#,
             always,
             compositing_flatten_cmd,
             true,
@@ -3534,6 +3827,127 @@ mod tests {
         let alpha = s.execute("composition.flatten", json!({"item": comp.0, "path": out_alpha, "wait": true})).unwrap();
         assert_eq!((alpha["profile"].as_str(), alpha["alpha"].as_bool()), (Some("4444"), Some(true)));
         assert!(std::path::Path::new(&out_alpha).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flatten_range_frame_rate_and_audio_choose_output_and_trim_occurrences() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Outer", "width": 64, "height": 36, "fps": 24})).unwrap();
+        let outer = s.state.active_sequence.unwrap();
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Range Bake", "width": 64, "height": 36, "durationSeconds": 1.0, "fps": 24, "background": "#ff0000", "audio": true}),
+            )
+            .unwrap();
+        let comp = ItemId(created["composition"].as_u64().unwrap());
+        let wav_path = dir.path().join("tone.wav");
+        let samples: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.1).collect();
+        std::fs::write(&wav_path, filmcraft_media::wav::write_wav16(&samples, 1, 48_000)).unwrap();
+        let audio_item = s.execute("file.import", json!({"paths": [wav_path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+        let audio_track = s.project.sequence(comp).unwrap().audio_tracks[0].id;
+        s.execute("timeline.place", json!({"item": audio_item, "track": audio_track.0, "seconds": 0.0})).unwrap();
+        s.execute("composition.insert", json!({"item": comp.0, "sequence": outer.0, "time": 0, "seconds": 1.0})).unwrap();
+        for bad in [
+            json!({"item": comp.0, "startSeconds": -0.1}),
+            json!({"item": comp.0, "startSeconds": 1.5}),
+            json!({"item": comp.0, "durationSeconds": 0.0}),
+            json!({"item": comp.0, "startSeconds": 0.5, "durationSeconds": 0.75}),
+            json!({"item": comp.0, "endSeconds": 0.5, "durationSeconds": 0.25}),
+            json!({"item": comp.0, "startSeconds": "soon"}),
+            json!({"item": comp.0, "range": "custom"}),
+            json!({"item": comp.0, "range": "entire", "startSeconds": 0.25}),
+            json!({"item": comp.0, "fps": "fast"}),
+            json!({"item": comp.0, "audioTracks": [2]}),
+            json!({"item": comp.0, "audioTracks": [0]}),
+            json!({"item": comp.0, "audioTracks": []}),
+            json!({"item": comp.0, "audioTracks": [1, 1]}),
+            json!({"item": comp.0, "audio": false, "audioTracks": [1]}),
+            json!({"item": comp.0, "audio": "yes"}),
+        ] {
+            assert!(s.execute("composition.flatten", bad.clone()).is_err(), "refused: {bad}");
+        }
+        assert!(s.flatten_jobs.is_empty(), "refused parameters start no job");
+
+        let out = dir.path().join("range.mp4").to_string_lossy().into_owned();
+        let flat = s
+            .execute(
+                "composition.flatten",
+                json!({"item": comp.0, "path": out, "format": "h264", "startSeconds": 0.25, "durationSeconds": 0.5, "fps": 12, "wait": true}),
+            )
+            .unwrap();
+        assert_eq!(flat["rangeStart"], json!(Tick::from_seconds_f64(0.25).0));
+        assert_eq!(flat["duration"], json!(Tick::from_seconds_f64(0.5).0));
+        assert_eq!(flat["sourceDuration"], json!(Tick::from_seconds_f64(1.0).0));
+        assert!((flat["fps"].as_f64().unwrap() - 12.0).abs() < 1e-6, "{flat}");
+        assert_eq!((flat["audio"].as_bool(), flat["audioTracks"].clone()), (Some(true), json!([1])));
+        assert_eq!(flat["frames"], json!(6), "half a second at 12 fps");
+        let media = s.project.item(comp).and_then(|item| item.as_media()).expect("flattened media");
+        assert_eq!(media.info.audio_streams.len(), 1, "the composition audio is baked");
+        let occurrence =
+            s.project.sequence(outer).and_then(|seq| seq.video_tracks[0].items.iter().find(|clip| clip.item == comp)).expect("trimmed occurrence kept");
+        assert_eq!(occurrence.start, Tick::from_seconds_f64(0.25));
+        assert_eq!(occurrence.duration, Tick::from_seconds_f64(0.5));
+        assert_eq!(occurrence.source_in, Tick::ZERO);
+        assert!(flat["occurrencesTrimmed"].as_u64().unwrap() >= 1, "{flat}");
+        assert_eq!(flat["occurrencesRemoved"], json!(0));
+        assert!(std::path::Path::new(&out).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some());
+        let restored = s.project.sequence(outer).and_then(|seq| seq.video_tracks[0].items.iter().find(|clip| clip.item == comp)).unwrap();
+        assert_eq!((restored.start, restored.duration), (Tick::ZERO, Tick::from_seconds_f64(1.0)));
+
+        let out2 = dir.path().join("range-silent.mp4").to_string_lossy().into_owned();
+        let silent = s
+            .execute(
+                "composition.flatten",
+                json!({"item": comp.0, "path": out2, "format": "h264", "startSeconds": 0.25, "endSeconds": 0.75, "audio": false, "wait": true}),
+            )
+            .unwrap();
+        assert_eq!((silent["rangeStart"].clone(), silent["duration"].clone()), (json!(Tick::from_seconds_f64(0.25).0), json!(Tick::from_seconds_f64(0.5).0)));
+        assert_eq!((silent["audio"].as_bool(), silent["audioTracks"].clone()), (Some(false), json!([])));
+        let media = s.project.item(comp).and_then(|item| item.as_media()).expect("silent flattened media");
+        assert!(media.info.audio_streams.is_empty(), "audio:false drops the audio stream");
+        assert!(std::path::Path::new(&out2).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compositing_flatten_trims_clip_to_chosen_range_and_rate() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+        let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": "#FF0000", "seconds": 1.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "seconds": 0.5})).unwrap();
+        let seq_id = s.state.active_sequence.unwrap();
+        let clip = s.project.sequence(seq_id).unwrap().video_tracks[0].items[0].id;
+        s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        s.execute("compositing.ensure", json!({"clip": clip.0})).unwrap();
+        s.execute("compositing.layer.add", json!({"clip": clip.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+        assert!(s.execute("compositing.flatten", json!({"clip": clip.0, "audio": true})).is_err(), "clip flatten is video only");
+        let out = dir.path().join("clip-range.mp4").to_string_lossy().into_owned();
+        let flat = s
+            .execute(
+                "compositing.flatten",
+                json!({"clip": clip.0, "path": out, "format": "h264", "startSeconds": 0.25, "durationSeconds": 0.5, "fps": 12, "wait": true}),
+            )
+            .unwrap();
+        assert_eq!(flat["rangeStart"], json!(Tick::from_seconds_f64(0.25).0));
+        assert_eq!(flat["duration"], json!(Tick::from_seconds_f64(0.5).0));
+        assert_eq!(flat["sourceDuration"], json!(Tick::from_seconds_f64(1.0).0));
+        assert!((flat["fps"].as_f64().unwrap() - 12.0).abs() < 1e-6, "{flat}");
+        assert_eq!((flat["audio"].as_bool(), flat["audioTracks"].clone()), (Some(false), json!([])));
+        let item = s.project.sequence(seq_id).unwrap().find_item(clip).unwrap().1.clone();
+        assert_eq!(item.start, Tick::from_seconds_f64(0.75));
+        assert_eq!(item.duration, Tick::from_seconds_f64(0.5));
+        assert_eq!(item.source_in, Tick::ZERO);
+        assert!(!s.project.compositing.contains_key(&clip));
+        assert!(std::path::Path::new(&out).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.compositing.contains_key(&clip), "undo restores the document and clip timing");
+        assert!(std::path::Path::new(&out).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
