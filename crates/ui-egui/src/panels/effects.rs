@@ -321,16 +321,19 @@ const WIDE_PANEL: f32 = 640.0;
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
     Stack::new().fill().show(ui, |ui, _| {
-        // Production's search spans the panel and says what it searches while it is empty.
-        let mut search = TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search))
-            .placeholder(tl!("Search effects"))
-            .sizing(Sizing::FillWidth)
-            .automation_key("effects.search");
-        // Select Find Box (Shift+F) focuses it by this key
-        if let Some(key) = crate::panels::keyboard::find_key(crate::dock::PanelKind::Effects) {
-            search = search.doc_key(key);
-        }
-        search.show(ui);
+        // Production's search spans the panel and says what it searches while it is empty; the panel padding keeps
+        // it off the panel's edges and its tab row.
+        Stack::new().fill_width().pad(craft::ui::contract::Pad::Regular).show(ui, |ui, _| {
+            let mut search = TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search))
+                .placeholder(tl!("Search effects"))
+                .sizing(Sizing::FillWidth)
+                .automation_key("effects.search");
+            // Select Find Box (Shift+F) focuses it by this key
+            if let Some(key) = crate::panels::keyboard::find_key(crate::dock::PanelKind::Effects) {
+                search = search.doc_key(key);
+            }
+            search.show(ui);
+        });
         let filter = app.ui.effects_search.trim().to_string();
         // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it, the tree a
         // fixed side pane and the grid the rest, as production's
