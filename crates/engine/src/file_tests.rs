@@ -802,3 +802,27 @@ fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
     s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Preferences ▸ Auto Save ▸ Save Auto-Saves To moves a saved project's versions into a folder named after
+/// its project file, there for listing and the status too. A relative folder is refused, and clearing it
+/// brings them back next to the project.
+#[test]
+fn auto_saves_go_to_the_preferred_folder() {
+    let (mut s, d) = snapshot_session("autosave-location");
+    let project = d.join("work").join("Trailer.fcproj");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.saveAs", json!({"path": project.to_string_lossy()})).unwrap();
+    let saves = d.join("saves");
+    s.execute("prefs.set", json!({"key": "autoSave.location", "value": saves.to_string_lossy()})).unwrap();
+    assert!(s.execute("prefs.set", json!({"key": "autoSave.location", "value": "relative/folder"})).is_err());
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let written = std::path::PathBuf::from(s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap());
+    assert_eq!(written.parent(), Some(saves.join("Trailer").as_path()), "{}", written.display());
+    assert_eq!(listed_auto_saves(&mut s, "Trailer").len(), 1);
+    assert!(!project.parent().unwrap().join(filmcraft_format::autosave::AUTO_SAVE_DIR).exists(), "nothing next to the project");
+    s.execute("prefs.set", json!({"key": "autoSave.location", "value": ""})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+    let back = std::path::PathBuf::from(s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap());
+    assert_eq!(back.parent(), Some(project.parent().unwrap().join(filmcraft_format::autosave::AUTO_SAVE_DIR).as_path()));
+}

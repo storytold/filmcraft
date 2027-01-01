@@ -370,6 +370,10 @@ pub(super) static CATEGORIES: &[Category] = &[
                     sub("autoSave.intervalMinutes", "Automatically Save Every", int(1.0, 1440.0, "minute(s)"), "autoSave.enabled", true),
                     sub("autoSave.maxVersions", "Maximum Project Versions", int(1.0, 1000.0, ""), "autoSave.enabled", true),
                     sub("autoSave.saveCurrentProject", "Auto Save also saves the current project(s)", Kind::Bool, "autoSave.enabled", true),
+                    sub("autoSave.location", "Save Auto-Saves To", Kind::Path, "autoSave.enabled", true),
+                    Row::Note(
+                        "Leave empty to keep auto-saves in an Auto-Save folder next to each project. A chosen folder gets one folder per project file. A project's own Scratch Disks setting comes first.",
+                    ),
                 ],
             ),
             Row::Group(
@@ -675,6 +679,13 @@ pub fn validate(key: &str, v: &Value) -> std::result::Result<(), String> {
             seen.push(id);
         }
         return Ok(());
+    }
+    // An auto-save folder that would resolve against the working directory is refused, not quietly ignored.
+    if key == "autoSave.location"
+        && let Some(folder) = v.as_str().filter(|f| !f.trim().is_empty())
+        && crate::export_tools::user_folder(folder).is_none()
+    {
+        return Err(format!("`{key}` must be a full folder path, or empty to save next to each project"));
     }
     let kind = match field(key) {
         Some(f) => f.kind,

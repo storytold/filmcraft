@@ -441,7 +441,13 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
 /// `~`, `~/x` (and `~\x` on Windows) expand to the home folder. A value that is still relative
 /// (or `~` with no home folder) is ignored, so exports never land in the working directory.
 pub fn configured_export_dir(s: &Session) -> Option<PathBuf> {
-    let folder = s.prefs.general.default_output_folder.trim();
+    user_folder(&s.prefs.general.default_output_folder)
+}
+
+/// A folder typed or picked in Preferences, with the same rules as [`configured_export_dir`]: `~` expands to
+/// the home folder, and an empty or still relative value (or the web build) gives `None`.
+pub fn user_folder(folder: &str) -> Option<PathBuf> {
+    let folder = folder.trim();
     if cfg!(target_arch = "wasm32") || folder.is_empty() {
         return None;
     }

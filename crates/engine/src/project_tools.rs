@@ -1030,10 +1030,7 @@ pub fn scratch_paths(s: &Session) -> Value {
     let project_dir = s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(|d| d.to_string_lossy().to_string());
     let same = |o: &Option<String>| o.clone().or(project_dir.clone()).unwrap_or_else(|| "(data directory until the project is saved)".into());
     let auto_save = match s.path.as_deref() {
-        Some(p) => trusted_scratch(sc.auto_save.as_deref(), Some(p), &s.prefs.auto_save.scratch_folders)
-            .unwrap_or_else(|| filmcraft_format::autosave::auto_save_dir(std::path::Path::new(p)))
-            .to_string_lossy()
-            .to_string(),
+        Some(p) => saved_auto_save_dir(sc.auto_save.as_deref(), p, &s.prefs.auto_save).to_string_lossy().to_string(),
         None => same(&None),
     };
     let scratch = |o: &Option<String>| {
@@ -1096,6 +1093,20 @@ fn inside(dir: &std::path::Path, root: &std::path::Path) -> bool {
     match (std::fs::canonicalize(existing), std::fs::canonicalize(root)) {
         (Ok(real), Ok(real_root)) => real.starts_with(real_root),
         _ => false,
+    }
+}
+
+/// Where auto-saves of the project saved at `project_path` go, first match wins: Project Settings ▸ Scratch Disks ▸
+/// Project Auto Save (a folder FilmCraft trusts), Preferences ▸ Auto Save ▸ Save Auto-Saves To (in a folder named after
+/// the project file), then the `Auto-Save` folder next to the project.
+pub(crate) fn saved_auto_save_dir(scratch: Option<&str>, project_path: &str, prefs: &crate::autosave::AutoSavePrefs) -> std::path::PathBuf {
+    if let Some(d) = trusted_scratch(scratch, Some(project_path), &prefs.scratch_folders) {
+        return d;
+    }
+    let p = std::path::Path::new(project_path);
+    match crate::export_tools::user_folder(&prefs.location) {
+        Some(root) => root.join(filmcraft_format::autosave::file_stem(&p.file_stem().map(|n| n.to_string_lossy()).unwrap_or_default())),
+        None => filmcraft_format::autosave::auto_save_dir(p),
     }
 }
 

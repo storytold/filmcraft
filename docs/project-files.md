@@ -388,13 +388,16 @@ like Premiere's:
 | Automatically Save Every N minute(s) | `autoSave.intervalMinutes` | 5 (1–1440) |
 | Maximum Project Versions | `autoSave.maxVersions` | 20 (1–1000) |
 | Auto Save also saves the current project(s) | `autoSave.saveCurrentProject` | off |
+| Save Auto-Saves To | `autoSave.location` | empty (next to the project) |
 | Keep a recovery copy of unsaved changes | `autoSave.recoveryJournal` | on |
 | Update it at least every N second(s) | `autoSave.recoveryIntervalSeconds` | 5 (1–600) |
 
 At each interval, if the project changed since the last auto-save, a copy is written to the
 `Auto-Save` folder next to the project as `<name>-YYYY-MM-DD_HH-MM-SS-<unix seconds>.fcproj` (local time, then the real time that orders
 the copies, so a clock change at the end of daylight saving time cannot reorder them). An
-unsaved project uses `<data dir>/Auto-Save/`. After each write the oldest copies beyond the limit are
+unsaved project uses `<data dir>/Auto-Save/`. With Save Auto-Saves To set, a saved project's copies go to
+`<that folder>/<project file name>/` instead. The folder must be a full path (`~` stands for the home folder); `prefs.set`
+refuses a relative one. A folder chosen in the project's Scratch Disks ▸ Project Auto Save still comes first. After each write the oldest copies beyond the limit are
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
 first.
