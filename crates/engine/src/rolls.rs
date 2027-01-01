@@ -3,9 +3,9 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use filmcraft_edit::{EditCtx, EditError, roll_limit};
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackItem, Transition};
-use filmcraft_time::Tick;
+use filmcraft_edit::{EditCtx, EditError, roll_limit, whole_frames_from};
+use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackItem, TrackKind, Transition};
+use filmcraft_time::{FrameRate, Tick};
 
 use crate::{EngineError, Result, Session};
 
@@ -25,14 +25,16 @@ pub struct RollLimits<'a> {
     /// The cuts between linked clips on unlocked tracks, by their time and the links of their two clips.
     linked: HashMap<(Tick, u64, u64), Vec<Cut>>,
     min_duration: Tick,
+    /// The sequence's frame rate: a roll that moves a picture moves it by whole frames.
+    rate: FrameRate,
 }
 
 impl<'a> RollLimits<'a> {
     /// The cuts of `seq`; a cut takes its linked cuts with it when `follow_links` is on.
     pub fn new(seq: &'a Sequence, follow_links: bool) -> Self {
         READS.set(READS.get() + 1);
-        let mut limits =
-            RollLimits { clips: HashMap::new(), transitions: HashMap::new(), linked: HashMap::new(), min_duration: seq.settings.frame_rate.frame_duration() };
+        let rate = seq.settings.frame_rate;
+        let mut limits = RollLimits { clips: HashMap::new(), transitions: HashMap::new(), linked: HashMap::new(), min_duration: rate.frame_duration(), rate };
         for track in seq.all_tracks() {
             for item in &track.items {
                 limits.clips.entry(item.id).or_insert((track, item));
@@ -77,8 +79,8 @@ impl<'a> RollLimits<'a> {
     }
 
     /// The delta a roll of every cut in `cuts` can apply together: `delta` clamped by each cut's media and the frame
-    /// left in each clip. 0 when a cut would roll by another amount (a clip whose Out point is past the end of its
-    /// media rolls the other way).
+    /// left in each clip, in whole frames when a picture rolls. 0 when a cut would roll by another amount (a clip whose
+    /// Out point is past the end of its media rolls the other way).
     pub fn clamp(&self, cuts: &[Cut], delta: Tick, ctx: &EditCtx) -> Result<Tick> {
         let mut d = delta;
         for &cut in cuts {
@@ -86,6 +88,11 @@ impl<'a> RollLimits<'a> {
             if x.abs() < d.abs() {
                 d = x;
             }
+        }
+        // A picture in the roll stands on frames: a delta asked between two frames, or a partner's limit between two
+        // frames (sound trimmed apart with Alt), stops every cut on the frame inside it, so the picture stays on the grid.
+        if let Some(at) = self.picture_cut(cuts) {
+            d = whole_frames_from(self.rate, at, d);
         }
         if d != Tick::ZERO {
             for &cut in cuts {
@@ -104,6 +111,17 @@ impl<'a> RollLimits<'a> {
         let mut next = s.project.next_id;
         let ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: self.min_duration };
         self.clamp(&self.cuts(left, right), delta, &ctx)
+    }
+
+    /// Where the first cut of `cuts` with a picture on either side stands: the edge a roll counts its frames from.
+    pub fn picture_cut(&self, cuts: &[Cut]) -> Option<Tick> {
+        let &(_, right) = cuts.iter().find(|&&(left, right)| self.is_picture(left) || self.is_picture(right))?;
+        self.clips.get(&right).map(|(_, item)| item.start)
+    }
+
+    /// Whether `id` is a clip on a track that is not sound.
+    fn is_picture(&self, id: ClipId) -> bool {
+        self.clips.get(&id).is_some_and(|(track, _)| track.kind != TrackKind::Audio)
     }
 
     fn limit(&self, cut: Cut, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
