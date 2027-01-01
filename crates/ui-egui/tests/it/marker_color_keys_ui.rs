@@ -94,18 +94,59 @@ fn a_bound_color_key_marks_the_source_clip_when_source_has_focus() {
     assert_eq!(d.app().session.active_sequence().unwrap(), &sequence, "the sequence does not");
 }
 
+/// Every swatch and title of `nodes`, nested ones included.
+fn swatches(nodes: &[craft::menu::Node], out: &mut Vec<(String, Option<craft::theme::Srgba>)>) {
+    for node in nodes {
+        match node {
+            craft::menu::Node::Item(item) => out.push((item.command.id.clone(), item.swatch)),
+            craft::menu::Node::Submenu { children, .. } => swatches(children, out),
+            _ => {}
+        }
+    }
+}
+
+fn luminance(c: craft::theme::Srgba) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// Markers ▸ Add Colored Marker offers the eight marker colours by their plain names, in bright swatches of their own:
+/// Settings ▸ Labels names and colours clip labels, not markers.
 #[test]
-fn the_add_colored_marker_menu_shows_label_names_from_settings() {
+fn the_add_colored_marker_menu_offers_eight_plainly_named_bright_marker_colours() {
     let mut d = Driver::new();
-    let item = |d: &Driver| {
-        menu_model::list(&menu_model::build(d.app())).into_iter().find(|i| i.id == "markers.add.rose").expect("Markers ▸ Add Colored Marker ▸ Rose")
-    };
-    let built_in = item(&d);
-    assert_eq!(built_in.path.first().map(String::as_str), Some("Markers"));
+    let entries = |d: &Driver| menu_model::list(&menu_model::build(d.app())).into_iter().filter(|i| i.id.starts_with("markers.add.")).collect::<Vec<_>>();
+    let names: Vec<String> = entries(&d).into_iter().map(|i| i.label).collect();
+    assert_eq!(names, ["Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink"]);
     d.harness.state_mut().session.prefs.labels.colors.get_mut("rose").unwrap().name = "Hero shot".into();
-    let renamed = item(&d);
-    assert_ne!(renamed.label, built_in.label);
-    assert!(renamed.label.contains("Hero shot"), "{}", renamed.label);
+    assert_eq!(
+        entries(&d).iter().find(|i| i.id == "markers.add.rose").map(|i| i.label.clone()).as_deref(),
+        Some("Red"),
+        "a renamed label renames no marker colour"
+    );
+    let mut shown = Vec::new();
+    swatches(&menu_model::build(d.app()).menus.iter().flat_map(|m| m.children.clone()).collect::<Vec<_>>(), &mut shown);
+    let swatch = |id: &str| shown.iter().find(|(i, _)| i == id).and_then(|(_, s)| *s).unwrap_or_else(|| panic!("{id} has a swatch"));
+    for colour in ["rose", "green", "blue"] {
+        let (marker, label) = (swatch(&format!("markers.add.{colour}")), swatch(&format!("edit.label.{colour}")));
+        assert!(luminance(marker) > luminance(label), "the {colour} marker swatch is brighter than its clip label's: {marker:?} {label:?}");
+    }
+}
+
+/// A marker's own colour menu (Label submenu) lists the eight marker colours by name, the marker's checked; an older
+/// marker stored as a label outside them checks the colour it shows as.
+#[test]
+fn a_markers_colour_menu_lists_the_eight_marker_colours_and_checks_the_one_it_shows() {
+    let mut d = Driver::new();
+    let id = d.exec("markers.add", json!({"frame": 12, "color": "Forest"}))["marker"].as_u64().unwrap();
+    let marker = d.app().session.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().clone();
+    let owner = filmcraft_ui_egui::panels::marker_properties::Owner::current(d.app(), false).expect("a sequence");
+    let nodes = filmcraft_ui_egui::panels::marker_menu::owned_nodes(d.app(), &marker, owner, "t");
+    let Some(craft::menu::Node::Submenu { children, .. }) = nodes.first() else { panic!("the colour submenu comes first") };
+    let items: Vec<&craft::menu::Item> = children.iter().map_while(|n| if let craft::menu::Node::Item(i) = n { Some(i) } else { None }).collect();
+    let names: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(names, ["Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink"]);
+    let checked: Vec<&str> = items.iter().filter(|i| i.kind.checked() == Some(true)).map(|i| i.label.as_str()).collect();
+    assert_eq!(checked, ["Green"], "a Forest marker shows, and is checked, as Green");
 }
 
 /// A label name the user set is shown as typed, even when it happens to be a word the menu's
@@ -120,24 +161,18 @@ fn a_renamed_label_shows_as_typed_in_a_translated_menu() {
     d.frames(2);
     d.harness.state_mut().session.prefs.labels.colors.get_mut("rose").unwrap().name = "Music".into();
     let items = menu_model::list(&menu_model::build(d.app()));
-    for id in ["markers.add.rose", "edit.label.rose"] {
-        let item = items.iter().find(|i| i.id == id).unwrap();
-        assert_eq!(item.label, "Music", "{id}");
-    }
+    let item = items.iter().find(|i| i.id == "edit.label.rose").unwrap();
+    assert_eq!(item.label, "Music", "edit.label.rose");
     // "Music" typed on Blue under the default preset is as typed too, though "Roles" gives Blue that name
     d.harness.state_mut().session.prefs.labels.colors.get_mut("blue").unwrap().name = "Music".into();
     let items = menu_model::list(&menu_model::build(d.app()));
-    for id in ["markers.add.blue", "edit.label.blue"] {
-        let item = items.iter().find(|i| i.id == id).unwrap();
-        assert_eq!(item.label, "Music", "{id}");
-    }
+    let item = items.iter().find(|i| i.id == "edit.label.blue").unwrap();
+    assert_eq!(item.label, "Music", "edit.label.blue");
     // with the "Roles" preset selected, its name for Blue is one FilmCraft ships, so it is translated
     let roles = filmcraft_engine::settings::LabelPreset::builtins().into_iter().find(|p| p.name == "Roles").expect("the Roles preset ships");
     roles.apply(&mut d.harness.state_mut().session.prefs.labels);
     let items = menu_model::list(&menu_model::build(d.app()));
-    for id in ["markers.add.blue", "edit.label.blue"] {
-        let item = items.iter().find(|i| i.id == id).unwrap();
-        assert_eq!(item.label, I18N.t(german, "Music"), "{id}");
-        assert_ne!(item.label, "Music", "{id}");
-    }
+    let item = items.iter().find(|i| i.id == "edit.label.blue").unwrap();
+    assert_eq!(item.label, I18N.t(german, "Music"), "edit.label.blue");
+    assert_ne!(item.label, "Music", "edit.label.blue");
 }

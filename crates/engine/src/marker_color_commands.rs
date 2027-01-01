@@ -1,11 +1,11 @@
-//! Markers ▸ Add Colored Marker ▸ <color>: one Add Marker command per marker color, so each
-//! color can have a key of its own in Edit ▸ Keyboard Shortcuts (a binding names a command, not
-//! its parameters). They ship unbound.
+//! Markers ▸ Add Colored Marker ▸ <color>: one Add Marker command per marker colour (the eight
+//! of `Label::MARKERS`), so each colour can have a key of its own in Edit ▸ Keyboard Shortcuts (a
+//! binding names a command, not its parameters). They ship unbound.
 //!
 //! Each runs `markers.add` with its color filled in, so it adds where Add Marker adds (the active
 //! sequence at the playhead, or the open Source clip with `target: "source"`), takes the same
-//! other parameters, and is one Undo step. The menus and the Keyboard Shortcuts list show the
-//! color's name from Settings ▸ Labels.
+//! other parameters, and is one Undo step. Their names are the marker colours' plain names: Settings
+//! ▸ Labels names clip labels, not marker colours.
 
 use filmcraft_project::Label;
 use serde_json::{Value, json};
@@ -36,22 +36,14 @@ macro_rules! color_cmd {
 
 fn commands() -> Vec<CommandSpec> {
     vec![
-        color_cmd!("markers.add.violet", "Add Violet Marker", Label::Violet),
-        color_cmd!("markers.add.iris", "Add Iris Marker", Label::Iris),
-        color_cmd!("markers.add.caribbean", "Add Caribbean Marker", Label::Caribbean),
-        color_cmd!("markers.add.lavender", "Add Lavender Marker", Label::Lavender),
-        color_cmd!("markers.add.cerulean", "Add Cerulean Marker", Label::Cerulean),
-        color_cmd!("markers.add.forest", "Add Forest Marker", Label::Forest),
-        color_cmd!("markers.add.rose", "Add Rose Marker", Label::Rose),
-        color_cmd!("markers.add.mango", "Add Mango Marker", Label::Mango),
-        color_cmd!("markers.add.purple", "Add Purple Marker", Label::Purple),
-        color_cmd!("markers.add.blue", "Add Blue Marker", Label::Blue),
-        color_cmd!("markers.add.teal", "Add Teal Marker", Label::Teal),
-        color_cmd!("markers.add.magenta", "Add Magenta Marker", Label::Magenta),
-        color_cmd!("markers.add.tan", "Add Tan Marker", Label::Tan),
-        color_cmd!("markers.add.green", "Add Green Marker", Label::Green),
-        color_cmd!("markers.add.brown", "Add Brown Marker", Label::Brown),
+        color_cmd!("markers.add.rose", "Add Red Marker", Label::Rose),
+        color_cmd!("markers.add.mango", "Add Orange Marker", Label::Mango),
         color_cmd!("markers.add.yellow", "Add Yellow Marker", Label::Yellow),
+        color_cmd!("markers.add.green", "Add Green Marker", Label::Green),
+        color_cmd!("markers.add.teal", "Add Cyan Marker", Label::Teal),
+        color_cmd!("markers.add.blue", "Add Blue Marker", Label::Blue),
+        color_cmd!("markers.add.violet", "Add Purple Marker", Label::Violet),
+        color_cmd!("markers.add.magenta", "Add Pink Marker", Label::Magenta),
     ]
 }
 
@@ -66,15 +58,7 @@ pub(crate) fn insert(v: &mut Vec<CommandSpec>) {
 
 /// The marker color an Add Colored Marker command id adds.
 pub fn color_of(id: &str) -> Option<Label> {
-    id.strip_prefix(PREFIX).and_then(Label::from_name)
-}
-
-/// What the Keyboard Shortcuts list calls command `id`: for an Add Colored Marker command whose
-/// label the user renamed in Settings ▸ Labels, that name; `None` for every other command.
-pub fn shortcut_label(s: &Session, id: &str) -> Option<String> {
-    let l = color_of(id)?;
-    let name = s.prefs.labels.name(l);
-    (name != l.name()).then(|| format!("Add {name} Marker"))
+    id.strip_prefix(PREFIX).and_then(Label::from_name).filter(|label| Label::MARKERS.contains(label))
 }
 
 fn add(s: &mut Session, p: &Value, color: Label) -> Result<Value> {
@@ -113,8 +97,14 @@ mod tests {
     #[test]
     fn every_marker_color_has_a_command_that_adds_its_color_at_the_playhead_and_undoes() {
         let ids = color_ids();
-        for l in Label::ALL {
+        for l in Label::MARKERS {
             assert!(ids.iter().any(|id| color_of(id) == Some(l)), "no Add Colored Marker command for {l:?}");
+        }
+        assert_eq!(ids.len(), Label::MARKERS.len(), "one command per marker colour, none for the other labels: {ids:?}");
+        let labels: Vec<&str> = crate::command_specs().iter().filter(|c| c.id.starts_with(PREFIX)).map(|c| c.label).collect();
+        for marker in Label::MARKERS {
+            let name = format!("Add {} Marker", marker.marker_name());
+            assert_eq!(labels.iter().filter(|l| **l == name).count(), 1, "{name} once: {labels:?}");
         }
         let mut s = demo();
         let playhead = s.sequence_rate().tick_of(37);
@@ -163,19 +153,14 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_shortcuts_list_the_label_name_from_settings() {
+    fn marker_commands_keep_their_plain_names_when_clip_labels_are_renamed() {
         let mut s = demo();
         let label = |s: &mut Session| s.execute("shortcuts.get", json!({"command": "markers.add.rose"})).unwrap()["label"].as_str().unwrap().to_string();
         let built_in = label(&mut s);
+        assert!(built_in.contains("Red"), "{built_in}");
         s.prefs.labels.colors.get_mut("rose").unwrap().name = "Hero shot".into();
-        let renamed = label(&mut s);
-        assert_ne!(renamed, built_in);
-        assert!(renamed.contains("Hero shot"), "{renamed}");
-        let found = s.execute("shortcuts.list", json!({"query": "hero shot"})).unwrap();
-        assert!(found.as_array().unwrap().iter().any(|row| row["id"] == "markers.add.rose"), "a search finds it by its new name");
-        // a name outside ASCII matches in either case
-        s.prefs.labels.colors.get_mut("rose").unwrap().name = "Équipe".into();
-        let found = s.execute("shortcuts.list", json!({"query": "équipe"})).unwrap();
-        assert!(found.as_array().unwrap().iter().any(|row| row["id"] == "markers.add.rose"), "a search finds \"Équipe\" as \"équipe\"");
+        assert_eq!(label(&mut s), built_in, "Settings › Labels names clip labels, not marker colours");
+        let found = s.execute("shortcuts.list", json!({"query": "red marker"})).unwrap();
+        assert!(found.as_array().unwrap().iter().any(|row| row["id"] == "markers.add.rose"), "a search finds it by its colour");
     }
 }

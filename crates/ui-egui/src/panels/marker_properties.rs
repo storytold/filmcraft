@@ -107,7 +107,8 @@ fn draft_of(marker: &Marker) -> MarkerDraft {
     draft.comment = marker.comment.clone();
     draft.start = marker.start;
     draft.duration = marker.duration;
-    draft.color = marker_color(marker.color);
+    // The dialog offers the eight marker colours: a marker stored as another label starts on the one it shows as.
+    draft.color = marker_color(marker.color.as_marker());
     draft.author = marker.author.clone();
     draft.kind = kind_to_dialog(marker.kind);
     draft.url = marker.url.clone();

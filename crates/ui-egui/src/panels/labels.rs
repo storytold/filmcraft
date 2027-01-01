@@ -24,6 +24,36 @@ pub(crate) fn label_of(color: craft::timeline::MarkerColor) -> Option<Label> {
     Label::ALL.get(usize::from(color.0)).copied()
 }
 
+/// Whether markers show in their deep set, which stands out on a light ruler: the app shows its light theme. The
+/// system mode counts as dark here, where no window says which the system shows.
+pub(crate) fn light_marks(app: &crate::FilmcraftApp) -> bool {
+    matches!(app.theme.shown().mode, Some(craft::theme::ModeChoice::Light))
+}
+
+/// The colour a marker labelled `label` shows in, one of the eight marker colours, or `custom` when it overrides it.
+pub(crate) fn marker_rgba(label: Label, custom: Option<HexColor>, light: bool) -> Srgba {
+    let [r, g, b] = custom.map_or_else(|| if light { label.marker_rgb_light() } else { label.marker_rgb() }, |c| c.0);
+    Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)
+}
+
+/// The plain name of the marker colour `label` shows as (Red, Orange…), translated.
+pub(crate) fn marker_name(label: Label) -> String {
+    crate::i18n::I18N.t(crate::i18n::lang(), label.marker_name()).to_owned()
+}
+
+/// The marker colours the Timeline, the monitors and the Marker dialog show: each label's marker colour and name, the
+/// eight offered.
+pub(crate) fn marker_palette(light: bool) -> craft::timeline::ui::MarkerPalette {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let colors = std::array::from_fn(|i| {
+        let c = marker_rgba(Label::ALL[i], None, light);
+        egui::Color32::from_rgb(byte(c.r), byte(c.g), byte(c.b))
+    });
+    let names = Label::ALL.iter().map(|l| marker_name(*l)).collect();
+    let offered = Label::MARKERS.iter().map(|l| marker_color(*l).0).collect();
+    craft::timeline::ui::MarkerPalette::new(colors, names, offered)
+}
+
 /// The name of `label`, translated, or the hex code of `custom` when a custom colour overrides it,
 /// as production's Label column shows it (a code is not a word, so it is not translated).
 pub(crate) fn name(labels: &LabelPrefs, label: Label, custom: Option<HexColor>) -> craft::ui::runtime::env::Label {

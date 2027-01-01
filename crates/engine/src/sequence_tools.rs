@@ -1187,7 +1187,9 @@ fn add_range_marker_in_out(s: &mut Session, p: &Value) -> Result<Value> {
 fn filter_colors(s: &mut Session, p: &Value) -> Result<Value> {
     let id = "markers.filterColors";
     let parse = |v: &Value| -> Result<(Label, Option<filmcraft_project::HexColor>)> {
-        crate::commands::marker_color_p(&json!({"color":v}), id)?.ok_or_else(|| bad(id, "need a color"))
+        // A label outside the eight marker colours filters the one it shows as, so each colour has one filter.
+        let (preset, hex) = crate::commands::marker_color_p(&json!({"color":v}), id)?.ok_or_else(|| bad(id, "need a color"))?;
+        Ok((preset.as_marker(), hex))
     };
     if let Some(value) = p.get("hidden") {
         let a = value.as_array().filter(|a| a.len() <= 80).ok_or_else(|| bad(id, "hidden must contain at most 80 colors"))?;

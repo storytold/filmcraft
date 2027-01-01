@@ -400,6 +400,9 @@ pub struct TimelinePrefs {
     pub selection_follows_playhead: bool,
     /// View ▸ Boost Quiet Audio Waveforms: raise quiet source peaks for display.
     pub boost_quiet_waveforms: bool,
+    /// "Hide Keyframes When Zoomed Out": `never` | `late` | `normal` | `early`. Zoomed out, the keyframes of a volume
+    /// line stand on one another; past a zoom the line shows without them.
+    pub hide_keyframes: String,
 }
 
 impl Default for TimelinePrefs {
@@ -430,6 +433,7 @@ impl Default for TimelinePrefs {
             drop_import_to_timeline: true,
             selection_follows_playhead: false,
             boost_quiet_waveforms: false,
+            hide_keyframes: "normal".into(),
         }
     }
 }
@@ -440,6 +444,16 @@ fn duration_in(value: f64, unit: &str, rate: FrameRate) -> Tick {
 }
 
 impl TimelinePrefs {
+    /// The time one keyframe mark may cover on the Timeline, in seconds, before the lines show without their
+    /// keyframes; `None` when they are never hidden.
+    pub fn keyframe_cover(&self) -> Option<f32> {
+        match self.hide_keyframes.as_str() {
+            "never" => None,
+            "late" => Some(4.0),
+            "early" => Some(0.25),
+            _ => Some(1.0),
+        }
+    }
     /// "Still Image Default Duration" at a sequence rate (whole frames, at least one).
     pub fn still_duration(&self, rate: FrameRate) -> Tick {
         duration_in(self.still_image_duration, &self.still_image_unit, rate)

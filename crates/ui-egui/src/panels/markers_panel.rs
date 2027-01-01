@@ -115,17 +115,18 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     // One chip per label, then one per custom colour: the key part, the name, the colour, whether shown, the command's colour.
     let mut chips = Vec::new();
-    for color in Label::ALL {
+    let light = labels::light_marks(app);
+    for color in Label::MARKERS {
         chips.push((
             color.name().to_string(),
-            crate::i18n::I18N.t(crate::i18n::lang(), color.name()).to_string(),
-            labels::rgba(&app.session.prefs.labels, color, None),
+            labels::marker_name(color),
+            labels::marker_rgba(color, None, light),
             !hidden.contains(&color),
             json!(color.name()),
         ));
     }
     for color in customs {
-        let rgba = labels::rgba(&app.session.prefs.labels, Label::ALL[0], Some(color));
+        let rgba = labels::marker_rgba(Label::ALL[0], Some(color), light);
         chips.push((color.hex(), super::custom_colors::name(app, color), rgba, !hidden_custom.contains(&color), json!(color)));
     }
     ui.horizontal_wrapped(|ui| {
@@ -143,7 +144,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let shown: Vec<&Marker> = markers
         .iter()
         .filter(|m| {
-            m.custom_color.map_or(!hidden.contains(&m.color), |c| !hidden_custom.contains(&c))
+            m.custom_color.map_or(!hidden.contains(&m.color.as_marker()), |c| !hidden_custom.contains(&c))
                 && (query.is_empty() || [&m.name, &m.comment, &m.author].iter().any(|s| s.to_lowercase().contains(&query)))
         })
         .collect();
@@ -157,9 +158,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         state.selection.anchor = None;
     }
     let selected: std::collections::BTreeSet<u64> = state.selection.items.iter().copied().collect();
-    let bulk_colors: Vec<(String, String)> = Label::ALL
+    let bulk_colors: Vec<(String, String)> = Label::MARKERS
         .iter()
-        .map(|p| (p.name().to_string(), crate::i18n::I18N.t(crate::i18n::lang(), p.name()).to_string()))
+        .map(|p| (p.name().to_string(), labels::marker_name(*p)))
         .chain(super::custom_colors::available(app).into_iter().map(|c| (c.hex(), super::custom_colors::name(app, c))))
         .collect();
     let mut bulk_pick = None;
@@ -194,7 +195,6 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         return;
     }
     let source = Rows { shown: &shown };
-    let label_prefs = &app.session.prefs.labels;
     let display = super::time_display::current(app);
     let time = |tick| filmcraft_time::format_time(tick, rate, drop, display, 48000);
     let out =
@@ -213,7 +213,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 line.push_str(&format!("  · {}", m.author));
             }
             let row = ListRow::new(name.to_string())
-                .stripe(DataColor::new(Color32::from(labels::rgba(label_prefs, m.color, m.custom_color))), StrokeWidth::Heavy)
+                .stripe(DataColor::new(Color32::from(labels::marker_rgba(m.color, m.custom_color, light))), StrokeWidth::Heavy)
                 // An inset rounded bar in the marker's colour, the name and time past it, as production's list drew it.
                 .stripe_look(StripeLook::Bar)
                 .detail(line)

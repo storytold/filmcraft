@@ -309,7 +309,8 @@ fn marker_and_clip_aliases_resolve_to_the_same_unchanged_presets() {
         let id = s.execute("markers.add", json!({"color":alias.to_lowercase()})).unwrap()["marker"].as_u64().unwrap();
         let marker = s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap();
         assert_eq!(marker.color, preset);
-        assert_eq!(marker.rgb(), preset.rgb());
+        // a marker shows in the marker colour of its preset, not the clip label colour (markers have their own eight)
+        assert_eq!(marker.rgb(), preset.marker_rgb());
         s.execute("edit.label", json!({"clips":[clip.0],"label":alias})).unwrap();
         assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.label, preset);
         s.execute("markers.filterColors", json!({"color":alias,"visible":false})).unwrap();

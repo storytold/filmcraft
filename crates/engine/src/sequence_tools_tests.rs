@@ -775,6 +775,12 @@ fn range_and_chapter_markers() {
     s.execute("markers.showAllMarkerColors", json!({})).unwrap();
     assert!(s.state.hidden_marker_colors.is_empty());
     assert!(s.execute("markers.filterColors", json!({"hidden": ["Nope"]})).is_err());
+    // a label outside the eight marker colours filters the marker colour it shows as
+    s.execute("markers.filterColors", json!({"color": "Forest", "visible": false})).unwrap();
+    assert_eq!(s.state.hidden_marker_colors, vec![Label::Forest.as_marker()]);
+    s.execute("markers.filterColors", json!({"hidden": ["Iris", "Teal"]})).unwrap();
+    assert_eq!(s.state.hidden_marker_colors, vec![Label::Teal], "Iris shows as Teal: one filter");
+    s.execute("markers.showAllMarkerColors", json!({})).unwrap();
     s.execute("markers.clearAll", json!({})).unwrap();
     assert!(s.active_sequence().unwrap().markers.is_empty());
 }
