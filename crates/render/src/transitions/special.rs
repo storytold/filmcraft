@@ -1,10 +1,10 @@
 //! Immersive Video (flat equirectangular approximations), Smart Tools shape transitions and the
 //! Text folder's cell-based reveals.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use super::wipe::{WipeStyle, field_wipe, shape_dist, wipe_px};
-use super::{Tx, add_light, bell, blurred, ease_in, ease_in_out, ease_out, hash, mid_mix, mix, over, paint, sample_wrap, scale4, smoothstep};
+use super::{Tx, add_light, bell, ease_in, ease_in_out, ease_out, hash, mid_mix, mix, over, paint, sample_wrap, scale4, smoothstep};
 use crate::image::Image;
 
 /// Horizontal distance on a wrapping (360°) frame.
@@ -88,17 +88,25 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "vr_mobius_zoom" => {
-            let zoom = t.frac("zoom");
+            let zoom = t.frac("zoom").clamp(0.0, 1.0);
             let twist = t.num("twist").to_radians();
             let (za, zb) = (1.0 + zoom * 3.0 * ease_in((p / 0.5).min(1.0)), 1.0 + zoom * 3.0 * (1.0 - ease_out(((p - 0.5) / 0.5).clamp(0.0, 1.0))));
-            let rmax = (w * w + h * h).sqrt() / 2.0;
             paint(t.w, t.h, |x, y| {
+                // Both sides of the join look in the same direction. Zoom on the sphere before
+                // mapping back to longitude and latitude, so the join stays continuous even in a twist.
+                let (slon, clon) = ((x / w - 0.5) * TAU).sin_cos();
+                let (slat, clat) = ((y / h - 0.5) * PI).sin_cos();
+                let (u, v, depth) = (clat * slon, slat, clat * clon);
                 let sample = |img: &Image, z: f32, tw: f32| {
-                    let (rx, ry) = (x - w / 2.0, y - h / 2.0);
-                    let r = (rx * rx + ry * ry).sqrt();
-                    let a = ry.atan2(rx) + tw * (1.0 - r / rmax).max(0.0);
-                    let r2 = r / z;
-                    sample_wrap(img, w / 2.0 + r2 * a.cos(), h / 2.0 + r2 * a.sin())
+                    // Divide the stereographic radius tan(angle / 2) by z. This form stays
+                    // finite at the back pole, where the radius itself would be infinite.
+                    let front = z * z * (1.0 + depth);
+                    let back = 1.0 - depth;
+                    let scale = 2.0 * z / (front + back);
+                    let (sin, cos) = (tw * (1.0 + depth) * 0.5).sin_cos();
+                    let lon = (2.0 * z * (u * cos - v * sin)).atan2(front - back);
+                    let lat = (scale * (u * sin + v * cos)).clamp(-1.0, 1.0).asin();
+                    sample_wrap(img, w * (0.5 + lon / TAU), h * (0.5 + lat / PI))
                 };
                 let a = if k < 1.0 { sample(t.a, za, twist * env) } else { [0.0; 4] };
                 let b = if k > 0.0 { sample(t.b, zb, -twist * env) } else { [0.0; 4] };
@@ -118,8 +126,9 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "vr_spherical_blur" => {
             let sigma = t.px("blur") * 0.5 * env;
-            let m = t.a.clone().lerp(t.b, k);
-            blurred(&m, sigma)
+            let mut m = t.a.clone().lerp(t.b, k);
+            crate::vfx::vr_blur_image(&mut m, sigma);
+            m
         }
         // ---------------- Smart Tools ----------------
         "shape_dissolve" => {
