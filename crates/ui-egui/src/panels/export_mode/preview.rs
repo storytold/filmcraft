@@ -54,10 +54,11 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
     app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())
 }
 
-/// The export transport: the timecode, the scrubber over the export range and the transport buttons. Each runs an
-/// `export.preview.*` command, so automation does what the controls do.
-fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    use craft::timeline::ui::{TransportBar, TransportButton};
+/// The export preview's times and scrubber: the current time at the start, in the accent, and the last frame's time at
+/// the end, over the scrubber across the export range. The scrubber runs `export.preview.seek`, so automation does what
+/// it does.
+fn preview_scrubber(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    use craft::theme::variant::Tone;
     use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
     use craft::ui::display::Text;
     use craft::ui::style::TypeRole;
@@ -68,7 +69,12 @@ fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let frame = rate.frame_at(app.session.playhead());
     let drop = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let tc = |f| filmcraft_time::format_timecode_frames(f, rate, drop);
-    Text::new(format!("{} / {}", tc(frame), tc(last))).role(TypeRole::Mono).automation_key("export.preview.timecode").show(ui);
+    ui.horizontal(|ui| {
+        Text::new(tc(frame)).role(TypeRole::Mono).tone(Tone::Accent).automation_key("export.preview.timecode").show(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            Text::new(tc(last)).role(TypeRole::Mono).automation_key("export.preview.end").show(ui);
+        });
+    });
     let scrub = Slider::new(Bind::given(frame.clamp(first, last) as f64), first as f64..=last as f64)
         .step(1.0)
         .label(tl!("Preview"))
@@ -77,22 +83,6 @@ fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .show(ui);
     if let Some(at) = scrub.value().copied()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), "export.preview.seek", json!({"frame": at.round() as i64}))
-    {
-        app.ui.status = e;
-    }
-    // Production's ids, so the buttons keep `export.preview.first|stepBack|toggle|stepForward|last`.
-    let ids = [
-        (TransportButton::GoToIn, "first"),
-        (TransportButton::StepBack, "stepBack"),
-        (TransportButton::PlayStop, "toggle"),
-        (TransportButton::StepForward, "stepForward"),
-        (TransportButton::GoToOut, "last"),
-    ];
-    let buttons = ids.clone().map(|(button, _)| button);
-    let pressed =
-        TransportBar::new(tl!("Preview"), &buttons).editable(false).playing(app.playback.playing).button_keys("export.preview").ids(&ids).show(ui).pressed;
-    if let Some(id) = pressed.and_then(|pressed| ids.iter().find(|(button, _)| *button == pressed).map(|(_, id)| *id))
-        && let Err(e) = crate::menus::invoke(app, ui.ctx(), &format!("export.preview.{id}"), json!({}))
     {
         app.ui.status = e;
     }
@@ -307,14 +297,14 @@ fn preview_details(
 ) {
     use craft::behavior::ColumnWidth;
     use craft::theme::variant::Tone;
-    use craft::ui::contract::Pad;
     use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::display::Divider;
     use craft::ui::display::{Picture, PictureSize, Shade, Text};
     use craft::ui::layout_components::Stack;
     use craft::ui::layout_components::{Grid, Row};
     use craft::ui::list::ThumbAspect;
     use craft::ui::pickers::Select;
-    use craft::ui::style::SurfaceKind;
+    use craft::ui::style::TypeRole;
     use craft::ui::text::NumberField;
 
     let rate = q.settings.frame_rate;
@@ -341,23 +331,77 @@ fn preview_details(
     .automation_key("export.preview");
     // An audio-only export names itself in the middle of the black picture.
     let picture = if video { picture } else { picture.placeholder(tl!("Audio only")) };
+    Text::new(tl!("Preview")).role(TypeRole::BodyStrong).show(ui);
     picture.show(ui);
-    preview_transport(app, ui);
+    preview_scrubber(app, ui);
 
-    let ex = &mut app.ui.export;
     let entries: Vec<_> = RANGES
         .iter()
         .enumerate()
         .map(|(i, (key, label))| Entry::new(i, crate::i18n::t(label)).key(format!("option.{i}")).enabled(*key != "workArea" || q.work_area.is_some()))
         .collect();
-    let current = RANGES.iter().position(|(key, _)| *key == ex.range).unwrap_or(0);
-    // The range's length follows its select on the same row, as production's.
-    Row::new().wrap(true).show(ui, |ui, _| {
-        Text::new(tl!("Range")).show(ui);
-        if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!locked).automation_key("export.range").show(ui).value().copied() {
-            ex.range = RANGES[i].0.into();
+    let current = RANGES.iter().position(|(key, _)| *key == app.ui.export.range).unwrap_or(0);
+    // Range, the transport and Scaling share one row under the scrubber, as production's did: Range in the bar's start
+    // region, the buttons in its middle and Scaling in its end region. Each button runs an `export.preview.*` command,
+    // so automation does what it does.
+    if preview_bounds(app).is_some() {
+        use craft::timeline::ui::{TransportBar, TransportButton};
+        // Production's ids, so the buttons keep `export.preview.first|stepBack|toggle|stepForward|last`.
+        let ids = [
+            (TransportButton::GoToIn, "first"),
+            (TransportButton::StepBack, "stepBack"),
+            (TransportButton::PlayStop, "toggle"),
+            (TransportButton::StepForward, "stepForward"),
+            (TransportButton::GoToOut, "last"),
+        ];
+        let buttons = ids.clone().map(|(button, _)| button);
+        let playing = app.playback.playing;
+        let ex = std::cell::RefCell::new(&mut app.ui.export);
+        let pressed = TransportBar::new(tl!("Preview"), &buttons)
+            .editable(false)
+            .playing(playing)
+            .button_keys("export.preview")
+            .ids(&ids)
+            .leading(|ui, _| {
+                let mut ex = ex.borrow_mut();
+                Text::new(tl!("Range")).show(ui);
+                if let Some(i) =
+                    Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!locked).automation_key("export.range").show(ui).value().copied()
+                {
+                    ex.range = RANGES[i].0.into();
+                }
+            })
+            .trailing(|ui, _| {
+                if !video {
+                    return;
+                }
+                let mut ex = ex.borrow_mut();
+                let options = [
+                    (Scaling::ScaleToFit, tl!("Scale To Fit")),
+                    (Scaling::ScaleToFill, tl!("Scale To Fill")),
+                    (Scaling::StretchToFill, tl!("Stretch To Fill")),
+                ];
+                let entries: Vec<_> = options.iter().enumerate().map(|(i, (_, label))| Entry::new(i, *label).key(format!("option.{i}"))).collect();
+                let current = options.iter().position(|(value, _)| *value == ex.settings.scaling).unwrap_or(0);
+                Text::new(tl!("Scaling")).show(ui);
+                if let Some(i) =
+                    Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!locked).automation_key("export.scaling").show(ui).value().copied()
+                {
+                    ex.settings.scaling = options[i].0;
+                }
+            })
+            .show(ui)
+            .pressed;
+        if let Some(id) = pressed.and_then(|pressed| ids.iter().find(|(button, _)| *button == pressed).map(|(_, id)| *id))
+            && let Err(e) = crate::menus::invoke(app, ui.ctx(), &format!("export.preview.{id}"), json!({}))
+        {
+            app.ui.status = e;
         }
-        if ex.range == "custom" {
+    }
+    let ex = &mut app.ui.export;
+    // a custom range's times stand under the row
+    if ex.range == "custom" {
+        Row::new().wrap(true).show(ui, |ui, _| {
             let (mut start, mut end) = (Some(ex.custom_start), Some(ex.custom_end));
             NumberField::new(tl!("Start"), Bind::bound(&mut start))
                 .range(0.0..=86_400.0)
@@ -376,18 +420,9 @@ fn preview_details(
             // An emptied field keeps the last time.
             ex.custom_start = start.unwrap_or(ex.custom_start);
             ex.custom_end = end.unwrap_or(ex.custom_end);
-        }
-        let (start, end) = range_ticks(ex, q);
-        let span = filmcraft_time::TimeRange::from_bounds(start, end);
-        let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
-        let seconds = format!("{:.3}", span.duration.seconds());
-        let duration = if frames == 1 {
-            tlf!("1 frame ({seconds} s)", seconds = seconds)
-        } else {
-            tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds)
-        };
-        Text::new(duration).shade(Shade::Muted).automation_key("export.range.duration").show(ui);
-    });
+        });
+    }
+    let ex = &mut app.ui.export;
     let (start, end) = range_ticks(ex, q);
     if ex.range == "inOut" && filmcraft_engine::export_tools::single_frame_in_out(q, filmcraft_time::TimeRange::from_bounds(start, end)) {
         Text::new(tl!("Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence."))
@@ -395,46 +430,61 @@ fn preview_details(
             .automation_key("export.range.warning")
             .show(ui);
     }
-    if video {
-        let options =
-            [(Scaling::ScaleToFit, tl!("Scale To Fit")), (Scaling::ScaleToFill, tl!("Scale To Fill")), (Scaling::StretchToFill, tl!("Stretch To Fill"))];
-        let entries: Vec<_> = options.iter().enumerate().map(|(i, (_, label))| Entry::new(i, *label).key(format!("option.{i}"))).collect();
-        let current = options.iter().position(|(value, _)| *value == ex.settings.scaling).unwrap_or(0);
-        // Captioned as Range is, before a select of its own width, as production's.
-        Row::new().show(ui, |ui, _| {
-            Text::new(tl!("Scaling")).show(ui);
-            if let Some(i) =
-                Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!locked).automation_key("export.scaling").show(ui).value().copied()
-            {
-                ex.settings.scaling = options[i].0;
-            }
-        });
-    }
+    let span = filmcraft_time::TimeRange::from_bounds(start, end);
+    let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
+    let seconds = format!("{:.3}", span.duration.seconds());
+    let duration =
+        if frames == 1 { tlf!("1 frame ({seconds} s)", seconds = seconds) } else { tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds) };
     let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, q.settings.sample_rate, end - start);
-    let source =
-        tlf!("Sequence, {w}x{h}, {fps} fps, {rate} Hz", w = q.settings.width, h = q.settings.height, fps = rate.label(), rate = q.settings.sample_rate);
+    let source_video = tlf!("{w}x{h}, {fps} fps", w = q.settings.width, h = q.settings.height, fps = rate.label());
+    let source_audio = tlf!("{rate} Hz", rate = q.settings.sample_rate);
     let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());
-    // A dark well with its title inside, as production's summary was (the field fill, no outline).
-    Stack::new().label(tl!("Summary")).surface(SurfaceKind::Well).pad(Pad::Regular).fill_width().automation_key("export.summary").show(ui, |ui, _| {
-        Text::new(tl!("Summary")).show(ui);
-        const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
-        // A label stands level with its value's first line, as production's summary did; its lines stood a control row
-        // apart, the label an item's gap from its value.
-        Grid::new(COLUMNS).cells(craft::ui::layout::CellAlign::Top).gap(craft::ui::contract::Gap::Item).fill_width().show(ui, |ui, _| {
-            for (label, value, key) in [
-                (tl!("Output"), output_path(ex), "output"),
-                ("", sum.format.clone(), "format"),
-                ("", sum.video.clone(), "video"),
-                ("", sum.audio.clone(), "audio"),
-                (tl!("Source"), source.clone(), "source"),
-                (tl!("Range"), range.clone(), "range"),
-            ] {
-                Text::new(label).shade(Shade::Muted).show(ui);
-                Text::new(value).automation_key(format!("export.summary.{key}")).show(ui);
+    // Source and Output side by side under a rule, each a title over its lines, a label level with its value's first
+    // line, as production's summary was.
+    Divider::horizontal().show(ui);
+    let source_rows = [
+        (tl!("Video"), source_video, "export.summary.source"),
+        (tl!("Audio"), source_audio, "export.summary.sourceAudio"),
+        (tl!("Range"), range, "export.summary.range"),
+    ];
+    let output_rows = [
+        (tl!("File"), output_path(ex), "export.summary.output"),
+        (tl!("Format"), sum.format.clone(), "export.summary.format"),
+        (tl!("Video"), sum.video.clone(), "export.summary.video"),
+        (tl!("Audio"), sum.audio.clone(), "export.summary.audio"),
+        (tl!("Estimated file size"), format_bytes(sum.estimated_bytes), "export.estimate"),
+    ];
+    // Source and Output side by side, each a title over its lines, a label level with its value's first line, as
+    // production's summary was: one grid of two label-and-value pairs a row, so every wrapped value keeps its lines.
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
+    let cell = |ui: &mut egui::Ui, row: Option<&(&'static str, String, &'static str)>| match row {
+        Some((label, value, key)) => {
+            Text::new(*label).shade(Shade::Muted).show(ui);
+            // the range's length stands under it, in the same cell
+            Stack::new().show(ui, |ui, _| {
+                Text::new(value.clone()).automation_key(key.to_string()).show(ui);
+                if *key == "export.summary.range" {
+                    Text::new(duration.clone()).shade(Shade::Muted).automation_key("export.range.duration").show(ui);
+                }
+            });
+        }
+        None => {
+            Text::new("").show(ui);
+            Text::new("").show(ui);
+        }
+    };
+    Grid::new(COLUMNS).cells(craft::ui::layout::CellAlign::Top).gap(craft::ui::contract::Gap::Item).fill_width().automation_key("export.summary").show(
+        ui,
+        |ui, _| {
+            for title in [tl!("Source"), "", tl!("Output"), ""] {
+                Text::new(title).role(TypeRole::BodyStrong).show(ui);
             }
-        });
-    });
-    Text::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).shade(Shade::Muted).automation_key("export.estimate").show(ui);
+            for i in 0..source_rows.len().max(output_rows.len()) {
+                cell(ui, source_rows.get(i));
+                cell(ui, output_rows.get(i));
+            }
+        },
+    );
 }
 
 /// The export range in sequence ticks (for the summary).
