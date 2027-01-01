@@ -901,32 +901,22 @@ fn effect_controls_lut_browse_skips_a_slot_another_effect_took() {
     d.ok("ui.set", json!({"focused": "EffectControls"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
     d.frames(4);
-    d.click("effectControls.lumetri.input_lut");
+    let index = lumetri_index(&mut d, clip);
+    let field = format!("effectControls.lumetri.instance.{index}.input_lut");
+    let browse = format!("{field}.browse");
+    d.click(&field);
     d.frames(2);
-    let over = d.expect_rect("effectControls.lumetri.input_lut.lut.none");
+    let over = d.expect_rect(&format!("{field}.lut.none"));
     for _ in 0..20 {
-        if d.has("effectControls.lumetri.input_lut.browse") {
+        if d.has(&browse) {
             break;
         }
         d.ok("ui.scroll", json!({"x": over[0] + over[2] / 2.0, "y": over[1] + over[3] / 2.0, "dy": -120.0}));
         d.frames(2);
     }
-    d.click("effectControls.lumetri.input_lut.browse");
+    d.click(&browse);
     assert_eq!(files.requests().len(), 1, "the file picker is open");
     // while the picker is open, the first Lumetri goes and the second moves into its slot
-    let index = d
-        .harness
-        .state()
-        .session
-        .active_sequence()
-        .unwrap()
-        .find_item(filmcraft_project::ClipId(clip))
-        .unwrap()
-        .1
-        .effects
-        .iter()
-        .position(|e| e.effect == "lumetri")
-        .unwrap();
     d.exec("effects.remove", json!({"clip": clip, "index": index}));
     files.answer_next(Picked::Paths(vec![path.clone()])).unwrap();
     d.frames(6);

@@ -419,7 +419,7 @@ pub(crate) fn mask_rows(
             PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::group(open, None, Some(IconSpec::svg(IconId::new(glyph))), false), mask.name.clone())
                 .depth(1)
                 .selected(selected)
-                .automation_key(format!("effectControls.{}.mask{k}", e.effect)),
+                .automation_key(format!("effectControls.{}.mask{k}", rows::effect_id(it, idx, &e.effect))),
         );
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
@@ -438,7 +438,7 @@ pub(crate) fn mask_rows(
 
 /// Shows a mask-specific row cell in the Effect Controls collection.
 pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, content: &crate::panels::effect_controls::rows::RowContent) {
-    use crate::panels::effect_controls::rows::RowContent;
+    use crate::panels::effect_controls::rows::{self, RowContent};
     use craft::behavior::IconId;
     use craft::ui::buttons::{IconButton, ToggleButton};
     use craft::ui::choice::Checkbox;
@@ -452,8 +452,9 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
         RowContent::MaskTools { effect } | RowContent::MaskGroup { effect, .. } | RowContent::MaskInverted { effect, .. } => *effect,
         _ => return,
     };
-    let Some(effect) = app.session.active_sequence().and_then(|s| s.find_item(clip)).and_then(|(_, it)| it.effects.get(idx)).cloned() else { return };
-    let base = format!("effectControls.{}", effect.effect);
+    let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(clip)) else { return };
+    let Some(effect) = it.effects.get(idx).cloned() else { return };
+    let base = format!("effectControls.{}", rows::effect_id(it, idx, &effect.effect));
     match content {
         RowContent::MaskTools { .. } => {
             Row::new().show(ui, |ui, _| {
@@ -539,7 +540,7 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     let Some(it) = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, i)| i.clone()) else { return };
     let Some(e) = it.effects.get(effect) else { return };
     let Some(m) = e.masks.get(k) else { return };
-    let base = format!("effectControls.{}.mask{k}", e.effect);
+    let base = format!("effectControls.{}.mask{k}", crate::panels::effect_controls::rows::effect_id(&it, effect, &e.effect));
     let target = filmcraft_engine::masks::MaskSel { clip, effect, mask: k };
     let running = app.session.mask_jobs.iter().find(|j| j.target == target).map(|j| j.job);
     // The buttons take the small size of the row's own buttons (its stopwatch, navigator and reset), as production's

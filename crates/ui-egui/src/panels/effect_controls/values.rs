@@ -45,17 +45,14 @@ pub(crate) enum ParamTarget {
 /// The value cell for `pd` showing `value`.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, pd: &ParamDef, value: &ParamValue) {
     let effect = match target {
-        ParamTarget::Effect { clip, idx, .. } => {
-            app.session.active_sequence().and_then(|s| s.find_item(*clip)).and_then(|(_, it)| it.effects.get(*idx)).map(|e| {
-                (
-                    e.effect.clone(),
-                    e.param("font").and_then(|p| match &p.value {
-                        ParamValue::Text(s) => Some(s.clone()),
-                        _ => None,
-                    }),
-                )
-            })
-        }
+        ParamTarget::Effect { clip, idx, .. } => app.session.active_sequence().and_then(|s| s.find_item(*clip)).and_then(|(_, it)| {
+            let e = it.effects.get(*idx)?;
+            let family = e.param("font").and_then(|p| match &p.value {
+                ParamValue::Text(s) => Some(s.clone()),
+                _ => None,
+            });
+            Some((super::rows::effect_id(it, *idx, &e.effect), e.effect == filmcraft_project::graphic::TEXT_LAYER, family))
+        }),
         ParamTarget::Transition { .. } => None,
     };
     let pkey = match target {
@@ -63,15 +60,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         _ => pd.id.to_owned(),
     };
     let key = match (&effect, target) {
-        (Some((effect, _)), _) => format!("effectControls.{effect}.{pkey}"),
+        (Some((effect, _, _)), _) => format!("effectControls.{effect}.{pkey}"),
         (None, ParamTarget::Transition { key, .. }) => format!("{key}.param.{}", pd.id),
         _ => format!("effectControls.{pkey}"),
     };
     let label = super::rows::param_label(pd);
+    let text_layer = effect.as_ref().is_some_and(|(_, text, _)| *text);
     let text_key = match target {
-        ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
-            format!("effectControls.text.{idx}.{}", pd.id)
-        }
+        ParamTarget::Effect { idx, .. } if text_layer => format!("effectControls.text.{idx}.{}", pd.id),
         _ => key.clone(),
     };
     match (&pd.kind, value) {
@@ -246,17 +242,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 Row::new().show(ui, |ui, _| crate::panels::masks::path_value(app, ui, *clip, *idx, *mask));
             }
         }
-        (ParamKind::Text, ParamValue::Text(current))
-            if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) && pd.id == "font" =>
-        {
+        (ParamKind::Text, ParamValue::Text(current)) if text_layer && pd.id == "font" => {
             let mut shown = current.clone();
             let output = FontPicker::new(label, Bind::bound(&mut shown), Catalog::global()).automation_key(text_key).show(ui);
             apply(app, target, pd.id, output.edit.events.map(|v| json!(v)), json!(current));
         }
-        (ParamKind::Text, ParamValue::Text(current))
-            if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) && pd.id == "font_style" =>
-        {
-            let family = effect.as_ref().and_then(|(_, family)| family.as_deref()).unwrap_or("");
+        (ParamKind::Text, ParamValue::Text(current)) if text_layer && pd.id == "font_style" => {
+            let family = effect.as_ref().and_then(|(_, _, family)| family.as_deref()).unwrap_or("");
             let mut styles: Vec<String> = filmcraft_text::families().into_iter().find(|(name, _)| name == family).map(|(_, styles)| styles).unwrap_or_default();
             for extra in ["Bold", "Italic", "Bold Italic"] {
                 if !styles.iter().any(|s| s == extra) {

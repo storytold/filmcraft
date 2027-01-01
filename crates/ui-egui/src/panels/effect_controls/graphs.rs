@@ -178,10 +178,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     }
     // read before the editor runs: its plot takes the clicks
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
-    let output = GraphEditor::new(rows::param_label(pd), Bind::bound(&mut range), &curves, &selected)
-        .layout(GraphLayout::Inline)
-        .automation_key(format!("effectControls.{}.graph", pd.id))
-        .show(ui);
+    let id = rows::effect_id(it, idx, &e.effect);
+    let key = if id == e.effect {
+        format!("effectControls.{}.graph", pd.id)
+    } else {
+        let kind = if speed { "speed" } else { "graph" };
+        format!("effectControls.{id}.{pkey}.{kind}")
+    };
+    let output = GraphEditor::new(rows::param_label(pd), Bind::bound(&mut range), &curves, &selected).layout(GraphLayout::Inline).automation_key(key).show(ui);
     app.ui.graph_ranges.insert(range_key, range);
     if !speed {
         insert_on_double_click(app, ui, double, &output.response, at, &curves, range);
