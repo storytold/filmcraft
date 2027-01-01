@@ -1403,12 +1403,15 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
 /// `transcript.findNext`: moves the playhead to the start of the next match of `query` after it
 /// (`backward`: the last one before it), wrapping at either end, so repeated calls step through the
 /// matches. `atPlayhead` also takes a match that starts at the playhead going forward, so the first
-/// step of a new search lands on a match already under it. Seeking only: no marks and no undo step.
+/// step of a new search lands on a match already under it. `current`, the index of the match shown, steps from it
+/// while the playhead is still on it, so matches that start on the same frame are each reached. Seeking only: no
+/// marks and no undo step.
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.findNext";
     let q = str_p(p, "query").ok_or_else(|| bad(cmd, "`query` is required"))?;
     let backward = bool_p(p, "backward").unwrap_or(false);
     let at_playhead = bool_p(p, "atPlayhead").unwrap_or(false);
+    let current = u64_p(p, "current").and_then(|n| usize::try_from(n).ok());
     let words = sequence_words(s);
     let found = tx::search(&words, q);
     if found.is_empty() {
@@ -1418,7 +1421,12 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let ph = s.playhead();
     let at = |r: &std::ops::Range<usize>| rate.snap(words[r.start].start);
-    let (index, wrapped) = if backward {
+    // Matches sharing the playhead's frame are told apart by their place in the list, not by time.
+    let shown = current.filter(|&i| found.get(i).is_some_and(|r| at(r) == ph));
+    let (index, wrapped) = if let Some(i) = shown {
+        let n = found.len();
+        if backward { ((i + n - 1) % n, i == 0) } else { ((i + 1) % n, i + 1 == n) }
+    } else if backward {
         match found.iter().rposition(|r| at(r) < ph) {
             Some(i) => (i, false),
             None => (found.len() - 1, true),
@@ -1842,7 +1850,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.findNext",
             "Find Next in Transcript",
             &[],
-            r#"{"query":str,"backward":bool=false,"atPlayhead":bool=false}"#,
+            r#"{"query":str,"backward":bool=false,"atPlayhead":bool=false,"current":int?}"#,
             has_transcript,
             find_next,
             false,

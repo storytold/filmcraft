@@ -986,3 +986,35 @@ fn find_next_steps_the_playhead_through_the_matches() {
     assert_eq!(s.history.undo.len(), undo, "seeking adds no undo step");
     assert!(s.execute("transcript.findNext", json!({"query": "zebra"})).is_err(), "no match is an error");
 }
+
+/// Matches whose first words start on the same frame are each reached: `current` steps from the match shown while the
+/// playhead is still on it, forward and back.
+#[test]
+fn find_next_reaches_each_match_that_shares_a_frame() {
+    let (mut s, item, _) = session();
+    let sin = s.active_sequence().unwrap().audio_tracks[0].items[0].source_in;
+    // three words inside one frame, then a later one
+    let word = |text: &str, at: i64| json!({"text": text, "start": sin.0 + at, "end": sin.0 + at + 1000});
+    let t = json!({"language": "en", "words": [word("go", 0), word("go", 1000), word("go", 2000), word("go", 254_016_000_000)]});
+    s.execute("transcript.set", json!({"item": item.0, "transcript": t})).unwrap();
+    s.execute("playhead.set", json!({"time": 0})).unwrap();
+    let step = |s: &mut Session, current: Option<u64>, backward: bool| {
+        let mut p = json!({"query": "go", "backward": backward, "atPlayhead": current.is_none() && !backward});
+        if let Some(i) = current {
+            p["current"] = json!(i);
+        }
+        s.execute("transcript.findNext", p).unwrap()["index"].as_u64().unwrap()
+    };
+    let mut seen = vec![step(&mut s, None, false)];
+    for _ in 0..3 {
+        let next = step(&mut s, seen.last().copied(), false);
+        seen.push(next);
+    }
+    assert_eq!(seen, [0, 1, 2, 3], "Next reaches every match, the three on one frame too");
+    assert_eq!(step(&mut s, Some(3), false), 0, "and wraps to the first");
+    assert_eq!(step(&mut s, Some(0), true), 3, "Previous from the first wraps to the last");
+    s.execute("playhead.set", json!({"time": 0})).unwrap();
+    let first = step(&mut s, None, false);
+    let second = step(&mut s, Some(first), false);
+    assert_eq!(step(&mut s, Some(second), true), first, "Previous steps back within the frame");
+}

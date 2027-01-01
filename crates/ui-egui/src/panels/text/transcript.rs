@@ -287,7 +287,11 @@ fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
     // The first Next of a new search (no place kept for these highlights) takes a match right under the playhead.
     let highlights = app.transcript_cache.highlights(&query);
     let fresh = !app.ui.transcript_find.as_ref().is_some_and(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights));
-    let params = json!({"query": query, "backward": backward, "atPlayhead": fresh && !backward});
+    let mut params = json!({"query": query, "backward": backward, "atPlayhead": fresh && !backward});
+    // A kept place steps from the match shown, so matches on the same frame are each reached.
+    if let Some((.., index, _)) = app.ui.transcript_find.as_ref().filter(|_| !fresh) {
+        params["current"] = json!(index);
+    }
     match crate::menus::invoke(app, ui.ctx(), "transcript.findNext", params) {
         Ok(found) => {
             let place = |key: &str| found.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
