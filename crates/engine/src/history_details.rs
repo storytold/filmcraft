@@ -6,7 +6,7 @@ use std::mem::discriminant;
 use std::sync::Arc;
 
 use filmcraft_project::{
-    ClipId, EffectInstance, ItemId, ItemKind, Keyframe, Param, Project, ProjectItem, Sequence, SplitMarks, TimeInterpolation, Track, TrackItem,
+    ClipId, EffectInstance, ItemId, ItemKind, Keyframe, MediaClip, Param, Project, ProjectItem, Sequence, SplitMarks, TimeInterpolation, Track, TrackItem,
 };
 use serde_json::{Map, Value, json};
 
@@ -122,15 +122,23 @@ fn item_changes(id: ItemId, was: &ProjectItem, is: &ProjectItem, out: &mut Vec<V
 }
 
 /// The start timecodes of a media item before and after Modify Timecode, which keeps them with what was read from the
-/// file and marks the item in its metadata.
+/// file and marks the item in its metadata. The mark stays when the file is read again, which brings back its own start.
 fn start_timecodes_by_hand(was: &ProjectItem, is: &ProjectItem) -> Option<Value> {
-    let start = |item: &ProjectItem| {
-        let info = &item.as_media()?.info;
-        info.start_timecode.map(|frame| filmcraft_time::format_timecode_frames(frame, info.frame_rate(), info.drop_frame_timecode))
-    };
     let by_hand = [was, is].iter().any(|item| item.metadata.contains_key(FILE_TC));
-    let (was, is) = (start(was), start(is));
-    (by_hand && was != is).then(|| json!([was, is]))
+    let (was, is) = (was.as_media()?, is.as_media()?);
+    if !by_hand || was.info.start_timecode == is.info.start_timecode || read_again(was, is) {
+        return None;
+    }
+    let start = |media: &MediaClip| {
+        let frame = media.info.start_timecode?;
+        Some(filmcraft_time::format_timecode_frames(frame, media.frame_rate(), media.info.drop_frame_timecode))
+    };
+    Some(json!([start(was), start(is)]))
+}
+
+/// Whether the file changed on disk and was read again between the two.
+fn read_again(was: &MediaClip, is: &MediaClip) -> bool {
+    matches!((&was.last_read, &is.last_read), (Some(was), Some(is)) if was.stamp != is.stamp)
 }
 
 fn sequence_changes(id: ItemId, name: &str, before: &Sequence, after: &Sequence, out: &mut Vec<Value>) {

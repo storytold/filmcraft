@@ -2,6 +2,7 @@
 //! the old and new values, so an agent can explain what the person changed by hand.
 
 use filmcraft_project::{ItemId, Sequence, TrackItem};
+use filmcraft_time::FrameRate;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -415,6 +416,48 @@ fn a_start_timecode_set_by_hand_is_listed() {
     assert_eq!(modify(json!({"timecode": "02:00:00:00"})), json!(["01:00:00:00", "02:00:00:00"]));
     assert_eq!(modify(json!({"tapeName": "A001"})), Value::Null, "the timecode stayed");
     assert_eq!(modify(json!({"reset": true})), json!(["02:00:00:00", null]));
+}
+
+/// The timecode is shown at the rate the footage is interpreted at, as Modify Timecode reads it. A new rate alone is no
+/// new timecode.
+#[test]
+fn a_start_timecode_is_shown_at_the_interpreted_rate() {
+    let mut s = session();
+    let media = s.project.items.values().find(|item| item.as_media().is_some_and(|m| m.info.video.is_some())).unwrap().id;
+    let interpret = |s: &mut Session, rate: FrameRate| {
+        s.edit("Interpret Footage", |project, _| {
+            project.item_mut(media).and_then(|item| item.as_media_mut()).unwrap().interpret.frame_rate = Some(rate);
+            Ok(())
+        })
+        .unwrap();
+        newest(s)["changes"][0]["fields"].clone()
+    };
+    interpret(&mut s, FrameRate::new(50, 1));
+    s.execute("clip.modifyTimecode", json!({"item": media.0, "timecode": "01:00:00:00"})).unwrap();
+    assert_eq!(newest(&mut s)["changes"][0]["fields"]["startTimecode"], json!([null, "01:00:00:00"]));
+    let slower = interpret(&mut s, FrameRate::FPS_25);
+    assert!(slower.as_object().is_some_and(|fields| !fields.is_empty() && !fields.contains_key("startTimecode")), "{slower}");
+}
+
+/// A file that changed on disk brings back its own timecode. The step before that didn't do it.
+#[test]
+fn a_timecode_read_again_from_the_file_is_no_edit() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("take.wav");
+    let write = |seconds: usize| std::fs::write(&path, crate::voiceover::write_wav_f32(&vec![0.1; 48_000 * seconds], 48_000)).unwrap();
+    write(1);
+    let mut s = Session::default();
+    let imported = s.execute("file.import", json!({"paths": [path]})).unwrap();
+    let item = ItemId(imported["items"][0].as_u64().unwrap());
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:00:00:00"})).unwrap();
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "tapeName": "A001"})).unwrap();
+    let before = newest(&mut s);
+    // the first look only remembers the file
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    write(2);
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap(), json!({"refreshed": [item.0]}));
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, None, "the file's own");
+    assert_eq!(newest(&mut s), before);
 }
 
 /// One new value on a long curve is listed without the keyframes that stayed.
