@@ -1262,7 +1262,8 @@ impl Worker {
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
-        meta.project_file = s.path_target.as_deref().and_then(Path::to_str).map(str::to_string);
+        // (a name that isn't UTF-8 is stored lossily: recovery then asks for Save As instead of trusting the link)
+        meta.project_file = s.path_target.as_ref().map(|p| p.to_string_lossy().into_owned());
         let start = Instant::now();
         let mut serialize_ms = 0.0;
         let r = (|| -> io::Result<usize> {
