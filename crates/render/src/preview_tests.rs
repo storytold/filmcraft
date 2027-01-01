@@ -321,3 +321,24 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
 }
+
+#[test]
+fn a_layer_showing_other_frames_depends_on_the_clips_at_those_frames() {
+    for id in ["posterize_time", "echo", "invert"] {
+        let (mut p, matte, ocean, seq) = setup();
+        let before = place(&mut p, seq, 0, ocean, 0, 48);
+        place(&mut p, seq, 0, matte, 48, 48);
+        let r = FrameRate::FPS_24;
+        let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) }, None);
+        let adj = place(&mut p, seq, 1, a, 0, 96);
+        let above = place(&mut p, seq, 2, ocean, 0, 48);
+        let plain = by_frame(&video_segments(&p, seq), 60);
+        add_fx(&mut p, seq, adj, id);
+        let first = by_frame(&video_segments(&p, seq), 60);
+        assert_ne!(first, plain);
+        add_fx(&mut p, seq, above, "invert");
+        assert_eq!(by_frame(&video_segments(&p, seq), 60), first, "{id}: an earlier clip above the layer doesn't show");
+        add_fx(&mut p, seq, before, "invert");
+        assert_eq!(by_frame(&video_segments(&p, seq), 60) != first, id != "invert", "{id}: an earlier clip under the layer");
+    }
+}

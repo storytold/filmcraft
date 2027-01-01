@@ -405,6 +405,7 @@ fn media_time_counts_frames_at_the_source_rate() {
         layer_size: (320, 180),
         layer_to_output: Affine::IDENTITY,
         tc: "",
+        below: None,
     };
     assert_eq!(env.media_time(TimeDisplay::Frames).as_deref(), Some("30"));
     assert_eq!(env.media_time(TimeDisplay::Feet35).as_deref(), Some("1+14"));
@@ -645,4 +646,97 @@ fn an_adjustment_layer_that_does_nothing_is_not_a_step() {
         let d = max_diff(&crate::plan::execute_cpu(&plan), &render(&s));
         assert!(d < 1e-4, "{what}: plan vs CPU renderer max diff {d}");
     }
+}
+
+/// A moving picture on V1 under an adjustment layer on V2.
+fn moving() -> (Scene, ClipId, ClipId) {
+    let mut s = scene(3);
+    let ocean = media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 320, 180, R, Tick(10 * TICKS_PER_SECOND)));
+    let under = place(&mut s.p, s.seq, 0, ocean);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    (s, under, adj)
+}
+
+fn shot(s: &Scene, frame: i64) -> Image {
+    render_sequence(&s.p, s.seq, R.tick_of(frame), RenderOptions { scale: 0.25, ..Default::default() }, &s.map)
+}
+
+/// Echo of two earlier pictures, six frames apart, averaged.
+fn set_echo(s: &mut Scene, c: ClipId) {
+    set(s, c, "echo", "time", ParamValue::Float(-0.25));
+    set(s, c, "echo", "count", ParamValue::Float(2.0));
+    set(s, c, "echo", "operator", ParamValue::Choice(6));
+}
+
+#[test]
+fn posterize_time_holds_the_tracks_below() {
+    let (mut s, _, adj) = moving();
+    let plain: Vec<Image> = (0..6).map(|f| shot(&s, f)).collect();
+    assert!(max_diff(&plain[0], &plain[1]) > 1e-4, "the picture moves");
+    fx(&mut s, adj, "posterize_time");
+    for f in 0..6 {
+        // 12 pictures a second in a 24 fps sequence
+        assert!(max_diff(&shot(&s, f), &plain[(f / 2 * 2) as usize]) < 1e-6, "frame {f}");
+    }
+}
+
+#[test]
+fn echo_over_a_clip_is_the_echo_of_the_clip() {
+    let (mut s, _, adj) = moving();
+    let plain = shot(&s, 20);
+    fx(&mut s, adj, "echo");
+    set_echo(&mut s, adj);
+    let layer = shot(&s, 20);
+    assert!(max_diff(&layer, &plain) > 1e-3, "earlier pictures show");
+    let (mut s, under, _) = moving();
+    fx(&mut s, under, "echo");
+    set_echo(&mut s, under);
+    assert!(max_diff(&layer, &shot(&s, 20)) < 1e-4);
+}
+
+#[test]
+fn a_held_picture_has_the_layers_earlier_effects_and_reaches_across_a_cut() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    let blue = matte(&mut s.p, &mut s.map, [0.0, 0.0, 1.0, 1.0]);
+    let a = place(&mut s.p, s.seq, 0, red);
+    let b = place(&mut s.p, s.seq, 0, blue);
+    clip(&mut s, a).duration = R.tick_of(10);
+    let second = clip(&mut s, b);
+    second.start = R.tick_of(10);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    fx(&mut s, adj, "invert");
+    fx(&mut s, adj, "posterize_time");
+    set(&mut s, adj, "posterize_time", "rate", ParamValue::Float(2.0));
+    // frames 0..12 hold frame 0, which is before the cut at 10
+    assert!(near(shot(&s, 11).get(20, 20), [0.0, 1.0, 1.0], 1e-4), "{:?}", shot(&s, 11).get(20, 20));
+    assert!(near(shot(&s, 12).get(20, 20), [1.0, 1.0, 0.0], 1e-4), "{:?}", shot(&s, 12).get(20, 20));
+}
+
+#[test]
+fn stacked_layers_each_read_the_result_of_the_ones_below() {
+    let (mut s, _, adj) = moving();
+    fx(&mut s, adj, "posterize_time");
+    let held: Vec<Image> = [20, 14, 8].iter().map(|f| shot(&s, *f)).collect();
+    let top = adjustment(&mut s.p, s.seq, 2);
+    fx(&mut s, top, "echo");
+    set_echo(&mut s, top);
+    let (even, odd) = (shot(&s, 20), shot(&s, 21));
+    assert!(max_diff(&even, &held[0]) > 1e-3);
+    assert!(max_diff(&even, &odd) < 1e-6, "every echo is of a held picture");
+}
+
+#[test]
+fn a_nested_layer_holds_the_same_pictures_and_the_gpu_plan_agrees() {
+    let (mut s, _, adj) = moving();
+    let plain = shot(&s, 3);
+    fx(&mut s, adj, "posterize_time");
+    let inner = shot(&s, 3);
+    assert!(max_diff(&inner, &plain) > 1e-4, "an earlier picture is held");
+    let plan = plan::plan_frame(&s.p, s.seq, R.tick_of(3), RenderOptions { scale: 0.25, ..Default::default() }, plan::DeviceCaps::ALL, &s.map);
+    assert!(max_diff(&plan::execute_cpu(&plan), &inner) < 1e-4);
+    let inside = s.seq;
+    s.seq = s.p.new_sequence("outer", SequenceSettings { width: 320, height: 180, frame_rate: R, ..Default::default() }, 1, 0, None);
+    place(&mut s.p, s.seq, 0, inside);
+    assert!(max_diff(&shot(&s, 3), &inner) < 1e-4);
 }
