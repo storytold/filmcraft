@@ -14,8 +14,8 @@
 //! edit of one of them (what Add Edit leaves behind, and continuing it in media time), the limit
 //! extends across it, so a razor through a clip does not shrink the room of its transition. It does
 //! not extend where one piece cannot play what the other did: remixed audio, graphics or effects
-//! timed from the clip's start, or pieces muted differently. A transition that already reaches over
-//! such a cut of its incoming clip stays where it is.
+//! timed from the clip's start, or pieces that look or sound different. That limits dragging and
+//! resizing only: a change to how a piece looks does not move a transition already over such a cut.
 
 use filmcraft_project::{Sequence, Track, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;
@@ -68,7 +68,7 @@ pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
         return Some((span.start, cut, span.end()));
     }
     match (tr.from, tr.to) {
-        (Some(_), Some(_)) => crate::clips_span(track, tr, crate::continuous),
+        (Some(_), Some(_)) => crate::clips_span(track, tr, crate::continuous, crate::continuous),
         (None, Some(id)) => track.item(id).map(|t| (t.start, t.start, t.end())),
         (Some(id), None) => track.item(id).map(|f| (f.start, f.end(), f.end())),
         (None, None) => None,

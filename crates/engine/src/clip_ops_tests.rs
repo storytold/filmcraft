@@ -1929,6 +1929,31 @@ fn add_frame_hold_in_the_first_half_of_a_dissolve_does_not_freeze_the_picture_be
     assert!(q.video_tracks[0].transitions.is_empty(), "the outgoing side of the dissolve would play the held frame before the playhead");
 }
 
+#[test]
+fn add_frame_hold_in_the_second_half_of_a_dissolve_does_not_move_it() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Hold dissolve", "video": 1, "audio": 0})).unwrap();
+    let rate = s.sequence_rate();
+    let dur = rate.tick_of(60);
+    let mut place = |color: &str, time: Tick| {
+        let matte = s.execute("file.newColorMatte", json!({"color": color, "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": time.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let a = place("#00aa00", Tick::ZERO);
+    let b = place("#aa0000", dur);
+    s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
+    let spans = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect::<Vec<_>>();
+    let before = spans(&s);
+    assert_eq!(before.len(), 1);
+    s.execute("playhead.set", json!({"time": rate.tick_of(66).0})).unwrap();
+    select(&mut s, &[b]);
+    s.execute("clip.frameHold", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), 3);
+    assert_eq!(spans(&s), before);
+}
+
 /// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a
 /// regular trim opening a gap, an insert on the cut. Ripple trims keep the cut, so the crossfade
 /// stays on it, and so does a razor through the outgoing clip: it opens no gap and the right piece

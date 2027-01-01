@@ -211,9 +211,11 @@ pub fn track_range_empty(track: &Track, range: TimeRange) -> bool {
 
 /// Drop transitions whose clips no longer exist or are no longer adjacent to them (a transition
 /// between two clips must sit on their cut: the outgoing clip's end = the incoming clip's start).
-/// A one-sided fade needs only its clip. A transition that stays is also fitted into the extent of
-/// its clips and their through edits ([`clips_span`], [`keep_within_clips`]): an edit that moved or
-/// removed the clips around its cut (a ripple delete, say) may leave it reaching past them.
+/// A one-sided fade needs only its clip. A transition that stays is also fitted into the extent
+/// around its cut ([`clips_span`], [`keep_within_clips`]): an edit that moved or removed the clips
+/// there (a ripple delete, say) may leave it reaching past them. The outgoing side reaches across
+/// the pieces that carry its media on ([`same_media`]), the incoming side across every clip that
+/// [`touches`] the one before, so a change to how a piece looks never moves a transition.
 /// `Session::edit` runs this on every sequence an edit changed, so commands need not call it
 /// themselves.
 pub fn remove_orphan_transitions(track: &mut Track) {
@@ -223,7 +225,7 @@ pub fn remove_orphan_transitions(track: &mut Track) {
         (Some(c), None) | (None, Some(c)) => ids.contains_key(&c),
         (None, None) => false,
     });
-    let mut spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, through::is_through_edit)).collect();
+    let mut spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, same_media, touches)).collect();
     spans.reverse();
     track.transitions.retain_mut(|tr| {
         let span = spans.pop().flatten();
@@ -250,7 +252,8 @@ fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
 
 /// Keep transitions on their edit points after an edit moved cuts (ripple trim, roll, slide, ripple
 /// speed change). Fades on resized clips are placed on the new edge. Other transitions shift
-/// with their anchor, and a transition between two clips also stays within them ([`keep_within_clips`]).
+/// with their anchor, and a transition between two clips also stays within the media on each side
+/// of its cut ([`same_media`], [`keep_within_clips`]).
 fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     let frame = after.settings.frame_rate.frame_duration();
     for track in after.all_tracks_mut() {
@@ -269,7 +272,7 @@ fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
                     (Some(a), Some(b)) => b - a,
                     _ => Tick::ZERO,
                 };
-                (d, clips_span(track, tr, through::is_through_edit), None)
+                (d, clips_span(track, tr, same_media, same_media), None)
             })
             .collect();
         for (tr, (d, within, fade_edge)) in track.transitions.iter_mut().zip(shifts) {
@@ -331,21 +334,50 @@ fn continuous(a: &TrackItem, b: &TrackItem) -> bool {
         && (a.frame_hold.is_none() || a.effect_time_at(b.start).0.abs_diff(b.effect_time_at(b.start).0) <= through::MEDIA_SLACK)
 }
 
-/// Extent of both sides of a cut, including the neighbours `joins` accepts (#6933). Resizing a
-/// transition passes [`continuous`]. Fitting one after an edit passes
-/// [`through::is_through_edit`]: a transition already over a razored incoming clip plays that
-/// clip's left piece past its end, so it must not move even where the right piece could not
-/// stand in. Basing the limits on the current duration would lose room each time the user
-/// shortens it.
-fn clips_span(track: &Track, tr: &Transition, joins: fn(&TrackItem, &TrackItem) -> bool) -> Option<(Tick, Tick, Tick)> {
+/// Whether `b` starts where `a` ends.
+fn touches(a: &TrackItem, b: &TrackItem) -> bool {
+    a.end() == b.start
+}
+
+/// Whether `b` starts where `a` ends and carries its media on: same source, speed and direction,
+/// with source times that continue, or the same held frame. How each piece looks (effects, gain,
+/// enabled state, camera angle, a frame hold) does not count.
+fn same_media(a: &TrackItem, b: &TrackItem) -> bool {
+    // splitting a still (a hold with Hold Filters on) gives both pieces the same In point
+    let still = |it: &TrackItem| it.hold_filters && it.frame_hold.is_some();
+    let (end, start) = if a.reverse { (b.source_out(), a.source_in) } else { (a.source_out(), b.source_in) };
+    touches(a, b)
+        && a.item == b.item
+        && a.speed == b.speed
+        && a.reverse == b.reverse
+        && (end.0.abs_diff(start.0) <= through::MEDIA_SLACK
+            || (a.frame_hold.is_some() && a.frame_hold == b.frame_hold)
+            || ((still(a) || still(b)) && a.source_in == b.source_in))
+}
+
+/// Extent of both sides of a cut (#6933): the outgoing clip with the neighbours before it that
+/// `before` accepts, the incoming clip with those after it that `after` accepts.
+///
+/// Resizing a transition passes [`continuous`] for both. Fitting one after an edit must not move
+/// it because a piece merely looks different, so it passes [`same_media`]. The cleanup after every
+/// edit ([`remove_orphan_transitions`]) takes any clip that [`touches`] on the incoming side: a
+/// transition over a razored incoming clip plays that clip's left piece past its end, whatever
+/// follows. Basing the limits on the current duration would lose room each time the user shortens
+/// it.
+fn clips_span(
+    track: &Track,
+    tr: &Transition,
+    before: fn(&TrackItem, &TrackItem) -> bool,
+    after: fn(&TrackItem, &TrackItem) -> bool,
+) -> Option<(Tick, Tick, Tick)> {
     let (from, to) = (tr.from?, tr.to?);
     let mut left = track.items.iter().position(|it| it.id == from)?;
     let mut right = track.items.iter().position(|it| it.id == to)?;
     let cut = track.items[right].start;
-    while left > 0 && joins(&track.items[left - 1], &track.items[left]) {
+    while left > 0 && before(&track.items[left - 1], &track.items[left]) {
         left -= 1;
     }
-    while right + 1 < track.items.len() && joins(&track.items[right], &track.items[right + 1]) {
+    while right + 1 < track.items.len() && after(&track.items[right], &track.items[right + 1]) {
         right += 1;
     }
     let (lo, hi) = (track.items[left].start, track.items[right].end());
@@ -409,9 +441,10 @@ fn fades_follow_edges(track: &mut Track, clip: ClipId) {
 
 /// Keep each transition between two clips within them ([`keep_within_clips`]) after a regular trim
 /// or a non-ripple speed change made a clip shorter. Every transition of the track is checked: a
-/// shorter clip can also end the through edits that a transition beside it reached across.
+/// shorter clip can also end the run of media ([`same_media`]) that a transition beside it reached
+/// across.
 fn transitions_stay_within_clips(track: &mut Track, frame: Tick) {
-    let spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, through::is_through_edit)).collect();
+    let spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, same_media, same_media)).collect();
     for (tr, span) in track.transitions.iter_mut().zip(spans) {
         if let Some(span) = span {
             keep_within_clips(tr, span, frame);

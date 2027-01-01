@@ -371,6 +371,69 @@ fn split_items_drops_a_dissolve_that_starts_before_the_cut() {
 }
 
 #[test]
+fn a_change_of_look_does_not_move_a_razored_dissolve() {
+    // a 0..60 and b 60..120 with a dissolve over 48..72: razor a clip, then change one of its pieces
+    for (cut, changed) in [(54, 0), (54, 1), (66, 1), (66, 2)] {
+        let mut fx = Fx::new();
+        let track = fx.v(0);
+        let a = fx.put(track, 0, 60, 0);
+        let b = fx.put(track, 60, 60, 0);
+        let c = fx.put(track, 120, 60, 0);
+        let dissolve = Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(48),
+            duration: f(24),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+        let mut next = fx.next + 1;
+        razor_items(&mut fx.seq, &[if cut < 60 { a } else { b }], f(cut), &mut Fx::ctx(&mut next));
+        let t = fx.seq.track_mut(track).unwrap();
+        let piece = &mut t.items[changed];
+        piece.effects.push(filmcraft_project::find_effect("opacity").unwrap().instance());
+        piece.gain_db = -6.0;
+        piece.enabled = false;
+        piece.frame_hold = Some(piece.source_in);
+        remove_orphan_transitions(t);
+        let span = |t: &Track| t.transitions.iter().map(|x| (x.start, x.duration)).collect::<Vec<_>>();
+        assert_eq!(span(t), [(f(48), f(24))], "razor at {cut}, piece {changed}");
+        // trims elsewhere on the track fit every transition again
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut Fx::ctx(&mut next)).unwrap();
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Regular, -f(2), &mut Fx::ctx(&mut next)).unwrap();
+        assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "after trims: razor at {cut}, piece {changed}");
+    }
+}
+
+#[test]
+fn a_ripple_trim_of_the_incoming_clip_fits_its_dissolve_before_another_shot() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    let other = fx.put(track, 120, 60, 0);
+    fx.seq.find_item_mut(other).unwrap().1.item = ItemId(99);
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+    let mut next = fx.next + 1;
+    trim(&mut fx.seq, b, Edge::Out, TrimMode::Ripple, -f(54), &mut Fx::ctx(&mut next)).unwrap();
+    let t = fx.seq.track(track).unwrap();
+    assert!(t.transitions[0].end() <= t.item(b).unwrap().end(), "the dissolve reaches into the next shot");
+}
+
+#[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
