@@ -71,10 +71,14 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
         let content = RowContent::Group { effect: idx };
         b.infos.push(
-            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
-                .selected(selected)
-                .separator_above(separator)
-                .automation_key(format!("effectControls.effect.{}", e.effect)),
+            PropertyRowInfo::new(
+                row_key(clip, &content),
+                RowKind::group(open, Some(e.enabled), None, true),
+                crate::i18n::display_name(def.name, app.session.prefs.general.show_english_labels).into_owned(),
+            )
+            .selected(selected)
+            .separator_above(separator)
+            .automation_key(format!("effectControls.effect.{}", e.effect)),
         );
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
@@ -218,7 +222,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
-    Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
+    Menu::context(crate::i18n::display_name(def.name, app.session.prefs.general.show_english_labels).into_owned(), &out.items.response).show(ui, |ui, _| {
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.

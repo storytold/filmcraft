@@ -112,6 +112,49 @@ fn native_menu_gate_follows_text_focus() {
 }
 
 #[test]
+fn bilingual_labels_follow_the_preference_on_the_live_menu_and_dock() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang};
+    let mut d = Driver::new();
+    let german = code_lang("de").unwrap();
+    let set = |d: &mut Driver, key: &str, value: Value| {
+        d.exec("prefs.set", json!({"key": key, "value": value}));
+        d.frames(3);
+    };
+    let check = |d: &mut Driver, file: &str, panel: &str| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        let item = menus.as_array().unwrap().iter().find(|m| m["id"] == "file.mediaProperties").unwrap();
+        assert_eq!(item["path"][0], file);
+        let tree = d.ok("ui.accessTree", json!({}));
+        assert!(tree["nodes"].as_array().unwrap().iter().any(|n| n["name"] == panel), "missing panel {panel}");
+    };
+    let file = I18N.t(german, "File");
+    let panel = I18N.t(german, "Effect Controls");
+    assert_ne!(file, "File");
+    assert_ne!(panel, "Effect Controls");
+    set(&mut d, "general.interfaceLanguage", json!("de"));
+    check(&mut d, file, panel);
+    set(&mut d, "general.showEnglishLabels", json!(true));
+    check(&mut d, &format!("{file} (File)"), &format!("{panel} (Effect Controls)"));
+    let menus = d.ok("ui.menu.list", json!({}));
+    // Learning's command is in the keyboard table, Editing's in the menu table
+    for (id, name) in [("window.workspace.editing", "Editing"), ("window.workspace.learning", "Learning"), ("edit.label.violet", "Violet")] {
+        let item = menus.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(item["label"], format!("{} ({name})", I18N.t(german, name)));
+    }
+    d.exec("sequence.close", json!({}));
+    d.frames(3);
+    let tree = d.ok("ui.accessTree", json!({}));
+    let empty = "Timeline: (no sequences)";
+    let expected = format!("{} ({empty})", I18N.t(german, empty));
+    assert!(tree["nodes"].as_array().unwrap().iter().any(|n| n["name"] == expected), "missing {expected}");
+    set(&mut d, "general.interfaceLanguage", json!("en"));
+    check(&mut d, "File", "Effect Controls");
+    set(&mut d, "general.showEnglishLabels", json!(false));
+    set(&mut d, "general.interfaceLanguage", json!("de"));
+    check(&mut d, file, panel);
+}
+
+#[test]
 fn menu_items_toggles_and_help() {
     let mut d = Driver::new();
     let menus = d.ok("ui.menu.list", json!({}));

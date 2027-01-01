@@ -68,8 +68,8 @@ pub fn shipped() -> Vec<MenuEntry> {
     })
 }
 
-fn translate(text: &str) -> String {
-    crate::i18n::I18N.t(crate::i18n::lang(), text).to_string()
+fn translate(app: &FilmcraftApp, text: &str) -> String {
+    crate::i18n::display_name(text, app.session.prefs.general.show_english_labels).into_owned()
 }
 
 /// The rows of every menu but the language and appearance submenus.
@@ -96,17 +96,15 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
             // a name the user typed is shown as typed, a name FilmCraft ships is translated
             Some(l) => {
                 let name = prefs.labels.name(l);
-                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
-                    &prefs.labels,
-                    l,
-                    None,
-                ))
+                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l, prefs.general.show_english_labels))
+                    .english(name)
+                    .swatch(crate::panels::labels::rgba(&prefs.labels, l, None))
             }
             // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
             None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
-                Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
+                Row::new(c.menu, c.id, translate(app, "Unlink")).english("Unlink")
             }
-            None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
+            None => Row::new(c.menu, c.id, translate(app, c.label)).english(c.label),
         };
         rows.push(hint(row));
     }
@@ -114,7 +112,7 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         if c.menu.is_empty() || own(c.menu, c.id) {
             continue;
         }
-        rows.push(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label)));
+        rows.push(hint(Row::new(c.menu, c.id, translate(app, c.label)).english(c.label)));
     }
     // File ▸ Open Recent after Open Project…: the recent projects, newest first, then Clear
     // Recent Files, which is always there so the submenu exists before the first save.
@@ -123,14 +121,14 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         let recent = &prefs.general.recent_projects;
         let mut sub: Vec<Row> =
             recent.iter().enumerate().map(|(i, p)| Row::new(&path, format!("file.openRecent.{i}").as_str(), menus::recent_name(p))).collect();
-        sub.push(Row::new(&path, "file.clearRecent", translate("Clear Recent Files")).english("Clear Recent Files"));
+        sub.push(Row::new(&path, "file.clearRecent", translate(app, "Clear Recent Files")).english("Clear Recent Files"));
         rows.splice(at + 1..at + 1, sub);
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
     // plain commands whose check state is the command's (`menus::state_of`: open or not).
     for p in PanelKind::ALL {
         let label = menus::panel_menu_label(p);
-        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
+        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(app, label)).english(label));
     }
     // Window ▸ Workspaces: every workspace, then the layout commands the command table gave.
     let workspaces = crate::panels::workspaces::workspace_rows(app);
@@ -188,14 +186,14 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     }
     // The menu and submenu titles come from the rows' English paths; each shows in the interface language and keeps
     // its English name.
-    fn translate_titles(nodes: &mut [Node]) {
+    fn translate_titles(app: &FilmcraftApp, nodes: &mut [Node]) {
         for node in nodes {
             if let Node::Submenu { label, english, children, .. } = node {
                 if english.is_none() {
                     *english = Some(label.clone());
-                    *label = translate(label);
+                    *label = translate(app, label);
                 }
-                translate_titles(children);
+                translate_titles(app, children);
             }
         }
     }
@@ -203,11 +201,11 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     for menu in &mut bar.menus {
         if menu.english.is_none() {
             menu.english = Some(menu.title.clone());
-            menu.title = translate(&menu.title);
+            menu.title = translate(app, &menu.title);
         }
         menu.key = Some(format!("menu.{}", menu.english.as_deref().unwrap_or(&menu.title)));
         key_rows(&mut menu.children);
-        translate_titles(&mut menu.children);
+        translate_titles(app, &mut menu.children);
     }
     bar
 }
@@ -225,7 +223,7 @@ fn theme_menu(app: &FilmcraftApp, labels: &ThemeLabels) -> Node {
             let theme = crate::appearance::theme_for(saved);
             if theme.1 == mode {
                 let checked = shown.as_ref() == Some(&theme);
-                rows.push(radio(ThemeChoice::theme(theme.0, dark), &translate(name), checked));
+                rows.push(radio(ThemeChoice::theme(theme.0, dark), &translate(app, name), checked));
             }
         }
     }
@@ -273,7 +271,7 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let revision = app.menu_bar.revision();
         let bar = &app.menu_bar;
         let clashes = native.sync_with(&(revision.source, revision.count, generation), || {
-            let label = |english: &'static str| translate(english);
+            let label = |english: &'static str| crate::i18n::display_name(english, app.session.prefs.general.show_english_labels).into_owned();
             mac_layout(&native_quit(bar), &LayoutOptions::new("FilmCraft").label(&label))
         });
         for clash in clashes {
