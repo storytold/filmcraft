@@ -132,18 +132,47 @@ pub fn native_instance() -> wgpu::Instance {
 
 /// The adapter to render off screen with (the export renderer and the GPU tests), chosen as for
 /// the app's window: the high-performance GPU (`WGPU_POWER_PREF` overrides it), among the backends
-/// `WGPU_BACKEND` names when `instance` has any of them, and never one [`choose`] avoids because
-/// its driver crashes. With no preference the first adapter listed can be an integrated GPU whose
+/// `WGPU_BACKEND` names when `instance` has any of them, and never one whose driver crashes as the
+/// device is created. With no preference the first adapter listed can be an integrated GPU whose
 /// read-back memory is uncached.
 pub fn pick_off_screen(instance: &wgpu::Instance) -> Result<Adapter, String> {
-    let power = PowerPreference::from_env().unwrap_or(PowerPreference::HighPerformance);
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
-    if let Some(named) = wgpu::Backends::from_env()
-        && adapters.iter().any(|a| named.contains(a.get_info().backend.into()))
-    {
-        adapters.retain(|a| named.contains(a.get_info().backend.into()));
+    pick(&off_screen_adapters(instance), None, off_screen_power())
+}
+
+/// The power preference to render off screen with: the high-performance GPU unless
+/// `WGPU_POWER_PREF` says otherwise.
+pub(crate) fn off_screen_power() -> PowerPreference {
+    PowerPreference::from_env().unwrap_or(PowerPreference::HighPerformance)
+}
+
+/// The adapters [`pick_off_screen`] chooses from.
+pub(crate) fn off_screen_adapters(instance: &wgpu::Instance) -> Vec<Adapter> {
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, None)).collect();
+    let kept = off_screen_candidates(&candidates, wgpu::Backends::from_env(), cfg!(windows));
+    adapters.into_iter().enumerate().filter(|(index, _)| kept.contains(index)).map(|(_, adapter)| adapter).collect()
+}
+
+/// The indices of the candidates to render off screen with: on Windows none whose driver crashes
+/// ([`crashes_on_windows`]), and of the rest those of the `named` backends, or all when it has none
+/// of them. The crashing ones go first, so that another GPU or backend is used in their place.
+fn off_screen_candidates(candidates: &[Candidate], named: Option<wgpu::Backends>, windows: bool) -> Vec<usize> {
+    let mut kept: Vec<(usize, &Candidate)> = candidates.iter().enumerate().collect();
+    if windows {
+        kept.retain(|(_, c)| {
+            let crashes = crashes_on_windows(c);
+            if crashes {
+                log::warn!("not using {c}: its driver crashes when the device is created (#512)");
+            }
+            !crashes
+        });
     }
-    pick(&adapters, None, power)
+    if let Some(named) = named
+        && kept.iter().any(|(_, c)| named.contains(c.backend.into()))
+    {
+        kept.retain(|(_, c)| named.contains(c.backend.into()));
+    }
+    kept.into_iter().map(|(index, _)| index).collect()
 }
 
 /// [`native_instance`]'s descriptor. wgpu's environment variables apply to its flags and backend
@@ -190,14 +219,16 @@ pub fn intel_gen9_to_gen11(device: u32) -> bool {
     matches!(device >> 8, 0x19 | 0x1a | 0x31 | 0x3e | 0x45 | 0x4e | 0x59 | 0x5a | 0x87 | 0x8a | 0x9b) || device == 0x0a84
 }
 
+/// Whether `c` is the Vulkan entry of an Intel Gen 9 to Gen 11 integrated GPU, whose driver dies on
+/// Windows ([`intel_gen9_to_gen11`]). On Linux the same entry is Mesa's driver, which works.
+fn crashes_on_windows(c: &Candidate) -> bool {
+    c.backend == Backend::Vulkan && c.device_type == DeviceType::IntegratedGpu && c.vendor == INTEL && intel_gen9_to_gen11(c.device)
+}
+
 /// For an Intel Gen 9 to Gen 11 integrated GPU wgpu would draw with through Vulkan, the index of
 /// the same GPU's usable DirectX 12 entry, if there is one.
 fn dx12_instead(candidates: &[Candidate], preferred: &Candidate) -> Option<usize> {
-    let crashes = preferred.backend == Backend::Vulkan
-        && preferred.device_type == DeviceType::IntegratedGpu
-        && preferred.vendor == INTEL
-        && intel_gen9_to_gen11(preferred.device);
-    if !crashes {
+    if !crashes_on_windows(preferred) {
         return None;
     }
     candidates.iter().position(|c| c.usable && c.backend == Backend::Dx12 && c.vendor == INTEL && c.device == preferred.device)
@@ -409,6 +440,27 @@ mod tests {
         laptop.insert(1, gpu("NVIDIA GeForce MX250", Vulkan, DiscreteGpu, 0x10de, 0x1d13, "0000:01:00.0", "NVIDIA", "", 70));
         assert_eq!(choose(&laptop, HighPerformance), Some(1));
         assert_eq!(choose(&laptop, LowPower), Some(2));
+    }
+
+    #[test]
+    fn off_screen_the_crashing_driver_is_left_out_on_windows_only() {
+        use wgpu::Backends;
+        // the Intel GPU through Vulkan (0) and DirectX 12 (2), an NVIDIA one through Vulkan (1)
+        let mut laptop = uhd_630();
+        laptop.insert(1, gpu("NVIDIA GeForce MX250", Vulkan, DiscreteGpu, 0x10de, 0x1d13, "0000:01:00.0", "NVIDIA", "", 70));
+        assert_eq!(off_screen_candidates(&laptop, None, true), [1, 2, 3]);
+        // `WGPU_BACKEND=vulkan` takes the other Vulkan GPU, whatever the power preference
+        assert_eq!(off_screen_candidates(&laptop, Some(Backends::VULKAN), true), [1]);
+        // and without one, the backends that work
+        assert_eq!(off_screen_candidates(&uhd_630(), Some(Backends::VULKAN), true), [1, 2]);
+        // the crashing entry alone: none is left, and the caller renders on the CPU
+        let vulkan_only: Vec<Candidate> = uhd_630().into_iter().take(1).collect();
+        assert!(off_screen_candidates(&vulkan_only, None, true).is_empty());
+        // elsewhere the driver is another one
+        assert_eq!(off_screen_candidates(&laptop, None, false), [0, 1, 2, 3]);
+        assert_eq!(off_screen_candidates(&laptop, Some(Backends::VULKAN), false), [0, 1]);
+        // other GPUs stay
+        assert_eq!(off_screen_candidates(&g513qy(), None, true), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]

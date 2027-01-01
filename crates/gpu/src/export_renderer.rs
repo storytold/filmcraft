@@ -1084,16 +1084,10 @@ mod tests {
         let (scene_p, scene_seq, scene_m) = project(true);
         let scene_t = filmcraft_time::FrameRate::FPS_24.tick_of(10);
 
-        // Enumerate across the renderer's own backend set (`native_instance`), honoring
-        // `WGPU_BACKEND` and `WGPU_POWER_PREF` the same way `ExportRenderer::new` does.
+        // The adapters `ExportRenderer::new` chooses from, without those whose driver crashes.
         let instance = crate::adapter::native_instance();
-        let power = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
-        if let Some(named) = wgpu::Backends::from_env()
-            && adapters.iter().any(|a| named.contains(a.get_info().backend.into()))
-        {
-            adapters.retain(|a| named.contains(a.get_info().backend.into()));
-        }
+        let power = crate::adapter::off_screen_power();
+        let adapters = crate::adapter::off_screen_adapters(&instance);
         let mut backends: Vec<wgpu::Backend> = Vec::new();
         for adapter in &adapters {
             let backend = adapter.get_info().backend;
@@ -1112,16 +1106,6 @@ mod tests {
                 continue;
             }
             let info = adapter.get_info();
-            // Intel's Vulkan driver for Gen 9 to 11 dies as the device is created (#512). A
-            // group of Vulkan adapters alone gives `pick` no DirectX 12 entry to take instead.
-            if backend == wgpu::Backend::Vulkan
-                && info.device_type == wgpu::DeviceType::IntegratedGpu
-                && info.vendor == 0x8086
-                && crate::adapter::intel_gen9_to_gen11(info.device)
-            {
-                eprintln!("LUT precision: skipping {} (Vulkan), its driver crashes", info.name);
-                continue;
-            }
             let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else {
                 continue;
             };
