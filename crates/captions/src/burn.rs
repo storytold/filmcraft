@@ -294,23 +294,38 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
 ///
 /// Tracks showing a caption at the same time would draw it in the same place, one over the other. The bottom track's
 /// caption keeps its place. Each caption above it that would cover one already placed moves up, to just above that
-/// caption, so the picture stacks captions in the Timeline's track order. A caption with no room left above stays where
+/// caption, so the picture stacks captions in the Timeline's track order. A caption with no room left above (one styled
+/// at the top) moves down instead, to just below the captions it would cover; with no room either way it stays where
 /// its style puts it.
 pub fn sequence_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<Overlay> {
     // About 10 px at 1080 lines between stacked captions.
     let gap = (h / 108).max(1) as i32;
     let mut placed: Vec<Overlay> = Vec::new();
     for mut o in seq.caption_tracks.iter().rev().filter_map(|tr| track_overlay(tr, t, w, h)) {
-        while let Some(top) = placed.iter().filter(|p| p.intersects(&o)).map(|p| p.y).min() {
-            let y = top - gap - o.h as i32;
-            if y < 0 {
-                break;
-            }
-            o.y = y;
-        }
+        let styled = o.y;
+        o.y = free_y(&placed, &o, gap, h, true).or_else(|| free_y(&placed, &o, gap, h, false)).unwrap_or(styled);
         placed.push(o);
     }
     placed
+}
+
+/// Where `o` clears every caption in `placed`, moving from its own place up (`up`) or down past each one it covers,
+/// `gap` apart, without leaving the frame's `h` lines; None when it runs out of room first.
+fn free_y(placed: &[Overlay], o: &Overlay, gap: i32, h: usize, up: bool) -> Option<i32> {
+    let mut probe = o.clone();
+    loop {
+        let covered = placed.iter().filter(|p| p.intersects(&probe));
+        let next = if up {
+            covered.map(|p| p.y).min().map(|top| top - gap - probe.h as i32)
+        } else {
+            covered.map(|p| p.y + p.h as i32).max().map(|bottom| bottom + gap)
+        };
+        let Some(y) = next else { return Some(probe.y) };
+        if y < 0 || y + probe.h as i32 > h as i32 {
+            return None;
+        }
+        probe.y = y;
+    }
 }
 
 #[cfg(test)]
@@ -710,6 +725,32 @@ mod tests {
         assert_eq!((shown[0].x, shown[0].y), (alone.x, alone.y), "the bottom track's caption keeps its place");
         assert!(!shown[0].intersects(&shown[1]), "the captions cover each other: {:?} and {:?}", (shown[0].y, shown[0].h), (shown[1].y, shown[1].h));
         assert!(shown[1].y < shown[0].y && shown[1].y >= 0, "the upper track's caption sits above, inside the frame");
+    }
+
+    /// Top-anchored captions have no room above: they stack downward instead of covering each other, and all stay in
+    /// the frame.
+    #[test]
+    fn top_anchored_captions_of_three_tracks_stack_downward() {
+        let mut project = filmcraft_project::Project::new("p");
+        let id = project.new_sequence("s", filmcraft_project::SequenceSettings::default(), 1, 0, None);
+        let mut seq = project.sequence(id).unwrap().clone();
+        let style = CaptionStyle { anchor: filmcraft_project::CaptionAnchor::Top, size: 48.0, line_spacing: 1.25, margin: 0.08, ..Default::default() };
+        for id in 1..=3 {
+            let mut t = CaptionTrack::new(TrackId(id), format!("C{id}"), CaptionFormat::Subtitle);
+            t.style = style.clone();
+            t.captions.push(cap("A caption of two lines\nits second line"));
+            seq.caption_tracks.push(t);
+        }
+        let shown = sequence_overlays(&seq, Tick(5), 1920, 1080);
+        assert_eq!(shown.len(), 3);
+        for (i, a) in shown.iter().enumerate() {
+            assert!(a.y >= 0 && a.y as usize + a.h <= 1080, "caption {i} stays in the frame: {:?}", (a.y, a.h));
+            for b in &shown[i + 1..] {
+                assert!(!a.intersects(b), "captions cover each other: {:?} and {:?}", (a.y, a.h), (b.y, b.h));
+            }
+        }
+        let alone = track_overlay(&seq.caption_tracks[2], Tick(5), 1920, 1080).unwrap();
+        assert_eq!(shown[0].y, alone.y, "the bottom track's caption keeps its styled place");
     }
 
     #[test]
