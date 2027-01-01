@@ -68,6 +68,8 @@ enum ACodec {
 struct AudioState {
     dec: Option<AudioDecoder>,
     cache: HashMap<usize, Arc<Vec<Vec<f32>>>>,
+    /// Units that did not decode and are heard as a hole ([`crate::audio::leaves_a_hole`]).
+    holes: std::collections::HashSet<usize>,
     order: VecDeque<usize>,
     last: Option<usize>,
 }
@@ -641,7 +643,7 @@ impl MpegSource {
             lens,
             latm,
             byte_starts,
-            state: Mutex::new(AudioState { dec: None, cache: HashMap::new(), order: VecDeque::new(), last: None }),
+            state: Mutex::new(AudioState { dec: None, cache: HashMap::new(), holes: Default::default(), order: VecDeque::new(), last: None }),
         })
     }
 
@@ -696,8 +698,16 @@ impl MpegSource {
             _ => read(i)?,
         };
         let out = match dec.decode(&data) {
-            Ok(v) => v,
-            Err(_) => vec![vec![0.0; a.lens[i] as usize]; a.channels],
+            Ok(v) => {
+                st.holes.remove(&i);
+                v
+            }
+            Err(_) => {
+                if crate::audio::leaves_a_hole(i, a.starts.len(), &data) {
+                    st.holes.insert(i);
+                }
+                vec![vec![0.0; a.lens[i] as usize]; a.channels]
+            }
         };
         st.last = primed.then_some(i);
         let p = Arc::new(out);
@@ -867,11 +877,14 @@ impl MediaSource for MpegSource {
         let need = if exact { frames as i64 } else { (frames as f64 * ratio).ceil() as i64 + 2 };
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut silenced = false;
         // units overlapping [s0, s0 + need)
         let mut i = a.starts.partition_point(|&s| s <= s0).saturating_sub(1);
         while i < a.starts.len() && a.starts[i] < s0 + need {
             if a.starts[i] + a.lens[i] as i64 > s0 {
                 let pk = self.audio_unit(a, &mut st, i)?;
+                // a resampled window is a little longer than what was asked for
+                silenced |= st.holes.contains(&i) && a.starts[i] < s0 + need - if exact { 0 } else { 2 };
                 for (c, dst) in src.iter_mut().enumerate() {
                     let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                     for (k, v) in chan.iter().enumerate() {
@@ -885,6 +898,9 @@ impl MediaSource for MpegSource {
             i += 1;
         }
         drop(st);
+        if silenced {
+            crate::audio::note_silenced();
+        }
         let mut out = AudioBuffer::silence(sample_rate, ch, frames);
         if exact {
             for (c, s) in src.into_iter().enumerate() {
@@ -1181,6 +1197,21 @@ mod tests {
         }
         // the start of the frame is in the first transport packet of its unit
         check("ts", mux.out.into(), &frames[TARGET - 1][..64], MP3_REQUEST, |r| Box::new(MpegSource::open_reader("tone.ts", r).unwrap()));
+    }
+
+    /// Sound that does not decode is noted for a request that watches ([`filmcraft_media::stand_in`]).
+    #[test]
+    fn an_undecodable_unit_is_noted() {
+        use crate::audio_holes_tests::{check, damaged};
+        let frames = crate::audio_preroll_tests::mp3_frames();
+        check("ts", frames.len(), 1152, |bad| {
+            let mut mux = TsMux { out: Vec::new(), cc: Default::default() };
+            mux.psi(&[(0x03, 0x1100)]);
+            for (k, f) in damaged(&frames, bad, 4).iter().enumerate() {
+                mux.pes(0x1100, &pes(0xC0, Some(90_000 + 2160 * k as i64), f));
+            }
+            Box::new(MpegSource::open("tone.ts", mux.out.into()).unwrap())
+        });
     }
 
     #[test]

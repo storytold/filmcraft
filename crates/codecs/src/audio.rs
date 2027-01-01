@@ -742,6 +742,18 @@ pub(crate) fn cache_packet<P: PacketBytes>(packets: &mut HashMap<usize, Arc<P>>,
     }
 }
 
+/// Whether an undecodable packet `i` of `count` holding `data` leaves a hole in the sound. The first
+/// packet of a track is encoder priming or was cut from its stream, the last can be cut short where
+/// the recording stopped, and one without data never had any sound.
+pub(crate) fn leaves_a_hole(i: usize, count: usize, data: &[u8]) -> bool {
+    i > 0 && i.saturating_add(1) < count && !data.is_empty()
+}
+
+/// Note that a request is answered with silence for packets that do not decode.
+pub(crate) fn note_silenced() {
+    filmcraft_media::stand_in::note(|| "decode error: sound that does not decode was silenced".into());
+}
+
 struct RestorePending(bool);
 
 impl Drop for RestorePending {
