@@ -5,7 +5,10 @@ use crate::support;
 
 use filmcraft_interchange::{ExportOptions, Format, detect, import};
 use filmcraft_media::Generator;
-use filmcraft_project::{Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind, TransitionAlign};
+use filmcraft_project::{
+    AudioType, EssentialSound, FieldOptions, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TimeInterpolation, TrackKind,
+    TransitionAlign,
+};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use proptest::prelude::*;
 use support::*;
@@ -262,6 +265,44 @@ fn lossless_roundtrip_with_filmcraft_metadata() {
     assert!(t.contains("\"target_url\": \"../a.mov\""), "{t}");
     let (imp2, _) = import(&bytes, Format::Otio, Some("/m/otio")).unwrap();
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
+}
+
+/// Settings that change what a clip plays or shows, and that the file has no standard place for.
+#[test]
+fn a_clip_keeps_its_own_settings() {
+    let r = FrameRate::FPS_25;
+    let mut p = Project::new("P");
+    let m = media(&mut p, "/m/a.mov", true, true, r);
+    let s = sequence(&mut p, "S", r, false);
+    let v = clip(&mut p, s, TrackKind::Video, 0, m, 0..50, 0);
+    let a = clip(&mut p, s, TrackKind::Audio, 0, m, 0..50, 0);
+    clip(&mut p, s, TrackKind::Audio, 0, m, 50..100, 0);
+    let q = p.sequence_mut(s).unwrap();
+    let it = q.find_item_mut(v).unwrap().1;
+    it.speed = 0.5;
+    it.time_interpolation = TimeInterpolation::FrameBlending;
+    it.hold_filters = true;
+    it.field_options = Some(FieldOptions { reverse_field_dominance: true, ..Default::default() });
+    let it = q.find_item_mut(a).unwrap().1;
+    it.speed = 0.5;
+    it.source_channels = vec![1];
+    it.audio_stream = 2;
+    it.maintain_pitch = true;
+    it.essential = Some(EssentialSound::new(AudioType::Music));
+    let (imp, text, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    let settings = |p: &Project, s| {
+        let q = p.sequence(s).unwrap();
+        q.all_tracks()
+            .flat_map(|t| &t.items)
+            .map(|i| {
+                let sound = (i.source_channels.clone(), i.audio_stream, i.maintain_pitch, i.essential.clone());
+                (i.start, sound, i.time_interpolation, i.hold_filters, i.field_options)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(settings(&imp.project, only_seq(&imp)), settings(&p, s), "{text}");
+    // a clip at its defaults does not list them
+    assert_eq!((text.matches("\"source_channels\"").count(), text.matches("\"time_interpolation\"").count()), (1, 1), "{text}");
 }
 
 #[test]

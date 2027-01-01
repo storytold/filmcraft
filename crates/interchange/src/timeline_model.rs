@@ -254,8 +254,44 @@ fn to_track_item(item: &film::TrackItem) -> Result<shared::TrackItem, serde_json
         frame_hold: item.frame_hold,
         scale_to_frame: item.scale_to_frame,
         source_channels: item.source_channels.clone(),
-        ext: Some(serde_json::json!({"custom_label_color":item.custom_label_color}).to_string()),
+        ext: Some(clip_settings(item)?.to_string()),
     })
+}
+
+/// The clip settings the shared model has no field for. OTIO carries them in its FilmCraft metadata; those at
+/// their default are left out.
+fn clip_settings(item: &film::TrackItem) -> Result<serde_json::Value, serde_json::Error> {
+    let mut out = serde_json::json!({"custom_label_color": item.custom_label_color});
+    let mut keep = |name: &str, changed: bool, value: serde_json::Value| {
+        if changed {
+            out[name] = value;
+        }
+    };
+    keep("source_channels", !item.source_channels.is_empty(), serde_json::json!(item.source_channels));
+    keep("audio_stream", item.audio_stream != 0, serde_json::json!(item.audio_stream));
+    keep("maintain_pitch", item.maintain_pitch, serde_json::json!(true));
+    keep("hold_filters", item.hold_filters, serde_json::json!(true));
+    keep("time_interpolation", !item.time_interpolation.is_default(), serde_json::to_value(item.time_interpolation)?);
+    keep("field_options", item.field_options.is_some(), serde_json::to_value(item.field_options)?);
+    keep("essential", item.essential.is_some(), serde_json::to_value(&item.essential)?);
+    Ok(out)
+}
+
+/// Put the settings of [`clip_settings`] back. One that is missing or unreadable stays at its default.
+fn read_clip_settings(meta: &serde_json::Value, out: &mut film::TrackItem) {
+    fn read<T: serde::de::DeserializeOwned>(meta: &serde_json::Value, name: &str) -> Option<T> {
+        meta.get(name).and_then(|v| serde_json::from_value(v.clone()).ok())
+    }
+    out.custom_label_color = read(meta, "custom_label_color");
+    if let Some(channels) = read(meta, "source_channels") {
+        out.source_channels = channels;
+    }
+    out.audio_stream = read(meta, "audio_stream").unwrap_or_default();
+    out.maintain_pitch = read(meta, "maintain_pitch").unwrap_or_default();
+    out.hold_filters = read(meta, "hold_filters").unwrap_or_default();
+    out.time_interpolation = read(meta, "time_interpolation").unwrap_or_default();
+    out.field_options = read(meta, "field_options");
+    out.essential = read(meta, "essential");
 }
 fn to_transition(t: &film::Transition) -> Result<shared::Transition, serde_json::Error> {
     Ok(shared::Transition {
@@ -297,8 +333,9 @@ fn to_sequence(s: &film::Sequence) -> Result<shared::Sequence, serde_json::Error
 
 fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mut crate::common::Builder) -> Result<film::TrackItem, serde_json::Error> {
     let mut out = builder.clip(film::ItemId(item.item.0), kind, &item.name, item.start, item.duration, item.source_in);
+    out.source_channels = item.source_channels.clone();
     if let Some(meta) = legacy_or_ext(&item.ext) {
-        out.custom_label_color = meta.get("custom_label_color").and_then(|v| serde_json::from_value(v.clone()).ok());
+        read_clip_settings(&meta, &mut out);
     }
     out.id = film::ClipId(item.id.0);
     out.item = film::ItemId(item.item.0);
@@ -317,7 +354,6 @@ fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mu
     out.gain_db = item.gain_db;
     out.frame_hold = item.frame_hold;
     out.scale_to_frame = item.scale_to_frame;
-    out.source_channels = item.source_channels.clone();
     Ok(out)
 }
 fn from_transition(t: &shared::Transition) -> Result<film::Transition, serde_json::Error> {
