@@ -140,6 +140,35 @@ fn insert_ripples_sync_locked_tracks() {
 }
 
 #[test]
+fn dissolve_bounds_respect_effect_time_on_a_slipped_hold() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    fx.seq.find_item_mut(a).unwrap().1.frame_hold = Some(f(20));
+    let mut next = fx.next + 1;
+    let split = razor_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
+    let transition = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(56),
+        duration: f(8),
+        from: Some(split[0]),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    let span = |seq: &Sequence| transitions::bounds(seq.track(track).unwrap(), &transition).unwrap().0;
+    assert_eq!(span(&fx.seq), f(0));
+    assert_eq!(slip(&mut fx.seq, a, f(12), &mut Fx::ctx(&mut next)).unwrap(), f(12));
+    assert_eq!(span(&fx.seq), f(54), "the picture matches but filters animate at different times");
+    for id in [a, split[0]] {
+        fx.seq.find_item_mut(id).unwrap().1.hold_filters = true;
+    }
+    assert_eq!(span(&fx.seq), f(0), "holding the filters makes the effect times agree again");
+}
+
+#[test]
 fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
     for cut in [9, 11] {
         let mut fx = Fx::new();

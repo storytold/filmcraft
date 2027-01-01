@@ -264,7 +264,13 @@ fn clips_span(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
     // The mixer extends the endpoint's audio over the whole crossfade. Its mute
     // must agree with every piece it plays over, even with identical media timing.
     let muted = |it: &TrackItem| it.essential.as_ref().is_some_and(|sound| sound.mute);
-    let continuous = |a: &TrackItem, b: &TrackItem| muted(a) == muted(b) && through::is_through_edit(a, b);
+    let continuous = |a: &TrackItem, b: &TrackItem| {
+        // Matching holds are through edits even after a slip. Without Hold Filters
+        // the endpoint's animation must still meet its neighbour at the split.
+        muted(a) == muted(b)
+            && through::is_through_edit(a, b)
+            && (a.frame_hold.is_none() || a.effect_time_at(b.start).0.abs_diff(b.effect_time_at(b.start).0) <= through::MEDIA_SLACK)
+    };
     while left > 0 && continuous(&track.items[left - 1], &track.items[left]) {
         left -= 1;
     }
