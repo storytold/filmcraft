@@ -19,6 +19,7 @@
 //! `graphics.animation.builder.keyValue.<i>.addPoint`; mask path keys:
 //! `graphics.animation.builder.keyValue.<i>.closed`,
 //! `graphics.animation.builder.keyValue.<i>.vertex.<j>.x|.y|.remove` and
+//! `.vertex.<j>.in.x|.in.y|.out.x|.out.y` for Bézier tangents and
 //! `graphics.animation.builder.keyValue.<i>.addVertex`; `graphics.animation.builder.removeKey.<i>`,
 //! `graphics.animation.builder.addKey`,
 //! `graphics.animation.builder.addTrack`, `graphics.animation.builder.removeTrack.<i>`,
@@ -381,6 +382,8 @@ fn builder_value_field(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuild
             let mut remove_vertex = None;
             for (at, vertex) in vertices.iter_mut().enumerate() {
                 let (mut x, mut y) = (vertex.p[0], vertex.p[1]);
+                let [mut in_x, mut in_y] = vertex.t_in.unwrap_or([0.0, 0.0]);
+                let [mut out_x, mut out_y] = vertex.t_out.unwrap_or([0.0, 0.0]);
                 Row::new().show(ui, |ui, _| {
                     Text::new(format!("#{}", at + 1)).role(TypeRole::Body).show(ui);
                     value_field(ui, tl!("X"), &mut x, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.x"));
@@ -394,7 +397,45 @@ fn builder_value_field(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuild
                         remove_vertex = Some(at);
                     }
                 });
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("In")).role(TypeRole::Body).show(ui);
+                    value_field(
+                        ui,
+                        tl!("X"),
+                        &mut in_x,
+                        -1_000_000.0..=1_000_000.0,
+                        1,
+                        &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.in.x"),
+                    );
+                    value_field(
+                        ui,
+                        tl!("Y"),
+                        &mut in_y,
+                        -1_000_000.0..=1_000_000.0,
+                        1,
+                        &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.in.y"),
+                    );
+                    Text::new(tl!("Out")).role(TypeRole::Body).show(ui);
+                    value_field(
+                        ui,
+                        tl!("X"),
+                        &mut out_x,
+                        -1_000_000.0..=1_000_000.0,
+                        1,
+                        &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.out.x"),
+                    );
+                    value_field(
+                        ui,
+                        tl!("Y"),
+                        &mut out_y,
+                        -1_000_000.0..=1_000_000.0,
+                        1,
+                        &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.out.y"),
+                    );
+                });
                 vertex.p = [x, y];
+                vertex.t_in = (in_x != 0.0 || in_y != 0.0).then_some([in_x, in_y]);
+                vertex.t_out = (out_x != 0.0 || out_y != 0.0).then_some([out_x, out_y]);
             }
             if let Some(at) = remove_vertex.filter(|_| count > min) {
                 vertices.remove(at);

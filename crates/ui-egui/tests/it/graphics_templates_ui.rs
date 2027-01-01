@@ -1057,12 +1057,25 @@ fn animation_builder_edits_mask_path_keys() {
         "graphics.animation.builder.keyValue.0.closed",
         "graphics.animation.builder.keyValue.0.vertex.0.x",
         "graphics.animation.builder.keyValue.0.vertex.0.y",
+        "graphics.animation.builder.keyValue.0.vertex.0.in.x",
+        "graphics.animation.builder.keyValue.0.vertex.0.in.y",
+        "graphics.animation.builder.keyValue.0.vertex.0.out.x",
+        "graphics.animation.builder.keyValue.0.vertex.0.out.y",
         "graphics.animation.builder.keyValue.1.vertex.2.x",
         "graphics.animation.builder.keyValue.0.addVertex",
         "graphics.animation.builder.keyValue.0.vertex.0.remove",
         "graphics.animation.builder.keyCurve.1",
     ] {
         assert!(d.has(id), "{id} is shown for mask path keys");
+    }
+    d.click("graphics.animation.builder.keyValue.0.vertex.0.in.x");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "-30"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    match &d.app().ui.gfx_templates.animation_builder_keys[0].value {
+        AnimationBuilderValue::Path { vertices, .. } => assert_eq!(vertices[0].t_in, Some([-30.0, 0.0]), "the field edits the incoming tangent"),
+        other => panic!("expected path value, got {other:?}"),
     }
     let vertices = |d: &mut Driver| match &d.app().ui.gfx_templates.animation_builder_keys[0].value {
         AnimationBuilderValue::Path { vertices, .. } => vertices.len(),
@@ -1086,6 +1099,7 @@ fn animation_builder_edits_mask_path_keys() {
     assert_eq!(custom["parameters"], json!(["mask.0.path"]));
     assert_eq!(custom["textOnly"], json!(false));
     assert_eq!(custom["tracks"][0]["keys"][1]["value"], path(100.0));
+    assert_eq!(custom["tracks"][0]["keys"][0]["value"]["vertices"][0]["in"], json!([-30.0, 0.0]));
     d.click("graphics.animation.builder.loadPreset");
     d.frames(4);
     {
@@ -1096,7 +1110,7 @@ fn animation_builder_edits_mask_path_keys() {
             AnimationBuilderValue::Path { closed, vertices } => {
                 assert!(*closed);
                 assert_eq!(vertices.len(), 3);
-                assert_eq!(vertices[0].t_in, Some([-10.0, 0.0]));
+                assert_eq!(vertices[0].t_in, Some([-30.0, 0.0]));
                 assert_eq!(vertices[0].t_out, Some([10.0, 0.0]));
             }
             other => panic!("loaded path key, got {other:?}"),
@@ -1114,6 +1128,7 @@ fn animation_builder_edits_mask_path_keys() {
         filmcraft_project::ParamValue::Path(shape) => {
             assert_eq!(shape.len(), 3);
             assert!((shape.vertices[0].p.x - 50.0).abs() < 1e-3 && (shape.vertices[0].p.y - 100.0).abs() < 1e-3, "{shape:?}");
+            assert!((shape.vertices[0].t_in.x + 20.0).abs() < 1e-3, "incoming tangents interpolate: {shape:?}");
             assert!((shape.vertices[2].p.x - 150.0).abs() < 1e-3, "{shape:?}");
         }
         other => panic!("expected path at midpoint, got {other:?}"),

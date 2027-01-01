@@ -482,8 +482,9 @@ On/Off select and choice parameters an option select, both hold-only with no cur
 parameters such as shape **Path Points** show one X/Y pair per control point
 with **Remove** (disabled below 3 points) and **Add Point** (up to 64 points) buttons; mask path
 parameters (`mask.<n>.path`, labelled **Mask n Path**) show a **Closed** checkbox, one X/Y pair
-per vertex with **Remove** and **Add Vertex** buttons (tangents loaded from a preset are kept when
-editing points, but the builder does not edit tangent handles)), add the track, repeat for
+per vertex with **Remove** and **Add Vertex** buttons, and an **In** / **Out** row of X/Y fields
+for each vertex's optional Bézier tangents (zero tangents are stored as corners; tangent values
+interpolate vertex by vertex when keys have matching vertex counts)), add the track, repeat for
 further tracks (each stored track has **Edit Track** and **Remove** buttons), type a preset name
 above and click **Save Keyframe Preset**. In the Properties inspector of a video clip, the
 **Mask Animation** section (`graphics.section.MaskAnimation`) chooses a maskable effect
@@ -506,7 +507,8 @@ keyframe builder: `graphics.section.TextAnimationBuilder`,
 `graphics.animation.builder.effect`; clip mask animation: `graphics.section.MaskAnimation`,
 `properties.maskAnimation.preset|duration|delay|easing|apply|clear`;
 curve keys add `graphics.animation.builder.keyValue.<i>.point.<j>.x|.y`, `.point.<j>.remove` and
-`.addPoint`; mask path keys add `.closed`, `.vertex.<j>.x|.y|.remove` and `.addVertex`.
+`.addPoint`; mask path keys add `.closed`, `.vertex.<j>.x|.y|.remove`, `.vertex.<j>.in.x|.y`
+and `.vertex.<j>.out.x|.y` (Bézier tangents) and `.addVertex`.
 `keyValue.<i>` is a text field for Source Text, an On/Off select for boolean parameters and an
 option select for choice parameters. The custom UI state is
 `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name|animation_builder_parameter|animation_builder_easing|animation_builder_placement|animation_builder_duration|animation_builder_keys|animation_builder_tracks|animation_builder_effect|animation_mask_preset`.
@@ -534,7 +536,7 @@ placements yet (edit the `.fcgt` file or re-export to change the template itself
 presets apply keyframes on the layer parameters (per-glyph presets animate Glyph Progress); there
 is no separate animation track, the keyframe builder animates existing layer parameters and
 mask paths (shape Path Points, graphic-layer masks and, in a video clip's Properties, masks of
-clip video effects such as Opacity; clip effects accept mask path tracks only, mask tangent handles
-are preserved but not edited in the builder, and Source Text character interpolation switches
+clip video effects such as Opacity; clip effects accept mask path tracks only, and Source Text
+character interpolation switches
 strings character by character rather than morphing glyph outlines), and per-glyph opacity or
 colour animation beyond Source Text and character styles is not implemented yet.
