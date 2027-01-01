@@ -621,3 +621,18 @@ fn saving_after_a_link_is_repointed_leaves_the_other_project_alone() {
     s.shutdown();
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// A file or folder renamed in upper and lower case only is still the same file on these disks.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_rename_in_case_only_does_not_block_saving() {
+    let d = temp_dir("case-rename");
+    std::fs::create_dir(d.join("film")).unwrap();
+    let mut s = demo();
+    let path = d.join("film").join("cut.fcproj");
+    s.execute("file.saveAs", json!({"path": path.to_str().unwrap()})).unwrap();
+    std::fs::rename(d.join("film"), d.join("Film")).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    std::fs::rename(d.join("Film").join("cut.fcproj"), d.join("Film").join("Cut.fcproj")).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+}

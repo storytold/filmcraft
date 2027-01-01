@@ -104,11 +104,17 @@ pub(crate) fn target(path: &str) -> Option<PathBuf> {
     std::fs::canonicalize(&path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))
 }
 
+/// Whether `was` and `now` are one file whose name, or a folder's above it, was changed in upper and
+/// lower case only, on a disk that doesn't tell them apart (macOS, Windows).
+fn renamed_in_case_only(was: &Path, now: &Path) -> bool {
+    was.to_string_lossy().to_lowercase() == now.to_string_lossy().to_lowercase() && std::fs::canonicalize(was).is_ok_and(|file| file == now)
+}
+
 /// Refuses a save over another file than the project came from: a link on the way to `path` was
 /// pointed elsewhere, and writing there would replace that project (#6898).
 pub(crate) fn check_target(path: &str, was: Option<&Path>) -> Result<(), String> {
     match (was, target(path)) {
-        (Some(was), Some(now)) if was != now => {
+        (Some(was), Some(now)) if was != now && !renamed_in_case_only(was, &now) => {
             Err(format!("{path} now leads to {}, but the open project came from {}; use Save As", now.display(), was.display()))
         }
         _ => Ok(()),
