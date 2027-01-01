@@ -4714,15 +4714,18 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
             _ => None,
         });
-        // `v` as a value of the kind of `like`, refused outside the range; a stored keyframe can be outside it and keeps the value it has
-        let allowed = |like: &ParamValue, v: &Value| {
-            let v = json_to_param(like, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-            match (range, &v) {
-                (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) && v != *like => {
-                    Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")))
-                }
-                _ => Ok(v),
+        // `v` as a value of the kind of `like`, and refused outside the range
+        let typed = |like: &ParamValue, v: &Value| json_to_param(like, v).ok_or_else(|| bad("keyframe", "value has the wrong type"));
+        let in_range = |v: ParamValue| match (range, &v) {
+            (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) => {
+                Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")))
             }
+            _ => Ok(v),
+        };
+        // a stored keyframe can be outside the range and keeps the value it has; a new one has no stored value to keep
+        let allowed = |stored: &ParamValue, v: &Value| {
+            let v = typed(stored, v)?;
+            if v == *stored { Ok(v) } else { in_range(v) }
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
@@ -4742,7 +4745,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     {
                         let key = &mut prm.keyframes[i];
                         if let Some(v) = value {
-                            key.value = allowed(&key.value, v)?;
+                            key.value = in_range(typed(&key.value, v)?)?;
                         }
                         if let Some(interp) = interp {
                             key.interp = interp;

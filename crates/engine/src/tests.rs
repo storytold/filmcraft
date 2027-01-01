@@ -992,13 +992,23 @@ fn a_keyframe_past_the_range_moves_in_time_and_keeps_its_level() {
     let far = 40.0;
     let seq = s.state.active_sequence.unwrap();
     let (_, it) = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(filmcraft_project::ClipId(c)).unwrap();
-    it.effect_mut("volume").unwrap().param_mut("level").unwrap().keyframes[0].value = filmcraft_project::ParamValue::Float(far);
+    let stored = &mut it.effect_mut("volume").unwrap().param_mut("level").unwrap().keyframes[0];
+    stored.value = filmcraft_project::ParamValue::Float(far);
+    // held, so the level sampled up to the next keyframe is past the range too
+    stored.interp = filmcraft_project::Interpolation::Hold;
     let was = keys(&s);
 
     s.execute("effects.moveKeyframe", level(json!({"mediaTime":first,"to":first + 1,"value":far}))).unwrap();
     assert_eq!(keys(&s), [(first + 1, far), was[1]]);
     s.undo();
     s.execute("effects.setKeyframe", level(json!({"mediaTime":first,"value":far,"outInfluence":0.5}))).unwrap();
+    assert_eq!(keys(&s), was);
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+    assert_eq!(it.effect("volume").unwrap().params["level"].keyframes[0].out_influence, 0.5);
+
+    // a new keyframe has no level of its own to keep, even where the sampled one is the number given
+    let refused = s.execute("effects.addKeyframe", level(json!({"time":second / 2,"value":far})));
+    assert!(refused.expect_err("a new keyframe").to_string().contains("must be between"));
     assert_eq!(keys(&s), was);
 
     // its own level is no leave for a level still further out, nor for another keyframe
