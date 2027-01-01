@@ -188,7 +188,8 @@ impl Ctx<'_> {
 }
 
 pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> Result<Imported> {
-    let parsed = parse(text, report);
+    let (text, patch) = crate::ext_patch::extract_edl(text);
+    let parsed = parse(&text, report);
     if parsed.events.is_empty() {
         return Err(crate::Error::parse(Format::Edl, "no events found"));
     }
@@ -252,7 +253,11 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
     let seq = std::mem::replace(&mut ctx.seq, empty_sequence(Default::default()));
     ctx.b.put_sequence(seq_id, seq);
     ctx.b.top.push(seq_id);
-    Ok(ctx.b.finish())
+    let mut imported = ctx.b.finish();
+    if let Some(patch) = patch {
+        crate::ext_patch::restore(&mut imported, &patch, report);
+    }
+    Ok(imported)
 }
 
 fn source_tc_warning(p: &Parsed) -> bool {
@@ -770,7 +775,6 @@ fn track_order(context: &TrackExport<'_>) -> u8 {
 }
 
 pub(crate) fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: &mut Report) -> Result<String> {
-    crate::warn_marker_metadata_loss(p, seq_id, report);
     let seq = p.sequence(seq_id).ok_or(crate::Error::NoSequence(seq_id))?;
     let rate = seq.settings.frame_rate;
     let df = seq.settings.drop_frame && rate.supports_drop_frame();
@@ -860,7 +864,9 @@ pub(crate) fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: 
         }
         shared_events.push(craft_timeline::edl::OutEvent { lines, m2, comments: ev.comments.clone(), locators });
     }
-    Ok(shared_edl::write(&craft_timeline::edl::OutHeader { title, rate, drop_frame: df, reel_len: opts.edl.reel_len }, &shared_events))
+    let text = shared_edl::write(&craft_timeline::edl::OutHeader { title, rate, drop_frame: df, reel_len: opts.edl.reel_len }, &shared_events);
+    let patch = crate::ext_patch::snapshot(p, Some(seq_id));
+    Ok(crate::ext_patch::embed_edl(&text, &patch))
 }
 
 /// Source frame for a line position (BL lines are plain frame counts from 0).

@@ -261,6 +261,13 @@ pub(crate) fn parse_extras(bytes: &[u8]) -> Extras {
     extras
 }
 
+/// The FilmCraft extension snapshot embedded as an XML comment in a `.prproj` document.
+pub(crate) fn extract_patch(bytes: &[u8]) -> Option<serde_json::Value> {
+    let expanded = expand(bytes)?;
+    let text = std::str::from_utf8(&expanded).ok()?;
+    crate::ext_patch::extract_xml(text).1
+}
+
 fn expand(bytes: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     if !bytes.starts_with(&[0x1f, 0x8b]) {

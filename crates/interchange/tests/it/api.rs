@@ -109,12 +109,14 @@ fn review_unused_saved_palette_warns_for_lossy_exports() {
     let seq = sequence(&mut project, "Sequence", FrameRate::FPS_25, false);
     project.custom_colors.push(filmcraft_project::HexColor([18, 52, 86]));
     project.custom_color_names.insert(project.custom_colors[0], "Review".into());
-    for format in [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Aaf, Format::Omf] {
+    for format in [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio] {
+        let (_, report) = export(&project, seq, format, &ExportOptions::default()).unwrap();
+        assert!(!report.mentions("palette"), "{format:?} preserves the palette: {report}");
+    }
+    for format in [Format::Aaf, Format::Omf] {
         let (_, report) = export(&project, seq, format, &ExportOptions::default()).unwrap();
         assert!(report.mentions("palette"), "{format:?}: {report}");
     }
-    let (_, report) = export(&project, seq, Format::Otio, &ExportOptions::default()).unwrap();
-    assert!(!report.mentions("palette"), "OTIO preserves the palette: {report}");
 }
 
 #[test]
@@ -152,4 +154,76 @@ fn rebase_shifts_source_times() {
     rebase_source_timecode(&mut p, item, 3600 * r.timecode_base(), r);
     assert_eq!(p.sequence(s).unwrap().video_tracks[0].items[0].source_in, r.tick_of(10 * r.timecode_base()));
     assert_eq!(p.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(3600 * r.timecode_base()));
+}
+#[test]
+fn filmcraft_extensions_survive_lossy_interchange_conversions() {
+    use filmcraft_project::{HexColor, Label, Marker, MarkerId, MarkerKind, Mask, MaskPath, Param, ParamValue};
+
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("Extensions");
+    let item = media(&mut p, "/m/a.mov", true, false, r);
+    let s = sequence(&mut p, "Cut", r, false);
+    let v1 = clip(&mut p, s, TrackKind::Video, 0, item, 0..48, 0);
+    let v2 = clip(&mut p, s, TrackKind::Video, 0, item, 48..96, 100);
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(v1), Some(v2)), 40..56, TransitionAlign::CenterAtCut);
+    let marker_id = MarkerId(p.alloc_id());
+    {
+        let q = p.sequence_mut(s).unwrap();
+        q.video_tracks[0].transitions[0].progress_start = 25.0;
+        q.video_tracks[0].transitions[0].progress_end = 75.0;
+        q.video_tracks[0].muted = true;
+        q.video_tracks[0].solo = true;
+        q.video_tracks[0].volume_db = -3.0;
+        q.video_tracks[0].pan = 18.0;
+        q.markers.push(Marker {
+            url: "https://example.com/marker".into(),
+            author: "Reviewer".into(),
+            custom_color: Some(HexColor([0x12, 0x34, 0x56])),
+            id: marker_id,
+            start: r.tick_of(12),
+            duration: filmcraft_time::Tick::ZERO,
+            name: "chapter".into(),
+            comment: "note".into(),
+            kind: MarkerKind::Comment,
+            color: Label::Green,
+        });
+        let (_, clip) = q.find_item_mut(v1).unwrap();
+        clip.name = "Shot A".into();
+        clip.custom_label_color = Some(HexColor([1, 2, 3]));
+        let opacity = clip.effects.iter_mut().find(|effect| effect.effect == "opacity").unwrap();
+        opacity.masks.push(Mask::new("Mask (1)", MaskPath::rect(1.0, 2.0, 30.0, 20.0)));
+        let mut text = Param::new(ParamValue::Text("Hi".into()));
+        text.text_interpolation = filmcraft_project::keyframe::TextInterpolation::Characters;
+        opacity.params.insert("text".into(), text);
+    }
+    p.item_mut(s).unwrap().custom_label_color = Some(HexColor([4, 5, 6]));
+    p.custom_colors.push(HexColor([10, 11, 12]));
+    p.custom_color_names.insert(HexColor([10, 11, 12]), "Palette".into());
+
+    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Prproj, Format::Edl] {
+        let (bytes, _) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let base_dir = (format == Format::Prproj).then_some("/");
+        let (imp, _) = import(&bytes, format, base_dir).unwrap();
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        assert_eq!(
+            (q.video_tracks[0].transitions[0].progress_start, q.video_tracks[0].transitions[0].progress_end),
+            (25.0, 75.0),
+            "{format:?}: transition Start/End"
+        );
+        assert_eq!(imp.project.custom_colors, vec![HexColor([10, 11, 12])], "{format:?}: palette");
+        assert_eq!(imp.project.custom_color_names.get(&HexColor([10, 11, 12])).map(String::as_str), Some("Palette"));
+        assert_eq!(imp.project.item(only_seq(&imp)).unwrap().custom_label_color, Some(HexColor([4, 5, 6])), "{format:?}: sequence label");
+        assert_eq!((q.video_tracks[0].muted, q.video_tracks[0].solo), (true, true), "{format:?}: track gates");
+        assert_eq!((q.video_tracks[0].volume_db, q.video_tracks[0].pan), (-3.0, 18.0), "{format:?}: track mix");
+        let marker = q.markers.iter().find(|marker| marker.name == "chapter").unwrap_or_else(|| panic!("{format:?}: marker missing"));
+        assert_eq!(marker.custom_color, Some(HexColor([0x12, 0x34, 0x56])), "{format:?}: marker color");
+        assert_eq!((marker.author.as_str(), marker.url.as_str()), ("Reviewer", "https://example.com/marker"), "{format:?}: marker details");
+        let clip = q.video_tracks[0].items.iter().find(|clip| clip.name == "Shot A").unwrap_or_else(|| panic!("{format:?}: clip missing"));
+        assert_eq!(clip.custom_label_color, Some(HexColor([1, 2, 3])), "{format:?}: clip label");
+        if format != Format::Edl {
+            let opacity = clip.effects.iter().find(|effect| effect.effect == "opacity").expect("opacity effect");
+            assert_eq!(opacity.masks.len(), 1, "{format:?}: opacity mask");
+            assert_eq!(opacity.masks[0].path.value, ParamValue::Path(MaskPath::rect(1.0, 2.0, 30.0, 20.0)));
+        }
+    }
 }

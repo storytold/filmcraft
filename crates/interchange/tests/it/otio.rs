@@ -586,11 +586,11 @@ proptest! {
 }
 
 #[test]
-fn other_export_formats_report_marker_property_loss() {
+fn other_export_formats_embed_marker_extensions_in_their_patch() {
     let (p, s) = project();
     for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Edl] {
         let (_, report) = filmcraft_interchange::export(&p, s, format, &ExportOptions::default()).unwrap();
-        assert!(report.to_string().contains("marker authors or exact custom colors"), "{format:?}: {report}");
+        assert!(!report.to_string().contains("marker authors or exact custom colors"), "{format:?}: {report}");
     }
 }
 
@@ -650,7 +650,11 @@ fn marker_urls_roundtrip_in_otio_and_warn_in_other_formats() {
             _ => {}
         }
     }
-    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Edl, Format::Aaf, Format::Omf] {
+    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Edl] {
+        let (_, report) = filmcraft_interchange::export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert!(!report.to_string().contains("marker URLs"), "{format:?}: {report}");
+    }
+    for format in [Format::Aaf, Format::Omf] {
         let (_, report) = filmcraft_interchange::export(&p, s, format, &ExportOptions::default()).unwrap();
         assert!(report.to_string().contains("marker URLs"), "{format:?}: {report}");
     }

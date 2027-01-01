@@ -31,6 +31,13 @@ only). "Tested" names the evidence.
 | Export presets `.epr` | read + write | no | our presets (import / export) | — | 50% |
 | LUTs `.cube`, `.3dl` | read | yes (1D / 3D / shaper) | — | tetrahedral CPU = WGSL | 95% |
 
+FilmCraft round-trips its own extension fields (transition Start/End progress, Source Text
+character interpolation, effect masks, track mix settings, project palettes, custom labels and
+marker details) through FCP7 XML, FCPXML, EDL and `.prproj` by embedding a bounded base64 JSON
+snapshot (an XML comment `filmcraft-ext`, or `* FILMCRAFT-EXT` comment lines in an EDL) that other
+applications ignore; OTIO stores those fields natively in `metadata.filmcraft`. AAF/OMF still
+report the palette and marker-property loss.
+
 ## Video containers
 
 | Container | Premiere | Read | Write | Tested | % |

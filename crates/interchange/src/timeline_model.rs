@@ -76,7 +76,7 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
     let text_interpolation: Vec<&String> =
         effect.params.iter().filter(|(_, p)| p.text_interpolation != film::keyframe::TextInterpolation::Hold).map(|(name, _)| name).collect();
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis, "text_interpolation": text_interpolation});
+    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis, "cursor": effect.cursor, "text_interpolation": text_interpolation});
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
@@ -1069,6 +1069,9 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
     let extras = crate::prproj_extra::parse_extras(bytes);
     apply_prproj_document(&mut imported, &document, report);
     apply_prproj_extras(&mut imported, &document, &extras, report);
+    if let Some(patch) = crate::prproj_extra::extract_patch(bytes) {
+        crate::ext_patch::restore(&mut imported, &patch, report);
+    }
     Ok(imported)
 }
 
@@ -1219,7 +1222,6 @@ fn export_shared(
     report: &mut crate::Report,
     export: SharedExport,
 ) -> crate::Result<String> {
-    crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
@@ -1711,10 +1713,14 @@ fn write_fcpxml_with_toggles(
 }
 
 pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let mut imported = import_shared(text, opts, report, &FcpxmlCatalog, craft_timeline::fcpxml::import_with_report_limit)?;
+    let (text, patch) = crate::ext_patch::extract_xml(text);
+    let mut imported = import_shared(&text, opts, report, &FcpxmlCatalog, craft_timeline::fcpxml::import_with_report_limit)?;
     read_fcpxml_toggles(&mut imported.project);
-    report_unusable_fcpxml_lanes(text, report);
-    apply_fcpxml_adjust_conform(text, &mut imported, report);
+    report_unusable_fcpxml_lanes(&text, report);
+    apply_fcpxml_adjust_conform(&text, &mut imported, report);
+    if let Some(patch) = patch {
+        crate::ext_patch::restore(&mut imported, &patch, report);
+    }
     Ok(imported)
 }
 /// The sequences an export of `root` writes: `root` and the sequences nested in it, each once. The XML
@@ -1790,17 +1796,25 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
     warn_lens_export_loss(project, seq, true, report);
+    let patch = crate::ext_patch::snapshot(project, Some(seq));
     let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
-    Ok(text)
+    Ok(crate::ext_patch::embed_xml(&text, "</fcpxml>", &patch))
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    import_shared(text, opts, report, &FilmCatalog, craft_timeline::fcp7::import_with_report_limit)
+    let (text, patch) = crate::ext_patch::extract_xml(text);
+    let mut imported = import_shared(&text, opts, report, &FilmCatalog, craft_timeline::fcp7::import_with_report_limit)?;
+    if let Some(patch) = patch {
+        crate::ext_patch::restore(&mut imported, &patch, report);
+    }
+    Ok(imported)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);
-    export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
+    let patch = crate::ext_patch::snapshot(project, Some(seq));
+    let text = export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)?;
+    Ok(crate::ext_patch::embed_xml(&text, "</xmeml>", &patch))
 }
 
 #[cfg(test)]

@@ -35,6 +35,8 @@ use crate::prproj_extra::{color_to_premiere, float_to_premiere, interp_code, mat
 pub fn export_project(project: &Project, opts: &ExportOptions, report: &mut crate::Report) -> crate::Result<Vec<u8>> {
     let mut w = Writer::new(project, opts, report);
     let xml = w.write()?;
+    let patch = crate::ext_patch::snapshot(project, None);
+    let xml = crate::ext_patch::embed_xml(&xml, "</PremiereData>", &patch);
     gzip(xml.as_bytes())
 }
 

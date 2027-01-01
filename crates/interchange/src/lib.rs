@@ -41,6 +41,7 @@ mod prproj_text;
 
 mod common;
 mod comp;
+mod ext_patch;
 mod timeline_model;
 pub use craft_audio::essence_pcm as wav;
 #[cfg(test)]
