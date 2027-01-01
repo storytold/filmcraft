@@ -1002,3 +1002,68 @@ fn lumetri_grades_the_clip_at_the_playhead_when_none_is_selected() {
     d.frames(3);
     assert!(d.ids("lumetri.clip").is_empty(), "no clip to grade past the sequence's end");
 }
+
+/// With nothing selected the Color Grading panel passes over the clip on a locked track, and the one on a track that is
+/// not targeted, and grades the clip below, as Select Clip at Playhead picks it.
+#[test]
+fn lumetri_at_the_playhead_passes_over_locked_and_untargeted_tracks() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    // a spot where a clip on V2 covers one on V1
+    let seq = d.exec("sequence.inspect", json!({}));
+    let span = |it: &Value| (it["start"].as_i64().unwrap(), it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap());
+    let (over, under, at) = seq["video"][1]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|top| {
+            let (s, e) = span(top);
+            seq["video"][0]["items"].as_array().unwrap().iter().find_map(|low| {
+                let (ls, le) = span(low);
+                let (from, to) = (s.max(ls), e.min(le));
+                (from < to)
+                    .then(|| (top["name"].as_str().unwrap().to_owned(), (low["name"].as_str().unwrap().to_owned(), low["clip"].clone()), (from + to) / 2))
+            })
+        })
+        .expect("the demo stacks a clip on V2 over one on V1");
+    let (under, under_id) = under;
+    assert_ne!(over, under, "the two clips have names apart");
+    d.harness.state_mut().session.set_playhead(filmcraft_time::Tick(at));
+    d.frames(3);
+    let title = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "lumetri.clip"}))[0]["label"].as_str().unwrap_or_default().to_string();
+    assert!(title(&mut d).contains(&over), "the top clip is graded while V2 is open");
+
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": true}));
+    d.frames(3);
+    let locked = title(&mut d);
+    assert!(locked.contains(&under) && !locked.contains(&over), "a locked V2 is passed over: {locked}");
+    let target = d.ok("ui.inspect", json!({}))["colorGrading"].clone();
+    assert_eq!(target["atPlayhead"], true, "a script reads that the playhead chose the clip: {target}");
+    assert_eq!(target["clip"], under_id, "and which clip: {target}");
+
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": false}));
+    d.exec("timeline.setTargeting", json!({"track": "V2", "targeted": false}));
+    d.frames(3);
+    let untargeted = title(&mut d);
+    assert!(untargeted.contains(&under) && !untargeted.contains(&over), "an untargeted V2 is passed over: {untargeted}");
+}
+
+/// With nothing selected, Export .cube… run as a command exports the graded clip the panel shows at the playhead, as
+/// its enabled state promises.
+#[test]
+fn export_cube_command_exports_the_graded_clip_at_the_playhead() {
+    let mut d = Driver::demo();
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    let path = std::env::temp_dir().join(format!("filmcraft-playhead-grade-{}.cube", std::process::id()));
+    let files = d.scripted_files();
+    let result = d.ok("ui.menu.invoke", json!({"id": "lumetri.exportCube", "params": {"size": 9}}));
+    assert_eq!(result["dialog"], "open", "{result}");
+    files.answer_next(Picked::Saved { path: path.clone(), file_type: None }).unwrap();
+    d.frames(6);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("LUT_3D_SIZE 9"));
+    std::fs::remove_file(&path).unwrap();
+}

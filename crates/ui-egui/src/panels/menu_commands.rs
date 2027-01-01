@@ -169,7 +169,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             };
             let found = match params.get("clip").and_then(Value::as_u64) {
                 Some(c) => has_lumetri(&filmcraft_project::ClipId(c)),
-                None => app.session.state.selection.iter().find_map(has_lumetri),
+                // a graded clip in the selection, else the clip the panel grades at the playhead
+                None => {
+                    app.session.state.selection.iter().find_map(has_lumetri).or_else(|| crate::panels::lumetri::graded_clip(app).as_ref().and_then(has_lumetri))
+                }
             };
             let Some((clip, stem)) = found else { return Some(Err("select a clip with Color Grading".into())) };
             let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();

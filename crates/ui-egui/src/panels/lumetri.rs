@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 
 /// The video clip the panel grades: the first selected video clip or, with none selected, the clip the Program monitor
-/// shows at the playhead, on the topmost shown video track. The flag says the playhead picked it.
+/// shows at the playhead, on the topmost targeted, shown and unlocked video track, as Select Clip at Playhead picks it.
+/// The flag says the playhead picked it.
 fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem, bool)> {
     let seq = app.session.active_sequence()?;
     let picked = app.session.state.selection.iter().find_map(|c| {
@@ -26,10 +27,11 @@ fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem,
     });
     picked.or_else(|| {
         let t = app.session.playhead();
+        let targeted = app.session.targeting().targeted;
         seq.video_tracks
             .iter()
             .rev()
-            .filter(|track| track.enabled)
+            .filter(|track| track.enabled && !track.locked && targeted.contains(&track.id))
             .find_map(|track| track.item_at(t).filter(|it| it.enabled))
             .map(|it| (it.id, it.clone(), true))
     })
@@ -38,6 +40,11 @@ fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem,
 /// The panel's title line: the clip it grades, and whether the playhead chose it, so an edit's target is never a guess.
 fn clip_title(name: &str, at_playhead: bool) -> String {
     if at_playhead { tlf!("Master · {name} (at playhead)", name) } else { tlf!("Master · {name}", name) }
+}
+
+/// The clip the Color Grading panel grades, for `ui.inspect`: its id and whether the playhead chose it, or null.
+pub(crate) fn graded_target(app: &FilmcraftApp) -> Value {
+    selected(app).map_or(Value::Null, |(clip, _, at_playhead)| json!({"clip": clip.0, "atPlayhead": at_playhead}))
 }
 
 /// The shown video clip when it has an enabled Color Grading effect.
