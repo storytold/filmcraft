@@ -161,12 +161,16 @@ fn variable_blur(img: &mut Image, max_sigma: f32, amount: impl Fn(usize, usize) 
     });
 }
 
-/// Compound Blur: blur amount per pixel from a blur layer's luminance (another track, or this
-/// layer's own luminance when the Blur Layer is None).
+/// Compound Blur: blur amount per pixel from a blur layer's luminance (another track). With the
+/// Blur Layer None a new instance leaves the clip as it is, as the reference does (#6378); an
+/// instance saved before that blurs by this layer's own luminance.
 pub fn compound(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let layer = chv(e, "layer") as usize;
+    if layer == 0 && bv(e, filmcraft_project::effect::REFERENCE_LAYER_NONE) {
+        return;
+    }
     let max = fv(e, "max", cx) * cx.px_scale * 0.5;
     let invert = bv(e, "invert");
-    let layer = chv(e, "layer") as usize;
     let track = if layer > 0 { cx.env.and_then(|env| env.track(layer - 1).map(|t| (t, env.layer_to_output()))) } else { None };
     let stretch = bv(e, "stretch");
     let own = img.clone();
