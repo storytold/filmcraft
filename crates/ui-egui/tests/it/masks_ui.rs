@@ -116,6 +116,30 @@ fn create_and_edit_masks_on_the_monitor() {
     d.shot("mask-edited");
 }
 
+/// #5034: when there is room, each label sits one step inside its own heading.
+#[test]
+fn wide_effect_controls_indent_properties_and_mask_children() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    d.frames(3);
+    d.app().ui.keys.maximized = Some(filmcraft_ui_egui::dock::PanelKind::EffectControls);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0]["clip"];
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("masks.add", json!({"clip": clip, "effect": "opacity", "shape": "ellipse"}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "effectControls.effect.motion.twirl"}));
+    d.frames(3);
+    let effect = d.rect("effectControls.effect.opacity.name");
+    let property = d.rect("effectControls.opacity.opacity.name");
+    let mask = d.rect("effectControls.opacity.mask0.name");
+    let child = d.rect("effectControls.opacity.mask0.feather.name");
+    let step = property[0] - effect[0];
+    assert!(step > 0.0, "property {property:?} should sit inside effect {effect:?}");
+    assert_eq!(mask[0], property[0]);
+    assert_eq!(child[0] - mask[0], step);
+}
+
 /// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
 /// with the effect's own, so a mask's longer names keep the same room.
 #[test]
