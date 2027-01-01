@@ -127,3 +127,25 @@ fn audio_effect_on_video_clip_applies_to_linked_audio() {
     assert_eq!(a.effects.last().unwrap().effect, "parametric_eq");
     assert!(v.effects.iter().all(|e| e.effect != "parametric_eq"), "EQ stays off the picture clip");
 }
+
+/// #6468: the hidden `reference_voicing` flag is not a parameter. `effects.setParam` refuses it on
+/// a new Vocal Enhancer, and Reset leaves an instance saved without it as it is, so it keeps the
+/// voicing it was made with.
+#[test]
+fn reset_and_set_param_leave_the_vocal_enhancer_voicing_flag_alone() {
+    let mut s = demo();
+    let clip = a1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "vocal_enhancer"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "reference_voicing", "value": false})).is_err());
+    let flag = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("reference_voicing").cloned();
+    assert_eq!(flag(&s).map(|p| p.value), Some(ParamValue::Bool(true)));
+    s.edit_sequence("Old Vocal Enhancer", |q, _, _| {
+        q.find_item_mut(ClipId(clip)).unwrap().1.effects[idx].params.remove("reference_voicing");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "mode", "value": 2})).unwrap();
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    assert!(flag(&s).is_none(), "Reset gave the saved instance the fitted voicings");
+}

@@ -892,21 +892,28 @@ fn maintain_audio_pitch_keeps_a_faster_or_slower_clip_at_its_pitch() {
     assert!((pitch_hz(&mix) - 1000.0).abs() < 10.0, "{}", pitch_hz(&mix));
 }
 
-/// A read whose source span is longer than one stretch can take (a very fast clip read in one long
-/// request) is left to varispeed: `stretch::read` declines it without reading the source.
+/// A long read at high speed must keep pitch by splitting the source span. Only a
+/// single grain that cannot fit is left to varispeed without reading the source.
 #[test]
-fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
+fn long_stretches_split_before_reading_the_source() {
     let (p, outer, _) = tone_at_speed(100.0, false, true);
     let mut item = p.sequence(outer).unwrap().audio_tracks[0].items[0].clone();
     item.duration = Tick(1000 * TICKS_PER_SECOND);
     let reads = std::cell::Cell::new(0);
     let src = |_: i64, n: usize| {
+        assert!(n <= 1 << 24, "no single source read may exceed the span limit");
         reads.set(reads.get() + 1);
         Some(AudioBuffer::silence(48_000, 2, n))
     };
-    // 200 000 output samples at 100× read 20 million source samples, more than 2^24
-    assert!(crate::stretch::read(&item, &src, 0, 200_000, 48_000, 2).is_none());
+    // A single hop at this speed already exceeds the span limit.
+    let mut impossible = item.clone();
+    impossible.speed = 100_000.0;
+    assert!(crate::stretch::read(&impossible, &src, 0, 1, 48_000, 2).is_none());
     assert_eq!(reads.get(), 0, "the source is not read");
+    // 200 000 output samples at 100× need 20 million source samples, more than 2^24.
+    let long = crate::stretch::read(&item, &src, 0, 200_000, 48_000, 2).expect("split into bounded windows");
+    assert!(reads.get() > 1);
+    assert_eq!(long.channels[0].len(), 200_000);
     // a short read of the same clip is stretched
     assert!(crate::stretch::read(&item, &src, 0, 4_800, 48_000, 2).is_some());
 }

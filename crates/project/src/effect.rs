@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if carries_reference_voicing(self.id) {
+            params.insert(REFERENCE_VOICING.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +156,17 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Vocal Enhancer made after its voicings were fitted to
+/// measurements of the reference (#6468): a level-dependent equaliser and compressor instead of one
+/// fixed curve. Like [`REFERENCE_SIGN`], [`EffectDef::instance`] writes it, an instance saved without
+/// it keeps the voicing it was made with, and it is not a declared parameter.
+pub const REFERENCE_VOICING: &str = "reference_voicing";
+
+/// Whether new instances of `effect` carry [`REFERENCE_VOICING`]: the Vocal Enhancer.
+pub fn carries_reference_voicing(effect: &str) -> bool {
+    effect == "vocal_enhancer"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1226,7 +1240,8 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_VOICING]
+                    .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
@@ -1234,6 +1249,14 @@ mod tests {
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
         assert_eq!(intrinsic_video().len(), 3);
+    }
+
+    #[test]
+    fn only_a_new_vocal_enhancer_carries_the_reference_voicing_flag() {
+        for e in effect_defs() {
+            assert_eq!(e.instance().params.contains_key(REFERENCE_VOICING), e.id == "vocal_enhancer", "{}", e.id);
+        }
+        assert!(find_effect("vocal_enhancer").unwrap().param(REFERENCE_VOICING).is_none(), "the flag is not a declared parameter");
     }
 
     #[test]

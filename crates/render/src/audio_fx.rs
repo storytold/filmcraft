@@ -28,6 +28,13 @@ pub(crate) struct Mapping {
 
 fn ignore(_: bool) {}
 
+/// Whether a Vocal Enhancer carries the hidden `reference_voicing` flag (#6468).
+fn voicing_flag(e: &EffectInstance) -> bool {
+    e.param(filmcraft_project::effect::REFERENCE_VOICING).and_then(|p| p.value.as_bool()).unwrap_or(false)
+}
+
+const FITTED_VOICING_PREROLL_S: f64 = 1.8;
+
 fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
@@ -221,11 +228,29 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
+        // The hidden `reference_voicing` flag (#6468) picks the fitted voicings; a saved instance has none.
+        "vocal_enhancer" => Mapping {
+            dsp: "vocal_enhancer",
+            // The fitted voicings release for up to 348 ms: five of those, so a clip cut in mid-signal
+            // starts with the gain it would have had.
+            preroll: |e, _| if voicing_flag(e) { FITTED_VOICING_PREROLL_S } else { direct_preroll(&e.effect) },
+            apply: direct,
+        },
         _ => {
             let &(_, dsp, _) = DIRECT.iter().find(|(p, _, _)| *p == id)?;
             Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), apply: direct }
         }
     })
+}
+
+/// The voicing profile determines the processor and therefore the chain cache key.
+/// Only Mode may change while the processor is running.
+pub(crate) fn mapping_for(e: &EffectInstance) -> Option<Mapping> {
+    let mut m = mapping(&e.effect)?;
+    if e.effect == "vocal_enhancer" && voicing_flag(e) {
+        m.dsp = "vocal_enhancer_reference";
+    }
+    Some(m)
 }
 
 /// Project effects whose parameters map one-to-one (same ids, same units) onto a DSP effect:
@@ -294,7 +319,7 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
-    let m = mapping(&e.effect)?;
+    let m = mapping_for(e)?;
     let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
@@ -324,7 +349,7 @@ fn band(d: &mut dyn AudioEffect, kind: f32, freq: f32, q: f32) {
 
 /// The item's enabled, DSP-backed audio effects in rack order.
 fn active(item: &TrackItem) -> Vec<(&EffectInstance, Mapping)> {
-    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping(&e.effect).map(|m| (e, m))).collect()
+    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping_for(e).map(|m| (e, m))).collect()
 }
 
 /// Whether the item has audio effects that change its signal.
@@ -364,12 +389,32 @@ fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     C.get_or_init(Default::default)
 }
 
-fn structure_hash(item: &TrackItem) -> u64 {
+/// Live edits crossfade within one playback stream. Independent snapshots with
+/// different Mode settings must prime the processor from their own clip history.
+pub(crate) fn hash_voicing(e: &EffectInstance, stream: Option<u64>, h: &mut impl Hasher) {
+    if e.effect != "vocal_enhancer" || !voicing_flag(e) {
+        return;
+    }
+    stream.hash(h);
+    if stream.is_none()
+        && let Some(mode) = e.param("mode")
+    {
+        mode.value.as_f64().map(f64::to_bits).hash(h);
+        mode.keyframes.len().hash(h);
+        for key in &mode.keyframes {
+            key.time.0.hash(h);
+            key.value.as_f64().map(f64::to_bits).hash(h);
+        }
+    }
+}
+
+fn structure_hash(item: &TrackItem, stream: Option<u64>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        hash_voicing(e, stream, &mut h);
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }
@@ -408,7 +453,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, None)
 }
 
 pub(crate) fn process_for_source(
@@ -418,9 +463,10 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    stream: Option<u64>,
 ) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let key = (item.id.0, structure_hash(item, stream), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
@@ -482,6 +528,50 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    #[test]
+    fn only_a_shared_playback_stream_reuses_a_fitted_voice_across_mode_changes() {
+        let mut fx = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+        let key = |fx: &EffectInstance, stream| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hash_voicing(fx, stream, &mut h);
+            std::hash::Hasher::finish(&h)
+        };
+        let mode = fx.param_mut("mode").unwrap();
+        mode.value = filmcraft_project::ParamValue::Choice(0);
+        let saved = fx.clone();
+        fx.param_mut("mode").unwrap().value = filmcraft_project::ParamValue::Choice(1);
+        assert_ne!(key(&saved, None), key(&fx, None));
+        assert_ne!(key(&saved, Some(1)), key(&fx, Some(2)));
+        assert_eq!(key(&saved, Some(1)), key(&fx, Some(1)));
+    }
+
+    /// #6468: a new Vocal Enhancer carries the hidden `reference_voicing` flag and gets the fitted
+    /// voicings; an instance saved without it sounds bit-for-bit like the plain DSP effect.
+    #[test]
+    fn vocal_enhancer_flag_picks_the_voicings_and_a_saved_instance_keeps_its_sound() {
+        let new = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+        assert!(new.param(filmcraft_project::effect::REFERENCE_VOICING).and_then(|p| p.value.as_bool()).unwrap_or(false));
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_VOICING);
+        for instance in [&new, &saved] {
+            let mut dsp = configured(instance, Tick::ZERO, 48_000).unwrap();
+            assert!(!dsp.set_param("fitted", if voicing_flag(instance) { 0.0 } else { 1.0 }));
+            assert!(dsp.set_param("mode", 1.0));
+        }
+        let x: Vec<f32> = (0..9600).map(|i| 0.4 * (i as f32 * 0.07).sin() + 0.2 * (i as f32 * 0.013).sin()).collect();
+        let through = |mut d: Box<dyn AudioEffect>| {
+            let (mut l, mut r) = (x.clone(), x.clone());
+            d.process(&mut [&mut l, &mut r]);
+            l
+        };
+        let from_instance = |e: &EffectInstance| through(configured(e, Tick::ZERO, 48000).unwrap());
+        let plain = through(filmcraft_audio_dsp::create_effect("vocal_enhancer", 48000.0, 2).unwrap());
+        assert_eq!(from_instance(&saved), plain, "a saved instance keeps the old voicing");
+        let preroll = |e: &EffectInstance| (mapping("vocal_enhancer").unwrap().preroll)(e, Tick::ZERO);
+        assert!(preroll(&new) >= 5.0 * 0.348 && preroll(&saved) < 0.5, "{} and {}", preroll(&new), preroll(&saved));
+        assert_ne!(from_instance(&new), plain, "a new instance gets the fitted voicing");
     }
 
     /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one

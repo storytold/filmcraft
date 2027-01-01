@@ -5,6 +5,7 @@ use super::multiband::soft_clip;
 use super::time::Reverb;
 use super::util::{DcBlock, DelayLine, OnePole, coef, lin_db};
 use crate::biquad::{Biquad, Coeffs, FilterType};
+use crate::flush;
 use crate::loudness::LoudnessMeter;
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_to_gain, flush32, param_plumbing};
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -523,17 +524,20 @@ impl AudioEffect for Mastering {
 
 pub const VOCAL_MODES: &[&str] = &["Male", "Female", "Music"];
 
-/// Fixed voicings: Male / Female (rumble cut, de-mud, presence and air, gentle 2:1
-/// compression) or Music (carves the vocal presence range so a voice sits on top).
-pub struct VocalEnhancer {
+/// The legacy processor uses fixed voicings: Male / Female (rumble cut, de-mud, presence and air, gentle 2:1
+/// compression) or Music (carves the vocal presence range so a voice sits on top). With `FITTED`
+/// (new instances, #6468) each mode is a [`Fitted`] voicing instead: an equaliser followed by a
+/// level-dependent stage.
+pub struct VocalEnhancer<const FITTED: bool> {
     pv: ParamValues,
     sr: f32,
     eq: [Coeffs; 4],
     st: Vec<[Biquad; 4]>,
     env: f32,
+    fitted: Fitted,
 }
 
-impl VocalEnhancer {
+impl<const FITTED: bool> VocalEnhancer<FITTED> {
     pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::choice("mode", "Mode", VOCAL_MODES, 0)];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -543,6 +547,7 @@ impl VocalEnhancer {
             eq: [Coeffs::IDENTITY; 4],
             st: vec![[Biquad::new(); 4]; channels.max(1)],
             env: 0.0,
+            fitted: Fitted::new(sample_rate as f64, channels.max(1)),
         };
         s.apply_params(true);
         s
@@ -557,19 +562,28 @@ impl VocalEnhancer {
             1 => [d(HighPass, 120.0, 0.707, 0.0), d(Peaking, 400.0, 1.0, -2.0), d(Peaking, 5000.0, 1.0, 3.0), d(HighShelf, 10000.0, 0.707, 2.0)],
             _ => [d(HighPass, 40.0, 0.707, 0.0), d(Peaking, 1500.0, 0.7, -4.0), d(Peaking, 3500.0, 1.0, -2.0), Coeffs::IDENTITY],
         };
+        self.fitted.set_voicing(self.pv.idx("mode").min(2));
     }
 }
 
-impl AudioEffect for VocalEnhancer {
-    param_plumbing!("vocal_enhancer");
+impl<const FITTED: bool> AudioEffect for VocalEnhancer<FITTED> {
+    param_plumbing!(if FITTED { "vocal_enhancer_reference" } else { "vocal_enhancer" });
     fn response_db(&self, freq: f64) -> Option<f64> {
+        if FITTED {
+            return Some(self.fitted.response_db(freq));
+        }
         Some(self.eq.iter().map(|c| c.magnitude_db(freq, self.sr as f64)).sum())
     }
     fn reset(&mut self) {
         self.st.iter_mut().for_each(|s| s.iter_mut().for_each(Biquad::reset));
         self.env = 0.0;
+        self.fitted.reset();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
+        if FITTED {
+            self.fitted.process(channels);
+            return;
+        }
         let n = block_len(channels);
         let nch = channels.len().min(self.st.len());
         let voice = self.pv.idx("mode") < 2;
@@ -599,6 +613,331 @@ impl AudioEffect for VocalEnhancer {
         }
     }
 }
+
+/// One section of a fitted voicing's equaliser: shape, corner or centre (Hz), Q, gain (dB).
+type Section = (FilterType, f64, f64, f64);
+
+/// A static compression curve: `thresh` dB, `ratio`:1, hard knee.
+#[derive(Clone, Copy)]
+struct Curve {
+    thresh: f64,
+    ratio: f64,
+}
+
+/// A level-dependent stage of a fitted voicing.
+#[derive(Clone, Copy)]
+struct Stage {
+    curve: Curve,
+    /// The follower listens to this band: high-passed above `Some(hz)` (4th order), or the whole band.
+    above: Option<f64>,
+}
+
+/// The low-frequency part of a fitted voicing: a low shelf at `shelf` Hz whose cut follows the level
+/// of the signal below `below` Hz (4th-order low-pass).
+#[derive(Clone, Copy)]
+struct LowStage {
+    curve: Curve,
+    below: f64,
+    shelf: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Voicing {
+    eq: &'static [Section],
+    mid: Stage,
+    low: Option<LowStage>,
+    release_ms: f64,
+}
+
+const SHELF_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+/// One-pole smoothing of the gain reduction, shared by every fitted voicing. The follower itself
+/// attacks instantly: a 1 ms attack lets peaks through and puts the noise renders 3 dB too loud.
+const SMOOTH_MS: f64 = 1.0;
+/// The most equaliser sections a voicing has.
+const MAX_SECTIONS: usize = 6;
+
+fn one_pole(ms: f64, sr: f64) -> f64 {
+    (-1.0 / (ms * 0.001 * sr)).exp()
+}
+
+/// Peak follower of one stage and channel (instant attack, exponential release) and the smoothed
+/// gain reduction it drives.
+#[derive(Clone, Copy, Default)]
+struct Tracker {
+    level: f64,
+    reduction: f64,
+}
+
+impl Tracker {
+    /// The gain reduction in dB after the next sample's magnitude `a`.
+    #[inline]
+    fn tick(&mut self, c: &Curve, a: f64, k: &Rates) -> f64 {
+        self.level = flush(if a > self.level { a } else { k.release * self.level + (1.0 - k.release) * a });
+        let db = 20.0 * self.level.max(1e-10).log10();
+        let target = if db > c.thresh { (1.0 - 1.0 / c.ratio) * (db - c.thresh) } else { 0.0 };
+        self.reduction = flush(k.smooth * self.reduction + (1.0 - k.smooth) * target);
+        self.reduction
+    }
+}
+
+/// One-pole coefficients of a voicing's followers.
+#[derive(Clone, Copy)]
+struct Rates {
+    release: f64,
+    smooth: f64,
+}
+
+/// The state of one channel of a fitted voicing.
+#[derive(Clone, Copy)]
+struct Lane {
+    eq: [Biquad; MAX_SECTIONS],
+    mid_hp: [Biquad; 2],
+    low_lp: [Biquad; 2],
+    shelf: Biquad,
+    mid: Tracker,
+    low: Tracker,
+    /// The low-shelf cut the shelf's coefficients were last designed for, and those coefficients.
+    cut: f64,
+    shelf_c: Coeffs,
+    /// The reduction the gain below was last computed for, and that gain.
+    red: f64,
+    gain: f64,
+}
+
+impl Lane {
+    fn new() -> Self {
+        Lane {
+            eq: [Biquad::new(); MAX_SECTIONS],
+            mid_hp: [Biquad::new(); 2],
+            low_lp: [Biquad::new(); 2],
+            shelf: Biquad::new(),
+            mid: Tracker::default(),
+            low: Tracker::default(),
+            cut: 0.0,
+            shelf_c: Coeffs::IDENTITY,
+            red: 0.0,
+            gain: 1.0,
+        }
+    }
+}
+
+/// Each mode has its own filters and per-channel state. A Mode edit crossfades their outputs,
+/// including the level-dependent stages. Only the audible paths run, with no allocation or
+/// look-ahead. Retargeting during a fade starts from the mix already playing.
+struct Fitted {
+    filters: [VoicingFilter; 3],
+    lanes: Vec<[Lane; 3]>,
+    mode: usize,
+    from: [f32; 3],
+    fade: Smoothed,
+    playing: bool,
+}
+
+impl Fitted {
+    fn new(sr: f64, channels: usize) -> Self {
+        Self {
+            filters: VOICINGS.map(|v| VoicingFilter::new(sr, v)),
+            lanes: vec![[Lane::new(); 3]; channels],
+            mode: 0,
+            from: [0.0; 3],
+            fade: sm(1.0, sr as f32),
+            playing: false,
+        }
+    }
+
+    fn weights(&self) -> [f32; 3] {
+        let t = self.fade.value();
+        let mut weights = self.from.map(|w| w * (1.0 - t));
+        weights[self.mode] += t;
+        weights
+    }
+
+    fn set_voicing(&mut self, mode: usize) {
+        if self.mode == mode {
+            return;
+        }
+        if self.playing {
+            self.from = self.weights();
+            if self.from[mode] == 0.0 {
+                // A silent path has no current history. Do not replay an old filter tail.
+                for lane in &mut self.lanes {
+                    lane[mode] = Lane::new();
+                }
+            }
+            self.fade.set(0.0);
+            self.fade.snap();
+            self.fade.set(1.0);
+        }
+        self.mode = mode;
+    }
+
+    fn reset(&mut self) {
+        self.lanes.fill([Lane::new(); 3]);
+        self.fade.snap();
+        self.playing = false;
+    }
+
+    fn response_db(&self, freq: f64) -> f64 {
+        self.filters[self.mode].response_db(freq)
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let n = block_len(channels);
+        self.playing |= n > 0;
+        let mut i = 0;
+        while i < n && self.fade.is_smoothing() {
+            let weights = self.weights();
+            for (out, lanes) in channels.iter_mut().zip(&mut self.lanes) {
+                let x = out[i];
+                let mut y = 0.0;
+                for (mode, weight) in weights.into_iter().enumerate() {
+                    if weight > 0.0 || mode == self.mode {
+                        y += weight * self.filters[mode].tick(&mut lanes[mode], x);
+                    }
+                }
+                out[i] = y;
+            }
+            self.fade.tick();
+            i += 1;
+        }
+        let filter = &self.filters[self.mode];
+        for (out, lanes) in channels.iter_mut().zip(&mut self.lanes) {
+            for x in &mut out[i..n] {
+                *x = filter.tick(&mut lanes[self.mode], *x);
+            }
+        }
+    }
+}
+
+struct VoicingFilter {
+    v: Voicing,
+    sr: f64,
+    eq: [Coeffs; MAX_SECTIONS],
+    mid_hp: [Coeffs; 2],
+    low_lp: [Coeffs; 2],
+    /// sin, cos and alpha of the low shelf's corner.
+    shelf_trig: (f64, f64, f64),
+    rates: Rates,
+}
+
+impl VoicingFilter {
+    fn new(sr: f64, v: Voicing) -> Self {
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let mut eq = [Coeffs::IDENTITY; MAX_SECTIONS];
+        for (c, &(k, f, q, g)) in eq.iter_mut().zip(v.eq) {
+            *c = Coeffs::design(k, sr, f, q, g);
+        }
+        let mid_hp = [Coeffs::design(FilterType::HighPass, sr, v.mid.above.unwrap_or(1.0), q, 0.0); 2];
+        let low_lp = [Coeffs::design(FilterType::LowPass, sr, v.low.map_or(1.0, |l| l.below), q, 0.0); 2];
+        let w0 = 2.0 * std::f64::consts::PI * v.low.map_or(1.0, |l| l.shelf).clamp(1.0, sr * 0.49) / sr;
+        let (sn, cs) = w0.sin_cos();
+        let shelf_trig = (sn, cs, sn / (2.0 * SHELF_Q));
+        let rates = Rates { release: one_pole(v.release_ms, sr), smooth: one_pole(SMOOTH_MS, sr) };
+        Self { v, sr, eq, mid_hp, low_lp, shelf_trig, rates }
+    }
+
+    /// The equaliser's response; the level-dependent stages are open (no reduction) at low levels.
+    fn response_db(&self, freq: f64) -> f64 {
+        self.eq.iter().map(|c| c.magnitude_db(freq, self.sr)).sum()
+    }
+
+    /// RBJ low shelf of `-cut` dB at the voicing's corner, from the precomputed trigonometry.
+    #[inline]
+    fn shelf(&self, cut: f64) -> Coeffs {
+        let (_, cs, al) = self.shelf_trig;
+        let a = 10f64.powf(-cut / 40.0);
+        let k = 2.0 * a.sqrt() * al;
+        let a0 = (a + 1.0) + (a - 1.0) * cs + k;
+        Coeffs {
+            b0: a * ((a + 1.0) - (a - 1.0) * cs + k) / a0,
+            b1: 2.0 * a * ((a - 1.0) - (a + 1.0) * cs) / a0,
+            b2: a * ((a + 1.0) - (a - 1.0) * cs - k) / a0,
+            a1: -2.0 * ((a - 1.0) + (a + 1.0) * cs) / a0,
+            a2: ((a + 1.0) + (a - 1.0) * cs - k) / a0,
+        }
+    }
+
+    #[inline]
+    fn tick(&self, lane: &mut Lane, x: f32) -> f32 {
+        let mut y = x as f64;
+        for (c, st) in self.eq[..self.v.eq.len()].iter().zip(&mut lane.eq) {
+            y = st.tick(c, y);
+        }
+        let mut m = y;
+        if self.v.mid.above.is_some() {
+            for (c, st) in self.mid_hp.iter().zip(&mut lane.mid_hp) {
+                m = st.tick(c, m);
+            }
+        }
+        let red = lane.mid.tick(&self.v.mid.curve, m.abs(), &self.rates);
+        if let Some(l) = &self.v.low {
+            let mut d = y;
+            for (c, st) in self.low_lp.iter().zip(&mut lane.low_lp) {
+                d = st.tick(c, d);
+            }
+            let cut = lane.low.tick(&l.curve, d.abs(), &self.rates);
+            if cut != lane.cut {
+                lane.cut = cut;
+                lane.shelf_c = self.shelf(cut);
+            }
+            y = lane.shelf.tick(&lane.shelf_c, y);
+        }
+        if red != lane.red {
+            lane.red = red;
+            lane.gain = 10f64.powf(-red / 20.0);
+        }
+        (y * lane.gain) as f32
+    }
+}
+
+/// The fitted voicings, in the order of [`VOCAL_MODES`] (#6468), matched by position to the
+/// reference's Low Tone, High Tone and Music. The constants were tuned to measurements of the
+/// reference's three modes recorded by a separate observer session (clean-room standard §2.3 as
+/// amended by RFC-0085): sine steps at three levels, pink and white noise, and a synthetic voice.
+/// The equalisers are least squares on the pink noise's cross-spectrum and the tone gains; the
+/// level-dependent stages are fitted to the steady tone gains, the pink noise's gain and level, and
+/// the voice's band gains. No measured output is stored here.
+const VOICINGS: [Voicing; 3] = [VOICE_LOW, VOICE_HIGH, VOICE_MUSIC];
+
+const VOICE_LOW: Voicing = Voicing {
+    eq: &[
+        (FilterType::HighPass, 112.0, 1.33, 0.00),
+        (FilterType::HighPass, 95.2, 0.95, 0.00),
+        (FilterType::Peaking, 362.0, 0.35, 3.60),
+        (FilterType::Peaking, 2760.0, 0.51, 5.11),
+        (FilterType::Peaking, 10100.0, 0.60, 2.34),
+        (FilterType::LowPass, 17300.0, 0.65, 0.00),
+    ],
+    mid: Stage { curve: Curve { thresh: -9.04, ratio: 30.00 }, above: Some(200.0) },
+    low: Some(LowStage { curve: Curve { thresh: -25.66, ratio: 5.61 }, below: 120.0, shelf: 150.0 }),
+    release_ms: 348.0,
+};
+const VOICE_HIGH: Voicing = Voicing {
+    eq: &[
+        (FilterType::HighPass, 138.0, 0.80, 0.00),
+        (FilterType::HighPass, 205.0, 0.96, 0.00),
+        (FilterType::Peaking, 4640.0, 1.34, 1.57),
+        (FilterType::Peaking, 536.0, 0.35, 3.44),
+        (FilterType::Peaking, 5080.0, 0.35, 4.96),
+        (FilterType::LowPass, 16600.0, 0.64, 0.00),
+    ],
+    mid: Stage { curve: Curve { thresh: -10.12, ratio: 4.92 }, above: None },
+    low: None,
+    release_ms: 72.4,
+};
+const VOICE_MUSIC: Voicing = Voicing {
+    eq: &[
+        (FilterType::HighPass, 40.6, 1.55, 0.00),
+        (FilterType::Peaking, 30.0, 0.48, -8.93),
+        (FilterType::Peaking, 332.0, 1.78, 1.38),
+        (FilterType::Peaking, 2380.0, 0.35, -5.08),
+        (FilterType::HighShelf, 5010.0, 0.37, -1.32),
+    ],
+    mid: Stage { curve: Curve { thresh: -10.79, ratio: 2.78 }, above: None },
+    low: None,
+    release_ms: 122.2,
+};
 
 // --------------------------------------------------------------------------- stereo expander
 

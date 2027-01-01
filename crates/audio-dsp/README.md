@@ -83,7 +83,8 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 | `click_remover` | LPC residual outlier detection (k·σ, σ from the median), AR forward/backward interpolation of ≤ 64-sample regions (latency 640) |
 | `channel_mixer`, `stereo_expander`, `mute` | 2×2 matrix with inversion; mid/side expand + centre pan; ramped mute |
 | `distortion`, `guitar_suite` | waveshaper (soft/hard/tube/foldback, asymmetry, tone); compressor → distortion → amp/cabinet voicing → filter |
-| `mastering`, `vocal_enhancer` | EQ → reverb → exciter → widener → loudness maximiser (transparent at defaults); fixed Male/Female/Music voicings |
+| `mastering` | EQ → reverb → exciter → widener → loudness maximiser (transparent at defaults) |
+| `vocal_enhancer`, `vocal_enhancer_reference` | Saved and fitted Male/Female/Music voicings respectively. Choose the processor at construction. Mode remains adjustable during playback. |
 | `binauralizer` | ±angle virtual speakers through a spherical-head model (Woodworth ITD + Brown–Duda head shadow) |
 | `ambisonics_panner` | rotates a ±30° source pair (pan/tilt/roll) and re-pans to stereo; identity at 0/0/0 |
 | `loudness_meter` | pass-through BS.1770 meter (`LoudnessMeterFx::meter`) |
