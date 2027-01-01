@@ -375,7 +375,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     sub("autoSave.location", "Save Auto-Saves To", Kind::Path, "autoSave.enabled", true),
                     #[cfg(not(target_arch = "wasm32"))]
                     Row::Note(
-                        "Leave empty to keep auto-saves in an Auto-Save folder next to each project. A chosen folder gets one folder per project file. A project's own Scratch Disks setting comes first.",
+                        "Leave empty to keep auto-saves in an Auto-Save folder next to each project. A chosen folder gets one folder per project file, named after the project and its location. A project's own Scratch Disks setting comes first.",
                     ),
                 ],
             ),

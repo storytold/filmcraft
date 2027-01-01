@@ -804,8 +804,8 @@ fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
 }
 
 /// Preferences ▸ Auto Save ▸ Save Auto-Saves To moves a saved project's versions into a folder named after
-/// its project file, there for listing and the status too. A relative folder is refused, and clearing it
-/// brings them back next to the project.
+/// its project file and its location, there for listing and the status too. A project of the same name in another
+/// folder gets a folder of its own. A relative folder is refused, and clearing it brings them back next to the project.
 #[test]
 fn auto_saves_go_to_the_preferred_folder() {
     let (mut s, d) = snapshot_session("autosave-location");
@@ -818,9 +818,22 @@ fn auto_saves_go_to_the_preferred_folder() {
     assert!(s.execute("prefs.set", json!({"key": "autoSave.location", "value": "relative/folder"})).is_err());
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
     let written = std::path::PathBuf::from(s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap());
-    assert_eq!(written.parent(), Some(saves.join("Trailer").as_path()), "{}", written.display());
+    let folder = written.parent().unwrap().to_path_buf();
+    assert_eq!(folder.parent(), Some(saves.as_path()), "{}", written.display());
+    assert!(folder.file_name().unwrap().to_string_lossy().starts_with("Trailer"), "named after the project: {}", folder.display());
     assert_eq!(listed_auto_saves(&mut s, "Trailer").len(), 1);
     assert!(!project.parent().unwrap().join(filmcraft_format::autosave::AUTO_SAVE_DIR).exists(), "nothing next to the project");
+
+    // A project of the same name in another folder keeps its own history, and the first one's list stays its own.
+    let other = d.join("elsewhere").join("Trailer.fcproj");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    s.execute("file.saveAs", json!({"path": other.to_string_lossy()})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
+    let theirs = std::path::PathBuf::from(s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap());
+    assert_ne!(theirs.parent(), Some(folder.as_path()), "the same name elsewhere gets a folder of its own");
+    assert!(written.exists(), "the first project's auto-save is still there");
+    assert_eq!(listed_auto_saves(&mut s, "Trailer").len(), 1, "each project lists only its own auto-saves");
+    s.execute("file.saveAs", json!({"path": project.to_string_lossy()})).unwrap();
     s.execute("prefs.set", json!({"key": "autoSave.location", "value": ""})).unwrap();
     s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
     let back = std::path::PathBuf::from(s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().unwrap());

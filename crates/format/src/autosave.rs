@@ -20,6 +20,17 @@ pub fn auto_save_dir(project_path: &Path) -> PathBuf {
     project_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).join(AUTO_SAVE_DIR)
 }
 
+/// The folder a project's auto-saves go in under a shared auto-save folder: the project's name and a short hash of its
+/// path, so two projects of the same name in different folders keep their own histories. A moved project starts a new
+/// one.
+pub fn shared_dir_name(project_path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let name = file_stem(&project_path.file_stem().map(|n| n.to_string_lossy()).unwrap_or_default());
+    let digest = Sha256::digest(project_path.to_string_lossy().as_bytes());
+    let tag: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("{name}-{tag}")
+}
+
 /// A file-name-safe version of a project name (path separators and control characters replaced).
 pub fn file_stem(name: &str) -> String {
     let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();

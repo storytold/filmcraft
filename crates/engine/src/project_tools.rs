@@ -1105,7 +1105,7 @@ pub(crate) fn saved_auto_save_dir(scratch: Option<&str>, project_path: &str, pre
     }
     let p = std::path::Path::new(project_path);
     match crate::export_tools::user_folder(&prefs.location) {
-        Some(root) => root.join(filmcraft_format::autosave::file_stem(&p.file_stem().map(|n| n.to_string_lossy()).unwrap_or_default())),
+        Some(root) => root.join(filmcraft_format::autosave::shared_dir_name(p)),
         None => filmcraft_format::autosave::auto_save_dir(p),
     }
 }
