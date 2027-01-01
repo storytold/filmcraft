@@ -2081,6 +2081,12 @@ fn help_samples_open_and_scrub_in_source_with_empty_bins() {
     driver.double_click(&candle);
     driver.frames(3);
     let _ = driver.rect("source.picture");
+    // A preview must not redirect Help's marker edits to the real project.
+    let app = driver.harness.state_mut();
+    app.ui.focused = filmcraft_ui_egui::dock::PanelKind::Source;
+    let err =
+        filmcraft_ui_egui::menus::invoke_command(app, &egui::Context::default(), "command.previewBatch", json!({"steps":[{"id":"markers.add"}]})).unwrap_err();
+    assert!(err.contains("Help"), "{err}");
     let original = driver.ok("ui.elements", json!({"prefix":"source.timecode"}));
     driver.ok("ui.click", json!({"id":"source.scrubBar","fx":0.6}));
     driver.frames(3);

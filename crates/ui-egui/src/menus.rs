@@ -267,6 +267,16 @@ fn clears_script(app: &FilmcraftApp, ctx: &egui::Context, command: &str, p: &Val
     app.ui.focused == PanelKind::Script && command == "edit.clear" && p.as_object().is_none_or(|map| map.is_empty()) && !ctx.text_edit_focused()
 }
 
+fn targets_example_transport(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
+    let source_target = targets_source(app, params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
+    id.starts_with("source.playback.")
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")))
+}
+
 fn route_preview(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &mut Value) -> Result<(), String> {
     if id == "command.previewBatch"
         && let Some(steps) = params.get_mut("steps").and_then(Value::as_array_mut)
@@ -275,6 +285,9 @@ fn route_preview(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &mut
         // focus-dependent defaults as the live commands.
         for (index, step) in steps.iter_mut().take(filmcraft_engine::MAX_PREVIEW_STEPS).enumerate() {
             let Some(command) = step.get("id").and_then(Value::as_str) else { continue };
+            if crate::panels::script::example_visible(app) && targets_example_transport(app, command, &step["params"]) {
+                return Err(tlf!("Step {step} targets the private Help example. Open a project clip in Source before previewing.", step = index + 1));
+            }
             if clears_script(app, ctx, command, &step["params"]) {
                 return Err(tlf!("Step {step} would clear the Script selection. Specify clips for edit.clear.", step = index + 1));
             }
@@ -296,6 +309,9 @@ fn route_preview(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &mut
 
 fn set_source_target(app: &FilmcraftApp, params: &mut Value) -> Result<(), String> {
     if targets_source(app, params) && params.get("target").is_none() {
+        if params.is_null() {
+            *params = json!({});
+        }
         let object = params.as_object_mut().ok_or("command parameters must be an object")?;
         object.insert("target".into(), json!("source"));
     }
@@ -681,14 +697,7 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
         return Some(Err(tl!("Open a project clip in Source to insert or overwrite.").into()));
     }
-    let source_target = targets_source(app, params);
-    let source_marker =
-        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
-    let example_transport = id.starts_with("source.playback.")
-        || id == "source.setPlayhead"
-        || source_marker
-        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
-    if !example_transport {
+    if !targets_example_transport(app, id, params) {
         return None;
     }
     let params = params.clone();
