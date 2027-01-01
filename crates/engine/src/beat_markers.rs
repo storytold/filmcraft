@@ -45,14 +45,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 }
 
 fn detect(s: &mut Session, p: &Value) -> Result<Value> {
-    let (found, skipped) = find_beats(s, target_clips(s, p)?)?;
-    let markers = add_markers(s, beat_frames(&found, s.sequence_rate()))?;
+    let Detected { found, covered, skipped } = find_beats(s, target_clips(s, p)?)?;
+    let marked = Marked::of(s.active_sequence().ok_or(EngineError::NoSequence)?);
+    let markers = add_markers(s, unmarked_frames(&found, &marked))?;
     if !skipped.is_empty() {
         s.toast(skipped_message(&skipped));
     }
     let clips: Vec<Value> = found.iter().map(|beats| json!({"clip": beats.clip.id.0, "bpm": beats.bpm})).collect();
     let skipped: Vec<Value> = skipped.iter().map(|(clip, error)| json!({"clip": clip.id.0, "reason": reason(error)})).collect();
-    Ok(json!({"clips": clips, "skipped": skipped, "count": markers.len(), "markers": markers}))
+    Ok(json!({"clips": clips, "covered": covered, "skipped": skipped, "count": markers.len(), "markers": markers}))
 }
 
 /// The clip that `clip` names, or every selected audio clip in the order they play.
@@ -76,32 +77,75 @@ fn audio_clip(seq: &Sequence, clip: ClipId) -> Result<TrackItem> {
     Ok(item.clone())
 }
 
+/// A beat that a clip plays.
+#[derive(Clone, Copy)]
+struct Beat {
+    time: Tick,
+    /// The sequence frame that is marked for it.
+    frame: Tick,
+}
+
 /// The beats that were found in a clip.
 struct ClipBeats {
     clip: TrackItem,
     bpm: f64,
-    /// The sequence frames of the beats.
-    frames: Vec<Tick>,
+    /// In the order they play.
+    beats: Vec<Beat>,
 }
 
-/// The beats of each of `clips`, and the clips that were skipped with the reason. Refused when none has beats.
-/// Where clips play together, such as the tracks of one song, the first one with beats counts.
-fn find_beats(s: &Session, clips: Vec<TrackItem>) -> Result<(Vec<ClipBeats>, Vec<(TrackItem, EngineError)>)> {
-    let mut found: Vec<ClipBeats> = Vec::new();
-    let mut skipped = Vec::new();
+impl ClipBeats {
+    /// How long `count` beats last.
+    fn beats_long(&self, count: f64) -> Tick {
+        Tick::from_seconds_f64(60.0 / self.bpm * count)
+    }
+
+    /// Whether a beat at `t` is one of these, or lies between two that follow each other. A clip can be silent outside
+    /// its beats, and the tracker can miss some.
+    fn covers(&self, t: Tick) -> bool {
+        let next = self.beats.partition_point(|beat| beat.time < t);
+        let before = next.checked_sub(1).map(|i| t - self.beats[i].time);
+        let after = self.beats.get(next).map(|beat| beat.time - t);
+        let near = |gap: Option<Tick>| gap.is_some_and(|gap| gap < self.beats_long(0.5));
+        near(before) || near(after) || before.zip(after).is_some_and(|(before, after)| before + after < self.beats_long(1.5))
+    }
+
+    /// Whether these beats go on for as long as `clip` plays, so it can add none.
+    fn run_through(&self, clip: &TrackItem) -> bool {
+        let beat = self.beats_long(1.0);
+        let reached =
+            self.beats.iter().fold(clip.start, |reached, Beat { time, .. }| if *time - beat <= reached { reached.max(*time + beat) } else { reached });
+        reached >= clip.end()
+    }
+}
+
+/// What was found in the clips of one run.
+#[derive(Default)]
+struct Detected {
+    found: Vec<ClipBeats>,
+    /// The clips that play only where an earlier one has beats. They are not analysed.
+    covered: Vec<u64>,
+    /// The clips without beats, with the reason.
+    skipped: Vec<(TrackItem, EngineError)>,
+}
+
+/// The beats of `clips`. Refused when none has any.
+/// Where clips play together, such as the tracks of one song, the first one with beats counts, as far as its beats go.
+fn find_beats(s: &Session, clips: Vec<TrackItem>) -> Result<Detected> {
+    let mut all = Detected::default();
     for clip in clips {
-        if found.iter().any(|earlier| earlier.clip.start <= clip.start && clip.end() <= earlier.clip.end()) {
+        if all.found.iter().any(|earlier| earlier.run_through(&clip)) {
+            all.covered.push(clip.id.0);
             continue;
         }
         match clip_beats(s, &clip) {
-            Ok(mut beats) => {
-                beats.frames.retain(|t| !found.iter().any(|earlier| (earlier.clip.start..earlier.clip.end()).contains(t)));
-                found.push(beats);
+            Ok(mut new) => {
+                new.beats.retain(|beat| !all.found.iter().any(|earlier| earlier.covers(beat.time)));
+                all.found.push(new);
             }
-            Err(error) => skipped.push((clip, error)),
+            Err(error) => all.skipped.push((clip, error)),
         }
     }
-    if found.is_empty() && !skipped.is_empty() { Err(skipped.swap_remove(0).1) } else { Ok((found, skipped)) }
+    if all.found.is_empty() && !all.skipped.is_empty() { Err(all.skipped.swap_remove(0).1) } else { Ok(all) }
 }
 
 fn clip_beats(s: &Session, clip: &TrackItem) -> Result<ClipBeats> {
@@ -111,21 +155,43 @@ fn clip_beats(s: &Session, clip: &TrackItem) -> Result<ClipBeats> {
     let mono: Vec<f32> = left.iter().zip(right).map(|(l, r)| (l + r) / 2.0).collect();
     let beats = beats_on_the_bass(&mono, RATE, &analysis.beats);
     let attacks = beats.iter().map(|beat| heard.time_of(beat + dsp::beat_lead(RATE)));
-    Ok(ClipBeats { clip: clip.clone(), bpm: analysis.bpm, frames: frames_in_clip(attacks, clip, s.sequence_rate()) })
+    Ok(ClipBeats { clip: clip.clone(), bpm: analysis.bpm, beats: beats_in_clip(attacks, clip, s.sequence_rate()) })
 }
 
-/// The frames of all beats. Two clips can meet on a beat and each place it a frame apart: it is one beat, unless a frame
-/// lasts half a beat or more.
-fn beat_frames(found: &[ClipBeats], rate: FrameRate) -> Vec<Tick> {
-    let frame = rate.frame_duration();
-    let mut frames: Vec<(Tick, bool)> = Vec::new();
-    for beats in found {
-        let one_beat = frame.seconds() < 30.0 / beats.bpm;
-        frames.extend(beats.frames.iter().map(|t| (*t, one_beat)));
+/// Where the sequence has markers already.
+struct Marked {
+    frames: HashSet<Tick>,
+    /// The frames of the markers named "Beat N".
+    beats: Vec<Tick>,
+    frame: Tick,
+}
+
+impl Marked {
+    fn of(seq: &Sequence) -> Self {
+        let rate = seq.settings.frame_rate;
+        let on_frame = |m: &Marker| rate.snap_nearest(m.start);
+        let beats = seq.markers.iter().filter(|m| beat_number(m).is_some()).map(on_frame).collect();
+        Self { frames: seq.markers.iter().map(on_frame).collect(), beats, frame: rate.frame_duration() }
+    }
+
+    /// Whether the beat at `frame` has its marker. An earlier run can have put it a frame beside, from another clip;
+    /// when a frame lasts `half_beat` or more, that is the marker of another beat.
+    fn has(&self, frame: Tick, half_beat: Tick) -> bool {
+        let beside = half_beat.min(self.frame + self.frame / 2);
+        self.frames.contains(&frame) || self.beats.iter().any(|marked| (*marked - frame).0.abs() < beside.0)
+    }
+}
+
+/// The frames of all beats without a marker, each once.
+fn unmarked_frames(found: &[ClipBeats], marked: &Marked) -> Vec<Tick> {
+    let mut frames = Vec::new();
+    for clip in found {
+        let half_beat = clip.beats_long(0.5);
+        frames.extend(clip.beats.iter().map(|beat| beat.frame).filter(|frame| !marked.has(*frame, half_beat)));
     }
     frames.sort();
-    frames.dedup_by(|later, earlier| later.0 == earlier.0 || (later.1 && earlier.1 && later.0 <= rate.snap_nearest(earlier.0 + frame)));
-    frames.into_iter().map(|(t, _)| t).collect()
+    frames.dedup();
+    frames
 }
 
 fn skipped_message(skipped: &[(TrackItem, EngineError)]) -> String {
@@ -257,13 +323,13 @@ fn no_beats_reason(e: RemixError) -> String {
     }
 }
 
-/// The frames of `item` nearest to the `beats` it plays, each once.
-fn frames_in_clip(beats: impl Iterator<Item = Tick>, item: &TrackItem, rate: FrameRate) -> Vec<Tick> {
+/// The `beats` whose nearest frame is in `item`.
+fn beats_in_clip(beats: impl Iterator<Item = Tick>, item: &TrackItem, rate: FrameRate) -> Vec<Beat> {
     let first = first_frame(item, rate);
-    let mut frames: Vec<Tick> = beats.map(|t| rate.snap_nearest(t).max(first)).filter(|t| *t < item.end()).collect();
-    frames.sort();
-    frames.dedup();
-    frames
+    let on_frame = beats.map(|time| Beat { time, frame: rate.snap_nearest(time).max(first) });
+    let mut beats: Vec<Beat> = on_frame.filter(|beat| beat.frame < item.end()).collect();
+    beats.sort_by_key(|beat| beat.time);
+    beats
 }
 
 /// The first frame boundary inside `item`, which can start between two frames.
@@ -272,15 +338,12 @@ fn first_frame(item: &TrackItem, rate: FrameRate) -> Tick {
     if frame < item.start { rate.snap(frame + rate.frame_duration() + rate.frame_duration() / 2) } else { frame }
 }
 
-/// Adds a marker named "Beat N" at each of `frames` that has no marker yet, in one undo step.
-fn add_markers(s: &mut Session, mut frames: Vec<Tick>) -> Result<Vec<u64>> {
-    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let rate = seq.settings.frame_rate;
-    let marked: HashSet<Tick> = seq.markers.iter().map(|m| rate.snap_nearest(m.start)).collect();
-    frames.retain(|t| !marked.contains(t));
+/// Adds a marker named "Beat N" at each of `frames`, in one undo step.
+fn add_markers(s: &mut Session, frames: Vec<Tick>) -> Result<Vec<u64>> {
     if frames.is_empty() {
         return Ok(Vec::new());
     }
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let last = last_beat_number(&seq.markers);
     let new_last =
         last.checked_add(frames.len() as u64).ok_or_else(|| bad(ID, format!("no numbers are left after the marker \"Beat {last}\": rename it first")))?;
@@ -298,7 +361,12 @@ fn add_markers(s: &mut Session, mut frames: Vec<Tick>) -> Result<Vec<u64>> {
 
 /// The highest N of the markers named "Beat N", 0 without one.
 fn last_beat_number(markers: &[Marker]) -> u64 {
-    markers.iter().filter_map(|m| m.name.strip_prefix("Beat ")?.parse().ok()).max().unwrap_or(0)
+    markers.iter().filter_map(beat_number).max().unwrap_or(0)
+}
+
+/// The N of a marker named "Beat N".
+fn beat_number(marker: &Marker) -> Option<u64> {
+    marker.name.strip_prefix("Beat ")?.parse().ok()
 }
 
 fn beat_marker(id: MarkerId, start: Tick, number: u64) -> Marker {

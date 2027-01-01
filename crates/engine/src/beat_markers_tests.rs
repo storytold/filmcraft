@@ -254,6 +254,75 @@ fn clips_that_play_together_get_one_marker_a_beat() {
     }
 }
 
+/// Exported tracks of a song are as long as the song, with silence where the instrument rests.
+#[test]
+fn a_silent_part_of_the_first_track_hides_no_beats() {
+    let (song, _) = music();
+    for silent in [0..12, 12..20, 20..32] {
+        let mut part = song.clone();
+        for channel in &mut part {
+            channel[silent.start * SR as usize..silent.end * SR as usize].fill(0.0);
+        }
+        let (mut s, first) = session(&part, None);
+        let whole = place(&mut s, "song", &song[0], "A2", 0.0);
+        select(&mut s, &[first, whole]);
+        s.execute(DETECT, json!({})).unwrap();
+        assert_eq!(markers(&s).len(), 64, "silent in {silent:?}");
+        assert_on_beats(&s, whole, secs(0.5));
+    }
+}
+
+/// Two clips that overlap in part lose no beat where the first one ends, and get none twice. The second one can play
+/// a frame early or late.
+#[test]
+fn clips_that_overlap_in_part_keep_every_beat() {
+    let (song, _) = music();
+    for end in [10.0, 10.02, 10.045, 10.25] {
+        for late in [-1, 0, 1] {
+            let (mut s, first) = session(&song, None);
+            change_clip(&mut s, first, |it| it.duration = secs(end));
+            let second = place(&mut s, "drums", &song[0], "A2", 5.0);
+            let frame = s.sequence_rate().frame_duration();
+            change_clip(&mut s, second, |it| it.start += Tick(frame.0 * late));
+            select(&mut s, &[first, second]);
+            s.execute(DETECT, json!({})).unwrap();
+            let starts: Vec<f64> = markers(&s).iter().map(|m| m.start.seconds()).collect();
+            let case = format!("first clip ends at {end}, second {late} frames late: {starts:?}");
+            assert_eq!(starts.len(), 74, "{case}");
+            assert!(starts.iter().enumerate().all(|(beat, t)| (t - beat as f64 * 0.5).abs() < 0.1), "{case}");
+        }
+    }
+}
+
+/// A track alone, after all tracks together: its beats are marked already, some of them a frame beside.
+#[test]
+fn one_track_after_the_other_gets_no_double_markers() {
+    let (song, _) = music();
+    let (mut s, first) = session(&song, None);
+    let second = place(&mut s, "drums", &song[0], "A2", 0.0);
+    let frame = s.sequence_rate().frame_duration();
+    change_clip(&mut s, second, |it| it.start = frame);
+    select(&mut s, &[first, second]);
+    let r = s.execute(DETECT, json!({})).unwrap();
+    assert_eq!(r["count"], 64);
+    assert_eq!(s.execute(DETECT, json!({"clip": second.0})).unwrap()["count"], 0);
+
+    change_clip(&mut s, second, |it| it.start = secs(0.25));
+    assert_eq!(s.execute(DETECT, json!({"clip": second.0})).unwrap()["count"], 64, "these are other beats");
+}
+
+/// The reply names a clip that is left out because another one plays the same beats.
+#[test]
+fn a_clip_inside_another_one_is_reported() {
+    let (song, _) = music();
+    let (mut s, first) = session(&song, None);
+    let inside = place(&mut s, "drums", &song[0][..SR as usize * 10], "A2", 8.0);
+    select(&mut s, &[first, inside]);
+    let r = s.execute(DETECT, json!({})).unwrap();
+    assert_eq!((&r["clips"][0]["clip"], r["clips"].as_array().unwrap().len()), (&json!(first.0), 1));
+    assert_eq!((&r["covered"], &r["skipped"], &r["count"]), (&json!([inside.0]), &json!([]), &json!(64)));
+}
+
 /// A song that was cut in two keeps one marker a beat, wherever the cut is.
 #[test]
 fn a_cut_song_gets_the_markers_of_the_whole_one() {
