@@ -1023,7 +1023,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
-        multicam::poll_sync(self);
+        multicam::poll_sync(self, true);
         stabilizer::poll(self);
         self.poll_reads();
         transcript::poll(self);
@@ -1134,6 +1134,18 @@ impl Session {
         self.revision != self.saved_revision
     }
 
+    fn transcribes_placements(&self) -> bool {
+        self.prefs.media_analysis.auto_transcribe && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
+    }
+
+    fn transcribe_placements(&mut self, id: &str, before: &Project) {
+        if let Err(e) = transcript::auto_transcribe_sequence_clips(self, before) {
+            let message = format!("Automatic transcription: {e}");
+            self.log.push(panels::Level::Warning, id, message.clone());
+            self.events.push(Event::Toast { message, error: true });
+        }
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
@@ -1156,7 +1168,8 @@ impl Session {
         // Headless callers collect a finished camera sync on jobs.list or the next
         // command. Let a pending cancel set its flag before applying an answer.
         if self.exec_depth == 0 && self.multicam_sync.is_some() && id != "jobs.cancel" {
-            multicam::poll_sync(self);
+            // A command such as project.delete may rely on the selection it entered with.
+            multicam::poll_sync(self, id == "jobs.list");
         }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
@@ -1186,8 +1199,7 @@ impl Session {
         // document or restoring an undo snapshot must not run recognition or change that snapshot.
         let transcription_before = (self.exec_depth == 0
             && spec.journal
-            && self.prefs.media_analysis.auto_transcribe
-            && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
+            && self.transcribes_placements()
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
@@ -1216,11 +1228,8 @@ impl Session {
         if r.is_ok()
             && let Some(before) = transcription_before
             && !Arc::ptr_eq(&before, &self.project)
-            && let Err(e) = transcript::auto_transcribe_sequence_clips(self, &before)
         {
-            let message = format!("Automatic transcription: {e}");
-            self.log.push(panels::Level::Warning, id, message.clone());
-            self.events.push(Event::Toast { message, error: true });
+            self.transcribe_placements(id, &before);
         }
         if self.exec_depth == 0
             && let Err(e) = &r

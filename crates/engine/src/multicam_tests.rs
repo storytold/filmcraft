@@ -141,6 +141,11 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
     let mut s = Session::default();
     let items = import(&mut s, &[&a, &b]);
     let before = s.project.clone();
+    let mut transcript = filmcraft_project::Transcript { language: "en".into(), ..Default::default() };
+    transcript.words.push(filmcraft_project::Word::new("hello", Tick::ZERO, Tick::from_units(1, 4)));
+    s.transcriber =
+        Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(transcript), id: "fixed".into() }));
+    s.prefs.media_analysis.auto_transcribe = true;
     for (cancel, replaced) in [(true, false), (false, true), (false, false)] {
         let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
         let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
@@ -173,10 +178,38 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
             assert_eq!(job.progress.done.load(Ordering::Relaxed), items.len() as u64);
             let q = s.project.sequence(s.state.project_selection[0]).unwrap();
             assert_eq!(q.multicam.as_ref().unwrap().cameras.len(), 2);
+            assert!(items.iter().all(|id| s.project.transcripts.contains_key(id)));
+            let created = s.project.clone();
             s.undo().unwrap();
             assert_eq!(s.project, before);
+            s.redo().unwrap();
+            assert_eq!(s.project, created);
         }
     }
+}
+
+#[test]
+fn audio_multicam_completion_preserves_the_next_commands_selection() {
+    let Some((a, b, rec)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b, &rec]);
+    let before = s.project.clone();
+    on_items(&mut s, "clip.createMulticam", &items[..2], json!({"method":"audio","wait":false})).unwrap();
+    s.state.project_selection = vec![items[2]];
+    let start = std::time::Instant::now();
+    while !s.multicam_sync.as_ref().unwrap().answer_ready() {
+        assert!(start.elapsed().as_secs() < 90);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The implicit target is the recorder, even when this command collects a ready sync.
+    s.execute("project.delete", json!({})).unwrap();
+    assert!(s.project.item(items[2]).is_none());
+    assert!(s.project.items.keys().any(|id| s.project.sequence(*id).is_some_and(|q| q.multicam.is_some())));
+    assert!(s.project.transcripts.is_empty());
+    s.undo().unwrap();
+    assert!(s.project.item(items[2]).is_some());
+    s.undo().unwrap();
+    assert_eq!(s.project, before);
 }
 
 #[test]

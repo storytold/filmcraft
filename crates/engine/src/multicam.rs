@@ -656,7 +656,7 @@ fn start_sync(s: &mut Session, p: &Value, clips: Vec<SyncClip>, reference: usize
 }
 
 /// Apply the result on the command thread, as one ordinary undoable edit.
-pub(crate) fn poll_sync(s: &mut Session) {
+pub(crate) fn poll_sync(s: &mut Session, select_created: bool) {
     use std::sync::atomic::Ordering;
     let Some(pending) = s.multicam_sync.take() else { return };
     let ready = pending.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -674,10 +674,15 @@ pub(crate) fn poll_sync(s: &mut Session) {
     } else if pending.epoch != s.document_epoch || !Arc::ptr_eq(&s.project, &pending.project) {
         Err(EngineError::Other("Project changed during multi-camera sync. Run it again.".into()))
     } else {
-        result.and_then(|anchors| create_with_anchors(s, &pending.params, Some(anchors)))
+        result.and_then(|anchors| create_with_anchors(s, &pending.params, Some(anchors), select_created))
     };
     match result {
         Ok(_) => {
+            // This edit completes outside execute's placement hook. Keep any
+            // automatic transcripts in the same undo step as the sequence.
+            if s.transcribes_placements() {
+                s.transcribe_placements("clip.createMulticam", &pending.project);
+            }
             s.toast("Multi-camera source sequence created");
             *job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ok(Default::default()));
             job.progress.finished.store(true, Ordering::Release);
@@ -690,10 +695,10 @@ pub(crate) fn poll_sync(s: &mut Session) {
 }
 
 fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
-    create_with_anchors(s, p, None)
+    create_with_anchors(s, p, None, true)
 }
 
-fn create_with_anchors(s: &mut Session, p: &Value, prepared: Option<Vec<sync::Anchor>>) -> Result<Value> {
+fn create_with_anchors(s: &mut Session, p: &Value, prepared: Option<Vec<sync::Anchor>>, select_created: bool) -> Result<Value> {
     let cmd = "clip.createMulticam";
     let method = method_p(p, cmd)?;
     let mut clips = sync_items(s, &items_p(s, p), cmd)?;
@@ -799,7 +804,9 @@ fn create_with_anchors(s: &mut Session, p: &Value, prepared: Option<Vec<sync::An
                 }
             }
         }
-        st.project_selection = vec![sid];
+        if select_created {
+            st.project_selection = vec![sid];
+        }
         Ok(sid)
     })?;
     Ok(json!({"sequence": id.0, "cameras": names, "clips": rep}))
