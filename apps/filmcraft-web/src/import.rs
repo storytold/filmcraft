@@ -91,14 +91,15 @@ async fn prewarm(path: &str, size: u64) {
 
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
+    let mut import = filmcraft_engine::interchange::BrowserImport::new(path.clone(), bin);
     for _ in 0..2000 {
-        let p = path.clone();
-        let (r, pending) = on_ui(move |w, _| {
+        let (r, pending, next) = on_ui(move |w, _| {
             let _ = filmcraft_media::pending::take();
-            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take())
+            let r = import.attempt(&mut w.app.session).map_err(|e| e.to_string());
+            (r, filmcraft_media::pending::take(), import)
         })
         .await;
+        import = next;
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
@@ -129,19 +130,22 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     let mut paths = Vec::new();
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
+    // A timeline can precede its media in the picker. Make the whole batch readable
+    // first, then import in picker order so returned paths still line up with the files.
+    let mut batch = Vec::new();
     for f in files {
-        let name = f.name();
-        let size = f.size() as u64;
-        let path = fs::register_blob(&name, f.clone().into());
-        prewarm(&path, size).await;
+        let path = fs::register_blob(&f.name(), f.clone().into());
+        prewarm(&path, f.size() as u64).await;
+        batch.push((path, f));
+    }
+    for (path, f) in batch {
         match import_path(path.clone(), bin).await {
             Ok(v) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
-                if crate::host::is_project(&name) {
-                    sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
-                    documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
-                } else {
+                sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
+                documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
+                if !crate::host::is_project(&f.name()) {
                     crate::recovery::keep_media(&path, &f);
                 }
             }

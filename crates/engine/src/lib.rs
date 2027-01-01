@@ -270,6 +270,12 @@ pub trait Services: Send + Sync {
     fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
         None
     }
+    /// Original names and virtual paths of picked media, for matching missing interchange paths.
+    /// Only virtual hosts that can look up arbitrary keys without disk access may offer picks.
+    /// Native hosts must never search the local file system on behalf of an imported document.
+    fn picked_media(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// File names in a directory (image sequence detection). `None`: the host cannot list
     /// directories; sequences are then found by probing consecutive frame numbers.
     fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {
@@ -681,6 +687,8 @@ pub struct Session {
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
     pub media: Arc<MediaPool>,
+    /// Set only while dispatching one synchronous attempt of a browser import.
+    import_probes: Option<interchange::PickProbes>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
     /// Commands executed (for macros/debugging): (id, params).
@@ -890,6 +898,7 @@ impl Session {
                 ..Default::default()
             },
             media: Arc::new(MediaPool::default()),
+            import_probes: None,
             services,
             events: Vec::new(),
             journal: Vec::new(),

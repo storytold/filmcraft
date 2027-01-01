@@ -144,8 +144,15 @@ pub fn keep_media(path: &str, file: &web_sys::File) {
         return;
     }
     let Some(name) = path.strip_prefix("/files/").map(str::to_string) else { return };
+    let original = file.name();
     let blob: web_sys::Blob = file.clone().into();
     wasm_bindgen_futures::spawn_local(async move {
+        // The copy has a unique virtual name. Keep its picked name too, or two
+        // identically named picks become a false unique match after a reload.
+        if let Err(e) = opfs::write_now(&format!("media-names/{name}"), original.as_bytes()).await {
+            log::warn!("{}", crate::fs::js_failure("keeping a media name in OPFS", &e));
+            return;
+        }
         if let Err(e) = opfs::store_blob(&format!("media/{name}"), &blob).await {
             log::warn!("{}", crate::fs::js_failure("keeping media in OPFS", &e));
         }
@@ -157,7 +164,9 @@ pub async fn restore_media() -> usize {
     let files = opfs::files_in("media").await;
     let n = files.len();
     for (name, f) in files {
-        crate::fs::register_blob(&name, f.into());
+        // Earlier sessions only stored the virtual name.
+        let original = opfs::read_limited(&format!("media-names/{name}"), 4096).await.and_then(|v| String::from_utf8(v).ok());
+        crate::fs::register_named_blob(&name, original.as_deref().unwrap_or(&name), f.into());
     }
     n
 }

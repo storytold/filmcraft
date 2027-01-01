@@ -128,7 +128,7 @@ with the method's `result`, errors reject.
 | `filmcraft.commands()` | the command list |
 | `filmcraft.inspect()` / `filmcraft.uiInspect(params)` | `ui.inspect` |
 | `filmcraft.screenshot(params)` | `{pngBase64, width, height}` of the canvas (or `{panel}`), and the same PNG as `data` |
-| `filmcraft.importFiles(files)` | import `File` / `FileList` / `File[]`; resolves `{items, errors, paths}` |
+| `filmcraft.importFiles(files)` | import `File` / `FileList` / `File[]`; resolves `{items, errors, paths}`. Imported timelines also return `sequences` and `documents` with linked counts and offline paths. Missing media can match files picked earlier or in the same batch by exact file name, then by a unique stem of the same media kind. |
 | `filmcraft.importUrl(url, name?)` | fetch a URL and import it (tests) |
 | `filmcraft.openProject(fileOrUrl)` | open a `.fcproj` |
 | `filmcraft.files()` | the virtual files: `{path, size, kind}` |

@@ -55,7 +55,7 @@ async fn file_handle(rel: &str, create: bool) -> Result<FileSystemFileHandle, Js
     JsFuture::from(dir.get_file_handle_with_options(&name, &o)).await?.dyn_into()
 }
 
-async fn write_now(rel: &str, data: &[u8]) -> Result<(), JsValue> {
+pub(crate) async fn write_now(rel: &str, data: &[u8]) -> Result<(), JsValue> {
     let fh = file_handle(rel, true).await?;
     let w: web_sys::FileSystemWritableFileStream = JsFuture::from(fh.create_writable()).await?.dyn_into()?;
     JsFuture::from(w.write_with_u8_array(data)?).await?;
@@ -112,6 +112,10 @@ fn is_not_found(e: &JsValue) -> bool {
 
 /// Read a file (None when missing).
 pub async fn read(rel: &str) -> Option<Vec<u8>> {
+    read_limited(rel, u64::MAX).await
+}
+
+pub async fn read_limited(rel: &str, limit: u64) -> Option<Vec<u8>> {
     let fh = match file_handle(rel, false).await {
         Ok(fh) => fh,
         Err(e) => {
@@ -122,6 +126,9 @@ pub async fn read(rel: &str) -> Option<Vec<u8>> {
         }
     };
     let file: web_sys::File = JsFuture::from(fh.get_file()).await.ok()?.dyn_into().ok()?;
+    if file.size() > limit as f64 {
+        return None;
+    }
     let buf = JsFuture::from(file.array_buffer()).await.ok()?;
     Some(js_sys::Uint8Array::new(&buf).to_vec())
 }
