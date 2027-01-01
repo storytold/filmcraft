@@ -441,22 +441,29 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         "circle" => {
             let c = point(e, "center", cx, img);
             let r = f(e, "radius", cx) * cx.px_scale;
-            let col = color(e, "color", cx);
+            let lc = crate::vfx::lin(color(e, "color", cx));
             let op = f(e, "opacity", cx) / 100.0;
-            let lc = dec([col[0], col[1], col[2]]);
-            let w = img.w;
-            img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-                for x in 0..w {
-                    let d = ((x as f64 + 0.5 - c.x).hypot(y as f64 + 0.5 - c.y)) as f32;
-                    let a = (r - d + 0.5).clamp(0.0, 1.0) * op;
-                    if a > 0.0 {
-                        let p = &mut row[x * 4..x * 4 + 4];
-                        for k in 0..3 {
-                            p[k] = lc[k] * a + p[k] * (1.0 - a);
-                        }
-                        p[3] = a + p[3] * (1.0 - a);
-                    }
+            let mode = choice(e, "mode");
+            crate::vfx::generate(img, |x, y, mut p| {
+                let d = ((x as f64 - c.x).hypot(y as f64 - c.y)) as f32;
+                let a = (r - d + 0.5).clamp(0.0, 1.0) * op;
+                // Both crops act on premultiplied RGBA, including pixels outside the circle.
+                if matches!(mode, 5 | 6) {
+                    let coverage = if r > 0.0 { a } else { 0.0 };
+                    let keep = if mode == 5 { coverage } else { 1.0 - coverage };
+                    return p.map(|v| v * keep);
                 }
+                if a > 0.0 {
+                    // Blend only the overlap. Where the clip is transparent the fill stands alone.
+                    let fill = if mode != 0 && p[3] > 0.0 {
+                        let base = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+                        crate::vfx::lerp3(lc, crate::vfx::blend_simple(mode, base, lc), p[3])
+                    } else {
+                        lc
+                    };
+                    crate::vfx::over(&mut p, [fill[0] * a, fill[1] * a, fill[2] * a, a]);
+                }
+                p
             });
         }
         "grid" => {
@@ -1068,6 +1075,45 @@ mod tests {
             apply(&mut img, &e, &cx());
             assert!(img.px.iter().all(|v| v.is_finite()), "{}", def.id);
         }
+    }
+
+    fn circle(mode: &str, opacity: f64, source: [f32; 4]) -> Image {
+        let def = find_effect("circle").unwrap();
+        let mut effect = def.instance();
+        let filmcraft_project::ParamKind::Choice(modes) = def.param("mode").unwrap().kind else { unreachable!() };
+        effect.param_mut("mode").unwrap().value = ParamValue::Choice(modes.iter().position(|name| *name == mode).unwrap() as u32);
+        effect.param_mut("radius").unwrap().value = ParamValue::Float(4.0);
+        effect.param_mut("opacity").unwrap().value = ParamValue::Float(opacity);
+        let mut img = Image::filled(7, 7, source);
+        apply(&mut img, &effect, &FxCtx { px_scale: 0.5, ..cx() });
+        img
+    }
+
+    #[test]
+    fn circle_crops_preserve_premultiplied_colour_and_have_complementary_edges() {
+        let src = [0.25, 0.0, 0.125, 0.5];
+        let inside = circle("Crop to Circle", 100.0, src);
+        let outside = circle("Cut Out Circle", 100.0, src);
+        assert_eq!(inside.get(3, 3), src);
+        assert_eq!(inside.get(0, 0), [0.0; 4]);
+        let edge = inside.get(5, 3);
+        assert!(edge[3] > 0.0 && edge[3] < src[3]);
+        assert_eq!(edge[0] / edge[3], src[0] / src[3]);
+        for (i, (&a, &b)) in inside.px.iter().zip(&outside.px).enumerate() {
+            assert!((a + b - src[i % 4]).abs() < 1e-6);
+        }
+        let faded = circle("Crop to Circle", 50.0, src);
+        assert_eq!(faded.get(3, 3), src.map(|v| v * 0.5));
+        assert_eq!(faded.get(0, 0), [0.0; 4]);
+    }
+
+    #[test]
+    fn circle_multiply_blends_only_where_the_clip_is_visible() {
+        let src = [0.25, 0.5, 0.125, 1.0];
+        let multiplied = circle("Multiply", 100.0, src);
+        assert_eq!(multiplied.get(3, 3), src, "white multiply preserves opaque colour");
+        assert_ne!(multiplied.get(3, 3), circle("Normal", 100.0, src).get(3, 3));
+        assert_eq!(circle("Multiply", 100.0, [0.0; 4]).get(3, 3), circle("Normal", 100.0, [0.0; 4]).get(3, 3));
     }
 
     #[test]

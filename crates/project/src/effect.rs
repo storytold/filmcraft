@@ -1038,6 +1038,8 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("radius", "Radius", 75.0, (0.0, 4000.0), (0.0, 400.0), "", 1),
                 col("color", "Color", [1.0, 1.0, 1.0, 1.0]),
                 f("opacity", "Opacity", 100.0, 0.0, 100.0, "%"),
+                // The first five choices use the same order as SIMPLE_BLEND.
+                ch("mode", "Blending Mode", &["Normal", "Add", "Screen", "Multiply", "Overlay", "Crop to Circle", "Cut Out Circle"], 0),
             ],
         ),
         video(
