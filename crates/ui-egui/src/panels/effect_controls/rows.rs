@@ -268,6 +268,8 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
         if matches!(event, RowEvent::Pressed) {
             app.ui.focused = crate::dock::PanelKind::EffectControls;
         }
+        // Set when the press picks a new effect or mask target: only an effect heading or an unselected mask row does.
+        let mut supersedes = false;
         let command = match content {
             RowContent::Group { effect: idx } => match event {
                 RowEvent::Open(open) => {
@@ -280,7 +282,10 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Gate(_) => Some(("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}))),
                 RowEvent::Reset => Some(("effects.reset", json!({"clip": clip.0, "index": idx}))),
-                RowEvent::Pressed => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
+                RowEvent::Pressed => {
+                    supersedes = true;
+                    Some(("effects.select", json!({"clip": clip.0, "effect": idx})))
+                }
                 _ => None,
             },
             RowContent::ParamGroup { effect, group } => {
@@ -304,6 +309,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Pressed => {
                     let selected = app.session.state.selected_mask == Some(filmcraft_engine::masks::MaskSel { clip, effect: *effect, mask: *mask });
+                    supersedes = !selected;
                     Some(("masks.select", if selected { json!({"none": true}) } else { json!({"clip": clip.0, "effect": effect, "mask": mask}) }))
                 }
                 _ => None,
@@ -344,10 +350,11 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
         if let Some((name, args)) = command {
             if let Err(err) = app.session.execute(name, args) {
                 app.ui.status = err.to_string();
-            } else if matches!(name, "effects.select" | "masks.select") {
-                // A pressed effect or mask row is a newer target choice than any keys left selected
-                // in the lane. Clear those old keys only after the row selection succeeds; Select All
-                // after the press still creates a fresh keyframe selection for the panel's Delete path.
+            } else if supersedes {
+                // A pressed effect heading or newly selected mask row is a newer target choice than any
+                // keys left selected in the lane. Clear those old keys only after the row selection
+                // succeeds; Select All after the press still creates a fresh keyframe selection for the
+                // panel's Delete path. Property-name presses and the mask deselect toggle keep the keys.
                 app.ui.keyframe_selection.clear();
             }
         }
