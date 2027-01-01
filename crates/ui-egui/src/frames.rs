@@ -869,7 +869,7 @@ impl FrameServer {
 
     pub fn set_context(&self, ctx: &egui::Context) {
         let mut g = self.repaint.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.is_none() {
+        if g.is_none() && !self.shared.stop.load(Ordering::Relaxed) {
             *g = Some(ctx.clone());
         }
     }
@@ -1045,6 +1045,9 @@ impl FrameServer {
         // Queue before in-flight, as in the workers. Even a cache hit on a
         // reverse scrub must supersede the seek we just moved away from.
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
         let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
         let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
         let in_progress = running_hit.is_some();
@@ -1360,10 +1363,10 @@ impl FrameServer {
     }
 }
 
-impl Drop for FrameServer {
-    /// Stop the workers: queued jobs are dropped, running ones are cancelled, and each worker
-    /// returns once it has no job, releasing the frame cache, the media pool and the services.
-    fn drop(&mut self) {
+impl FrameServer {
+    /// Stop accepting work and cancel active decodes before the window and its
+    /// graphics resources go away. A decoder can be blocked, so never join here.
+    pub(crate) fn shutdown(&self) {
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         self.shared.stop.store(true, Ordering::Relaxed);
         q.clear();
@@ -1371,7 +1374,14 @@ impl Drop for FrameServer {
         for (_, c, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             c.store(true, Ordering::Relaxed);
         }
+        self.repaint.lock().unwrap_or_else(PoisonError::into_inner).take();
         self.shared.cv.notify_all();
+    }
+}
+
+impl Drop for FrameServer {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -2408,6 +2418,44 @@ mod tests {
         }
         m.finish();
         assert_eq!((m.shown, m.dropped), (4, 0));
+    }
+
+    /// The host can still own the app and Help can still share its frame server when exit runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn exit_cancels_frame_work_before_the_last_owner_drops() {
+        use super::{FrameKey, FrameServer};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let session = filmcraft_engine::Session::default();
+        let server = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let mut app = crate::FilmcraftApp::with_frames(session, server.clone(), &ctx);
+        server.set_context(&ctx);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let project = app.session.project.clone();
+        let request = |frame| server.request(key(frame), Tick::ZERO, 1.0, &project, 1);
+        request(0);
+        let active = server.shared.queue.lock().unwrap().pop_front().unwrap();
+        super::claim_job(&server.shared, &active);
+        request(1);
+        assert_eq!(server.queue_len(), 1);
+        assert!(!active.cancel.load(Ordering::Relaxed));
+        assert!(server.wakes_ui());
+
+        let _guard = crate::exit_hook::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        eframe::App::on_exit(&mut app);
+        assert!(active.cancel.load(Ordering::Relaxed));
+        assert_eq!(server.queue_len(), 0);
+        server.set_context(&ctx);
+        assert!(!server.wakes_ui());
+        request(2);
+        assert_eq!(server.queue_len(), 0);
     }
 
     /// The workers of a dropped server return and release its state (the frame cache, the media
