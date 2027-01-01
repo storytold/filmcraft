@@ -396,8 +396,8 @@ At each interval, if the project changed since the last auto-save, a copy is wri
 `Auto-Save` folder next to the project as `<name>-YYYY-MM-DD_HH-MM-SS-<unix seconds>.fcproj` (local time, then the real time that orders
 the copies, so a clock change at the end of daylight saving time cannot reorder them). An
 unsaved project uses `<data dir>/Auto-Save/`. With Save Auto-Saves To set, a saved project's copies go to
-`<that folder>/<project file name>-<8 hex digits>/` instead, where the digits come from the project file's path, so
-two projects of the same name in different folders keep their own copies and limits. A moved or renamed project
+`<that folder>/<project file name>-<8 hex digits>/` instead, where the digits come from the project file's full path (a relative one is
+made full first), so two projects of the same name in different folders keep their own copies and limits. A moved or renamed project
 starts a new folder there. The folder must be a full path (`~` stands for the home folder); `prefs.set`
 refuses a relative one. A folder chosen in the project's Scratch Disks ▸ Project Auto Save still comes first. After each write the oldest copies beyond the limit are
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an

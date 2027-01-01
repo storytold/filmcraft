@@ -21,12 +21,14 @@ pub fn auto_save_dir(project_path: &Path) -> PathBuf {
 }
 
 /// The folder a project's auto-saves go in under a shared auto-save folder: the project's name and a short hash of its
-/// path, so two projects of the same name in different folders keep their own histories. A moved project starts a new
+/// absolute path, so two projects of the same name in different folders keep their own histories, and a project saved
+/// by a relative path shares its history with the same file opened by its absolute path. A moved project starts a new
 /// one.
 pub fn shared_dir_name(project_path: &Path) -> String {
     use sha2::{Digest, Sha256};
     let name = file_stem(&project_path.file_stem().map(|n| n.to_string_lossy()).unwrap_or_default());
-    let digest = Sha256::digest(project_path.to_string_lossy().as_bytes());
+    let absolute = std::path::absolute(project_path).unwrap_or_else(|_| project_path.to_path_buf());
+    let digest = Sha256::digest(absolute.to_string_lossy().as_bytes());
     let tag: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
     format!("{name}-{tag}")
 }
@@ -209,6 +211,13 @@ pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_project_path_names_the_same_shared_folder_as_its_absolute_path() {
+        let relative = Path::new("Trailer.fcproj");
+        let absolute = std::env::current_dir().expect("current dir").join(relative);
+        assert_eq!(shared_dir_name(relative), shared_dir_name(&absolute));
+    }
 
     #[test]
     fn civil_dates() {
