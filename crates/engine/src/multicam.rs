@@ -38,7 +38,10 @@ use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, clips_p, has_selection, has_seq, item_p, str_p, time_p, track_p, u64_p, with_links};
+use crate::commands::{
+    AudioPlacementSpec, CommandSpec, always, audio_placement_specs, bad, bool_p, clips_p, has_selection, has_seq, item_p, str_p, time_p, track_p, u64_p,
+    with_links,
+};
 use crate::sync::{self, Method, SyncClip};
 use crate::{EngineError, MediaPool, Result, Session};
 
@@ -347,6 +350,33 @@ fn placed_item(p: &mut Project, item: ItemId, kind: TrackKind, exact: Tick, rang
     Some(ti)
 }
 
+/// How many audio clips `item` takes: one per audio stream, as Timeline placement lays them out.
+fn audio_clips(p: &Project, item: ItemId) -> Vec<AudioPlacementSpec> {
+    audio_placement_specs(&[], p.resolve_media(item).map_or(1, |(_, m, _)| m.info.audio_streams.len()))
+}
+
+/// [`placed_item`] for the sound of `item`: one clip per audio stream, in stream order.
+fn placed_audio(p: &mut Project, item: ItemId, exact: Tick, range: TimeRange, settings: &SequenceSettings) -> Option<Vec<TrackItem>> {
+    audio_clips(p, item)
+        .into_iter()
+        .map(|spec| {
+            let mut a = placed_item(p, item, TrackKind::Audio, exact, range, settings)?;
+            a.audio_stream = spec.audio_stream;
+            // Interpret Footage's channel map describes stream 0 only
+            if spec.audio_stream > 0 {
+                a.source_channels.clear();
+            }
+            Some(a)
+        })
+        .collect()
+}
+
+/// Refuse more audio tracks than a sequence holds.
+fn check_audio_tracks(cmd: &str, n: usize) -> Result<()> {
+    let max = crate::sequence_tools::MAX_TRACKS;
+    if n > max { Err(bad(cmd, format!("a sequence has at most {max} audio tracks, and these clips need {n}"))) } else { Ok(()) }
+}
+
 fn sync_source_size(p: &Project, item: ItemId) -> Option<(u32, u32)> {
     p.resolve_media(item).and_then(|(_, media, _)| media.info.video.as_ref().map(|video| (video.width, video.height)))
 }
@@ -566,7 +596,9 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let video = videos.first().map(|_| clips[0].item);
     let vid_audio = video.is_some() && has_a(&clips[0]) && !remove_video_audio;
     let audio_items: Vec<usize> = (1..clips.len()).collect();
-    let n_audio = audio_items.len() + vid_audio as usize;
+    let sounding = audio_items.iter().map(|&i| clips[i].item).chain(vid_audio.then(|| clips[0].item));
+    let n_audio = sounding.map(|item| audio_clips(&s.project, item).len()).sum();
+    check_audio_tracks(cmd, n_audio)?;
     let rep = sync::report(&clips, &anchors, &starts, rate);
     let bin = s.project.root.parent_of(clips[0].item).filter(|b| *b != s.project.root.id);
     let id = s.edit("Merge Clips", |pr, st| {
@@ -579,15 +611,17 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
             v.link = Some(link);
             v_items.push(v);
             if vid_audio {
-                let mut a = placed_item(pr, clips[0].item, TrackKind::Audio, starts[0], clips[0].range, &settings).ok_or_else(|| bad(cmd, "bad clip"))?;
-                a.link = Some(link);
-                a_items.push(a);
+                for mut a in placed_audio(pr, clips[0].item, starts[0], clips[0].range, &settings).ok_or_else(|| bad(cmd, "bad clip"))? {
+                    a.link = Some(link);
+                    a_items.push(a);
+                }
             }
         }
         for &i in &audio_items {
-            let mut a = placed_item(pr, clips[i].item, TrackKind::Audio, starts[i], clips[i].range, &settings).ok_or_else(|| bad(cmd, "bad audio clip"))?;
-            a.link = Some(link);
-            a_items.push(a);
+            for mut a in placed_audio(pr, clips[i].item, starts[i], clips[i].range, &settings).ok_or_else(|| bad(cmd, "bad audio clip"))? {
+                a.link = Some(link);
+                a_items.push(a);
+            }
         }
         let q = pr.sequence_mut(sid).ok_or(EngineError::NoSequence)?;
         for (t, it) in q.video_tracks.iter_mut().zip(v_items) {
@@ -644,7 +678,8 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
     let flags: Vec<(bool, bool)> = clips.iter().map(|c| (has_v(s, c), has_a(s, c))).collect();
     let names: Vec<String> = clips.iter().enumerate().map(|(i, c)| camera_name(&s.project, c.item, &names_mode, i + 1)).collect();
     let nv = flags.iter().filter(|f| f.0).count();
-    let na = flags.iter().filter(|f| f.1).count();
+    let na = clips.iter().zip(&flags).filter(|(_, f)| f.1).map(|(c, _)| audio_clips(&s.project, c.item).len()).sum::<usize>();
+    check_audio_tracks(cmd, na)?;
     let id = s.edit("Create Multi-Camera Source Sequence", |pr, st| {
         let sid = pr.new_sequence(&name, settings.clone(), nv, na.max(1), None);
         let mut cameras = Vec::new();
@@ -656,7 +691,7 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
         };
         for (k, c) in clips.iter().enumerate() {
             let (hv, ha) = flags[k];
-            let link = (hv && ha).then(|| pr.alloc_id());
+            let link = (ha && (hv || audio_clips(pr, c.item).len() > 1)).then(|| pr.alloc_id());
             let mut cam = Camera { name: names[k].clone(), video_track: None, audio_tracks: Vec::new(), enabled: true, source: Some(c.item) };
             if hv {
                 let mut v = placed_item(pr, c.item, TrackKind::Video, starts[k], c.range, &settings).ok_or_else(|| bad(cmd, "bad clip"))?;
@@ -666,11 +701,12 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
                 vi += 1;
             }
             if ha {
-                let mut a = placed_item(pr, c.item, TrackKind::Audio, starts[k], c.range, &settings).ok_or_else(|| bad(cmd, "bad clip"))?;
-                a.link = link;
-                placed.push((TrackKind::Audio, ai, a));
-                cam.audio_tracks.push(atracks[ai]);
-                ai += 1;
+                for mut a in placed_audio(pr, c.item, starts[k], c.range, &settings).ok_or_else(|| bad(cmd, "bad clip"))? {
+                    a.link = link;
+                    placed.push((TrackKind::Audio, ai, a));
+                    cam.audio_tracks.push(atracks[ai]);
+                    ai += 1;
+                }
             }
             cameras.push(cam);
         }

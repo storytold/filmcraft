@@ -970,6 +970,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
         }
     }
     let mut job = Value::Null;
+    let mut not_transcoded = Vec::new();
     match ing.action {
         IngestAction::CreateProxies | IngestAction::CopyAndCreateProxies => {
             let p = json!({"items": items.iter().map(|i| i.0).collect::<Vec<_>>(), "preset": if ing.preset.is_empty() { DEFAULT_PROXY_PRESET } else { ing.preset.as_str() }, "destination": destination.as_ref().map(|d| d.to_string_lossy().into_owned())});
@@ -986,6 +987,13 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                 let Some((clip, path, name)) = media_path(&s.project, i) else { continue };
                 // a transcode is made of the file the item opens
                 if clip.info.video.is_none() || opens_without_video(s, i) {
+                    continue;
+                }
+                // A transcode holds one audio stream and replaces the original, so it would drop the others.
+                if s.media.full_res_source(&s.project, i, &*s.services).is_some_and(|src| src.info().audio_streams.len() > 1) {
+                    let reason = format!("{name} has several audio streams, which a transcode can't keep: it stays linked to the original");
+                    s.toast(format!("Ingest: {reason}"));
+                    not_transcoded.push(json!({"item": i.0, "reason": reason}));
                     continue;
                 }
                 let dir = match &destination {
@@ -1005,7 +1013,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
         }
         IngestAction::Copy => {}
     }
-    Ok(json!({"copied": copied, "job": job}))
+    Ok(json!({"copied": copied, "job": job, "notTranscoded": not_transcoded}))
 }
 
 pub fn commands() -> Vec<CommandSpec> {

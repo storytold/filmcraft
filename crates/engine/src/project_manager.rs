@@ -192,14 +192,16 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let file = Path::new(path);
         let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("media-{}", id.0));
         let ext = file.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let transcode = consolidate && matches!(m.info.kind, MediaKind::Movie | MediaKind::AudioOnly) && ranges.contains_key(&id);
+        let trimmed = consolidate && matches!(m.info.kind, MediaKind::Movie | MediaKind::AudioOnly) && ranges.contains_key(&id);
+        let opened = if trimmed { s.media.full_res_source(&s.project, id, &*s.services) } else { None };
+        // A transcode holds one audio stream: a file that opens with more is copied whole.
+        let transcode = trimmed && opened.as_ref().map_or(&m.info, |src| src.info()).audio_streams.len() <= 1;
         let (out, range) = if transcode {
             let rate = m.frame_rate();
             let (lo, hi) = ranges[&id];
             let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO));
             let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
             // named for what the transcode writes, which follows the file as it opens
-            let opened = s.media.full_res_source(&s.project, id, &*s.services);
             let (_, ext) = crate::proxies::output_format(opened.as_ref().map_or(&m.info, |src| src.info()), pr);
             let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);

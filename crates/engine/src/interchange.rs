@@ -134,6 +134,8 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                 offline.push(mpath);
                 continue;
             };
+            // A timeline document numbers a file's channels through all its sound tracks.
+            let src = crate::media_pool::with_file_channels(src);
             let info = src.info().clone();
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
             let rate = info.video.as_ref().map(|v| v.frame_rate);

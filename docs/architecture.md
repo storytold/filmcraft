@@ -220,6 +220,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   New MXF imports expose each PCM track at the first track's sample rate as an independent
   `audio_stream`, keeping stereo channels together. Older projects that stored one combined
   stream retain its channel order and stop at the shortest track, including on proxy fallback.
+  Timeline documents (XML, AAF, …) number channels across a file's tracks, so the media they link
+  is read that way too, as is an item with one stream that is relinked to a file whose first track
+  holds fewer channels.
 - **Pixel aspect ratio.** Demuxers report it in `VideoStreamInfo::par` (MP4/MOV `pasp`, Matroska
   display size, MXF aspect ratio, AVI OpenDML `vprp`, MPEG sequence header / VUI); Interpret Footage's
   `Interpretation::par` overrides it (`clip.interpretFootage {pixelAspect}`), and

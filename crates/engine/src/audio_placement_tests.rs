@@ -388,3 +388,137 @@ fn mxf_relink_from_mov_must_keep_the_third_stream() {
     params["force"] = json!(true);
     s.execute("media.relink", params).unwrap();
 }
+
+/// The levels (loudest of both sides, signed) the active sequence plays with only audio track `track` unmuted.
+fn track_level(s: &Session, track: usize) -> f32 {
+    let mut q = s.active_sequence().unwrap().clone();
+    for (i, t) in q.audio_tracks.iter_mut().enumerate() {
+        t.muted = i != track;
+    }
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let mix = filmcraft_render::audio::mix_sequence(&s.project, &q, 0, 960, &provider);
+    mix.channels.iter().map(|c| c[480]).fold(0.0, |a: f32, b| if b.abs() > a.abs() { b } else { a })
+}
+
+/// A session with a generated two-mono-track MXF on the timeline: one clip per track.
+fn split_mxf(dir: &std::path::Path) -> (Session, ItemId) {
+    let file = dir.join("take.mxf");
+    mxf_pcm(&file, &[1, 1], 16);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [file]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    s.execute("file.newSequence", json!({"name":"Mix", "fromItem":item.0, "video":1, "audio":1})).unwrap();
+    (s, item)
+}
+
+#[test]
+fn a_timeline_document_numbers_mxf_channels_across_the_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    mxf_pcm(&dir.path().join("take.mxf"), &[1, 1], 16);
+    let xml = dir.path().join("cut.xml");
+    std::fs::write(
+        &xml,
+        r#"<?xml version="1.0" encoding="UTF-8"?><xmeml version="5"><sequence id="s"><name>cut</name><duration>1</duration>
+<rate><timebase>25</timebase></rate><media><audio><track><clipitem id="c"><name>take</name><duration>1</duration>
+<rate><timebase>25</timebase></rate><start>0</start><end>1</end><in>0</in><out>1</out>
+<file id="f"><name>take.mxf</name><pathurl>take.mxf</pathurl><media><audio><channelcount>2</channelcount></audio></media></file>
+<sourcetrack><mediatype>audio</mediatype><trackindex>2</trackindex></sourcetrack></clipitem></track></audio></media></sequence></xmeml>"#,
+    )
+    .unwrap();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [xml]})).unwrap();
+    assert!(s.active_sequence().is_some(), "{r}");
+    assert!(track_level(&s, 0) < -0.2, "the clip asks for the second sound track");
+    let path = dir.path().join("cut.fcproj");
+    s.execute("file.save", json!({"path":path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path":path})).unwrap();
+    assert!(track_level(&reopened, 0) < -0.2);
+}
+
+#[test]
+fn one_stream_items_relink_to_a_multi_track_mxf_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.mxf");
+    mxf_pcm(&file, &[1, 1], 16);
+    // a placeholder (no container) and an item made from a stereo WAV, and a placeholder with no sound
+    for (container, audio) in [("", true), ("WAV", true), ("", false)] {
+        let mut s = Session::default();
+        let offline = json!({"name":"take", "fileName":"take.mxf", "channels":2, "audio":audio, "fps":25, "width":64, "height":32, "seconds":0.04});
+        let item = ItemId(s.execute("file.newOfflineFile", offline).unwrap()["item"].as_u64().unwrap());
+        std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().info.container = container.into();
+        s.execute("media.relink", json!({"item": item.0, "path": file})).unwrap();
+        let info = &s.project.item(item).unwrap().as_media().unwrap().info;
+        let channels: Vec<u32> = info.audio_streams.iter().map(|a| a.channels).collect();
+        assert_eq!(channels, if audio { vec![2] } else { vec![1, 1] }, "{container:?}");
+    }
+}
+
+#[test]
+fn consolidating_and_ingest_transcoding_keep_every_audio_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let dest = dir.path().join("Consolidated");
+    let r = s.execute("file.projectManager", json!({"destination": dest, "mode": "consolidate", "wait": true})).unwrap();
+    let mut copy = Session::default();
+    copy.execute("file.open", json!({"path": r["project"]})).unwrap();
+    assert!(track_level(&copy, 1) < -0.2, "the second microphone is in the copy");
+    let ingest = &mut std::sync::Arc::make_mut(&mut s.project).settings.ingest;
+    ingest.enabled = true;
+    ingest.action = filmcraft_project::IngestAction::Transcode;
+    let r = crate::proxies::ingest(&mut s, &[item]).unwrap();
+    assert_eq!(r["job"], serde_json::Value::Null, "{r}");
+    assert_eq!(r["notTranscoded"][0]["item"], json!(item.0), "{r}");
+}
+
+#[test]
+fn extract_breakout_and_sync_use_every_mxf_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let clip = crate::sync::project_clip(&s.project, item).unwrap();
+    let heard = crate::sync::clip_audio(&s, &clip).unwrap();
+    assert!((heard[100] - (0.25 - 0.5) / 2.0).abs() < 0.01, "{}", heard[100]);
+
+    let r = s.execute("clip.extractAudio", json!({"items":[item.0], "dir": dir.path()})).unwrap();
+    let wav = ItemId(r["extracted"][0]["item"].as_u64().unwrap());
+    let sound = s.source(wav).unwrap().audio(0, 8, 48_000).unwrap().channels;
+    assert_eq!(sound.len(), 2);
+    assert!(sound[0][4] > 0.2 && sound[1][4] < -0.4);
+
+    let r = s.execute("clip.breakoutToMono", json!({"items":[item.0]})).unwrap();
+    let mono: Vec<u64> = r["items"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).collect();
+    assert_eq!(mono.len(), 2, "{r}");
+    s.execute("file.newSequence", json!({"name":"Second", "fromItem":mono[1], "video":1, "audio":1})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().audio_tracks.len(), 1);
+    assert!(track_level(&s, 0) < -0.2);
+}
+
+#[test]
+fn merged_and_multicam_sequences_carry_every_audio_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let wav = dir.path().join("recorder.wav");
+    crate::media_test_util::write_wav(&wav, 0.04);
+    let r = s.execute("file.import", json!({"paths": [wav]})).unwrap();
+    let items = json!([item.0, r["items"][0]]);
+    for command in ["clip.mergeClips", "clip.createMulticam"] {
+        s.execute(command, json!({"items": items, "method": "in"})).unwrap();
+        let made = *s.state.project_selection.first().unwrap();
+        let q = s.project.sequence(made).unwrap();
+        let clips: Vec<(ItemId, usize)> = q.audio_tracks.iter().flat_map(|t| &t.items).map(|c| (c.item, c.audio_stream)).collect();
+        assert_eq!(clips.len(), 3, "{command}");
+        assert!(clips.contains(&(item, 0)) && clips.contains(&(item, 1)), "{command}: {clips:?}");
+        if let Some(mc) = &q.multicam {
+            assert_eq!(mc.cameras[0].audio_tracks.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn consolidate_duplicates_keeps_different_channel_layouts_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _) = legacy_mxf(dir.path());
+    s.execute("file.import", json!({"paths": [dir.path().join("legacy.mxf")]})).unwrap();
+    let r = s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+    assert_eq!(r["removed"], json!([]));
+}

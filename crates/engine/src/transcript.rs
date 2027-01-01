@@ -26,6 +26,7 @@ use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, P
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, target_items_p, u64_p};
+use crate::media_pool::mxf_layout;
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -315,12 +316,6 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
     }
 }
 
-/// MXF transcription numbers channels across the recorded tracks in file order.
-/// A saved combined stream and separate tracks may have different end points.
-fn mxf_layout(info: &filmcraft_media::MediaInfo) -> Vec<u32> {
-    if info.container.starts_with("MXF ") { info.audio_streams.iter().map(|a| a.channels).collect() } else { Vec::new() }
-}
-
 /// An item's audio source, checked before the recogniser is loaded: what [`read_audio`] reads.
 struct AudioSource {
     name: String,
@@ -410,15 +405,16 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
         return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
     }
     let audio_info = src.audio_info();
+    // MXF transcription numbers channels across the recorded tracks in file order.
     let layout = mxf_layout(src.info());
-    let channels = if layout.len() > 1 { layout.iter().copied().fold(0u32, u32::saturating_add) } else { audio_info.map_or(1, |audio| audio.channels) };
+    let channels = if !layout.is_empty() { layout.iter().copied().fold(0u32, u32::saturating_add) } else { audio_info.map_or(1, |audio| audio.channels) };
     if let Channel::One(i) = channel
         && i >= channels as usize
     {
         return Err(no_such_channel(&name, channels as usize));
     }
     // A proxy may supply streams with different rates. Bound the whole multi-track read.
-    let source_rate = if layout.len() > 1 {
+    let source_rate = if !layout.is_empty() {
         filmcraft_media::MAX_AUDIO_SAMPLE_RATE
     } else {
         audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate)
@@ -479,8 +475,12 @@ fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel, stop: &dyn Fn
             if stop() {
                 return Err(RangeError::Stopped);
             }
-            let next = src.audio_stream(stream, start, frames, sr).map_err(failed)?;
-            buf.channels.extend(next.channels);
+            match src.audio_stream(stream, start, frames, sr) {
+                Ok(next) => buf.channels.extend(next.channels),
+                // a one-stream proxy standing in for a missing original: mix what it has
+                Err(filmcraft_media::MediaError::NoStream(_)) => break,
+                Err(e) => return Err(failed(e)),
+            }
         }
         out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| RangeError::Read(no_such_channel(name, buf.channels.len())))?);
         start = start.saturating_add(chunk);
@@ -1954,6 +1954,27 @@ mod tests {
         assert_eq!(old.0.duration, new.0.duration);
         assert_ne!(old.0, new.0);
         assert_ne!(old.1, new.1);
+        // one combined stream keeps the key it had before tracks were separate
+        assert!(old.0.mxf_channels.is_empty());
+    }
+
+    #[test]
+    fn mxf_mix_reads_a_one_stream_proxy_for_a_missing_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("take.mxf");
+        let proxy = dir.path().join("proxy.mxf");
+        crate::audio_placement_tests::mxf_pcm(&file, &[1, 1], 16);
+        crate::audio_placement_tests::mxf_pcm(&proxy, &[1], 16);
+        let (mut s, items, _) = crate::media_test_util::session_with(&[&file]);
+        let media = std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap();
+        media.proxy = Some(filmcraft_project::MediaRef::File { path: proxy.to_string_lossy().into_owned() });
+        s.media.set_use_proxies(true);
+        s.media.remove(items[0]);
+        std::fs::remove_file(&file).unwrap();
+        let range = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, s.source(items[0]).unwrap().info().duration);
+        let source = super::audio_source(&s, items[0], Channel::Mix, &[range]).unwrap().unwrap();
+        let Ok((samples, _)) = super::read_audio(&source, range, Channel::Mix, &|| false) else { panic!("the proxy's sound is readable") };
+        assert!(samples[100] > 0.2);
     }
 
     #[test]

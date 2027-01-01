@@ -295,15 +295,58 @@ const WHOLE_READ_MAX: u64 = 256 << 20;
 /// MP3 and other byte-opened formats, or an unsupported container).
 pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 
-/// Apply the item's saved channel numbering before a fresh decoder is cached or wrapped.
-/// Both MXF openers return a newly allocated source owned by this call.
-pub(crate) fn with_saved_audio(mut src: SharedSource, saved: &MediaInfo) -> SharedSource {
-    if saved.container.starts_with("MXF ")
-        && let Some(source) = Arc::get_mut(&mut src)
-    {
-        source.restore_audio_layout(saved);
+/// Apply the item's saved channel numbering before a fresh decoder is cached or wrapped. An item
+/// with one audio stream numbers its clips' channels through that stream, whatever it was made
+/// from (an older project, an offline placeholder, a WAV): a multi-track MXF whose first track
+/// can't hold them all is read as one stream with every track's channels.
+pub(crate) fn with_saved_audio(src: SharedSource, saved: &MediaInfo) -> SharedSource {
+    let first = src.info().audio_streams.first().map_or(0, |a| a.channels);
+    match saved.audio_streams.as_slice() {
+        [old] if first < old.channels => with_file_channels(src),
+        _ => src,
+    }
+}
+
+/// A multi-track MXF as one audio stream with all its channels, in file order, as timeline
+/// documents number them. Other sources stay as they are. Both MXF openers return a newly
+/// allocated source owned by the caller.
+pub(crate) fn with_file_channels(mut src: SharedSource) -> SharedSource {
+    let saved = combined_audio(src.info());
+    if let Some(source) = Arc::get_mut(&mut src) {
+        source.restore_audio_layout(&saved);
     }
     src
+}
+
+/// `info` with the channels of all its audio streams in one stream.
+pub(crate) fn combined_audio(info: &MediaInfo) -> MediaInfo {
+    let mut combined = info.clone();
+    combined.audio_streams.truncate(1);
+    if let Some(a) = combined.audio_streams.first_mut() {
+        a.channels = info.audio_streams.iter().fold(0, |sum, a| sum.saturating_add(a.channels));
+    }
+    combined
+}
+
+/// The channel counts of the tracks of an MXF that has a stream per sound track, in file order.
+/// Empty for one stream and for other formats.
+pub fn mxf_layout(info: &MediaInfo) -> Vec<u32> {
+    if info.container.starts_with("MXF ") && info.audio_streams.len() > 1 { info.audio_streams.iter().map(|a| a.channels).collect() } else { Vec::new() }
+}
+
+/// The sound of a whole file: every track of a multi-track MXF, channels in file order; the
+/// primary stream of other sources. A track the source lacks (a proxy with fewer streams standing
+/// in for a missing original) ends the list.
+pub fn read_file_audio(src: &dyn MediaSource, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+    let mut sound = src.audio(start, frames, sample_rate)?;
+    for stream in 1..mxf_layout(src.info()).len() {
+        match src.audio_stream(stream, start, frames, sample_rate) {
+            Ok(next) => sound.channels.extend(next.channels),
+            Err(MediaError::NoStream(_)) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(sound)
 }
 
 /// Cache key of a media clip's full-resolution reference ("" matches anything: sources inserted

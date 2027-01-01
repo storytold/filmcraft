@@ -310,7 +310,8 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                     if info.video.is_some() != m.info.video.is_some() {
                         c.problems.push("video stream presence differs".into());
                     }
-                    if m.info.container.starts_with("MXF ") || info.container.starts_with("MXF ") {
+                    // an item that describes no audio has no clip that could lose a stream
+                    if !m.info.audio_streams.is_empty() && (m.info.container.starts_with("MXF ") || info.container.starts_with("MXF ")) {
                         let layout = |i: &MediaInfo| i.audio_streams.iter().map(|s| s.channels).collect::<Vec<_>>();
                         let (actual, expected) = (layout(&info), layout(&m.info));
                         if actual != expected {
