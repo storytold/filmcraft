@@ -408,12 +408,24 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None, true)
+    process_for_source(item, a0, n, sr, read, None)
 }
 
-/// [`process`] for the sound of `source`. With `continues` the effects go on from the request before this one, and their
-/// state is kept for the next; without it they start fresh and keep nothing.
+/// [`process`] for the sound of `source`.
 pub(crate) fn process_for_source(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+) -> Vec<Vec<f32>> {
+    process_request(item, a0, n, sr, read, source, true)
+}
+
+/// With `continues` the effects go on from the request before this one, and their state is kept for the next; without it
+/// they start fresh and keep nothing.
+pub(crate) fn process_request(
     item: &TrackItem,
     a0: i64,
     n: usize,
