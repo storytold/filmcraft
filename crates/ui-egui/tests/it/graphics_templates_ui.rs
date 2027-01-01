@@ -20,6 +20,7 @@ impl Driver {
         let dir = std::env::temp_dir().join(format!("filmcraft-gfx-ui-{data}-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         session.prefs_path = Some(dir.join("prefs.json"));
+        session.animation_presets.set_dir(&dir);
         let (tx, rx) = std::sync::mpsc::channel();
         let app = filmcraft_ui_egui::FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
@@ -472,6 +473,46 @@ fn text_animation_presets_apply_from_properties_and_clear() {
     let it = item(&mut d);
     let indices = filmcraft_project::graphic::layer_indices(&it.effects);
     assert!(it.effects[indices[0]].params.values().all(|param| !param.is_animated()), "Clear Animation removes the keyframes");
+}
+
+/// A text animation configuration saved from Properties is listed, applies its keyframes and can
+/// be deleted from the same section.
+#[test]
+fn text_animation_custom_preset_saves_applies_and_deletes() {
+    let mut d = Driver::demo("text-anim-custom");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let created = d.exec("graphics.newText", json!({"text": "Custom Title"}));
+    let clip = created["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "graphics.animation.preset"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "graphics.animation.preset.slide-in"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.animation.presetName"}));
+    d.ok("ui.type", json!({"text": "My Slide"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "graphics.animation.savePreset"}));
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    let custom = list.as_array().unwrap().iter().find(|preset| preset["name"] == "My Slide").expect("custom preset listed").clone();
+    assert_eq!(custom["custom"], json!(true));
+    assert_eq!(custom["basedOn"], json!("slide-in"));
+    let id = custom["id"].as_str().unwrap().to_string();
+    d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
+    d.frames(4);
+    let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let position = it.effects[indices[0]].params["position"].clone();
+    assert_eq!(position.keyframes.len(), 2, "the custom preset applies slide keyframes");
+    d.ok("ui.click", json!({"id": "graphics.animation.deletePreset"}));
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    assert!(!list.as_array().unwrap().iter().any(|preset| preset["id"] == id), "the custom preset is removed");
+    assert!(d.app().session.animation_presets.all().is_empty());
 }
 
 /// The template library, Graphic Styles and Palettes are independent dockable panels: they open

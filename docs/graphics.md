@@ -413,12 +413,24 @@ characters in chunks when the text is longer than the animation has frames.
 
 | Command | Params |
 |---|---|
-| `graphics.animation.list` | (query) returns `[{id, name, description, placement, durationSeconds, needsDirection, textOnly, defaultDirection}]` |
-| `graphics.animation.apply` | `clip`, `layer`, `preset` (id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, preset, name, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}` |
+| `graphics.animation.list` | (query) returns `[{id, name, description, placement, durationSeconds, delaySeconds, needsDirection, textOnly, defaultDirection, defaultEasing, custom, basedOn}]` |
+| `graphics.animation.apply` | `clip`, `layer`, `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, preset, name, custom, basedOn, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}` |
 | `graphics.animation.clear` | `clip`, `layer`: clears every animated parameter of the layer, keeping its value at the playhead, in one undo step; returns `{clip, layer, cleared}` |
+| `graphics.animation.savePreset` | `name`, `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: saves a named custom preset in the data directory's `text-animation-presets.json` and returns `{preset, saved}`; saving an existing name (case-insensitive) replaces that preset and keeps its id |
+| `graphics.animation.deletePreset` | `name`, `preset` or `id`: removes a custom preset and returns `{name, deleted}` |
 
-Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear`.
-The custom UI state is `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing`.
+Custom animation presets bundle an animation preset with its own duration, delay, direction and
+easing. They appear after the built-in presets in **Properties ▸ Text Animation**; selecting one
+loads its values, **Apply Animation** writes its keyframes exactly like the built-in it is based
+on (the UI state and parameters can override duration, delay, direction or easing for one apply),
+**Save Preset** stores the current configuration under a name (1–100 characters, at most 100
+presets, persisted in `text-animation-presets.json`, format `filmcraft.text-animation-presets`
+version 1), and **Delete Preset** removes the selected custom preset. The custom preset's id is
+`custom-<slug>` (with `-2`, `-3`… on collision); an unreadable or corrupt preset file is ignored
+and reported rather than blocking startup.
+
+Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear|presetName|savePreset|deletePreset`.
+The custom UI state is `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name`.
 
 ## Graphic styles and linked palettes
 
@@ -439,6 +451,8 @@ leaves the layer's current colours. Both project fields are optional; older buil
 Mask-with-text, per-layer blend modes, Bézier curves in the pen tool (paths are polygons) and
 media layers inside graphics. Presets can be saved and updated on a placed graphic in Template
 Properties, but there is no preset-delete control or template-wide preset editor for all future
-placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animations
-are built-in preset commands and keyframes; saving custom animation presets in a user library and
-per-character/per-word renderer animations beyond Source Text keyframes are not implemented yet.
+placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animation
+presets apply keyframes on the layer parameters (per-glyph presets animate Glyph Progress); there
+is no separate animation track, no arbitrary custom keyframe preset builder beyond saving a
+built-in preset's timing and easing, and per-glyph opacity or colour animation beyond Source Text
+and character styles is not implemented yet.

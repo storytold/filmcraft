@@ -753,6 +753,8 @@ pub struct Session {
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
     pub caption_style_presets: captions::CaptionStyleLibrary,
+    /// User-saved text animation presets, persisted in the data directory.
+    pub animation_presets: graphic_animations::AnimationPresetLibrary,
     /// Caption style copied for use on another track in this session.
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
@@ -930,6 +932,7 @@ impl Session {
             transcript_revisions: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
+            animation_presets: Default::default(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
             template_library: None,
@@ -992,6 +995,7 @@ impl Session {
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
+        self.animation_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();

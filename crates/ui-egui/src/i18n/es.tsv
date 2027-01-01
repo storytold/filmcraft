@@ -3987,6 +3987,11 @@
 	Clear Animation	Borrar animación
 	Applied animation {name}	Animación {name} aplicada
 	Animation cleared	Animación borrada
+	Custom preset	Ajuste preestablecido personalizado
+	Save Text Animation Preset	Guardar ajuste preestablecido de animación de texto
+	Delete Text Animation Preset	Eliminar ajuste preestablecido de animación de texto
+	Animation preset saved	Ajuste preestablecido de animación guardado
+	Animation preset deleted	Ajuste preestablecido de animación eliminado
 	Slide In	Deslizar entrada
 	Slide Out	Deslizar salida
 	Pop In	Aparecer pop

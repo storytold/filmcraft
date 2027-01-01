@@ -3990,6 +3990,11 @@
 	Clear Animation	Effacer l’animation
 	Applied animation {name}	Animation {name} appliquée
 	Animation cleared	Animation effacée
+	Custom preset	Préréglage personnalisé
+	Save Text Animation Preset	Enregistrer le préréglage d’animation de texte
+	Delete Text Animation Preset	Supprimer le préréglage d’animation de texte
+	Animation preset saved	Préréglage d’animation enregistré
+	Animation preset deleted	Préréglage d’animation supprimé
 	Slide In	Glissement d’entrée
 	Slide Out	Glissement de sortie
 	Pop In	Apparition pop

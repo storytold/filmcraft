@@ -75,6 +75,8 @@ pub struct GfxTemplatesState {
     pub preset_name: String,
     /// Text animation preset selected in Properties.
     pub animation_preset: String,
+    /// Name typed for Save Preset in Text Animation.
+    pub animation_preset_name: String,
     /// Text animation duration in seconds (0 uses the preset default).
     pub animation_duration: f64,
     /// Extra delay before a Start animation or before the end of an End animation, in seconds.
@@ -99,6 +101,7 @@ impl Default for GfxTemplatesState {
             palette_name: String::new(),
             preset_name: String::new(),
             animation_preset: "fade-in".into(),
+            animation_preset_name: String::new(),
             animation_duration: 0.0,
             animation_delay: 0.0,
             animation_direction: "left".into(),

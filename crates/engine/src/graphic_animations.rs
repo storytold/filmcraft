@@ -1,11 +1,18 @@
-//! Built-in text animation presets for graphic layers.
+//! Built-in text animation presets for graphic layers, plus user-saved presets.
 //!
 //! Each preset writes keyframes on the layer's existing parameters (opacity, position, scale,
-//! rotation, tracking or Source Text) in one undo step. No new renderer state is involved: the
-//! animations evaluate through the normal graphic keyframe path, appear in Effect Controls and
-//! can be edited or removed like any other keyframes.
+//! rotation, tracking, Source Text, gradient, blur, reveal or glyph progress) in one undo step.
+//! No new renderer state is involved: the animations evaluate through the normal graphic keyframe
+//! path, appear in Effect Controls and can be edited or removed like any other keyframes.
+//!
+//! Custom presets are named bundles of a built-in animation with its duration, delay, direction and
+//! easing, saved in `<data dir>/text-animation-presets.json`.
 
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use filmcraft_geom::Vec2;
 use filmcraft_project::graphic::TEXT_LAYER;
@@ -269,24 +276,326 @@ pub const PRESETS: &[AnimationPreset] = &[
     },
 ];
 
+const ANIMATION_PRESET_FILE: &str = "text-animation-presets.json";
+const ANIMATION_PRESET_FORMAT: &str = "filmcraft.text-animation-presets";
+const MAX_CUSTOM_PRESETS: usize = 100;
+const MAX_PRESET_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_PRESET_NAME_CHARS: usize = 100;
+
+/// A user-saved text animation: a built-in animation pattern with its timing and direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAnimationPreset {
+    pub id: String,
+    pub name: String,
+    /// Built-in animation id this preset applies.
+    pub base: String,
+    pub duration: f64,
+    #[serde(default)]
+    pub delay: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default = "default_animation_easing")]
+    pub easing: String,
+}
+
+fn default_animation_easing() -> String {
+    "easeInOut".into()
+}
+
+#[derive(Serialize, Deserialize)]
+struct AnimationPresetFile {
+    format: String,
+    version: u32,
+    presets: Vec<CustomAnimationPreset>,
+}
+
+/// User-created text animation presets persisted in the application data directory.
+#[derive(Default)]
+pub struct AnimationPresetLibrary {
+    user: Vec<CustomAnimationPreset>,
+    dir: Option<PathBuf>,
+    load_error: Option<String>,
+}
+
+impl AnimationPresetLibrary {
+    /// Load saved presets from the app data directory. Invalid files are left untouched and reported.
+    pub fn set_dir(&mut self, data_dir: &Path) {
+        self.dir = Some(data_dir.to_path_buf());
+        self.user.clear();
+        self.load_error = None;
+        let path = data_dir.join(ANIMATION_PRESET_FILE);
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                self.load_error = Some(e.to_string());
+                return;
+            }
+        };
+        let mut bytes = Vec::new();
+        let read = file.take(MAX_PRESET_FILE_BYTES.saturating_add(1)).read_to_end(&mut bytes);
+        if let Err(e) = read {
+            log::warn!("{}: {e}", path.display());
+            self.load_error = Some(e.to_string());
+            return;
+        }
+        match if bytes.len() as u64 > MAX_PRESET_FILE_BYTES {
+            Err("text animation preset file exceeds the 1 MiB limit".into())
+        } else {
+            parse_animation_presets(&bytes)
+        } {
+            Ok(presets) => self.user = presets,
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                self.load_error = Some(e);
+            }
+        }
+    }
+
+    /// All user-saved animation presets.
+    pub fn all(&self) -> &[CustomAnimationPreset] {
+        &self.user
+    }
+
+    /// Find a saved preset by id or case-insensitive name.
+    pub fn find(&self, key: &str) -> Option<CustomAnimationPreset> {
+        let key = key.trim();
+        self.user.iter().find(|preset| preset.id == key || preset.name.eq_ignore_ascii_case(key)).cloned()
+    }
+
+    /// Save or replace a preset by case-insensitive name, persisting before updating memory.
+    pub fn save(&mut self, mut preset: CustomAnimationPreset) -> std::result::Result<CustomAnimationPreset, String> {
+        let name = clean_animation_preset_name(&preset.name)?;
+        preset.name = name;
+        let base = find_preset(preset.base.trim()).ok_or_else(|| format!("unknown built-in animation `{}`", preset.base))?;
+        preset.base = base.id.to_string();
+        preset = clean_animation_values(preset, base)?;
+        let mut next = self.user.clone();
+        let key = preset.name.to_lowercase();
+        if let Some(existing) = next.iter_mut().find(|p| p.name.to_lowercase() == key) {
+            preset.id = existing.id.clone();
+            *existing = preset.clone();
+        } else {
+            if next.len() >= MAX_CUSTOM_PRESETS {
+                return Err(format!("text animation preset limit ({MAX_CUSTOM_PRESETS}) reached"));
+            }
+            preset.id = next_custom_animation_id(&next, &preset.name);
+            next.push(preset.clone());
+        }
+        self.persist(&next)?;
+        self.user = next;
+        Ok(preset)
+    }
+
+    /// Delete a preset by id or case-insensitive name. Returns the deleted name.
+    pub fn delete(&mut self, key: &str) -> std::result::Result<Option<String>, String> {
+        let key = key.trim();
+        let Some(index) = self.user.iter().position(|p| p.id == key || p.name.eq_ignore_ascii_case(key)) else { return Ok(None) };
+        let mut next = self.user.clone();
+        let removed = next.remove(index);
+        self.persist(&next)?;
+        self.user = next;
+        Ok(Some(removed.name))
+    }
+
+    fn persist(&self, presets: &[CustomAnimationPreset]) -> std::result::Result<(), String> {
+        if let Some(error) = &self.load_error {
+            return Err(format!("cannot save text animation presets because the existing file failed to load: {error}"));
+        }
+        let Some(dir) = &self.dir else { return Err("text animation preset persistence is not configured".into()) };
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not create text animation preset directory: {e}"))?;
+        let bytes = animation_preset_file_bytes(presets)?;
+        if bytes.len() as u64 > MAX_PRESET_FILE_BYTES {
+            return Err("text animation presets would exceed the 1 MiB file limit".into());
+        }
+        filmcraft_format::atomic_write(&dir.join(ANIMATION_PRESET_FILE), &bytes).map_err(|e| e.to_string())
+    }
+}
+
+fn clean_animation_preset_name(raw: &str) -> std::result::Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > MAX_PRESET_NAME_CHARS || name.chars().any(char::is_control) {
+        return Err(format!("preset name must be 1–{MAX_PRESET_NAME_CHARS} printable characters"));
+    }
+    Ok(name.to_string())
+}
+
+fn clean_animation_values(mut preset: CustomAnimationPreset, base: &AnimationPreset) -> std::result::Result<CustomAnimationPreset, String> {
+    if !preset.duration.is_finite() || preset.duration <= 0.0 || preset.duration > 3600.0 {
+        return Err("preset duration must be a finite number of seconds greater than 0 and at most 3600".into());
+    }
+    if !preset.delay.is_finite() || preset.delay < 0.0 || preset.delay > 3600.0 {
+        return Err("preset delay must be a finite number of seconds between 0 and 3600".into());
+    }
+    let easing = Easing::parse(Some(preset.easing.as_str()), "graphics.animation").map_err(|_| format!("unknown easing `{}`", preset.easing))?;
+    preset.easing = easing.name().to_string();
+    if base.needs_direction {
+        let direction = Direction::parse(preset.direction.as_deref(), base.default_direction.unwrap_or("left"), "graphics.animation")
+            .map_err(|_| format!("unknown direction `{}`", preset.direction.as_deref().unwrap_or("")))?;
+        preset.direction = Some(direction.name().to_string());
+    } else {
+        preset.direction = None;
+    }
+    Ok(preset)
+}
+
+fn animation_preset_slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("preset");
+    }
+    out.truncate(64);
+    out
+}
+
+fn next_custom_animation_id(existing: &[CustomAnimationPreset], name: &str) -> String {
+    let base = format!("custom-{}", animation_preset_slug(name));
+    if !existing.iter().any(|p| p.id == base) {
+        return base;
+    }
+    for n in 2u64.. {
+        let candidate = format!("{base}-{n}");
+        if !existing.iter().any(|p| p.id == candidate) {
+            return candidate;
+        }
+    }
+    base
+}
+
+fn animation_preset_file_bytes(presets: &[CustomAnimationPreset]) -> std::result::Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(&AnimationPresetFile { format: ANIMATION_PRESET_FORMAT.into(), version: 1, presets: presets.to_vec() })
+        .map_err(|e| format!("could not serialize text animation presets: {e}"))
+}
+
+fn parse_animation_presets(bytes: &[u8]) -> std::result::Result<Vec<CustomAnimationPreset>, String> {
+    if bytes.len() as u64 > MAX_PRESET_FILE_BYTES {
+        return Err("text animation preset file exceeds the 1 MiB limit".into());
+    }
+    let file: AnimationPresetFile = serde_json::from_slice(bytes).map_err(|e| format!("invalid text animation preset file: {e}"))?;
+    if file.format != ANIMATION_PRESET_FORMAT {
+        return Err(format!("not a text animation preset file (format `{}`)", file.format));
+    }
+    if file.version != 1 {
+        return Err(format!("unsupported text animation preset version {}", file.version));
+    }
+    if file.presets.len() > MAX_CUSTOM_PRESETS {
+        return Err(format!("text animation preset file exceeds the {MAX_CUSTOM_PRESETS} preset limit"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    let mut presets = Vec::with_capacity(file.presets.len());
+    for mut preset in file.presets {
+        let name = clean_animation_preset_name(&preset.name)?;
+        if preset.id.is_empty() || preset.id.len() > 100 || !preset.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err("text animation preset file contains an invalid preset id".into());
+        }
+        if !ids.insert(preset.id.clone()) {
+            return Err("text animation preset file contains duplicate preset ids".into());
+        }
+        if !names.insert(name.to_lowercase()) {
+            return Err("text animation preset file contains duplicate preset names".into());
+        }
+        preset.name = name.clone();
+        let base = find_preset(preset.base.trim()).ok_or_else(|| format!("text animation preset `{name}` is based on unknown animation `{}`", preset.base))?;
+        preset.base = base.id.to_string();
+        preset = clean_animation_values(preset, base)?;
+        presets.push(preset);
+    }
+    Ok(presets)
+}
+
+/// One entry of the animation picker: a built-in preset or a user-saved custom preset.
+#[derive(Clone, Debug)]
+pub struct AnimationPresetEntry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub placement: AnimationPlacement,
+    pub default_duration: f64,
+    pub default_delay: f64,
+    pub needs_direction: bool,
+    pub text_only: bool,
+    pub default_direction: Option<String>,
+    pub default_easing: String,
+    pub custom: bool,
+    pub base: Option<String>,
+}
+
 pub fn presets() -> &'static [AnimationPreset] {
     PRESETS
+}
+
+pub fn preset_entries(s: &Session) -> Vec<AnimationPresetEntry> {
+    let mut out: Vec<AnimationPresetEntry> = PRESETS
+        .iter()
+        .map(|preset| AnimationPresetEntry {
+            id: preset.id.into(),
+            name: preset.name.into(),
+            description: preset.description.into(),
+            placement: preset.placement,
+            default_duration: preset.default_duration,
+            default_delay: 0.0,
+            needs_direction: preset.needs_direction,
+            text_only: preset.text_only,
+            default_direction: preset.default_direction.map(str::to_string),
+            default_easing: "easeInOut".into(),
+            custom: false,
+            base: None,
+        })
+        .collect();
+    for custom in s.animation_presets.all() {
+        let Some(base) = find_preset(&custom.base) else { continue };
+        out.push(AnimationPresetEntry {
+            id: custom.id.clone(),
+            name: custom.name.clone(),
+            description: base.description.into(),
+            placement: base.placement,
+            default_duration: custom.duration,
+            default_delay: custom.delay,
+            needs_direction: base.needs_direction,
+            text_only: base.text_only,
+            default_direction: custom.direction.clone().or_else(|| base.default_direction.map(str::to_string)),
+            default_easing: custom.easing.clone(),
+            custom: true,
+            base: Some(base.id.into()),
+        });
+    }
+    out
 }
 
 fn find_preset(key: &str) -> Option<&'static AnimationPreset> {
     PRESETS.iter().find(|preset| preset.id == key).or_else(|| PRESETS.iter().find(|preset| preset.name.eq_ignore_ascii_case(key)))
 }
 
-fn preset_json(preset: &AnimationPreset) -> Value {
+fn entry_json(entry: &AnimationPresetEntry) -> Value {
     json!({
-        "id": preset.id,
-        "name": preset.name,
-        "description": preset.description,
-        "placement": preset.placement.name(),
-        "durationSeconds": preset.default_duration,
-        "needsDirection": preset.needs_direction,
-        "textOnly": preset.text_only,
-        "defaultDirection": preset.default_direction,
+        "id": entry.id,
+        "name": entry.name,
+        "description": entry.description,
+        "placement": entry.placement.name(),
+        "durationSeconds": entry.default_duration,
+        "delaySeconds": entry.default_delay,
+        "needsDirection": entry.needs_direction,
+        "textOnly": entry.text_only,
+        "defaultDirection": entry.default_direction,
+        "defaultEasing": entry.default_easing,
+        "custom": entry.custom,
+        "basedOn": entry.base,
     })
 }
 
@@ -300,13 +609,26 @@ enum Easing {
 
 impl Easing {
     fn parse(value: Option<&str>, cmd: &str) -> Result<Self> {
-        let Some(value) = value else { return Ok(Easing::EaseInOut) };
+        Self::parse_or(value, Easing::EaseInOut, cmd)
+    }
+
+    fn parse_or(value: Option<&str>, default: Easing, cmd: &str) -> Result<Self> {
+        let Some(value) = value else { return Ok(default) };
         match value.to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
             "linear" => Ok(Easing::Linear),
             "easein" => Ok(Easing::EaseIn),
             "easeout" => Ok(Easing::EaseOut),
             "easeinout" => Ok(Easing::EaseInOut),
             other => Err(bad(cmd, format!("unknown easing `{other}`: use linear, easeIn, easeOut or easeInOut"))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Easing::Linear => "linear",
+            Easing::EaseIn => "easeIn",
+            Easing::EaseOut => "easeOut",
+            Easing::EaseInOut => "easeInOut",
         }
     }
 }
@@ -449,8 +771,8 @@ fn canvas_size(s: &Session, it: &TrackItem) -> (u32, u32) {
     }
 }
 
-fn duration_seconds(p: &Value, preset: &AnimationPreset, cmd: &str) -> Result<f64> {
-    let value = p.get("duration").or_else(|| p.get("durationSeconds")).map(|value| value.as_f64()).unwrap_or(Some(preset.default_duration));
+fn duration_seconds(p: &Value, default_duration: f64, cmd: &str) -> Result<f64> {
+    let value = p.get("duration").or_else(|| p.get("durationSeconds")).map(|value| value.as_f64()).unwrap_or(Some(default_duration));
     let value = value.ok_or_else(|| bad(cmd, "`duration` must be a number of seconds"))?;
     if !value.is_finite() || value <= 0.0 {
         return Err(bad(cmd, "`duration` must be a positive number of seconds"));
@@ -458,8 +780,8 @@ fn duration_seconds(p: &Value, preset: &AnimationPreset, cmd: &str) -> Result<f6
     Ok(value)
 }
 
-fn delay_seconds(p: &Value, cmd: &str) -> Result<f64> {
-    let value = p.get("delay").or_else(|| p.get("delaySeconds")).and_then(Value::as_f64).unwrap_or(0.0);
+fn delay_seconds(p: &Value, default_delay: f64, cmd: &str) -> Result<f64> {
+    let value = p.get("delay").or_else(|| p.get("delaySeconds")).and_then(Value::as_f64).unwrap_or(default_delay);
     if !value.is_finite() || value < 0.0 {
         return Err(bad(cmd, "`delay` must be a non-negative number of seconds"));
     }
@@ -763,8 +1085,44 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
     Ok(out)
 }
 
-fn list_animations(_s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(Value::Array(PRESETS.iter().map(preset_json).collect()))
+fn list_animations(s: &mut Session, _p: &Value) -> Result<Value> {
+    Ok(Value::Array(preset_entries(s).iter().map(entry_json).collect()))
+}
+
+fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "graphics.animation.savePreset";
+    let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
+    let base_key = str_p(p, "preset").or_else(|| str_p(p, "base")).ok_or_else(|| bad(cmd, "need `preset`"))?;
+    let base = find_preset(base_key).ok_or_else(|| bad(cmd, format!("no built-in animation preset `{base_key}`")))?;
+    let duration = duration_seconds(p, base.default_duration, cmd)?;
+    let delay = delay_seconds(p, 0.0, cmd)?;
+    let easing = Easing::parse(str_p(p, "easing"), cmd)?;
+    let direction = if base.needs_direction {
+        Some(Direction::parse(str_p(p, "direction"), base.default_direction.unwrap_or("left"), cmd)?.name().to_string())
+    } else {
+        None
+    };
+    let draft = CustomAnimationPreset {
+        id: String::new(),
+        name: name.to_string(),
+        base: base.id.to_string(),
+        duration,
+        delay,
+        direction,
+        easing: easing.name().to_string(),
+    };
+    let saved = s.animation_presets.save(draft).map_err(|e| bad(cmd, e))?;
+    let entry = preset_entries(s).into_iter().find(|entry| entry.id == saved.id);
+    Ok(json!({"preset": entry.as_ref().map(entry_json).unwrap_or(Value::Null), "saved": true}))
+}
+
+fn delete_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "graphics.animation.deletePreset";
+    let key = str_p(p, "name").or_else(|| str_p(p, "preset")).or_else(|| str_p(p, "id")).ok_or_else(|| bad(cmd, "need `name`"))?;
+    match s.animation_presets.delete(key).map_err(|e| bad(cmd, e))? {
+        Some(name) => Ok(json!({"name": name, "deleted": true})),
+        None => Err(bad(cmd, format!("no custom animation preset `{key}`"))),
+    }
 }
 
 fn has_graphic(s: &Session) -> std::result::Result<(), String> {
@@ -777,7 +1135,15 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = target_clip(s, p).ok_or_else(|| bad(cmd, "no graphic clip"))?;
     let (layer, eidx) = layer_effect_index(s, clip, p)?;
     let key = str_p(p, "preset").or_else(|| str_p(p, "animation")).ok_or_else(|| bad(cmd, "need `preset`"))?;
-    let preset = find_preset(key).ok_or_else(|| bad(cmd, format!("no animation preset `{key}`")))?;
+    let (preset, custom) = match find_preset(key) {
+        Some(preset) => (preset, None),
+        None => {
+            let custom = s.animation_presets.find(key).ok_or_else(|| bad(cmd, format!("no animation preset `{key}`")))?;
+            let base = find_preset(&custom.base)
+                .ok_or_else(|| bad(cmd, format!("the custom preset `{}` is based on unknown animation `{}`", custom.name, custom.base)))?;
+            (base, Some(custom))
+        }
+    };
     let rate = frame_rate(s);
     let (clip_start, clip_len, frame, e) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -791,11 +1157,14 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
         let frame = canvas_size(s, it);
         (clip_start, clip_len, frame, e.clone())
     };
-    let duration = duration_seconds(p, preset, cmd)?;
-    let delay = delay_seconds(p, cmd)?;
-    let easing = Easing::parse(str_p(p, "easing"), cmd)?;
-    let direction =
-        if preset.needs_direction { Direction::parse(str_p(p, "direction"), preset.default_direction.unwrap_or("left"), cmd)? } else { Direction::Left };
+    let default_duration = custom.as_ref().map_or(preset.default_duration, |c| c.duration);
+    let default_delay = custom.as_ref().map_or(0.0, |c| c.delay);
+    let default_easing = custom.as_ref().and_then(|c| Easing::parse(Some(&c.easing), cmd).ok()).unwrap_or(Easing::EaseInOut);
+    let default_direction = custom.as_ref().and_then(|c| c.direction.as_deref()).or(preset.default_direction).unwrap_or("left");
+    let duration = duration_seconds(p, default_duration, cmd)?;
+    let delay = delay_seconds(p, default_delay, cmd)?;
+    let easing = Easing::parse_or(str_p(p, "easing"), default_easing, cmd)?;
+    let direction = if preset.needs_direction { Direction::parse(str_p(p, "direction"), default_direction, cmd)? } else { Direction::Left };
     let fps = rate.as_f64();
     let requested_frames = ((duration * fps).round() as i64).max(1);
     let delay_frames = ((delay * fps).round() as i64).max(0);
@@ -890,11 +1259,14 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let start_seconds = (start.0 - clip_start.0) as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
     let duration_seconds = duration_tick.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
+    let result_preset = custom.as_ref().map_or(preset.id, |c| c.id.as_str());
+    let result_name = custom.as_ref().map_or(preset.name, |c| c.name.as_str());
     Ok(json!({
-        "clip": clip.0, "layer": layer, "preset": preset.id, "name": preset.name,
+        "clip": clip.0, "layer": layer, "preset": result_preset, "name": result_name,
+        "custom": custom.is_some(), "basedOn": custom.as_ref().map(|_| preset.id),
         "start": start.0, "end": (start + duration_tick).0, "durationSeconds": duration_seconds,
         "startSeconds": start_seconds.max(0.0), "direction": if preset.needs_direction { Some(direction.name()) } else { None },
-        "easing": match easing { Easing::Linear => "linear", Easing::EaseIn => "easeIn", Easing::EaseOut => "easeOut", Easing::EaseInOut => "easeInOut" },
+        "easing": easing.name(),
         "properties": counts, "animatedProperties": total,
     }))
 }
@@ -945,6 +1317,14 @@ pub fn commands() -> Vec<CommandSpec> {
             apply_animation,
         ),
         spec("graphics.animation.clear", "Clear Text Animation", r#"{"clip":id?,"layer":n|name?}"#, has_graphic, clear_animation),
+        spec(
+            "graphics.animation.savePreset",
+            "Save Text Animation Preset",
+            r#"{"name":str,"preset":id|name,"duration":seconds?,"delay":seconds?,"direction":"left|right|top|bottom"?,"easing":"linear|easeIn|easeOut|easeInOut"?}"#,
+            always,
+            save_preset,
+        ),
+        spec("graphics.animation.deletePreset", "Delete Text Animation Preset", r#"{"name"|"preset"|"id":str}"#, always, delete_preset),
     ]
 }
 
@@ -1115,6 +1495,131 @@ mod tests {
         assert!(matches!(offset.value_at(Tick::ZERO), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(0.5)), ParamValue::Float(v) if (v + 100.0).abs() < 1e-6));
         assert!(matches!(offset.value_at(span(1.0)), ParamValue::Float(v) if (v - 100.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn custom_animation_preset_saves_lists_and_applies_with_its_values() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-custom");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Hello");
+        let saved = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Fast Slide", "preset": "slide-in", "duration": 0.5, "delay": 0.1, "direction": "top", "easing": "easeOut"}),
+            )
+            .unwrap();
+        assert_eq!(saved["saved"], json!(true));
+        let id = saved["preset"]["id"].as_str().unwrap().to_string();
+        assert_eq!(saved["preset"]["custom"], json!(true));
+        assert_eq!(saved["preset"]["basedOn"], json!("slide-in"));
+        assert_eq!(saved["preset"]["durationSeconds"], json!(0.5));
+        assert_eq!(saved["preset"]["delaySeconds"], json!(0.1));
+        assert_eq!(saved["preset"]["defaultDirection"], json!("top"));
+        assert_eq!(saved["preset"]["defaultEasing"], json!("easeOut"));
+        let list = s.execute("graphics.animation.list", json!({})).unwrap();
+        assert!(list.as_array().unwrap().iter().any(|preset| preset["id"] == id && preset["name"] == "Fast Slide"));
+        let applied = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Fast Slide"})).unwrap();
+        assert_eq!(applied["custom"], json!(true));
+        assert_eq!(applied["basedOn"], json!("slide-in"));
+        assert_eq!(applied["name"], json!("Fast Slide"));
+        assert_eq!(applied["direction"], json!("top"));
+        assert_eq!(applied["easing"], json!("easeOut"));
+        let seconds = applied["durationSeconds"].as_f64().unwrap();
+        assert!(seconds > 0.4 && seconds <= 0.6);
+        let position = layer(&s, clip, 0).params["position"].clone();
+        assert_eq!(position.keyframes.len(), 2);
+        assert!(matches!(position.value_at(Tick::ZERO), ParamValue::Vec2(p) if p.y < 500.0 && (p.x - 500.0).abs() < 1e-6), "top direction starts above");
+        let applied2 = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": id, "duration": 0.2, "direction": "right"})).unwrap();
+        assert_eq!(applied2["direction"], json!("right"), "explicit overrides still win");
+    }
+
+    #[test]
+    fn custom_glyph_preset_keeps_its_base_settings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-custom-glyph");
+        s.animation_presets.set_dir(dir.path());
+        let glyph = s
+            .execute("graphics.animation.savePreset", json!({"name": "Glyph Wave Slow", "preset": "glyph-wave", "duration": 2.5, "easing": "linear"}))
+            .unwrap();
+        assert_eq!(glyph["preset"]["basedOn"], json!("glyph-wave"));
+        let glyph_clip = text_clip(&mut s, "Wave");
+        let glyph_applied = s.execute("graphics.animation.apply", json!({"clip": glyph_clip.0, "preset": "Glyph Wave Slow"})).unwrap();
+        assert_eq!(glyph_applied["basedOn"], json!("glyph-wave"));
+        assert_eq!(glyph_applied["easing"], json!("linear"));
+        let glyph_layer = layer(&s, glyph_clip, 0);
+        assert_eq!(glyph_layer.params["glyph_anim"].value, ParamValue::Choice(2));
+        assert!(matches!(glyph_layer.params["glyph_progress"].value_at(Tick::ZERO), ParamValue::Float(v) if v.abs() < 1e-6));
+    }
+
+    #[test]
+    fn custom_animation_presets_replace_delete_and_persist() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-custom-persist");
+        s.animation_presets.set_dir(dir.path());
+        let first = s.execute("graphics.animation.savePreset", json!({"name": "Fast Slide", "preset": "slide-in", "duration": 0.5})).unwrap();
+        let id = first["preset"]["id"].as_str().unwrap().to_string();
+        s.execute("graphics.animation.savePreset", json!({"name": "Glyph Wave Slow", "preset": "glyph-wave", "duration": 2.5})).unwrap();
+        let mut reloaded = AnimationPresetLibrary::default();
+        reloaded.set_dir(dir.path());
+        assert_eq!(reloaded.all().len(), 2);
+        assert!(reloaded.find("Fast Slide").is_some());
+        let replaced = s.execute("graphics.animation.savePreset", json!({"name": "fast slide", "preset": "fade-in", "duration": 0.4})).unwrap();
+        assert_eq!(replaced["preset"]["id"], json!(id), "replacing by case-insensitive name keeps the id");
+        assert_eq!(replaced["preset"]["basedOn"], json!("fade-in"));
+        assert_eq!(replaced["preset"]["name"], json!("fast slide"));
+        let deleted = s.execute("graphics.animation.deletePreset", json!({"name": "Fast Slide"})).unwrap();
+        assert_eq!(deleted["deleted"], json!(true));
+        let mut after = AnimationPresetLibrary::default();
+        after.set_dir(dir.path());
+        assert_eq!(after.all().len(), 1);
+        assert!(s.execute("graphics.animation.deletePreset", json!({"name": "Fast Slide"})).is_err());
+    }
+
+    #[test]
+    fn custom_animation_presets_refuse_invalid_names_bases_and_values() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-custom-bad");
+        s.animation_presets.set_dir(dir.path());
+        let invalid = [
+            json!({"name": "Bad", "preset": "nope", "duration": 1.0}),
+            json!({"name": " ", "preset": "fade-in", "duration": 1.0}),
+            json!({"name": "Bad", "preset": "fade-in", "duration": 0.0}),
+            json!({"name": "Bad", "preset": "fade-in", "duration": 1.0, "easing": "bounce"}),
+            json!({"name": "Bad", "preset": "fade-in", "duration": 1.0, "delay": -1.0}),
+        ];
+        for params in invalid {
+            assert!(s.execute("graphics.animation.savePreset", params.clone()).is_err(), "{params} must be refused");
+        }
+        assert!(s.animation_presets.all().is_empty());
+    }
+
+    #[test]
+    fn animation_preset_parser_survives_truncation_and_bit_flips() {
+        let preset = CustomAnimationPreset {
+            id: "custom-safe".into(),
+            name: "Safe".into(),
+            base: "slide-in".into(),
+            duration: 0.5,
+            delay: 0.0,
+            direction: Some("left".into()),
+            easing: "easeInOut".into(),
+        };
+        let valid = animation_preset_file_bytes(&[preset]).expect("valid preset serializes");
+        let mut candidates: Vec<Vec<u8>> = (0..valid.len()).map(|length| valid[..length].to_vec()).collect();
+        candidates.push(valid.clone());
+        for index in 0..valid.len() {
+            for bit in 0..8 {
+                let mut changed = valid.clone();
+                changed[index] ^= 1 << bit;
+                candidates.push(changed);
+            }
+        }
+        candidates.push(vec![b' '; MAX_PRESET_FILE_BYTES as usize + 1]);
+        for candidate in candidates {
+            let parsed = std::panic::catch_unwind(|| parse_animation_presets(&candidate));
+            assert!(parsed.is_ok(), "malformed animation preset data must return an error instead of panicking");
+        }
     }
 
     #[test]
