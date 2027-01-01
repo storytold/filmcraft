@@ -423,14 +423,19 @@ impl Session {
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
         for (id, path, info, record, src) in fresh {
-            if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
+            if let Some(it) = p.item_mut(id)
+                && let Some(m) = it.as_media_mut()
+            {
                 m.info = info;
+                m.interpret.timecode_override = false;
                 // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
                 if record.identity.is_some() {
                     m.identity = record.identity;
                 }
                 m.last_read = Some(record);
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                // The refresh restored the file's own start; no manual override remains.
+                it.metadata.remove(crate::clip_ops::FILE_TC);
                 *self.media_revisions.entry(id).or_default() += 1;
                 refreshed.push(id);
             }

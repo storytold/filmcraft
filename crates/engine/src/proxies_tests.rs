@@ -3038,8 +3038,17 @@ fn a_read_anew_of_a_file_replaced_after_a_jobs_copy_still_lands() {
 /// saved.
 #[test]
 fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start() {
+    proxy_carries_replacement_start(false);
+}
+
+#[test]
+fn a_proxy_after_refresh_carries_a_later_replacements_start() {
+    proxy_carries_replacement_start(true);
+}
+
+fn proxy_carries_replacement_start(was_modified: bool) {
     use filmcraft_time::FrameRate;
-    let root = temp_root("proxy-replacement-start");
+    let root = temp_root(if was_modified { "proxy-replacement-after-refresh" } else { "proxy-replacement-start" });
     let (a, b, px) = (root.join("a.mxf"), root.join("b.mxf"), root.join("proxy.mp4"));
     // two movies of one length and rate, one start apiece
     let (saved_start, new_start) = (((14 * 60 + 30) * 60 + 42) * 25, ((19 * 60 + 5) * 60 + 33) * 25);
@@ -3049,6 +3058,13 @@ fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start
     let (mut s, items, _) = session_with(&[&a]);
     let item = items[0];
     assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(saved_start), "the project saves the original's start");
+    if was_modified {
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": saved_start + 25})).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
+        s.execute("media.refreshChanged", json!({})).unwrap();
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(saved_start), "the refresh restored the file's start");
+    }
     s.execute("media.attachProxies", json!({"item": item.0, "path": px.to_string_lossy()})).unwrap();
     let saved = root.join("p.fcproj").to_string_lossy().into_owned();
     s.execute("file.saveAs", json!({"path": saved})).unwrap();
@@ -3097,14 +3113,43 @@ fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     };
     s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
     assert_eq!(proxy_start(&mut s), Some((62 * 60 + 3) * 25 + 4), "the start the user set");
+    // Even when the frame count equals the source's, a manual value is counted at the
+    // interpreted rate, not at the file's rate.
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 86_400})).unwrap();
+    assert_eq!(proxy_start(&mut s), Some(86_400), "the equal-count manual start");
 
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
     std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
     s.execute("media.refreshChanged", json!({})).unwrap();
     let it = s.project.item(item).unwrap();
     assert_eq!(it.as_media().unwrap().info.start_timecode, Some(86_400), "the file's own start is back");
-    assert!(it.metadata.contains_key(crate::clip_ops::FILE_TC), "what Modify Timecode noted is still there");
+    assert!(!it.metadata.contains_key(crate::clip_ops::FILE_TC), "the override was cleared by the refresh");
+    assert!(!it.as_media().unwrap().interpret.timecode_override);
     assert_eq!(proxy_start(&mut s), Some(90_000), "one hour, the file's own start, at 25 fps");
+
+    // Emulate an older project saved after a refresh: it kept File Timecode but did
+    // not have the explicit override flag. After save/open the file's clock still wins.
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().metadata.insert(crate::clip_ops::FILE_TC.into(), "86400".into());
+    let saved = root.join("legacy.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    let it = s.project.item(item).unwrap();
+    assert!(it.metadata.contains_key(crate::clip_ops::FILE_TC));
+    assert!(!it.as_media().unwrap().interpret.timecode_override);
+    assert_eq!(proxy_start(&mut s), Some(90_000), "legacy refreshed projects still use the file's clock");
+
+    // Linking another source likewise replaces the file metadata. Reset must no longer
+    // restore the previous file's saved timecode.
+    let b = root.join("b.mxf");
+    make_mxf(&b, FrameRate::FPS_24, 172_800, false, 1);
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 100_000})).unwrap();
+    s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true, "relinkOthers": false})).unwrap();
+    let it = s.project.item(item).unwrap();
+    assert!(!it.metadata.contains_key(crate::clip_ops::FILE_TC), "the override was cleared by relink");
+    assert!(!it.as_media().unwrap().interpret.timecode_override);
+    assert_eq!(it.as_media().unwrap().info.start_timecode, Some(172_800));
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(172_800), "reset leaves the new file's start");
 }
 
 /// A proxy job's own copy lands as the read anew the open asked for, then the original is

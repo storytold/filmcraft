@@ -33,6 +33,10 @@ pub struct Interpretation {
     /// is edited into a sequence. None = one stereo clip of the first two channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_channels: Option<AudioChannelMap>,
+    /// Modify Timecode set a start counted at the interpreted rate, even if its frame number
+    /// equals the file's own. Old projects may only have the separate File Timecode metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timecode_override: bool,
     /// Clip ▸ Source Settings… for camera raw footage (DNG stills, CinemaDNG folders and MXF):
     /// how the raw pictures are developed. None = as the file says.
     #[serde(default, skip_serializing_if = "Option::is_none")]

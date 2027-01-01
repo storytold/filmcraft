@@ -456,7 +456,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let old_size = proj.source_size(p.item);
-            let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
+            let Some(it) = proj.item_mut(p.item) else { continue };
+            let Some(m) = it.as_media_mut() else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
@@ -485,6 +486,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     shift = info.frame_rate().tick_of(b) - rate.tick_of(a);
                 }
                 m.info = info.clone();
+                m.interpret.timecode_override = false;
+                it.metadata.remove(crate::clip_ops::FILE_TC);
             }
             proj.shift_media_time(p.item, shift);
             for item in proj.items.values_mut() {

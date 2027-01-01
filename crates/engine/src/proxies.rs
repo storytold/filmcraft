@@ -152,9 +152,14 @@ fn transcode_with_file(
     let rate = clip.frame_rate();
     // The timecode is the opened file's, as the pictures are: the stored one may be of a file that
     // another has replaced since. A start set with Modify Timecode stays, counted at the clip's
-    // rate, as it was typed. `FILE_TC` alone doesn't tell: it outlives a relink or a read anew,
-    // which puts the file's own start back.
-    let by_hand = source.metadata.contains_key(crate::clip_ops::FILE_TC) && info.start_timecode != src.info().start_timecode;
+    // rate, as it was typed. New projects record an explicit override. The older File Timecode
+    // field could outlive a refresh; a start equal to the saved original or to the opened file
+    // does not prove that a legacy project still has an override.
+    let legacy_override = source
+        .metadata
+        .get(crate::clip_ops::FILE_TC)
+        .is_some_and(|original| original.parse::<i64>().ok() != info.start_timecode && info.start_timecode != src.info().start_timecode);
+    let by_hand = clip.interpret.timecode_override || legacy_override;
     let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);
     // The transcode's clip is described by the opened file's info, as its pictures and its

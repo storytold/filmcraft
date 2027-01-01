@@ -215,8 +215,8 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"items": out}))
 }
 
-/// The metadata field in which Modify Timecode keeps the file's own start beside the one the user
-/// set, for its reset and for what must tell the two apart (a proxy's timecode track).
+/// The metadata field in which Modify Timecode keeps the file's own start for reset.
+/// Old projects may also have this field without an active override.
 pub(crate) const FILE_TC: &str = "File Timecode";
 
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
@@ -245,15 +245,18 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
         if reset {
             // back to the file's own timecode ("none" = the file had none)
-            if let Some(orig) = it.metadata.remove(FILE_TC)
-                && let Some(m) = it.as_media_mut()
-            {
-                m.info.start_timecode = orig.parse::<i64>().ok();
+            let original = it.metadata.remove(FILE_TC);
+            if let Some(m) = it.as_media_mut() {
+                m.interpret.timecode_override = false;
+                if let Some(orig) = original {
+                    m.info.start_timecode = orig.parse::<i64>().ok();
+                }
             }
         } else if let Some(f) = frame {
             it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| cur.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
             if let Some(m) = it.as_media_mut() {
                 m.info.start_timecode = Some(f);
+                m.interpret.timecode_override = true;
             }
         }
         if let Some(t) = &tape {
