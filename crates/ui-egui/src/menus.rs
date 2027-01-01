@@ -505,6 +505,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "sequence.showThroughEdits" => Some(st.show_through_edits),
         "markers.rippleSequenceMarkers" => Some(st.ripple_sequence_markers),
         "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
+        "clip.multicamEnable" => Some(multicam_enabled(&app.session)),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
         "timeline.audioWaveforms" => Some(timeline.show_waveforms),
@@ -538,6 +539,15 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         _ => true,
     };
     (enabled, checked)
+}
+
+/// Checkmark of Clip ▸ Multi-Camera ▸ Enable (#4642): the selected nested sequence clips (with
+/// their linked clips) are all enabled multi-camera clips, as in the Timeline's clip menu.
+fn multicam_enabled(session: &filmcraft_engine::Session) -> bool {
+    let Some(q) = session.active_sequence() else { return false };
+    let clips = filmcraft_engine::commands::with_links(session, &session.state.selection);
+    let mut nests = clips.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(|it| session.project.sequence(it.item).is_some()).peekable();
+    nests.peek().is_some() && nests.all(|it| it.multicam.is_some_and(|m| m.enabled))
 }
 
 /// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
@@ -718,12 +728,23 @@ fn route(
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
+    one_theme_choice(id, &params)?;
     let result = route_command(app, ctx, id, params, pasted);
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
         app.show_home_without_project();
     }
     result
+}
+
+/// Refuses a theme command whose `params` make more than one choice.
+fn one_theme_choice(id: &str, params: &Value) -> Result<(), String> {
+    let given = |keys: &[&str]| keys.iter().any(|key| params.get(*key).is_some());
+    let choices = [given(&["mode"]), given(&["action"]), given(&["theme", "dark"])];
+    if id == craft::menu::THEME_COMMAND && choices.into_iter().filter(|given| *given).count() > 1 {
+        return Err(format!("`{id}` takes `mode` or `theme` with `dark`: give one of them"));
+    }
+    Ok(())
 }
 
 fn route_command(
@@ -928,7 +949,11 @@ fn route_command(
                 crate::panels::settings::set_theme(app, ctx, saved);
                 Ok(Value::Null)
             }
-            _ => Err("following the system appearance is chosen in Preferences ▸ Appearance".into()),
+            ThemeChoice::Mode(mode) => {
+                crate::panels::settings::set_mode(app, ctx, mode);
+                Ok(Value::Null)
+            }
+            _ => Err("not a theme command FilmCraft runs: choose a theme in Settings ▸ Appearance".into()),
         };
     }
     if id == "file.exportFrame" {
@@ -1633,39 +1658,6 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
-/// The left gutter of a menu row that can carry a checkmark or a label swatch: the label is pushed
-/// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
-/// row's left edge. The two agree at the default font and size; one constant keeps every gutter
-/// (menu bar, right-click menus) the same width.
-// Kept for readers not yet migrated: the menu gutter of menus::checked_entry; remove when they migrate
-const GUTTER: &str = "      ";
-
-/// A checkmark in the left gutter of the menu row `row`.
-// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
-fn paint_check(ui: &egui::Ui, row: egui::Rect) {
-    let c = row.left_center() + egui::vec2(10.0, 0.0);
-    let st = egui::Stroke::new(1.5, ui.visuals().text_color());
-    ui.painter().line_segment([c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0)], st);
-    ui.painter().line_segment([c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.5, -3.5)], st);
-}
-
-/// A row of a right-click menu with the menu bar's checkmark gutter, so it lines up with the
-/// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
-/// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
-/// and showing the checkmark when true.
-// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
-pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Option<bool>) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(format!("{GUTTER}{label}")));
-    r.widget_info(|| match checked {
-        Some(checked) => egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label),
-        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
-    });
-    if checked == Some(true) {
-        paint_check(ui, r.rect);
-    }
-    r
-}
-
 /// A menu tree entry for display / `ui.menu.list`.
 // Kept for readers not yet migrated: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when they migrate
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -1680,6 +1672,14 @@ pub struct MenuItem {
     pub checked: Option<bool>,
 }
 
+/// A divider occupies the same six points as the other gaps in these compact menus.
+pub(crate) fn menu_divider(ui: &mut egui::Ui) {
+    use craft::ui::contract::{Props as _, Show as _};
+    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (id, rect) = ui.allocate_space(egui::vec2(width, 6.0));
+    craft::ui::display::Divider::horizontal().id(id).show_at(ui, rect);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1691,5 +1691,84 @@ mod tests {
         let image = egui::ColorImage { size: [side, side], source_size: egui::vec2(100_000.0, 100_000.0), pixels: Vec::new() };
         let Err(error) = paste_image_media(&image) else { panic!("an oversized clipboard image was accepted") };
         assert!(error.contains("too large"), "{error}");
+    }
+
+    /// View ▸ Appearance ▸ Sync with System follows the system and keeps the light and dark theme choices.
+    #[test]
+    fn the_appearance_menus_system_row_follows_the_system() {
+        use craft::menu::ItemKind;
+        use craft::theme::ModeChoice;
+        use craft::theme_store::Scope;
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        crate::panels::settings::set_theme(&mut app, &ctx, "light");
+        let picked = app.theme.shown(&Scope::Suite);
+        assert_eq!(picked.mode, Some(ModeChoice::Light));
+        let command = ThemeChoice::Mode(ModeChoice::System).command();
+        let light = ThemeChoice::theme(crate::appearance::theme_for("light").0, false).command();
+        let radios = |app: &FilmcraftApp| {
+            let menu = crate::menu_model::build(app);
+            [&light, &command].map(|row| menu.find(row).map(|item| item.kind))
+        };
+        assert_eq!(radios(&app), [Some(ItemKind::Radio(true)), Some(ItemKind::Radio(false))]);
+        // The command needs no project, so it runs as an engine call.
+        app.engine_call = true;
+        route(&mut app, &ctx, &command.id, command.params.clone(), None).unwrap();
+        let shown = app.theme.shown(&Scope::Suite);
+        assert_eq!(shown.mode, Some(ModeChoice::System));
+        assert_eq!((shown.theme_light, shown.theme_dark), (picked.theme_light, picked.theme_dark));
+        assert_eq!(radios(&app), [Some(ItemKind::Radio(false)), Some(ItemKind::Radio(true))]);
+    }
+
+    /// `app.theme` with more than one of its forms is an error and changes nothing.
+    #[test]
+    fn a_theme_command_with_two_choices_is_refused() {
+        use craft::theme::ModeChoice;
+        use craft::theme_store::Scope;
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        crate::panels::settings::set_theme(&mut app, &ctx, "light");
+        let picked = app.theme.shown(&Scope::Suite);
+        app.engine_call = true;
+        let theme = ThemeChoice::theme(crate::appearance::theme_for("dark").0, true).command();
+        for (key, value) in [("mode", "system"), ("action", "settings")] {
+            let mut params = theme.params.clone();
+            params[key] = json!(value);
+            let refused = route(&mut app, &ctx, &theme.id, params, None);
+            assert_eq!(refused.unwrap_err(), "`app.theme` takes `mode` or `theme` with `dark`: give one of them", "{key} with a theme");
+        }
+        assert!(route(&mut app, &ctx, &theme.id, json!({"mode": "system", "dark": true}), None).is_err(), "a mode with `dark`");
+        let refused = route(&mut app, &ctx, &theme.id, json!({"action": "settings"}), None);
+        assert_eq!(refused.unwrap_err(), "not a theme command FilmCraft runs: choose a theme in Settings ▸ Appearance");
+        assert_eq!(app.theme.shown(&Scope::Suite), picked, "nothing changed");
+        route(&mut app, &ctx, &theme.id, theme.params.clone(), None).unwrap();
+        assert_eq!(app.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Dark), "a theme alone is chosen");
+    }
+
+    /// A fixed mode with no theme chosen for it, or with the app default, checks the theme FilmCraft shows there, not the
+    /// system row.
+    #[test]
+    fn a_fixed_mode_with_no_theme_checks_filmcrafts_own() {
+        use craft::menu::ItemKind;
+        use craft::theme::{APP_DEFAULT, ModeChoice, ThemeId};
+        use craft::theme_store::{Scope, SelectionChange};
+        let ctx = egui::Context::default();
+        let own_theme = || ThemeId::parse(APP_DEFAULT).unwrap();
+        for (mode, own, dark, slot) in [
+            (ModeChoice::Light, "light", false, None),
+            (ModeChoice::Dark, "darkest", true, None),
+            (ModeChoice::Light, "light", false, Some(SelectionChange::theme_light(own_theme()))),
+            (ModeChoice::Dark, "darkest", true, Some(SelectionChange::theme_dark(own_theme()))),
+        ] {
+            let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+            crate::panels::settings::set_mode(&mut app, &ctx, mode);
+            if let Some(slot) = slot {
+                app.theme.change(Scope::Suite, slot);
+            }
+            let menu = crate::menu_model::build(&app);
+            let checked = |choice: ThemeChoice| menu.find(&choice.command()).map(|item| item.kind);
+            assert_eq!(checked(ThemeChoice::theme(crate::appearance::theme_for(own).0, dark)), Some(ItemKind::Radio(true)), "{mode:?}");
+            assert_eq!(checked(ThemeChoice::Mode(ModeChoice::System)), Some(ItemKind::Radio(false)), "{mode:?}");
+        }
     }
 }

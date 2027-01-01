@@ -15,7 +15,7 @@ use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::{effect_time_now, selected_clips, timeline_time_of};
+use super::{effect_time_now, selected_targets, timeline_time_of};
 use crate::FilmcraftApp;
 
 fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> bool {
@@ -67,11 +67,13 @@ struct Prop<'a> {
     step: f64,
     decimals: usize,
     unit: &'a str,
+    /// the other selected video clips, which take the same change in the same step (#4603)
+    with: &'a [u64],
 }
 
 /// The field of `prop` showing `value`; `other` is the index and value of the other half of a two-number value.
 fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, prop: Prop<'_>, value: f64, other: Option<(usize, f64)>) {
-    let Prop { effect, param, label, range, step, decimals, unit } = prop;
+    let Prop { effect, param, label, range, step, decimals, unit, with } = prop;
     let mut shown = Some(value);
     let key = match other {
         Some((0, _)) => format!("properties.{effect}.{param}.value.x"),
@@ -95,7 +97,7 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
             Some((_, x)) => json!([x, v]),
             None => json!(v),
         };
-        let params = json!({"clip": clip.0, "effect": effect, "param": param, "value": value});
+        let params = json!({"clip": clip.0, "effect": effect, "param": param, "value": value, "with": with});
         let merge = format!("param:{}:{effect}:{param}", clip.0);
         if !applied && matches!(event, EditEvent::Begin { .. } | EditEvent::Set { .. }) {
             applied = apply_with(app, event, clip, effect, params, &merge);
@@ -214,14 +216,15 @@ const LABEL_COLUMN: f32 = 132.0;
 
 /// Shows the selected clip's Properties inspector.
 pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    let clips = selected_clips(app);
+    let (clips, with) = selected_targets(app, true);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-clip"));
     let Some((clip, it, kind)) = clips.first().cloned() else {
         crate::panels::empty_state(tl!("Select a clip to see its properties")).show(&mut child);
         return;
     };
     let ph = app.session.playhead();
-    let mt = effect_time_now(&it, ph);
+    let rate = app.session.sequence_rate();
+    let mt = effect_time_now(&it, ph, rate);
     let rgb = app.session.prefs.labels.rgb(it.label);
     // The clip's label colour as a filled swatch before its name, as production paints it.
     let icon = IconSpec::swatch(craft::theme::Srgba::rgb(f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0));
@@ -247,7 +250,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0), 0),
                                         (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0), 1),
                                     ] {
-                                        row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit }, true);
+                                        row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit, with: &with }, true);
                                     }
                                     let opacity = Prop {
                                         effect: "opacity",
@@ -257,6 +260,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         step: 0.5,
                                         decimals: 0,
                                         unit: " %",
+                                        with: &with,
                                     };
                                     row(app, ui, clip, &it, mt, opacity, true);
                                 });
@@ -268,14 +272,14 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                             clip,
                                             &it,
                                             mt,
-                                            Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %" },
+                                            Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %", with: &[] },
                                             true,
                                         );
                                     }
                                 });
                             }
                             if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
-                                let amt = effect_time_now(audio, ph);
+                                let amt = effect_time_now(audio, ph, rate);
                                 section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
                                     let level = Prop {
                                         effect: "volume",
@@ -285,6 +289,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         step: 0.1,
                                         decimals: 1,
                                         unit: " dB",
+                                        with: &[],
                                     };
                                     row(app, ui, *ac, audio, amt, level, true);
                                     let pan = Prop {
@@ -295,6 +300,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         step: 0.5,
                                         decimals: 0,
                                         unit: "",
+                                        with: &[],
                                     };
                                     row(app, ui, *ac, audio, amt, pan, false);
                                 });

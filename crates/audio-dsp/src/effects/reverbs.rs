@@ -233,9 +233,8 @@ impl ConvolutionReverb {
         // Saved instances still shorten the entire impulse by resampling.
         let scale = (key.1 / 100.0).clamp(0.1, 1.0);
         let envelope = (key.4 && scale < 1.0).then(|| RoomEnvelope::new(spec, scale));
-        let len = envelope
-            .as_ref()
-            .map_or_else(|| (self.base_len as f32 * scale) as usize, |room| (room.duration(self.base_len as f32 / self.sr) * self.sr).ceil() as usize);
+        let len =
+            envelope.as_ref().map_or((self.base_len as f32 * scale) as usize, |room| (room.duration(self.base_len as f32 / self.sr) * self.sr).ceil() as usize);
         let len = len.clamp(1, self.base_len.max(1));
         let early_samples = envelope.as_ref().map_or(0, |room| (room.early_seconds * self.sr).ceil() as usize);
         let decay_step = envelope.as_ref().map_or(1.0, |room| (-room.extra_decay / self.sr).exp());
