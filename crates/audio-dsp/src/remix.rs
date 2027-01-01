@@ -193,7 +193,7 @@ impl Analysis {
         let partner = |number: &i64| numbers.binary_search(&number.saturating_add(lag)).ok();
         let pairs = numbers.iter().enumerate().filter_map(|(i, number)| partner(number).map(|j| self.sim(i, j)));
         let (sum, count) = pairs.fold((0.0, 0usize), |(sum, count), sim| (sum + sim, count + 1));
-        (count > 0).then(|| sum / count as f32)
+        (count > 0).then_some(sum / count as f32)
     }
 
     /// How much more alike beats are a multiple of `count` apart than one beat more or less.
