@@ -240,6 +240,32 @@ fn a_standalone_composition_item_opens_in_the_compositing_workspace() {
 }
 
 #[test]
+fn flatten_button_bakes_a_clip_composition_to_media_in_place() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": "#FF0000", "seconds": 0.5})).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": matte, "track": "V1", "seconds": 0.0})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    s.execute("compositing.ensure", json!({"clip": clip.0})).unwrap();
+    s.execute("compositing.layer.add", json!({"clip": clip.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    assert!(d.has("compositing.flatten"), "the viewer offers Flatten to Media for a composition clip");
+    d.click("compositing.flatten");
+    d.frames(6);
+    assert!(!d.app().session.project.compositing.contains_key(&clip), "the clip document is removed");
+    let item = d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let media = d.app().session.project.item(item.item).and_then(|project_item| project_item.as_media()).expect("clip source became media");
+    let filmcraft_project::MediaRef::File { path } = &media.media else { panic!("expected rendered media file") };
+    let path = path.clone();
+    assert!(std::path::Path::new(&path).exists(), "{path}");
+    assert!(d.app().ui.status.contains(&format!("{} Flattened", item.name)), "{}", d.app().ui.status);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn flatten_button_bakes_a_composition_to_media_in_place() {
     let mut s = Session::default();
     let created = s

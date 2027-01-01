@@ -1743,10 +1743,17 @@ pub fn viewer(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                     app.ui.status = tlf!("Flattened composition to {name}", name = name);
                 }
             }
-            if !ctx.comp_some
-                && Button::new(tl!("Remove compositing")).variant(craft::theme::Variant::GHOST).automation_key("compositing.remove").show(ui).clicked()
-            {
-                run(app, "compositing.remove", ctx.target.clone());
+            if !ctx.comp_some {
+                if Button::new(tl!("Flatten to Media")).variant(craft::theme::Variant::GHOST).automation_key("compositing.flatten").show(ui).clicked()
+                    && let Some(result) = run(app, "compositing.flatten", target_with(&ctx.target, json!({})))
+                {
+                    let path = result["path"].as_str().unwrap_or_default();
+                    let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+                    app.ui.status = tlf!("Flattened clip to {name}", name = name);
+                }
+                if Button::new(tl!("Remove compositing")).variant(craft::theme::Variant::GHOST).automation_key("compositing.remove").show(ui).clicked() {
+                    run(app, "compositing.remove", ctx.target.clone());
+                }
             }
         });
     }

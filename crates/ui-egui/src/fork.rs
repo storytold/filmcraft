@@ -149,7 +149,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "layer-compositing",
         category: ForkCategory::Compositing,
         title: "Layer compositing",
-        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights and trackers.",
+        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks, keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition to ProRes media in place.",
         commands: &["compositing.*", "window.workspace.compositing"],
         workspaces: &["Compositing"],
         panels: &[

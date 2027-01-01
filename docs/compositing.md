@@ -91,8 +91,11 @@ like a clip document.
   (numbered when occupied, the system temp folder when the project is unsaved). A composition's
   own clips stay in the project bin; a linked `.ecproj` composition is detached from its file
   (`unlinked: true`; the external file is left on disk). The command is synchronous (no background
-  job/progress) and flattening accepts standalone composition items only; clip-attached documents
-  still use `compositing.remove`/export.
+  job/progress). A clip's own `compositing.flatten {clip?, path?}` bakes the
+  clip-attached document as described under Rendering: same clip id/track/timing and audio link,
+  a new media item, a transparent ProRes 4444 file, opacity in alpha and blend mode kept; ignored
+  clip effects/motion/masks are dropped. Both flatten commands are synchronous and leave the
+  rendered file on disk.
 - **Persistence and interchange:** project files (`file.save`/`saveAs`, autosave, project folders)
   keep `Sequence::composition` as an optional field and project import preserves it. FCPXML, OTIO
   and EDL have no place for EffectCraft documents: their exports carry the composition item's
@@ -239,6 +242,21 @@ composition or media item.
 3. the composited frame is converted back to linear premultiplied RGBA f32, replaces the clip's
    source picture, and the clip's FilmCraft opacity and blend mode apply around it.
 
+`compositing.flatten {clip?, path?}` bakes that composited layer into a transparent ProRes 4444
+QuickTime file (sequence size and rate, over the clip's timeline duration; clip start is shifted to
+zero for rendering so Frame 0 stays at the clip's start) and replaces the clip's source with a new
+file media item in the item's bin. The clip keeps its id, track, start, duration, markers,
+transitions, enabled state and linked audio clip; its speed, reverse, frame hold, field options,
+scale-to-frame and multicam selection are reset to play the baked frames one to one. Opacity is
+baked into the alpha and the clip gets fresh intrinsic effects (Motion, Opacity at 100 % and Time
+Remap); its old Opacity blend mode is kept on the fresh Opacity effect, while standard effects,
+masks and other effect settings the composition ignored are dropped (`droppedEffects` counts
+them). The clip's `Project::compositing` document is removed; one undo step restores it, the
+original source item and effects, and removes the baked media item. The existing source item is
+left in the project; the rendered file stays on disk. `path` defaults to
+`<project folder>/<name> Flattened.mov` (unique name, system temp folder when the project is
+unsaved).
+
 A standalone composition sequence renders through the same `seq_canvas` path as any sequence:
 the canvas starts with its background, its own video tracks (if any) composite over it, and the
 composition document renders at the sequence time over that base (its Frame 0 is sequence time).
@@ -284,6 +302,7 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
 | `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
 | `composition.flatten` | render a standalone composition to a ProRes QuickTime file (`path` optional) and turn the item into media in place (one undo step) |
+| `compositing.flatten` | render a clip through its compositing document to a transparent ProRes 4444 file (`clip?`, `path?`) and replace its source with a new media item in place (one undo step) |
 | `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
 | `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
 | `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
@@ -347,7 +366,8 @@ The Program monitor, Tools rail, Audio Meters and general Effects panel stay out
 workspace; switch to another workspace for editing or audio. The viewer offers **Enable Layer
 Compositing** / **Remove compositing** for clip targets; a standalone composition item keeps its
 own document and shows **Composition duration**, **Composition background** and **Flatten to
-Media** (`compositing.flatten`) controls. The
+Media** (`compositing.flatten`) controls; a clip with a document shows **Flatten to Media** and
+**Remove compositing** on the viewer. The
 keyframe strip shows the selected layer's animated properties: markers can be clicked to move the
 playhead or dragged to a new time (one `compositing.key.move` edit).
 
@@ -399,9 +419,10 @@ Current limits (stated rather than hidden):
 - FilmCraft's own clip effects/motion do not stack around the composition's output (opacity and
   blend do); put the effects inside the composition. A nested composition clip's FilmCraft
   trim/speed/motion/opacity do apply around the composition's output.
-- `composition.flatten` bakes standalone composition items to ProRes QuickTime synchronously
-  (blocking the command/UI while it renders, with no progress dialog or format/size choices);
-  clip-attached compositing documents have no in-place flatten and must be exported or removed.
+- `composition.flatten` and `compositing.flatten` bake to ProRes QuickTime synchronously
+  (blocking the command/UI while rendering, with no progress dialog or format/size choices);
+  `compositing.flatten` resets clip timing flags to 1:1 playback of the baked frames and drops
+  clip effects/motion/masks that the composition did not apply.
 - EffectCraft's vendored reimport/expression/Lottie layers remain unavailable (see above); a
   composition's own timeline tracks hold FilmCraft clips and audio, while its visual layers live
   in the EffectCraft document.

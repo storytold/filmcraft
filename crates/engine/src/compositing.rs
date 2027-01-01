@@ -4,7 +4,7 @@
 //! times. Both use the same commands, properties and keyframes; rendering is hooked in
 //! `filmcraft-render` (`compositing_layer` for clips and `seq_canvas` for composition sequences).
 
-use filmcraft_project::{ClipId, FileStamp, ItemId, ItemKind, LinkedEffectCraftFile, MediaClip, MediaRef, Project, SequenceComposition};
+use filmcraft_project::{ClipId, FileStamp, ItemId, ItemKind, LinkedEffectCraftFile, MediaClip, MediaRef, ParamValue, Project, SequenceComposition};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -1260,6 +1260,38 @@ fn default_flatten_path(s: &Session, name: &str) -> String {
     }
 }
 
+fn prores_flatten_settings(path: &str, duration: Tick, alpha: bool, include_audio: bool) -> filmcraft_export::ExportSettings {
+    filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::ProRes,
+        path: path.to_string(),
+        range: Some(filmcraft_time::TimeRange::new(Tick::ZERO, duration)),
+        include_audio,
+        multiplexer: filmcraft_export::Multiplexer::Mov,
+        prores_profile: if alpha { "4444" } else { "hq" }.to_string(),
+        alpha,
+        ..Default::default()
+    }
+}
+
+fn export_flatten(
+    s: &Session,
+    project: &std::sync::Arc<Project>,
+    seq: ItemId,
+    mut settings: filmcraft_export::ExportSettings,
+    label: &str,
+) -> Result<filmcraft_export::Report> {
+    let out_path = settings.path.clone();
+    if s.services.export_in_memory() {
+        let services = s.services.clone();
+        settings.sink = Some(filmcraft_export::OutputSink(std::sync::Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
+    }
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
+    filmcraft_export::export(project, seq, &settings, &provider, &Default::default()).map_err(|e| {
+        let _ = s.services.remove_file(&out_path);
+        err(format!("flattening {label}: {e}"))
+    })
+}
+
 /// `composition.flatten`: render a standalone composition (background, own tracks, layers and
 /// audio) to a ProRes QuickTime file and turn the composition item into a file media item in place.
 /// Every nested clip that referenced the composition keeps its id, trims and effects and now plays
@@ -1294,26 +1326,8 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let alpha = background[3] < 255;
     let profile = if alpha { "4444" } else { "hq" };
-    let mut settings = filmcraft_export::ExportSettings {
-        format: filmcraft_export::Format::ProRes,
-        path: out_path.clone(),
-        range: Some(filmcraft_time::TimeRange::new(Tick::ZERO, duration)),
-        include_audio: true,
-        multiplexer: filmcraft_export::Multiplexer::Mov,
-        prores_profile: profile.to_string(),
-        alpha,
-        ..Default::default()
-    };
-    if s.services.export_in_memory() {
-        let services = s.services.clone();
-        settings.sink = Some(filmcraft_export::OutputSink(std::sync::Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
-    }
-    let project = s.project.clone();
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
-    let report = filmcraft_export::export(&project, item, &settings, &provider, &Default::default()).map_err(|e| {
-        let _ = s.services.remove_file(&out_path);
-        err(format!("flattening composition `{name}`: {e}"))
-    })?;
+    let settings = prores_flatten_settings(&out_path, duration, alpha, true);
+    let report = export_flatten(s, &s.project.clone(), item, settings, &format!("composition `{name}`"))?;
     s.media.allow(&out_path);
     let (src, record) = s.media.open_file_recorded(&out_path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| {
         let _ = s.services.remove_file(&out_path);
@@ -1385,6 +1399,140 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         "bytes": report.bytes,
         "occurrences": occurrences,
         "unlinked": linked,
+    }))
+}
+
+/// `compositing.flatten`: render a clip through its layer-compositing document to a transparent
+/// ProRes 4444 QuickTime file (sequence size and rate, over the clip's timeline duration) and
+/// replace the clip's source with a new file media item in place. The clip keeps its id, track,
+/// start, duration, markers, transitions and linked audio clip; its speed/reverse/frame hold are
+/// reset to play the baked frames one to one, its opacity is baked into the alpha and its blend
+/// mode is kept on a fresh Opacity effect, and effects that the composition ignored are dropped.
+/// One undo step; the rendered file stays on disk.
+fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.flatten";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let named = p.get("clip").and_then(Value::as_u64).map(ClipId);
+    let clip = named
+        .or_else(|| s.state.selection.iter().copied().find(|c| s.project.sequence(seq_id).is_some_and(|q| q.find_item(*c).is_some())))
+        .ok_or_else(|| bad(CMD, "select a clip or pass `clip`"))?;
+    if !s.project.compositing.contains_key(&clip) {
+        return Err(bad(CMD, format!("clip {} has no compositing document", clip.0)));
+    }
+    let (name, duration, settings, source_item, label, blend, temp_clip, dropped) = {
+        let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, item) = seq.find_item(clip).ok_or_else(|| bad(CMD, format!("clip {} is not in the active sequence", clip.0)))?;
+        let duration = item.duration.max(seq.settings.frame_rate.frame_duration());
+        let opacity = item.effect("opacity");
+        let blend = opacity.filter(|effect| effect.enabled).and_then(|effect| effect.param("blend")).and_then(|param| match &param.value {
+            ParamValue::Choice(choice) => Some(*choice),
+            _ => None,
+        });
+        let dropped = item.effects.iter().filter(|effect| effect.effect != "opacity").count();
+        let mut temp = item.clone();
+        temp.start = Tick::ZERO;
+        temp.link = None;
+        temp.group = None;
+        if let Some(effect) = temp.effects.iter_mut().find(|effect| effect.effect == "opacity")
+            && let Some(param) = effect.params.get_mut("blend")
+        {
+            // Render over a transparent canvas with normal blending; the clip keeps its blend mode.
+            param.value = ParamValue::Choice(0);
+        }
+        (item.name.clone(), duration, seq.settings.clone(), item.item, item.label, blend, temp, dropped)
+    };
+    let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
+        Some(path) => path.to_string(),
+        None => default_flatten_path(s, &name),
+    };
+    if let Some(dir) = std::path::Path::new(&out_path).parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;
+    }
+    let (width, height) = (settings.width, settings.height);
+    let mut temp_project = s.project.as_ref().clone();
+    let temp_seq = temp_project.new_sequence("Flatten Clip", settings, 1, 0, None);
+    temp_project
+        .sequence_mut(temp_seq)
+        .and_then(|seq| seq.video_tracks.first_mut())
+        .ok_or_else(|| err("could not make a temporary flatten sequence"))?
+        .items
+        .push(temp_clip);
+    let temp_project = std::sync::Arc::new(temp_project);
+    let export = prores_flatten_settings(&out_path, duration, true, false);
+    let report = export_flatten(s, &temp_project, temp_seq, export, &format!("clip `{name}`"))?;
+    s.media.allow(&out_path);
+    let (src, record) = s.media.open_file_recorded(&out_path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| {
+        let _ = s.services.remove_file(&out_path);
+        err(format!("{out_path}: {e}"))
+    })?;
+    let mut info = src.info().clone();
+    if info.video.is_none() {
+        let _ = s.services.remove_file(&out_path);
+        return Err(err(format!("{out_path}: the flattened clip has no video stream")));
+    }
+    info.duration = info.duration.max(duration);
+    let media = MediaClip {
+        media: MediaRef::File { path: out_path.clone() },
+        info,
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: Vec::new(),
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: record.identity,
+        last_read: Some(record),
+    };
+    let bin = s.project.root.parent_of(source_item);
+    let media_name = format!("{name} Flattened");
+    let mut fresh_effects = filmcraft_project::effect::intrinsic_video();
+    if let Some(choice) = blend
+        && let Some(opacity) = fresh_effects.iter_mut().find(|effect| effect.effect == "opacity")
+        && let Some(param) = opacity.params.get_mut("blend")
+    {
+        param.value = ParamValue::Choice(choice);
+    }
+    let media_item = s.edit("Flatten Clip Composition", |project, _| -> Result<ItemId> {
+        let media_item = project.add_item(&media_name, label, ItemKind::Media(Box::new(media)), bin);
+        project.compositing.remove(&clip);
+        let seq = project.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, item) = seq.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
+        item.item = media_item;
+        item.source_in = Tick::ZERO;
+        item.speed = 1.0;
+        item.reverse = false;
+        item.frame_hold = None;
+        item.time_interpolation = Default::default();
+        item.maintain_pitch = false;
+        item.hold_filters = false;
+        item.scale_to_frame = false;
+        item.field_options = None;
+        item.multicam = None;
+        item.graphic = None;
+        item.source_channels.clear();
+        item.audio_stream = 0;
+        item.effects = fresh_effects;
+        Ok(media_item)
+    })?;
+    s.media.insert_file(media_item, &out_path, src);
+    s.note_reads(&[media_item]);
+    Ok(json!({
+        "clip": clip.0,
+        "media": media_item.0,
+        "sourceItem": source_item.0,
+        "name": name,
+        "path": out_path,
+        "format": "prores",
+        "profile": "4444",
+        "alpha": true,
+        "width": width,
+        "height": height,
+        "duration": duration.0,
+        "seconds": duration.seconds(),
+        "frames": report.frames,
+        "bytes": report.bytes,
+        "droppedEffects": dropped,
     }))
 }
 
@@ -1572,6 +1720,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("compositing.status", "Compositing Status", r#"{"clip":id?,"composition":id?,"item":id?}"#, always, status_cmd, false),
         spec("compositing.ensure", "Enable Layer Compositing", r#"{"clip":id?,"composition":id?,"item":id?}"#, always, ensure_cmd, true),
         spec("compositing.remove", "Remove Layer Compositing", r#"{"clip":id?,"composition":id?,"item":id?}"#, always, remove_cmd, true),
+        spec("compositing.flatten", "Flatten Clip Composition to Media", r#"{"clip":id?,"path":str?}"#, always, compositing_flatten_cmd, true),
         spec(
             "compositing.layer.add",
             "Add Compositing Layer",
@@ -2846,6 +2995,66 @@ mod tests {
         assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some(), "undo restores the composition item");
         let err = s.execute("composition.flatten", json!({"item": outer.0})).unwrap_err();
         assert!(err.to_string().contains("not a composition"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flatten_clip_composition_bakes_media_in_place_and_undoes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+        let seq = s.state.active_sequence.unwrap();
+        let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": "#ff0000", "seconds": 0.5})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "seconds": 0.0})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let start = s.active_sequence().unwrap().video_tracks[0].items[0].start;
+        let duration = s.active_sequence().unwrap().video_tracks[0].items[0].duration;
+        s.execute("compositing.ensure", json!({"clip": clip.0})).unwrap();
+        s.execute("compositing.layer.add", json!({"clip": clip.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": "opacity", "param": "opacity", "value": 50.0})).unwrap();
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})).unwrap();
+        let mid = start + Tick(duration.0 / 2);
+        let opts = filmcraft_render::RenderOptions { captions: false, ..Default::default() };
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        let reference = filmcraft_render::render_sequence_rgba8(&s.project, seq, mid, opts, &provider);
+
+        let out = dir.path().join("clip-flat.mov").to_string_lossy().into_owned();
+        let flattened = s.execute("compositing.flatten", json!({"clip": clip.0, "path": out})).unwrap();
+        assert_eq!(flattened["clip"], json!(clip.0));
+        assert_eq!(flattened["profile"], json!("4444"));
+        assert_eq!(flattened["alpha"], json!(true));
+        assert!(flattened["droppedEffects"].as_u64().unwrap() >= 1);
+        assert!(!s.project.compositing.contains_key(&clip), "the clip document is removed");
+        let media_item = ItemId(flattened["media"].as_u64().unwrap());
+        let media = s.project.item(media_item).and_then(|item| item.as_media()).expect("a new media item holds the rendered clip");
+        let MediaRef::File { path } = &media.media else { panic!("expected a movie file") };
+        assert_eq!(path, &out);
+        assert!(std::path::Path::new(path).exists());
+        assert_eq!(media.info.video.as_ref().map(|v| (v.width, v.height)), Some((64, 36)));
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        assert_eq!((item.item, item.start, item.duration, item.source_in), (media_item, start, duration, Tick::ZERO));
+        assert_eq!((item.speed, item.reverse), (1.0, false));
+        assert_eq!(item.effects.iter().map(|effect| effect.effect.as_str()).collect::<Vec<_>>(), vec!["motion", "opacity", "time_remap"]);
+        assert_eq!(item.effects.iter().find(|effect| effect.effect == "opacity").unwrap().params["opacity"].value, ParamValue::Float(100.0));
+
+        // The flattened clip shows the same composited, half-transparent picture on the timeline.
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        let after = filmcraft_render::render_sequence_rgba8(&s.project, seq, mid, opts, &provider);
+        let px = |img: &(usize, usize, Vec<u8>), x: usize, y: usize| {
+            let i = (y * img.0 + x) * 4;
+            [img.2[i], img.2[i + 1], img.2[i + 2]]
+        };
+        for (x, y) in [(32, 18), (1, 1)] {
+            let (a, b) = (px(&reference, x, y), px(&after, x, y));
+            assert!(a.iter().zip(b.iter()).all(|(x, y)| (*x as i32 - *y as i32).abs() < 40), "pixel ({x},{y}) matches the composition: {a:?} vs {b:?}");
+        }
+        // One undo step restores the document, source item and effects.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.compositing.contains_key(&clip));
+        assert!(s.project.item(media_item).is_none(), "undo removes the baked media item");
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        assert_eq!(item.item, ItemId(matte));
+        assert!(item.effects.iter().any(|effect| effect.effect == "gaussian_blur"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

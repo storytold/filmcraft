@@ -218,6 +218,14 @@ path, format, profile, alpha, width, height, duration, frames, bytes, occurrence
 one undo step (the file stays on disk). `compositing.status` reports `composition`, `duration`,
 `seconds`, `background` and `linked` (`{path, stamp, paths}` or `null`) for composition targets.
 Deleting a composition's document with `compositing.remove` turns the item into a plain sequence.
+`compositing.flatten {clip?, path?}` renders a clip through its layer-compositing document (over a
+transparent canvas at sequence size and rate for its timeline duration) to a ProRes 4444
+QuickTime file and replaces the clip's source with a new file media item in the same bin, keeping
+the clip id/track/start/duration/markers/transitions/audio link; speed/reverse/frame hold are reset
+to 1:1 playback, opacity is baked into alpha, the Opacity blend mode is kept on fresh intrinsic
+effects and ignored effects/masks are dropped (`droppedEffects`). It removes the clip's document in
+one undo step and returns `{clip, media, sourceItem, path, format, profile, alpha, width, height,
+duration, frames, bytes, droppedEffects}`; the rendered file stays on disk.
 `composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
 project as a linked composition item (active comp normalized, external file kept as source of
 truth; `comp` picks another composition id, and source active/open ids and comp list are kept);
