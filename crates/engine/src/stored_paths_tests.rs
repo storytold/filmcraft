@@ -111,12 +111,12 @@ fn stored_media_paths_open_only_on_this_computer_or_beside_the_project() {
         let st = t.media.offline_status(*id).unwrap_or_else(|| panic!("{path} must render offline"));
         assert_eq!(st.reason, OfflineReason::Missing);
         assert!(st.error.contains("is not opened"), "{st:?}");
-        assert!(!t.media_stamps.contains_key(path), "{path} was stamped");
+        assert!(!t.media_stamps.contains_key(&crate::media_watch::MediaPath::file(path.as_str())), "{path} was stamped");
     }
     let rel = items[refused];
     assert_eq!(t.media.offline_status(rel), None, "a path beside the project opens");
     // a stored path opens as the file it resolves to, and the watch stamps that file
-    assert!(t.media_stamps.contains_key(beside.to_string_lossy().as_ref()));
+    assert!(t.media_stamps.contains_key(&crate::media_watch::MediaPath::file(beside.to_string_lossy())));
 
     // linking a file in this session opens it, even at the path the project stored
     if let Some(path) = slashed(&a) {

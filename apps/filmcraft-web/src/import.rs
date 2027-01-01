@@ -239,6 +239,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
 
 fn relink_file(f: web_sys::File, command: String, mut params: Value) {
     wasm_bindgen_futures::spawn_local(async move {
+        let attach_proxy = command == "media.attachProxies";
         let path = fs::register_blob(&f.name(), f.clone().into());
         crate::recovery::keep_media(&path, &f);
         if !params.is_object() {
@@ -260,6 +261,8 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
             Ok(v) => {
                 if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
                     w.app.status(format!("Linked {n} clip(s)"));
+                } else if attach_proxy && let Some(status) = filmcraft_ui_egui::panels::media_dialogs::proxy_attachment_status(&v) {
+                    w.app.status(status);
                 }
             }
             Err(e) => w.app.status(e),

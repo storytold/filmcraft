@@ -217,7 +217,8 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
     m.media = MediaRef::File { path: "a.mov".into() };
     let identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
-    m.last_read = Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity });
+    m.last_read =
+        Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity, sequence_stamp: None, sequence_stamp_v2: None });
     m.identity = identity;
     let origin = m.last_read.clone();
     m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);
@@ -230,6 +231,36 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     let m = q.item(clip).unwrap().as_media().unwrap();
     assert!(m.proxy.is_some() && m.proxy_made_from.is_none() && m.last_read.is_none(), "the proxy, with nothing recorded beside it");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&q.to_json()).unwrap(), old, "saved again unchanged");
+}
+
+#[test]
+fn sequence_proof_versions_round_trip_and_cannot_be_confused() {
+    #[derive(serde::Deserialize)]
+    struct V1Reader {
+        sequence_stamp: Option<ImageSequenceStamp>,
+    }
+
+    let json = r#"{"file":"first.bmp","identity":{"size":1,"fingerprint":"0000000000000002"},"sequence_stamp":"0000000000000003"}"#;
+    let legacy: FileRecord = serde_json::from_str(json).unwrap();
+    assert_eq!(serde_json::to_string(&legacy).unwrap(), json, "an existing attachment's old proof is kept");
+    assert_eq!(legacy.sequence_stamp, Some(ImageSequenceStamp(3)));
+    assert!(legacy.current_sequence_stamp().is_none());
+
+    let current = FileRecord { sequence_stamp: None, sequence_stamp_v2: legacy.sequence_stamp, ..legacy.clone() };
+    let encoded = serde_json::to_string(&current).unwrap();
+    assert_eq!(serde_json::from_str::<FileRecord>(&encoded).unwrap(), current);
+    assert!(serde_json::from_str::<serde_json::Value>(&encoded).unwrap().get("sequence_stamp").is_none());
+    assert!(serde_json::from_str::<V1Reader>(&encoded).unwrap().sequence_stamp.is_none(), "a v1 reader sees no usable stamp");
+    assert!(current.describes(&current));
+    assert!(!legacy.describes(&legacy));
+    assert!(!legacy.describes(&current) && !current.describes(&legacy), "equal digest bits do not cross versions");
+
+    let both = FileRecord { sequence_stamp_v2: current.sequence_stamp_v2, ..legacy.clone() };
+    assert!(both.current_sequence_stamp().is_none() && !both.describes(&current));
+    let ordinary = FileRecord { sequence_stamp_v2: None, ..current };
+    assert!(ordinary.describes(&ordinary));
+    assert!(!ordinary.describes(&legacy) && !legacy.describes(&ordinary), "legacy sequence proof cannot match a first-file read");
+    assert!(!both.describes(&ordinary));
 }
 
 /// A file's stamp tells apart every two times a file system can hold, before 1970 and past the
