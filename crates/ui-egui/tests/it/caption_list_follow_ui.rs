@@ -5,6 +5,24 @@ use super::caption_option_drag_ui::Driver;
 use crate::support::{Drive, Launch};
 use serde_json::json;
 
+#[test]
+fn add_at_playhead_is_ready_for_typing() {
+    let mut d = Driver::demo_snap_off();
+    d.exec("captions.add", json!({"seconds": 0, "durationSeconds": 1, "text": "First"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.click("text.tab.Captions");
+    d.click("text.captions.add");
+    d.frames(3);
+    d.ok("ui.type", json!({"text": "Second"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(3);
+    let captions = d.captions();
+    assert_eq!(captions.len(), 2);
+    assert_eq!(captions[0].2, "First");
+    assert_eq!(captions[1].2, "Second");
+}
+
 /// The Captions list keeps the caption under the playhead in view as the playhead moves on.
 #[test]
 fn captions_list_follows_the_playhead() {

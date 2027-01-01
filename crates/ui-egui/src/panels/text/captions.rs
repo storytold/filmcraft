@@ -79,6 +79,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let track_idx = app.ui.caption_track.and_then(|id| seq.caption_tracks.iter().position(|track| track.id == id)).unwrap_or(track_idx);
     let track = &seq.caption_tracks[track_idx];
 
+    let edit = app.ui.caption_to_edit.take().filter(|id| sel.contains(id) && track.caption(*id).is_some());
+    if edit.is_some() {
+        // A search for existing text would hide the new caption and its editor.
+        app.ui.caption_search.clear();
+    }
     let ph = app.session.playhead();
     let styles = StyleMenu {
         presets: app.session.caption_style_presets.all().iter().map(|preset| preset.name.clone()).collect(),
@@ -145,7 +150,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if current.is_none() {
                 app.ui.caption_followed = None;
             }
-            let reveal = current.filter(|id| app.ui.caption_followed != Some(*id) && !crate::framework::field_focused(ui.ctx(), None));
+            let reveal = edit.or_else(|| current.filter(|id| app.ui.caption_followed != Some(*id) && !crate::framework::field_focused(ui.ctx(), None)));
             if let Some(id) = reveal {
                 app.ui.caption_followed = Some(id);
             }
@@ -201,6 +206,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .max_lines(8)
                         .look(FieldLook::Inline)
                         .automation_key(format!("text.captions.{}.text", c.id.0));
+                    let field = if edit == Some(caption) { field.request_focus(craft::ui::runtime::focus::FocusRequest::Take).select_all(true) } else { field };
                     let mut row = ListRow::new(c.text.clone())
                         .state(cx.row.clone())
                         .lead_column(lead)
