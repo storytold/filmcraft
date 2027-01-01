@@ -102,22 +102,32 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
 }
 
 /// Those of the replaced `clips` that play an audio stream their new media, with `streams` of them, doesn't have would be
-/// silent: they play the first one instead. Of linked clips one does, since the others would only add the same sound.
+/// silent: they play the first one instead, unless a linked clip already plays over the same time.
 fn play_a_stream_there_is(q: &mut filmcraft_project::Sequence, clips: &[u64], streams: usize) {
-    let mut played = std::collections::HashSet::new();
+    let mut played = std::collections::HashMap::<_, Vec<_>>::new();
     // a clip that is switched off or on a muted track leaves the sound to a linked one that is heard
     for heard in [true, false] {
         let mut silent = Vec::new();
         for t in &mut q.audio_tracks {
             let muted = t.muted;
             for i in t.items.iter_mut().filter(|i| clips.contains(&i.id.0) && (i.enabled && !muted) == heard) {
-                if i.audio_stream < streams { played.extend(i.link) } else { silent.push(i) }
+                if i.audio_stream >= streams {
+                    silent.push(i);
+                } else if let Some(link) = i.link {
+                    played.entry(link).or_default().push(i.range());
+                }
             }
         }
         for i in silent {
-            if i.link.is_none_or(|l| played.insert(l)) {
-                i.audio_stream = 0;
+            if let Some(link) = i.link {
+                let ranges = played.entry(link).or_default();
+                let range = i.range();
+                if ranges.iter().any(|r| r.overlaps(&range)) {
+                    continue;
+                }
+                ranges.push(range);
             }
+            i.audio_stream = 0;
         }
     }
 }

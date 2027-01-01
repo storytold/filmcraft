@@ -271,3 +271,35 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
     assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, "test").is_err());
     assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, "test").is_err());
 }
+
+#[test]
+fn consecutive_linked_clips_both_play_the_replacement() {
+    let mut s = Session::default();
+    let mut import = |name: &str, tracks: &[(u32, i16)]| crate::commands::import_bytes(&mut s, name, pcm_movie(tracks).into(), None).unwrap().0;
+    let two = import("/two.mov", &[(48_000, 0), (48_000, -8192)]);
+    let one = import("/one.mov", &[(48_000, 4096)]);
+    s.execute("file.newSequence", json!({"name": "Cut", "fromItem": two})).unwrap();
+    s.state.linked_selection = true;
+    // Start with either a valid stream or two clips that both need the fallback.
+    for first_stream in [0, 1] {
+        let second = s
+            .edit_sequence("Stagger the linked clips", |q, _, _| {
+                let first = &mut q.audio_tracks[0].items[0];
+                first.audio_stream = first_stream;
+                let cut = first.end();
+                let second = &mut q.audio_tracks[1].items[0];
+                second.start = cut;
+                Ok(second.id)
+            })
+            .unwrap();
+        s.execute("clip.replaceFromBin", json!({"clips": [second.0], "item": one})).unwrap();
+        let q = s.active_sequence().unwrap();
+        for track in &q.audio_tracks[..2] {
+            let clip = &track.items[0];
+            assert_eq!((clip.item.0, clip.audio_stream), (one, 0));
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        let original = s.active_sequence().unwrap().find_item(second).unwrap().1;
+        assert_eq!((original.item.0, original.audio_stream), (two, 1));
+    }
+}
