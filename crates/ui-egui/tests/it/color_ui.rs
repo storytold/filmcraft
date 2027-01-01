@@ -1058,7 +1058,8 @@ fn export_cube_command_exports_the_graded_clip_at_the_playhead() {
     d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
     d.exec("timeline.select", json!({"clips": []}));
     d.frames(3);
-    let path = std::env::temp_dir().join(format!("filmcraft-playhead-grade-{}.cube", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("playhead-grade.cube");
     let files = d.scripted_files();
     let result = d.ok("ui.menu.invoke", json!({"id": "lumetri.exportCube", "params": {"size": 9}}));
     assert_eq!(result["dialog"], "open", "{result}");
@@ -1071,4 +1072,52 @@ fn export_cube_command_exports_the_graded_clip_at_the_playhead() {
     d.ok("ui.menu.invoke", json!({"id": "lumetri.exportCube", "params": {"path": path.to_string_lossy(), "size": 9}}));
     assert!(std::fs::read_to_string(&path).unwrap().contains("LUT_3D_SIZE 9"), "the direct export wrote the file");
     std::fs::remove_file(&path).unwrap();
+}
+
+/// A slider held while the playhead crosses into the next clip stops there, even when both clips hold the same value:
+/// the rest of the press does not grade the clip the panel now shows.
+#[test]
+fn a_lumetri_drag_held_across_a_cut_leaves_the_next_clip_alone() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    for track in 2..=seq["video"].as_array().unwrap().len() {
+        d.exec("timeline.setTargeting", json!({"track": format!("V{track}"), "targeted": false}));
+    }
+    let items = seq["video"][0]["items"].as_array().unwrap().clone();
+    let end = |it: &Value| it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap();
+    let (first, next) = items
+        .windows(2)
+        .find(|pair| end(&pair[0]) == pair[1]["start"].as_i64().unwrap())
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .expect("the demo has two clips that meet on V1");
+    let (first, next) = (first["clip"].as_u64().unwrap(), next["clip"].as_u64().unwrap());
+    d.exec("effects.apply", json!({"clips": [first, next], "effect": "lumetri"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    let middle = |it: &Value| filmcraft_time::Tick(it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap() / 2);
+    let place = |clip: u64| items.iter().find(|it| it["clip"] == clip).map(middle).unwrap();
+    d.harness.state_mut().session.set_playhead(place(first));
+    d.frames(3);
+    let before = (lumetri(&mut d, first), lumetri(&mut d, next));
+    assert_eq!(before.0["params"]["exposure"], before.1["params"]["exposure"], "both clips start at the same Exposure");
+    let r = d.element("lumetri.param.exposure.track").expect("the Exposure slider");
+    let mut at = egui::pos2(r[0] + r[2] * 0.5, r[1] + r[3] / 2.0);
+    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(&mut d, egui::Event::PointerMoved(at));
+    d.frames(1);
+    push(&mut d, button(at, true));
+    d.frames(2);
+    // The playhead crosses the cut while the slider is held.
+    d.harness.state_mut().session.set_playhead(place(next));
+    d.frames(2);
+    for _ in 0..6 {
+        at.x += 8.0;
+        push(&mut d, egui::Event::PointerMoved(at));
+        d.frames(1);
+    }
+    push(&mut d, button(at, false));
+    d.frames(3);
+    assert_eq!(lumetri(&mut d, next), before.1, "the rest of the press leaves the next clip as it was");
+    assert_eq!(lumetri(&mut d, first), before.0, "and the clip it started on");
 }

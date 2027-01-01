@@ -479,7 +479,9 @@ fn param_slider(
                 .field_look(FieldLook::Inline)
                 .field_decimals(FieldDecimals::Fixed(1))
                 .field_sizing(Sizing::Content)
-                .automation_key(format!("lumetri.param.{id}"));
+                .automation_key(format!("lumetri.param.{id}"))
+                // A new clip under the playhead ends a held drag, so the rest of the press does not grade it.
+                .edit_target((clip.0, idx));
             if !stops.is_empty() {
                 field = field.track_face(TrackFace::new(ToneRamp::new(&stops)));
             }
