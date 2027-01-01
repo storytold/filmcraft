@@ -1154,6 +1154,9 @@ impl Session {
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
             self.poll_reads();
         }
+        if self.exec_depth == 0 {
+            self.land_late_reads();
+        }
         // and finished background transcriptions, except before `jobs.cancel`: a Cancel that reaches
         // the session before a transcription's result is stored wins, so the next poll stores nothing
         if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() && id != "jobs.cancel" {

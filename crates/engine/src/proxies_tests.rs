@@ -2722,7 +2722,6 @@ fn a_copy_a_queued_media_job_opens_after_a_read_anew_was_asked_for_lands_in_its_
     t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
     t.execute("file.open", json!({"path": saved})).unwrap();
     assert!(t.pending_reads.is_empty(), "the premise: the saved project asks for no read at its open");
-    forget_identity_read(&mut t, item);
     let r = t.execute("file.import", json!({"paths": [second.to_string_lossy()]})).unwrap();
     let other = ItemId(r["items"][0].as_u64().unwrap());
     // open the sources both jobs resolve on their main-thread start, so the next reader opened
@@ -2733,6 +2732,8 @@ fn a_copy_a_queued_media_job_opens_after_a_read_anew_was_asked_for_lands_in_its_
     t.execute("media.createProxies", json!({"items": [other.0], "wait": false})).unwrap();
     let r = t.execute("media.createProxies", json!({"items": [item.0], "wait": false})).unwrap();
     at_copy_open.recv_timeout(std::time::Duration::from_secs(60)).expect("the premise: the first job holds the queue at its copy's open");
+    // only now: starting the item's job opens the item, which reads an identity it doesn't know
+    forget_identity_read(&mut t, item);
     back_as_another_at_its_size_and_time(&mut t, item, &a, &b);
     assert!(!t.pending_reads.is_empty(), "the premise: the read the import asked for is still on its way");
     release_hold.send(()).unwrap();
@@ -3030,6 +3031,32 @@ fn a_read_anew_of_a_file_replaced_after_a_jobs_copy_still_lands() {
     release.send(()).unwrap();
     reads_landed(&mut t);
     assert!(t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale());
+}
+
+/// An item opened while a project's read anew of its file is still on its way, on a host without
+/// file times: what the opening read of the file waits for that read, which may tell of a newer
+/// file, as here, and then the proxy made from the first is stale.
+#[test]
+fn a_read_anew_still_on_its_way_comes_before_what_opening_the_item_read() {
+    let Proxied { mut s, item, root, a, b, .. } = proxied("read-after-opening");
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let files = std::sync::Arc::new(TestFiles::default());
+    *files.untimed.lock().unwrap() = Some(crate::doc_path::spelled_out(&a.to_string_lossy()));
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    t.source(item).unwrap();
+    t.poll_persistence();
+    std::fs::rename(&b, &a).unwrap();
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    t.poll_persistence();
+    let now = crate::relink::identity_of(&crate::FsServices, &a.to_string_lossy()).unwrap();
+    let m = t.project.item(item).unwrap().as_media().unwrap();
+    assert_eq!(m.last_read.as_ref().and_then(|r| r.identity), Some(now), "the item records the file at its path now");
+    assert!(m.proxy_is_stale());
 }
 
 /// A saved project's original was replaced, while the project was closed, by another movie of the

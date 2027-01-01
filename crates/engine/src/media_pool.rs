@@ -252,6 +252,25 @@ struct PictureContent {
     hashes: HashMap<ItemId, u64>,
 }
 
+/// The reads made of files whose items record no identity ([`MediaPool::identify`]).
+#[derive(Default)]
+struct LateReads {
+    /// Per item, its generation and path when its file was read, or found unreadable: neither is
+    /// tried again until the item changes.
+    settled: HashMap<ItemId, (u64, String)>,
+    /// The reads the session hasn't taken yet ([`MediaPool::take_late_reads`]).
+    reads: Vec<LateRead>,
+}
+
+/// What a file an item names is now, read once the item's record had no identity.
+pub(crate) struct LateRead {
+    pub(crate) item: ItemId,
+    pub(crate) path: String,
+    pub(crate) read: FileRecord,
+    /// The item's generation before the file was opened.
+    generation: u64,
+}
+
 pub struct MediaPool {
     /// The cached sources and their generations ([`Sources`]). The pool is the only strong owner:
     /// a wrapper cached in this table holds it back through a [`Weak`] handle
@@ -270,6 +289,7 @@ pub struct MediaPool {
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
     picture_content: Mutex<PictureContent>,
+    late: Mutex<LateReads>,
 }
 
 impl Default for MediaPool {
@@ -284,6 +304,7 @@ impl Default for MediaPool {
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
             picture_content: Mutex::default(),
+            late: Mutex::default(),
         }
     }
 }
@@ -860,6 +881,14 @@ impl MediaPool {
         {
             return Some(s);
         }
+        let src = self.resolve_original(item, m, &it.name, services);
+        self.identify(item, m, &src, services);
+        Some(src)
+    }
+
+    /// `item`'s own media `m` (named `name`), never its proxy: the source cached for it, or its
+    /// file opened now.
+    fn resolve_original(&self, item: ItemId, m: &MediaClip, name: &str, services: &dyn Services) -> SharedSource {
         let key = media_key(m);
         // An open that lost to a change of the item is dropped, and the item resolved again from
         // what is cached now. An open's own commit keeps the generation, so opens of the item that
@@ -868,7 +897,7 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                    Some(cached) if cached.key.is_empty() || cached.key == key => return cached.source.clone(),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -885,7 +914,7 @@ impl MediaPool {
                 MediaRef::Generator(g) => {
                     let v = m.info.video.as_ref();
                     let (w, h, r) = v.map(|v| (v.width, v.height, v.frame_rate)).unwrap_or((1920, 1080, Default::default()));
-                    (Arc::new(GeneratorSource::new(g.clone(), w, h, r, m.info.duration).with_name(&it.name)), OfflineChange::Keep)
+                    (Arc::new(GeneratorSource::new(g.clone(), w, h, r, m.info.duration).with_name(name)), OfflineChange::Keep)
                 }
                 MediaRef::File { path } if m.offline => {
                     let slate: SharedSource = Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline));
@@ -900,7 +929,7 @@ impl MediaPool {
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
                     self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
-                    return Some(slate);
+                    return slate;
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
                 // needs its own opener.
@@ -912,7 +941,7 @@ impl MediaPool {
                 {
                     (developed, OfflineChange::Clear)
                 }
-                MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
+                MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, name, services)) {
                     Ok(s) => {
                         let (source, state, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
                         // The open binds to the generation it read: `commit` below caches its source
@@ -923,7 +952,7 @@ impl MediaPool {
                     }
                     Err(_) if filmcraft_media::pending::is_set() => {
                         // the host is still fetching the file's bytes: show the slate for now, retry later
-                        return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
+                        return Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing));
                     }
                     Err(e) => {
                         log::warn!("media offline: {path}: {e}");
@@ -936,9 +965,55 @@ impl MediaPool {
                 },
             };
             if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
-                return Some(src);
+                return src;
             }
         }
+    }
+
+    /// Read what `item`'s file is where its record `m` holds no identity (its bytes were still
+    /// loading when it was read) and its media opens as `src`, for the session to take
+    /// ([`Self::take_late_reads`]). Each request for the item tries again while the bytes are still
+    /// loading, and leaves the deferral to its caller, so a monitor asks again once they are there
+    /// instead of keeping a picture that would never reach here again. A read that comes, or fails
+    /// for any other reason, settles it until the item changes.
+    fn identify(&self, item: ItemId, m: &MediaClip, src: &SharedSource, services: &dyn Services) {
+        let MediaRef::File { path } = &m.media else { return };
+        if m.offline || m.last_read.as_ref().is_none_or(|r| r.identity.is_some()) || src.is_offline_slate() {
+            return;
+        }
+        // before the file opens, as [`Self::open_copy`] does: a change of the item since makes the read an older one
+        let generation = self.generation(item);
+        let settled = |late: &LateReads| late.settled.get(&item).is_some_and(|(g, p)| *g > generation || (*g == generation && p == path));
+        if settled(&self.late.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return;
+        }
+        // the flag of a deferral is shared by all reads of the thread: one left by another source is put back
+        let before = filmcraft_media::pending::take();
+        let read = self.follow_media(path).and_then(|file| read_record(&file, services, Identify::Required));
+        let loading = filmcraft_media::pending::is_set();
+        if before {
+            filmcraft_media::pending::mark();
+        }
+        if read.is_err() && loading {
+            return;
+        }
+        let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        // another thread may have read it meanwhile, or read the item as it is after a change
+        if settled(&late) {
+            return;
+        }
+        late.settled.insert(item, (generation, path.clone()));
+        if let Ok(read) = read {
+            late.reads.push(LateRead { item, path: path.clone(), read, generation });
+        }
+    }
+
+    /// Take the reads [`Self::identify`] made that are `wanted`, in the order they were made, leaving
+    /// the others. One whose item changed since its file was opened is dropped.
+    pub(crate) fn take_late_reads(&self, wanted: impl Fn(&LateRead) -> bool) -> Vec<LateRead> {
+        let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        late.reads.retain(|r| r.generation == self.generation(r.item));
+        late.reads.extract_if(.., |r| wanted(r)).collect()
     }
 
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.

@@ -669,6 +669,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
 /// Apply the outputs of finished media jobs (attach proxies, switch to transcodes).
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
+    // the read a job's start made of a file whose identity was unknown until then: its copy is
+    // checked against it
+    s.land_late_reads();
     // The flags are read from the last job queued to the first. A job is marked finished before the
     // next one starts, so once a later job is seen finished, the earlier ones, read after it, are
     // too (a job cancelled while it waits ends out of turn, with no outputs). Read from the first,
