@@ -284,6 +284,11 @@ pub trait MediaSource: Send + Sync {
     fn is_offline_slate(&self) -> bool {
         false
     }
+    /// Share the decoder while recording the first failure that substituted another
+    /// picture (a held image or a slate). Sources without substitution need no wrapper.
+    fn recording_substitutions(&self, _reason: Arc<std::sync::OnceLock<String>>) -> Option<SharedSource> {
+        None
+    }
     /// The EXIF Orientation the decoder applied to this source's still picture, as the
     /// `image` crate reports it: the mapping from the file's stored pixel coordinates
     /// to the upright picture [`video_frame`](Self::video_frame) returns. Anything

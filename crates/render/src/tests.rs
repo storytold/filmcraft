@@ -546,6 +546,56 @@ fn a_resident_picture_that_cannot_be_downloaded_is_decoded_again_on_the_cpu() {
     assert_eq!(got.px, reference.px);
 }
 
+/// [`ResidentThenLost`] whose decode on the CPU fails too
+struct LostBothWays(YuvSource);
+
+impl MediaSource for LostBothWays {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        if !filmcraft_frame::wants_resident_nv12() {
+            return Err(MediaError::Decode("damaged slice".into()));
+        }
+        let cpu = self.0.video_frame(req)?;
+        Ok(Arc::new(filmcraft_frame::VideoFrame { data: filmcraft_frame::PixelData::Nv12(Arc::new(LostPlanes)), ..(*cpu).clone() }))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.0.audio(start, frames, sample_rate)
+    }
+}
+
+/// A recording provider: keeps what is reported of its frames.
+struct Reporting<'a>(&'a SourceMap, Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SourceProvider for Reporting<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        self.0.source(item)
+    }
+    fn video_frame_error_reporter(&self, _item: ItemId) -> Option<FrameErrorReporter> {
+        let seen = self.1.clone();
+        Some(Box::new(move |error: &MediaError| seen.lock().unwrap().push(error.to_string())))
+    }
+}
+
+#[test]
+fn a_lost_picture_whose_cpu_decode_fails_is_reported() {
+    let (mut p, red, _ocean, seq, mut map) = setup();
+    let matte = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    map.0.insert(red, Arc::new(LostBothWays(YuvSource(matte))) as SharedSource);
+    place(&mut p, seq, 0, red, 0, 48);
+    let sources = Reporting(&map, Default::default());
+    let caps = plan::DeviceCaps { resident_nv12: true, ..plan::DeviceCaps::ALL };
+
+    let planned = plan::plan_frame(&p, seq, FrameRate::FPS_24.tick_of(3), RenderOptions::default(), caps, &ExactSources(&sources));
+    let plan::FramePlan::Layers { layers, .. } = &planned else { panic!("GPU-drawable") };
+    assert!(sources.1.lock().unwrap().is_empty(), "nothing has failed while planning");
+
+    assert!(layers[0].frame.cpu_pixels().is_err());
+    let seen = sources.1.lock().unwrap().clone();
+    assert!(seen.len() == 1 && seen[0].contains("damaged slice"), "{seen:?}");
+}
+
 /// A source whose CPU picture comes upright (already turned, as a rotated clip's decoder hands it over), where the device picture is as decoded
 struct UprightOnCpu(filmcraft_frame::VideoFrame, u8);
 
@@ -569,7 +619,7 @@ fn a_lost_picture_of_a_turned_clip_is_recovered_as_decoded() {
     let resident = Arc::new(filmcraft_frame::VideoFrame { data: filmcraft_frame::PixelData::Nv12(Arc::new(LostPlanes)), ..(*as_decoded).clone() });
     let source: SharedSource = Arc::new(UprightOnCpu((*as_decoded).clone(), 1));
 
-    let recovered = plan::recoverable(resident, &source, FrameRequest::full(Tick::ZERO), 1).cpu_pixels().unwrap();
+    let recovered = plan::recoverable(resident, &source, FrameRequest::full(Tick::ZERO), 1, None).cpu_pixels().unwrap();
 
     let (filmcraft_frame::PixelData::Yuv8 { planes: got, .. }, filmcraft_frame::PixelData::Yuv8 { planes: want, .. }) = (&recovered.data, &as_decoded.data)
     else {
