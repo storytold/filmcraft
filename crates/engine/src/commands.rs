@@ -5906,6 +5906,13 @@ fn ripple_dissolve(s: &mut Session, p: &Value) -> Result<Value> {
         args["frames"] = json!(frames);
     }
     let (track, tr) = preview_transition(s, &args, TrackKind::Video)?;
+    // The shared preview caps long defaults to the available cut. A script
+    // that supplied an exact frame count must know when it cannot be met.
+    if let Some(frames) = args.get("frames").and_then(Value::as_i64)
+        && tr.duration != s.sequence_rate().tick_of(frames)
+    {
+        return Err(invalid("the requested dissolve is longer than the cut allows, try fewer frames"));
+    }
     s.edit_sequence("Cross Dissolve with Ripple Trim", |q, ctx, st| {
         let r = edit::transitions::ripple_dissolve(q, track, tr, ctx)?;
         if st.ripple_sequence_markers {

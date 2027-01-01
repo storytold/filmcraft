@@ -1034,6 +1034,21 @@ fn ripple_dissolve_follows_the_marker_setting_at_each_trim() {
 }
 
 #[test]
+fn ripple_dissolve_refuses_to_shorten_an_explicit_duration_even_with_spare_media() {
+    let mut s = dissolve_pair(60, 60);
+    let before = s.project.clone();
+    let clip = clip_ids(&s, 0)[0];
+    let undo = s.history.undo.len();
+    for frames in [140, i64::from(u32::MAX)] {
+        assert!(s.execute("sequence.rippleDissolve", json!({"clip":clip, "edge":"out", "frames":frames})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert_eq!(s.history.undo.len(), undo);
+    }
+    s.execute("sequence.rippleDissolve", json!({"clip":clip, "edge":"out", "frames":120})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].transitions[0].duration, s.sequence_rate().tick_of(120));
+}
+
+#[test]
 fn ripple_dissolve_rejects_bad_inputs_and_blocked_second_trims_atomically() {
     let mut empty = Session::default();
     let original = empty.project.clone();

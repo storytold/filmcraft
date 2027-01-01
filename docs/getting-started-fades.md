@@ -98,7 +98,8 @@ align linked partners first.
 
 For automation, `sequence.rippleDissolve` takes optional `clip`, `edge` (`in` or `out`)
 and `frames`. It returns the transition id and the two trim amounts in ticks
-(`trimOut` and `trimIn`).
+(`trimOut` and `trimIn`). An explicit frame count must fit the cut. A longer request
+fails before trimming.
 
 **Shortcut option:** **Sequence ▸ Apply Video Transition** is **Ctrl+D** on Windows/Linux or
 **Cmd+D** on macOS. With a video clip selected, it applies the default video transition to
