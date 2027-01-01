@@ -1138,12 +1138,10 @@ impl Session {
         self.prefs.media_analysis.auto_transcribe && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
     }
 
-    fn transcribe_placements(&mut self, id: &str, before: &Project) {
-        if let Err(e) = transcript::auto_transcribe_sequence_clips(self, before) {
-            let message = format!("Automatic transcription: {e}");
-            self.log.push(panels::Level::Warning, id, message.clone());
-            self.events.push(Event::Toast { message, error: true });
-        }
+    fn warn_transcription(&mut self, id: &str, e: EngineError) {
+        let message = format!("Automatic transcription: {e}");
+        self.log.push(panels::Level::Warning, id, message.clone());
+        self.events.push(Event::Toast { message, error: true });
     }
 
     /// Run a command by id.
@@ -1228,8 +1226,9 @@ impl Session {
         if r.is_ok()
             && let Some(before) = transcription_before
             && !Arc::ptr_eq(&before, &self.project)
+            && let Err(e) = transcript::auto_transcribe_sequence_clips(self, &before)
         {
-            self.transcribe_placements(id, &before);
+            self.warn_transcription(id, e);
         }
         if self.exec_depth == 0
             && let Err(e) = &r

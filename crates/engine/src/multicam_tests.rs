@@ -175,7 +175,7 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
             assert!(job.progress.error.lock().unwrap().is_some());
             assert_eq!(s.project, before);
         } else {
-            assert_eq!(job.progress.done.load(Ordering::Relaxed), items.len() as u64);
+            assert_eq!(job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
             let q = s.project.sequence(s.state.project_selection[0]).unwrap();
             assert_eq!(q.multicam.as_ref().unwrap().cameras.len(), 2);
             assert!(items.iter().all(|id| s.project.transcripts.contains_key(id)));
@@ -186,6 +186,61 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
             assert_eq!(s.project, created);
         }
     }
+}
+
+#[test]
+fn audio_multicam_recognition_runs_in_the_cancellable_sync_job() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Held(std::sync::Arc<AtomicBool>);
+    impl craft_asr::transcribe::Transcriber for Held {
+        fn id(&self) -> String {
+            "held".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: &craft_asr::transcribe::Options,
+            progress: craft_asr::transcribe::ProgressFn,
+        ) -> std::result::Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+            let start = std::time::Instant::now();
+            while start.elapsed().as_secs() < 30 && progress(0.5, "Waiting") {
+                self.0.store(true, Ordering::Release);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(craft_asr::transcribe::SpeechError::Cancelled)
+        }
+    }
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    let before = s.project.clone();
+    let recognizing = std::sync::Arc::new(AtomicBool::new(false));
+    s.transcriber = Some(std::sync::Arc::new(Held(recognizing.clone())));
+    s.prefs.media_analysis.auto_transcribe = true;
+    let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+    let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
+    let start = std::time::Instant::now();
+    while !recognizing.load(Ordering::Acquire) {
+        assert!(!s.multicam_sync.as_ref().unwrap().answer_ready(), "recognition must run before the worker returns");
+        assert!(start.elapsed().as_secs() < 90);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(job.progress.status.lock().unwrap().contains("Waiting"));
+    let progress = job.progress.done.load(Ordering::Relaxed);
+    assert!(progress > 0 && progress < job.progress.total.load(Ordering::Relaxed));
+    s.execute("jobs.list", json!({})).unwrap();
+    let error = s.execute("transcript.generate", json!({"items":ids(&items),"wait":false})).unwrap_err();
+    assert!(error.to_string().contains("multi-camera sync"), "{error}");
+    assert_eq!(s.project, before);
+    s.execute("jobs.cancel", json!({"job": job.id})).unwrap();
+    let start = std::time::Instant::now();
+    while !s.multicam_sync.as_ref().unwrap().answer_ready() {
+        assert!(start.elapsed().as_secs() < 10, "the recognizer must see Cancel");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    s.poll_persistence();
+    assert!(job.progress.error.lock().unwrap().is_some());
+    assert_eq!(s.project, before);
 }
 
 #[test]
