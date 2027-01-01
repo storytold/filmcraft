@@ -107,6 +107,8 @@ impl FilmcraftApp {
                             let fraction = job.progress.fraction().clamp(0.0, 1.0);
                             let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
                                 I18N.t(lang(), &job.label).to_string()
+                            } else if job.label == "Synchronizing cameras" {
+                                tl!("Synchronizing cameras").to_string()
                             } else if job.label.starts_with("Downloading ") {
                                 // a speech model download (G19): it is not an export
                                 tl!("Downloading").to_string()

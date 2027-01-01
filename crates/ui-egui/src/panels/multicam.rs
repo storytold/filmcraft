@@ -207,6 +207,9 @@ impl FormOwner for SyncOwner {
                 p["audio"] = json!(fields.text("audio").unwrap_or("camera1"));
                 p["cameraNames"] = json!(fields.text("cameraNames").unwrap_or("clip"));
                 p["processedBin"] = json!(fields.bool("processedBin").unwrap_or(true));
+                if p["method"] == "audio" && !cfg!(target_arch = "wasm32") {
+                    p["wait"] = json!(false);
+                }
                 if let Some(name) = fields.text("name").filter(|s| !s.is_empty()) {
                     p["name"] = json!(name);
                 }
@@ -230,6 +233,7 @@ impl FormOwner for SyncOwner {
                         }
                     },
                     "merge" => tl!("Merged clip created").into(),
+                    "multicam" if v.get("job").is_some() => tl!("Synchronizing cameras").into(),
                     _ => tlf!("Multi-camera source sequence with {n} camera(s)", n = v["cameras"].as_array().map_or(0, Vec::len)),
                 };
                 Accepted::Close

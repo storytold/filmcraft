@@ -719,6 +719,10 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   multi-camera clip; any nest can be one (its video tracks are then the angles,
   `Sequence::cameras()`). Editing a multi-camera source into a sequence gives an enabled clip on the
   first angle (`Project::make_track_item`). Project schema v7.
+- The desktop Create Multi-Camera Source Sequence dialog starts audio sync with
+  `wait: false`. The command returns a job ID and reports progress per source. The session applies
+  the result on the next poll as a single undoable edit. Cancelling or changing the project
+  discards the result. Direct commands default to waiting for the sequence.
 - **Sync** (`engine::sync`). Each method reduces a clip to an *anchor* (the media time that lines up
   with the common instant). Audio uses `audio_dsp::sync::find_offset`: DC removal, windowed-sinc
   decimation to ≤ 8 kHz, GCC-PHAT-β (β = 0.75) via one packed complex FFT for the coarse lag, then

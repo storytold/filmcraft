@@ -725,6 +725,7 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    pub(crate) multicam_sync: Option<multicam::PendingSync>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
@@ -912,6 +913,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            multicam_sync: None,
             stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
@@ -1021,6 +1023,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        multicam::poll_sync(self);
         stabilizer::poll(self);
         self.poll_reads();
         transcript::poll(self);

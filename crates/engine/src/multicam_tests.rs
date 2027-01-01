@@ -133,6 +133,44 @@ fn find_clip(q: &Sequence, item: ItemId, video: bool) -> &TrackItem {
     tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.item == item).unwrap_or_else(|| panic!("no clip of {item:?}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
+    use std::sync::atomic::Ordering;
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    let before = s.project.clone();
+    for (cancel, replaced) in [(true, false), (false, true), (false, false)] {
+        let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+        let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
+        assert_eq!(s.project, before, "the dialog can return before creating the sequence");
+        if cancel {
+            job.progress.cancel.store(true, Ordering::Release);
+        }
+        if replaced {
+            s.document_epoch += 1;
+        }
+        s.state.project_selection.clear();
+        let start = std::time::Instant::now();
+        while !job.progress.finished.load(Ordering::Acquire) {
+            assert!(start.elapsed().as_secs() < 90);
+            s.poll_persistence();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if cancel || replaced {
+            assert!(job.progress.error.lock().unwrap().is_some());
+            assert_eq!(s.project, before);
+        } else {
+            assert_eq!(job.progress.done.load(Ordering::Relaxed), items.len() as u64);
+            let q = s.project.sequence(s.state.project_selection[0]).unwrap();
+            assert_eq!(q.multicam.as_ref().unwrap().cameras.len(), 2);
+            s.undo().unwrap();
+            assert_eq!(s.project, before);
+        }
+    }
+}
+
 #[test]
 fn audio_sync_multicam_sample_accurate() {
     let Some((a, b, rec)) = fixtures() else { return };
