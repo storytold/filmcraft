@@ -437,3 +437,20 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.click("mixer.A1.send.3");
     assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }
+
+/// In the Audio workspace at the default window size the Audio Track Mixer's strips show their track names whole:
+/// the workspace gives the mixer's row the height of a strip at its fader's least travel. A name cut by the panel's
+/// foot has clipped bounds, shorter than a line of text.
+#[test]
+fn audio_workspace_shows_whole_mixer_strip_names() {
+    use egui_kittest::kittest::NodeT as _;
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(6);
+    // a line of text is at least half a control high
+    let control = d.ok("ui.elements", json!({"prefix": "mixer.A1.value"}))[0]["rect"][3].as_f64().expect("the strip's value field");
+    for name in ["Audio 1", "Audio 2", "Audio 3"] {
+        let bounds = d.harness.get_by_label(name).accesskit_node().raw_bounds().expect("a shown name has bounds");
+        assert!(bounds.height() >= control / 2.0, "{name} is cut: {bounds:?}, a control is {control} high");
+    }
+}

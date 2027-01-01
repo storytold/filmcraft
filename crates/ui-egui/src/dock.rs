@@ -858,10 +858,12 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             vsplit(Ratio(0.5), tabs(&[Effects], 0), tabs(&[EssentialGraphics], 0)),
         ),
+        // the Audio Track Mixer's row is tall enough for its strips, names included, with a track fader's least
+        // travel; the strips scroll in a shorter window
         "Audio" => hsplit(
             Ratio(0.8),
             vsplit(
-                Ratio(0.5),
+                Ratio(0.56),
                 hsplit(Ratio(0.5), tabs(&[AudioTrackMixer, Source, AudioClipMixer, EffectControls], 0), tabs(&[Program], 0)),
                 hsplit(Ratio(0.3), tabs(&[Project, MediaBrowser, Effects, Markers, History], 0), bottom_editing()),
             ),
