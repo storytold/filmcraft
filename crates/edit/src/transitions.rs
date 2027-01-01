@@ -10,7 +10,9 @@
 //!
 //! Premiere limits a transition by the media its clips have beyond the cut (handles). FilmCraft
 //! does not check handles when applying one, so here a transition may cover at most the clips it
-//! joins: from the outgoing clip's start to the incoming clip's end.
+//! joins: from the outgoing clip's start to the incoming clip's end. Where a neighbour is a through
+//! edit of one of them (what Add Edit leaves behind, and continuing it in media time), the limit
+//! extends across it, so a razor through a clip does not shrink the room of its transition.
 
 use filmcraft_project::{Sequence, Track, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;

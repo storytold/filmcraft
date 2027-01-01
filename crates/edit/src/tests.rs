@@ -243,6 +243,103 @@ fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
     }
 }
 
+/// `a` 0..60 and `b` 60..120 with a dissolve over 48..72, cut at frame 54. Returns the track, `a`
+/// (now the left piece), the right piece and `b`.
+fn dissolve_razored_at_54(mut fx: Fx, prepare: impl FnOnce(&mut TrackItem)) -> (Fx, TrackId, ClipId, ClipId, ClipId) {
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    prepare(fx.seq.find_item_mut(a).unwrap().1);
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+    let mut next = fx.next + 1;
+    let split = razor_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
+    fx.next = next;
+    (fx, track, a, split[0], b)
+}
+
+/// The dissolve is on the cut of `right` and `b`, inside the two pieces.
+fn assert_dissolve_on_cut(fx: &Fx, track: TrackId, right: ClipId, b: ClipId) {
+    let t = fx.seq.track(track).unwrap();
+    let [tr] = t.transitions.as_slice() else { panic!("the dissolve went: {:?}", t.transitions) };
+    assert_eq!((tr.from, tr.to), (Some(right), Some(b)));
+    let (r, b) = (t.item(right).unwrap(), t.item(b).unwrap());
+    assert_eq!(r.end(), b.start);
+    assert!(r.start <= tr.start && tr.end() <= b.end(), "the dissolve leaves its clips: {:?}..{:?}", tr.start, tr.end());
+    assert!(tr.start <= b.start && b.start <= tr.end(), "the dissolve left its cut");
+}
+
+#[test]
+fn a_razored_dissolve_follows_its_cut_when_the_left_piece_is_ripple_deleted() {
+    let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
+    ripple_delete_items(&mut fx.seq, &[left]).unwrap();
+    remove_orphan_transitions(fx.seq.track_mut(track).unwrap());
+    assert_eq!(fx.spans(track), vec![(0, 6), (6, 60)]);
+    assert_dissolve_on_cut(&fx, track, right, b);
+}
+
+#[test]
+fn a_razored_dissolve_stays_in_its_clips_when_the_left_piece_is_deleted() {
+    let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
+    delete_items(&mut fx.seq, &[left]);
+    assert_dissolve_on_cut(&fx, track, right, b);
+}
+
+#[test]
+fn a_razored_dissolve_stays_in_its_clips_when_the_left_piece_is_trimmed() {
+    let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
+    let mut next = fx.next;
+    trim(&mut fx.seq, left, Edge::Out, TrimMode::Regular, -f(4), &mut Fx::ctx(&mut next)).unwrap();
+    assert_dissolve_on_cut(&fx, track, right, b);
+}
+
+#[test]
+fn a_razor_hands_a_dissolve_to_the_right_piece_only_where_it_can_stand_in() {
+    let (fx, track, left, _, _) = dissolve_razored_at_54(Fx::new(), |_| {});
+    assert_ne!(fx.seq.track(track).unwrap().transitions[0].from, Some(left), "a plain razor hands it over");
+    let mut effect = filmcraft_project::find_effect("opacity").unwrap().instance();
+    effect.effect = "remix".into();
+    let (mut fx, track, left, _, _) = dissolve_razored_at_54(Fx::new(), |a| a.effects.push(effect));
+    let t = fx.seq.track_mut(track).unwrap();
+    assert_eq!(t.transitions[0].from, Some(left), "a remixed clip's right piece cannot play what the left one did");
+    remove_orphan_transitions(t);
+    assert!(t.transitions.is_empty());
+}
+
+#[test]
+fn split_items_drops_a_dissolve_that_starts_before_the_cut() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+    let mut next = fx.next + 1;
+    split_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
+    let t = fx.seq.track_mut(track).unwrap();
+    assert_eq!(t.transitions[0].from, Some(a), "the left piece keeps the outgoing side");
+    remove_orphan_transitions(t);
+    assert!(t.transitions.is_empty(), "a change to the right piece must not reach back into the dissolve");
+}
+
 #[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
