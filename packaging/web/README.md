@@ -88,9 +88,26 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 |---|---|---|
 | `filmcraft:ready` | app → page | `version`, `appVersion`: the app is running and listening; send a file now |
 | `filmcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): a `.fcproj` opens like File › Open, anything else imports like a file dropped on the page. Over 512 MiB or malformed: refused with a message in the app, nothing crashes |
+| `filmcraft:media-needed` | app → page | `name` (opened project), `files` (array of `{item, name}`), `incomplete` (boolean). See below. |
 | `filmcraft:save` | app → page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download — Save, Save As, Save a Copy, video / frame / audio exports, captions, interchange (AAF, OMF, EDL, markers), extracted audio, the schema backup. The page stores it and reports failures itself. `saveAs` says whether the file becomes the document's file — the project the next Save writes: `true` when the app adopts the file and the page didn't already have it as the document (Save As, and the first Save of a project the page never sent); `false` for a Save of the document under its own name and for every copy (Save a Copy, exports, the schema backup beside an upgraded project) |
 | `filmcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
 | `filmcraft:failed` | app → page | `error`: the app couldn't start (no WebGPU or WebGL2, for example) |
+
+After a successful host project open, FilmCraft requests any missing originals once.
+It skips proxies, media marked offline on purpose and files already present. Opening a
+local project never sends this message. Each `item` is a decimal string to preserve the
+full id. Each `name` is a basename. Two items can have the same name. Use the project's
+own file mapping to choose trusted content and treat names as untrusted labels. A request
+carries up to 4096 items. If names were unusable (including over 255 UTF-8 bytes) or the
+list was longer, `incomplete` is true. Use Link Media to see outstanding items.
+
+A host can answer with the existing `filmcraft:open` for each media file. A matching
+virtual path comes back online on import. For a different path, use the same-origin
+`filmcraft.importFiles` API to get the assigned path and `media.relink` with the original
+item id and that path. Import also adds a bin entry. Before relinking, verify that the
+same project and item are still missing that file with `media.findMissing`. Convert
+the id to a number only if it is a safe integer. Leave ambiguous matches and larger ids
+to Link Media. Hosts that ignore the request can keep using Link Media as before.
 
 In host mode the app opens no demo project and restores nothing from an earlier visit (no OPFS
 snapshot, no restored media), so the framing page should send the file to edit and guard leaving
@@ -111,7 +128,7 @@ the id the app looks up (`id="filmcraft_canvas"`).
 
 The page and the app then talk with DOM `CustomEvent`s on the canvas instead of `postMessage`.
 The app dispatches the same messages it would post to a parent — `filmcraft:ready`,
-`filmcraft:save`, `filmcraft:dirty`, `filmcraft:failed` — with the message fields (without the
+`filmcraft:media-needed`, `filmcraft:save`, `filmcraft:dirty`, `filmcraft:failed` — with the message fields (without the
 `type`) as the event's `detail`, and it opens a file when the page dispatches a `filmcraft:open`
 event with `detail: { name, bytes }`. Events do not bubble, so listen on the canvas itself (two
 editors on one page can't hear each other).

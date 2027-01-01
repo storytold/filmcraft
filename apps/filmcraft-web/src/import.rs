@@ -164,18 +164,16 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
 /// Open a `.fcproj` file picked or dropped by the user.
 pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
     let buf = JsFuture::from(file.array_buffer()).await.map_err(|e| format!("{e:?}"))?;
-    open_project_bytes(format!("/projects/{}", file.name()), js_sys::Uint8Array::new(&buf).to_vec()).await
+    let path = format!("/projects/{}", file.name());
+    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+    on_ui(move |w, _| open_project_bytes(&mut w.app.session, &path, bytes)).await
 }
 
 /// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
-/// path, like a picked or dropped project: into the file table, then `file.open`. Both wait for the
-/// UI thread, which hands over what was saved before first: that may be at the same path.
-pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
-    on_ui(move |w, _| {
-        fs::put(&path, bytes);
-        w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
-    })
-    .await
+/// path. Call on the UI thread after handing over any save at the same path.
+pub fn open_project_bytes(session: &mut filmcraft_engine::Session, path: &str, bytes: Vec<u8>) -> Result<Value, String> {
+    fs::put(path, bytes);
+    session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
 }
 
 /// Import a file handed over by a host (`filmcraft:open`): registered like a dropped file (a

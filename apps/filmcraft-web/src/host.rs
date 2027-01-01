@@ -14,6 +14,8 @@
 //!   [`MAX_OPEN_BYTES`] (512 MiB), or a project over [`PROJECT_OPEN_MAX`] (256 MiB, the whole-file
 //!   read), refused before any byte is copied; anything malformed is a message in the app's
 //!   status bar, never a crash.
+//! - `filmcraft:media-needed` asks the host for missing originals after it opens a project.
+//!   Each request names the project and lists file basenames with their project item ids.
 //! - `filmcraft:save` (to the host): `{ name, saveAs, bytes }` for every file FilmCraft would
 //!   otherwise download — see the `saveAs` rule below.
 //! - `filmcraft:dirty` whenever unsaved changes appear or go away (the session's own
@@ -98,6 +100,7 @@ fn project_open_ok(len: u64) -> bool {
 #[derive(Clone)]
 pub struct Bridge {
     host: Rc<Host>,
+    canvas: web_sys::HtmlCanvasElement,
     saves: Saves,
 }
 
@@ -117,7 +120,7 @@ impl Bridge {
     /// `data-host="page"` on the canvas, an unframed `?host=parent` page (it stays the normal app
     /// with downloads), or a parent on another origin.
     pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-        Some(Self { host: Rc::new(Host::connect(APP, canvas)?), saves: Saves::default() })
+        Some(Self { host: Rc::new(Host::connect(APP, canvas)?), canvas: canvas.clone(), saves: Saves::default() })
     }
 
     /// Hear the host's files.
@@ -143,6 +146,44 @@ impl Bridge {
     /// out under its own name (`saveAs: false`).
     fn opened_document(&self, path: &str) {
         *self.saves.host_document.borrow_mut() = Some(path.to_string());
+    }
+
+    /// FilmCraft-specific extension to the connected host. Use the same transport
+    /// and canvas as the shared bridge, with no cross-origin fallback.
+    fn request_media(&self, name: &str, session: &Session) -> Result<(), String> {
+        use craft::web_host::Mode;
+        use filmcraft_engine::project::MediaRef;
+        use serde_json::json;
+
+        let missing = session.offline.missing.iter().filter_map(|&id| {
+            let media = session.project.item(id)?.as_media()?;
+            let MediaRef::File { path } = &media.media else { return None };
+            Some((id.0, path.as_str(), media.offline))
+        });
+        let (files, incomplete) = crate::hostmode::media_request(missing);
+        if files.is_empty() && !incomplete {
+            return Ok(());
+        }
+        // Project ids can exceed the exact integer range of a JS Number.
+        let files: Vec<_> = files.into_iter().map(|(id, name)| json!({"item": id.to_string(), "name": name})).collect();
+        let mut payload = json!({"name": name, "files": files, "incomplete": incomplete});
+        let kind = "filmcraft:media-needed";
+        let error = |e| crate::fs::js_failure("sending a media request", &e);
+        match self.host.mode() {
+            Mode::Parent => {
+                let window = web_sys::window().ok_or("no window")?;
+                let parent = window.parent().map_err(error)?.ok_or("no parent window")?;
+                payload["type"] = json!(kind);
+                let message = js_sys::JSON::parse(&payload.to_string()).map_err(error)?;
+                parent.post_message(&message, &window.location().origin().map_err(error)?).map_err(error)
+            }
+            Mode::Page => {
+                let init = web_sys::CustomEventInit::new();
+                init.set_detail(&js_sys::JSON::parse(&payload.to_string()).map_err(error)?);
+                let event = web_sys::CustomEvent::new_with_event_init_dict(kind, &init).map_err(error)?;
+                self.canvas.dispatch_event(&event).map(|_| ()).map_err(error)
+            }
+        }
     }
 
     /// The save queue shared with the web app.
@@ -237,12 +278,15 @@ fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
         let bytes = array.to_vec();
         let path = format!("/projects/{name}");
         let opened = bridge.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            match crate::import::open_project_bytes(path.clone(), bytes).await {
-                // The host has this file as the document now: a Save of it goes out under its
-                // own name (`saveAs: false`).
-                Ok(_) => opened.opened_document(&path),
-                Err(e) => crate::post(move |w, _| w.app.status(e)),
+        // Read the missing list in the same action as the open. Another project
+        // (possibly a local one) may already be queued for the next action.
+        crate::post(move |w, _| {
+            if let Err(e) = crate::import::open_project_bytes(&mut w.app.session, &path, bytes) {
+                return w.app.status(e);
+            }
+            opened.opened_document(&path);
+            if let Err(e) = opened.request_media(&name, &w.app.session) {
+                w.app.status(format!("Project opened, but couldn't request its missing media: {e}"));
             }
         });
     } else {
