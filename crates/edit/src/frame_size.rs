@@ -53,6 +53,7 @@ pub fn scale_motion(seq: &mut Sequence, from: (u32, u32), to: (u32, u32)) -> usi
                     }
                     other => other,
                 });
+                p.scale_spatial_tangents(k);
             }
             if !refits {
                 for id in ["scale", "scale_width"] {
@@ -211,5 +212,25 @@ mod tests {
         assert_eq!(scale_motion(&mut seq, (1920, 1080), (1280, 0)), 0);
         // Debug, not ==: the automatic anchor is NaN, which never equals itself
         assert_eq!(format!("{:?}", seq.video_tracks[0].items[0].effects), format!("{:?}", before.video_tracks[0].items[0].effects));
+    }
+
+    #[test]
+    fn spatial_bezier_handles_scale_with_frame_size() {
+        let mut c = clip(1, (100.0, 100.0), 100.0);
+        let p = c.effect_mut("motion").unwrap().param_mut("position").unwrap();
+        let mut k0 = Keyframe::new(Tick(0), ParamValue::Vec2(filmcraft_geom::Vec2::new(100.0, 100.0)));
+        k0.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+        k0.spatial_out = Some(filmcraft_geom::Vec2::new(60.0, -40.0));
+        let mut k1 = Keyframe::new(Tick(1000), ParamValue::Vec2(filmcraft_geom::Vec2::new(300.0, 100.0)));
+        k1.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+        k1.spatial_in = Some(filmcraft_geom::Vec2::new(-60.0, -40.0));
+        p.keyframes = vec![k0, k1];
+        let mut seq = seq_with(vec![c]);
+        scale_motion(&mut seq, (400, 200), (800, 400));
+        let pos = seq.video_tracks[0].items[0].effect("motion").unwrap().param("position").unwrap();
+        let mid = pos.vec2_at(Tick(500));
+        assert!(close((mid.x, mid.y), (400.0, 140.0)), "midpoint should scale with Bezier offsets: {mid:?}");
+        assert_eq!(pos.keyframes[0].spatial_out, Some(filmcraft_geom::Vec2::new(120.0, -80.0)));
+        assert_eq!(pos.keyframes[1].spatial_in, Some(filmcraft_geom::Vec2::new(-120.0, -80.0)));
     }
 }

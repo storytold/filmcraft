@@ -1017,13 +1017,14 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
             if pdef.animatable {
                 for k in &raw_keys {
                     let Some(value) = parse_f64(&k.value) else { continue };
-                    keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Float(clamp_float(convert_float(effect_id, premiere_id, value), *min, *max)),
-                        interp: k.interp,
-                        in_influence: k.in_influence,
-                        out_influence: k.out_influence,
-                    });
+                    let mut kf = Keyframe::new(
+                        Tick(relative_time(k.time, anchor_in)),
+                        ParamValue::Float(clamp_float(convert_float(effect_id, premiere_id, value), *min, *max)),
+                    );
+                    kf.interp = k.interp;
+                    kf.in_influence = k.in_influence;
+                    kf.out_influence = k.out_influence;
+                    keys.push(kf);
                 }
             }
             finish_param(ParamValue::Float(clamp_float(base, *min, *max)), keys)
@@ -1034,13 +1035,11 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
             if pdef.animatable {
                 for k in &raw_keys {
                     let Some(value) = parse_f64(&k.value) else { continue };
-                    keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Float(value),
-                        interp: k.interp,
-                        in_influence: k.in_influence,
-                        out_influence: k.out_influence,
-                    });
+                    let mut kf = Keyframe::new(Tick(relative_time(k.time, anchor_in)), ParamValue::Float(value));
+                    kf.interp = k.interp;
+                    kf.in_influence = k.in_influence;
+                    kf.out_influence = k.out_influence;
+                    keys.push(kf);
                 }
             }
             finish_param(ParamValue::Float(base), keys)
@@ -1051,13 +1050,11 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
             if pdef.animatable {
                 for k in &raw_keys {
                     let Some(value) = parse_point(&k.value) else { continue };
-                    keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Vec2(value),
-                        interp: k.interp,
-                        in_influence: k.in_influence,
-                        out_influence: k.out_influence,
-                    });
+                    let mut kf = Keyframe::new(Tick(relative_time(k.time, anchor_in)), ParamValue::Vec2(value));
+                    kf.interp = k.interp;
+                    kf.in_influence = k.in_influence;
+                    kf.out_influence = k.out_influence;
+                    keys.push(kf);
                 }
             }
             finish_param(ParamValue::Vec2(base), keys)
@@ -1068,13 +1065,11 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
             if pdef.animatable {
                 for k in &raw_keys {
                     let Some(value) = parse_color(&k.value) else { continue };
-                    keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Color(value),
-                        interp: k.interp,
-                        in_influence: k.in_influence,
-                        out_influence: k.out_influence,
-                    });
+                    let mut kf = Keyframe::new(Tick(relative_time(k.time, anchor_in)), ParamValue::Color(value));
+                    kf.interp = k.interp;
+                    kf.in_influence = k.in_influence;
+                    kf.out_influence = k.out_influence;
+                    keys.push(kf);
                 }
             }
             finish_param(ParamValue::Color(base), keys)

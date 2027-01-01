@@ -158,6 +158,27 @@ impl Interpolation {
     }
 }
 
+/// Spatial path interpolation for 2D point parameters such as Motion ▸ Position (#448).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpatialInterpolation {
+    #[default]
+    Linear,
+    Bezier,
+}
+
+impl SpatialInterpolation {
+    pub fn label(self) -> &'static str {
+        match self {
+            SpatialInterpolation::Linear => "Linear",
+            SpatialInterpolation::Bezier => "Spatial Bezier",
+        }
+    }
+}
+
+fn is_spatial_linear(s: &SpatialInterpolation) -> bool {
+    *s == SpatialInterpolation::Linear
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
     /// Time relative to the start of the track item (clip time).
@@ -170,6 +191,15 @@ pub struct Keyframe {
     pub out_influence: f64,
     #[serde(default = "default_influence")]
     pub in_influence: f64,
+    /// Spatial path interpolation for 2D point parameters (Linear vs Spatial Bezier).
+    #[serde(default, skip_serializing_if = "is_spatial_linear")]
+    pub spatial: SpatialInterpolation,
+    /// Incoming spatial Bezier tangent offset (relative to this keyframe's point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_in: Option<Vec2>,
+    /// Outgoing spatial Bezier tangent offset (relative to this keyframe's point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_out: Option<Vec2>,
 }
 
 fn default_influence() -> f64 {
@@ -178,7 +208,16 @@ fn default_influence() -> f64 {
 
 impl Keyframe {
     pub fn new(time: Tick, value: ParamValue) -> Self {
-        Self { time, value, interp: Interpolation::Linear, out_influence: default_influence(), in_influence: default_influence() }
+        Self {
+            time,
+            value,
+            interp: Interpolation::Linear,
+            out_influence: default_influence(),
+            in_influence: default_influence(),
+            spatial: SpatialInterpolation::Linear,
+            spatial_in: None,
+            spatial_out: None,
+        }
     }
 }
 
@@ -203,6 +242,29 @@ impl Param {
         self.value = f(std::mem::replace(&mut self.value, ParamValue::Float(0.0)));
         for k in &mut self.keyframes {
             k.value = f(std::mem::replace(&mut k.value, ParamValue::Float(0.0)));
+        }
+    }
+
+    /// Scale finite spatial Bezier tangent offsets on every keyframe by `factor`.
+    /// Any offset whose scaled components would overflow to non-finite is cleared instead of
+    /// writing an unserializable infinity into the project.
+    pub fn scale_spatial_tangents(&mut self, factor: f64) {
+        if !factor.is_finite() {
+            return;
+        }
+        let scale = |opt: &mut Option<Vec2>| {
+            if let Some(v) = *opt
+                && v.x.is_finite()
+                && v.y.is_finite()
+            {
+                let sx = v.x * factor;
+                let sy = v.y * factor;
+                *opt = if sx.is_finite() && sy.is_finite() { Some(Vec2::new(sx, sy)) } else { None };
+            }
+        };
+        for k in &mut self.keyframes {
+            scale(&mut k.spatial_in);
+            scale(&mut k.spatial_out);
         }
     }
 
@@ -289,6 +351,9 @@ impl Param {
         let span = (b.time - a.time).0 as f64;
         let u = (t - a.time).0 as f64 / span;
         let e = ease(a, b, u);
+        if let Some(pt) = eval_spatial_segment(a, b, e) {
+            return ParamValue::Vec2(pt);
+        }
         let ca = a.value.components();
         let cb = b.value.components();
         if ca.len() != cb.len() {
@@ -374,6 +439,67 @@ impl Param {
     pub fn next_keyframe(&self, t: Tick) -> Option<Tick> {
         self.keyframes.iter().map(|k| k.time).find(|&k| k > t)
     }
+}
+
+/// Evaluate the spatial position along the segment `a` → `b` at normalized progress `s` (`0..=1`).
+/// Returns `Some(Vec2)` when both endpoints are finite 2D points and either end uses Spatial Bezier,
+/// falling back to `None` for standard component-wise linear interpolation.
+pub fn eval_spatial_segment(a: &Keyframe, b: &Keyframe, s: f64) -> Option<Vec2> {
+    let (ParamValue::Vec2(pa), ParamValue::Vec2(pb)) = (&a.value, &b.value) else { return None };
+    if a.spatial != SpatialInterpolation::Bezier && b.spatial != SpatialInterpolation::Bezier {
+        return None;
+    }
+    let finite = |v: Vec2| v.x.is_finite() && v.y.is_finite();
+    if !finite(*pa) || !finite(*pb) {
+        return None;
+    }
+    let out_t = if a.spatial == SpatialInterpolation::Bezier { a.spatial_out.filter(|v| finite(*v)).unwrap_or_default() } else { Vec2::new(0.0, 0.0) };
+    let in_t = if b.spatial == SpatialInterpolation::Bezier { b.spatial_in.filter(|v| finite(*v)).unwrap_or_default() } else { Vec2::new(0.0, 0.0) };
+    let u = 1.0 - s;
+    let w_a = u * u * (u + 3.0 * s);
+    let w_b = s * s * (3.0 * u + s);
+    let w_out = 3.0 * u * u * s;
+    let w_in = 3.0 * u * s * s;
+    let x = w_a * pa.x + w_b * pb.x + w_out * out_t.x + w_in * in_t.x;
+    let y = w_a * pa.y + w_b * pb.y + w_out * out_t.y + w_in * in_t.y;
+    Some(Vec2::new(x, y))
+}
+
+/// Default smooth spatial Bezier `(in_tangent, out_tangent)` offsets around `cur` given optional
+/// neighbouring keyframe positions (Catmull-Rom style 1/6 span, gently bowed on endpoints).
+/// Non-finite neighbours and overflowing differences fall back to finite offsets so project JSON
+/// round-tripping never produces `null` coordinates.
+pub fn default_spatial_tangents(prev: Option<Vec2>, cur: Vec2, next: Option<Vec2>) -> (Vec2, Vec2) {
+    let finite = |v: Vec2| v.x.is_finite() && v.y.is_finite();
+    let sanitize = |v: Vec2| if finite(v) { v } else { Vec2::new(0.0, 0.0) };
+    if !finite(cur) {
+        return (Vec2::new(-40.0, 0.0), Vec2::new(40.0, 0.0));
+    }
+    let prev = prev.filter(|v| finite(*v));
+    let next = next.filter(|v| finite(*v));
+    let (tin, tout) = match (prev, next) {
+        (Some(p), Some(n)) => {
+            let dx = n.x / 6.0 - p.x / 6.0;
+            let dy = n.y / 6.0 - p.y / 6.0;
+            (Vec2::new(-dx, -dy), Vec2::new(dx, dy))
+        }
+        (None, Some(n)) => {
+            let dx = n.x / 3.0 - cur.x / 3.0;
+            let dy = n.y / 3.0 - cur.y / 3.0;
+            // Slight perpendicular offset so a newly enabled Bezier handle is immediately visible
+            // and grabbable off the straight line.
+            let perp = Vec2::new(-dy * 0.25, dx * 0.25);
+            (Vec2::new(-dx, -dy), Vec2::new(dx + perp.x, dy + perp.y))
+        }
+        (Some(p), None) => {
+            let dx = cur.x / 3.0 - p.x / 3.0;
+            let dy = cur.y / 3.0 - p.y / 3.0;
+            let perp = Vec2::new(-dy * 0.25, dx * 0.25);
+            (Vec2::new(-dx + perp.x, -dy + perp.y), Vec2::new(dx, dy))
+        }
+        (None, None) => (Vec2::new(-40.0, 0.0), Vec2::new(40.0, 0.0)),
+    };
+    (sanitize(tin), sanitize(tout))
 }
 
 /// Temporal easing for u∈[0,1] between two keyframes (1D cubic Bezier in time/value space).
@@ -488,5 +614,27 @@ mod tests {
         p.toggle_animation(Tick(5));
         assert!(!p.is_animated());
         assert_eq!(p.value, ParamValue::Float(2.0));
+    }
+
+    #[test]
+    fn spatial_bezier_bends_vec2_path_and_linear_stays_straight() {
+        let mut p = Param::new(ParamValue::Vec2(Vec2::new(100.0, 200.0)));
+        p.put_keyframe(Tick(0), ParamValue::Vec2(Vec2::new(100.0, 200.0)));
+        p.put_keyframe(Tick(1000), ParamValue::Vec2(Vec2::new(500.0, 200.0)));
+        // Default Linear keeps Y=200 at midpoint and omits spatial fields in JSON.
+        assert!((p.vec2_at(Tick(500)).y - 200.0).abs() < 1e-6);
+        let raw = serde_json::to_string(&p.keyframes[0]).unwrap();
+        assert!(!raw.contains("spatial"), "linear keyframe should stay compact: {raw}");
+        // Enable Spatial Bezier with upward handles → midpoint bows upward (y < 200).
+        p.keyframes[0].spatial = SpatialInterpolation::Bezier;
+        p.keyframes[0].spatial_out = Some(Vec2::new(100.0, -120.0));
+        p.keyframes[1].spatial = SpatialInterpolation::Bezier;
+        p.keyframes[1].spatial_in = Some(Vec2::new(-100.0, -120.0));
+        let mid = p.vec2_at(Tick(500));
+        assert!((mid.x - 300.0).abs() < 1e-6, "symmetric x midpoint: {mid:?}");
+        assert!(mid.y < 120.0, "spatial bezier bowed upward: {mid:?}");
+        // Round-trip serialization preserves spatial mode and handles.
+        let back: Param = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
     }
 }
