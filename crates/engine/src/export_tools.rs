@@ -896,6 +896,9 @@ pub(crate) fn job_json(s: &Session, j: &crate::Job) -> Value {
     if s.export_offline.contains_key(&j.id) {
         v["offlineMedia"] = offline_media_json(s, j.id);
     }
+    if let Some(flatten) = s.flatten_results.get(&j.id) {
+        v["flatten"] = flatten.clone();
+    }
     v
 }
 

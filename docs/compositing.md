@@ -90,11 +90,19 @@ like a clip document.
   alpha; opaque ones use ProRes 422 HQ. `path` defaults to `<project folder>/<name> Flattened.mov`
   (numbered when occupied, the system temp folder when the project is unsaved). A composition's
   own clips stay in the project bin; a linked `.ecproj` composition is detached from its file
-  (`unlinked: true`; the external file is left on disk). The command is synchronous (no background
-  job/progress). A clip's own `compositing.flatten {clip?, path?}` bakes the
-  clip-attached document as described under Rendering: same clip id/track/timing and audio link,
-  a new media item, a transparent ProRes 4444 file, opacity in alpha and blend mode kept; ignored
-  clip effects/motion/masks are dropped. Both flatten commands are synchronous and leave the
+  (`unlinked: true`; the external file is left on disk). Both `composition.flatten` and
+  `compositing.flatten {clip?, path?}` run as background jobs by default: the command returns
+  `{job, ..., path, poll: "jobs.list", cancel: "jobs.cancel"}` immediately, the Progress panel /
+  `jobs.list` show the render progress and status, and when it finishes the media replacement is
+  applied as one undo step before the next command (and on the UI frame poll). `jobs.list` then
+  reports the finished job's `result` (report path/frames/seconds/bytes) and its detailed applied
+  `flatten` result; cancelling stops the render, removes any partial output and leaves the project
+  untouched. A render whose project changed or was replaced while it ran is discarded (file
+  removed, job error `the project changed while flattening ran; nothing was applied`). `wait: true`
+  runs the same render and apply synchronously and returns the final result. A clip's own
+  `compositing.flatten` bakes the clip-attached document as described under Rendering: same clip
+  id/track/timing and audio link, a new media item, a transparent ProRes 4444 file, opacity in
+  alpha and blend mode kept; ignored clip effects/motion/masks are dropped. Flatten leaves the
   rendered file on disk.
 - **Persistence and interchange:** project files (`file.save`/`saveAs`, autosave, project folders)
   keep `Sequence::composition` as an optional field and project import preserves it. FCPXML, OTIO
@@ -255,7 +263,8 @@ them). The clip's `Project::compositing` document is removed; one undo step rest
 original source item and effects, and removes the baked media item. The existing source item is
 left in the project; the rendered file stays on disk. `path` defaults to
 `<project folder>/<name> Flattened.mov` (unique name, system temp folder when the project is
-unsaved).
+unsaved). The command runs asynchronously by default (`wait: true` for synchronous use) with a
+job, progress and cancellation as described under Removal and flattening.
 
 A standalone composition sequence renders through the same `seq_canvas` path as any sequence:
 the canvas starts with its background, its own video tracks (if any) composite over it, and the
@@ -301,8 +310,8 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `composition.settings` | read or edit a composition's frame rate, duration, background, motion blur (`motionBlur`, `motionBlurSamples`, `shutterAngle`), work area, resolution and guides (`verticalGuides`, `horizontalGuides` or `guides`) |
 | `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
 | `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
-| `composition.flatten` | render a standalone composition to a ProRes QuickTime file (`path` optional) and turn the item into media in place (one undo step) |
-| `compositing.flatten` | render a clip through its compositing document to a transparent ProRes 4444 file (`clip?`, `path?`) and replace its source with a new media item in place (one undo step) |
+| `composition.flatten` | start a background job rendering a standalone composition to a ProRes QuickTime file (`path?`, `wait?`) and turning the item into media in place on completion (one undo step) |
+| `compositing.flatten` | start a background job rendering a clip through its compositing document to a transparent ProRes 4444 file (`clip?`, `path?`, `wait?`) and replacing its source with a new media item in place on completion (one undo step) |
 | `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
 | `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
 | `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
@@ -419,8 +428,9 @@ Current limits (stated rather than hidden):
 - FilmCraft's own clip effects/motion do not stack around the composition's output (opacity and
   blend do); put the effects inside the composition. A nested composition clip's FilmCraft
   trim/speed/motion/opacity do apply around the composition's output.
-- `composition.flatten` and `compositing.flatten` bake to ProRes QuickTime synchronously
-  (blocking the command/UI while rendering, with no progress dialog or format/size choices);
+- `composition.flatten` and `compositing.flatten` bake to ProRes QuickTime in background jobs
+  (progress and cancellation through `jobs.list`/`jobs.cancel`; no format/size choices);
+  cancelling or editing the project while a render runs discards that render, and
   `compositing.flatten` resets clip timing flags to 1:1 playback of the baked frames and drops
   clip effects/motion/masks that the composition did not apply.
 - EffectCraft's vendored reimport/expression/Lottie layers remain unavailable (see above); a

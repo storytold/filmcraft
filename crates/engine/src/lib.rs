@@ -695,6 +695,10 @@ pub struct Session {
     pub journal: Vec<(String, Value)>,
     /// Background jobs (exports, render previews…).
     pub jobs: Vec<Job>,
+    /// Flatten renders waiting to be applied to the project when they finish.
+    pub(crate) flatten_jobs: Vec<compositing::PendingFlatten>,
+    /// Detailed results of finished flatten jobs, by job id (for `jobs.list`).
+    pub(crate) flatten_results: std::collections::BTreeMap<u64, Value>,
     /// Export job → the offline items it drew the slate for, filled when the export finishes
     /// (#1054; `offlineMedia` in `file.exportMedia` and queue results).
     pub export_offline: std::collections::HashMap<u64, Arc<std::sync::Mutex<Vec<media_pool::OfflineMedia>>>>,
@@ -906,6 +910,8 @@ impl Session {
             events: Vec::new(),
             journal: Vec::new(),
             jobs: Vec::new(),
+            flatten_jobs: Vec::new(),
+            flatten_results: Default::default(),
             export_offline: Default::default(),
             prefs: Default::default(),
             prefs_path: None,
@@ -1038,6 +1044,7 @@ impl Session {
     /// results of finished proxy / ingest jobs, and the reads of files the pool opened anew.
     pub fn poll_persistence(&mut self) {
         proxies::poll(self);
+        compositing::poll_flatten_jobs(self);
         masks::poll(self);
         scene_detect::poll(self);
         stabilizer::poll(self);
@@ -1153,6 +1160,16 @@ impl Session {
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // Finished flatten renders apply before the next command (including `jobs.list`) or UI
+        // frame; a Cancel reaches its render first so a finished result is discarded instead.
+        if self.exec_depth == 0 && !self.flatten_jobs.is_empty() {
+            if id == "jobs.cancel"
+                && let Some(job) = commands::checked_u64_p(&params, "job")
+            {
+                compositing::cancel_flatten_job(self, job);
+            }
+            compositing::poll_flatten_jobs(self);
+        }
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {

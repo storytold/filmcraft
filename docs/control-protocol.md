@@ -213,19 +213,26 @@ standalone composition (background, own tracks, layers and audio) to a ProRes Qu
 (ProRes 4444 with straight alpha when the background is transparent, otherwise 422 HQ) and turns
 the composition item into a file media item in place, keeping its id, bin, name and every
 occurrence's clip id, trim and effects; `path` defaults to `<project dir>/<name> Flattened.mov`
-(unique name, system temp folder when the project is unsaved) and the command returns `{item,
-path, format, profile, alpha, width, height, duration, frames, bytes, occurrences, unlinked}` in
-one undo step (the file stays on disk). `compositing.status` reports `composition`, `duration`,
-`seconds`, `background` and `linked` (`{path, stamp, paths}` or `null`) for composition targets.
-Deleting a composition's document with `compositing.remove` turns the item into a plain sequence.
-`compositing.flatten {clip?, path?}` renders a clip through its layer-compositing document (over a
-transparent canvas at sequence size and rate for its timeline duration) to a ProRes 4444
-QuickTime file and replaces the clip's source with a new file media item in the same bin, keeping
-the clip id/track/start/duration/markers/transitions/audio link; speed/reverse/frame hold are reset
-to 1:1 playback, opacity is baked into alpha, the Opacity blend mode is kept on fresh intrinsic
-effects and ignored effects/masks are dropped (`droppedEffects`). It removes the clip's document in
-one undo step and returns `{clip, media, sourceItem, path, format, profile, alpha, width, height,
-duration, frames, bytes, droppedEffects}`; the rendered file stays on disk.
+(unique name, system temp folder when the project is unsaved). Both flatten commands start a
+background job by default and return `{job, item|clip, path, format, profile, alpha, width, height,
+duration, seconds, poll: "jobs.list", cancel: "jobs.cancel"}`; `jobs.list` reports progress/status
+and, once applied, `result` (report) plus `flatten` (the applied result: `{job, item|clip, path,
+format, profile, alpha, width, height, duration, frames, bytes, occurrences, unlinked}` for a
+composition or `{job, clip, media, sourceItem, path, format, profile, alpha, width, height,
+duration, frames, bytes, droppedEffects}` for a clip). The media replacement is one undo step
+applied when the job finishes before the next command or UI poll; cancelling or changing the
+project while it runs discards the render and removes its output; the file stays on disk on
+success. `wait: true` renders and applies synchronously and returns the applied result.
+`compositing.status` reports `composition`, `duration`, `seconds`, `background` and `linked`
+(`{path, stamp, paths}` or `null`) for composition targets. Deleting a composition's document with
+`compositing.remove` turns the item into a plain sequence. `compositing.flatten {clip?, path?,
+wait?}` renders a clip through its layer-compositing document (over a transparent canvas at
+sequence size and rate for its timeline duration) to a ProRes 4444 QuickTime file and replaces
+the clip's source with a new file media item in the same bin, keeping the clip
+id/track/start/duration/markers/transitions/audio link; speed/reverse/frame hold are reset to 1:1
+playback, opacity is baked into alpha, the Opacity blend mode is kept on fresh intrinsic effects
+and ignored effects/masks are dropped (`droppedEffects`). It removes the clip's document in one
+undo step.
 `composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
 project as a linked composition item (active comp normalized, external file kept as source of
 truth; `comp` picks another composition id, and source active/open ids and comp list are kept);

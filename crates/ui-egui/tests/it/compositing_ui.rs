@@ -239,6 +239,20 @@ fn a_standalone_composition_item_opens_in_the_compositing_workspace() {
     assert_eq!(d.exec("compositing.status", json!({}))["layers"].as_array().map(Vec::len), Some(2));
 }
 
+fn wait_for_flatten_job(d: &mut Driver) -> serde_json::Value {
+    let start = std::time::Instant::now();
+    loop {
+        let jobs = d.exec("jobs.list", json!({}));
+        let job = jobs.as_array().and_then(|jobs| jobs.last()).expect("a flatten job was started").clone();
+        if job["finished"] == json!(true) {
+            return job;
+        }
+        assert!(start.elapsed().as_secs() < 15, "flatten job did not finish: {job}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        d.frames(1);
+    }
+}
+
 #[test]
 fn flatten_button_bakes_a_clip_composition_to_media_in_place() {
     let mut s = Session::default();
@@ -254,7 +268,9 @@ fn flatten_button_bakes_a_clip_composition_to_media_in_place() {
     d.frames(4);
     assert!(d.has("compositing.flatten"), "the viewer offers Flatten to Media for a composition clip");
     d.click("compositing.flatten");
-    d.frames(6);
+    let job = wait_for_flatten_job(&mut d);
+    assert!(job["result"]["error"].is_null(), "{job}");
+    assert_eq!(job["flatten"]["clip"], json!(clip.0));
     assert!(!d.app().session.project.compositing.contains_key(&clip), "the clip document is removed");
     let item = d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
     let media = d.app().session.project.item(item.item).and_then(|project_item| project_item.as_media()).expect("clip source became media");
@@ -277,7 +293,9 @@ fn flatten_button_bakes_a_composition_to_media_in_place() {
     d.frames(4);
     assert!(d.has("compositing.flatten"), "the viewer offers Flatten to Media");
     d.click("compositing.flatten");
-    d.frames(6);
+    let job = wait_for_flatten_job(&mut d);
+    assert!(job["result"]["error"].is_null(), "{job}");
+    assert_eq!(job["flatten"]["item"], json!(item));
     let project_item = d.app().session.project.item(filmcraft_project::ItemId(item)).expect("the item stays in place").clone();
     let media = project_item.as_media().unwrap_or_else(|| panic!("the composition item became media: {}", d.app().ui.status));
     assert!(d.app().session.project.sequence(filmcraft_project::ItemId(item)).is_none());

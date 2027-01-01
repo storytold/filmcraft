@@ -4,7 +4,11 @@
 //! times. Both use the same commands, properties and keyframes; rendering is hooked in
 //! `filmcraft-render` (`compositing_layer` for clips and `seq_canvas` for composition sequences).
 
-use filmcraft_project::{ClipId, FileStamp, ItemId, ItemKind, LinkedEffectCraftFile, MediaClip, MediaRef, ParamValue, Project, SequenceComposition};
+use std::sync::{Arc, Mutex};
+
+use filmcraft_project::{
+    BinId, ClipId, FileStamp, ItemId, ItemKind, Label, LinkedEffectCraftFile, MediaClip, MediaRef, ParamValue, Project, SequenceComposition,
+};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -1253,7 +1257,7 @@ fn default_flatten_path(s: &Session, name: &str) -> String {
     loop {
         let file = if n == 1 { format!("{stem} Flattened.mov") } else { format!("{stem} Flattened {n}.mov") };
         let candidate = dir.join(file).to_string_lossy().into_owned();
-        if !std::path::Path::new(&candidate).exists() {
+        if !std::path::Path::new(&candidate).exists() && !s.flatten_jobs.iter().any(|pending| pending.out_path == candidate) {
             return candidate;
         }
         n += 1;
@@ -1273,30 +1277,368 @@ fn prores_flatten_settings(path: &str, duration: Tick, alpha: bool, include_audi
     }
 }
 
-fn export_flatten(
-    s: &Session,
-    project: &std::sync::Arc<Project>,
+/// What a flatten job will turn into media once its render succeeds.
+#[derive(Clone)]
+pub(crate) enum FlattenTarget {
+    Composition {
+        item: ItemId,
+        name: String,
+        width: u32,
+        height: u32,
+        duration: Tick,
+        alpha: bool,
+        profile: &'static str,
+        linked: bool,
+    },
+    Clip {
+        seq: ItemId,
+        clip: ClipId,
+        source_item: ItemId,
+        name: String,
+        label: Label,
+        blend: Option<u32>,
+        dropped: usize,
+        media_name: String,
+        bin: Option<BinId>,
+        duration: Tick,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl FlattenTarget {
+    fn started_json(&self, job: u64, path: &str) -> Value {
+        match self {
+            FlattenTarget::Composition { item, name, width, height, duration, alpha, profile, .. } => json!({
+                "job": job, "item": item.0, "name": name, "path": path, "format": "prores",
+                "profile": profile, "alpha": alpha, "width": width, "height": height,
+                "duration": duration.0, "seconds": duration.seconds(),
+                "poll": "jobs.list", "cancel": "jobs.cancel",
+            }),
+            FlattenTarget::Clip { clip, source_item, name, width, height, duration, .. } => json!({
+                "job": job, "clip": clip.0, "sourceItem": source_item.0, "name": name, "path": path,
+                "format": "prores", "profile": "4444", "alpha": true,
+                "width": width, "height": height, "duration": duration.0, "seconds": duration.seconds(),
+                "poll": "jobs.list", "cancel": "jobs.cancel",
+            }),
+        }
+    }
+}
+
+/// A flatten render running in a background job; [`poll_flatten_jobs`] applies its result as one
+/// undo step once the worker finishes and the project is still the snapshot it rendered.
+pub(crate) struct PendingFlatten {
+    pub job: u64,
+    pub epoch: u64,
+    pub project: Arc<Project>,
+    pub target: FlattenTarget,
+    pub out_path: String,
+    pub outcome: Arc<Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
+}
+
+fn flatten_file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string()
+}
+
+fn fail_flatten_job(s: &Session, job: u64, message: String) {
+    let Some(job) = s.jobs.iter().find(|j| j.id == job) else { return };
+    *job.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(message.clone()));
+    *job.progress.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
+    *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = message;
+    job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Cancel a pending flatten render before it is applied: an export still running stops through
+/// the job's cancel flag; a finished render whose result was not applied yet is discarded and its
+/// file removed.
+pub(crate) fn cancel_flatten_job(s: &Session, job: u64) {
+    let Some(pending) = s.flatten_jobs.iter().find(|p| p.job == job) else { return };
+    if let Some(entry) = s.jobs.iter().find(|j| j.id == job) {
+        entry.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let out_path = pending.out_path.clone();
+    let mut slot = pending.outcome.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(&*slot, Some(Ok(_))) {
+        let _ = s.services.remove_file(&out_path);
+        *slot = Some(Err("Stopped".into()));
+    }
+}
+
+/// Apply a finished flatten render to the project and return its command result.
+fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report: &filmcraft_export::Report, job: u64) -> Result<Value> {
+    s.media.allow(out_path);
+    let (src, record) =
+        s.media.open_file_recorded(out_path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| err(format!("{out_path}: {e}")))?;
+    let mut info = src.info().clone();
+    if info.video.is_none() {
+        return Err(err(format!("{out_path}: the flattened media has no video stream")));
+    }
+    let (frames, bytes) = (report.frames, report.bytes);
+    match target {
+        FlattenTarget::Composition { item, name, width, height, duration, alpha, profile, linked } => {
+            // Keep the item navigable for every trim the composition occurrences already had.
+            info.duration = info.duration.max(*duration);
+            let occurrences = s
+                .project
+                .sequences()
+                .filter_map(|sequence| sequence.as_sequence())
+                .flat_map(|seq| seq.all_tracks())
+                .flat_map(|track| track.items.iter())
+                .filter(|clip| clip.item == *item)
+                .count();
+            let item = *item;
+            let media = MediaClip {
+                media: MediaRef::File { path: out_path.to_string() },
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: Vec::new(),
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: record.identity,
+                last_read: Some(record),
+            };
+            s.edit("Flatten Composition", |project, state| -> Result<()> {
+                let it = project.item_mut(item).ok_or_else(|| err("the composition item vanished"))?;
+                it.kind = ItemKind::Media(Box::new(media));
+                if state.active_sequence == Some(item) {
+                    let next = project.sequences().map(|sequence| sequence.id).find(|id| *id != item);
+                    state.active_sequence = next;
+                    if let Some(next) = next
+                        && !state.open_sequences.contains(&next)
+                    {
+                        state.open_sequences.push(next);
+                    }
+                }
+                state.open_sequences.retain(|id| *id != item);
+                state.timeline_views.remove(&item);
+                state.playheads.remove(&item);
+                Ok(())
+            })?;
+            s.media.insert_file(item, out_path, src);
+            s.note_reads(&[item]);
+            Ok(json!({
+                "job": job,
+                "item": item.0,
+                "name": name,
+                "path": out_path,
+                "format": "prores",
+                "profile": profile,
+                "alpha": alpha,
+                "width": width,
+                "height": height,
+                "duration": duration.0,
+                "seconds": duration.seconds(),
+                "frames": frames,
+                "bytes": bytes,
+                "occurrences": occurrences,
+                "unlinked": linked,
+            }))
+        }
+        FlattenTarget::Clip { seq, clip, source_item, name, label, blend, dropped, media_name, bin, duration, width, height } => {
+            info.duration = info.duration.max(*duration);
+            let media = MediaClip {
+                media: MediaRef::File { path: out_path.to_string() },
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: Vec::new(),
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: record.identity,
+                last_read: Some(record),
+            };
+            let mut fresh_effects = filmcraft_project::effect::intrinsic_video();
+            if let Some(choice) = *blend
+                && let Some(opacity) = fresh_effects.iter_mut().find(|effect| effect.effect == "opacity")
+                && let Some(param) = opacity.params.get_mut("blend")
+            {
+                param.value = ParamValue::Choice(choice);
+            }
+            let (seq, clip, bin, media_name, label) = (*seq, *clip, *bin, media_name.clone(), *label);
+            let media_item = s.edit("Flatten Clip Composition", |project, _| -> Result<ItemId> {
+                let media_item = project.add_item(&media_name, label, ItemKind::Media(Box::new(media)), bin);
+                project.compositing.remove(&clip);
+                let seq = project.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
+                let (_, item) = seq.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
+                item.item = media_item;
+                item.source_in = Tick::ZERO;
+                item.speed = 1.0;
+                item.reverse = false;
+                item.frame_hold = None;
+                item.time_interpolation = Default::default();
+                item.maintain_pitch = false;
+                item.hold_filters = false;
+                item.scale_to_frame = false;
+                item.field_options = None;
+                item.multicam = None;
+                item.graphic = None;
+                item.source_channels.clear();
+                item.audio_stream = 0;
+                item.effects = fresh_effects;
+                Ok(media_item)
+            })?;
+            s.media.insert_file(media_item, out_path, src);
+            s.note_reads(&[media_item]);
+            Ok(json!({
+                "job": job,
+                "clip": clip.0,
+                "media": media_item.0,
+                "sourceItem": source_item.0,
+                "name": name,
+                "path": out_path,
+                "format": "prores",
+                "profile": "4444",
+                "alpha": true,
+                "width": width,
+                "height": height,
+                "duration": duration.0,
+                "seconds": duration.seconds(),
+                "frames": frames,
+                "bytes": bytes,
+                "droppedEffects": dropped,
+            }))
+        }
+    }
+}
+
+/// Settle finished flatten jobs: apply successful renders as one undo step when the project is
+/// still the snapshot they rendered, discard results of a changed or cancelled job and remove
+/// partial files. Runs before commands and from the UI frame loop.
+pub(crate) fn poll_flatten_jobs(s: &mut Session) {
+    let mut i = 0;
+    while i < s.flatten_jobs.len() {
+        let job_id = s.flatten_jobs[i].job;
+        let outcome = s.flatten_jobs[i].outcome.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(result) = outcome {
+            let out_path = s.flatten_jobs[i].out_path.clone();
+            let target = s.flatten_jobs[i].target.clone();
+            let project = s.flatten_jobs[i].project.clone();
+            let epoch = s.flatten_jobs[i].epoch;
+            match result {
+                Ok(report) => {
+                    if epoch != s.document_epoch || !Arc::ptr_eq(&s.project, &project) {
+                        let _ = s.services.remove_file(&out_path);
+                        fail_flatten_job(s, job_id, "the project changed while flattening ran; nothing was applied".into());
+                    } else {
+                        match apply_flatten(s, &target, &out_path, &report, job_id) {
+                            Ok(value) => {
+                                if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
+                                    *job.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(report));
+                                    *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Flattened to {}", flatten_file_name(&out_path));
+                                    job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                s.flatten_results.insert(job_id, value);
+                            }
+                            Err(e) => {
+                                let _ = s.services.remove_file(&out_path);
+                                fail_flatten_job(s, job_id, e.to_string());
+                            }
+                        }
+                    }
+                    s.flatten_jobs.remove(i);
+                    continue;
+                }
+                Err(e) => {
+                    let _ = s.services.remove_file(&out_path);
+                    let stopped = s.jobs.iter().find(|j| j.id == job_id).is_some_and(|j| j.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
+                    fail_flatten_job(s, job_id, if stopped { "Stopped".into() } else { e });
+                    s.flatten_jobs.remove(i);
+                    continue;
+                }
+            }
+        }
+        // No outcome yet: if the job vanished or guard_job published a panic failure, drop its
+        // pending entry and partial file.
+        let job_state = s.jobs.iter().find(|j| j.id == job_id).map(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+        if job_state != Some(false) {
+            let out_path = s.flatten_jobs[i].out_path.clone();
+            let _ = s.services.remove_file(&out_path);
+            if let Some(job) = s.jobs.iter().find(|j| j.id == job_id) {
+                job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            s.flatten_jobs.remove(i);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+enum FlattenLaunch {
+    Done(Value),
+    Started(u64),
+}
+
+fn launch_flatten(
+    s: &mut Session,
+    wait: bool,
+    render_project: Arc<Project>,
     seq: ItemId,
     mut settings: filmcraft_export::ExportSettings,
-    label: &str,
-) -> Result<filmcraft_export::Report> {
-    let out_path = settings.path.clone();
+    mut pending: PendingFlatten,
+    label: String,
+) -> Result<FlattenLaunch> {
+    let id = s.next_job_id();
+    pending.job = id;
+    let out_path = pending.out_path.clone();
+    let outcome = pending.outcome.clone();
+    let job = crate::Job::new(id, label, crate::JobKind::Other);
+    let progress = job.progress.clone();
+    let result_slot = job.result.clone();
     if s.services.export_in_memory() {
         let services = s.services.clone();
-        settings.sink = Some(filmcraft_export::OutputSink(std::sync::Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
+        settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
     }
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
-    filmcraft_export::export(project, seq, &settings, &provider, &Default::default()).map_err(|e| {
+    let provider = s.media.full_res_provider(render_project.clone(), s.services.clone());
+    s.jobs.push(job);
+    s.flatten_jobs.push(pending);
+    let guard_progress = progress.clone();
+    let run = move || {
+        let exported =
+            filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&render_project, seq, &settings, &provider, &progress))
+                .map_err(|e| e.to_string());
+        let mut slot = outcome.lock().unwrap_or_else(|e| e.into_inner());
+        let cancelled = progress.cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let result = if cancelled { Err("Stopped".to_string()) } else { exported };
+        if let Err(e) = &result {
+            let stopped = cancelled || progress.cancel.load(std::sync::atomic::Ordering::Relaxed);
+            let text = if stopped { "Stopped".to_string() } else { e.clone() };
+            *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(text.clone());
+            *progress.status.lock().unwrap_or_else(|x| x.into_inner()) = text;
+            progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        *slot = Some(result);
+    };
+    let run = crate::export_tools::guard_job(guard_progress, result_slot, run);
+    if wait || cfg!(target_arch = "wasm32") {
+        run();
+        poll_flatten_jobs(s);
+        if let Some(value) = s.flatten_results.get(&id).cloned() {
+            return Ok(FlattenLaunch::Done(value));
+        }
+        let error = s.jobs.iter().find(|j| j.id == id).and_then(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        return Err(match error {
+            Some(Err(e)) => EngineError::Other(e),
+            _ => err("flatten produced no result"),
+        });
+    }
+    if let Err(e) = crate::export_tools::spawn_job(s, id, "filmcraft-flatten", run) {
+        s.jobs.retain(|j| j.id != id);
+        s.flatten_jobs.retain(|pending| pending.job != id);
         let _ = s.services.remove_file(&out_path);
-        err(format!("flattening {label}: {e}"))
-    })
+        return Err(e);
+    }
+    Ok(FlattenLaunch::Started(id))
 }
 
 /// `composition.flatten`: render a standalone composition (background, own tracks, layers and
 /// audio) to a ProRes QuickTime file and turn the composition item into a file media item in place.
-/// Every nested clip that referenced the composition keeps its id, trims and effects and now plays
-/// the rendered media. ProRes 4444 with straight alpha keeps a transparent canvas background; an
-/// opaque background uses ProRes 422 HQ. One undo step; the rendered file is left on disk.
+/// Asynchronous by default (returns a job and applies the media when it finishes); `wait: true`
+/// renders and applies now. One undo step; the rendered file is left on disk.
 fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "composition.flatten";
     let item = p
@@ -1326,89 +1668,28 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let alpha = background[3] < 255;
     let profile = if alpha { "4444" } else { "hq" };
-    let settings = prores_flatten_settings(&out_path, duration, alpha, true);
-    let report = export_flatten(s, &s.project.clone(), item, settings, &format!("composition `{name}`"))?;
-    s.media.allow(&out_path);
-    let (src, record) = s.media.open_file_recorded(&out_path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| {
-        let _ = s.services.remove_file(&out_path);
-        err(format!("{out_path}: {e}"))
-    })?;
-    let mut info = src.info().clone();
-    if info.video.is_none() {
-        let _ = s.services.remove_file(&out_path);
-        return Err(err(format!("{out_path}: the flattened composition has no video stream")));
-    }
-    // Keep the item navigable for every trim the composition occurrences already had.
-    info.duration = info.duration.max(duration);
-    let occurrences = s
-        .project
-        .sequences()
-        .filter_map(|sequence| sequence.as_sequence())
-        .flat_map(|seq| seq.all_tracks())
-        .flat_map(|track| track.items.iter())
-        .filter(|clip| clip.item == item)
-        .count();
-    let media = MediaClip {
-        media: MediaRef::File { path: out_path.clone() },
-        info,
-        interpret: Default::default(),
-        mark_in: None,
-        mark_out: None,
-        markers: Vec::new(),
-        offline: false,
-        proxy: None,
-        proxy_made_from: None,
-        identity: record.identity,
-        last_read: Some(record),
+    let target = FlattenTarget::Composition { item, name: name.clone(), width, height, duration, alpha, profile, linked };
+    let pending = PendingFlatten {
+        job: 0,
+        epoch: s.document_epoch,
+        project: s.project.clone(),
+        target: target.clone(),
+        out_path: out_path.clone(),
+        outcome: Arc::new(Mutex::new(None)),
     };
-    let edited = s.edit("Flatten Composition", |project, state| -> Result<()> {
-        let it = project.item_mut(item).ok_or_else(|| err("the composition item vanished"))?;
-        it.kind = ItemKind::Media(Box::new(media));
-        if state.active_sequence == Some(item) {
-            let next = project.sequences().map(|sequence| sequence.id).find(|id| *id != item);
-            state.active_sequence = next;
-            if let Some(next) = next
-                && !state.open_sequences.contains(&next)
-            {
-                state.open_sequences.push(next);
-            }
-        }
-        state.open_sequences.retain(|id| *id != item);
-        state.timeline_views.remove(&item);
-        state.playheads.remove(&item);
-        Ok(())
-    });
-    if let Err(e) = edited {
-        let _ = s.services.remove_file(&out_path);
-        return Err(e);
+    let settings = prores_flatten_settings(&out_path, duration, alpha, true);
+    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
+    let project = s.project.clone();
+    match launch_flatten(s, wait, project, item, settings, pending, format!("Flattening composition {name}"))? {
+        FlattenLaunch::Done(value) => Ok(value),
+        FlattenLaunch::Started(job) => Ok(target.started_json(job, &out_path)),
     }
-    s.media.insert_file(item, &out_path, src);
-    s.note_reads(&[item]);
-    Ok(json!({
-        "item": item.0,
-        "name": name,
-        "path": out_path,
-        "format": "prores",
-        "profile": profile,
-        "alpha": alpha,
-        "width": width,
-        "height": height,
-        "duration": duration.0,
-        "seconds": duration.seconds(),
-        "frames": report.frames,
-        "bytes": report.bytes,
-        "occurrences": occurrences,
-        "unlinked": linked,
-    }))
 }
 
 /// `compositing.flatten`: render a clip through its layer-compositing document to a transparent
 /// ProRes 4444 QuickTime file (sequence size and rate, over the clip's timeline duration) and
-/// replace the clip's source with a new file media item in place. The clip keeps its id, track,
-/// start, duration, markers, transitions and linked audio clip; its speed/reverse/frame hold are
-/// reset to play the baked frames one to one, its opacity is baked into the alpha and its blend
-/// mode is kept on a fresh Opacity effect, and effects that the composition ignored are dropped.
-/// One undo step; the rendered file stays on disk.
+/// replace the clip's source with a new file media item in place. Asynchronous by default;
+/// `wait: true` renders and applies now. One undo step; the rendered file stays on disk.
 fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "compositing.flatten";
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
@@ -1457,83 +1738,24 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| err("could not make a temporary flatten sequence"))?
         .items
         .push(temp_clip);
-    let temp_project = std::sync::Arc::new(temp_project);
-    let export = prores_flatten_settings(&out_path, duration, true, false);
-    let report = export_flatten(s, &temp_project, temp_seq, export, &format!("clip `{name}`"))?;
-    s.media.allow(&out_path);
-    let (src, record) = s.media.open_file_recorded(&out_path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| {
-        let _ = s.services.remove_file(&out_path);
-        err(format!("{out_path}: {e}"))
-    })?;
-    let mut info = src.info().clone();
-    if info.video.is_none() {
-        let _ = s.services.remove_file(&out_path);
-        return Err(err(format!("{out_path}: the flattened clip has no video stream")));
-    }
-    info.duration = info.duration.max(duration);
-    let media = MediaClip {
-        media: MediaRef::File { path: out_path.clone() },
-        info,
-        interpret: Default::default(),
-        mark_in: None,
-        mark_out: None,
-        markers: Vec::new(),
-        offline: false,
-        proxy: None,
-        proxy_made_from: None,
-        identity: record.identity,
-        last_read: Some(record),
-    };
-    let bin = s.project.root.parent_of(source_item);
+    let temp_project = Arc::new(temp_project);
     let media_name = format!("{name} Flattened");
-    let mut fresh_effects = filmcraft_project::effect::intrinsic_video();
-    if let Some(choice) = blend
-        && let Some(opacity) = fresh_effects.iter_mut().find(|effect| effect.effect == "opacity")
-        && let Some(param) = opacity.params.get_mut("blend")
-    {
-        param.value = ParamValue::Choice(choice);
+    let bin = s.project.root.parent_of(source_item);
+    let target = FlattenTarget::Clip { seq: seq_id, clip, source_item, name: name.clone(), label, blend, dropped, media_name, bin, duration, width, height };
+    let pending = PendingFlatten {
+        job: 0,
+        epoch: s.document_epoch,
+        project: s.project.clone(),
+        target: target.clone(),
+        out_path: out_path.clone(),
+        outcome: Arc::new(Mutex::new(None)),
+    };
+    let export = prores_flatten_settings(&out_path, duration, true, false);
+    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
+    match launch_flatten(s, wait, temp_project, temp_seq, export, pending, format!("Flattening clip {name}"))? {
+        FlattenLaunch::Done(value) => Ok(value),
+        FlattenLaunch::Started(job) => Ok(target.started_json(job, &out_path)),
     }
-    let media_item = s.edit("Flatten Clip Composition", |project, _| -> Result<ItemId> {
-        let media_item = project.add_item(&media_name, label, ItemKind::Media(Box::new(media)), bin);
-        project.compositing.remove(&clip);
-        let seq = project.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
-        let (_, item) = seq.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
-        item.item = media_item;
-        item.source_in = Tick::ZERO;
-        item.speed = 1.0;
-        item.reverse = false;
-        item.frame_hold = None;
-        item.time_interpolation = Default::default();
-        item.maintain_pitch = false;
-        item.hold_filters = false;
-        item.scale_to_frame = false;
-        item.field_options = None;
-        item.multicam = None;
-        item.graphic = None;
-        item.source_channels.clear();
-        item.audio_stream = 0;
-        item.effects = fresh_effects;
-        Ok(media_item)
-    })?;
-    s.media.insert_file(media_item, &out_path, src);
-    s.note_reads(&[media_item]);
-    Ok(json!({
-        "clip": clip.0,
-        "media": media_item.0,
-        "sourceItem": source_item.0,
-        "name": name,
-        "path": out_path,
-        "format": "prores",
-        "profile": "4444",
-        "alpha": true,
-        "width": width,
-        "height": height,
-        "duration": duration.0,
-        "seconds": duration.seconds(),
-        "frames": report.frames,
-        "bytes": report.bytes,
-        "droppedEffects": dropped,
-    }))
 }
 
 fn composition_delete_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1689,7 +1911,14 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("composition.delete", "Delete Composition", r#"{"item":id}"#, always, composition_delete_cmd, true),
-        spec("composition.flatten", "Flatten Composition to Media", r#"{"item":id?,"composition":id?,"path":str?}"#, always, composition_flatten_cmd, true),
+        spec(
+            "composition.flatten",
+            "Flatten Composition to Media",
+            r#"{"item":id?,"composition":id?,"path":str?,"wait":bool=false}"#,
+            always,
+            composition_flatten_cmd,
+            true,
+        ),
         spec_in(
             &["File"],
             "composition.openEffectCraft",
@@ -1720,7 +1949,14 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("compositing.status", "Compositing Status", r#"{"clip":id?,"composition":id?,"item":id?}"#, always, status_cmd, false),
         spec("compositing.ensure", "Enable Layer Compositing", r#"{"clip":id?,"composition":id?,"item":id?}"#, always, ensure_cmd, true),
         spec("compositing.remove", "Remove Layer Compositing", r#"{"clip":id?,"composition":id?,"item":id?}"#, always, remove_cmd, true),
-        spec("compositing.flatten", "Flatten Clip Composition to Media", r#"{"clip":id?,"path":str?}"#, always, compositing_flatten_cmd, true),
+        spec(
+            "compositing.flatten",
+            "Flatten Clip Composition to Media",
+            r#"{"clip":id?,"path":str?,"wait":bool=false}"#,
+            always,
+            compositing_flatten_cmd,
+            true,
+        ),
         spec(
             "compositing.layer.add",
             "Add Compositing Layer",
@@ -2962,7 +3198,7 @@ mod tests {
         let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
         let reference = filmcraft_render::render_sequence_rgba8(&s.project, comp, mid, opts, &provider);
 
-        let flattened = s.execute("composition.flatten", json!({"item": comp.0})).unwrap();
+        let flattened = s.execute("composition.flatten", json!({"item": comp.0, "wait": true})).unwrap();
         assert_eq!(flattened["item"], json!(comp.0));
         assert_eq!(flattened["alpha"], json!(false));
         assert_eq!(flattened["profile"], json!("hq"));
@@ -3019,7 +3255,7 @@ mod tests {
         let reference = filmcraft_render::render_sequence_rgba8(&s.project, seq, mid, opts, &provider);
 
         let out = dir.path().join("clip-flat.mov").to_string_lossy().into_owned();
-        let flattened = s.execute("compositing.flatten", json!({"clip": clip.0, "path": out})).unwrap();
+        let flattened = s.execute("compositing.flatten", json!({"clip": clip.0, "path": out, "wait": true})).unwrap();
         assert_eq!(flattened["clip"], json!(clip.0));
         assert_eq!(flattened["profile"], json!("4444"));
         assert_eq!(flattened["alpha"], json!(true));
@@ -3055,6 +3291,60 @@ mod tests {
         let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
         assert_eq!(item.item, ItemId(matte));
         assert!(item.effects.iter().any(|effect| effect.effect == "gaussian_blur"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait_flatten_job(s: &mut Session, job: u64) -> Value {
+        let start = std::time::Instant::now();
+        loop {
+            let jobs = s.execute("jobs.list", json!({})).unwrap();
+            let entry = jobs.as_array().and_then(|jobs| jobs.iter().find(|entry| entry["id"] == json!(job))).expect("job listed").clone();
+            if entry["finished"] == json!(true) {
+                return entry;
+            }
+            assert!(start.elapsed().as_secs() < 15, "flatten job did not finish: {entry}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn flatten_composition_jobs_report_progress_apply_on_completion_and_cancel_cleanly() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Outer", "width": 64, "height": 36, "fps": 24})).unwrap();
+        let outer = s.state.active_sequence.unwrap();
+        let created = s
+            .execute("composition.create", json!({"name": "Job Bake", "width": 64, "height": 36, "durationSeconds": 0.25, "fps": 24, "background": "#ff0000"}))
+            .unwrap();
+        let comp = ItemId(created["composition"].as_u64().unwrap());
+        s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+        s.execute("composition.insert", json!({"item": comp.0, "sequence": outer.0, "time": 0, "seconds": 0.25})).unwrap();
+        let out_a = dir.path().join("job-a.mov").to_string_lossy().into_owned();
+        let started = s.execute("composition.flatten", json!({"item": comp.0, "path": out_a})).unwrap();
+        let job = started["job"].as_u64().expect("job id");
+        assert_eq!(started["poll"], json!("jobs.list"));
+        assert_eq!(started["cancel"], json!("jobs.cancel"));
+        assert_eq!(started["path"], json!(out_a));
+        assert!(s.project.sequence(comp).is_some(), "the composition is not replaced before the job finishes");
+        let finished = wait_flatten_job(&mut s, job);
+        assert!(finished["result"]["error"].is_null(), "{finished}");
+        assert!(finished["result"]["frames"].as_u64().unwrap() > 0, "{finished}");
+        assert_eq!(finished["flatten"]["item"], json!(comp.0));
+        assert_eq!(finished["flatten"]["job"], json!(job));
+        assert!(s.project.item(comp).and_then(|item| item.as_media()).is_some(), "the finished job turned the item into media");
+        assert!(std::path::Path::new(&out_a).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some(), "the applied flatten is one undo step");
+
+        // A cancelled render leaves the composition untouched and removes its partial file.
+        let out_b = dir.path().join("job-b.mov").to_string_lossy().into_owned();
+        let started = s.execute("composition.flatten", json!({"item": comp.0, "path": out_b})).unwrap();
+        let job = started["job"].as_u64().expect("job id");
+        s.execute("jobs.cancel", json!({"job": job})).unwrap();
+        let finished = wait_flatten_job(&mut s, job);
+        assert!(finished["result"]["error"].is_string(), "a cancelled flatten reports an error: {finished}");
+        assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some(), "cancel keeps the composition");
+        assert!(!std::path::Path::new(&out_b).exists(), "cancel removes the partial output");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
