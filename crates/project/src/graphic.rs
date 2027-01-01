@@ -85,13 +85,13 @@ fn fl(id: &'static str, label: &'static str, def: f64, (min, max): (f64, f64), (
     p(id, label, ParamKind::Float { min, max, soft_min: smin, soft_max: smax, unit, decimals: 1 }, ParamValue::Float(def), true, group)
 }
 fn bo(id: &'static str, label: &'static str, v: bool, group: &'static str) -> ParamDef {
-    p(id, label, ParamKind::Bool, ParamValue::Bool(v), false, group)
+    p(id, label, ParamKind::Bool, ParamValue::Bool(v), true, group)
 }
 fn co(id: &'static str, label: &'static str, c: [f32; 4], group: &'static str) -> ParamDef {
     p(id, label, ParamKind::Color, ParamValue::Color(c), true, group)
 }
 fn chc(id: &'static str, label: &'static str, opts: &'static [&'static str], def: u32, group: &'static str) -> ParamDef {
-    p(id, label, ParamKind::Choice(opts), ParamValue::Choice(def), false, group)
+    p(id, label, ParamKind::Choice(opts), ParamValue::Choice(def), true, group)
 }
 fn tx(id: &'static str, label: &'static str, def: &str, animatable: bool, group: &'static str) -> ParamDef {
     p(id, label, ParamKind::Text, ParamValue::Text(def.into()), animatable, group)

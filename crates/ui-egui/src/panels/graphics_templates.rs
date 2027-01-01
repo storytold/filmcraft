@@ -57,6 +57,9 @@ pub enum AnimationBuilderValue {
     Float { value: f64 },
     Point { x: f64, y: f64 },
     Color { color: [f32; 4] },
+    Text { value: String },
+    Bool { value: bool },
+    Choice { value: String },
 }
 
 /// One keyframe row of the Text Animation keyframe builder.

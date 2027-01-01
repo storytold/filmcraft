@@ -1,6 +1,7 @@
 //! Text Animation section of the Properties / Essential Graphics canvas: built-in and user-saved
 //! text animation presets (based on a built-in or made of free keyframe tracks), duration, delay,
-//! direction and easing, and the keyframe builder, all applied as editable keyframes.
+//! direction and easing, and the keyframe builder (including Hold keys on Source Text, boolean and
+//! choice parameters), all applied as editable keyframes.
 //!
 //! Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset`,
 //! `graphics.animation.duration`, `graphics.animation.delay`, `graphics.animation.direction`,
@@ -9,8 +10,9 @@
 //! `graphics.animation.deletePreset`; keyframe builder: `graphics.section.TextAnimationBuilder`,
 //! `graphics.animation.builder.parameter`, `graphics.animation.builder.easing`,
 //! `graphics.animation.builder.placement`, `graphics.animation.builder.keyTime.<i>`,
-//! `graphics.animation.builder.keyValue.<i>[.x|.y|.r|.g|.b|.a]`,
-//! `graphics.animation.builder.removeKey.<i>`, `graphics.animation.builder.addKey`,
+//! `graphics.animation.builder.keyValue.<i>[.x|.y|.r|.g|.b|.a]` (text, on/off and option select
+//! for Source Text, boolean and choice parameters), `graphics.animation.builder.removeKey.<i>`,
+//! `graphics.animation.builder.addKey`,
 //! `graphics.animation.builder.addTrack`, `graphics.animation.builder.removeTrack.<i>`,
 //! `graphics.animation.builder.editTrack.<i>`, `graphics.animation.builder.keyCurve.<i>`,
 //! `graphics.animation.builder.duration`, `graphics.animation.builder.loadPreset`,
@@ -83,6 +85,17 @@ fn value_field(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops:
     }
 }
 
+fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, key: &str) {
+    let mut text = value.clone();
+    let out = TextField::new(label.to_string(), Bind::bound(&mut text)).automation_key(key).show(ui);
+    for event in &out.events {
+        if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+            text = after.clone();
+        }
+    }
+    *value = text;
+}
+
 fn easing_entries() -> Vec<Entry<String>> {
     [("linear", tl!("Linear")), ("easeIn", tl!("Ease In")), ("easeOut", tl!("Ease Out")), ("easeInOut", tl!("Ease In-Out"))]
         .into_iter()
@@ -96,6 +109,10 @@ fn entry_of<'a>(presets: &'a [AnimationPresetEntry], id: &str) -> Option<&'a Ani
 
 fn parameter_label(params: &[LayerAnimationParameter], id: &str) -> String {
     params.iter().find(|param| param.id == id).map_or_else(|| id.to_string(), |param| translated(param.label))
+}
+
+fn is_hold_only(kind: AnimationValueKind) -> bool {
+    matches!(kind, AnimationValueKind::Text | AnimationValueKind::Bool | AnimationValueKind::Choice(_))
 }
 
 fn default_builder_value(param: &LayerAnimationParameter) -> AnimationBuilderValue {
@@ -113,6 +130,24 @@ fn default_builder_value(param: &LayerAnimationParameter) -> AnimationBuilderVal
         AnimationValueKind::Color => match &param.default {
             ParamValue::Color(c) => AnimationBuilderValue::Color { color: *c },
             _ => AnimationBuilderValue::Color { color: [1.0, 1.0, 1.0, 1.0] },
+        },
+        AnimationValueKind::Text => AnimationBuilderValue::Text {
+            value: match &param.default {
+                ParamValue::Text(text) => text.clone(),
+                _ => String::new(),
+            },
+        },
+        AnimationValueKind::Bool => AnimationBuilderValue::Bool {
+            value: match &param.default {
+                ParamValue::Bool(value) => *value,
+                _ => false,
+            },
+        },
+        AnimationValueKind::Choice(options) => AnimationBuilderValue::Choice {
+            value: match &param.default {
+                ParamValue::Choice(index) => options.get(*index as usize).map(|option| (*option).to_string()).unwrap_or_default(),
+                _ => options.first().map(|option| (*option).to_string()).unwrap_or_default(),
+            },
         },
     }
 }
@@ -132,20 +167,32 @@ fn key_curve_entries() -> Vec<Entry<String>> {
     entries
 }
 
-fn builder_key_from_engine(key: &CustomAnimationKey) -> AnimationBuilderKey {
-    let value = match &key.value {
-        AnimationKeyValue::Float(value) => AnimationBuilderValue::Float { value: *value },
-        AnimationKeyValue::Point([x, y]) => AnimationBuilderValue::Point { x: *x, y: *y },
-        AnimationKeyValue::Color(color) => AnimationBuilderValue::Color { color: [color[0] as f32, color[1] as f32, color[2] as f32, color[3] as f32] },
+fn animation_param_kind(id: &str) -> Option<AnimationValueKind> {
+    graphic_animations::animatable_parameters(TEXT_LAYER)
+        .into_iter()
+        .chain(graphic_animations::animatable_parameters(SHAPE_LAYER))
+        .find(|param| param.id == id)
+        .map(|param| param.kind)
+}
+
+fn builder_key_from_engine(key: &CustomAnimationKey, kind: Option<AnimationValueKind>) -> AnimationBuilderKey {
+    let value = match (&key.value, kind) {
+        (AnimationKeyValue::Float(value), _) => AnimationBuilderValue::Float { value: *value },
+        (AnimationKeyValue::Point([x, y]), _) => AnimationBuilderValue::Point { x: *x, y: *y },
+        (AnimationKeyValue::Color(color), _) => AnimationBuilderValue::Color { color: [color[0] as f32, color[1] as f32, color[2] as f32, color[3] as f32] },
+        (AnimationKeyValue::Text(text), Some(AnimationValueKind::Choice(_))) => AnimationBuilderValue::Choice { value: text.clone() },
+        (AnimationKeyValue::Text(text), _) => AnimationBuilderValue::Text { value: text.clone() },
+        (AnimationKeyValue::Bool(value), _) => AnimationBuilderValue::Bool { value: *value },
     };
     AnimationBuilderKey { time: key.time, value, easing: key.easing.clone() }
 }
 
 fn builder_track_from_engine(track: &CustomAnimationTrack, fallback_easing: &str) -> AnimationBuilderTrack {
+    let kind = animation_param_kind(&track.parameter);
     AnimationBuilderTrack {
         parameter: track.parameter.clone(),
         easing: track.easing.clone().unwrap_or_else(|| fallback_easing.to_string()),
-        keys: track.keys.iter().map(builder_key_from_engine).collect(),
+        keys: track.keys.iter().map(|key| builder_key_from_engine(key, kind)).collect(),
     }
 }
 
@@ -168,6 +215,9 @@ fn builder_key_json(key: &AnimationBuilderKey) -> Value {
         AnimationBuilderValue::Float { value } => json!(value),
         AnimationBuilderValue::Point { x, y } => json!([x, y]),
         AnimationBuilderValue::Color { color } => json!(color),
+        AnimationBuilderValue::Text { value } => json!(value),
+        AnimationBuilderValue::Bool { value } => json!(value),
+        AnimationBuilderValue::Choice { value } => json!(value),
     };
     let mut out = json!({"time": key.time, "value": value});
     if let Some(easing) = &key.easing {
@@ -184,29 +234,55 @@ fn builder_track_json(track: &AnimationBuilderTrack) -> Value {
     })
 }
 
-fn builder_key_row(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuilderKey) -> bool {
+fn builder_value_field(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuilderKey, kind: AnimationValueKind) {
+    match &mut key.value {
+        AnimationBuilderValue::Float { value } => {
+            value_field(ui, tl!("Value"), value, -1_000_000.0..=1_000_000.0, 2, &format!("graphics.animation.builder.keyValue.{index}"));
+        }
+        AnimationBuilderValue::Point { x, y } => {
+            value_field(ui, tl!("X"), x, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.x"));
+            value_field(ui, tl!("Y"), y, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.y"));
+        }
+        AnimationBuilderValue::Color { color } => {
+            for (component, label) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                let mut value = color[component] as f64;
+                value_field(ui, label, &mut value, 0.0..=1.0, 3, &format!("graphics.animation.builder.keyValue.{index}.{}", label.to_ascii_lowercase()));
+                color[component] = value as f32;
+            }
+        }
+        AnimationBuilderValue::Text { value } => {
+            text_field(ui, tl!("Value"), value, &format!("graphics.animation.builder.keyValue.{index}"));
+        }
+        AnimationBuilderValue::Bool { value } => {
+            let mut flag = if *value { "true" } else { "false" }.to_string();
+            let entries =
+                vec![Entry::new("true".to_string(), tl!("On").to_string()).key("true"), Entry::new("false".to_string(), tl!("Off").to_string()).key("false")];
+            if select_field(ui, tl!("Value"), &mut flag, &entries, &format!("graphics.animation.builder.keyValue.{index}")) {
+                *value = flag == "true";
+            }
+        }
+        AnimationBuilderValue::Choice { value } => {
+            if let AnimationValueKind::Choice(options) = kind {
+                if !options.contains(&value.as_str()) {
+                    *value = options.first().copied().unwrap_or("").to_string();
+                }
+                let entries: Vec<Entry<String>> = options.iter().map(|option| Entry::new((*option).to_string(), translated(option)).key(*option)).collect();
+                select_field(ui, tl!("Value"), value, &entries, &format!("graphics.animation.builder.keyValue.{index}"));
+            }
+        }
+    }
+}
+
+fn builder_key_row(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuilderKey, kind: AnimationValueKind) -> bool {
     let mut remove = false;
     Row::new().show(ui, |ui, _| {
         number_field(ui, tl!("Time"), &mut key.time, 0.0..=3600.0, &format!("graphics.animation.builder.keyTime.{index}"));
-        match &mut key.value {
-            AnimationBuilderValue::Float { value } => {
-                value_field(ui, tl!("Value"), value, -1_000_000.0..=1_000_000.0, 2, &format!("graphics.animation.builder.keyValue.{index}"));
+        builder_value_field(ui, index, key, kind);
+        if !is_hold_only(kind) {
+            let mut curve = key.easing.clone().unwrap_or_default();
+            if select_field(ui, tl!("Curve"), &mut curve, &key_curve_entries(), &format!("graphics.animation.builder.keyCurve.{index}")) {
+                key.easing = if curve.is_empty() { None } else { Some(curve) };
             }
-            AnimationBuilderValue::Point { x, y } => {
-                value_field(ui, tl!("X"), x, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.x"));
-                value_field(ui, tl!("Y"), y, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.y"));
-            }
-            AnimationBuilderValue::Color { color } => {
-                for (component, label) in ["R", "G", "B", "A"].into_iter().enumerate() {
-                    let mut value = color[component] as f64;
-                    value_field(ui, label, &mut value, 0.0..=1.0, 3, &format!("graphics.animation.builder.keyValue.{index}.{}", label.to_ascii_lowercase()));
-                    color[component] = value as f32;
-                }
-            }
-        }
-        let mut curve = key.easing.clone().unwrap_or_default();
-        if select_field(ui, tl!("Curve"), &mut curve, &key_curve_entries(), &format!("graphics.animation.builder.keyCurve.{index}")) {
-            key.easing = if curve.is_empty() { None } else { Some(curve) };
         }
         remove = Button::new(tl!("Remove").to_string()).automation_key(format!("graphics.animation.builder.removeKey.{index}")).show(ui).clicked();
     });
@@ -310,7 +386,10 @@ fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 {
                     keys = seed_builder_keys(param);
                 }
-                select_field(ui, tl!("Track Curve"), &mut easing, &easing_entries(), "graphics.animation.builder.easing");
+                let Some(current_param) = params.iter().find(|param| param.id == parameter) else { return };
+                if !is_hold_only(current_param.kind) {
+                    select_field(ui, tl!("Track Curve"), &mut easing, &easing_entries(), "graphics.animation.builder.easing");
+                }
                 let placements: Vec<Entry<String>> = [("start", tl!("Start")), ("end", tl!("End"))]
                     .into_iter()
                     .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
@@ -318,10 +397,9 @@ fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 select_field(ui, tl!("Placement"), &mut placement, &placements, "graphics.animation.builder.placement");
                 number_field(ui, tl!("Preset Duration"), &mut duration, 0.0..=3600.0, "graphics.animation.builder.duration");
                 Text::new(tl!("0 = end of last keyframe")).role(TypeRole::Body).shade(Shade::Muted).show(ui);
-                let Some(current_param) = params.iter().find(|param| param.id == parameter) else { return };
                 let mut remove_key = None;
                 for (index, key) in keys.iter_mut().enumerate() {
-                    if builder_key_row(ui, index, key) {
+                    if builder_key_row(ui, index, key, current_param.kind) {
                         remove_key = Some(index);
                     }
                 }
@@ -351,7 +429,9 @@ fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 let mut remove_track = None;
                 for (index, track) in tracks.iter().enumerate() {
                     Row::new().show(ui, |ui, _| {
-                        let summary = format!("{} · {} · {}", parameter_label(&params, &track.parameter), translated(&track.easing), track.keys.len());
+                        let full_kind = params.iter().find(|param| param.id == track.parameter).map(|param| param.kind);
+                        let easing_name = if full_kind.is_some_and(is_hold_only) { "Hold" } else { track.easing.as_str() };
+                        let summary = format!("{} · {} · {}", parameter_label(&params, &track.parameter), translated(easing_name), track.keys.len());
                         Text::new(summary).role(TypeRole::Body).show(ui);
                         if Button::new(tl!("Edit Track").to_string()).automation_key(format!("graphics.animation.builder.editTrack.{index}")).show(ui).clicked()
                         {

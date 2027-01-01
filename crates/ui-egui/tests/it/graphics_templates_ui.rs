@@ -662,6 +662,122 @@ fn text_animation_builder_loads_edits_and_resaves_keyframe_preset() {
     assert_eq!(opacity.keyframes[0].interp, filmcraft_project::Interpolation::Hold);
 }
 
+/// The builder saves Source Text, choice and boolean tracks as hold keys, applies them and loads
+/// them back with their typed values.
+#[test]
+fn text_animation_builder_saves_source_text_choice_and_bool_presets() {
+    let mut d = Driver::demo("text-anim-hold");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let created = d.exec("graphics.newText", json!({"text": "Hold Title"}));
+    let clip = created["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    let set_builder = |d: &mut Driver, parameter: &str, keys: serde_json::Value| {
+        d.ok(
+            "ui.set",
+            json!({"gfxTemplates": {
+                "animation_preset_name": "Hold Reveal",
+                "animation_builder_parameter": parameter,
+                "animation_builder_easing": "linear",
+                "animation_builder_placement": "start",
+                "animation_builder_keys": keys,
+                "animation_builder_tracks": []
+            }}),
+        );
+        d.frames(3);
+        d.ok("ui.click", json!({"id": "graphics.animation.builder.addTrack"}));
+        d.frames(3);
+    };
+    set_builder(
+        &mut d,
+        "text",
+        json!([
+            {"time": 0.0, "value": {"kind": "text", "value": ""}},
+            {"time": 0.5, "value": {"kind": "text", "value": "Hold"}},
+            {"time": 1.0, "value": {"kind": "text", "value": "Hold Title"}}
+        ]),
+    );
+    {
+        let builder = &mut d.app().ui.gfx_templates;
+        builder.animation_builder_tracks.extend(vec![
+            filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderTrack {
+                parameter: "glyph_anim".into(),
+                easing: "linear".into(),
+                keys: vec![
+                    filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderKey {
+                        time: 0.0,
+                        value: filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Choice { value: "None".into() },
+                        easing: None,
+                    },
+                    filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderKey {
+                        time: 0.5,
+                        value: filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Choice { value: "Cascade".into() },
+                        easing: None,
+                    },
+                ],
+            },
+            filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderTrack {
+                parameter: "underline".into(),
+                easing: "linear".into(),
+                keys: vec![
+                    filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderKey {
+                        time: 0.0,
+                        value: filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Bool { value: false },
+                        easing: None,
+                    },
+                    filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderKey {
+                        time: 0.5,
+                        value: filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Bool { value: true },
+                        easing: None,
+                    },
+                ],
+            },
+        ]);
+    }
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.animation.builder.savePreset"}));
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    let custom = list.as_array().unwrap().iter().find(|preset| preset["name"] == "Hold Reveal").expect("builder preset listed").clone();
+    assert_eq!(custom["keyframed"], json!(true));
+    assert_eq!(custom["textOnly"], json!(true));
+    assert_eq!(custom["parameters"], json!(["text", "glyph_anim", "underline"]));
+    assert_eq!(custom["tracks"][0]["keys"][2]["value"], json!("Hold Title"));
+    assert_eq!(custom["tracks"][1]["keys"][1]["value"], json!("Cascade"));
+    assert_eq!(custom["tracks"][2]["keys"][1]["value"], json!(true));
+    let id = custom["id"].as_str().unwrap().to_string();
+    d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
+    d.frames(4);
+    let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let layer = &it.effects[indices[0]];
+    let text = &layer.params["text"];
+    assert_eq!(text.keyframes.len(), 3);
+    assert!(text.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
+    assert_eq!(text.keyframes[1].value, filmcraft_project::ParamValue::Text("Hold".into()));
+    let glyph = &layer.params["glyph_anim"];
+    assert_eq!(glyph.keyframes.len(), 2);
+    assert_eq!(glyph.keyframes[0].value, filmcraft_project::ParamValue::Choice(0));
+    assert_eq!(glyph.keyframes[1].value, filmcraft_project::ParamValue::Choice(1));
+    assert!(glyph.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
+    let underline = &layer.params["underline"];
+    assert_eq!(underline.keyframes[1].value, filmcraft_project::ParamValue::Bool(true));
+    assert!(underline.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
+
+    d.ok("ui.set", json!({"gfxTemplates": {"animation_preset": id, "animation_builder_tracks": []}}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "graphics.animation.builder.loadPreset"}));
+    d.frames(4);
+    let tracks = &d.app().ui.gfx_templates.animation_builder_tracks;
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks[0].keys[2].value, filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Text { value: "Hold Title".into() });
+    assert_eq!(tracks[1].keys[1].value, filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Choice { value: "Cascade".into() });
+    assert_eq!(tracks[2].keys[1].value, filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue::Bool { value: true });
+}
+
 /// The template library, Graphic Styles and Palettes are independent dockable panels: they open
 /// from the Window menu, work on their own, and float/dock like every other panel.
 #[test]

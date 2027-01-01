@@ -285,14 +285,18 @@ const MAX_PRESET_NAME_CHARS: usize = 100;
 const MAX_PRESET_TRACKS: usize = 16;
 const MAX_TRACK_KEYS: usize = 64;
 const MAX_KEY_VALUE: f64 = 1_000_000.0;
+const MAX_KEY_TEXT_CHARS: usize = 10_000;
 
-/// A value written by a free keyframe track: a scalar, a point `[x, y]` or a colour `[r, g, b, a]`.
+/// A value written by a free keyframe track: a scalar, a point `[x, y]`, a colour `[r, g, b, a]`,
+/// a text or choice option name, or a boolean.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AnimationKeyValue {
     Float(f64),
     Point([f64; 2]),
     Color([f64; 4]),
+    Text(String),
+    Bool(bool),
 }
 
 /// One keyframe of a free track; `time` is in seconds from the start of the preset.
@@ -352,6 +356,9 @@ pub enum AnimationValueKind {
     Float,
     Point,
     Color,
+    Text,
+    Bool,
+    Choice(&'static [&'static str]),
 }
 
 /// One animatable layer parameter offered to the keyframe builder.
@@ -374,6 +381,9 @@ pub fn animatable_parameters(layer_effect: &str) -> Vec<LayerAnimationParameter>
                 ParamKind::Float { .. } | ParamKind::Angle => AnimationValueKind::Float,
                 ParamKind::Point => AnimationValueKind::Point,
                 ParamKind::Color => AnimationValueKind::Color,
+                ParamKind::Text => AnimationValueKind::Text,
+                ParamKind::Bool => AnimationValueKind::Bool,
+                ParamKind::Choice(options) => AnimationValueKind::Choice(options),
                 _ => return None,
             };
             let default = match &param.default {
@@ -515,6 +525,8 @@ fn value_kind(value: &AnimationKeyValue) -> AnimationValueKind {
         AnimationKeyValue::Float(_) => AnimationValueKind::Float,
         AnimationKeyValue::Point(_) => AnimationValueKind::Point,
         AnimationKeyValue::Color(_) => AnimationValueKind::Color,
+        AnimationKeyValue::Text(_) => AnimationValueKind::Text,
+        AnimationKeyValue::Bool(_) => AnimationValueKind::Bool,
     }
 }
 
@@ -523,8 +535,14 @@ fn param_value_kind(def: &ParamDef) -> Option<AnimationValueKind> {
         ParamKind::Float { .. } | ParamKind::Angle => Some(AnimationValueKind::Float),
         ParamKind::Point => Some(AnimationValueKind::Point),
         ParamKind::Color => Some(AnimationValueKind::Color),
+        ParamKind::Text | ParamKind::Choice(_) => Some(AnimationValueKind::Text),
+        ParamKind::Bool => Some(AnimationValueKind::Bool),
         _ => None,
     }
+}
+
+fn is_hold_only(def: &ParamDef) -> bool {
+    matches!(def.kind, ParamKind::Bool | ParamKind::Choice(_) | ParamKind::Text)
 }
 
 fn layer_param_defs(id: &str) -> Vec<&'static ParamDef> {
@@ -538,6 +556,9 @@ fn value_matches_param(def: &ParamDef, value: &AnimationKeyValue) -> bool {
         (ParamKind::Angle, AnimationKeyValue::Float(v)) => scalar(*v),
         (ParamKind::Point, AnimationKeyValue::Point([x, y])) => scalar(*x) && scalar(*y),
         (ParamKind::Color, AnimationKeyValue::Color(c)) => c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+        (ParamKind::Bool, AnimationKeyValue::Bool(_)) => true,
+        (ParamKind::Choice(options), AnimationKeyValue::Text(option)) => options.iter().any(|o| o.eq_ignore_ascii_case(option.trim())),
+        (ParamKind::Text, AnimationKeyValue::Text(text)) => text.chars().count() <= MAX_KEY_TEXT_CHARS,
         _ => false,
     }
 }
@@ -586,9 +607,20 @@ fn clean_animation_tracks(mut tracks: Vec<CustomAnimationTrack>, duration: f64) 
         if track.keys.iter().any(|key| value_kind(&key.value) != kind) {
             return Err(format!("track `{}` mixes scalar, point and colour keyframe values", track.parameter));
         }
-        let matched = defs.iter().any(|def| param_value_kind(def) == Some(kind) && track.keys.iter().all(|key| value_matches_param(def, &key.value)));
-        if !matched {
+        let Some(matched) = defs.iter().find(|def| param_value_kind(def) == Some(kind) && track.keys.iter().all(|key| value_matches_param(def, &key.value)))
+        else {
             return Err(format!("track `{}` has a keyframe value of the wrong type or outside the parameter range", track.parameter));
+        };
+        if is_hold_only(matched) {
+            track.easing = None;
+            for key in &mut track.keys {
+                key.easing = None;
+                if let (ParamKind::Choice(options), AnimationKeyValue::Text(option)) = (&matched.kind, &mut key.value)
+                    && let Some(canonical) = options.iter().find(|o| o.eq_ignore_ascii_case(option.trim()))
+                {
+                    *option = (*canonical).to_string();
+                }
+            }
         }
         if let Some(easing) = &track.easing {
             let parsed = Easing::parse(Some(easing.as_str()), "graphics.animation").map_err(|_| format!("unknown easing `{easing}`"))?;
@@ -1493,6 +1525,15 @@ fn build_keyframed(
                 (ParamKind::Float { .. } | ParamKind::Angle, AnimationKeyValue::Float(v)) => ParamValue::Float(*v),
                 (ParamKind::Point, AnimationKeyValue::Point([x, y])) => ParamValue::Vec2(Vec2::new(*x, *y)),
                 (ParamKind::Color, AnimationKeyValue::Color(c)) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
+                (ParamKind::Bool, AnimationKeyValue::Bool(value)) => ParamValue::Bool(*value),
+                (ParamKind::Text, AnimationKeyValue::Text(text)) => ParamValue::Text(text.clone()),
+                (ParamKind::Choice(options), AnimationKeyValue::Text(option)) => {
+                    let index = options
+                        .iter()
+                        .position(|o| o.eq_ignore_ascii_case(option.trim()))
+                        .ok_or_else(|| bad(cmd, format!("unknown option `{option}` for `{}`", track.parameter)))?;
+                    ParamValue::Choice(index as u32)
+                }
                 _ => return Err(bad(cmd, format!("keyframes of `{}` do not match the layer parameter type", track.parameter))),
             };
             entries.push((key_time_tick(key.time, start, duration_tick, custom.duration), key, value));
@@ -1512,7 +1553,11 @@ fn build_keyframed(
                 None => fallback_easing,
             },
         };
-        if let Some(override_easing) = override_easing {
+        if is_hold_only(param_def) {
+            for key in &mut keys {
+                key.interp = Interpolation::Hold;
+            }
+        } else if let Some(override_easing) = override_easing {
             ease_keys(&mut keys, override_easing);
         } else if entries.iter().any(|(_, key, _)| key.easing.is_some()) {
             let mut segments = Vec::with_capacity(entries.len() - 1);
@@ -2133,6 +2178,69 @@ mod tests {
     }
 
     #[test]
+    fn keyframe_preset_holds_source_text_bool_and_choice_keys() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-hold");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Hello");
+        let saved = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({
+                    "name": "Reveal And Style",
+                    "tracks": [
+                        {"parameter": "text", "easing": "easeInOut", "keys": [
+                            {"time": 0.0, "value": "", "easing": "easeIn"},
+                            {"time": 0.5, "value": "Hel"},
+                            {"time": 1.0, "value": "Hello World"}
+                        ]},
+                        {"parameter": "glyph_anim", "keys": [
+                            {"time": 0.0, "value": "none"},
+                            {"time": 0.5, "value": "cascade"}
+                        ]},
+                        {"parameter": "underline", "keys": [
+                            {"time": 0.0, "value": false},
+                            {"time": 0.5, "value": true}
+                        ]}
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(saved["preset"]["textOnly"], json!(true));
+        assert_eq!(saved["preset"]["parameters"], json!(["text", "glyph_anim", "underline"]));
+        assert_eq!(saved["preset"]["tracks"][0]["keys"][1]["value"], json!("Hel"));
+        assert_eq!(saved["preset"]["tracks"][1]["keys"][1]["value"], json!("Cascade"), "option names are canonical");
+        assert!(saved["preset"]["tracks"][0]["keys"][0].get("easing").is_none(), "hold-only keys drop curves");
+        assert!(saved["preset"]["tracks"][0].get("easing").is_none(), "hold-only tracks drop the track curve");
+        let id = saved["preset"]["id"].as_str().unwrap().to_string();
+        s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Reveal And Style"})).unwrap();
+        let e = layer(&s, clip, 0);
+        let text = &e.params["text"];
+        assert_eq!(text.keyframes.len(), 3);
+        assert!(text.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert_eq!(text.value_at(text.keyframes[0].time), ParamValue::Text(String::new()));
+        assert_eq!(text.value_at(text.keyframes[1].time), ParamValue::Text("Hel".into()));
+        let between = Tick((text.keyframes[0].time.0 + text.keyframes[1].time.0) / 2);
+        assert_eq!(text.value_at(between), ParamValue::Text(String::new()), "Source Text holds between keys");
+        let glyph = &e.params["glyph_anim"];
+        assert_eq!(glyph.keyframes.len(), 2);
+        assert!(glyph.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert_eq!(glyph.keyframes[0].value, ParamValue::Choice(0));
+        assert_eq!(glyph.keyframes[1].value, ParamValue::Choice(1));
+        let underline = &e.params["underline"];
+        assert_eq!(underline.keyframes.len(), 2);
+        assert!(underline.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert_eq!(underline.keyframes[0].value, ParamValue::Bool(false));
+        assert_eq!(underline.keyframes[1].value, ParamValue::Bool(true));
+
+        s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": id, "easing": "linear"})).unwrap();
+        let e = layer(&s, clip, 0);
+        assert!(e.params["text"].keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert!(e.params["glyph_anim"].keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert!(e.params["underline"].keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+    }
+
+    #[test]
     fn keyframe_preset_per_key_curves_hold_and_replacement() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut s = demo("ga-builder-curves");
@@ -2216,6 +2324,9 @@ mod tests {
             json!({"name": "Too late", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 2.0, "value": 100.0}]}], "duration": 1.0}),
             json!({"name": "Bad easing", "tracks": [{"parameter": "opacity", "easing": "bounce", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}]}),
             json!({"name": "Bad key easing", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0, "easing": "bounce"}, {"time": 1.0, "value": 100.0}]}]}),
+            json!({"name": "Wrong bool", "tracks": [{"parameter": "underline", "keys": [{"time": 0.0, "value": "no"}, {"time": 1.0, "value": "yes"}]}]}),
+            json!({"name": "Unknown option", "tracks": [{"parameter": "glyph_anim", "keys": [{"time": 0.0, "value": "None"}, {"time": 1.0, "value": "Explode"}]}]}),
+            json!({"name": "Static name", "tracks": [{"parameter": "name", "keys": [{"time": 0.0, "value": "A"}, {"time": 1.0, "value": "B"}]}]}),
             json!({"name": "Duplicate param", "tracks": [
                 {"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]},
                 {"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}
