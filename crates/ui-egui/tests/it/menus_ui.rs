@@ -450,6 +450,28 @@ fn project_settings_dialog() {
     assert_eq!(st.scratch.captured.as_deref(), Some("/tmp/fc-captured"));
 }
 
+#[test]
+fn ingest_transcode_preset_survives_reopen_but_does_not_override_proxy_settings() {
+    let mut d = Driver::new();
+    d.menu("project.ingestSettings");
+    let preset = "projectSettings.ingest.transcodePreset";
+    assert!(!d.has(preset));
+    d.ok("ui.dialog.set", json!({"dialog":"top","field":"ingest.action","value":"transcode"}));
+    assert!(d.has(preset));
+    d.ok("ui.dialog.set", json!({"dialog":"top","field":"ingest.transcodePreset","value":"prores_hq"}));
+    d.click("projectSettings.ok");
+    assert_eq!(d.app().session.project.settings.ingest.preset, "prores_hq");
+
+    d.menu("project.ingestSettings");
+    assert_eq!(d.dialogs()[0]["fields"]["ingest.transcodePreset"], "prores_hq");
+    d.ok("ui.dialog.set", json!({"dialog":"top","field":"ingest.action","value":"createProxies"}));
+    assert!(!d.has(preset));
+    d.click("projectSettings.ok");
+    assert!(d.app().session.project.settings.ingest.preset.is_empty());
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.app().session.project.settings.ingest.preset, "prores_hq");
+}
+
 /// #29: File ▸ New ▸ Color Matte… asks for the color (and name, size, duration), and an existing
 /// matte's color can be changed afterwards (double-click in the Project panel, or
 /// `project.matteColor`), which used to leave every matte stuck at its first, dark grey color.

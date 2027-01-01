@@ -34,7 +34,7 @@ pub struct Preset {
     pub format: Format,
     /// Frame size relative to the original.
     pub scale: f32,
-    /// ProRes flavour (`proxy`, `lt`, `hq`) for ProRes presets.
+    /// Profile passed to the ProRes encoder for ProRes presets.
     pub prores: &'static str,
     pub extension: &'static str,
     /// Offered for proxies (else only for transcodes).
@@ -55,8 +55,12 @@ pub const PRESETS: &[Preset] = &[
     Preset { id: "prores_lt_half", label: "ProRes 422 LT, ½ size", format: Format::ProRes, scale: 0.5, prores: "lt", extension: "mov", proxy: true },
     Preset { id: "h264_quarter", label: "H.264, ¼ size", format: Format::H264, scale: 0.25, prores: "", extension: "mp4", proxy: true },
     Preset { id: "h264_half", label: "H.264, ½ size", format: Format::H264, scale: 0.5, prores: "", extension: "mp4", proxy: true },
+    Preset { id: "prores_proxy", label: "ProRes 422 Proxy (full size)", format: Format::ProRes, scale: 1.0, prores: "proxy", extension: "mov", proxy: false },
     Preset { id: "prores_lt", label: "ProRes 422 LT (full size)", format: Format::ProRes, scale: 1.0, prores: "lt", extension: "mov", proxy: false },
+    Preset { id: "prores_422", label: "ProRes 422 (full size)", format: Format::ProRes, scale: 1.0, prores: "standard", extension: "mov", proxy: false },
     Preset { id: "prores_hq", label: "ProRes 422 HQ (full size)", format: Format::ProRes, scale: 1.0, prores: "hq", extension: "mov", proxy: false },
+    Preset { id: "prores_4444", label: "ProRes 4444 (full size)", format: Format::ProRes, scale: 1.0, prores: "4444", extension: "mov", proxy: false },
+    Preset { id: "prores_4444_xq", label: "ProRes 4444 XQ (full size)", format: Format::ProRes, scale: 1.0, prores: "4444xq", extension: "mov", proxy: false },
     Preset { id: "h264", label: "H.264 (full size)", format: Format::H264, scale: 1.0, prores: "", extension: "mp4", proxy: false },
 ];
 

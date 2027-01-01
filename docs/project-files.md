@@ -910,6 +910,16 @@ destination?, preset?}` (Project Settings ▸ Ingest) acts on media files direct
 - **createProxies** makes proxies in the background and attaches them;
 - **copyAndCreateProxies** does both.
 
+For **Transcode**, choose **Transcode Preset** in Ingest Settings. Full-size choices are
+ProRes 422 Proxy (`prores_proxy`), LT (`prores_lt`), standard (`prores_422`) and HQ
+(`prores_hq`), ProRes 4444 (`prores_4444`), 4444 XQ (`prores_4444_xq`) and H.264
+(`h264`). Ingest writes opaque video. The empty preset uses the default. Switching away
+from Transcode in the dialog resets the preset, so creating proxies uses the proxy default.
+Automation can list the available presets with `media.proxyPresets`.
+
+Open **Window ▸ Progress** to follow the job. The original clip stays in the Project
+panel and points to the new file when the transcode succeeds. Its name stays the same.
+
 Copied files keep their names when available; collisions receive a numbered suffix before the
 extension (`A001 2.mov`) and never replace an existing file. Transcodes reserve distinct output
 names for every clip in the import batch. Copies keep their source fingerprint, and each proxy
@@ -930,7 +940,7 @@ stays attached to its corresponding take.
 - **collect** copies every media file that the chosen sequences use (following nested sequences and
   subclips), plus their proxies and render previews if asked.
 - **consolidate** writes only the used range of each movie or audio file, plus `handles` frames on
-  each side, with a transcode preset (`prores_lt`, `prores_hq`, `h264`). It then re-bases the clips'
+  each side, with a transcode preset (the full-size choices in [Ingest settings](#ingest-settings)). It then re-bases the clips'
   media time, so every edit, keyframe and marker stays in place. Stills are copied.
 - **excludeUnused** drops media items and sequences that the chosen sequences don't use.
 - **dryRun** returns the plan and the disk-space estimate (`originalBytes`, `resultBytes`, `files`)

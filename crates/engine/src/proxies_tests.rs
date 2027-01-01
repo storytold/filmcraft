@@ -332,6 +332,52 @@ fn ingest_copies_and_creates_proxies_on_import() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn finish_ingest(s: &mut Session, id: u64) {
+    use std::sync::atomic::Ordering;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let job = s.jobs.iter().find(|j| j.id == id).unwrap();
+        if job.progress.finished.load(Ordering::Relaxed) && job.result.lock().unwrap().is_some() {
+            assert!(job.result.lock().unwrap().as_ref().unwrap().is_ok(), "ingest job failed");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "ingest job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    s.poll_persistence();
+}
+
+#[test]
+fn ingest_uses_the_selected_full_size_profile_for_the_imported_clip() {
+    use filmcraft_isobmff::CodecConfig;
+    let root = tmp_dir("ingest-profile");
+    let source = root.join("take.mov");
+    make_movie(&source, DemoScene::Forest, 160, 96, 3);
+    for (preset, code) in
+        [("prores_422", b"apcn"), ("prores_proxy", b"apco"), ("prores_hq", b"apch"), ("prores_4444", b"ap4h"), ("prores_4444_xq", b"ap4x"), ("", b"apcs")]
+    {
+        let mut s = Session::default();
+        s.execute("project.ingestSettings", json!({"enabled": true, "action": "transcode", "preset": preset})).unwrap();
+        let r = s.execute("file.import", json!({"paths": [source]})).unwrap();
+        let id = r["ingest"]["job"]["job"].as_u64().unwrap_or_else(|| panic!("{r}"));
+        finish_ingest(&mut s, id);
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        let media = s.project.item(item).unwrap().as_media().unwrap();
+        let MediaRef::File { path } = &media.media else { panic!("expected a file") };
+        assert_ne!(Path::new(path), source);
+        let video = media.info.video.as_ref().unwrap();
+        assert_eq!((video.width, video.height), (160, 96));
+        let bytes = std::fs::read(path).unwrap();
+        let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        let format = file.tracks.iter().find_map(|track| match track.codec() {
+            Some(CodecConfig::ProRes { fourcc }) => Some(fourcc.0),
+            _ => None,
+        });
+        assert_eq!(format, Some(*code), "preset {preset:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Import two different camera takes with the same basename into a folder that already has
 /// that name. Check the saved project with a new media pool so cached decoders cannot hide a
 /// replaced file.
@@ -340,7 +386,6 @@ fn check_ingest_collision(action: &str) {
     use filmcraft_project::{ItemId, MediaRef};
     use filmcraft_time::FrameRate;
     use std::collections::BTreeSet;
-    use std::sync::atomic::Ordering;
 
     let root = tmp_dir(&format!("ingest-collision-{action}"));
     let paths = [root.join("Card A/A001.mov"), root.join("Card B/A001.mov")];
@@ -365,17 +410,7 @@ fn check_ingest_collision(action: &str) {
     let items: Vec<ItemId> = result["items"].as_array().unwrap().iter().map(|i| ItemId(i.as_u64().unwrap())).collect();
     assert_eq!(items.len(), 2, "both takes imported");
     if let Some(id) = result["ingest"]["job"]["job"].as_u64() {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let job = s.jobs.iter().find(|j| j.id == id).unwrap();
-            if job.progress.finished.load(Ordering::Relaxed) && job.result.lock().unwrap().is_some() {
-                assert!(job.result.lock().unwrap().as_ref().unwrap().is_ok(), "ingest job failed");
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "ingest job did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        s.poll_persistence();
+        finish_ingest(&mut s, id);
     }
     assert_eq!(std::fs::read(&existing).unwrap(), existing_bytes, "ingest must preserve existing destination files");
     let project_path = root.join("ingested.fcproj");
