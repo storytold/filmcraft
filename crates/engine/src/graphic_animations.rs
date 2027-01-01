@@ -301,6 +301,9 @@ pub enum AnimationKeyValue {
 pub struct CustomAnimationKey {
     pub time: f64,
     pub value: AnimationKeyValue,
+    /// Curve of the segment leaving this key: linear, easeIn, easeOut, easeInOut or hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<String>,
 }
 
 /// One animated parameter of a free keyframe preset.
@@ -566,9 +569,13 @@ fn clean_animation_tracks(mut tracks: Vec<CustomAnimationTrack>, duration: f64) 
         if track.keys.len() < 2 || track.keys.len() > MAX_TRACK_KEYS {
             return Err(format!("track `{}` needs 2–{MAX_TRACK_KEYS} keyframes", track.parameter));
         }
-        for key in &track.keys {
+        for key in &mut track.keys {
             if !key.time.is_finite() || key.time < 0.0 || key.time > duration + 1e-9 {
                 return Err(format!("track `{}` has a keyframe time outside 0–{duration} s", track.parameter));
+            }
+            if let Some(easing) = &key.easing {
+                let parsed = KeyCurve::parse(easing, "graphics.animation").map_err(|_| format!("unknown key easing `{easing}`"))?;
+                key.easing = Some(parsed.name().to_string());
             }
         }
         track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -724,6 +731,8 @@ pub struct AnimationPresetEntry {
     pub keyframed: bool,
     /// Parameter ids animated by a free keyframe preset.
     pub parameters: Vec<String>,
+    /// Tracks of a free keyframe preset, in saved order.
+    pub tracks: Vec<CustomAnimationTrack>,
 }
 
 pub fn presets() -> &'static [AnimationPreset] {
@@ -748,6 +757,7 @@ pub fn preset_entries(s: &Session) -> Vec<AnimationPresetEntry> {
             base: None,
             keyframed: false,
             parameters: Vec::new(),
+            tracks: Vec::new(),
         })
         .collect();
     for custom in s.animation_presets.all() {
@@ -768,6 +778,7 @@ pub fn preset_entries(s: &Session) -> Vec<AnimationPresetEntry> {
                 base: Some(base.id.into()),
                 keyframed: false,
                 parameters: Vec::new(),
+                tracks: Vec::new(),
             });
         } else {
             let placement = parse_placement_name(custom.placement.as_deref()).unwrap_or(AnimationPlacement::Start);
@@ -787,6 +798,7 @@ pub fn preset_entries(s: &Session) -> Vec<AnimationPresetEntry> {
                 base: None,
                 keyframed: true,
                 parameters: custom.tracks.iter().map(|track| track.parameter.clone()).collect(),
+                tracks: custom.tracks.clone(),
             });
         }
     }
@@ -813,6 +825,7 @@ fn entry_json(entry: &AnimationPresetEntry) -> Value {
         "basedOn": entry.base,
         "keyframed": entry.keyframed,
         "parameters": entry.parameters,
+        "tracks": entry.tracks,
     })
 }
 
@@ -847,6 +860,56 @@ impl Easing {
             Easing::EaseOut => "easeOut",
             Easing::EaseInOut => "easeInOut",
         }
+    }
+}
+
+/// Curve of one keyframe segment (from a key to the next); adds Hold to the track curves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyCurve {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Hold,
+}
+
+impl KeyCurve {
+    fn parse(value: &str, cmd: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
+            "linear" => Ok(KeyCurve::Linear),
+            "easein" => Ok(KeyCurve::EaseIn),
+            "easeout" => Ok(KeyCurve::EaseOut),
+            "easeinout" => Ok(KeyCurve::EaseInOut),
+            "hold" => Ok(KeyCurve::Hold),
+            other => Err(bad(cmd, format!("unknown key easing `{other}`: use linear, easeIn, easeOut, easeInOut or hold"))),
+        }
+    }
+
+    fn from_easing(easing: Easing) -> Self {
+        match easing {
+            Easing::Linear => KeyCurve::Linear,
+            Easing::EaseIn => KeyCurve::EaseIn,
+            Easing::EaseOut => KeyCurve::EaseOut,
+            Easing::EaseInOut => KeyCurve::EaseInOut,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            KeyCurve::Linear => "linear",
+            KeyCurve::EaseIn => "easeIn",
+            KeyCurve::EaseOut => "easeOut",
+            KeyCurve::EaseInOut => "easeInOut",
+            KeyCurve::Hold => "hold",
+        }
+    }
+
+    fn slow_start(self) -> bool {
+        matches!(self, KeyCurve::EaseIn | KeyCurve::EaseInOut)
+    }
+
+    fn slow_end(self) -> bool {
+        matches!(self, KeyCurve::EaseOut | KeyCurve::EaseInOut)
     }
 }
 
@@ -1383,6 +1446,25 @@ fn key_time_tick(time: f64, start: Tick, duration_tick: Tick, preset_duration: f
     start + Tick(ticks.round() as i64)
 }
 
+/// Set each keyframe's interpolation from the curve of the segment leaving it (slow start) and
+/// arriving at it (slow end): one keyframe carries both through EaseOut/EaseIn/AutoBezier.
+fn apply_segment_curves(keys: &mut [Keyframe], segments: &[KeyCurve]) {
+    for i in 0..keys.len() {
+        let incoming = i > 0 && segments[i - 1].slow_end();
+        let outgoing = i < segments.len() && segments[i].slow_start();
+        keys[i].interp = if i < segments.len() && segments[i] == KeyCurve::Hold {
+            Interpolation::Hold
+        } else {
+            match (incoming, outgoing) {
+                (false, false) => Interpolation::Linear,
+                (true, false) => Interpolation::EaseIn,
+                (false, true) => Interpolation::EaseOut,
+                (true, true) => Interpolation::AutoBezier,
+            }
+        };
+    }
+}
+
 fn build_keyframed(
     custom: &CustomAnimationPreset,
     e: &EffectInstance,
@@ -1405,7 +1487,7 @@ fn build_keyframed(
         } else {
             base_param(e, &track.parameter).unwrap_or_else(|| param_def.default.clone())
         };
-        let mut times: BTreeMap<Tick, ParamValue> = BTreeMap::new();
+        let mut entries: Vec<(Tick, &CustomAnimationKey, ParamValue)> = Vec::with_capacity(track.keys.len());
         for key in &track.keys {
             let value = match (&param_def.kind, &key.value) {
                 (ParamKind::Float { .. } | ParamKind::Angle, AnimationKeyValue::Float(v)) => ParamValue::Float(*v),
@@ -1413,12 +1495,16 @@ fn build_keyframed(
                 (ParamKind::Color, AnimationKeyValue::Color(c)) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
                 _ => return Err(bad(cmd, format!("keyframes of `{}` do not match the layer parameter type", track.parameter))),
             };
-            times.insert(key_time_tick(key.time, start, duration_tick, custom.duration), value);
+            entries.push((key_time_tick(key.time, start, duration_tick, custom.duration), key, value));
         }
-        let mut keys: Vec<Keyframe> = times.into_iter().map(|(time, value)| Keyframe::new(time, value)).collect();
-        if keys.len() < 2 {
+        entries.sort_by_key(|(time, _, _)| *time);
+        if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(bad(cmd, format!("track `{}` has keyframes closer than one frame in this clip", track.parameter)));
+        }
+        if entries.len() < 2 {
             return Err(bad(cmd, format!("track `{}` collapsed to fewer than two keyframes in this clip", track.parameter)));
         }
+        let mut keys: Vec<Keyframe> = entries.iter().map(|(time, _, value)| Keyframe::new(*time, value.clone())).collect();
         let easing = match override_easing {
             Some(easing) => easing,
             None => match track.easing.as_deref() {
@@ -1426,7 +1512,21 @@ fn build_keyframed(
                 None => fallback_easing,
             },
         };
-        ease_keys(&mut keys, easing);
+        if let Some(override_easing) = override_easing {
+            ease_keys(&mut keys, override_easing);
+        } else if entries.iter().any(|(_, key, _)| key.easing.is_some()) {
+            let mut segments = Vec::with_capacity(entries.len() - 1);
+            for (_, key, _) in &entries[..entries.len() - 1] {
+                let curve = match key.easing.as_deref() {
+                    Some(value) => KeyCurve::parse(value, cmd)?,
+                    None => KeyCurve::from_easing(easing),
+                };
+                segments.push(curve);
+            }
+            apply_segment_curves(&mut keys, &segments);
+        } else {
+            ease_keys(&mut keys, easing);
+        }
         out.push(BuiltProperty { id: track.parameter.clone(), base, keys });
     }
     Ok(out)
@@ -2033,6 +2133,75 @@ mod tests {
     }
 
     #[test]
+    fn keyframe_preset_per_key_curves_hold_and_replacement() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-curves");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Curves");
+        let saved = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({
+                    "name": "Curved Fade",
+                    "duration": 2.0,
+                    "tracks": [
+                        {"parameter": "opacity", "easing": "linear", "keys": [
+                            {"time": 0.0, "value": 0.0, "easing": "easeInOut"},
+                            {"time": 0.5, "value": 100.0, "easing": "linear"},
+                            {"time": 1.0, "value": 50.0}
+                        ]},
+                        {"parameter": "rotation", "keys": [
+                            {"time": 0.0, "value": 0.0, "easing": "hold"},
+                            {"time": 0.5, "value": 90.0}
+                        ]}
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(saved["preset"]["durationSeconds"], json!(2.0));
+        assert_eq!(saved["preset"]["tracks"][0]["keys"][0]["easing"], json!("easeInOut"));
+        assert_eq!(saved["preset"]["tracks"][1]["keys"][0]["easing"], json!("hold"));
+        let id = saved["preset"]["id"].as_str().unwrap().to_string();
+        s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Curved Fade"})).unwrap();
+        let e = layer(&s, clip, 0);
+        let opacity = &e.params["opacity"];
+        assert_eq!(opacity.keyframes.len(), 3);
+        assert_eq!(opacity.keyframes[0].interp, Interpolation::EaseOut);
+        assert_eq!(opacity.keyframes[1].interp, Interpolation::EaseIn);
+        assert_eq!(opacity.keyframes[2].interp, Interpolation::Linear);
+        let rotation = &e.params["rotation"];
+        assert_eq!(rotation.keyframes[0].interp, Interpolation::Hold);
+        let mid = Tick((opacity.keyframes[0].time.0 + opacity.keyframes[1].time.0) / 2);
+        assert_eq!(rotation.value_at(mid), ParamValue::Float(0.0));
+
+        s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": id, "easing": "linear"})).unwrap();
+        let e = layer(&s, clip, 0);
+        assert!(e.params["opacity"].keyframes.iter().all(|k| k.interp == Interpolation::Linear));
+        assert!(e.params["rotation"].keyframes.iter().all(|k| k.interp == Interpolation::Linear));
+
+        let edited = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({
+                    "name": "curved fade",
+                    "tracks": [{"parameter": "opacity", "keys": [
+                        {"time": 0.0, "value": 20.0, "easing": "easeOut"},
+                        {"time": 0.5, "value": 80.0}
+                    ]}]
+                }),
+            )
+            .unwrap();
+        assert_eq!(edited["preset"]["id"], json!(id));
+        assert_eq!(edited["preset"]["parameters"], json!(["opacity"]));
+        assert_eq!(edited["preset"]["durationSeconds"], json!(0.5));
+        assert_eq!(edited["preset"]["tracks"][0]["keys"][0]["value"], json!(20.0));
+        assert_eq!(s.animation_presets.all().len(), 1);
+        let list = s.execute("graphics.animation.list", json!({})).unwrap();
+        let listed = list.as_array().unwrap().iter().find(|entry| entry["id"] == json!(id)).unwrap();
+        assert_eq!(listed["tracks"][0]["keys"][0]["easing"], json!("easeOut"));
+    }
+
+    #[test]
     fn keyframe_presets_refuse_invalid_tracks_and_keep_based_files() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut s = demo("ga-builder-bad");
@@ -2046,6 +2215,7 @@ mod tests {
             json!({"name": "Wrong type", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": [0.0, 0.0]}, {"time": 1.0, "value": [1.0, 1.0]}]}]}),
             json!({"name": "Too late", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 2.0, "value": 100.0}]}], "duration": 1.0}),
             json!({"name": "Bad easing", "tracks": [{"parameter": "opacity", "easing": "bounce", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}]}),
+            json!({"name": "Bad key easing", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0, "easing": "bounce"}, {"time": 1.0, "value": 100.0}]}]}),
             json!({"name": "Duplicate param", "tracks": [
                 {"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]},
                 {"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}
@@ -2101,8 +2271,8 @@ mod tests {
                 parameter: "opacity".into(),
                 easing: Some("easeIn".into()),
                 keys: vec![
-                    CustomAnimationKey { time: 0.0, value: AnimationKeyValue::Float(0.0) },
-                    CustomAnimationKey { time: 1.0, value: AnimationKeyValue::Float(100.0) },
+                    CustomAnimationKey { time: 0.0, value: AnimationKeyValue::Float(0.0), easing: None },
+                    CustomAnimationKey { time: 1.0, value: AnimationKeyValue::Float(100.0), easing: None },
                 ],
             }],
             placement: Some("start".into()),

@@ -3990,6 +3990,12 @@
 	Custom preset	Ajuste preestablecido personalizado
 	Save Text Animation Preset	Guardar ajuste preestablecido de animación de texto
 	Delete Text Animation Preset	Eliminar ajuste preestablecido de animación de texto
+	Track default	Valor predeterminado de la pista
+	Edit Track	Editar pista
+	Load into Builder	Cargar en el creador
+	Preset Duration	Duración del ajuste preestablecido
+	Preset loaded into builder	Ajuste preestablecido cargado en el creador
+	0 = end of last keyframe	0 = fin del último fotograma clave
 	Animation preset saved	Ajuste preestablecido de animación guardado
 	Animation preset deleted	Ajuste preestablecido de animación eliminado
 	Keyframe Builder	Creador de fotogramas clave

@@ -3993,6 +3993,12 @@
 	Custom preset	Préréglage personnalisé
 	Save Text Animation Preset	Enregistrer le préréglage d’animation de texte
 	Delete Text Animation Preset	Supprimer le préréglage d’animation de texte
+	Track default	Par défaut de la piste
+	Edit Track	Modifier la piste
+	Load into Builder	Charger dans le constructeur
+	Preset Duration	Durée du préréglage
+	Preset loaded into builder	Préréglage chargé dans le constructeur
+	0 = end of last keyframe	0 = fin de la dernière image clé
 	Animation preset saved	Préréglage d’animation enregistré
 	Animation preset deleted	Préréglage d’animation supprimé
 	Keyframe Builder	Constructeur d’images clés

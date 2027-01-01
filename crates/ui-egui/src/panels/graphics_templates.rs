@@ -64,6 +64,10 @@ pub enum AnimationBuilderValue {
 pub struct AnimationBuilderKey {
     pub time: f64,
     pub value: AnimationBuilderValue,
+    /// Curve of the segment leaving this key (linear, easeIn, easeOut, easeInOut, hold);
+    /// absent means the track's curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<String>,
 }
 
 /// One finished track waiting to be saved with the Text Animation keyframe preset.
@@ -120,6 +124,8 @@ pub struct GfxTemplatesState {
     pub animation_builder_easing: String,
     /// Keyframe builder: placement of the keyframe preset ("start" or "end").
     pub animation_builder_placement: String,
+    /// Keyframe builder: preset duration in seconds (0 = end of the last keyframe).
+    pub animation_builder_duration: f64,
     /// Keyframe builder: keyframes of the track being edited.
     pub animation_builder_keys: Vec<AnimationBuilderKey>,
     /// Keyframe builder: finished tracks included in the next saved preset.
@@ -148,9 +154,10 @@ impl Default for GfxTemplatesState {
             animation_builder_parameter: "opacity".into(),
             animation_builder_easing: "easeInOut".into(),
             animation_builder_placement: "start".into(),
+            animation_builder_duration: 0.0,
             animation_builder_keys: vec![
-                AnimationBuilderKey { time: 0.0, value: AnimationBuilderValue::Float { value: 0.0 } },
-                AnimationBuilderKey { time: 1.0, value: AnimationBuilderValue::Float { value: 100.0 } },
+                AnimationBuilderKey { time: 0.0, value: AnimationBuilderValue::Float { value: 0.0 }, easing: None },
+                AnimationBuilderKey { time: 1.0, value: AnimationBuilderValue::Float { value: 100.0 }, easing: None },
             ],
             animation_builder_tracks: Vec::new(),
         }

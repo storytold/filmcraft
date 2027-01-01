@@ -570,6 +570,98 @@ fn text_animation_builder_saves_and_applies_keyframe_preset() {
     assert!(d.app().session.animation_presets.all().is_empty());
 }
 
+/// A saved keyframe preset loads into the builder, its track is edited with a per-key curve and saved
+/// under the same name (same id), replacing the stored preset.
+#[test]
+fn text_animation_builder_loads_edits_and_resaves_keyframe_preset() {
+    let mut d = Driver::demo("text-anim-edit");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let created = d.exec("graphics.newText", json!({"text": "Editable Title"}));
+    let clip = created["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    let saved = d.exec(
+        "graphics.animation.savePreset",
+        json!({
+            "name": "Editable Fade",
+            "duration": 1.5,
+            "delay": 0.25,
+            "placement": "end",
+            "easing": "linear",
+            "tracks": [
+                {"parameter": "opacity", "easing": "linear", "keys": [
+                    {"time": 0.0, "value": 0.0, "easing": "easeInOut"},
+                    {"time": 1.0, "value": 100.0}
+                ]},
+                {"parameter": "position", "easing": "linear", "keys": [
+                    {"time": 0.0, "value": [500.0, 300.0]},
+                    {"time": 1.0, "value": [500.0, 500.0]}
+                ]}
+            ]
+        }),
+    );
+    let id = saved["preset"]["id"].as_str().unwrap().to_string();
+    d.ok("ui.set", json!({"gfxTemplates": {"animation_preset": id, "animation_builder_tracks": []}}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "graphics.animation.builder.loadPreset"}));
+    d.frames(4);
+    {
+        let builder = &d.app().ui.gfx_templates;
+        assert_eq!(builder.animation_preset_name, "Editable Fade");
+        assert_eq!(builder.animation_builder_duration, 1.5);
+        assert_eq!(builder.animation_delay, 0.25);
+        assert_eq!(builder.animation_builder_placement, "end");
+        assert_eq!(builder.animation_builder_tracks.len(), 2);
+        assert!(builder.animation_builder_keys.is_empty());
+        assert_eq!(builder.animation_builder_tracks[0].keys[0].easing.as_deref(), Some("easeInOut"));
+    }
+    d.ok("ui.click", json!({"id": "graphics.animation.builder.editTrack.0"}));
+    d.frames(4);
+    {
+        let builder = &d.app().ui.gfx_templates;
+        assert_eq!(builder.animation_builder_parameter, "opacity");
+        assert_eq!(builder.animation_builder_keys.len(), 2);
+        assert_eq!(builder.animation_builder_tracks.len(), 1);
+    }
+    d.ok(
+        "ui.set",
+        json!({"gfxTemplates": {
+            "animation_builder_keys": [
+                {"time": 0.0, "value": {"kind": "float", "value": 20.0}, "easing": "hold"},
+                {"time": 0.75, "value": {"kind": "float", "value": 80.0}}
+            ],
+            "animation_builder_easing": "linear"
+        }}),
+    );
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.animation.builder.addTrack"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.animation.builder.savePreset"}));
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    let entries = list.as_array().unwrap();
+    let edited = entries.iter().find(|preset| preset["id"] == id).expect("same preset replaced by name");
+    assert_eq!(edited["name"], json!("Editable Fade"));
+    assert_eq!(edited["durationSeconds"], json!(1.5));
+    assert_eq!(edited["delaySeconds"], json!(0.25));
+    assert_eq!(edited["placement"], json!("end"));
+    assert_eq!(edited["parameters"], json!(["position", "opacity"]));
+    assert_eq!(edited["tracks"][1]["keys"][0]["easing"], json!("hold"));
+    assert_eq!(edited["tracks"][1]["keys"][0]["value"], json!(20.0));
+    assert_eq!(entries.iter().filter(|preset| preset["name"] == "Editable Fade").count(), 1);
+    assert_eq!(d.app().session.animation_presets.all().len(), 1);
+    d.ok("ui.click", json!({"id": "graphics.animation.apply"}));
+    d.frames(4);
+    let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let opacity = it.effects[indices[0]].params["opacity"].clone();
+    assert_eq!(opacity.keyframes.len(), 2);
+    assert_eq!(opacity.keyframes[0].interp, filmcraft_project::Interpolation::Hold);
+}
+
 /// The template library, Graphic Styles and Palettes are independent dockable panels: they open
 /// from the Window menu, work on their own, and float/dock like every other panel.
 #[test]
