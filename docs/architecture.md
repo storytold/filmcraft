@@ -223,8 +223,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   Timeline documents (XML, AAF, …) number channels across a file's tracks, so the media they link
   is read that way too, as is an item with one stream that is relinked to a file whose first track
   holds fewer channels. XML, FCPXML and OTIO exports write such a file as one stream with the
-  summed channel count and move each clip's `source_channels` past the channels of the streams
-  before the one it plays, so a re-import plays the same track.
+  summed channel count and number each clip's channels through the whole file. Only OTIO keeps
+  an MXF clip's channels in full (in FilmCraft's clip metadata), so a re-import plays the same
+  ones. FCPXML keeps none of them and FCP7 XML one per clip; both exports report the MXF clips
+  that will lose theirs.
 - **Pixel aspect ratio.** Demuxers report it in `VideoStreamInfo::par` (MP4/MOV `pasp`, Matroska
   display size, MXF aspect ratio, AVI OpenDML `vprp`, MPEG sequence header / VUI); Interpret Footage's
   `Interpretation::par` overrides it (`clip.interpretFootage {pixelAspect}`), and
