@@ -1,5 +1,5 @@
 use craft::theme::MotionChoice;
-use craft::theme_store::SelectionChange;
+use craft::theme_store::{Scope, SelectionChange};
 
 use super::{FilmcraftApp, dock, i18n, state};
 
@@ -86,7 +86,7 @@ impl FilmcraftApp {
             && q.appearance.animations != p.appearance.animations
         {
             let motion = if p.appearance.animations { MotionChoice::System } else { MotionChoice::Reduced };
-            self.theme.change(SelectionChange::motion(motion));
+            self.theme.change(Scope::Suite, SelectionChange::motion(motion));
             ctx.request_repaint();
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
@@ -221,6 +221,8 @@ impl FilmcraftApp {
 #[cfg(test)]
 mod tests {
     use craft::theme::MotionChoice;
+    use craft::theme_store::Scope;
+
     use serde_json::json;
 
     use crate::FilmcraftApp;
@@ -233,9 +235,9 @@ mod tests {
         app.apply_prefs(&ctx);
         app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": false})).unwrap();
         app.apply_prefs(&ctx);
-        assert_eq!(app.theme.shown().motion, Some(MotionChoice::Reduced));
+        assert_eq!(app.theme.shown(&Scope::Suite).motion, Some(MotionChoice::Reduced));
         app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": true})).unwrap();
         app.apply_prefs(&ctx);
-        assert_eq!(app.theme.shown().motion, Some(MotionChoice::System));
+        assert_eq!(app.theme.shown(&Scope::Suite).motion, Some(MotionChoice::System));
     }
 }
