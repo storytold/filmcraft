@@ -194,9 +194,18 @@ fn takes_wait(id: &str) -> bool {
 /// Where commands go: an in-process session, or the desktop app's control channel.
 enum Backend {
     /// The session, and the unsaved projects that `file.open`, `file.newProject` and the like
-    /// replaced during the run (each with its path, `None` when it never had one).
-    Local(Box<Session>, Vec<Option<String>>),
+    /// replaced during the run.
+    Local(Box<Session>, Vec<Replaced>),
     Bridge(BridgeClient),
+}
+
+/// A project that a command replaced while it had unsaved edits.
+#[derive(Debug)]
+struct Replaced {
+    /// Its file, `None` when it never had one.
+    path: Option<String>,
+    /// The auto-save version the engine kept the edits in (#3621), when the command's answer names it.
+    kept: Option<String>,
 }
 
 /// The one command that replaces the open project and drops its unsaved edits on purpose.
@@ -245,15 +254,16 @@ impl Backend {
                 }
                 // any command can replace the open project (`file.open`, `file.newProject`,
                 // `file.import` with `replace`, ...), and the session renews `project_instance`
-                // when it does, even if the command fails afterwards: unsaved edits are gone then
-                // finished mask tracking is an edit too: apply it before looking, as `execute` would
+                // when it does, even if the command fails afterwards.
+                // Finished mask tracking is an edit too: apply it before looking, as `execute` would
                 filmcraft_engine::masks::poll(s);
                 let before = (s.is_dirty() && id != DISCARDS_EDITS).then(|| (s.project_instance.clone(), s.path.clone()));
                 let r = s.execute(id, params).map_err(|e| e.to_string());
                 if let Some((instance, path)) = before
                     && !std::sync::Arc::ptr_eq(&instance, &s.project_instance)
                 {
-                    replaced.push(path);
+                    let kept = r.as_ref().ok().and_then(|v| v["snapshot"].as_str()).map(str::to_string);
+                    replaced.push(Replaced { path, kept });
                 }
                 r
             }
@@ -264,7 +274,7 @@ impl Backend {
 
     /// Save to the --project path (`--save`) or to `--save-as`. Bridge mode saves in the app.
     async fn finish(&mut self, a: &Args) {
-        self.warn_replaced();
+        self.warn_replaced(a);
         let r = if let Some(p) = a.opt("--save-as") {
             Some(self.exec("file.saveAs", json!({"path": p})).await)
         } else if a.flag("--save") {
@@ -288,18 +298,21 @@ impl Backend {
     }
 
     /// One stderr line for each project whose unsaved edits a later command of the run replaced.
-    fn warn_replaced(&self) {
-        if let Backend::Local(_, replaced) = self {
-            for lost in replaced {
-                diag(format_args!("{}", replaced_warning(lost.as_deref())));
+    fn warn_replaced(&self, a: &Args) {
+        if let Backend::Local(s, replaced) = self {
+            // `--save` writes the project open at the end to `--project`: over the edits a
+            // `file.save` line put there, unless that project is the one open again
+            let save_over = a.opt("--project").filter(|p| a.flag("--save") && a.opt("--save-as").is_none() && s.path.as_deref() != Some(*p));
+            for r in replaced {
+                diag(format_args!("{}", replaced_warning(r, save_over)));
             }
         }
     }
 
     /// For a run that stops before its end (a failing command or script line): `finish` never
     /// runs, so nothing is saved, not even with `--save` or `--save-as`. Say what was dropped.
-    fn warn_stopped(&self) {
-        self.warn_replaced();
+    fn warn_stopped(&self, a: &Args) {
+        self.warn_replaced(a);
         if let Backend::Local(s, _) = self
             && s.is_dirty()
         {
@@ -308,12 +321,22 @@ impl Backend {
     }
 }
 
-/// The stderr line for a project whose unsaved edits `file.open`, `file.newProject` or another
-/// command that replaces the open project dropped during the run.
-fn replaced_warning(lost: Option<&str>) -> String {
-    match lost {
-        Some(p) => format!("filmcraft-cli: warning: the unsaved changes to {p} were dropped when a command replaced the project; put file.save before it in the script"),
-        None => "filmcraft-cli: warning: the unsaved changes to a project with no file were dropped when a command replaced it; put file.saveAs before it in the script".to_string(),
+/// The stderr line for a project that `file.open`, `file.newProject` or another command replaced
+/// before its edits were saved: where they are kept, and how to save them next time. `save_over` is
+/// the file `--save` writes another project to at the end; when that is the replaced project's own
+/// file, `file.save` alone would not keep the edits there.
+fn replaced_warning(r: &Replaced, save_over: Option<&str>) -> String {
+    let kept = r.kept.as_ref().map(|k| format!("; they are kept in {k}")).unwrap_or_default();
+    match r.path.as_deref() {
+        Some(p) => {
+            let no_save = if save_over == Some(p) { format!(", and leave out --save: it writes the project open at the end over {p}") } else { String::new() };
+            format!(
+                "filmcraft-cli: warning: the changes to {p} were not saved before a command replaced the project{kept}; put file.save before it in the script{no_save}"
+            )
+        }
+        None => format!(
+            "filmcraft-cli: warning: the changes to a project with no file were not saved before a command replaced it{kept}; put file.saveAs before it in the script"
+        ),
     }
 }
 
@@ -575,7 +598,7 @@ async fn cli_exec(a: &Args) {
     match b.exec(id, params).await {
         Ok(v) => print(a, &v),
         Err(e) => {
-            b.warn_stopped();
+            b.warn_stopped(a);
             fail(format!("{id}: {e}"))
         }
     }
@@ -621,8 +644,11 @@ async fn cli_run(a: &Args) {
                         diag(format_args!(
                             "filmcraft-cli: line {line} failed, so the run stopped before saving to {target}. Run with --keep-going to save the lines that pass."
                         ));
+                        // that line already says the edits were not saved
+                        b.warn_replaced(a);
+                    } else {
+                        b.warn_stopped(a);
                     }
-                    b.warn_stopped();
                     std::process::exit(1);
                 }
             }
@@ -657,7 +683,7 @@ async fn cli_import(a: &Args) {
     match b.exec("file.import", json!({"paths": paths})).await {
         Ok(v) => print(a, &v),
         Err(e) => {
-            b.warn_stopped();
+            b.warn_stopped(a);
             fail(format!("import: {e}"))
         }
     }
@@ -1109,14 +1135,22 @@ mod format_tests {
         let untitled = super::stopped_warning(None);
         assert!(untitled.contains("stopped early") && !untitled.contains("a.fcproj"), "{untitled}");
 
-        let lost = super::replaced_warning(Some("a.fcproj"));
-        assert!(lost.contains("unsaved changes to a.fcproj") && lost.contains("file.save"), "{lost}");
-        let lost_new = super::replaced_warning(None);
+        let replaced = |path: Option<&str>, kept: Option<&str>| super::Replaced { path: path.map(str::to_string), kept: kept.map(str::to_string) };
+        let lost = super::replaced_warning(&replaced(Some("a.fcproj"), Some("Auto-Save/a-1.fcproj")), None);
+        assert!(lost.contains("changes to a.fcproj were not saved") && lost.contains("kept in Auto-Save/a-1.fcproj;"), "{lost}");
+        assert!(lost.contains("put file.save before it") && !lost.contains("--save"), "{lost}");
+        let lost_new = super::replaced_warning(&replaced(None, None), Some("a.fcproj"));
         assert!(lost_new.contains("no file") && lost_new.contains("file.saveAs"), "{lost_new}");
+        assert!(!lost_new.contains("kept in") && !lost_new.contains("--save"), "{lost_new}");
+        // `--save` writes over the replaced project's file, or over another one
+        let over = super::replaced_warning(&replaced(Some("a.fcproj"), None), Some("a.fcproj"));
+        assert!(over.contains("leave out --save") && over.contains("over a.fcproj"), "{over}");
+        let elsewhere = super::replaced_warning(&replaced(Some("b.fcproj"), None), Some("a.fcproj"));
+        assert!(!elsewhere.contains("--save"), "{elsewhere}");
     }
 
     /// Mask tracking that finishes after a save is an unsaved edit once applied, and the replacing
-    /// command itself applies it: the edit it drops is still reported.
+    /// command itself applies it: the edit is still reported.
     #[tokio::test]
     async fn replacing_the_project_reports_mask_tracking_that_was_not_applied_yet() {
         use serde_json::json;
@@ -1140,7 +1174,9 @@ mod format_tests {
         assert!(!s.is_dirty() && s.mask_jobs.len() == 1, "the tracked path is not applied yet");
         b.exec("file.newProject", json!({})).await.unwrap();
         let super::Backend::Local(_, replaced) = &b else { panic!("a local backend") };
-        assert_eq!(replaced, &[Some(path)]);
+        let [r] = &replaced[..] else { panic!("one replaced project: {replaced:?}") };
+        assert_eq!(r.path, Some(path));
+        assert!(r.kept.as_deref().is_some_and(|k| std::path::Path::new(k).is_file()), "{r:?}");
     }
 
     #[test]

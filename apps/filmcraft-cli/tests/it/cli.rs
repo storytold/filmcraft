@@ -666,7 +666,7 @@ fn edits_after_switching_projects_warn_with_active_path_not_launch_save() {
 }
 
 /// A script that stops at a failing line skips the save at the end, and one that opens or creates
-/// another project drops the edits made before it: both say so on stderr (#4607).
+/// another project leaves the edits made before it unsaved: both say so on stderr (#4607).
 #[test]
 fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
     let (dir, proj) = lock_test_project("dropped");
@@ -687,7 +687,10 @@ fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
             let stderr = String::from_utf8_lossy(&o.stderr);
             assert_eq!(o.status.code(), Some(code), "{second}: {stderr}");
             if code == 1 {
-                assert!(stderr.contains("stopped early") && stderr.contains(&proj), "{second} {save:?}: {stderr}");
+                // one line says it: with `--save`, the one about the save that was skipped (#4598)
+                let says = if save.is_empty() { "stopped early" } else { "stopped before saving" };
+                assert!(stderr.contains(says) && stderr.contains(&proj), "{second} {save:?}: {stderr}");
+                assert_eq!(stderr.matches("filmcraft-cli:").count(), 1, "{second} {save:?}: {stderr}");
             } else {
                 // every line is read before any runs (#4598): a malformed one runs nothing, so no edit was dropped
                 assert!(stderr.contains("line 2") && !stderr.contains("stopped early"), "{second} {save:?}: {stderr}");
@@ -710,24 +713,38 @@ fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
         let o = run_script(&["--project", &proj, "run", "-"], &format!("{new_bin}{replace}"));
         let stderr = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{kind}: {stderr}");
-        assert!(stderr.contains(&format!("unsaved changes to {proj} were dropped")), "{kind}: {stderr}");
+        assert!(stderr.contains(&format!("changes to {proj} were not saved before a command replaced")), "{kind}: {stderr}");
+        assert!(!stderr.contains("--save"), "{kind}: {stderr}");
+        // the engine kept the edits as an auto-save version, and the line names that file
+        let kept = stderr.split_once("they are kept in ").and_then(|(_, rest)| rest.split_once(';')).unwrap_or_else(|| panic!("{kind}: {stderr}")).0;
+        assert!(json_out(&cli(&["--project", kept, "inspect", "project"])).to_string().contains("lost"), "{kind}: {kept}");
         assert_eq!(std::fs::read(&proj).unwrap(), before, "{kind}");
     }
-    // `file.import` with `replace` starts a new project inside the engine: the edits are dropped too,
-    // whether or not the import itself then succeeds
+    // `file.import` with `replace` starts a new project inside the engine: the line comes too, whether
+    // or not the import itself then succeeds
     let import = format!("{{\"id\":\"file.import\",\"params\":{{\"paths\":[{}],\"replace\":true}}}}\n", json!(dir.join("missing.mov").to_str().unwrap()));
     let o = run_script(&["--project", &proj, "--keep-going", "run", "-"], &format!("{new_bin}{import}"));
     let stderr = String::from_utf8_lossy(&o.stderr);
-    assert!(stderr.contains(&format!("unsaved changes to {proj} were dropped")), "file.import: {stderr}");
+    assert!(stderr.contains(&format!("changes to {proj} were not saved before a command replaced")), "file.import: {stderr}");
     assert_eq!(std::fs::read(&proj).unwrap(), before, "file.import");
-    // saving first, or reverting on purpose, drops nothing
+    // saving first, as the line says, or reverting on purpose leaves nothing to report
     for (script, kind) in [
         (format!("{new_bin}{{\"id\":\"file.save\"}}\n{{\"id\":\"file.newProject\"}}\n"), "file.save"),
         (format!("{new_bin}{{\"id\":\"file.revert\"}}\n"), "file.revert"),
     ] {
         let o = run_script(&["--project", &other, "run", "-"], &script);
         let stderr = String::from_utf8_lossy(&o.stderr);
-        assert!(o.status.success() && !stderr.contains("dropped") && !stderr.contains("not saved"), "{kind}: {stderr}");
+        assert!(o.status.success() && !stderr.contains("not saved"), "{kind}: {stderr}");
+        assert!(json_out(&cli(&["--project", &other, "inspect", "project"])).to_string().contains("lost"), "{kind}: the saved edit stays");
+    }
+    // `--save` writes the project open at the end over `--project`, so the line says to leave it out
+    // too, but not when the script opened that project again
+    let opens_proj = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(proj));
+    for (replace, warns) in [(opens_proj.as_str(), false), ("{\"id\":\"file.newProject\"}\n", true)] {
+        let o = run_script(&["--project", &proj, "--save", "run", "-"], &format!("{new_bin}{replace}"));
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() && stderr.contains("they are kept in "), "{replace}: {stderr}");
+        assert_eq!(stderr.contains(&format!("leave out --save: it writes the project open at the end over {proj}")), warns, "{replace}: {stderr}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
