@@ -37,6 +37,14 @@ impl Driver {
             .collect()
     }
 
+    /// The bounds of the open dock panel menu in the main window's access tree.
+    fn panel_menu_rect(&self) -> Option<egui::Rect> {
+        let tree = craft::ui::runtime::windows::WindowHost::of(&self.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("an access tree");
+        let menus = tree.with_role(craft::ui::runtime::access::Role::MENU);
+        assert!(menus.len() <= 1, "{} menus are open", menus.len());
+        menus.first().map(|&menu| tree.bounds_of(menu).expect("the panel menu's bounds"))
+    }
+
     /// The place of the icon of the row keyed `row`, as the last frame's pointer record has it: a
     /// row's icon is a pointer part of the row, with no access node of its own (the row's name says
     /// what it shows). `None` when the row shows no icon, or no single row has the key.
@@ -838,6 +846,32 @@ fn a_preset_folder_keeps_its_own_key() {
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with("Warm Glow")), "{:?}", d.ids("effects.preset."));
 }
 
+/// Each requested click toggles its Effects folder once, even beside arrow keys that move through the folders.
+#[test]
+fn a_requested_click_opens_an_effects_folder_once_beside_arrow_keys() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.app().ui.expanded_fx.clear();
+    d.frames(3);
+    // the arrow keys go from Lumetri Presets to Audio Effects, then to Audio Transitions
+    for (arrows, clicked, expanded) in [
+        (1, &["Audio Transitions"][..], "Audio Transitions"),
+        (1, &["Audio Effects"][..], "Audio Effects"),
+        (2, &["Audio Effects"][..], "Audio Effects"),
+        (1, &["Audio Effects", "Audio Transitions", "Audio Effects"][..], "Audio Transitions"),
+    ] {
+        d.click("effects.folder.Lumetri Presets");
+        d.app().ui.expanded_fx.clear();
+        // past the double click time
+        d.frames(60);
+        let arrow = egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let clicks: Vec<_> = clicked.iter().map(|folder| d.requested_click(&format!("effects.folder.{folder}"))).collect();
+        d.harness.input_mut().events.extend(std::iter::repeat_n(arrow, arrows).chain(clicks));
+        d.frames(3);
+        assert_eq!(d.app().ui.expanded_fx, [expanded], "{arrows} arrow keys with clicks on {clicked:?}");
+    }
+}
+
 /// #3669: opening a clip in the Source monitor must also focus it, so Space plays that clip.
 #[test]
 fn opening_a_clip_in_source_focuses_it_so_space_plays_it() {
@@ -878,6 +912,110 @@ fn opening_a_clip_in_source_clears_another_panels_maximize() {
     d.frames(3);
     assert_eq!(d.app().ui.keys.maximized, None, "the maximize is cleared so Source is visible");
     assert_eq!(d.app().ui.focused, PanelKind::Source);
+}
+
+/// #4689 review: each panel's ≡ menu keeps the size it measured, so a short menu opened first does
+/// not shrink the next panel's menu. Without a per-panel id the Project menu took the 190×108 of the
+/// Program menu before it and scrolled its own items out of sight.
+#[test]
+fn a_short_panel_menu_does_not_shrink_the_next_panels_menu() {
+    fn rect(d: &mut Driver, id: &str) -> egui::Rect {
+        d.rects(id).into_iter().find(|(i, _)| i == id).map(|(_, r)| r).unwrap()
+    }
+    fn escape(d: &mut Driver) {
+        d.harness.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        d.frames(2);
+    }
+    let mut d = Driver::demo();
+    d.click("panel.menu.Program");
+    let short = d.panel_menu_rect().expect("the panel menu is open");
+    escape(&mut d);
+    assert!(d.panel_menu_rect().is_none(), "Escape closes the Program menu");
+    d.click("panel.menu.Project");
+    let menu = d.panel_menu_rect().expect("the panel menu is open");
+    let save = rect(&mut d, "project.menu.saveProject");
+    assert!(menu.height() > short.height(), "the Project menu {menu:?} kept the Program menu's {short:?}");
+    assert!(menu.width() >= short.width(), "the Project menu {menu:?} kept the Program menu's {short:?}");
+    assert!(menu.contains_rect(save), "the Project menu {menu:?} scrolls its own items out of sight: Save Project at {save:?}");
+}
+
+/// #4689 review: a panel's ≡ menu measures itself again each time it opens, so the Source menu
+/// grows with the recent clips opened since it last opened instead of keeping its first size and
+/// scrolling Close and Close All out of sight.
+#[test]
+fn the_source_panel_menu_grows_with_the_clips_opened_since_it_last_opened() {
+    fn rect(d: &mut Driver, id: &str) -> egui::Rect {
+        d.rects(id).into_iter().find(|(i, _)| i == id).map(|(_, r)| r).unwrap()
+    }
+    let mut d = Driver::demo();
+    let mut items = Vec::new();
+    let seq = d.app().session.active_sequence().unwrap();
+    for track in seq.video_tracks.iter().chain(seq.audio_tracks.iter()) {
+        for clip in &track.items {
+            if !items.contains(&clip.item) {
+                items.push(clip.item);
+            }
+        }
+    }
+    assert!(items.len() >= 2, "the demo has clips of {} items", items.len());
+    d.click("panel.menu.Source");
+    let empty = d.panel_menu_rect().expect("the panel menu is open");
+    d.harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    d.frames(2);
+    assert!(d.panel_menu_rect().is_none(), "Escape closes the Source menu");
+    for item in &items {
+        d.exec("source.open", json!({"item": item.0}));
+        d.frames(1);
+    }
+    d.frames(2);
+    d.click("panel.menu.Source");
+    let menu = d.panel_menu_rect().expect("the panel menu is open");
+    let close_all = rect(&mut d, "panel.menu.Source.closeAll");
+    assert!(menu.height() > empty.height(), "the Source menu {menu:?} kept its size {empty:?} from before the clips");
+    assert!(menu.contains_rect(close_all), "the Source menu {menu:?} scrolls Close All out of sight at {close_all:?}");
+}
+
+/// #4689: the Project panel's ≡ menu is as wide as its items, not the window, so a click on the
+/// Timeline beside it is a click elsewhere and closes it, as Escape does.
+#[test]
+fn project_panel_menu_closes_on_a_click_on_the_timeline_and_on_escape() {
+    fn send(d: &mut Driver, event: egui::Event) {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    fn rect(d: &mut Driver, id: &str) -> egui::Rect {
+        d.rects(id).into_iter().find(|(i, _)| i == id).map(|(_, r)| r).unwrap()
+    }
+    let mut d = Driver::demo();
+    let timeline = rect(&mut d, "panel.Timeline").center();
+    d.click("panel.menu.Project");
+    assert!(d.has("project.menu.closeProject"), "the menu opens");
+    let menu = d.panel_menu_rect().expect("the panel menu is open");
+    assert!(menu.width() < 800.0 && !menu.contains(timeline), "the menu {menu:?} reaches across the Timeline at {timeline:?}");
+    send(&mut d, egui::Event::PointerMoved(timeline));
+    for pressed in [true, false] {
+        send(&mut d, egui::Event::PointerButton { pos: timeline, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+    }
+    d.frames(2);
+    assert!(!d.has("project.menu.closeProject"), "a click on the Timeline leaves the menu open");
+
+    d.click("panel.menu.Project");
+    assert!(d.has("project.menu.closeProject"), "the menu opens again");
+    send(&mut d, egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    d.frames(2);
+    assert!(!d.has("project.menu.closeProject"), "Escape leaves the menu open");
 }
 
 /// `ui.debug.job` replaces and clears only its own stand-ins: a live job keeps its tracking and its queue item, and a
