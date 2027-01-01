@@ -35,6 +35,15 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
         }
         let Some(seq) = p.sequence(sid) else { continue };
         for t in seq.all_tracks() {
+            // Under a transition a clip plays on past the cut, into its handles.
+            let mut spans: BTreeMap<_, TimeRange> = t.items.iter().map(|ti| (ti.id, ti.range())).collect();
+            for tr in &t.transitions {
+                for id in [tr.from, tr.to].into_iter().flatten() {
+                    if let Some(r) = spans.get_mut(&id) {
+                        *r = TimeRange::from_bounds(r.start.min(tr.start), r.end().max(tr.end()));
+                    }
+                }
+            }
             for ti in &t.items {
                 let mut target = ti.item;
                 match p.item(ti.item).map(|i| &i.kind) {
@@ -46,11 +55,10 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
                         used.insert(ti.item);
                         target = *parent;
                         // Loaded projects can nest subclips; keep every link up to the media (bounded like `resolve_media`).
-                        let mut up = *parent;
                         for _ in 0..16 {
-                            used.insert(up);
-                            match p.item(up).map(|i| &i.kind) {
-                                Some(ItemKind::Subclip { parent, .. }) => up = *parent,
+                            used.insert(target);
+                            match p.item(target).map(|i| &i.kind) {
+                                Some(ItemKind::Subclip { parent, .. }) => target = *parent,
                                 _ => break,
                             }
                         }
@@ -59,8 +67,9 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
                     None => continue,
                 }
                 used.insert(target);
-                let a = ti.source_time_at(ti.start);
-                let b = ti.source_time_at(ti.end() - Tick(1));
+                let span = spans.get(&ti.id).copied().unwrap_or(ti.range());
+                let a = ti.source_time_at(span.start);
+                let b = ti.source_time_at(span.end() - Tick(1));
                 let (lo, hi) = (a.min(b), a.max(b) + Tick(1));
                 let e = ranges.entry(target).or_insert((lo, hi));
                 e.0 = e.0.min(lo);
@@ -142,7 +151,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if seqs.iter().any(|q| s.project.sequence(*q).is_none()) {
         return Err(bad("file.projectManager", "`sequences` must list sequence ids"));
     }
-    let (ranges, used) = used_ranges(&s.project, &seqs);
+    let (mut ranges, used) = used_ranges(&s.project, &seqs);
     let name = str_p(p, "projectName")
         .map(str::to_string)
         .or_else(|| s.path.as_deref().and_then(|x| Path::new(x).file_stem()).map(|n| n.to_string_lossy().into_owned()))
@@ -172,6 +181,32 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         for i in drop {
             proj.items.remove(&i);
             proj.root.remove_item(i);
+        }
+    }
+    // A file is cut to all that the copy uses of it, not only to what the chosen sequences play: what its other sequences
+    // play, its subclips (without the unused clips a played one is cut to what is played), and the frames that marks and
+    // thumbnails of a script are on.
+    let kept: Vec<ItemId> = proj.sequences().map(|i| i.id).collect();
+    let (played, placed) = used_ranges(&proj, &kept);
+    let mut needed: Vec<(ItemId, (Tick, Tick))> = played.into_iter().collect();
+    for item in proj.items.values() {
+        match &item.kind {
+            ItemKind::Subclip { range, .. } if !exclude_unused || !placed.contains(&item.id) => {
+                needed.extend(proj.resolve_media(item.id).map(|(media, _, _)| (media, (range.start, range.end()))));
+            }
+            ItemKind::Script(doc) => {
+                for take in doc.slates.iter().flat_map(|slate| &slate.takes) {
+                    let Some((media, clip, _)) = take.source.and_then(|source| proj.resolve_media(source)) else { continue };
+                    let frames = take.marks.iter().map(|mark| mark.source_time).chain(take.thumbnail_time);
+                    needed.extend(frames.filter(|t| (Tick::ZERO..clip.duration()).contains(t)).map(|t| (media, (t, t + Tick(1)))));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (media, (lo, hi)) in needed {
+        if let Some(r) = ranges.get_mut(&media) {
+            *r = (r.0.min(lo), r.1.max(hi));
         }
     }
     // ---- work list and estimate
@@ -378,6 +413,15 @@ fn execute(
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
                 let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
+                // a subclip of which only a part is played has lost the rest: a range that starts before the file can't be used
+                let whole = TimeRange::new(Tick::ZERO, info.duration);
+                let subclips: Vec<ItemId> =
+                    proj.items.keys().copied().filter(|id| proj.resolve_media(*id).is_some_and(|(media, _, _)| media == w.item)).collect();
+                for id in subclips {
+                    if let Some(ItemKind::Subclip { range, .. }) = proj.item_mut(id).map(|i| &mut i.kind) {
+                        *range = range.intersect(&whole).unwrap_or(whole);
+                    }
+                }
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
                     mm.detach_proxy();
