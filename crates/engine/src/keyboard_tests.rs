@@ -433,3 +433,34 @@ fn keyboard_slide_keeps_linked_partners_aligned_at_a_neighbour_limit() {
     s.execute("timeline.slideRight", json!({})).unwrap();
     assert_eq!((clip(&s, v).start, clip(&s, a).start), (Tick(fr.0 * 2), Tick(fr.0 * 2)));
 }
+
+/// #4812: Extend Previous Edit To Playhead on a linked picture and sound pair, both targeted, ends both
+/// on the same tick when the media limits the trim at a speed that is not 100%.
+#[test]
+fn extend_previous_edit_ends_linked_picture_and_sound_together_at_the_media_end() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Extend", "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let media = crate::media_duration(&s.project, &s.media, item).expect("the demo media has a length");
+    // 25 source frames over 43 timeline frames, with 35 media frames left past the Out point
+    let source_in = media - rate.tick_of(60);
+    s.execute("timeline.place", json!({"item": item.0, "frame": 0, "sourceIn": source_in.0, "duration": rate.tick_of(25).0})).unwrap();
+    let (v, a) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id)
+    };
+    s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+    s.execute("clip.speedDuration", json!({"speed": 2500.0 / 43.0})).unwrap();
+    for t in s.active_sequence().unwrap().all_tracks().map(|t| t.id).collect::<Vec<_>>() {
+        s.execute("timeline.setTargeting", json!({"track": t.0, "targeted": true})).unwrap();
+    }
+    s.set_playhead(rate.tick_of(500));
+    s.execute("trim.extendPreviousEdit", json!({})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let (vc, ac) = (clip(&s, v.0), clip(&s, a.0));
+    assert!(vc.end() > rate.tick_of(43), "the media let the clip grow");
+    assert_eq!(vc.end(), ac.end(), "picture and sound end on the same tick");
+    assert_eq!(vc.end().0 % rate.tick_of(1).0, 0, "on a frame boundary");
+}

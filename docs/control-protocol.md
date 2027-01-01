@@ -129,7 +129,8 @@ both take a gesture's `merge` key and `begin`, so a drag is one undo step);
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,
-`clipMixer.A1.<fader|pan|mute|solo|keyframe|value>`, `timeline.track.A1.keyframes[.<lane>|.clip]`,
+`clipMixer.A1.<fader|pan|mute|solo|keyframe|value>` (a drag moves a fader by its cap,
+`mixer.A1.fader.thumb` or `clipMixer.A1.fader.thumb`), `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
 
 `captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts
@@ -314,6 +315,8 @@ locates a split divider (`a`/`b` per split level), `dock.corner.<outer path>.<in
 four-way handle where two dividers meet, `panel.float.<index>.gutter.<path>` and
 `panel.float.<index>.corner.<outer path>.<inner path>` the same inside a floating window;
 `ui.docking` lists every docking gesture source. Named workspace saves include floating windows.
+A floating window that a command opens while a control has the key focus moves the focus to the
+window's first control that is not a text field, and closing the window gives it back.
 
 The panels use craft-ui's shared docking with its split-tree settings. Its control commands
 (`window.panel.move`, `.float`, `.dock`, `.activate`, `.close`, `.closeGroup`, `.closeOthers`,
