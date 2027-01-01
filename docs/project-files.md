@@ -648,9 +648,16 @@ are recorded as this build reads their files.
 
 A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
 and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the
-original's fingerprint differs; `fileName` when the names differ). Motion's Anchor Point then keeps
-its spot in the picture, scaled by the new size over the old one, keyframes too. Position (sequence
-pixels) and Scale (relative to the source) stay as they are.
+original's fingerprint differs; `fileName` when the names differ). Motion's Anchor Point, Transform
+Position and Anchor, and mask path points and tangents keep their relative place in the picture,
+including keyframes. Mask feather and expansion follow the renderer's width-derived source-pixel
+scale. Motion Position (sequence pixels) and Motion Scale (relative to the source) keep their
+existing stored behavior. Other standard effect point values scale per axis when FilmCraft has
+recorded the old source's measured dimensions, including when the original file is now missing.
+For older projects, FilmCraft can verify those dimensions if the original is available and matches
+its saved read record.
+When the old dimensions cannot be verified, such as for interchange placeholders, those points
+keep their stored values. Relinking remains one undo step.
 
 `force: true` bypasses the media matching checks, but not the Script mark review described below.
 **Relink others automatically** works out the folder remap from the

@@ -763,9 +763,28 @@ impl MediaPool {
     /// (#157). Hosts without random-access readers open the file as [`Self::open_file`] does.
     pub fn probe_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         let Some(r) = services.reader(path) else { return self.open_file(path, services) };
-        let r = r.map_err(io_error)?;
+        self.probe_reader(path, r.map_err(io_error)?)
+    }
+
+    /// Read metadata and identify the exact input it came from. Unlike opening a live source, this
+    /// retains nothing in the pool and uses the probe limit for streaming fallbacks and whole-file hosts.
+    pub(crate) fn probe_file_recorded(&self, path: &str, services: &dyn Services) -> Result<(SharedSource, FileRecord), MediaError> {
+        let file = crate::doc_path::spelled_out(path);
+        let bytes = match services.reader(&file) {
+            Some(reader) => Bytes::Reader(reader.map_err(io_error)?),
+            None => Bytes::Whole(services.read_file_bounded(&file, PROBE_WHOLE_FILE_MAX).map_err(io_error)?.into()),
+        };
+        let input = Input { file, bytes };
+        let source = match &input.bytes {
+            Bytes::Reader(reader) => self.probe_reader(&input.file, reader.clone())?,
+            Bytes::Whole(bytes) => self.open_bytes(&file_name(&input.file), bytes.clone())?,
+        };
+        Ok((source, input.record(Identify::Required)?))
+    }
+
+    fn probe_reader(&self, path: &str, reader: SharedReader) -> Result<SharedSource, MediaError> {
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-        filmcraft_media::reader::open_reader_within(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, PROBE_WHOLE_FILE_MAX)
+        filmcraft_media::reader::open_reader_within(&file_name(path), reader, &filmcraft_codecs::reader_openers(), &openers, PROBE_WHOLE_FILE_MAX)
     }
 
     /// Resolve (and cache) the source for a project item, using proxies when they are enabled.

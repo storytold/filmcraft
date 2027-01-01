@@ -1640,6 +1640,7 @@ mod tests {
                     proxy_made_from: None,
                     identity: None,
                     last_read: None,
+                    probed_video_size: None,
                 };
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
             })

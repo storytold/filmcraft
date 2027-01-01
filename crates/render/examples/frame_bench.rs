@@ -105,6 +105,7 @@ fn project(layers: &[Arc<VideoFrame>]) -> (Project, filmcraft_project::ItemId, S
                 proxy_made_from: None,
                 identity: None,
                 last_read: None,
+                probed_video_size: None,
             })),
             None,
         );

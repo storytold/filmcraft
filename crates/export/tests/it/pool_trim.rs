@@ -31,6 +31,7 @@ fn project() -> (Arc<Project>, ItemId, SourceMap) {
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     };
     let red = p.add_item(&info.name, Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 1, None);

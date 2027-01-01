@@ -57,6 +57,7 @@ fn matte(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>) -> (Arc<Project>
                 proxy_made_from: None,
                 identity: None,
                 last_read: None,
+                probed_video_size: None,
             })),
             None,
         );
@@ -1669,6 +1670,7 @@ fn store_fixture() -> (Arc<Project>, ItemId, SourceMap, Arc<std::sync::atomic::A
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         None,
     );

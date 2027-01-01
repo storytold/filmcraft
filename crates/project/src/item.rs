@@ -92,6 +92,10 @@ pub struct MediaClip {
     /// generators, and for projects from older builds until a read of this build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_read: Option<FileRecord>,
+    /// Video dimensions measured when this snapshot's media info was read from a source.
+    /// A later file identity read cannot certify older or document-supplied dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probed_video_size: Option<(u32, u32)>,
 }
 
 /// What a media file looked like when it was linked: its size plus a fast content fingerprint
@@ -210,6 +214,12 @@ mod hex {
 }
 
 impl MediaClip {
+    /// Install metadata read by a source opener, along with its measured video dimensions.
+    pub fn set_probed_info(&mut self, info: MediaInfo) {
+        self.probed_video_size = info.video.as_ref().map(|v| (v.width, v.height)).filter(|&(width, height)| width > 0 && height > 0);
+        self.info = info;
+    }
+
     pub fn frame_rate(&self) -> FrameRate {
         self.interpret.frame_rate.unwrap_or_else(|| self.info.frame_rate())
     }
@@ -260,7 +270,20 @@ impl MediaClip {
     /// What the clip's media shows and plays depends on of the clip ([`MediaContent`]). Every
     /// field is named, so a new one has to be put in or left out here.
     pub fn content(&self) -> MediaContent<'_> {
-        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, proxy_made_from: _, identity, last_read: _ } = self;
+        let MediaClip {
+            media,
+            info,
+            interpret,
+            mark_in: _,
+            mark_out: _,
+            markers: _,
+            offline,
+            proxy: _,
+            proxy_made_from: _,
+            identity,
+            last_read: _,
+            probed_video_size: _,
+        } = self;
         MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref() }
     }
 }

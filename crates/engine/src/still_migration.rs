@@ -53,8 +53,11 @@ pub fn migrate_legacy_still_sizes(p: &mut Project, pool: &MediaPool, services: &
     }
     for (id, orientation) in legacy {
         let stored = p.item(id).and_then(|i| i.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height));
-        if let Some(v) = p.item_mut(id).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()) {
+        if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut())
+            && let Some(v) = m.info.video.as_mut()
+        {
             std::mem::swap(&mut v.width, &mut v.height);
+            m.probed_video_size = Some((v.width, v.height));
         }
         if let Some(stored) = stored {
             transpose_anchors(p, id, stored, orientation);

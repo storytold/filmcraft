@@ -39,6 +39,7 @@ pub fn add_generator(p: &mut Project, pool: &MediaPool, src: GeneratorSource, na
         proxy_made_from: None,
         identity: None,
         last_read: None,
+        probed_video_size: None,
     };
     let key = crate::media_pool::media_key(&clip);
     let id = p.add_item(name, label, ItemKind::Media(Box::new(clip)), bin);

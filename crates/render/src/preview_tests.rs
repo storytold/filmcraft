@@ -24,6 +24,7 @@ fn add_gen(p: &mut Project, g: GeneratorSource) -> ItemId {
             proxy_made_from: None,
             identity: None,
             last_read: None,
+            probed_video_size: None,
         })),
         None,
     )
