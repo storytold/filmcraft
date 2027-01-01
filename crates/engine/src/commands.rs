@@ -569,6 +569,8 @@ struct CompanionEdit<'a> {
     nth: usize,
     pid: &'a str,
     keyframe: bool,
+    /// Only an ordinary value edit needs to guard against creating an unintended edge key.
+    value_playhead: Option<Tick>,
     /// the value the edit wrote on the named clip
     new: &'a ParamValue,
     /// the named clip's value before the edit (before the drag, for a merged drag)
@@ -586,12 +588,15 @@ impl CompanionEdit<'_> {
         tail: Option<Tick>,
         baseline: Option<ParamValue>,
     ) -> std::result::Result<(), &'static str> {
+        let outside = self.value_playhead.is_some_and(|ph| !it.range().contains(ph));
         let oe = nth_effect_mut(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
         let odef = oe.def().and_then(|d| d.param(self.pid)).cloned();
         if self.keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
             return Err("the parameter cannot be animated");
         }
         let now = match oe.params.get(self.pid) {
+            // Pinning to the nearest edge here would turn a flat animation into a ramp (#7352).
+            Some(prm) if outside && prm.is_animated() => return Err("the playhead is outside this animated clip"),
             Some(prm) => prm.value_at(omt),
             None => odef.as_ref().ok_or("it has no such parameter")?.default.clone(),
         };
@@ -4137,7 +4142,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, or whose value cannot take the change is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, whose value cannot take the change, or, for an edit with neither an explicit time (`time`, `frame`, `seconds` or `timecode`) nor `keyframe: true`, whose parameter is animated and the playhead is outside the clip, is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4335,7 +4340,8 @@ fn build() -> Vec<CommandSpec> {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
+                        let value_playhead = (at.is_none() && !keyframe).then_some(ph);
+                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, value_playhead, new: &v, old: &p0 };
                         for t in q.all_tracks_mut() {
                             let locked = t.locked;
                             for oit in t.items.iter_mut().filter(|i| with_set.contains(&i.id)) {
