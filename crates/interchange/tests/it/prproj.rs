@@ -293,6 +293,7 @@ fn styled_headline(r: FrameRate) -> EffectInstance {
             },
         ],
         pin: None,
+        palette_links: Default::default(),
     }));
     headline
 }
