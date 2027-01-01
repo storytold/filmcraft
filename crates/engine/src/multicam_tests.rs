@@ -154,11 +154,7 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
             s.document_epoch += 1;
         }
         s.state.project_selection.clear();
-        let start = std::time::Instant::now();
-        while !s.multicam_sync.as_ref().unwrap().answer_ready() {
-            assert!(start.elapsed().as_secs() < 90);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_for_sync_answer(&s);
         if cancel {
             // Cancellation wins even when the answer is ready but has not been applied.
             s.execute("jobs.cancel", json!({"job":job.id})).unwrap();
@@ -186,6 +182,65 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
             assert_eq!(s.project, created);
         }
     }
+}
+
+fn wait_for_sync_answer(s: &Session) {
+    let start = std::time::Instant::now();
+    while !s.multicam_sync.as_ref().unwrap().answer_ready() {
+        assert!(start.elapsed().as_secs() < 90);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn audio_multicam_waits_until_dynamic_trim_releases_its_snapshot() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let items = import(&mut s, &[&a, &b]);
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("trim.selectEditPoint", json!({"clip":clip.0,"edge":"out","kind":"roll"})).unwrap();
+    let before = s.project.clone();
+    let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+    let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
+    // Start a zero-offset trim before the first poll, even on a fast worker.
+    crate::trim::shuttle(&mut s, &json!({"direction":"forward","clock":10.0})).unwrap();
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert!(!job.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(s.project, before);
+    s.execute("trim.cancelDynamic", json!({})).unwrap();
+    s.poll_persistence();
+    assert!(job.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+    assert!(s.project.sequence(s.state.project_selection[0]).unwrap().multicam.is_some());
+    s.undo().unwrap();
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn audio_multicam_finishes_with_a_visible_transcription_warning() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    s.prefs.media_analysis.auto_transcribe = true;
+    s.prefs.media_analysis.whisper_model = "missing-test-model".into();
+    let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+    wait_for_sync_answer(&s);
+    s.drain_events();
+    s.poll_persistence();
+    let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap();
+    assert!(s.project.sequence(s.state.project_selection[0]).unwrap().multicam.is_some());
+    let last = s
+        .events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            crate::Event::Toast { message, error } => Some((message, *error)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(last.1 && last.0.contains("missing-test-model"), "{last:?}");
+    assert_eq!(&*job.progress.status.lock().unwrap(), last.0);
 }
 
 #[test]
@@ -251,11 +306,7 @@ fn audio_multicam_completion_preserves_the_next_commands_selection() {
     let before = s.project.clone();
     on_items(&mut s, "clip.createMulticam", &items[..2], json!({"method":"audio","wait":false})).unwrap();
     s.state.project_selection = vec![items[2]];
-    let start = std::time::Instant::now();
-    while !s.multicam_sync.as_ref().unwrap().answer_ready() {
-        assert!(start.elapsed().as_secs() < 90);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_for_sync_answer(&s);
     // The implicit target is the recorder, even when this command collects a ready sync.
     s.execute("project.delete", json!({})).unwrap();
     assert!(s.project.item(items[2]).is_none());
