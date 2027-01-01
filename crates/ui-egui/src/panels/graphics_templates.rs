@@ -146,6 +146,12 @@ pub struct GfxTemplatesState {
     pub animation_builder_keys: Vec<AnimationBuilderKey>,
     /// Keyframe builder: finished tracks included in the next saved preset.
     pub animation_builder_tracks: Vec<AnimationBuilderTrack>,
+    /// Keyframe builder for clip effects: target effect index (empty = first maskable effect).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub animation_builder_effect: String,
+    /// Mask animation section of a clip's Properties: selected mask keyframe preset.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub animation_mask_preset: String,
 }
 
 impl Default for GfxTemplatesState {
@@ -176,6 +182,8 @@ impl Default for GfxTemplatesState {
                 AnimationBuilderKey { time: 1.0, value: AnimationBuilderValue::Float { value: 100.0 }, easing: None },
             ],
             animation_builder_tracks: Vec::new(),
+            animation_builder_effect: String::new(),
+            animation_mask_preset: String::new(),
         }
     }
 }

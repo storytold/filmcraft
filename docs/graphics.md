@@ -13,7 +13,8 @@ kerning and ligatures, bidi, line breaking, all drawn as vectors in linear light
 - Its **layers** are effect instances `graphic_text` / `graphic_shape` in the clip's effect list,
   in paint order (first = back). They are hidden from the Effects panel. Because they are effect
   instances they save with the project, take keyframes on every animatable property (Source Text
-  keyframes hold), appear in Effect Controls and copy with the clip. The Essential Graphics
+  keyframes hold by default; a Source Text track or key with a non-Hold curve interpolates the
+  text character by character), appear in Effect Controls and copy with the clip. The Essential Graphics
   panel's number and point properties (Tracking, Leading, Font Size, Position, Opacity…) carry
   the same stopwatch as Effect Controls (`graphics.prop.<id>.stopwatch`, #2358): once a property
   animates, changing it in the panel adds or updates a keyframe at the playhead. Standard effects on a graphic
@@ -418,8 +419,8 @@ characters in chunks when the text is longer than the animation has frames.
 | Command | Params |
 |---|---|
 | `graphics.animation.list` | (query) returns `[{id, name, description, placement, durationSeconds, delaySeconds, needsDirection, textOnly, defaultDirection, defaultEasing, custom, basedOn, keyframed, parameters, tracks}]`; `tracks` holds the saved keyframe tracks (empty for based presets) so a preset can be loaded, edited and saved back |
-| `graphics.animation.apply` | `clip`, `layer`, `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, preset, name, custom, basedOn, keyframed, placement, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}` |
-| `graphics.animation.clear` | `clip`, `layer`: clears every animated parameter of the layer, keeping its value at the playhead, in one undo step; returns `{clip, layer, cleared}` |
+| `graphics.animation.apply` | `clip`, `layer` or `effect` (an effect index or id on the clip, e.g. `opacity`), `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, effect, preset, name, custom, basedOn, keyframed, placement, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}`. Built-in/based presets still need a graphic text or shape layer; a clip video effect accepts keyframe presets whose tracks are all `mask.<n>.path` and animates the masks of that effect |
+| `graphics.animation.clear` | `clip`, `layer` or `effect`: clears every animated parameter and mask of a graphic layer, or the masks of a clip effect (its own effect parameters keep their keys), keeping values at the playhead, in one undo step; returns `{clip, layer, effect, cleared}` |
 | `graphics.animation.savePreset` | either `name`, `preset` (built-in id or name), `duration`, `delay`, `direction`, `easing`, or `name`, `tracks` (see below), `duration`, `delay`, `placement` (`start`/`end`), `easing`: saves a named custom preset in the data directory's `text-animation-presets.json` and returns `{preset, saved}`; saving an existing name (case-insensitive) replaces that preset and keeps its id |
 | `graphics.animation.deletePreset` | `name`, `preset` or `id`: removes a custom preset and returns `{name, deleted}` |
 
@@ -440,7 +441,8 @@ animatable text or shape layer parameters (`text`, `opacity`, `scale`, `rotation
 `anchor`, `blur`, `reveal`, `shadow_*`, `gradient_*`, `tracking`, `glyph_anim`, `glyph_progress`,
 `underline`, `fill_kind`, `size`, `points`, …; text `size` is the font size, shape `size` is a point, shape
 `points` are the Path vertices; `mask.<n>.path` addresses mask `n` (0-based) of the target layer
-effect and is refused with the mask named when that layer has no such mask). Curve values interpolate point by point when both keys have the same
+effect or, with `effect`, of a clip video effect such as Opacity; it is refused with the mask named
+when that effect has no such mask). Curve values interpolate point by point when both keys have the same
 number of points (morphing shape Path Points); keys with different point counts hold the earlier curve.
 Each track has an optional `easing` (`linear`, `easeIn`, `easeOut`,
 `easeInOut`) applied to its keys; a preset-level `easing` is the fallback, and an explicit
@@ -449,9 +451,15 @@ application. A keyframe can carry its own `easing` (`linear`, `easeIn`, `easeOut
 `hold`) for the segment leaving it; the last keyframe's curve has no effect. When a track has at
 least one key curve, every segment uses its key's curve or falls back to the track curve, so
 different keys can ease differently or hold; without key curves the track's whole-track curve
-keeps its original behaviour (first key eases the start, last key eases the end). Source Text,
-boolean and choice tracks are hold-only: every key keeps its value until the next key, their curves
-are ignored and dropped, and an `easing` on `apply` does not change them. Applying a keyframe
+keeps its original behaviour (first key eases the start, last key eases the end). Boolean and
+choice tracks are hold-only: every key keeps its value until the next key, their curves are ignored
+and dropped, and an `easing` on `apply` does not change them. Source Text tracks hold by default
+(older presets with no track or key curve keep holding); when the track or a key carries an
+explicit curve, or `apply` passes an `easing`, the parameter stores optional
+`textInterpolation: "characters"` and each non-Hold segment changes the text character by
+character: appended/removed characters from the common prefix, or the differing suffix replaced
+left to right, with the segment's easing. Hold keys still hold, and `clear` resets the parameter
+to Hold. Applying a keyframe
 preset with another `duration` scales the key times proportionally, and a clip shorter than the
 animation compresses them to fit; a `delay` shifts the whole animation, and `placement` puts it at
 the clip start or end. A keyframe preset never modifies layer style flags (fill, gradient, stroke,
@@ -468,15 +476,25 @@ placement, delay and name into the builder so editing and saving updates that sa
 id), and **Delete Preset** removes the selected custom preset. The **Keyframe Builder** section
 under Text Animation builds keyframe presets: choose a parameter, its track curve and placement
 (`start`/`end`), set the preset duration (`0` = end of the last keyframe), add/edit/remove keys
-(time, value and optional curve fields for the parameter's type; Source Text uses a text field,
-boolean parameters an On/Off select and choice parameters an option select, all hold-only with no
-curve field; curve parameters such as shape **Path Points** show one X/Y pair per control point
+(time, value and optional curve fields for the parameter's type; Source Text uses a text field
+and shows curve fields where a non-Hold curve interpolates characters, boolean parameters an
+On/Off select and choice parameters an option select, both hold-only with no curve field; curve
+parameters such as shape **Path Points** show one X/Y pair per control point
 with **Remove** (disabled below 3 points) and **Add Point** (up to 64 points) buttons; mask path
 parameters (`mask.<n>.path`, labelled **Mask n Path**) show a **Closed** checkbox, one X/Y pair
 per vertex with **Remove** and **Add Vertex** buttons (tangents loaded from a preset are kept when
 editing points, but the builder does not edit tangent handles)), add the track, repeat for
 further tracks (each stored track has **Edit Track** and **Remove** buttons), type a preset name
-above and click **Save Keyframe Preset**. Preset names are 1–100 characters, at most
+above and click **Save Keyframe Preset**. In the Properties inspector of a video clip, the
+**Mask Animation** section (`graphics.section.MaskAnimation`) chooses a maskable effect
+(**Effect**, `graphics.animation.builder.effect`), lists the custom keyframe presets made only of
+mask path tracks (**Preset**, `properties.maskAnimation.preset`), edits duration/delay/easing
+(`properties.maskAnimation.duration|delay|easing`), applies or clears
+(`properties.maskAnimation.apply|clear`), or loads the selected preset into the same keyframe
+builder (which then offers only that effect's `Mask n Path` parameters; when the effect has no
+mask yet it shows a hint instead). Applying a mask preset to a clip effect animates its masks and
+leaves the effect's own parameters untouched; graphic layers keep their Text/Layer Animation
+section for built-in and layer-parameter presets. Preset names are 1–100 characters, at most
 100 presets are stored, persisted in `text-animation-presets.json` (format
 `filmcraft.text-animation-presets` version 1, optional `base` or `tracks`/`placement` fields);
 the custom preset's id is `custom-<slug>` (with `-2`, `-3`… on collision); an unreadable or
@@ -484,12 +502,14 @@ corrupt preset file is ignored and reported rather than blocking startup.
 
 Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear|presetName|savePreset|deletePreset`;
 keyframe builder: `graphics.section.TextAnimationBuilder`,
-`graphics.animation.builder.parameter|easing|placement|duration|addKey|addTrack|editTrack.<i>|removeTrack.<i>|keyTime.<i>|keyValue.<i>[.x|.y|.r|.g|.b|.a]|keyCurve.<i>|removeKey.<i>|loadPreset|savePreset`;
+`graphics.animation.builder.parameter|easing|placement|duration|addKey|addTrack|editTrack.<i>|removeTrack.<i>|keyTime.<i>|keyValue.<i>[.x|.y|.r|.g|.b|.a]|keyCurve.<i>|removeKey.<i>|loadPreset|savePreset` and
+`graphics.animation.builder.effect`; clip mask animation: `graphics.section.MaskAnimation`,
+`properties.maskAnimation.preset|duration|delay|easing|apply|clear`;
 curve keys add `graphics.animation.builder.keyValue.<i>.point.<j>.x|.y`, `.point.<j>.remove` and
 `.addPoint`; mask path keys add `.closed`, `.vertex.<j>.x|.y|.remove` and `.addVertex`.
 `keyValue.<i>` is a text field for Source Text, an On/Off select for boolean parameters and an
 option select for choice parameters. The custom UI state is
-`gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name|animation_builder_parameter|animation_builder_easing|animation_builder_placement|animation_builder_duration|animation_builder_keys|animation_builder_tracks`.
+`gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name|animation_builder_parameter|animation_builder_easing|animation_builder_placement|animation_builder_duration|animation_builder_keys|animation_builder_tracks|animation_builder_effect|animation_mask_preset`.
 
 ## Graphic styles and linked palettes
 
@@ -512,8 +532,9 @@ media layers inside graphics. Presets can be saved and updated on a placed graph
 Properties, but there is no preset-delete control or template-wide preset editor for all future
 placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animation
 presets apply keyframes on the layer parameters (per-glyph presets animate Glyph Progress); there
-is no separate animation track, the keyframe builder animates existing layer parameters (shape
-Path Points and layer mask paths are supported; clip-effect masks such as clip Opacity masks are
-not addressed by the builder, mask tangent handles are preserved but not edited in the builder,
-and Source Text text keys remain hold-only), and per-glyph opacity or colour animation beyond
-Source Text and character styles is not implemented yet.
+is no separate animation track, the keyframe builder animates existing layer parameters and
+mask paths (shape Path Points, graphic-layer masks and, in a video clip's Properties, masks of
+clip video effects such as Opacity; clip effects accept mask path tracks only, mask tangent handles
+are preserved but not edited in the builder, and Source Text character interpolation switches
+strings character by character rather than morphing glyph outlines), and per-glyph opacity or
+colour animation beyond Source Text and character styles is not implemented yet.

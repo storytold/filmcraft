@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use filmcraft_geom::Vec2;
-use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER};
-use filmcraft_project::keyframe::{Interpolation, Keyframe, Param, ParamValue};
+use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER, layer_indices};
+use filmcraft_project::keyframe::{Interpolation, Keyframe, Param, ParamValue, TextInterpolation};
 use filmcraft_project::{EffectInstance, ItemKind, MaskPath, MaskVertex, ParamDef, ParamKind, TrackItem, find_effect};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, str_p};
+use crate::commands::{CommandSpec, NamedKeys, always, bad, str_p};
 use crate::graphics::{layer_effect_index, target_clip};
 use crate::{EngineError, Result, Session};
 
@@ -656,7 +656,11 @@ fn param_value_kind(def: &ParamDef) -> Option<AnimationValueKind> {
 }
 
 fn is_hold_only(def: &ParamDef) -> bool {
-    matches!(def.kind, ParamKind::Bool | ParamKind::Choice(_) | ParamKind::Text)
+    matches!(def.kind, ParamKind::Bool | ParamKind::Choice(_))
+}
+
+fn is_text_param(def: &ParamDef) -> bool {
+    def.kind == ParamKind::Text
 }
 
 fn layer_param_defs(id: &str) -> Vec<&'static ParamDef> {
@@ -1264,6 +1268,7 @@ struct BuiltProperty {
     id: String,
     base: ParamValue,
     keys: Vec<Keyframe>,
+    text_interpolation: TextInterpolation,
 }
 
 struct BuildTiming {
@@ -1287,7 +1292,7 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
             ease_keys(&mut keys, easing);
         }
         if !keys.is_empty() {
-            out.push(BuiltProperty { id: id.to_string(), base, keys });
+            out.push(BuiltProperty { id: id.to_string(), base, keys, text_interpolation: TextInterpolation::Hold });
         }
     };
     match preset.id {
@@ -1600,9 +1605,56 @@ fn delete_preset(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-fn has_graphic(s: &Session) -> std::result::Result<(), String> {
+fn has_animation_clip(s: &Session) -> std::result::Result<(), String> {
     crate::commands::has_seq(s)?;
-    target_clip(s, &Value::Null).map(|_| ()).ok_or_else(|| "select a graphic clip".into())
+    let seq = s.active_sequence().ok_or_else(|| "no sequence".to_string())?;
+    if s.state.selection.iter().any(|c| seq.find_item(*c).is_some()) || target_clip(s, &Value::Null).is_some() { Ok(()) } else { Err("select a clip".into()) }
+}
+
+/// The clip an animation addresses: `clip`, else the selection, else the graphic under the playhead.
+fn animation_clip(s: &Session, p: &Value, cmd: &str) -> Result<filmcraft_project::ClipId> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    if let Some(id) = p.get("clip").and_then(Value::as_u64) {
+        let clip = filmcraft_project::ClipId(id);
+        return seq.find_item(clip).map(|_| clip).ok_or_else(|| bad(cmd, format!("clip {id} is not in the active sequence")));
+    }
+    if let Some(&clip) = s.state.selection.iter().find(|c| seq.find_item(**c).is_some()) {
+        return Ok(clip);
+    }
+    target_clip(s, p).ok_or_else(|| bad(cmd, "no clip selected or named (`clip`)"))
+}
+
+/// Resolve the effect an animation writes to: an explicit `effect` (index or id, on any video
+/// effect that takes masks) or, without it, a graphic layer selected by `layer` / name / frontmost.
+/// Returns the effect index and the graphic layer index when the target is a graphic layer.
+fn animation_target(s: &Session, p: &Value, cmd: &str) -> Result<(filmcraft_project::ClipId, usize, Option<usize>)> {
+    let has_effect = p.get("effect").is_some_and(|v| !v.is_null());
+    let clip = if has_effect { animation_clip(s, p, cmd)? } else { target_clip(s, p).ok_or_else(|| bad(cmd, "no graphic clip"))? };
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = seq.find_item(clip).ok_or_else(|| bad(cmd, "no such clip"))?;
+    let (eidx, layer) = if has_effect {
+        if p.get("layer").is_some_and(|v| !v.is_null()) {
+            return Err(bad(cmd, "use either `layer` or `effect`, not both"));
+        }
+        let v = &p["effect"];
+        let eidx = match v {
+            Value::Number(_) => v.as_u64().map(|n| n as usize).filter(|i| *i < it.effects.len()),
+            Value::String(id) => it.effects.iter().position(|e| &e.effect == id),
+            _ => None,
+        }
+        .ok_or_else(|| bad(cmd, format!("no such effect on clip: {v}")))?;
+        let e = &it.effects[eidx];
+        let def = e.def().ok_or_else(|| bad(cmd, "the effect has no definition"))?;
+        if def.kind != filmcraft_project::EffectKind::Video || e.effect == "motion" {
+            return Err(bad(cmd, format!("effect `{}` does not take masks", e.effect)));
+        }
+        let layer = layer_indices(&it.effects).iter().position(|&i| i == eidx);
+        (eidx, layer)
+    } else {
+        let (layer, eidx) = layer_effect_index(s, clip, p)?;
+        (eidx, Some(layer))
+    };
+    Ok((clip, eidx, layer))
 }
 
 fn key_time_tick(time: f64, start: Tick, duration_tick: Tick, preset_duration: f64) -> Tick {
@@ -1715,7 +1767,9 @@ fn build_keyframed(
                 None => fallback_easing,
             },
         };
-        if param_def.is_some_and(is_hold_only) {
+        let text_characters = param_def.is_some_and(is_text_param)
+            && (override_easing.is_some() || track.easing.is_some() || entries.iter().any(|(_, key, _)| key.easing.is_some()));
+        if param_def.is_some_and(is_hold_only) || (param_def.is_some_and(is_text_param) && !text_characters) {
             for key in &mut keys {
                 key.interp = Interpolation::Hold;
             }
@@ -1734,15 +1788,19 @@ fn build_keyframed(
         } else {
             ease_keys(&mut keys, easing);
         }
-        out.push(BuiltProperty { id: track.parameter.clone(), base, keys });
+        out.push(BuiltProperty {
+            id: track.parameter.clone(),
+            base,
+            keys,
+            text_interpolation: if text_characters { TextInterpolation::Characters } else { TextInterpolation::Hold },
+        });
     }
     Ok(out)
 }
 
 fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "graphics.animation.apply";
-    let clip = target_clip(s, p).ok_or_else(|| bad(cmd, "no graphic clip"))?;
-    let (layer, eidx) = layer_effect_index(s, clip, p)?;
+    let (clip, eidx, layer) = animation_target(s, p, cmd)?;
     let key = str_p(p, "preset").or_else(|| str_p(p, "animation")).ok_or_else(|| bad(cmd, "need `preset`"))?;
     let (base, custom) = match find_preset(key) {
         Some(preset) => (Some(preset), None),
@@ -1760,11 +1818,23 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let keyframed = custom.as_ref().is_some_and(|preset| !preset.tracks.is_empty());
     let base_id = base.map(|preset| preset.id);
+    if layer.is_none() && base.is_some() {
+        return Err(bad(cmd, "built-in animations apply to graphic text and shape layers; clip effects animate masks through keyframe presets"));
+    }
+    if layer.is_none()
+        && let Some(custom) = &custom
+    {
+        for track in &custom.tracks {
+            if mask_path_index(&track.parameter).is_none() {
+                return Err(bad(cmd, format!("clip effect animation only supports mask paths (`mask.<n>.path`); `{}` is not one", track.parameter)));
+            }
+        }
+    }
     let rate = frame_rate(s);
     let (clip_start, clip_len, frame, e) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         let (_, it) = seq.find_item(clip).ok_or_else(|| bad(cmd, "no such clip"))?;
-        let e = it.effects.get(eidx).ok_or_else(|| bad(cmd, "no such layer"))?;
+        let e = it.effects.get(eidx).ok_or_else(|| bad(cmd, "no such effect"))?;
         if let Some(base) = base
             && base.text_only
             && e.effect != TEXT_LAYER
@@ -1901,6 +1971,7 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
             let param = param_mut(e, &property.id).ok_or_else(|| bad(cmd, format!("the layer has no `{}` property", property.id)))?;
             param.value = property.base.clone();
             param.keyframes = property.keys.clone();
+            param.text_interpolation = property.text_interpolation;
             counts.insert(property.id.clone(), json!(property.keys.len()));
             total += 1;
         }
@@ -1911,7 +1982,7 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     let result_preset = custom.as_ref().map_or(base_id.unwrap_or_default(), |custom| custom.id.as_str());
     let result_name = custom.as_ref().map_or(base.map_or("", |preset| preset.name), |custom| custom.name.as_str());
     Ok(json!({
-        "clip": clip.0, "layer": layer, "preset": result_preset, "name": result_name,
+        "clip": clip.0, "layer": layer, "effect": eidx, "preset": result_preset, "name": result_name,
         "custom": custom.is_some(), "basedOn": base.filter(|_| custom.is_some()).map(|preset| preset.id),
         "keyframed": keyframed, "placement": placement.name(),
         "start": start.0, "end": (start + duration_tick).0, "durationSeconds": duration_seconds,
@@ -1923,18 +1994,22 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn clear_animation(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "graphics.animation.clear";
-    let clip = target_clip(s, p).ok_or_else(|| bad(cmd, "no graphic clip"))?;
-    let (layer, eidx) = layer_effect_index(s, clip, p)?;
+    let (clip, eidx, layer) = animation_target(s, p, cmd)?;
     let playhead = s.playhead();
     let mut cleared = 0usize;
-    s.edit_sequence("Clear Text Animation", |q, _, _| {
+    s.edit_sequence("Clear Animation", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let at = it.effect_time_at(playhead.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
-        let e = it.effects.get_mut(eidx).ok_or_else(|| bad(cmd, "no such layer"))?;
-        for param in e.params.values_mut() {
-            if param.is_animated() {
-                param.toggle_animation(at);
-                cleared += 1;
+        let e = it.effects.get_mut(eidx).ok_or_else(|| bad(cmd, "no such effect"))?;
+        // A graphic layer's Clear Animation clears its parameters and masks; a clip effect's
+        // animation builder only owns its mask paths, so its own effect parameters keep their keys.
+        if layer.is_some() {
+            for param in e.params.values_mut() {
+                if param.is_animated() {
+                    param.toggle_animation(at);
+                    param.text_interpolation = TextInterpolation::Hold;
+                    cleared += 1;
+                }
             }
         }
         for mask in &mut e.masks {
@@ -1947,7 +2022,7 @@ fn clear_animation(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"clip": clip.0, "layer": layer, "cleared": cleared}))
+    Ok(json!({"clip": clip.0, "layer": layer, "effect": eidx, "cleared": cleared}))
 }
 
 fn spec(
@@ -1957,7 +2032,7 @@ fn spec(
     enabled: fn(&Session) -> std::result::Result<(), String>,
     run: fn(&mut Session, &Value) -> Result<Value>,
 ) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled, run, journal: true, named: NamedKeys::CLIP }
 }
 
 fn query(id: &'static str, label: &'static str, params: &'static str, run: fn(&mut Session, &Value) -> Result<Value>) -> CommandSpec {
@@ -1970,11 +2045,11 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "graphics.animation.apply",
             "Apply Text Animation",
-            r#"{"clip":id?,"layer":n|name?,"preset":id|name,"duration":seconds?,"delay":seconds?,"direction":"left|right|top|bottom"?,"easing":"linear|easeIn|easeOut|easeInOut"?}"#,
-            has_graphic,
+            r#"{"clip":id?,"layer":n|name?,"effect":index|id?,"preset":id|name,"duration":seconds?,"delay":seconds?,"direction":"left|right|top|bottom"?,"easing":"linear|easeIn|easeOut|easeInOut"?}"#,
+            has_animation_clip,
             apply_animation,
         ),
-        spec("graphics.animation.clear", "Clear Text Animation", r#"{"clip":id?,"layer":n|name?}"#, has_graphic, clear_animation),
+        spec("graphics.animation.clear", "Clear Text Animation", r#"{"clip":id?,"layer":n|name?,"effect":index|id?}"#, has_animation_clip, clear_animation),
         spec(
             "graphics.animation.savePreset",
             "Save Text Animation Preset",
@@ -2388,18 +2463,21 @@ mod tests {
         assert_eq!(saved["preset"]["parameters"], json!(["text", "glyph_anim", "underline"]));
         assert_eq!(saved["preset"]["tracks"][0]["keys"][1]["value"], json!("Hel"));
         assert_eq!(saved["preset"]["tracks"][1]["keys"][1]["value"], json!("Cascade"), "option names are canonical");
-        assert!(saved["preset"]["tracks"][0]["keys"][0].get("easing").is_none(), "hold-only keys drop curves");
-        assert!(saved["preset"]["tracks"][0].get("easing").is_none(), "hold-only tracks drop the track curve");
+        assert_eq!(saved["preset"]["tracks"][0]["keys"][0]["easing"], json!("easeIn"), "Source Text keeps its character curves");
+        assert_eq!(saved["preset"]["tracks"][0]["easing"], json!("easeInOut"), "Source Text keeps the track curve");
+        assert!(saved["preset"]["tracks"][1]["keys"][0].get("easing").is_none(), "hold-only keys drop curves");
+        assert!(saved["preset"]["tracks"][1].get("easing").is_none(), "hold-only tracks drop the track curve");
         let id = saved["preset"]["id"].as_str().unwrap().to_string();
         s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Reveal And Style"})).unwrap();
         let e = layer(&s, clip, 0);
         let text = &e.params["text"];
         assert_eq!(text.keyframes.len(), 3);
-        assert!(text.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert_eq!(text.text_interpolation, TextInterpolation::Characters);
+        assert!(text.keyframes.iter().any(|k| k.interp != Interpolation::Hold), "Source Text interpolates characters");
         assert_eq!(text.value_at(text.keyframes[0].time), ParamValue::Text(String::new()));
         assert_eq!(text.value_at(text.keyframes[1].time), ParamValue::Text("Hel".into()));
         let between = Tick((text.keyframes[0].time.0 + text.keyframes[1].time.0) / 2);
-        assert_eq!(text.value_at(between), ParamValue::Text(String::new()), "Source Text holds between keys");
+        assert!(matches!(text.value_at(between), ParamValue::Text(t) if !t.is_empty() && t != "Hel"), "Source Text reveals characters between keys");
         let glyph = &e.params["glyph_anim"];
         assert_eq!(glyph.keyframes.len(), 2);
         assert!(glyph.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
@@ -2413,9 +2491,35 @@ mod tests {
 
         s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": id, "easing": "linear"})).unwrap();
         let e = layer(&s, clip, 0);
-        assert!(e.params["text"].keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        assert!(e.params["text"].keyframes.iter().all(|k| k.interp == Interpolation::Linear));
+        assert_eq!(e.params["text"].text_interpolation, TextInterpolation::Characters);
         assert!(e.params["glyph_anim"].keyframes.iter().all(|k| k.interp == Interpolation::Hold));
         assert!(e.params["underline"].keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+    }
+
+    #[test]
+    fn old_source_text_keyframe_presets_still_hold_between_keys() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-old-hold");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Hello");
+        let old = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Old Hold Text", "tracks": [{"parameter": "text", "keys": [
+                    {"time": 0.0, "value": ""},
+                    {"time": 1.0, "value": "Hello"}
+                ]}]}),
+            )
+            .unwrap();
+        assert!(old["preset"]["tracks"][0].get("easing").is_none());
+        s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Old Hold Text"})).unwrap();
+        let e = layer(&s, clip, 0);
+        let text = &e.params["text"];
+        assert_eq!(text.text_interpolation, TextInterpolation::Hold);
+        assert!(text.keyframes.iter().all(|k| k.interp == Interpolation::Hold));
+        let between = Tick((text.keyframes[0].time.0 + text.keyframes[1].time.0) / 2);
+        assert_eq!(text.value_at(between), ParamValue::Text(String::new()), "old Source Text presets still hold");
     }
 
     #[test]
@@ -2890,5 +2994,98 @@ mod tests {
             assert!(s.execute("graphics.animation.savePreset", json!({"name": "Bad Mask", "tracks": [track]})).is_err());
         }
         assert_eq!(s.animation_presets.all().len(), before);
+    }
+
+    #[test]
+    fn mask_path_tracks_animate_a_clip_effect_mask() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-clip-mask");
+        s.animation_presets.set_dir(dir.path());
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let added =
+            s.execute("masks.add", json!({"clip": clip.0, "effect": "opacity", "shape": "rectangle", "center": [200, 200], "size": [100, 80]})).unwrap();
+        assert_eq!(added["mask"], json!(0));
+        let opacity_idx = {
+            let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+            it.effects.iter().position(|e| e.effect == "opacity").unwrap()
+        };
+        let path = |x: f64| {
+            json!({"closed": true, "vertices": [
+                {"p": [x, 100.0], "in": [-10.0, 0.0], "out": [10.0, 0.0]},
+                {"p": [x + 200.0, 100.0]},
+                {"p": [x + 100.0, 300.0]}
+            ]})
+        };
+        let saved = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Clip Mask Slide", "tracks": [{"parameter": "mask.0.path", "easing": "linear", "keys": [
+                    {"time": 0.0, "value": path(0.0)},
+                    {"time": 0.5, "value": path(100.0)}
+                ]}]}),
+            )
+            .unwrap();
+        assert_eq!(saved["preset"]["textOnly"], json!(false));
+        // The clip's opacity effect keeps its own parameter keyframe when only its masks are animated.
+        let (start, duration) = {
+            let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+            (it.start, it.duration)
+        };
+        let mid = start + Tick(duration.0 / 2);
+        s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": "opacity", "param": "opacity", "time": mid.0})).unwrap();
+        let applied =
+            s.execute("graphics.animation.apply", json!({"clip": clip.0, "effect": "opacity", "preset": "Clip Mask Slide", "duration": 0.25})).unwrap();
+        assert_eq!(applied["effect"], json!(opacity_idx));
+        assert!(applied["layer"].is_null());
+        assert_eq!(applied["properties"]["mask.0.path"], json!(2));
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let effect = &item.effects[opacity_idx];
+        let mask = effect.masks[0].clone();
+        assert_eq!(mask.path.keyframes.len(), 2);
+        assert!(mask.path.keyframes.iter().all(|key| key.interp == Interpolation::Linear));
+        let span = mask.path.keyframes[1].time - mask.path.keyframes[0].time;
+        let sample = mask.path.keyframes[0].time + Tick(span.0 / 2);
+        let ParamValue::Path(shape) = mask.path.value_at(sample) else { panic!("mask path at midpoint") };
+        assert!((shape.vertices[0].p.x - 50.0).abs() < 1e-3, "{shape:?}");
+        assert!(!effect.params["opacity"].keyframes.is_empty(), "the effect's own keyframe stays");
+        // Clear Animation on a clip effect clears its masks and leaves its effect parameter keys alone.
+        let cleared = s.execute("graphics.animation.clear", json!({"clip": clip.0, "effect": "opacity"})).unwrap();
+        assert_eq!(cleared["cleared"], json!(1));
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        assert!(item.effects[opacity_idx].masks[0].path.keyframes.is_empty());
+        assert!(!item.effects[opacity_idx].params["opacity"].keyframes.is_empty(), "clear keeps the effect's own animation");
+
+        // A missing target mask is named.
+        let second = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Second Mask", "tracks": [{"parameter": "mask.1.path", "keys": [
+                    {"time": 0.0, "value": path(0.0)},
+                    {"time": 0.5, "value": path(50.0)}
+                ]}]}),
+            )
+            .unwrap();
+        assert_eq!(second["preset"]["parameters"], json!(["mask.1.path"]));
+        let missing = s.execute("graphics.animation.apply", json!({"clip": clip.0, "effect": "opacity", "preset": "Second Mask"})).unwrap_err();
+        assert!(missing.to_string().contains("mask 2"), "{missing}");
+        // Clip effects animate masks only, and built-in animations still need a graphic layer.
+        let keys = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Clip Opacity Keys", "tracks": [{"parameter": "opacity", "keys": [
+                    {"time": 0.0, "value": 100.0},
+                    {"time": 0.5, "value": 0.0}
+                ]}]}),
+            )
+            .unwrap();
+        assert_eq!(keys["preset"]["parameters"], json!(["opacity"]));
+        let not_mask = s.execute("graphics.animation.apply", json!({"clip": clip.0, "effect": "opacity", "preset": "Clip Opacity Keys"})).unwrap_err();
+        assert!(not_mask.to_string().contains("mask paths"), "{not_mask}");
+        let builtin = s.execute("graphics.animation.apply", json!({"clip": clip.0, "effect": "opacity", "preset": "fade-in"})).unwrap_err();
+        assert!(builtin.to_string().contains("graphic text and shape layers"), "{builtin}");
+        let motion = s.execute("graphics.animation.apply", json!({"clip": clip.0, "effect": "motion", "preset": "Clip Mask Slide"})).unwrap_err();
+        assert!(motion.to_string().contains("does not take masks"), "{motion}");
+        let unknown = s.execute("graphics.animation.apply", json!({"clip": clip.0, "effect": "missing_fx", "preset": "Clip Mask Slide"})).unwrap_err();
+        assert!(unknown.to_string().contains("no such effect"), "{unknown}");
     }
 }

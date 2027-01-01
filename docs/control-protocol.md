@@ -208,10 +208,16 @@ edits its name, background or duration in one undo step;
 `composition.insert {item, sequence?, track?, time?, seconds?, duration?, sourceIn?, insert?}`
 places it into a sequence as a nested clip (sharing one document across occurrences, trim/speed
 with normal clip controls); `composition.delete {item}` removes the item and every clip that
-references it in one undo step. `compositing.status` reports `composition`, `duration`,
+references it in one undo step. `composition.flatten {item?, composition?, path?}` renders a
+standalone composition (background, own tracks, layers and audio) to a ProRes QuickTime file
+(ProRes 4444 with straight alpha when the background is transparent, otherwise 422 HQ) and turns
+the composition item into a file media item in place, keeping its id, bin, name and every
+occurrence's clip id, trim and effects; `path` defaults to `<project dir>/<name> Flattened.mov`
+(unique name, system temp folder when the project is unsaved) and the command returns `{item,
+path, format, profile, alpha, width, height, duration, frames, bytes, occurrences, unlinked}` in
+one undo step (the file stays on disk). `compositing.status` reports `composition`, `duration`,
 `seconds`, `background` and `linked` (`{path, stamp, paths}` or `null`) for composition targets.
-Deleting a composition's document with `compositing.remove` turns the item into a plain sequence;
-flattening to rendered media is not implemented (export the sequence instead).
+Deleting a composition's document with `compositing.remove` turns the item into a plain sequence.
 `composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
 project as a linked composition item (active comp normalized, external file kept as source of
 truth; `comp` picks another composition id, and source active/open ids and comp list are kept);

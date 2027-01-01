@@ -74,11 +74,16 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
         })
         .collect::<Result<_, serde_json::Error>>()?;
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
+    let text_interpolation: Vec<&String> =
+        effect.params.iter().filter(|(_, p)| p.text_interpolation != film::keyframe::TextInterpolation::Hold).map(|(name, _)| name).collect();
+    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis, "text_interpolation": text_interpolation});
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
 fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, serde_json::Error> {
+    let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let characters: Vec<&str> =
+        ext.get("text_interpolation").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
     let params: std::collections::BTreeMap<String, film::Param> = effect
         .params
         .iter()
@@ -96,10 +101,11 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
                     })
                 })
                 .collect::<Result<Vec<_>, serde_json::Error>>()?;
-            Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes }))
+            let text_interpolation =
+                if characters.contains(&name.as_str()) { film::keyframe::TextInterpolation::Characters } else { film::keyframe::TextInterpolation::Hold };
+            Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes, text_interpolation }))
         })
         .collect::<Result<_, serde_json::Error>>()?;
-    let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
     Ok(film::EffectInstance {
         effect: effect.effect.clone(),
         enabled: effect.enabled,
@@ -1917,6 +1923,9 @@ mod tests {
         key.out_influence = 0.6;
         param.keyframes.push(key);
         effect.params.insert("curve".into(), param);
+        let mut text = film::Param::new(film::ParamValue::Text("Hello".into()));
+        text.text_interpolation = film::keyframe::TextInterpolation::Characters;
+        effect.params.insert("text".into(), text);
         let neutral = to_effect(&effect).unwrap();
         assert_eq!(from_effect(&neutral).unwrap(), effect);
     }

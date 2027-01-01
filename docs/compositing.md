@@ -81,8 +81,18 @@ like a clip document.
   restores it. `composition.delete {item}` deletes the project item and, in the same undo step,
   every clip in every sequence that references it (undo restores both); `project.delete` has the
   same effect. Deleting one occurrence on a timeline leaves the composition item and its other
-  occurrences untouched. Flattening a composition to rendered media in place is not implemented
-  yet: export the composition sequence (or export a frame) to bake it, then replace the clips.
+  occurrences untouched. `composition.flatten {item?, composition?, path?}` renders the composition
+  (canvas background, its own tracks, document layers and audio, at the sequence size, frame rate
+  and full duration) to a ProRes QuickTime file and turns the composition item into a file media
+  item in place (same item id, bin and name; undo restores the composition sequence and drops the
+  media item). Existing nested clips keep their ids, trims, speed and effects and now play the
+  rendered media. Transparent backgrounds (`background` alpha < 255) use ProRes 4444 with straight
+  alpha; opaque ones use ProRes 422 HQ. `path` defaults to `<project folder>/<name> Flattened.mov`
+  (numbered when occupied, the system temp folder when the project is unsaved). A composition's
+  own clips stay in the project bin; a linked `.ecproj` composition is detached from its file
+  (`unlinked: true`; the external file is left on disk). The command is synchronous (no background
+  job/progress) and flattening accepts standalone composition items only; clip-attached documents
+  still use `compositing.remove`/export.
 - **Persistence and interchange:** project files (`file.save`/`saveAs`, autosave, project folders)
   keep `Sequence::composition` as an optional field and project import preserves it. FCPXML, OTIO
   and EDL have no place for EffectCraft documents: their exports carry the composition item's
@@ -273,6 +283,7 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `composition.settings` | read or edit a composition's frame rate, duration, background, motion blur (`motionBlur`, `motionBlurSamples`, `shutterAngle`), work area, resolution and guides (`verticalGuides`, `horizontalGuides` or `guides`) |
 | `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
 | `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
+| `composition.flatten` | render a standalone composition to a ProRes QuickTime file (`path` optional) and turn the item into media in place (one undo step) |
 | `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
 | `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
 | `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
@@ -335,7 +346,8 @@ duration/background controls;
 The Program monitor, Tools rail, Audio Meters and general Effects panel stay out of this
 workspace; switch to another workspace for editing or audio. The viewer offers **Enable Layer
 Compositing** / **Remove compositing** for clip targets; a standalone composition item keeps its
-own document and shows **Composition duration** and **Composition background** controls. The
+own document and shows **Composition duration**, **Composition background** and **Flatten to
+Media** (`compositing.flatten`) controls. The
 keyframe strip shows the selected layer's animated properties: markers can be clicked to move the
 playhead or dragged to a new time (one `compositing.key.move` edit).
 
@@ -387,9 +399,9 @@ Current limits (stated rather than hidden):
 - FilmCraft's own clip effects/motion do not stack around the composition's output (opacity and
   blend do); put the effects inside the composition. A nested composition clip's FilmCraft
   trim/speed/motion/opacity do apply around the composition's output.
-- Flattening a composition document to rendered media in place is not implemented; delete the
-  shared item (removes all occurrences, undoable), clear the document with `compositing.remove`
-  (turns it into a plain sequence), or export the sequence to bake it.
+- `composition.flatten` bakes standalone composition items to ProRes QuickTime synchronously
+  (blocking the command/UI while it renders, with no progress dialog or format/size choices);
+  clip-attached compositing documents have no in-place flatten and must be exported or removed.
 - EffectCraft's vendored reimport/expression/Lottie layers remain unavailable (see above); a
   composition's own timeline tracks hold FilmCraft clips and audio, while its visual layers live
   in the EffectCraft document.

@@ -471,5 +471,3 @@ nothing:
   linked in this build and other systems have no backend; the switch is disabled with the reason.
 - **Automatic scene triggers by window title or on non-macOS hosts**: macOS matches the frontmost
   application; window titles and Windows/Linux active-window bindings are not available yet.
-- **Flattening a composition to rendered media** (see [compositing.md](compositing.md)); export the
-  sequence or a frame instead.

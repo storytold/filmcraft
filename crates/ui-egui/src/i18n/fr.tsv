@@ -4100,3 +4100,8 @@
 	Mask Path	Tracé du masque
 	Closed	Fermé
 	Add Vertex	Ajouter un sommet
+	Mask Animation	Animation du masque
+	Add a mask to this effect in Effect Controls to animate its path	Ajoutez un masque à cet effet dans Contrôles d’effet pour animer son tracé
+	No mask animation presets	Aucun préréglage d’animation de masque
+	Flatten to Media	Aplatir en média
+	Flattened composition to {name}	Composition aplatie dans {name}

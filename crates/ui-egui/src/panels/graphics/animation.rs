@@ -2,8 +2,8 @@
 //! Layer Animation on shape layers): built-in and user-saved animation presets (based on a built-in
 //! or made of free keyframe tracks), duration, delay, direction and easing, and the keyframe
 //! builder (including Hold keys on Source Text, boolean and choice parameters, curve lists
-//! such as a shape's Path Points, and mask paths on layer masks), all applied as editable
-//! keyframes.
+//! such as a shape's Path Points, mask paths on layer masks and, in a video clip's Properties,
+//! mask paths of clip video effects such as Opacity), all applied as editable keyframes.
 //!
 //! Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset`,
 //! `graphics.animation.duration`, `graphics.animation.delay`, `graphics.animation.direction`,
@@ -40,7 +40,7 @@ use filmcraft_engine::graphic_animations::{
     self, AnimationKeyValue, AnimationPresetEntry, AnimationValueKind, CustomAnimationKey, CustomAnimationTrack, LayerAnimationParameter, mask_path_index,
 };
 use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER};
-use filmcraft_project::{ClipId, EffectInstance, MaskPath, ParamValue};
+use filmcraft_project::{ClipId, EffectInstance, MaskPath, ParamValue, TrackItem};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -140,7 +140,7 @@ fn builder_vertices_from_mask(path: &MaskPath) -> Vec<AnimationBuilderVertex> {
 }
 
 fn is_hold_only(kind: AnimationValueKind) -> bool {
-    matches!(kind, AnimationValueKind::Text | AnimationValueKind::Bool | AnimationValueKind::Choice(_))
+    matches!(kind, AnimationValueKind::Bool | AnimationValueKind::Choice(_))
 }
 
 fn default_curve_points() -> Vec<[f64; 2]> {
@@ -471,6 +471,7 @@ fn save_builder_preset(app: &mut FilmcraftApp, draft: BuilderSave, preset_name: 
         Ok(value) => {
             if let Some(id) = value["preset"]["id"].as_str() {
                 app.ui.gfx_templates.animation_preset = id.to_string();
+                app.ui.gfx_templates.animation_mask_preset = id.to_string();
             }
             let builder = &mut app.ui.gfx_templates;
             builder.animation_preset_name.clear();
@@ -504,9 +505,8 @@ fn load_preset_into_builder(app: &mut FilmcraftApp, entry: &AnimationPresetEntry
     app.ui.status = status;
 }
 
-fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, mask_defaults: &[ParamValue]) {
+fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, params: Vec<LayerAnimationParameter>) {
     let mut parameter = app.ui.gfx_templates.animation_builder_parameter.clone();
-    let params = builder_params(&app.ui.gfx_templates.animation_builder_tracks, &parameter, mask_defaults);
     if params.is_empty() {
         return;
     }
@@ -811,5 +811,182 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     if load && let Some(entry) = current_entry.as_ref().filter(|entry| entry.keyframed) {
         load_preset_into_builder(app, entry);
     }
-    animation_builder_ui(app, ui, &mask_defaults);
+    let params = builder_params(&app.ui.gfx_templates.animation_builder_tracks, &app.ui.gfx_templates.animation_builder_parameter, &mask_defaults);
+    animation_builder_ui(app, ui, params);
+}
+
+/// Parameters of the clip-effect keyframe builder: the masks of `effect` present now, plus any
+/// higher mask index already loaded in a track so a saved preset can still be edited.
+fn clip_builder_params(tracks: &[AnimationBuilderTrack], current: &str, effect: &EffectInstance) -> Vec<LayerAnimationParameter> {
+    let defaults: Vec<ParamValue> = effect.masks.iter().map(|mask| mask.path.value.clone()).collect();
+    let highest = tracks.iter().filter_map(|track| mask_path_index(&track.parameter)).chain(mask_path_index(current)).map(|index| index + 1).max().unwrap_or(0);
+    graphic_animations::mask_path_parameters(&defaults, effect.masks.len().max(highest).max(1))
+}
+
+/// State of one frame of the clip-effect mask animation controls.
+struct ClipMaskDraft {
+    selected_effect: usize,
+    selected_preset: String,
+    duration: f64,
+    delay: f64,
+    easing: String,
+    apply: bool,
+    clear: bool,
+    load: bool,
+}
+
+fn clip_mask_presets(app: &FilmcraftApp) -> Vec<AnimationPresetEntry> {
+    graphic_animations::preset_entries(&app.session)
+        .into_iter()
+        .filter(|preset| preset.keyframed && !preset.tracks.is_empty() && preset.tracks.iter().all(|track| mask_path_index(&track.parameter).is_some()))
+        .collect()
+}
+
+fn clip_mask_preset_rows(ui: &mut egui::Ui, presets: &[AnimationPresetEntry], draft: &mut ClipMaskDraft) {
+    if presets.is_empty() {
+        Text::new(tl!("No mask animation presets")).role(TypeRole::Body).shade(Shade::Muted).show(ui);
+        return;
+    }
+    let entries: Vec<Entry<String>> =
+        presets.iter().map(|preset| Entry::new(preset.id.clone(), format!("{} · {}", preset.name, tl!("Custom"))).key(preset.id.clone())).collect();
+    select_field(ui, tl!("Preset"), &mut draft.selected_preset, &entries, "properties.maskAnimation.preset");
+    let Some(current) = entry_of(presets, &draft.selected_preset) else { return };
+    number_field(ui, tl!("Duration"), &mut draft.duration, 0.05..=60.0, "properties.maskAnimation.duration");
+    number_field(ui, tl!("Delay"), &mut draft.delay, 0.0..=60.0, "properties.maskAnimation.delay");
+    select_field(ui, tl!("Easing"), &mut draft.easing, &easing_entries(), "properties.maskAnimation.easing");
+    let names: Vec<String> = current.parameters.iter().map(|id| parameter_label(&[], id)).collect();
+    Text::new(names.join(", ")).role(TypeRole::Body).shade(Shade::Muted).show(ui);
+}
+
+fn clip_mask_action_row(ui: &mut egui::Ui, presets: &[AnimationPresetEntry], draft: &mut ClipMaskDraft) {
+    let has_preset = entry_of(presets, &draft.selected_preset).is_some();
+    let custom_preset = entry_of(presets, &draft.selected_preset).is_some_and(|preset| preset.custom);
+    Row::new().show(ui, |ui, _| {
+        draft.apply = Button::new(tl!("Apply Animation").to_string())
+            .variant(craft::theme::Variant::PRIMARY)
+            .enabled(has_preset)
+            .automation_key("properties.maskAnimation.apply")
+            .show(ui)
+            .clicked();
+        draft.clear = Button::new(tl!("Clear Animation").to_string()).automation_key("properties.maskAnimation.clear").show(ui).clicked();
+        draft.load =
+            Button::new(tl!("Load into Builder").to_string()).enabled(custom_preset).automation_key("graphics.animation.builder.loadPreset").show(ui).clicked();
+    });
+}
+
+fn apply_clip_mask_animation(app: &mut FilmcraftApp, clip: ClipId, preset: &AnimationPresetEntry, draft: &ClipMaskDraft) {
+    let mut params = json!({
+        "clip": clip.0, "effect": draft.selected_effect, "preset": draft.selected_preset,
+        "duration": draft.duration, "delay": draft.delay,
+    });
+    let keep_track_curves = preset.keyframed && preset.default_easing == draft.easing;
+    if !keep_track_curves {
+        params["easing"] = json!(draft.easing);
+    }
+    match app.session.execute("graphics.animation.apply", params) {
+        Ok(value) => {
+            let name = value["name"].as_str().map(translated).unwrap_or_else(|| draft.selected_preset.clone());
+            app.ui.status = tlf!("Applied animation {name}", name = name);
+        }
+        Err(error) => app.ui.status = error.to_string(),
+    }
+}
+
+fn run_clip_mask_actions(app: &mut FilmcraftApp, clip: ClipId, draft: &ClipMaskDraft, current: Option<&AnimationPresetEntry>) {
+    if draft.apply
+        && let Some(preset) = current
+    {
+        apply_clip_mask_animation(app, clip, preset, draft);
+    }
+    if draft.clear {
+        match app.session.execute("graphics.animation.clear", json!({"clip": clip.0, "effect": draft.selected_effect})) {
+            Ok(_) => app.ui.status = tl!("Animation cleared").to_string(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+    if draft.load
+        && let Some(preset) = current.filter(|preset| preset.custom)
+    {
+        load_preset_into_builder(app, preset);
+    }
+}
+
+/// Mask animation of a clip's video effects in the Properties inspector: choose a maskable effect
+/// (Opacity, a video effect) and a keyframe mask preset, apply or clear it, and edit mask path
+/// tracks in the keyframe builder. The generic `graphics.animation.*` commands do the work.
+pub(crate) fn clip_animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem) {
+    let effects: Vec<(usize, &EffectInstance)> = it.effects.iter().enumerate().filter(|(_, effect)| crate::panels::masks::maskable(effect)).collect();
+    if effects.is_empty() {
+        return;
+    }
+    let stored_effect = app.ui.gfx_templates.animation_builder_effect.parse::<usize>().ok();
+    let selected_effect = stored_effect.filter(|index| effects.iter().any(|(i, _)| i == index)).unwrap_or(effects[0].0);
+    let effect_entries: Vec<Entry<String>> = effects
+        .iter()
+        .map(|(index, effect)| {
+            let name = effect.def().map_or_else(|| effect.effect.clone(), |def| translated(def.name));
+            Entry::new(index.to_string(), name).key(index.to_string())
+        })
+        .collect();
+    let presets = clip_mask_presets(app);
+    let mut selected_preset = app.ui.gfx_templates.animation_mask_preset.clone();
+    if !presets.iter().any(|preset| preset.id == selected_preset) {
+        selected_preset = presets.first().map(|preset| preset.id.clone()).unwrap_or_default();
+    }
+    let default = entry_of(&presets, &selected_preset).or_else(|| presets.first());
+    let mut draft = ClipMaskDraft {
+        selected_effect,
+        selected_preset,
+        duration: if app.ui.gfx_templates.animation_duration > 0.0 {
+            app.ui.gfx_templates.animation_duration
+        } else {
+            default.map_or(0.6, |preset| preset.default_duration)
+        },
+        delay: app.ui.gfx_templates.animation_delay.max(0.0),
+        easing: if app.ui.gfx_templates.animation_easing.is_empty() { "easeInOut".to_string() } else { app.ui.gfx_templates.animation_easing.clone() },
+        apply: false,
+        clear: false,
+        load: false,
+    };
+    if entry_of(&presets, &draft.selected_preset).is_none()
+        && let Some(first) = presets.first()
+    {
+        draft.duration = first.default_duration;
+        draft.delay = first.default_delay;
+        draft.easing = first.default_easing.clone();
+    }
+    let mut effect_value = draft.selected_effect.to_string();
+    let section_key = "props:Mask Animation".to_string();
+    let mut open = crate::panels::graphics_templates::section_open(app, &section_key);
+    crate::panels::graphics::property_section(tl!("Mask Animation").to_string())
+        .automation_key("graphics.section.MaskAnimation")
+        .open(Bind::bound(&mut open))
+        .show(ui, |ui, _| {
+            crate::panels::graphics::section_rows(ui, |ui| {
+                if select_field(ui, tl!("Effect"), &mut effect_value, &effect_entries, "graphics.animation.builder.effect")
+                    && let Ok(index) = effect_value.parse::<usize>()
+                {
+                    draft.selected_effect = index;
+                }
+                if !it.effects.get(draft.selected_effect).is_some_and(|effect| !effect.masks.is_empty()) {
+                    Text::new(tl!("Add a mask to this effect in Effect Controls to animate its path")).role(TypeRole::Body).shade(Shade::Muted).show(ui);
+                    return;
+                }
+                clip_mask_preset_rows(ui, &presets, &mut draft);
+                clip_mask_action_row(ui, &presets, &mut draft);
+            });
+        });
+    crate::panels::graphics_templates::section_sync(app, section_key, open);
+    app.ui.gfx_templates.animation_builder_effect = draft.selected_effect.to_string();
+    app.ui.gfx_templates.animation_mask_preset = draft.selected_preset.clone();
+    app.ui.gfx_templates.animation_duration = draft.duration;
+    app.ui.gfx_templates.animation_delay = draft.delay;
+    app.ui.gfx_templates.animation_easing = draft.easing.clone();
+    let Some(target_effect) = it.effects.get(draft.selected_effect).cloned() else { return };
+    let current = entry_of(&presets, &draft.selected_preset).cloned();
+    run_clip_mask_actions(app, clip, &draft, current.as_ref());
+    if !target_effect.masks.is_empty() {
+        let params = clip_builder_params(&app.ui.gfx_templates.animation_builder_tracks, &app.ui.gfx_templates.animation_builder_parameter, &target_effect);
+        animation_builder_ui(app, ui, params);
+    }
 }

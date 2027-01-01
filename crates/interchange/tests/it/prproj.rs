@@ -55,6 +55,7 @@ fn a_sequence_round_trips_through_a_premiere_project() {
             Param {
                 value: ParamValue::Float(0.0),
                 keyframes: vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(r.tick_of(24), ParamValue::Float(12.0))],
+                text_interpolation: Default::default(),
             },
         );
         let lumetri = find_effect("lumetri").unwrap().instance();

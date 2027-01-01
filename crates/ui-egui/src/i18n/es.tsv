@@ -4099,3 +4099,8 @@
 	Mask Path	Trazado de la máscara
 	Closed	Cerrado
 	Add Vertex	Añadir vértice
+	Mask Animation	Animación de máscara
+	Add a mask to this effect in Effect Controls to animate its path	Añade una máscara a este efecto en Controles de efectos para animar su trazado
+	No mask animation presets	No hay preajustes de animación de máscara
+	Flatten to Media	Acoplar a medio
+	Flattened composition to {name}	Composición acoplada en {name}

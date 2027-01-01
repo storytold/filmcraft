@@ -214,6 +214,7 @@ fn a_standalone_composition_item_opens_in_the_compositing_workspace() {
     assert_eq!(status["composition"], json!(item));
     assert_eq!(status["layers"].as_array().map(Vec::len), Some(1), "the background layer is listed");
     assert!(d.has("composition.duration") && d.has("composition.background"));
+    assert!(d.has("compositing.flatten"), "a standalone composition offers Flatten to Media");
     assert!(d.has("composition.settings.open") && d.has("composition.export.open"), "composition settings and export are reachable from the viewer");
     d.click("composition.duration");
     d.frames(2);
@@ -236,6 +237,29 @@ fn a_standalone_composition_item_opens_in_the_compositing_workspace() {
     d.ok("ui.set", json!({"workspace": "Compositing"}));
     d.frames(2);
     assert_eq!(d.exec("compositing.status", json!({}))["layers"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn flatten_button_bakes_a_composition_to_media_in_place() {
+    let mut s = Session::default();
+    let created = s
+        .execute("composition.create", json!({"name": "Flat Test", "width": 64, "height": 36, "durationSeconds": 0.25, "fps": 24, "background": "#00FF00"}))
+        .unwrap();
+    let item = created["item"].as_u64().unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    assert!(d.has("compositing.flatten"), "the viewer offers Flatten to Media");
+    d.click("compositing.flatten");
+    d.frames(6);
+    let project_item = d.app().session.project.item(filmcraft_project::ItemId(item)).expect("the item stays in place").clone();
+    let media = project_item.as_media().unwrap_or_else(|| panic!("the composition item became media: {}", d.app().ui.status));
+    assert!(d.app().session.project.sequence(filmcraft_project::ItemId(item)).is_none());
+    let filmcraft_project::MediaRef::File { path } = &media.media else { panic!("expected rendered media file") };
+    let path = path.clone();
+    assert!(std::path::Path::new(&path).exists(), "{path}");
+    assert!(d.app().ui.status.contains("Flat Test Flattened"), "{}", d.app().ui.status);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

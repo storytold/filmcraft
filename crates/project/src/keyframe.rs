@@ -184,6 +184,23 @@ impl Keyframe {
     }
 }
 
+/// How Source Text keyframes change between keys. `Hold` (the default, used by older projects and
+/// presets) keeps the previous string; `Characters` reveals the text character by character over
+/// each non-Hold segment with the segment's easing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextInterpolation {
+    #[default]
+    Hold,
+    Characters,
+}
+
+impl TextInterpolation {
+    pub fn is_hold(&self) -> bool {
+        *self == TextInterpolation::Hold
+    }
+}
+
 /// A (possibly animated) parameter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Param {
@@ -191,11 +208,15 @@ pub struct Param {
     /// Sorted by time. Empty = static.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframe>,
+    /// Character-by-character Source Text interpolation between keyframes; default Hold keeps
+    /// older projects and presets holding. [Fork]
+    #[serde(default, skip_serializing_if = "TextInterpolation::is_hold")]
+    pub text_interpolation: TextInterpolation,
 }
 
 impl Param {
     pub fn new(value: ParamValue) -> Self {
-        Self { value, keyframes: Vec::new() }
+        Self { value, keyframes: Vec::new(), text_interpolation: TextInterpolation::Hold }
     }
     pub fn is_animated(&self) -> bool {
         !self.keyframes.is_empty()
@@ -285,12 +306,18 @@ impl Param {
             Err(i) => i - 1,
         };
         let (a, b) = (&k[i], &k[i + 1]);
-        if a.interp == Interpolation::Hold || !a.value.interpolates() {
-            return a.value.clone();
-        }
         let span = (b.time - a.time).0 as f64;
         let u = (t - a.time).0 as f64 / span;
         let e = ease(a, b, u);
+        if let (ParamValue::Text(before), ParamValue::Text(after)) = (&a.value, &b.value)
+            && self.text_interpolation == TextInterpolation::Characters
+            && a.interp != Interpolation::Hold
+        {
+            return ParamValue::Text(interpolate_text(before, after, e));
+        }
+        if a.interp == Interpolation::Hold || !a.value.interpolates() {
+            return a.value.clone();
+        }
         let ca = a.value.components();
         let cb = b.value.components();
         if ca.len() != cb.len() {
@@ -332,8 +359,11 @@ impl Param {
             Ok(i) => return text(&k[i].value),
             Err(i) => i - 1,
         };
-        // Hold semantics match `value_at`: non-interpolating values (including text) stay until
-        // the next keyframe; an interpolating segment never evaluates to text.
+        // Hold semantics match `value_at`: non-interpolating values stay until the next keyframe;
+        // a character-interpolated text segment cannot borrow one key's string.
+        if self.text_interpolation == TextInterpolation::Characters && k[i].interp != Interpolation::Hold && matches!(k[i].value, ParamValue::Text(_)) {
+            return None;
+        }
         if k[i].interp == Interpolation::Hold || !k[i].value.interpolates() { text(&k[i].value) } else { None }
     }
 
@@ -376,6 +406,45 @@ impl Param {
     pub fn next_keyframe(&self, t: Tick) -> Option<Tick> {
         self.keyframes.iter().map(|k| k.time).find(|&k| k > t)
     }
+}
+
+/// Character-by-character text at progress `p` ∈ [0,1]: append/remove from the common prefix
+/// when one text is a prefix of the other (typewriter/reveal), otherwise replace the differing
+/// suffix left to right. Endpoints are exactly `a` at 0 and `b` at 1.
+fn interpolate_text(a: &str, b: &str, p: f64) -> String {
+    if a == b || p <= 0.0 {
+        return a.to_string();
+    }
+    if p >= 1.0 {
+        return b.to_string();
+    }
+    let ca: Vec<char> = a.chars().collect();
+    let cb: Vec<char> = b.chars().collect();
+    let prefix = ca.iter().zip(&cb).take_while(|(x, y)| x == y).count();
+    if prefix == ca.len() {
+        let rem = cb.len() - prefix;
+        let shown = ((p * rem as f64).round() as usize).clamp(0, rem);
+        return cb[..prefix + shown].iter().collect();
+    }
+    if prefix == cb.len() {
+        let rem = ca.len() - prefix;
+        let shown = (((1.0 - p) * rem as f64).round() as usize).clamp(0, rem);
+        return ca[..prefix + shown].iter().collect();
+    }
+    let (ta, tb) = (&ca[prefix..], &cb[prefix..]);
+    let max = ta.len().max(tb.len());
+    let boundary = ((p * max as f64).round() as usize).clamp(0, max);
+    let mut out: String = ca[..prefix].iter().collect();
+    for i in 0..max {
+        if i < boundary {
+            if let Some(c) = tb.get(i) {
+                out.push(*c);
+            }
+        } else if let Some(c) = ta.get(i) {
+            out.push(*c);
+        }
+    }
+    out
 }
 
 /// Temporal easing for u∈[0,1] between two keyframes (1D cubic Bezier in time/value space).
@@ -507,5 +576,33 @@ mod tests {
         // A different vertex count cannot morph: hold the earlier curve.
         p.set_at(Tick(100), ParamValue::Curve(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]));
         assert_eq!(p.value_at(Tick(50)), first);
+    }
+
+    #[test]
+    fn text_character_interpolation_reveals_and_replaces_on_the_same_track() {
+        let mut p = Param::new(ParamValue::Text("Hel".into()));
+        p.text_interpolation = TextInterpolation::Characters;
+        p.toggle_animation(Tick(0));
+        p.set_at(Tick(100), ParamValue::Text("Hello".into()));
+        assert_eq!(p.value_at(Tick(0)), ParamValue::Text("Hel".into()));
+        assert_eq!(p.value_at(Tick(50)), ParamValue::Text("Hell".into()), "one of the two added characters shows halfway");
+        assert_eq!(p.value_at(Tick(100)), ParamValue::Text("Hello".into()));
+        // Deleting works backwards from the tail.
+        p.set_at(Tick(100), ParamValue::Text("He".into()));
+        assert_eq!(p.value_at(Tick(0)), ParamValue::Text("Hel".into()));
+        assert_eq!(p.value_at(Tick(75)), ParamValue::Text("He".into()), "the extra character disappears before the end");
+        assert_eq!(p.value_at(Tick(100)), ParamValue::Text("He".into()));
+        // Hold keys still hold even with character interpolation enabled.
+        p.keyframes[0].interp = Interpolation::Hold;
+        p.set_at(Tick(100), ParamValue::Text("He".into()));
+        assert_eq!(p.value_at(Tick(99)), ParamValue::Text("Hel".into()));
+        // Different texts replace the differing suffix left to right.
+        p.keyframes[0].interp = Interpolation::Linear;
+        p.set_at(Tick(100), ParamValue::Text("Hola".into()));
+        assert_eq!(p.value_at(Tick(0)), ParamValue::Text("Hel".into()));
+        assert_eq!(p.value_at(Tick(50)), ParamValue::Text("Hol".into()), "characters replace left to right");
+        // Default Hold keeps older projects and presets unchanged.
+        let default = Param::new(ParamValue::Text("a".into()));
+        assert_eq!(default.text_interpolation, TextInterpolation::Hold);
     }
 }

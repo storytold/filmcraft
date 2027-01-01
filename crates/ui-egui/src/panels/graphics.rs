@@ -47,7 +47,7 @@ mod tools;
 
 pub use canvas::visible_layers;
 
-pub(crate) use animation::animation_section;
+pub(crate) use animation::{animation_section, clip_animation_section};
 pub(crate) use canvas::unscale;
 use canvas::{screen_scale, sp};
 pub(crate) use overlay::{canvas_controls, deselect_on_monitor};

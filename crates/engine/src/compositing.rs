@@ -4,7 +4,7 @@
 //! times. Both use the same commands, properties and keyframes; rendering is hooked in
 //! `filmcraft-render` (`compositing_layer` for clips and `seq_canvas` for composition sequences).
 
-use filmcraft_project::{ClipId, FileStamp, ItemId, LinkedEffectCraftFile, Project, SequenceComposition};
+use filmcraft_project::{ClipId, FileStamp, ItemId, ItemKind, LinkedEffectCraftFile, MediaClip, MediaRef, Project, SequenceComposition};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -1236,6 +1236,158 @@ fn composition_insert_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// Default output path of a flattened composition: beside the saved project, or in the system temp
+/// folder when the project has no file yet; never overwrites an existing file.
+fn default_flatten_path(s: &Session, name: &str) -> String {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
+    let stem = safe.trim().trim_matches('_').trim();
+    let stem = if stem.is_empty() { "Composition" } else { stem };
+    let dir = s
+        .path
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("FilmCraft Flattens"));
+    let mut n = 1u64;
+    loop {
+        let file = if n == 1 { format!("{stem} Flattened.mov") } else { format!("{stem} Flattened {n}.mov") };
+        let candidate = dir.join(file).to_string_lossy().into_owned();
+        if !std::path::Path::new(&candidate).exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// `composition.flatten`: render a standalone composition (background, own tracks, layers and
+/// audio) to a ProRes QuickTime file and turn the composition item into a file media item in place.
+/// Every nested clip that referenced the composition keeps its id, trims and effects and now plays
+/// the rendered media. ProRes 4444 with straight alpha keeps a transparent canvas background; an
+/// opaque background uses ProRes 422 HQ. One undo step; the rendered file is left on disk.
+fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "composition.flatten";
+    let item = p
+        .get("item")
+        .or_else(|| p.get("composition"))
+        .and_then(Value::as_u64)
+        .map(ItemId)
+        .or_else(|| s.state.active_sequence.filter(|id| s.project.sequence(*id).and_then(|q| q.composition.as_ref()).is_some()))
+        .ok_or_else(|| bad(CMD, "need `item` (a composition project item)"))?;
+    let (name, duration, width, height, background, linked) = {
+        let seq = s.project.sequence(item).ok_or_else(|| bad(CMD, format!("item {} is not a composition", item.0)))?;
+        let comp = seq.composition.as_ref().ok_or_else(|| bad(CMD, format!("item {} is not a composition", item.0)))?;
+        ensure_linked_unchanged(&*s.services, comp)?;
+        let name = s.project.item(item).map(|it| it.name.clone()).unwrap_or_else(|| "Composition".into());
+        let duration = seq.duration().max(seq.settings.frame_rate.frame_duration());
+        if duration <= Tick::ZERO {
+            return Err(bad(CMD, "the composition is empty"));
+        }
+        (name, duration, seq.settings.width, seq.settings.height, comp.background, comp.linked.is_some())
+    };
+    let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
+        Some(path) => path.to_string(),
+        None => default_flatten_path(s, &name),
+    };
+    if let Some(dir) = std::path::Path::new(&out_path).parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;
+    }
+    let alpha = background[3] < 255;
+    let profile = if alpha { "4444" } else { "hq" };
+    let mut settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::ProRes,
+        path: out_path.clone(),
+        range: Some(filmcraft_time::TimeRange::new(Tick::ZERO, duration)),
+        include_audio: true,
+        multiplexer: filmcraft_export::Multiplexer::Mov,
+        prores_profile: profile.to_string(),
+        alpha,
+        ..Default::default()
+    };
+    if s.services.export_in_memory() {
+        let services = s.services.clone();
+        settings.sink = Some(filmcraft_export::OutputSink(std::sync::Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
+    }
+    let project = s.project.clone();
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
+    let report = filmcraft_export::export(&project, item, &settings, &provider, &Default::default()).map_err(|e| {
+        let _ = s.services.remove_file(&out_path);
+        err(format!("flattening composition `{name}`: {e}"))
+    })?;
+    s.media.allow(&out_path);
+    let (src, record) = s.media.open_file_recorded(&out_path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| {
+        let _ = s.services.remove_file(&out_path);
+        err(format!("{out_path}: {e}"))
+    })?;
+    let mut info = src.info().clone();
+    if info.video.is_none() {
+        let _ = s.services.remove_file(&out_path);
+        return Err(err(format!("{out_path}: the flattened composition has no video stream")));
+    }
+    // Keep the item navigable for every trim the composition occurrences already had.
+    info.duration = info.duration.max(duration);
+    let occurrences = s
+        .project
+        .sequences()
+        .filter_map(|sequence| sequence.as_sequence())
+        .flat_map(|seq| seq.all_tracks())
+        .flat_map(|track| track.items.iter())
+        .filter(|clip| clip.item == item)
+        .count();
+    let media = MediaClip {
+        media: MediaRef::File { path: out_path.clone() },
+        info,
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: Vec::new(),
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: record.identity,
+        last_read: Some(record),
+    };
+    let edited = s.edit("Flatten Composition", |project, state| -> Result<()> {
+        let it = project.item_mut(item).ok_or_else(|| err("the composition item vanished"))?;
+        it.kind = ItemKind::Media(Box::new(media));
+        if state.active_sequence == Some(item) {
+            let next = project.sequences().map(|sequence| sequence.id).find(|id| *id != item);
+            state.active_sequence = next;
+            if let Some(next) = next
+                && !state.open_sequences.contains(&next)
+            {
+                state.open_sequences.push(next);
+            }
+        }
+        state.open_sequences.retain(|id| *id != item);
+        state.timeline_views.remove(&item);
+        state.playheads.remove(&item);
+        Ok(())
+    });
+    if let Err(e) = edited {
+        let _ = s.services.remove_file(&out_path);
+        return Err(e);
+    }
+    s.media.insert_file(item, &out_path, src);
+    s.note_reads(&[item]);
+    Ok(json!({
+        "item": item.0,
+        "name": name,
+        "path": out_path,
+        "format": "prores",
+        "profile": profile,
+        "alpha": alpha,
+        "width": width,
+        "height": height,
+        "duration": duration.0,
+        "seconds": duration.seconds(),
+        "frames": report.frames,
+        "bytes": report.bytes,
+        "occurrences": occurrences,
+        "unlinked": linked,
+    }))
+}
+
 fn composition_delete_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "composition.delete";
     let item = p.get("item").or_else(|| p.get("composition")).and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(CMD, "need `item`"))?;
@@ -1389,6 +1541,7 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("composition.delete", "Delete Composition", r#"{"item":id}"#, always, composition_delete_cmd, true),
+        spec("composition.flatten", "Flatten Composition to Media", r#"{"item":id?,"composition":id?,"path":str?}"#, always, composition_flatten_cmd, true),
         spec_in(
             &["File"],
             "composition.openEffectCraft",
@@ -2640,6 +2793,59 @@ mod tests {
         let kept_file: Value = serde_json::from_str(&kept_text).expect("keeping the local version writes a valid EffectCraft file");
         assert_eq!(kept_file["activeComp"], json!(7));
         assert_eq!(kept_file["items"]["7"]["kind"]["layers"].as_array().map(Vec::len), Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flatten_composition_bakes_rendered_media_in_place_and_undoes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session { path: Some(dir.path().join("edit.fcproj").to_string_lossy().into_owned()), ..Default::default() };
+        s.execute("file.newSequence", json!({"name": "Outer", "width": 64, "height": 36, "fps": 24})).unwrap();
+        let outer = s.state.active_sequence.unwrap();
+        let created = s
+            .execute("composition.create", json!({"name": "Bake Me", "width": 64, "height": 36, "durationSeconds": 0.25, "fps": 24, "background": "#ff0000"}))
+            .unwrap();
+        let comp = ItemId(created["composition"].as_u64().unwrap());
+        s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+        s.execute("composition.insert", json!({"item": comp.0, "sequence": outer.0, "time": 0, "seconds": 0.25})).unwrap();
+        let mid = Tick::from_seconds_f64(0.125);
+        let opts = filmcraft_render::RenderOptions { captions: false, ..Default::default() };
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        let reference = filmcraft_render::render_sequence_rgba8(&s.project, comp, mid, opts, &provider);
+
+        let flattened = s.execute("composition.flatten", json!({"item": comp.0})).unwrap();
+        assert_eq!(flattened["item"], json!(comp.0));
+        assert_eq!(flattened["alpha"], json!(false));
+        assert_eq!(flattened["profile"], json!("hq"));
+        assert_eq!(flattened["occurrences"], json!(1));
+        let path = flattened["path"].as_str().unwrap();
+        assert!(path.ends_with("Bake Me Flattened.mov") && std::path::Path::new(path).exists(), "{path}");
+        assert!(s.project.sequence(comp).is_none(), "the item is no longer a composition sequence");
+        let media = s.project.item(comp).and_then(|item| item.as_media()).expect("the item is media in place");
+        assert_eq!(media.media, MediaRef::File { path: path.to_string() });
+        assert_eq!(media.info.video.as_ref().map(|v| (v.width, v.height)), Some((64, 36)));
+        assert_eq!(s.state.active_sequence, Some(outer), "an active composition timeline moves to another sequence");
+
+        // Existing nested clips now show the baked media, with the same picture as the composition.
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        let after = filmcraft_render::render_sequence_rgba8(&s.project, outer, mid, opts, &provider);
+        assert_eq!((after.0, after.1), (reference.0, reference.1));
+        let px = |img: &(usize, usize, Vec<u8>), x: usize, y: usize| {
+            let i = (y * img.0 + x) * 4;
+            [img.2[i], img.2[i + 1], img.2[i + 2], img.2[i + 3]]
+        };
+        let center = px(&after, 32, 18);
+        let corner = px(&after, 1, 1);
+        assert!(center[2] > 150 && center[0] < 100, "center is the blue solid: {center:?}");
+        assert!(corner[0] > 150 && corner[2] < 100, "corner is the red background: {corner:?}");
+        let before_center = px(&reference, 32, 18);
+        assert!((center[2] as i32 - before_center[2] as i32).abs() < 40, "baked picture matches the composition: {center:?} vs {before_center:?}");
+
+        // The whole flatten is one undo step; the composition and its occurrences come back.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some(), "undo restores the composition item");
+        let err = s.execute("composition.flatten", json!({"item": outer.0})).unwrap_err();
+        assert!(err.to_string().contains("not a composition"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

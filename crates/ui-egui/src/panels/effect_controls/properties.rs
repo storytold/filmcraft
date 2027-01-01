@@ -273,6 +273,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         );
                                     }
                                 });
+                                crate::panels::graphics::clip_animation_section(app, ui, clip, &it);
                             }
                             if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
                                 let amt = effect_time_now(audio, ph);

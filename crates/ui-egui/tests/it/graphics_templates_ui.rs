@@ -756,8 +756,11 @@ fn text_animation_builder_saves_source_text_choice_and_bool_presets() {
     let layer = &it.effects[indices[0]];
     let text = &layer.params["text"];
     assert_eq!(text.keyframes.len(), 3);
-    assert!(text.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Hold));
+    assert!(text.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Linear), "Source Text follows the builder's linear curve");
+    assert_eq!(text.text_interpolation, filmcraft_project::keyframe::TextInterpolation::Characters);
     assert_eq!(text.keyframes[1].value, filmcraft_project::ParamValue::Text("Hold".into()));
+    let between = filmcraft_time::Tick((text.keyframes[0].time.0 + text.keyframes[1].time.0) / 2);
+    assert!(matches!(text.value_at(between), filmcraft_project::ParamValue::Text(t) if !t.is_empty() && t != "Hold"));
     let glyph = &layer.params["glyph_anim"];
     assert_eq!(glyph.keyframes.len(), 2);
     assert_eq!(glyph.keyframes[0].value, filmcraft_project::ParamValue::Choice(0));
@@ -1115,4 +1118,78 @@ fn animation_builder_edits_mask_path_keys() {
         }
         other => panic!("expected path at midpoint, got {other:?}"),
     }
+}
+
+/// A clip video effect (Opacity) takes mask path animation from the Keyframe Builder in the clip's
+/// Properties inspector: choose the effect, build mask path keys, save and apply the preset, then
+/// clear the mask animation.
+#[test]
+fn clip_effect_mask_animation_builder_saves_and_applies() {
+    use filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue;
+    let mut d = Driver::demo("clip-mask-builder");
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, duration) = (clip["clip"].as_u64().expect("clip id"), clip["start"].as_i64().expect("start"), clip["duration"].as_i64().expect("duration"));
+    d.exec("playhead.set", json!({"time": start + duration / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    let added = d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "rectangle", "center": [200, 200], "size": [100, 80]}));
+    let effect = added["effect"].as_u64().expect("effect index");
+    d.frames(4);
+    assert!(d.has("graphics.animation.builder.effect"), "the clip effect selector is in Properties");
+    assert!(d.has("properties.maskAnimation.clear"), "mask animation controls are in the Properties builder");
+    let path = |x: f64| {
+        json!({
+            "kind": "path",
+            "closed": true,
+            "vertices": [
+                {"p": [x, 100.0]},
+                {"p": [x + 200.0, 100.0]},
+                {"p": [x + 100.0, 300.0]}
+            ]
+        })
+    };
+    d.ok(
+        "ui.set",
+        json!({"gfxTemplates": {
+            "animation_preset_name": "Clip Mask Slide",
+            "animation_builder_effect": effect.to_string(),
+            "animation_builder_parameter": "mask.0.path",
+            "animation_builder_easing": "linear",
+            "animation_builder_placement": "start",
+            "animation_builder_keys": [
+                {"time": 0.0, "value": path(0.0)},
+                {"time": 0.5, "value": path(100.0)}
+            ],
+            "animation_builder_tracks": []
+        }}),
+    );
+    d.frames(4);
+    for id in [
+        "graphics.animation.builder.keyValue.0.closed",
+        "graphics.animation.builder.keyValue.0.vertex.0.x",
+        "graphics.animation.builder.keyValue.1.vertex.2.y",
+        "graphics.animation.builder.keyCurve.1",
+    ] {
+        assert!(d.has(id), "{id} is shown for the clip effect's mask keys");
+    }
+    match &d.app().ui.gfx_templates.animation_builder_keys[0].value {
+        AnimationBuilderValue::Path { vertices, .. } => assert_eq!(vertices.len(), 3),
+        other => panic!("expected a path value, got {other:?}"),
+    }
+    d.click("graphics.animation.builder.addTrack");
+    d.click("graphics.animation.builder.savePreset");
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    let custom = list.as_array().unwrap().iter().find(|preset| preset["name"] == "Clip Mask Slide").expect("clip mask preset listed").clone();
+    assert_eq!(custom["parameters"], json!(["mask.0.path"]));
+    assert_eq!(custom["textOnly"], json!(false));
+    d.click("properties.maskAnimation.apply");
+    d.frames(4);
+    let masks = d.exec("masks.list", json!({"clip": id}));
+    assert_eq!(masks["masks"][0]["pathKeyframes"].as_array().map(Vec::len), Some(2), "apply wrote two mask path keys: {masks}");
+    d.click("properties.maskAnimation.clear");
+    d.frames(4);
+    let masks = d.exec("masks.list", json!({"clip": id}));
+    assert_eq!(masks["masks"][0]["pathKeyframes"].as_array().map(Vec::len), Some(0), "clear removed them: {masks}");
 }
