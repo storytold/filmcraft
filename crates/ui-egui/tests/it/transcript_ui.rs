@@ -296,6 +296,21 @@ fn transcript_search_next_and_previous_step_to_each_match() {
     d.frames(90);
     assert_eq!(playhead(&mut d), first, "Previous went back to the first match");
 
+    // a new search's first Next takes the match already under the playhead; the next one moves on
+    d.ok("ui.click", json!({"id": "text.transcript.search"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(30);
+    assert_eq!((playhead(&mut d), place(&mut d)), (first, "1 of 2".to_string()), "the new search starts at the match under the playhead");
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(30);
+    assert!(playhead(&mut d) > first, "the next Next moves on");
+    d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
+    d.frames(60);
+
     // a step during playback stops at the match, as stepping to an edit point does
     d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
     d.frames(2);

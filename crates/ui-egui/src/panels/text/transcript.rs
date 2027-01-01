@@ -284,7 +284,11 @@ const REAIM_PASSES: u8 = 30;
 /// for the toolbar and scrolls its paragraph into view on the next pass.
 fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
     let query = app.ui.transcript_search.clone();
-    match crate::menus::invoke(app, ui.ctx(), "transcript.findNext", json!({"query": query, "backward": backward})) {
+    // The first Next of a new search (no place kept for these highlights) takes a match right under the playhead.
+    let highlights = app.transcript_cache.highlights(&query);
+    let fresh = !app.ui.transcript_find.as_ref().is_some_and(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights));
+    let params = json!({"query": query, "backward": backward, "atPlayhead": fresh && !backward});
+    match crate::menus::invoke(app, ui.ctx(), "transcript.findNext", params) {
         Ok(found) => {
             let place = |key: &str| found.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
             if let (Some(index), Some(count)) = (place("index"), place("count")) {

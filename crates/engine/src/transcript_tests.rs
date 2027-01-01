@@ -977,6 +977,12 @@ fn find_next_steps_the_playhead_through_the_matches() {
     let back = step(&mut s, true);
     assert_eq!((back["index"].as_u64(), back["wrapped"].as_bool()), (Some(1), Some(true)), "back from the first wraps to the last: {back}");
 
+    // On a match, a plain step goes on to the next one; `atPlayhead` takes the one under the playhead.
+    s.set_playhead(Tick::ZERO);
+    step(&mut s, false);
+    let here = s.execute("transcript.findNext", json!({"query": "s", "atPlayhead": true})).unwrap();
+    assert_eq!((here["index"].as_u64(), s.playhead()), (Some(0), at_first), "atPlayhead keeps the match under the playhead: {here}");
+
     assert_eq!(s.history.undo.len(), undo, "seeking adds no undo step");
     assert!(s.execute("transcript.findNext", json!({"query": "zebra"})).is_err(), "no match is an error");
 }

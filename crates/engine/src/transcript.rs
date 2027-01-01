@@ -1402,11 +1402,13 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `transcript.findNext`: moves the playhead to the start of the next match of `query` after it
 /// (`backward`: the last one before it), wrapping at either end, so repeated calls step through the
-/// matches. Seeking only: no marks and no undo step.
+/// matches. `atPlayhead` also takes a match that starts at the playhead going forward, so the first
+/// step of a new search lands on a match already under it. Seeking only: no marks and no undo step.
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.findNext";
     let q = str_p(p, "query").ok_or_else(|| bad(cmd, "`query` is required"))?;
     let backward = bool_p(p, "backward").unwrap_or(false);
+    let at_playhead = bool_p(p, "atPlayhead").unwrap_or(false);
     let words = sequence_words(s);
     let found = tx::search(&words, q);
     if found.is_empty() {
@@ -1422,7 +1424,7 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
             None => (found.len() - 1, true),
         }
     } else {
-        match found.iter().position(|r| at(r) > ph) {
+        match found.iter().position(|r| if at_playhead { at(r) >= ph } else { at(r) > ph }) {
             Some(i) => (i, false),
             None => (0, true),
         }
@@ -1836,7 +1838,15 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"scope":"sequence|project"?,"limit":1..500?}"#, always, search, false),
-        spec("transcript.findNext", "Find Next in Transcript", &[], r#"{"query":str,"backward":bool=false}"#, has_transcript, find_next, false),
+        spec(
+            "transcript.findNext",
+            "Find Next in Transcript",
+            &[],
+            r#"{"query":str,"backward":bool=false,"atPlayhead":bool=false}"#,
+            has_transcript,
+            find_next,
+            false,
+        ),
         spec(
             "transcript.openSearchResult",
             "Open Transcript Search Result",
