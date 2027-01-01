@@ -112,6 +112,58 @@ fn a_collected_copy_has_no_transcript_of_a_clip_left_out() {
 }
 
 #[test]
+fn a_collected_copy_drops_words_left_by_older_versions() {
+    let root = tmp_dir("pm-legacy-words");
+    let (mut s, items, _) = project(&root);
+    let gone = ItemId(9999);
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    assert!(!p.items.contains_key(&gone));
+    let script = filmcraft_project::Narration {
+        text: "Narration".into(),
+        language: "en-US".into(),
+        voice: "basic-male".into(),
+        pitch: Default::default(),
+        pace: 1.0,
+        speech_duration: filmcraft_time::Tick(1000),
+    };
+    for id in [gone, items[0]] {
+        p.narrations.insert(id, script.clone());
+        p.transcripts.insert(id, Default::default());
+        p.source_graphics.insert(id, Default::default());
+    }
+    for exclude in [true, false] {
+        let dest = root.join(if exclude { "Used" } else { "All" });
+        let r = s.execute("file.projectManager", json!({"destination":dest, "excludeUnused":exclude, "wait":true})).unwrap();
+        let copy = opened(r["project"].as_str().unwrap());
+        let p = &copy.project;
+        assert_eq!(p.transcripts.keys().copied().collect::<Vec<_>>(), [items[0]]);
+        assert_eq!(p.narrations.keys().copied().collect::<Vec<_>>(), [items[0]]);
+        assert_eq!(p.source_graphics.keys().copied().collect::<Vec<_>>(), [items[0]]);
+    }
+    assert!(s.project.narrations.contains_key(&gone));
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_consolidated_copy_keeps_only_words_overlapping_the_trim_with_handles() {
+    let root = tmp_dir("pm-trim-words");
+    let (mut s, items, _) = project(&root);
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let word = |text: &str, a, b| json!({"text":text, "start":rate.tick_of(a).0, "end":rate.tick_of(b).0});
+    // Frames 20..32 are used. With handles, the new file holds frames 16..36.
+    let words = [word("before", 0, 16), word("handle", 16, 19), word("inside", 21, 28), word("across", 35, 38), word("after", 39, 48)];
+    s.execute("transcript.set", json!({"item":items[0].0, "transcript":{"language":"en", "words":words}})).unwrap();
+    let r = s.execute("file.projectManager", json!({"destination":root.join("Trimmed"), "mode":"consolidate", "handles":4, "wait":true})).unwrap();
+    let copy = opened(r["project"].as_str().unwrap());
+    assert_eq!(copy.project.transcripts[&items[0]].text(), "handle inside across");
+    assert_eq!(s.project.transcripts[&items[0]].text(), "before handle inside across after");
+    drop(copy);
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn consolidate_trims_to_used_ranges_with_handles() {
     let root = tmp_dir("pm-consolidate");
     let (mut s, items, _) = project(&root);

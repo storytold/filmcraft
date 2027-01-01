@@ -173,6 +173,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             proj.remove_item(i);
         }
     }
+    crate::project_tools::retain_item_data(&mut proj);
     // ---- work list and estimate
     let mut work = Vec::new();
     let mut taken: Vec<String> = Vec::new();
@@ -372,6 +373,15 @@ fn execute(
                 let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);
+                // Select words in the original file's clock, including the handles.
+                if let Some(t) = proj.transcripts.get_mut(&w.item) {
+                    let keep = t.words_in(r);
+                    if keep.len() != t.words.len() {
+                        let words = &mut std::sync::Arc::make_mut(t).words;
+                        words.truncate(keep.end);
+                        words.drain(..keep.start);
+                    }
+                }
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;

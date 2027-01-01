@@ -826,6 +826,13 @@ pub fn closure(p: &Project, roots: &[ItemId]) -> BTreeSet<ItemId> {
     keep
 }
 
+/// Copies can inherit text for items removed in earlier versions of the project.
+pub(crate) fn retain_item_data(p: &mut Project) {
+    p.transcripts.retain(|id, _| p.items.contains_key(id));
+    p.narrations.retain(|id, _| p.items.contains_key(id));
+    p.source_graphics.retain(|id, _| p.items.contains_key(id));
+}
+
 /// A copy of `p` with only `keep` (bins that end up empty are dropped).
 pub fn project_subset(p: &Project, keep: &BTreeSet<ItemId>) -> Project {
     fn prune(b: &mut filmcraft_project::Bin, keep: &BTreeSet<ItemId>) {
@@ -840,10 +847,7 @@ pub fn project_subset(p: &Project, keep: &BTreeSet<ItemId>) -> Project {
     let mut out = p.clone();
     out.items.retain(|id, _| keep.contains(id));
     prune(&mut out.root, keep);
-    out.transcripts.retain(|id, _| keep.contains(id));
-    out.narrations.retain(|id, _| keep.contains(id));
-    // a source graphic holds its item's text and metadata: it leaves with that item only
-    out.source_graphics.retain(|id, _| keep.contains(id));
+    retain_item_data(&mut out);
     out.search_bins.clear();
     out
 }
