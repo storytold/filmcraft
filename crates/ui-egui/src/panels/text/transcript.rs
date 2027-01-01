@@ -123,7 +123,12 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let mut actions = Vec::new();
     // Previous (true) or Next (false) asked for in this pass, by its button or Enter in the search field
     let mut step: Option<bool> = None;
-    let reveal = app.ui.transcript_reveal;
+    // a request made in another transcript (a replaced or edited one) would scroll to an unrelated paragraph
+    let shown_in = std::sync::Arc::downgrade(&content);
+    let reveal = app.ui.transcript_reveal.as_ref().filter(|(asked_in, ..)| asked_in.ptr_eq(&shown_in)).map(|(_, word, passes)| (*word, *passes));
+    if reveal.is_none() {
+        app.ui.transcript_reveal = None;
+    }
     // The glide aims by the heights of the paragraphs it has drawn and estimates for the rest, so it can stop short of a
     // paragraph far out of view. Asked again each `REAIM_PASSES` passes (asking every pass would restart the glide),
     // each time aiming by what the last glide drew, until that paragraph is drawn (at most `REVEAL_PASSES`); then it
@@ -256,7 +261,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     });
     // a pass that skipped the words (one only measuring the panel) leaves the request for the next
     if reveal_reached {
-        app.ui.transcript_reveal = reveal_again;
+        app.ui.transcript_reveal = reveal_again.map(|(word, passes)| (shown_in.clone(), word, passes));
         if reveal_again.is_some() {
             ui.ctx().request_repaint();
         }
@@ -285,7 +290,8 @@ fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
             if let (Some(index), Some(count)) = (place("index"), place("count")) {
                 app.ui.transcript_find = Some((app.transcript_cache.highlights(&query), index, count));
             }
-            app.ui.transcript_reveal = place("from").map(|word| (word, REVEAL_PASSES));
+            let asked_in = std::sync::Arc::downgrade(&app.transcript_cache.content(&app.session));
+            app.ui.transcript_reveal = place("from").map(|word| (asked_in, word, REVEAL_PASSES));
             ui.ctx().request_repaint();
         }
         Err(e) => {

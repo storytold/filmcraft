@@ -785,10 +785,10 @@ pub struct UiState {
     /// the same (a new search text or a changed transcript makes new ones).
     #[serde(skip)]
     pub transcript_find: Option<(std::sync::Arc<Vec<bool>>, usize, usize)>,
-    /// Text panel ▸ Transcript: the word whose paragraph the next passes scroll to the top of the view, and how many
-    /// passes may still ask before giving up.
+    /// Text panel ▸ Transcript: the transcript it was asked in, the word whose paragraph the next passes scroll to the
+    /// top of the view, and how many passes may still ask before giving up; a changed transcript drops it.
     #[serde(skip)]
-    pub transcript_reveal: Option<(usize, u8)>,
+    pub(crate) transcript_reveal: Option<(std::sync::Weak<crate::panels::transcript_cache::Content>, usize, u8)>,
     /// Text panel ▸ Search: the project-wide source transcript query.
     #[serde(default)]
     pub project_transcript_query: String,
