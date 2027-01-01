@@ -3239,6 +3239,30 @@ fn a_start_set_to_one_an_older_version_kept_of_another_file_is_still_set_by_hand
 }
 
 #[test]
+fn first_timecode_edit_after_undo_uses_the_replacement_start() {
+    let root = temp_root("timecode-edit-after-undo");
+    let path = root.join("clip.mxf");
+    make_mxf(&path, filmcraft_time::FrameRate::FPS_25, 100, false, 1);
+    let (mut s, items, seq) = session_with(&[&path]);
+    let item = items[0];
+    s.edit("Rename", |p, _| {
+        p.item_mut(seq).unwrap().name = "renamed".into();
+        Ok(())
+    })
+    .unwrap();
+    let replacement = root.join("replacement.mxf");
+    make_mxf(&replacement, filmcraft_time::FrameRate::FPS_25, 300, false, 1);
+    std::fs::rename(replacement, &path).unwrap();
+    date_later(&path, 2);
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    s.undo().unwrap();
+    s.execute("clip.modifyTimecode", json!({"item":item.0,"frame":500})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    s.execute("clip.modifyTimecode", json!({"item":item.0,"reset":true})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(300));
+}
+
+#[test]
 fn first_timecode_edit_after_unobserved_replacement_keeps_the_new_start() {
     let root = temp_root("timecode-edit-before-refresh");
     let path = root.join("clip.mxf");
