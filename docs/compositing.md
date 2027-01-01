@@ -440,7 +440,8 @@ composition/media item as a layer) and `compositing.layer.open.<id>` (open the r
 `compositing.mask.add.rectangle|ellipse`, `compositing.mask.mode|inverted|feather.x|feather.y`,
 `compositing.mask.vertex.<i>.x|y|in.x|in.y|out.x|out.y`,
 `compositing.mask.feather.add|remove.<i>` and `compositing.mask.feather.<i>.segment|t|radius|tension`,
-preview tangent handle regions `compositing.mask.tangent.<i>.in|out`,
+preview tangent handle regions `compositing.mask.tangent.<i>.in|out` and feather controls
+`compositing.mask.feather.<i>.point|handle`,
 `compositing.tracker.rotation|scale`, `compositing.timeline.layer|bar|key.<uid>.<time>`,
 `compositing.timeline.zoom.in|out|fit`, `compositing.timeline.search|hideShy`,
 `compositing.timeline.key.prev|next`, `compositing.timeline.visible|solo|lock|shy.<id>`,
@@ -492,9 +493,12 @@ Current limits (stated rather than hidden):
   selected mask's In/Out handles on the preview (Alt/Option-drag a corner vertex pulls symmetric
   handles; the handle regions `compositing.mask.tangent.<i>.in|out` expose them, and with the
   preview focused the arrow keys nudge the selected handle by 1 canvas pixel, Shift for 10),
-  or numerically in Controls with the keyboard-accessible In/Out X/Y fields; variable feather
-  points are edited numerically in Controls and their handles are not yet draggable on the
-  preview canvas.
+  or numerically in Controls with the keyboard-accessible In/Out X/Y fields. Variable feather
+  points draw their path point and radius handle on the preview: dragging the radius handle sets
+  the signed feather radius along the path normal, dragging the path point slides the feather
+  point along the path, and with the preview focused the arrow keys grow (Right/Up) or shrink
+  (Left/Down) the selected feather radius by 1 pixel (Shift for 10); the same values remain
+  editable in Controls.
 - The keyframe interpolation strip sets Linear, Hold or Easy Ease on the selected key with a
   curve preview and edits separate in/out influence and speed values per dimension; a full
   graph editor with draggable Bezier handles, multi-selection/copy-paste of keyframes, spatial

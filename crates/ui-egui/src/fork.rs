@@ -149,7 +149,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "layer-compositing",
         category: ForkCategory::Compositing,
         title: "Layer compositing",
-        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks with draggable Bezier tangent handles (arrow-key nudge), keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition with its linked audio to ProRes, DNxHR or H.264 media in place with output size, range, frame rate and audio-track choices.",
+        description: "Per-clip layer documents on the EffectCraft CPU compositor with 308 effects, masks with draggable Bezier tangent and variable feather handles (arrow-key nudge), keyframes, 3D layers, cameras, lights, trackers and flattening a clip composition with its linked audio to ProRes, DNxHR or H.264 media in place with output size, range, frame rate and audio-track choices.",
         commands: &["compositing.*", "window.workspace.compositing"],
         workspaces: &["Compositing"],
         panels: &[

@@ -660,6 +660,54 @@ fn mask_tangent_handles_drag_on_the_canvas_and_nudge_with_keys() {
 }
 
 #[test]
+fn mask_feather_handle_drags_radius_and_nudges_with_keys() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    d.exec(
+        "compositing.mask.add",
+        json!({
+            "layer": layer,
+            "kind": "path",
+            "vertices": [[60.0, 40.0], [160.0, 40.0], [160.0, 140.0], [60.0, 140.0]],
+            "featherPoints": [{"segment": 0, "t": 0.5, "radius": 20.0, "tension": 0.0}],
+        }),
+    );
+    d.frames(4);
+    let handle_id = "compositing.mask.feather.0.handle";
+    let point_id = "compositing.mask.feather.0.point";
+    assert!(d.has(handle_id), "the feather radius handle is exposed on the canvas");
+    assert!(d.has(point_id), "the feather path point is exposed on the canvas");
+    let rect = d.element(handle_id).expect("feather handle rect");
+    let center = (f64::from(rect[0]) + f64::from(rect[2]) / 2.0, f64::from(rect[1]) + f64::from(rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": center.0, "y": center.1}, "to": {"x": center.0, "y": center.1 - 24.0}, "steps": 6}));
+    d.frames(4);
+    let feather = |d: &mut Driver| -> serde_json::Value { d.exec("compositing.mask.list", json!({"layer": layer}))["masks"][0]["featherPoints"][0].clone() };
+    let dragged = feather(&mut d);
+    assert!(dragged["radius"].as_f64().unwrap() > 20.0, "dragging the handle widened the feather: {dragged}");
+    assert_eq!(dragged["segment"], json!(0));
+    assert!((dragged["t"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+    let radius_before = dragged["radius"].as_f64().unwrap();
+    d.ok("ui.key", json!({"key": "ArrowRight"}));
+    d.frames(4);
+    let nudged = feather(&mut d);
+    assert!(nudged["radius"].as_f64().unwrap() > radius_before, "ArrowRight grows the selected feather radius: {nudged}");
+}
+
+#[test]
 fn composition_settings_dialog_edits_the_open_composition() {
     let mut s = Session::default();
     let created = s

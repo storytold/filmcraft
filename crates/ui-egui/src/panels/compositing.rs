@@ -11,7 +11,8 @@
 //! `compositing.prop.<uid>`, `compositing.key.<uid>`, `compositing.keyMarker.<uid>.<time>`,
 //! `compositing.effects.search|category`, `compositing.effect.item.<id>`,
 //! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`,
-//! `compositing.mask.tangent.<i>.in|out` (Bézier handles on the selected mask).
+//! `compositing.mask.tangent.<i>.in|out` and `compositing.mask.feather.<i>.point|handle`
+//! (Bézier and variable feather handles on the selected mask).
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -209,6 +210,31 @@ struct MaskTangentDrag {
     current_out: Vec<[f64; 2]>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeatherDragMode {
+    Point,
+    Radius,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct FeatherPointEdit {
+    segment: usize,
+    t: f64,
+    radius: f64,
+    tension: f64,
+}
+
+#[derive(Clone)]
+struct MaskFeatherDrag {
+    target_id: u64,
+    layer: u64,
+    mask_uid: u64,
+    index: usize,
+    mode: FeatherDragMode,
+    start: Vec<FeatherPointEdit>,
+    current: Vec<FeatherPointEdit>,
+}
+
 #[derive(Clone)]
 struct MaskDraw {
     target_id: u64,
@@ -297,6 +323,8 @@ struct PanelState {
     mask_drag: Option<MaskVertexDrag>,
     mask_tangent_drag: Option<MaskTangentDrag>,
     selected_tangent: Option<(usize, TangentSide)>,
+    mask_feather_drag: Option<MaskFeatherDrag>,
+    selected_feather: Option<usize>,
     mask_draw: Option<MaskDraw>,
     timeline_drag: Option<TimelineDrag>,
     timeline_reveal: Option<u64>,
@@ -344,6 +372,8 @@ impl Default for PanelState {
             mask_drag: None,
             mask_tangent_drag: None,
             selected_tangent: None,
+            mask_feather_drag: None,
+            selected_feather: None,
             mask_draw: None,
             timeline_drag: None,
             timeline_reveal: None,
@@ -938,6 +968,170 @@ fn mask_tangents(mask: &Value, count: usize) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
     (mask_tangent_list(mask, "inTangents", count), mask_tangent_list(mask, "outTangents", count))
 }
 
+fn mask_feather_points(mask: &Value) -> Vec<FeatherPointEdit> {
+    mask["featherPoints"]
+        .as_array()
+        .map(|points| {
+            points
+                .iter()
+                .filter_map(|point| {
+                    Some(FeatherPointEdit {
+                        segment: point["segment"].as_u64()? as usize,
+                        t: point["t"].as_f64()?.clamp(0.0, 1.0),
+                        radius: point["radius"].as_f64()?,
+                        tension: point["tension"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn mask_feather_points_json(points: &[FeatherPointEdit]) -> Value {
+    Value::Array(points.iter().map(|point| json!({"segment": point.segment, "t": point.t, "radius": point.radius, "tension": point.tension})).collect())
+}
+
+fn mask_path_segment(mask: &Value, segment: usize, t: f64) -> Option<([f64; 2], [f64; 2])> {
+    let vertices = mask_vertices(mask);
+    let n = vertices.len();
+    if n < 2 || segment >= if mask["closed"].as_bool().unwrap_or(true) { n } else { n - 1 } {
+        return None;
+    }
+    let (in_tangents, out_tangents) = mask_tangents(mask, n);
+    let next = (segment + 1) % n;
+    let v0 = vertices[segment];
+    let v1 = vertices[next];
+    let out = out_tangents[segment];
+    let inside = in_tangents[next];
+    let p0 = v0;
+    let p1 = [v0[0] + out[0], v0[1] + out[1]];
+    let p2 = [v1[0] + inside[0], v1[1] + inside[1]];
+    let p3 = v1;
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    let point = [
+        u * u * u * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * p3[0],
+        u * u * u * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * p3[1],
+    ];
+    let tangent = [
+        3.0 * u * u * (p1[0] - p0[0]) + 6.0 * u * t * (p2[0] - p1[0]) + 3.0 * t * t * (p3[0] - p2[0]),
+        3.0 * u * u * (p1[1] - p0[1]) + 6.0 * u * t * (p2[1] - p1[1]) + 3.0 * t * t * (p3[1] - p2[1]),
+    ];
+    Some((point, tangent))
+}
+
+fn mask_flattened_polyline(mask: &Value) -> Vec<[f64; 2]> {
+    let vertices = mask_vertices(mask);
+    let n = vertices.len();
+    if n < 2 {
+        return vertices;
+    }
+    let (in_tangents, out_tangents) = mask_tangents(mask, n);
+    let closed = mask["closed"].as_bool().unwrap_or(true);
+    let segments = if closed { n } else { n - 1 };
+    let mut out = Vec::new();
+    for segment in 0..segments {
+        let next = (segment + 1) % n;
+        let (v0, v1) = (vertices[segment], vertices[next]);
+        let p1 = [v0[0] + out_tangents[segment][0], v0[1] + out_tangents[segment][1]];
+        let p2 = [v1[0] + in_tangents[next][0], v1[1] + in_tangents[next][1]];
+        for step in 0..16 {
+            let t = step as f64 / 16.0;
+            let u = 1.0 - t;
+            out.push([
+                u * u * u * v0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * v1[0],
+                u * u * u * v0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * v1[1],
+            ]);
+        }
+    }
+    out.push(vertices[n - 1]);
+    out
+}
+
+fn point_in_polygon_f64(point: [f64; 2], polygon: &[[f64; 2]]) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = polygon.len() - 1;
+    for i in 0..polygon.len() {
+        let (a, b) = (polygon[i], polygon[j]);
+        if (a[1] > point[1]) != (b[1] > point[1]) {
+            let x = (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0];
+            if point[0] < x {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Path point and outward normal at a feather point (negative radius points inward).
+fn feather_point_geometry(mask: &Value, polyline: &[[f64; 2]], point: &FeatherPointEdit) -> Option<([f64; 2], [f64; 2])> {
+    let (base, tangent) = mask_path_segment(mask, point.segment, point.t)?;
+    let length = tangent[0].hypot(tangent[1]);
+    let tangent = if length > 1e-9 { [tangent[0] / length, tangent[1] / length] } else { [1.0, 0.0] };
+    let mut normal = [-tangent[1], tangent[0]];
+    if mask["closed"].as_bool().unwrap_or(true) && polyline.len() >= 3 {
+        let probe = [base[0] + normal[0] * 0.5, base[1] + normal[1] * 0.5];
+        if point_in_polygon_f64(probe, polyline) {
+            normal = [-normal[0], -normal[1]];
+        }
+    }
+    Some((base, normal))
+}
+
+fn nearest_mask_path_point(mask: &Value, pointer: [f64; 2]) -> Option<(usize, f64)> {
+    let vertices = mask_vertices(mask);
+    let n = vertices.len();
+    if n < 2 {
+        return None;
+    }
+    let closed = mask["closed"].as_bool().unwrap_or(true);
+    let segments = if closed { n } else { n - 1 };
+    let (in_tangents, out_tangents) = mask_tangents(mask, n);
+    let mut best: Option<(usize, f64, f64)> = None;
+    for segment in 0..segments {
+        let next = (segment + 1) % n;
+        let (v0, v1) = (vertices[segment], vertices[next]);
+        let p0 = v0;
+        let p1 = [v0[0] + out_tangents[segment][0], v0[1] + out_tangents[segment][1]];
+        let p2 = [v1[0] + in_tangents[next][0], v1[1] + in_tangents[next][1]];
+        let p3 = v1;
+        let at = |t: f64| -> ([f64; 2], f64) {
+            let u = 1.0 - t;
+            let point = [
+                u * u * u * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * p3[0],
+                u * u * u * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * p3[1],
+            ];
+            (point, (point[0] - pointer[0]).powi(2) + (point[1] - pointer[1]).powi(2))
+        };
+        let mut best_t = 0.0;
+        let mut best_d = f64::INFINITY;
+        for step in 0..=64 {
+            let t = step as f64 / 64.0;
+            let (_, distance) = at(t);
+            if distance < best_d {
+                best_d = distance;
+                best_t = t;
+            }
+        }
+        for step in -16..=16 {
+            let t = (best_t + step as f64 / 16.0 / 64.0).clamp(0.0, 1.0);
+            let (_, distance) = at(t);
+            if distance < best_d {
+                best_d = distance;
+                best_t = t;
+            }
+        }
+        if best.is_none_or(|best| best_d < best.2) {
+            best = Some((segment, best_t, best_d));
+        }
+    }
+    best.map(|(segment, t, _)| (segment, t))
+}
+
 fn mask_vertices(mask: &Value) -> Vec<[f64; 2]> {
     mask["vertices"]
         .as_array()
@@ -954,13 +1148,29 @@ struct MaskOverlay<'a> {
     drag: Option<(u64, Vec<[f64; 2]>)>,
     tangent_drag: Option<&'a MaskTangentDrag>,
     selected_tangent: Option<(usize, TangentSide)>,
+    feather_drag: Option<&'a MaskFeatherDrag>,
+    selected_feather: Option<usize>,
     pen_points: &'a [[f64; 2]],
     mask_draw: Option<&'a MaskDraw>,
     target_id: u64,
 }
 
 fn draw_masks_overlay(painter: &egui::Painter, overlay: MaskOverlay<'_>, accent: Color32) {
-    let MaskOverlay { content, comp_w, comp_h, masks, selected_mask, drag, tangent_drag, selected_tangent, pen_points, mask_draw, target_id } = overlay;
+    let MaskOverlay {
+        content,
+        comp_w,
+        comp_h,
+        masks,
+        selected_mask,
+        drag,
+        tangent_drag,
+        selected_tangent,
+        feather_drag,
+        selected_feather,
+        pen_points,
+        mask_draw,
+        target_id,
+    } = overlay;
     for mask in masks {
         let uid = mask["uid"].as_u64().unwrap_or(0);
         let selected = selected_mask == Some(uid);
@@ -1010,6 +1220,25 @@ fn draw_masks_overlay(painter: &egui::Painter, overlay: MaskOverlay<'_>, accent:
                 let r = Rect::from_center_size(*point, vec2(8.0, 8.0));
                 painter.rect_filled(r, 1.0, if drag.is_some() { Color32::WHITE } else { color });
                 painter.text(r.center() + vec2(7.0, -7.0), egui::Align2::LEFT_TOP, (i + 1).to_string(), egui::FontId::proportional(9.0), Color32::WHITE);
+            }
+            let mut feather_points = mask_feather_points(mask);
+            let active_feather = feather_drag.filter(|drag| drag.mask_uid == uid);
+            if let Some(drag) = active_feather {
+                feather_points = drag.current.clone();
+            }
+            if !feather_points.is_empty() {
+                let polyline = mask_flattened_polyline(mask);
+                for (index, point) in feather_points.iter().enumerate() {
+                    let Some((base, normal)) = feather_point_geometry(mask, &polyline, point) else { continue };
+                    let base_screen = comp_to_screen(content, comp_w, comp_h, base);
+                    let handle_screen = comp_to_screen(content, comp_w, comp_h, [base[0] + normal[0] * point.radius, base[1] + normal[1] * point.radius]);
+                    let active = selected_feather == Some(index) || active_feather.is_some_and(|drag| drag.index == index);
+                    let line = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 150);
+                    painter.line_segment([base_screen, handle_screen], egui::Stroke::new(1.0, line));
+                    painter.circle_stroke(base_screen, 3.2, egui::Stroke::new(1.2, color));
+                    painter.circle_filled(handle_screen, 4.2, if active { Color32::WHITE } else { color });
+                    painter.circle_stroke(handle_screen, 4.2, egui::Stroke::new(1.0, Color32::BLACK));
+                }
             }
         }
     }
@@ -1249,6 +1478,7 @@ fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ct
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.selected_tangent = Some((vertex, side));
+            st.selected_feather = None;
             st.mask_tangent_drag = Some(MaskTangentDrag {
                 target_id,
                 layer,
@@ -1277,6 +1507,7 @@ fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ct
         STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.selected_tangent = Some((index, TangentSide::Out));
+            st.selected_feather = None;
             st.mask_tangent_drag = Some(MaskTangentDrag {
                 target_id,
                 layer,
@@ -1297,6 +1528,7 @@ fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ct
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.selected_tangent = None;
+        st.selected_feather = None;
         st.mask_drag = Some(MaskVertexDrag {
             target_id,
             layer,
@@ -1361,6 +1593,147 @@ fn handle_mask_tangent_keys(
     list[vertex][0] += delta[0];
     list[vertex][1] += delta[1];
     run(app, "compositing.mask.set", target_with(target, json!({"layer": layer, "uid": mask_uid, "inTangents": in_tangents, "outTangents": out_tangents})));
+    true
+}
+
+struct MaskFeatherCtx<'a> {
+    target: &'a Value,
+    target_id: u64,
+    tool: CanvasTool,
+    layer: Option<u64>,
+    selected_mask: Option<u64>,
+    masks: &'a [Value],
+    content: Rect,
+    comp_w: u32,
+    comp_h: u32,
+}
+
+fn handle_mask_feather_drag(app: &mut FilmcraftApp, response: &egui::Response, ctx: MaskFeatherCtx<'_>) -> bool {
+    let MaskFeatherCtx { target, target_id, tool, layer, selected_mask, masks, content, comp_w, comp_h } = ctx;
+    let mut active = STATE.with(|s| s.borrow().mask_feather_drag.clone());
+    if let Some(drag) = active.as_mut().filter(|d| d.target_id == target_id) {
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let cp = screen_to_comp(content, comp_w, comp_h, pointer);
+            if let Some(mask) = masks.iter().find(|mask| mask["uid"].as_u64() == Some(drag.mask_uid)) {
+                match drag.mode {
+                    FeatherDragMode::Radius => {
+                        let polyline = mask_flattened_polyline(mask);
+                        if let Some(point) = drag.current.get(drag.index).copied()
+                            && let Some((base, normal)) = feather_point_geometry(mask, &polyline, &point)
+                        {
+                            let delta = [cp[0] - base[0], cp[1] - base[1]];
+                            let radius = delta[0] * normal[0] + delta[1] * normal[1];
+                            let limit = f64::from(comp_w.max(comp_h).max(1)) * 4.0;
+                            if radius.is_finite()
+                                && let Some(slot) = drag.current.get_mut(drag.index)
+                            {
+                                slot.radius = radius.clamp(-limit, limit);
+                            }
+                        }
+                    }
+                    FeatherDragMode::Point => {
+                        if let Some((segment, t)) = nearest_mask_path_point(mask, cp)
+                            && let Some(slot) = drag.current.get_mut(drag.index)
+                        {
+                            slot.segment = segment;
+                            slot.t = t;
+                        }
+                    }
+                }
+            }
+            STATE.with(|s| s.borrow_mut().mask_feather_drag = Some(drag.clone()));
+        }
+        if response.drag_stopped() {
+            let done = STATE.with(|s| s.borrow_mut().mask_feather_drag.take());
+            if let Some(done) = done
+                && done.target_id == target_id
+                && done.current != done.start
+            {
+                run(
+                    app,
+                    "compositing.mask.set",
+                    target_with(target, json!({"layer": done.layer, "uid": done.mask_uid, "featherPoints": mask_feather_points_json(&done.current)})),
+                );
+            }
+        }
+        return true;
+    }
+    if tool != CanvasTool::Select || !response.drag_started() {
+        return false;
+    }
+    let (Some(layer), Some(mask_uid), Some(pointer)) = (layer, selected_mask, response.interact_pointer_pos()) else { return false };
+    let Some(mask) = masks.iter().find(|m| m["uid"].as_u64() == Some(mask_uid)) else { return false };
+    let feather_points = mask_feather_points(mask);
+    if feather_points.is_empty() {
+        return false;
+    }
+    let polyline = mask_flattened_polyline(mask);
+    let mut best_radius: Option<(usize, f32)> = None;
+    let mut best_point: Option<(usize, f32)> = None;
+    for (index, point) in feather_points.iter().enumerate() {
+        let Some((base, normal)) = feather_point_geometry(mask, &polyline, point) else { continue };
+        let handle = comp_to_screen(content, comp_w, comp_h, [base[0] + normal[0] * point.radius, base[1] + normal[1] * point.radius]);
+        let distance = handle.distance(pointer);
+        if distance <= 10.0 && best_radius.is_none_or(|best| distance < best.1) {
+            best_radius = Some((index, distance));
+        }
+        let base_screen = comp_to_screen(content, comp_w, comp_h, base);
+        let distance = base_screen.distance(pointer);
+        if distance <= 10.0 && best_point.is_none_or(|best| distance < best.1) {
+            best_point = Some((index, distance));
+        }
+    }
+    let (index, mode) = if let Some((index, _)) = best_radius {
+        (index, FeatherDragMode::Radius)
+    } else if let Some((index, _)) = best_point {
+        (index, FeatherDragMode::Point)
+    } else {
+        return false;
+    };
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.selected_tangent = None;
+        st.selected_feather = Some(index);
+        st.mask_feather_drag = Some(MaskFeatherDrag { target_id, layer, mask_uid, index, mode, start: feather_points.clone(), current: feather_points });
+    });
+    response.request_focus();
+    true
+}
+
+/// Arrow keys change the radius of the selected feather point (Right/Up grow it, Left/Down
+/// shrink it; Shift steps ten feather pixels) and keep its segment and position.
+fn handle_mask_feather_keys(
+    app: &mut FilmcraftApp,
+    response: &egui::Response,
+    target: &Value,
+    layer: Option<u64>,
+    selected_mask: Option<u64>,
+    masks: &[Value],
+) -> bool {
+    if !response.has_focus() {
+        return false;
+    }
+    let Some(index) = STATE.with(|s| s.borrow().selected_feather) else { return false };
+    let (left, right, up, down) = response.ctx.input(|i| {
+        (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown))
+    });
+    if !left && !right && !up && !down {
+        return false;
+    }
+    let grow = right || up;
+    let shrink = left || down;
+    if grow == shrink {
+        return false;
+    }
+    let (Some(layer), Some(mask_uid)) = (layer, selected_mask) else { return false };
+    let Some(mask) = masks.iter().find(|m| m["uid"].as_u64() == Some(mask_uid)) else { return false };
+    let mut points = mask_feather_points(mask);
+    let Some(point) = points.get_mut(index) else { return false };
+    let step = if response.ctx.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+    point.radius = (point.radius + if grow { step } else { -step }).clamp(-4096.0, 4096.0);
+    run(app, "compositing.mask.set", target_with(target, json!({"layer": layer, "uid": mask_uid, "featherPoints": mask_feather_points_json(&points)})));
     true
 }
 
@@ -1527,12 +1900,14 @@ fn preview_area(app: &mut FilmcraftApp, ui: &mut Ui, args: PreviewArgs<'_>) {
     if guides {
         draw_guides(&painter, inner, content, accent);
     }
-    let (mask_drag_view, mask_tangent_drag, selected_tangent, pen_points, mask_draw) = STATE.with(|s| {
+    let (mask_drag_view, mask_tangent_drag, selected_tangent, mask_feather_drag, selected_feather, pen_points, mask_draw) = STATE.with(|s| {
         let st = s.borrow();
         (
             st.mask_drag.as_ref().map(|d| (d.mask_uid, d.current.clone())),
             st.mask_tangent_drag.clone(),
             st.selected_tangent,
+            st.mask_feather_drag.clone(),
+            st.selected_feather,
             st.pen_points.clone(),
             st.mask_draw.clone(),
         )
@@ -1548,6 +1923,8 @@ fn preview_area(app: &mut FilmcraftApp, ui: &mut Ui, args: PreviewArgs<'_>) {
             drag: mask_drag_view,
             tangent_drag: mask_tangent_drag.as_ref(),
             selected_tangent,
+            feather_drag: mask_feather_drag.as_ref(),
+            selected_feather,
             pen_points: &pen_points,
             mask_draw: mask_draw.as_ref(),
             target_id,
@@ -1573,6 +1950,20 @@ fn preview_area(app: &mut FilmcraftApp, ui: &mut Ui, args: PreviewArgs<'_>) {
                 crate::automation::access_region(ui, &id, rect, &label);
             }
         }
+        let feather_points = mask_feather_points(mask);
+        if !feather_points.is_empty() {
+            let polyline = mask_flattened_polyline(mask);
+            for (index, point) in feather_points.iter().enumerate() {
+                let Some((base, normal)) = feather_point_geometry(mask, &polyline, point) else { continue };
+                let base_rect = Rect::from_center_size(comp_to_screen(content, comp_w, comp_h, base), vec2(14.0, 14.0));
+                let handle = comp_to_screen(content, comp_w, comp_h, [base[0] + normal[0] * point.radius, base[1] + normal[1] * point.radius]);
+                let handle_rect = Rect::from_center_size(handle, vec2(14.0, 14.0));
+                let point_label = tlf!("Feather point {n} point", n = index + 1);
+                let radius_label = tlf!("Feather point {n} radius", n = index + 1);
+                crate::automation::access_region(ui, &format!("compositing.mask.feather.{index}.point"), base_rect, &point_label);
+                crate::automation::access_region(ui, &format!("compositing.mask.feather.{index}.handle"), handle_rect, &radius_label);
+            }
+        }
     }
     update_hover_info(ui, inner, content, comp_w, comp_h);
     let to_comp = |p: Pos2| -> [f64; 2] {
@@ -1590,9 +1981,15 @@ fn preview_area(app: &mut FilmcraftApp, ui: &mut Ui, args: PreviewArgs<'_>) {
 
     handle_canvas_tools(app, ui, &response, ToolInput { target, target_id, selected, tool, content, comp_w, comp_h, scale, pan });
 
-    let mask_dragging =
-        handle_mask_vertex_drag(app, &response, MaskDragCtx { target, target_id, tool, layer: selected, selected_mask, masks, content, comp_w, comp_h });
+    let feather_dragging =
+        handle_mask_feather_drag(app, &response, MaskFeatherCtx { target, target_id, tool, layer: selected, selected_mask, masks, content, comp_w, comp_h });
+    let mask_dragging = if feather_dragging {
+        true
+    } else {
+        handle_mask_vertex_drag(app, &response, MaskDragCtx { target, target_id, tool, layer: selected, selected_mask, masks, content, comp_w, comp_h })
+    };
     let _ = handle_mask_tangent_keys(app, &response, target, selected, selected_mask, masks);
+    let _ = handle_mask_feather_keys(app, &response, target, selected, selected_mask, masks);
     let transform_tool = matches!(tool, CanvasTool::Select | CanvasTool::Rotate);
     let box_json = selected.and_then(|layer| filmcraft_engine::compositing::layer_box(doc, layer, filmcraft_time::Tick(local_ticks)).ok());
     let start_box = box_json.as_ref().and_then(BoxVals::from_json);
@@ -1929,6 +2326,7 @@ fn select_mask(app: &FilmcraftApp, id: Option<u64>) {
         let mut st = s.borrow_mut();
         st.selected_mask = id;
         st.selected_tangent = None;
+        st.selected_feather = None;
     });
 }
 

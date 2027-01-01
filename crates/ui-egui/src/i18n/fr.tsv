@@ -4114,3 +4114,5 @@
 	Track {number}	Piste {number}
 	Vertex {n} in tangent	Tangente entrante du sommet {n}
 	Vertex {n} out tangent	Tangente sortante du sommet {n}
+	Feather point {n} point	Point de feather {n} sur le tracé
+	Feather point {n} radius	Rayon du feather {n}
