@@ -444,3 +444,19 @@ fn previews_depend_on_the_contents_of_the_project_luts_in_use() {
         assert_eq!(hashes(&p), one, "{param}: the same contents again");
     }
 }
+
+#[test]
+fn previews_depend_on_which_of_a_clips_luts_is_missing() {
+    let (mut p, seq, first, _) = echo_layer(0);
+    add_fx(&mut p, seq, first, "lumetri");
+    let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+    let params = &mut it.effects.last_mut().unwrap().params;
+    params.get_mut("input_lut").unwrap().value = ParamValue::Text("lib:a".into());
+    params.get_mut("look_lut").unwrap().value = ParamValue::Text("lib:b".into());
+    // the same contents under either id
+    let [a, b] = ["a", "b"].map(|id| {
+        p.luts = vec![filmcraft_project::ProjectLut { id: id.into(), name: id.into(), source_path: None, format: "cube".into(), text: "one".into() }];
+        by_frame(&video_segments(&p, seq), 0)
+    });
+    assert_ne!(a, b);
+}

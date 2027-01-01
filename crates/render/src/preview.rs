@@ -363,7 +363,7 @@ fn hash_item(h: &mut Fnv128, project: &Project, seq_name: &str, it: &TrackItem, 
         if let filmcraft_project::ParamValue::Text(spec) = &p.value
             && let Some(lut) = crate::luts::digest(project, spec)
         {
-            h.json(&("lut", lut));
+            h.json(&("lut", spec, lut));
         }
     }
     hash_source(h, project, it.item, kind, depth);
