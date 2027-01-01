@@ -48,6 +48,7 @@ pub mod narration;
 mod palette;
 pub mod panels;
 pub mod paste_media;
+pub mod peak_cache;
 pub mod perf;
 pub mod presets;
 pub mod previews;

@@ -394,3 +394,27 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
     let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
 }
+
+/// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
+#[test]
+fn a_waveform_is_kept_in_the_media_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    let sound: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    std::fs::write(&path, filmcraft_engine::previews::write_wav_f32(&sound, 48_000)).unwrap();
+    let mut session = demo_session();
+    session.prefs_path = Some(dir.path().join("data").join("preferences.json"));
+    let mut d = Driver::open(session, builder().with_size(egui::vec2(1600.0, 1100.0)));
+    let item = d.exec("file.import", json!({"paths": [path]}))["items"][0].clone();
+    d.exec("timeline.place", json!({"item": item, "track": "A1", "time": 0}));
+    let folder = dir.path().join("data/Media Cache").join(filmcraft_engine::peak_cache::FOLDER);
+    let kept = || std::fs::read_dir(&folder).map(|files| files.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "peaks")).count()).unwrap_or(0);
+    for _ in 0..500 {
+        d.frames(1);
+        if kept() > 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("no waveform in {}", folder.display());
+}
