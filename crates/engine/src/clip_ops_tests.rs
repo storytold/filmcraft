@@ -427,6 +427,34 @@ fn consolidate_duplicates_keeps_a_transcript() {
 }
 
 #[test]
+fn consolidate_duplicates_keeps_the_narration_and_undo_restores_both_items() {
+    let mut s = demo();
+    let kept = item_named(&s, "Ocean_Sunset.mp4");
+    for text in ["First", "Second"] {
+        s.execute("project.select", json!({"items": [kept.0]})).unwrap();
+        let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+        let script = filmcraft_project::Narration {
+            text: text.into(),
+            language: "en-US".into(),
+            voice: "basic-male".into(),
+            pitch: Default::default(),
+            pace: 1.0,
+            speech_duration: Tick(TICKS_PER_SECOND),
+        };
+        std::sync::Arc::make_mut(&mut s.project).narrations.insert(copy, script);
+        let before = s.project.narrations.clone();
+        s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+        assert_eq!(s.project.narrations.get(&kept).unwrap().text, "First");
+        assert!(!s.project.narrations.contains_key(&copy));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.narrations, before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project.narrations[&kept].text, "First");
+        assert!(!s.project.narrations.contains_key(&copy));
+    }
+}
+
+#[test]
 fn consolidate_duplicates_preserves_distinct_start_and_drop_frame_timecodes() {
     let mut s = Session::default();
     s.execute("file.newProject", json!({"name": "Duplicate timecode"})).unwrap();
