@@ -25,7 +25,6 @@ pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Valu
     // In and Out points, media with no length (a still) has no end.
     if delta != Tick::ZERO && shown["atLimit"] != json!(true) {
         let seq = app.session.active_sequence();
-        let frame = seq.map_or(Tick(1), |q| q.settings.frame_rate.frame_duration());
         let item = seq.and_then(|q| q.find_item(clip)).map(|(_, it)| it.item);
         let range = shown["clips"].as_array().and_then(|all| all.iter().find(|c| c["clip"].as_u64() == Some(clip.0)));
         if let (Some(item), Some(range)) = (item, range) {
@@ -33,7 +32,8 @@ pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Valu
             let end = filmcraft_engine::media_duration(&app.session.project, &app.session.media, item);
             let source_in = Tick(range["sourceIn"].as_i64().unwrap_or(0));
             let source_out = Tick(range["sourceOut"].as_i64().unwrap_or(0));
-            let held = if delta > Tick::ZERO { end.is_some_and(|end| end.saturating_sub(source_out) < frame) } else { source_in.saturating_sub(start) < frame };
+            // reached, not merely within a frame: the timeline's clamp slips the rest of the way to the end
+            let held = if delta > Tick::ZERO { end.is_some_and(|end| source_out >= end) } else { source_in <= start };
             if held {
                 shown["atLimit"] = json!(true);
             }
