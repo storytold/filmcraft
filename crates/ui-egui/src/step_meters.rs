@@ -9,7 +9,6 @@ use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
 use crate::dock::{LayoutExt as _, PanelKind};
-use crate::scrub::GRAIN_S;
 
 /// How long the level at a frame stays readable, in seconds.
 const SHOWN_S: f32 = 1.0;
@@ -96,7 +95,8 @@ fn lock(steps: &Mutex<Steps>) -> MutexGuard<'_, Steps> {
 /// Mixes until no step waits, and keeps the levels of the newest one.
 fn mix_steps(steps: &Mutex<Steps>) {
     while let Some(mix) = next_step(steps) {
-        let peaks = mix();
+        // after a mix that panics, the next step still gets its level
+        let peaks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(mix)).unwrap_or_default();
         let mut steps = lock(steps);
         if steps.next.is_none() {
             steps.peaks = Some(peaks);
@@ -146,8 +146,11 @@ impl FilmcraftApp {
     fn mix_at_playhead(&self) -> Option<Mix> {
         let id = self.session.state.active_sequence?;
         let rate = self.session.active_sequence()?.settings.sample_rate;
-        let start = self.session.playhead().to_units_floor(i64::from(rate));
-        let frames = (GRAIN_S * f64::from(rate)) as usize;
+        // only the samples of this frame: with more, a sound shows before its first frame
+        let playhead = self.session.playhead();
+        let start = playhead.to_units_floor(i64::from(rate));
+        let end = (playhead + self.session.sequence_rate().frame_duration()).to_units_floor(i64::from(rate));
+        let frames = (end - start).max(1) as usize;
         let project = self.session.project.clone();
         let sources = self.session.media.provider(project.clone(), self.session.services.clone());
         // Its own meters: those of playback add up over several blocks. A rendered audio preview has none.
@@ -207,6 +210,25 @@ mod tests {
             assert!(!meters.showing(0.0, place(now)));
             assert_eq!(meters.take(place(now)), None, "back: {back}");
         }
+    }
+
+    /// A mix that panics shows nothing, and the step after it shows its level.
+    #[test]
+    fn a_step_after_a_failed_mix_shows_its_level() {
+        let project = Arc::new(());
+        let place = || Place { project: project.clone(), sequence: None, playhead: Tick::ZERO };
+        let mut meters = StepMeters::default();
+        let mut after = |mix: Mix| {
+            meters.meter(place(), mix);
+            let started = std::time::Instant::now();
+            while meters.is_mixing() {
+                assert!(started.elapsed().as_secs() < 20, "the mix never ends");
+                std::thread::yield_now();
+            }
+            meters.take(place())
+        };
+        assert_eq!(after(Box::new(|| panic!("a mix that fails"))), Some(Vec::new()));
+        assert_eq!(after(Box::new(|| vec![(1, vec![0.5])])), Some(vec![(1, vec![0.5])]));
     }
 
     /// A step taken while an older one is mixed shows its own level, whatever the older one finds.

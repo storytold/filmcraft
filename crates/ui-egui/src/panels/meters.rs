@@ -74,7 +74,7 @@ fn decibels(peak: f32) -> f32 {
 fn show_step(app: &mut FilmcraftApp, peaks: crate::step_meters::Peaks) {
     app.meters.retain(|strip, _| *strip == INPUT_METER);
     for (strip, channels) in peaks {
-        let levels = channels.into_iter().map(|peak| decibels(peak).max(-90.0)).map(|db| ChannelLevel { level: db, peak: db });
+        let levels = channels.into_iter().map(|peak| decibels(peak).max(-90.0)).map(|db| ChannelLevel { level: db, peak: Some(db) });
         app.meters.insert(strip, levels.collect());
     }
 }

@@ -555,7 +555,7 @@ mod tests {
             let end = app.session.active_sequence().unwrap().duration();
             app.session.set_playhead(rate.tick_of(rate.frame_at(end) + 10));
             app.scrub_tick(0.0, false, false);
-            let loud = craft::audio::ui::meter::ChannelLevel { level: 0.0, peak: 0.0 };
+            let loud = craft::audio::ui::meter::ChannelLevel { level: 0.0, peak: Some(0.0) };
             let track = app.session.active_sequence().unwrap().audio_tracks[0].id.0;
             for strip in [filmcraft_render::mixer::MASTER.0, track] {
                 app.meters.insert(strip, vec![loud; 2]);
@@ -598,6 +598,31 @@ mod tests {
         app.session.set_playhead(playhead);
         assert_eq!(app.session.state.active_sequence, sequence);
         assert!(!app.shows_step(0.0));
+    }
+
+    /// A sound shows at its first frame and not before, at every frame rate, stepping there from either side.
+    #[test]
+    fn a_step_shows_only_the_sound_of_its_own_frame() {
+        let ctx = egui::Context::default();
+        for fps in [23.976, 24.0, 25.0, 29.97, 60.0] {
+            let (mut app, _fill) = app(false);
+            let tone = app.session.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+            app.session.execute("file.newSequence", serde_json::json!({"name": "Sound at 100", "fps": fps, "video": 1, "audio": 1})).unwrap();
+            app.session.execute("timeline.place", serde_json::json!({"item": tone.0, "audioTrack": "A1", "frame": 100})).unwrap();
+            let rate = app.session.sequence_rate();
+            for (command, from) in [("playhead.stepForward", 94), ("playhead.stepBack", 104)] {
+                app.session.set_playhead(rate.tick_of(from));
+                for _ in 0..9 {
+                    crate::menus::invoke(&mut app, &ctx, command, serde_json::json!({"monitor": "program"})).unwrap();
+                    while app.step_meters.is_mixing() {
+                        std::thread::yield_now();
+                    }
+                    let level = app.take_step().unwrap().into_iter().flat_map(|(_, channels)| channels).fold(0.0, f32::max);
+                    let frame = rate.frame_at(app.session.playhead());
+                    assert_eq!(level > 0.001, frame >= 100, "{fps} fps, {command} to frame {frame}: {level}");
+                }
+            }
+        }
     }
 
     /// A fader held in the mixer counts for the levels of a step, as it does for the sound.
