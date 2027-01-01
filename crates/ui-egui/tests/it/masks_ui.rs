@@ -140,10 +140,9 @@ fn wide_effect_controls_indent_properties_and_mask_children() {
     assert_eq!(child[0] - mask[0], step);
 }
 
-/// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
-/// with the effect's own, so a mask's longer names keep the same room.
+/// Keep values aligned even in the narrowest list, while the names show the hierarchy.
 #[test]
-fn a_masks_properties_line_up_with_their_effects_properties() {
+fn narrow_effect_controls_indent_names_but_align_values() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Effects"}));
     let seq = d.exec("sequence.inspect", json!({}));
@@ -159,10 +158,20 @@ fn a_masks_properties_line_up_with_their_effects_properties() {
     }
     d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask.ellipse"}));
     d.frames(3);
-    let own = d.rect("effectControls.gaussian_blur.blurriness.stopwatch");
+    d.app().ui.effect_controls_split = 260.0;
+    d.frames(3);
+    let header = d.rect("effectControls.effect.gaussian_blur.name");
+    let own = d.rect("effectControls.gaussian_blur.blurriness.name");
+    let value = d.rect("effectControls.gaussian_blur.blurriness");
     reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
-    let mask = d.rect("effectControls.gaussian_blur.mask0.feather.stopwatch");
-    assert!((mask[0] - own[0]).abs() < 1.0, "the mask's stopwatch at x {} stands in the effect's column at x {}", mask[0], own[0]);
+    let mask = d.rect("effectControls.gaussian_blur.mask0.name");
+    let feather = d.rect("effectControls.gaussian_blur.mask0.feather.name");
+    let mask_value = d.rect("effectControls.gaussian_blur.mask0.feather");
+    assert!(own[0] > header[0]);
+    assert_eq!(mask[0], own[0]);
+    assert_eq!(feather[0] - mask[0], own[0] - header[0]);
+    assert!(feather[2] > 0.0 && feather[0] + feather[2] <= mask_value[0]);
+    assert_eq!(value[0], mask_value[0]);
 }
 
 /// The selected mask's outline and handles are drawn on the Program monitor only while its clip

@@ -54,12 +54,8 @@ pub(crate) struct RowsBuild {
 }
 
 impl RowsBuild {
-    /// Leave at least half the list for values and about 100 points for a nested name.
-    /// In a narrow list keep the compact columns so long names such as Mask Expansion fit.
-    pub(super) fn indent_properties(&mut self, list_width: f32) {
-        if list_width < 400.0 {
-            return;
-        }
+    /// Nest names at all divider positions without moving the shared value column.
+    pub(super) fn indent_properties(&mut self) {
         // PropertyRows counts depth in padding units. A button plus its gap takes three
         // units. Reserve the header's missing fx/icon slot except when a graph twirl fills it.
         const SLOT: u8 = 3;
