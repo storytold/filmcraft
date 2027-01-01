@@ -370,7 +370,10 @@ pub(super) static CATEGORIES: &[Category] = &[
                     sub("autoSave.intervalMinutes", "Automatically Save Every", int(1.0, 1440.0, "minute(s)"), "autoSave.enabled", true),
                     sub("autoSave.maxVersions", "Maximum Project Versions", int(1.0, 1000.0, ""), "autoSave.enabled", true),
                     sub("autoSave.saveCurrentProject", "Auto Save also saves the current project(s)", Kind::Bool, "autoSave.enabled", true),
+                    // The browser build has no folders to choose, so the field and its note are native only.
+                    #[cfg(not(target_arch = "wasm32"))]
                     sub("autoSave.location", "Save Auto-Saves To", Kind::Path, "autoSave.enabled", true),
+                    #[cfg(not(target_arch = "wasm32"))]
                     Row::Note(
                         "Leave empty to keep auto-saves in an Auto-Save folder next to each project. A chosen folder gets one folder per project file. A project's own Scratch Disks setting comes first.",
                     ),
