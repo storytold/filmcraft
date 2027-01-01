@@ -17,8 +17,11 @@ use crate::FilmcraftApp;
 use crate::drag::DragPayload;
 use crate::panels::source_drag::SourceDrag;
 
+pub(crate) mod numbered;
+
 /// Where a drop is, as the hover and the release both report it.
-struct Spot {
+#[derive(Clone)]
+pub(crate) struct Spot {
     track: Option<LaneId>,
     new_track: Option<LaneKind>,
     at: Tick,
@@ -570,8 +573,10 @@ fn place_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, files: 
     if paths.is_empty() {
         return;
     }
-    let items = app.import_paths(ctx, paths);
-    place_imported(app, ctx, spot, &items);
+    if !numbered::defer(app, ctx, &paths, numbered::Destination::Timeline(spot.clone())) {
+        let items = app.import_paths(ctx, paths);
+        place_imported(app, ctx, spot, &items);
+    }
 }
 
 /// Places Media Browser files: a file already in the project as its item, the others imported
@@ -679,8 +684,10 @@ pub(crate) fn empty_apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: Emp
             }
         }
         EmptyDrop::Paths(paths) => {
-            let items = app.import_paths(ctx, paths);
-            sequence_from(app, &items);
+            if !numbered::defer(app, ctx, &paths, numbered::Destination::EmptyTimeline) {
+                let items = app.import_paths(ctx, paths);
+                sequence_from(app, &items);
+            }
         }
         EmptyDrop::BrowserFiles(paths) => {
             let items = browser_items(app, ctx, &paths);
@@ -698,8 +705,12 @@ fn sequence_from(app: &mut FilmcraftApp, items: &[ItemId]) {
         fail(app, e);
         return;
     }
+    append_items(app, rest);
+}
+
+fn append_items(app: &mut FilmcraftApp, items: &[ItemId]) {
     let end = |app: &FilmcraftApp| app.session.active_sequence().map_or(Tick::ZERO, |q| q.duration());
-    for item in rest {
+    for item in items {
         let params = json!({"item": item.0, "time": end(app).0, "insert": false});
         if let Err(e) = app.session.execute("timeline.place", params) {
             fail(app, e);
