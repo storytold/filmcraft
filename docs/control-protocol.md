@@ -159,10 +159,15 @@ nothing to duck under, the clip is left with no keyframes); all take `clips` (de
 
 **Loudness measurements** from `audio.measureLoudness {sequence?, of?, track?, clips?, range?, startSeconds?, endSeconds?}` include
 integrated, momentary and short-term loudness, loudness range, sample peak and true peak without editing. The command runs synchronously.
-`of: "mix"` (default) uses the saved Mix layout before export normalization.
+For a long programme, run it headless to keep the editor responsive, or measure a shorter range.
+`of: "mix"` (default) uses the saved Mix layout before export normalization. This can differ from
+the export channel count set by `audio.channels` in `file.exportMedia`.
 `of: "track"` takes a track ID or name such as `A1` and meters the strip before its destination bus.
 `of: "clips"` returns a reading per audio clip ID (or the selected audio clips in the active sequence),
-using Auto-Match's clip signal before Volume, including active proxies. Mono clips count as one channel.
+using Auto-Match's clip signal before Volume, including active proxies.
+Each reading includes `channels`, the number of channels fed to the meter, or null if the meter
+didn't run. Clips are measured in mono or stereo. A track has two channels even on a mono Mix,
+or six for a 5.1 track.
 Nested sequences return `skipped: "nested sequence"` with null clip readings.
 Use `of: "track"` or `of: "mix"` to include their audio.
 When `range`, `startSeconds` and `endSeconds` are omitted, the range is `entire`. Supplying

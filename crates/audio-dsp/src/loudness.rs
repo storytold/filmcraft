@@ -398,6 +398,7 @@ impl LoudnessMeter {
     pub fn summary(&self) -> LoudnessSummary {
         let range = self.gated_loudness_range();
         LoudnessSummary {
+            channels: self.channels,
             integrated_lufs: self.integrated(),
             loudness_range_lu: range.unwrap_or(0.0),
             has_loudness_range: range.is_some(),
@@ -412,6 +413,8 @@ impl LoudnessMeter {
 /// Programme loudness measurements (EBU R128 set).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoudnessSummary {
+    /// Number of channels fed to the meter.
+    pub channels: usize,
     pub integrated_lufs: f64,
     pub loudness_range_lu: f64,
     /// Whether any complete short-term window passed the loudness range gates.

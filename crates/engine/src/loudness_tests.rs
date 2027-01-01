@@ -50,6 +50,7 @@ fn loudness_untyped_mono_clip_matches_auto_match_without_an_edit() {
     assert!(!crate::commands::find(QUERY).unwrap().journal);
     let query = s.execute(QUERY, json!({"of": "clips", "clips":[clip.0]})).unwrap();
     let read = &query["clips"][0];
+    assert_eq!(read["channels"], 1);
     let integrated = read["integratedLufs"].as_f64().unwrap();
     let direct = filmcraft_audio_dsp::loudness::measure(&[&samples], SR as f64);
     close(integrated, direct.integrated_lufs + 6.0);
@@ -72,9 +73,12 @@ fn loudness_untyped_mono_clip_matches_auto_match_without_an_edit() {
 fn loudness_mix_matches_the_export_pass_and_track_has_its_own_strip() {
     for (layout, track, channels) in [("Stereo", "Standard", 2), ("5.1", "5.1", 6), ("Mono", "Mono", 1)] {
         let mut s = session(layout, track);
-        place(&mut s, &tone(channels), channels, "A1");
+        let (_, clip) = place(&mut s, &tone(channels), channels, "A1");
+        let clips = s.execute(QUERY, json!({"of":"clips", "clips":[clip.0]})).unwrap();
+        assert_eq!(clips["clips"][0]["channels"], channels.min(2));
         let seq = s.state.active_sequence.unwrap();
         let dry = s.execute(QUERY, json!({"of":"track", "track":"A1"})).unwrap();
+        assert_eq!(dry["channels"], channels.max(2));
         let out = dry["integratedLufs"].as_f64().unwrap();
 
         s.execute("mixer.setStrip", json!({"strip":"A1", "volumeDb":-6.0})).unwrap();
@@ -93,6 +97,7 @@ fn loudness_mix_matches_the_export_pass_and_track_has_its_own_strip() {
         let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
         filmcraft_export::export(&s.project, seq, &settings, &provider, &progress).unwrap();
         assert_eq!(measured["of"], "mix");
+        assert_eq!(measured["channels"], channels);
         assert_eq!(measured["seconds"], 4.0);
         close(measured["integratedLufs"].as_f64().unwrap(), progress.loudness.lock().unwrap().unwrap().measured_lufs);
     }
@@ -416,4 +421,5 @@ fn loudness_distinguishes_nested_audio_from_silence() {
     let report = s.execute(QUERY, json!({"of":"clips", "clips":[nested.0]})).unwrap();
     assert!(report["clips"][0]["integratedLufs"].is_null());
     assert_eq!(report["clips"][0]["skipped"], "nested sequence");
+    assert_eq!(report["clips"][0].get("channels"), Some(&Value::Null));
 }

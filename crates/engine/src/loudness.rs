@@ -150,6 +150,7 @@ fn report(range: Option<TimeRange>, summary: Option<LoudnessSummary>) -> Value {
         "start": range.map(|r| r.start.0),
         "end": range.map(|r| r.end().0),
         "seconds": range.map_or(0.0, |r| r.duration.seconds()),
+        "channels": summary.map(|m| m.channels),
         "integratedLufs": summary.map(|m| m.integrated_lufs),
         "loudnessRangeLu": summary.filter(|m| m.has_loudness_range).map(|m| m.loudness_range_lu),
         "maxMomentaryLufs": summary.map(|m| m.max_momentary_lufs),
