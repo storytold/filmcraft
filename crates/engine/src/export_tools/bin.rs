@@ -97,7 +97,7 @@ fn prepare_item(
         }
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
             let (_, media, subclip) = s.project.resolve_media(id).ok_or("Clip source is missing")?;
-            require_stream(settings, media.info.has_video(), media.info.has_audio())?;
+            require_stream(settings, media.info.has_video(), media.info.has_decodable_audio())?;
             let range = subclip.or_else(|| crate::clip_ops::source_view(s, id).map(|view| view.selected_range())).ok_or("Clip range is missing")?;
             filmcraft_export::validate_range(range).map_err(|e| e.to_string())?;
             let sequence = media_sequence(Arc::make_mut(project), id, &item.name, media, range).map_err(|e| e.to_string())?;
@@ -126,9 +126,10 @@ fn media_sequence(project: &mut Project, item: ItemId, name: &str, media: &filmc
     let rate = settings.frame_rate;
     let video = media.info.has_video();
     let mut audio = Vec::new();
-    if media.info.has_audio() {
+    if media.info.has_decodable_audio() {
         let channels = media.interpret.audio_channels.as_ref().map_or(&[][..], |m| m.clips.as_slice());
-        for spec in audio_placement_specs(channels, media.info.audio_streams.len()) {
+        let decodable: Vec<bool> = media.info.audio_streams.iter().map(|a| a.can_decode()).collect();
+        for spec in audio_placement_specs(channels, &decodable) {
             let mut clip = project.make_track_item(item, TrackKind::Audio, Tick::ZERO, range, rate).ok_or_else(|| bad(COMMAND, "cannot place clip audio"))?;
             clip.duration = range.duration;
             clip.audio_stream = spec.audio_stream;

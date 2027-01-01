@@ -516,7 +516,11 @@ impl Project {
         // a multi-camera source sequence edits in as a multi-camera clip showing its first angle
         let multicam =
             it.as_sequence().and_then(|q| q.multicam.as_ref()).map(|m| MulticamSel { enabled: true, angle: m.first_video_angle().unwrap_or(0) as u32 });
-        let source_channels = if kind == TrackKind::Audio {
+        // the first stream that decodes, as placing on the Timeline picks (#2758)
+        let audio_media = self.resolve_media(item).filter(|_| kind == TrackKind::Audio);
+        let audio_stream = audio_media.and_then(|(_, m, _)| m.info.audio_streams.iter().position(|a| a.can_decode())).unwrap_or(0);
+        // the channel map describes stream 0
+        let source_channels = if kind == TrackKind::Audio && audio_stream == 0 {
             self.resolve_media(item).and_then(|(_, m, _)| m.interpret.audio_channels.as_ref()).and_then(|a| a.clips.first().cloned()).unwrap_or_default()
         } else {
             Vec::new()
@@ -549,7 +553,7 @@ impl Project {
             hold_filters: false,
             field_options: None,
             source_channels,
-            audio_stream: 0,
+            audio_stream,
             graphic: source_graphic.and_then(|sg| sg.meta.map(Box::new)),
         })
     }
