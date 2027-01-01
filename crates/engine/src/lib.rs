@@ -30,6 +30,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod level_speech;
 pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
@@ -184,6 +185,10 @@ pub enum EngineError {
     /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
     #[error("{0}")]
     UnsavedChanges(String),
+    /// Media the command reads is still loading (the web build): nothing was done, and the same call can be made again
+    /// in a moment.
+    #[error("{0}")]
+    StillLoading(String),
     #[error("{0}")]
     Other(String),
 }
@@ -713,6 +718,8 @@ pub struct Session {
     pub tts_preview: Option<Arc<filmcraft_tts::Audio>>,
     /// Synthesized narrations (`tts.render` fills it from a background job).
     pub tts_cache: narration::SynthCache,
+    /// What Level Speech's dry runs heard of the clips, until the project changes.
+    pub level_speech_heard: level_speech::Heard,
     /// Dynamic (J/K/L) trimming and trim-mode loop playback in progress.
     pub trim_play: trim::TrimPlayback,
     /// Keyboard shortcuts (active bindings, presets; `shortcuts.*` commands).
@@ -906,6 +913,7 @@ impl Session {
             voiceover: Default::default(),
             tts_preview: None,
             tts_cache: Default::default(),
+            level_speech_heard: Default::default(),
             trim_play: Default::default(),
             shortcuts: shortcuts::Shortcuts::new(),
             offline: Default::default(),
@@ -1214,8 +1222,10 @@ impl Session {
             self.log.push(panels::Level::Warning, id, message.clone());
             self.events.push(Event::Toast { message, error: true });
         }
+        // a call that only reports and has to wait for media did not fail: its caller asks again until it is there
         if self.exec_depth == 0
             && let Err(e) = &r
+            && !(matches!(e, EngineError::StillLoading(_)) && commands::reports_only(id, &params))
         {
             self.log.push(panels::Level::Error, id, e.to_string());
         }
@@ -1935,6 +1945,8 @@ mod interchange_bin_tests;
 mod job_spawn_tests;
 #[cfg(test)]
 mod keyboard_tests;
+#[cfg(test)]
+mod level_speech_tests;
 #[cfg(test)]
 mod linked_speed_tests;
 #[cfg(test)]
