@@ -1,5 +1,7 @@
 //! Ask before placing a clip whose settings differ from an empty sequence.
 
+use std::sync::Arc;
+
 use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use filmcraft_engine::project::{ItemId, SequenceSettings};
 use serde_json::{Value, json};
@@ -23,6 +25,7 @@ fn describe(st: &SequenceSettings) -> String {
 /// The edit a prompt holds, and what the prompt showed: the clip, the sequence and both settings.
 /// An answer applies only while all of them are still what the prompt showed.
 struct Held {
+    project: Arc<()>,
     command: String,
     params: Value,
     item: ItemId,
@@ -59,7 +62,14 @@ pub(crate) fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, pa
         .automation_key("clipMismatch")
         // Production's message box stood 502 points across, less its margins.
         .box_width(craft::ui::contract::LeastWidth::Points(446))
-        .tag(Held { command: command.to_owned(), params: params.clone(), item, sequence, shown: (clip, settings) })
+        .tag(Held {
+            project: app.session.project_instance.clone(),
+            command: command.to_owned(),
+            params: params.clone(),
+            item,
+            sequence,
+            shown: (clip, settings),
+        })
         .instance(instance);
     let id = super::dialogs::host(ctx).with(|host| host.open(prompt));
     ids.push(id);
@@ -108,11 +118,12 @@ fn apply(app: &mut FilmcraftApp, result: DialogResult<craft::ui::dialog::PromptA
         PromptChoice::Alternate => false,
         _ => return,
     };
-    let Some(Held { command, mut params, item, sequence, shown: settings }) = answer.take_tag::<Held>() else { return };
+    let Some(Held { project, command, mut params, item, sequence, shown: settings }) = answer.take_tag::<Held>() else { return };
     // The clip, the sequence or their settings changed while the question was open: the answer
     // was given about something else, so the edit is not made.
     let now = clip_of(app, &command, &params).filter(|now| *now == item).and_then(|item| shown(app, item));
-    if now != Some((sequence, settings)) {
+    // A saved copy can repeat every ID and setting the prompt describes.
+    if !Arc::ptr_eq(&project, &app.session.project_instance) || now != Some((sequence, settings)) {
         app.ui.status = tl!("The clip or the sequence changed while the Clip Mismatch question was open; the edit was not made.").into();
         return;
     }
