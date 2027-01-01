@@ -421,9 +421,11 @@ pub(super) fn open_example(app: &mut FilmcraftApp, source: ItemId, time: Option<
         drop(monitor.session.drain_events());
     }
     let previous = app.ui.focused;
+    let focus_revision = app.ui.focus_revision;
     app.show_panel(PanelKind::Source);
     if !focus {
         app.ui.focused = previous;
+        app.ui.focus_revision = focus_revision;
     }
     Ok(())
 }

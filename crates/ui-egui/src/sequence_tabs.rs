@@ -41,7 +41,7 @@ fn show_sequence(app: &mut FilmcraftApp, id: u64) -> Result<Value, String> {
     if let Err(error) = app.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline)) {
         app.ui.status = error;
     }
-    app.ui.focused = PanelKind::Timeline;
+    app.ui.focus_panel(PanelKind::Timeline);
     if app.session.state.active_sequence.map(|item| item.0) == Some(id) {
         Ok(Value::Null)
     } else {

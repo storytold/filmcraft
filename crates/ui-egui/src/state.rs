@@ -663,6 +663,9 @@ pub struct UiState {
     pub closed_floating: Vec<(PanelKind, [f32; 4])>,
     /// Focused panel (blue outline, receives shortcuts).
     pub focused: PanelKind,
+    /// Records explicit focus requests, including a request for the already focused panel.
+    #[serde(skip)]
+    pub(crate) focus_revision: u64,
     pub timeline: TimelineView,
     pub program: MonitorView,
     pub source: MonitorView,
@@ -894,6 +897,13 @@ fn yes() -> bool {
     true
 }
 
+impl UiState {
+    pub(crate) fn focus_panel(&mut self, panel: PanelKind) {
+        self.focused = panel;
+        self.focus_revision = self.focus_revision.wrapping_add(1);
+    }
+}
+
 impl Default for UiState {
     fn default() -> Self {
         Self {
@@ -927,6 +937,7 @@ impl Default for UiState {
             closed_floating: vec![],
             dock: crate::dock::workspace("Editing"),
             focused: PanelKind::Timeline,
+            focus_revision: 0,
             timeline: TimelineView::default(),
             program: MonitorView::default(),
             source: MonitorView::default(),

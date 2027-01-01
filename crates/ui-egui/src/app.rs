@@ -417,6 +417,7 @@ impl FilmcraftApp {
                     panels::script::close_example(self);
                     let cue = matches!(ev, filmcraft_engine::Event::CueSource(_));
                     let focused = self.ui.focused;
+                    let focus_revision = self.ui.focus_revision;
                     // a closed Source panel reopens, and another panel's maximize would hide it
                     if !cue && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
                         self.ui.keys.maximized = None;
@@ -427,6 +428,7 @@ impl FilmcraftApp {
                     if cue {
                         let _ = self.apply_dock(craft::behavior::dock::Action::activate(focused));
                         self.ui.focused = focused;
+                        self.ui.focus_revision = focus_revision;
                     } else {
                         self.dock_focus = Some(PanelKind::Source);
                     }

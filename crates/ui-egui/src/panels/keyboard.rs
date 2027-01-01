@@ -173,12 +173,12 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             if entering {
                 app.ui.cinema_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 app.ui.cinema_prev_focus = Some(app.ui.focused);
-                app.ui.focused = PanelKind::Program;
+                app.ui.focus_panel(PanelKind::Program);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             } else {
                 let restore = app.ui.cinema_was_fullscreen;
                 if let Some(prev) = app.ui.cinema_prev_focus.take() {
-                    app.ui.focused = prev;
+                    app.ui.focus_panel(prev);
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
             }
@@ -355,7 +355,7 @@ fn show_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: c
         if use_show_panel {
             app.show_panel(panel);
         }
-        app.ui.focused = panel;
+        app.ui.focus_panel(panel);
     }
     if app.ui.dock.is_docked(panel) {
         // Float where the panel is now, so the window opens where the user expects.
@@ -474,7 +474,7 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
         // The startup layout shows the group's front tab, so the focus may not stay on the preview's
         // tab behind it, where a dock pass would bring it forward and change the layout.
         if app.ui.focused == panel {
-            app.ui.focused = front;
+            app.ui.focus_panel(front);
         }
         ctx.request_repaint();
         return Ok(json!({"restored": "Program", "docked": true}));
@@ -526,7 +526,7 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
     }
     // the restored preview's tab is the one shown in its group
     app.apply_dock(Action::activate(panel))?;
-    app.ui.focused = panel;
+    app.ui.focus_panel(panel);
     ctx.request_repaint();
     Ok(json!({"restored": "Program", "docked": true}))
 }
@@ -697,7 +697,7 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     app.ui.keys.maximized = if current.is_some() || !app.ui.dock.is_docked(p) { None } else { Some(p) };
     if let Some(p) = app.ui.keys.maximized {
         let _ = app.apply_dock(craft::behavior::dock::Action::activate(p));
-        app.ui.focused = p;
+        app.ui.focus_panel(p);
     }
     json!({"maximized": app.ui.keys.maximized.map(|p| p.context_name())})
 }
@@ -727,7 +727,7 @@ fn cycle_panel(app: &mut FilmcraftApp, next: bool) -> Value {
     }
     let i = v.iter().position(|p| *p == app.ui.focused).unwrap_or(0);
     let j = if next { (i + 1) % v.len() } else { (i + v.len() - 1) % v.len() };
-    app.ui.focused = v[j];
+    app.ui.focus_panel(v[j]);
     json!({"focused": v[j].context_name()})
 }
 
