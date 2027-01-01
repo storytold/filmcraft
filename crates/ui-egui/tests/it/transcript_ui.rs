@@ -270,8 +270,23 @@ fn transcript_search_next_and_previous_step_to_each_match() {
     assert!(shown(&mut d, 30), "the first match's paragraph scrolled into view");
     assert_eq!(place(&mut d), "1 of 2");
 
-    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
-    d.frames(90);
+    // clicked through the accessibility tree, so each frame from the click's own is looked at: the new place is
+    // announced in a polite status, since focus stays on the button, and an announcement lives only a frame or two
+    {
+        use egui_kittest::kittest::Queryable as _;
+        d.harness.get_by_label("Next match").click();
+    }
+    let announced = (0..30).any(|_| {
+        use egui::accesskit::{Live, Role};
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        d.frames(1);
+        d.harness.query_all_by_role(Role::Status).any(|node| {
+            let node = node.accesskit_node();
+            node.live() == Live::Polite && node.label().is_some_and(|label| label.contains("2 of 2"))
+        })
+    });
+    assert!(announced, "the second Next announced its place");
+    d.frames(60);
     assert!(playhead(&mut d) > first, "the second Next moved on to the later match");
     d.snapshot("search-next-2");
     assert!(shown(&mut d, 59), "the second match's paragraph scrolled into view");

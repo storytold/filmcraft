@@ -6,8 +6,8 @@ use craft::keymap::CommandRef;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::Politeness;
 use craft::ui::contract::{Bind, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Politeness, announce};
 use craft::ui::display::Progress;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
@@ -289,6 +289,8 @@ fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
             let place = |key: &str| found.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
             if let (Some(index), Some(count)) = (place("index"), place("count")) {
                 app.ui.transcript_find = Some((app.transcript_cache.highlights(&query), index, count));
+                // the place changes away from the focused field or button: screen readers hear it once per step
+                announce(ui.ctx(), tlf!("{index} of {count}", index = index + 1, count = count), Politeness::Polite);
             }
             let asked_in = std::sync::Arc::downgrade(&app.transcript_cache.content(&app.session));
             app.ui.transcript_reveal = place("from").map(|word| (asked_in, word, REVEAL_PASSES));
@@ -296,6 +298,7 @@ fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
         }
         Err(e) => {
             app.ui.transcript_find = None;
+            announce(ui.ctx(), e.clone(), Politeness::Polite);
             app.ui.status = e;
         }
     }
