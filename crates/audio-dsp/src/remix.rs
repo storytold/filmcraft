@@ -763,7 +763,9 @@ impl Cutter<'_> {
         // each joint must still skip (or replay) a whole jump, between pieces of the minimum length
         let jumps = joints as f64 * self.jump;
         let least = if self.even_jumps { jumps - tolerance as f64 } else { jumps * 0.75 };
-        self.target - at.out >= (joints + 1) * self.min_piece && missing.signum() == (self.a.len - self.target).signum() && missing.abs() as f64 >= least
+        // the output may end past the target by as much
+        let longest = if self.even_jumps { self.target + tolerance } else { self.target };
+        longest - at.out >= (joints + 1) * self.min_piece && missing.signum() == (self.a.len - self.target).signum() && missing.abs() as f64 >= least
     }
 }
 
@@ -1066,6 +1068,15 @@ mod tests {
         let song = analysis_of(beats, |_| true);
         let p = plan(&song, 1200, Params { segments: 50.0, variations: 0.0 }).unwrap();
         assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
+    }
+
+    #[test]
+    fn even_jumps_may_leave_pieces_that_end_past_the_target() {
+        let beats = (0..19).filter(|i| ![6, 8].contains(i)).map(|i| 10 + i * 100).collect();
+        let song = analysis_of(beats, |_| true);
+        let p = plan(&song, 1290, Params { segments: 50.0, variations: 0.0 }).unwrap();
+        assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
+        assert!((p.len() - 1290).abs() <= 100 && p.pieces.iter().all(|piece| piece.len >= 400), "{:?}", p.pieces);
     }
 
     #[test]
