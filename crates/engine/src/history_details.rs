@@ -10,6 +10,7 @@ use filmcraft_project::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::clip_ops::FILE_TC;
 use crate::commands::{bad, param_value_to_json};
 use crate::{HistoryStep, Result, Session};
 
@@ -18,7 +19,9 @@ const CMD: &str = "history.list";
 const DEFAULT_LIMIT: usize = 20;
 /// The most changes one step lists. A ripple edit can move every clip of a sequence.
 const MAX_CHANGES: usize = 50;
-/// Values whose JSON is longer than this (a stabilizer analysis, hundreds of keyframes) are left out.
+/// How many clips moved by the same time one step lists one by one. More come as one change.
+const MAX_MOVED: usize = 5;
+/// Values whose JSON is longer than this (a stabilizer analysis, a curve with all of its many keyframes new) are left out.
 const MAX_VALUE: usize = 2000;
 const LONG_VALUE: &str = "(too long to show)";
 /// What FilmCraft itself notes about a media file, also when it reads a changed one again: not an edit.
@@ -77,9 +80,9 @@ fn detailed(stack: &[HistoryStep], current: &Arc<Project>, limit: usize, diff: i
         .collect()
 }
 
-/// Whether all that changed is a clip's start.
+/// Whether all that changed is where a clip, or a group of them, starts.
 fn only_moved(change: &Value) -> bool {
-    change["fields"].as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("start"))
+    change["change"] == "moved" || change["fields"].as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("start"))
 }
 
 /// Everything that differs between two snapshots: the clips of each sequence, then project items, then the project itself.
@@ -110,14 +113,31 @@ fn item_changes(id: ItemId, was: &ProjectItem, is: &ProjectItem, out: &mut Vec<V
     let missing = if same_kind { left_out } else { |_: &str, _: &Value| Value::Null };
     fields.extend(changed_fields_or(&kind_fields(was), &kind_fields(is), missing));
     fields.retain(|name, _| !READ_FROM_FILE.contains(&name.as_str()));
+    if let Some(starts) = start_timecodes_by_hand(was, is) {
+        fields.insert("startTimecode".into(), starts);
+    }
     if !fields.is_empty() {
         out.push(json!({"item": id.0, "name": is.name, "change": "edited", "fields": fields}));
     }
 }
 
+/// The start timecodes of a media item before and after Modify Timecode, which keeps them with what was read from the
+/// file and marks the item in its metadata.
+fn start_timecodes_by_hand(was: &ProjectItem, is: &ProjectItem) -> Option<Value> {
+    let start = |item: &ProjectItem| {
+        let info = &item.as_media()?.info;
+        info.start_timecode.map(|frame| filmcraft_time::format_timecode_frames(frame, info.frame_rate(), info.drop_frame_timecode))
+    };
+    let by_hand = [was, is].iter().any(|item| item.metadata.contains_key(FILE_TC));
+    let (was, is) = (start(was), start(is));
+    (by_hand && was != is).then(|| json!([was, is]))
+}
+
 fn sequence_changes(id: ItemId, name: &str, before: &Sequence, after: &Sequence, out: &mut Vec<Value>) {
+    let mut moved: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
     for (clip, was, is) in paired(&clips(before), &clips(after)) {
-        let about = |(track, item): &(&Track, &TrackItem)| json!({"sequence": id.0, "clip": clip.0, "name": item.name, "track": track.name});
+        let about =
+            |(track, item): &(&Track, &TrackItem)| json!({"sequence": id.0, "clip": clip.0, "name": item.name, "track": track.name, "trackId": track.id.0});
         match (was, is) {
             (Some(was), Some(is)) => {
                 let fields = clip_fields(was, is);
@@ -125,16 +145,31 @@ fn sequence_changes(id: ItemId, name: &str, before: &Sequence, after: &Sequence,
                     let mut change = about(is);
                     change["change"] = json!("edited");
                     change["fields"] = Value::Object(fields);
-                    out.push(change);
+                    if only_moved(&change) { moved.entry(is.1.start.0 - was.1.start.0).or_default().push(change) } else { out.push(change) }
                 }
             }
-            (was, is) => out.extend(was.or(is).map(|clip| added_or_removed(about(clip), is.is_some()))),
+            (was, is) => out.extend(was.or(is).map(|clip| {
+                let mut change = added_or_removed(about(clip), is.is_some());
+                // Nothing else tells where a removed clip was, and an added one may have moved since.
+                change["start"] = json!(clip.1.start);
+                change["duration"] = json!(clip.1.duration);
+                change
+            })),
         }
+    }
+    for (by, clips) in moved {
+        if clips.len() > MAX_MOVED { out.push(moved_together(id, by, &clips)) } else { out.extend(clips) }
     }
     let parts = sequence_parts(before, after);
     if !parts.is_empty() {
         out.push(json!({"sequence": id.0, "name": name, "change": "edited", "parts": parts}));
     }
+}
+
+/// Clips that only moved, all by the same time, as after a ripple edit: their number and the ids of the first ones.
+fn moved_together(sequence: ItemId, by: i64, clips: &[Value]) -> Value {
+    let ids: Vec<_> = clips.iter().take(MAX_CHANGES).map(|change| &change["clip"]).collect();
+    json!({"sequence": sequence.0, "change": "moved", "by": by, "clipCount": clips.len(), "clips": ids})
 }
 
 fn added_or_removed(mut about: Value, added: bool) -> Value {
@@ -157,6 +192,7 @@ fn clip_fields((old_track, was): &(&Track, &TrackItem), (new_track, is): &(&Trac
     let mut fields = Map::new();
     if old_track.id != new_track.id {
         fields.insert("track".into(), json!([old_track.name, new_track.name]));
+        fields.insert("trackId".into(), json!([old_track.id.0, new_track.id.0]));
     }
     if was != is {
         let bare = |clip: &TrackItem| fields_of(&TrackItem { effects: Vec::new(), ..clip.clone() });
@@ -182,7 +218,7 @@ fn effect_fields(before: &[EffectInstance], after: &[EffectInstance], fields: &m
         }
         for (param, was, is) in paired(&was.params, &is.params) {
             if was != is {
-                fields.insert(format!("effects.{key}.{param}"), pair(param_value(was), param_value(is)));
+                fields.insert(format!("effects.{key}.{param}"), param_change(was, is));
             }
         }
         let rest = |e: &EffectInstance| fields_of(&EffectInstance { params: BTreeMap::new(), ..e.clone() });
@@ -216,6 +252,24 @@ fn names(effects: &[EffectInstance]) -> Vec<String> {
 
 fn named(effects: &[EffectInstance]) -> BTreeMap<String, &EffectInstance> {
     names(effects).into_iter().zip(effects).collect()
+}
+
+/// A parameter before and after. Of a curve too long to show, only the keyframes that differ, with the number of the
+/// others.
+fn param_change(was: Option<&Param>, is: Option<&Param>) -> Value {
+    let whole = pair(param_value(was), param_value(is));
+    let (Some(was), Some(is)) = (was, is) else { return whole };
+    let all_shown = whole[0] != LONG_VALUE && whole[1] != LONG_VALUE;
+    if all_shown || !was.is_animated() || !is.is_animated() {
+        return whole;
+    }
+    pair(keyframes_not_in(was, is), keyframes_not_in(is, was))
+}
+
+fn keyframes_not_in(param: &Param, other: &Param) -> Value {
+    let stayed = |k: &Keyframe| other.keyframes.binary_search_by_key(&k.time, |o| o.time).is_ok_and(|i| other.keyframes[i] == *k);
+    let changed: Vec<_> = param.keyframes.iter().filter(|k| !stayed(k)).map(keyframe).collect();
+    json!({"unchanged": param.keyframes.len() - changed.len(), "keyframes": changed})
 }
 
 /// A still parameter's value as `effects.setParam` takes it, or an animated one's keyframes.

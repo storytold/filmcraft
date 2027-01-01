@@ -195,15 +195,18 @@ On a long sequence, read one stretch at a time: `command_run` `sequence.inspect`
 (ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
 and markers that touch that window; every track is still listed.
 
-To see what each edit changed, yours and the person's, `command_run` `history.list` with
-`{"details": true}`. Each undo and redo step then has its `label`, the `command` that made it (null when
-no command did) and its `changes`: clips, items and sequences that were `added`, `removed` or `edited`,
-with the edited `fields` as `[old, new]`. Times are in ticks and effect parameters are named
-`effects.<effect>.<parameter>`, with `#2` after the second effect of a kind and `@<id>` after a text or
-shape layer. An added, removed or reordered effect lists the clip's `effects` before and after under the
-same names. Other edits only name the `parts` of the sequence or `project` they touched, such as
-`markers`. The newest 20 steps of each list are detailed; `limit` changes that, and `undoSteps` /
-`redoSteps` count them all. A step lists at most 50 changes and counts the rest in `moreChanges`.
+To see what each edit changed, yours and the person's, `command_run` `history.list` with `{"details":
+true}`. Each undo and redo step then has its `label`, the `command` that made it (null when no command
+did) and its `changes`: clips, items and sequences that were `added`, `removed` or `edited`, with the
+edited `fields` as `[old, new]`. Times are in ticks, and commands take `trackId` as `track`. An added or
+removed clip has its `start` and `duration`. More than five clips that only moved, all `by` the same
+time, are one change, `moved`. Effect parameters are named `effects.<effect>.<parameter>`, with `#2`
+after the second effect of a kind and `@<id>` after a text or shape layer. Of a curve with many keyframes
+only those that differ are listed, and `unchanged` counts the others. An added, removed or reordered
+effect lists the clip's `effects` before and after under the same names. Other edits only name the
+`parts` of the sequence or `project` they touched, such as `markers`, or `tracks` for a track's volume or
+mute. The newest 20 steps of each list are detailed; `limit` changes that, and `undoSteps` / `redoSteps`
+count them all. A step lists at most 50 changes and counts the rest in `moreChanges`.
 
 ### Conventions
 

@@ -60,10 +60,14 @@ fn a_move_to_another_track_gives_both_tracks_and_times() {
     let clip = last_clip(&s);
     let end = active(&s).1.duration();
     s.execute("timeline.move", json!({"moves": [{"clip": clip.id.0, "track": "V2", "time": end.0}], "insert": false, "linked": false})).unwrap();
-    let names = active(&s).1.video_tracks.iter().take(2).map(|t| t.name.clone()).collect::<Vec<_>>();
+    let (names, ids): (Vec<_>, Vec<_>) = active(&s).1.video_tracks.iter().take(2).map(|t| (t.name.clone(), t.id.0)).unzip();
     let change = change_of(&newest(&mut s), &clip);
-    assert_eq!(change["fields"], json!({"track": names, "start": [clip.start.0, end.0]}));
-    assert_eq!(change["track"], json!(names[1]), "where the clip is now");
+    assert_eq!(change["fields"], json!({"track": names, "trackId": ids, "start": [clip.start.0, end.0]}));
+    assert_eq!((&change["track"], &change["trackId"]), (&json!(names[1]), &json!(ids[1])), "where the clip is now");
+    // the listed values take the clip back
+    let back = json!({"clip": clip.id.0, "track": change["fields"]["trackId"][0], "time": change["fields"]["start"][0]});
+    s.execute("timeline.move", json!({"moves": [back], "insert": false, "linked": false})).unwrap();
+    assert_eq!(last_clip(&s), clip);
 }
 
 #[test]
@@ -344,9 +348,100 @@ fn the_edit_itself_is_listed_before_the_clips_it_moved() {
     })
     .unwrap();
     let step = newest(&mut s);
-    assert_eq!(step["changes"].as_array().unwrap().len(), 50);
-    assert!(step["moreChanges"].as_u64().unwrap() >= 11, "{step}");
     assert_eq!(step["changes"][0]["clip"], last_clip(&s).id.0);
+    // the others, all moved by the same time, are one change
+    let moved = &step["changes"][1];
+    let count = active(&s).1.video_tracks[0].items.len() - 1;
+    assert_eq!(step["changes"].as_array().unwrap().len(), 2, "{step}");
+    assert_eq!((&moved["change"], &moved["by"], &moved["clipCount"]), (&json!("moved"), &json!(10), &json!(count)));
+    assert_eq!(moved["clips"].as_array().unwrap().len(), 50);
+}
+
+/// A few clips that moved are listed one by one, and a step with very many different changes counts the rest.
+#[test]
+fn a_few_moved_clips_and_the_first_of_many_changes_are_listed() {
+    let mut s = session();
+    let (id, clip) = (active(&s).0, last_clip(&s));
+    let mut add = |count: i64| {
+        s.edit("Add", |p, _| {
+            let ids: Vec<_> = (0..count).map(|_| filmcraft_project::ClipId(p.alloc_id())).collect();
+            let track = &mut p.sequence_mut(id).unwrap().video_tracks[0];
+            let end = track.items.last().unwrap().end();
+            track.items.extend(ids.iter().zip(0..).map(|(id, n)| TrackItem {
+                id: *id,
+                start: end + filmcraft_time::Tick(clip.duration.0 * n),
+                ..clip.clone()
+            }));
+            Ok(())
+        })
+        .unwrap();
+        newest(&mut s)
+    };
+    let added = add(60);
+    assert_eq!((added["changes"].as_array().unwrap().len(), &added["moreChanges"]), (50, &json!(10)));
+    s.edit("Move Three", |p, _| {
+        p.sequence_mut(id).unwrap().video_tracks[0].items.iter_mut().rev().take(3).for_each(|clip| clip.start.0 += 10);
+        Ok(())
+    })
+    .unwrap();
+    let step = newest(&mut s);
+    assert_eq!(step["changes"].as_array().unwrap().len(), 3);
+    assert!(step["changes"].as_array().unwrap().iter().all(|c| c["change"] == "edited" && c["fields"]["start"].is_array()), "{step}");
+}
+
+/// A removed clip is in no other answer, so its step says where it was.
+#[test]
+fn a_removed_clip_says_where_it_was() {
+    let mut s = session();
+    let (clip, track) = (last_clip(&s), active(&s).1.video_tracks[0].id.0);
+    s.execute("edit.clear", json!({"clips": [clip.id.0]})).unwrap();
+    let removed = change_of(&newest(&mut s), &clip);
+    assert_eq!((&removed["change"], &removed["trackId"]), (&json!("removed"), &json!(track)));
+    assert_eq!((&removed["start"], &removed["duration"]), (&json!(clip.start.0), &json!(clip.duration.0)));
+}
+
+/// The start timecode that somebody sets is an edit, though it is kept with what was read from the file.
+#[test]
+fn a_start_timecode_set_by_hand_is_listed() {
+    let mut s = session();
+    let media = s.project.items.values().find(|item| item.as_media().is_some()).unwrap().id;
+    let mut modify = |change: Value| {
+        let mut params = json!({"item": media.0});
+        params.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        s.execute("clip.modifyTimecode", params).unwrap();
+        newest(&mut s)["changes"][0]["fields"]["startTimecode"].clone()
+    };
+    assert_eq!(modify(json!({"timecode": "01:00:00:00"})), json!([null, "01:00:00:00"]));
+    assert_eq!(modify(json!({"timecode": "02:00:00:00"})), json!(["01:00:00:00", "02:00:00:00"]));
+    assert_eq!(modify(json!({"tapeName": "A001"})), Value::Null, "the timecode stayed");
+    assert_eq!(modify(json!({"reset": true})), json!(["02:00:00:00", null]));
+}
+
+/// One new value on a long curve is listed without the keyframes that stayed.
+#[test]
+fn a_long_curve_lists_the_keyframes_that_changed() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    let rotation = |more: Value| {
+        let mut params = json!({"clip": clip.id.0, "effect": "motion", "param": "rotation"});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        params
+    };
+    s.execute("effects.toggleAnimation", rotation(json!({}))).unwrap();
+    let mut set = |n: i64, value: f64| {
+        let time = clip.start.0 + clip.duration.0 / 100 * n;
+        s.execute("effects.setParam", rotation(json!({"value": value, "time": time, "keyframe": true}))).unwrap();
+        change_of(&newest(&mut s), &clip)["fields"]["effects.motion.rotation"].clone()
+    };
+    (1..=60).for_each(|n| drop(set(n, 1.0)));
+    let changed = set(30, 5.0);
+    for (side, value) in [(0, 1.0), (1, 5.0)] {
+        let keyframes = changed[side]["keyframes"].as_array().unwrap();
+        assert_eq!((keyframes.len(), &keyframes[0]["value"]), (1, &json!(value)), "{changed}");
+        assert!(changed[side]["unchanged"].as_u64().unwrap() >= 59, "{changed}");
+    }
+    let added = set(70, 2.0);
+    assert_eq!((&added[0]["keyframes"], &added[1]["keyframes"][0]["value"]), (&json!([]), &json!(2.0)), "{added}");
 }
 
 /// Without `details` the answer is the labels alone, as before.
