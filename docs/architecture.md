@@ -222,7 +222,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   stream retain its channel order and stop at the shortest track, including on proxy fallback.
   Timeline documents (XML, AAF, …) number channels across a file's tracks, so the media they link
   is read that way too, as is an item with one stream that is relinked to a file whose first track
-  holds fewer channels.
+  holds fewer channels. XML, FCPXML and OTIO exports write such a file as one stream with the
+  summed channel count and move each clip's `source_channels` past the channels of the streams
+  before the one it plays, so a re-import plays the same track.
 - **Pixel aspect ratio.** Demuxers report it in `VideoStreamInfo::par` (MP4/MOV `pasp`, Matroska
   display size, MXF aspect ratio, AVI OpenDML `vprp`, MPEG sequence header / VUI); Interpret Footage's
   `Interpretation::par` overrides it (`clip.interpretFootage {pixelAspect}`), and
@@ -767,8 +769,8 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   recorded range are healed, so pressing the angle already showing adds no edit. Flatten replaces
   a clip by the clip(s) its angle shows (outer effects carried over; linked pairs stay linked).
   When the sound comes from several audio tracks of the source, the first takes the clip's track
-  and each further one goes to a track below that is free there (unlocked, muted like the clip's
-  track), or to a new track, so the further tracks overwrite nothing.
+  and each further one goes to a track below that is free there (unlocked, muted and soloed like the
+  clip's track), or to a new track, so the further tracks overwrite nothing.
 
 ## 6. Export jobs (`filmcraft-export`)
 

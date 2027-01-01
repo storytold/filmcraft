@@ -924,11 +924,11 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The first audio track below index `after` that can take `pieces` without overwriting anything:
-/// unlocked, muted like the track at `own`, and empty where they go. Adds a track at the bottom
-/// when there is none. Returns its index.
+/// unlocked, muted and soloed like the track at `own`, and empty where they go. Adds a track at the
+/// bottom when there is none, with the same mute and solo. Returns its index.
 fn free_audio_track(seq: &mut Sequence, own: usize, after: usize, pieces: &[TrackItem], ctx: &mut EditCtx) -> Result<usize> {
-    let muted = seq.audio_tracks.get(own).is_some_and(|t| t.muted);
-    let free = |t: &Track| !t.locked && t.muted == muted && pieces.iter().all(|x| edit::track_range_empty(t, x.range()));
+    let (muted, solo) = seq.audio_tracks.get(own).map_or((false, false), |t| (t.muted, t.solo));
+    let free = |t: &Track| !t.locked && t.muted == muted && t.solo == solo && pieces.iter().all(|x| edit::track_range_empty(t, x.range()));
     if let Some((i, _)) = seq.audio_tracks.iter().enumerate().skip(after.saturating_add(1)).find(|(_, t)| free(t)) {
         return Ok(i);
     }
@@ -936,6 +936,7 @@ fn free_audio_track(seq: &mut Sequence, own: usize, after: usize, pieces: &[Trac
     check_audio_tracks("clip.multicamFlatten", n.saturating_add(1))?;
     let mut track = Track::new(TrackId(ctx.alloc()), TrackKind::Audio, format!("Audio {}", n.saturating_add(1)));
     track.muted = muted;
+    track.solo = solo;
     seq.audio_tracks.push(track);
     Ok(n)
 }

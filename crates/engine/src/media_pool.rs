@@ -336,10 +336,16 @@ pub fn mxf_layout(info: &MediaInfo) -> Vec<u32> {
 
 /// The sound of a whole file: every track of a multi-track MXF, channels in file order; the
 /// primary stream of other sources. A track the source lacks (a proxy with fewer streams standing
-/// in for a missing original) ends the list.
+/// in for a missing original) ends the list. A request whose planar buffer for all the tracks together would
+/// exceed the audio buffer limit is refused before anything is read.
 pub fn read_file_audio(src: &dyn MediaSource, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+    let layout = mxf_layout(src.info());
+    // Each stream passes the buffer limit on its own, so check the whole file's shape before reading any of them.
+    if !layout.is_empty() {
+        filmcraft_media::validate_audio_buffer_shape(layout.iter().fold(0usize, |sum, &c| sum.saturating_add(c as usize)), frames)?;
+    }
     let mut sound = src.audio(start, frames, sample_rate)?;
-    for stream in 1..mxf_layout(src.info()).len() {
+    for stream in 1..layout.len() {
         match src.audio_stream(stream, start, frames, sample_rate) {
             Ok(next) => sound.channels.extend(next.channels),
             Err(MediaError::NoStream(_)) => break,
@@ -1820,6 +1826,40 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// An MXF of two 32-channel tracks: each track alone fits the audio buffer limit, both together do not.
+    #[test]
+    fn whole_file_audio_is_checked_as_one_buffer() {
+        let mut info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        info.container = "MXF OP1a".into();
+        let stream = filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 32, codec: String::new(), bits_per_sample: None };
+        info.audio_streams = vec![stream.clone(), stream];
+        struct Tracks(MediaInfo, std::sync::atomic::AtomicUsize);
+        impl MediaSource for Tracks {
+            fn info(&self) -> &MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                Err(MediaError::NoStream("video"))
+            }
+            fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                self.audio_stream(0, start, frames, sample_rate)
+            }
+            fn audio_stream(&self, _stream: usize, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                filmcraft_media::validate_audio_buffer_shape(32, frames)?;
+                Ok(AudioBuffer::silence(sample_rate, 32, frames))
+            }
+        }
+        let src = Tracks(info, Default::default());
+        let one_track_limit = filmcraft_media::MAX_AUDIO_BUFFER_BYTES / 4 / 32;
+        assert!(read_file_audio(&src, 0, 0, 48_000).is_ok_and(|b| b.channels.len() == 64));
+        let too_long = one_track_limit / 2 + 1;
+        assert!(matches!(read_file_audio(&src, 0, too_long, 48_000), Err(MediaError::Decode(_))));
+        assert_eq!(src.1.load(Ordering::Relaxed), 2, "the refused request read nothing");
     }
 
     /// A proxy of another aspect than its original is resampled to the original's; the original's proportions

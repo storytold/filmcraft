@@ -234,7 +234,33 @@ fn from_align(align: shared::TransitionAlign) -> film::TransitionAlign {
         shared::TransitionAlign::EndAtCut => film::TransitionAlign::EndAtCut,
     }
 }
-fn to_track_item(item: &film::TrackItem) -> Result<shared::TrackItem, serde_json::Error> {
+/// The channel counts of each audio stream of an MXF with more than one, as `item` (a media item or a subclip of
+/// one) resolves to it. A timeline document numbers a file's channels through all its sound tracks, so these say how
+/// far into the file each stream starts.
+fn mxf_stream_layout(project: &film::Project, item: film::ItemId) -> Option<Vec<u32>> {
+    let (_, media, _) = project.resolve_media(item)?;
+    mxf_streams(&media.info).map(|streams| streams.iter().map(|a| a.channels).collect())
+}
+
+/// The audio streams of `info` when it is an MXF that has more than one.
+fn mxf_streams(info: &filmcraft_media::MediaInfo) -> Option<&[filmcraft_media::AudioStreamInfo]> {
+    (info.container.starts_with("MXF ") && info.audio_streams.len() > 1).then_some(info.audio_streams.as_slice())
+}
+
+/// The file-wide channels an audio clip of a multi-stream MXF plays: its stream-relative `source_channels` (empty =
+/// the stream's first two channels) moved past the channels of the streams before `stream`. `None` when the clip's
+/// media is not such a file. A stream the file does not have, or a channel past its end, is kept as it is.
+fn file_wide_channels(project: &film::Project, item: &film::TrackItem) -> Option<Vec<u16>> {
+    let layout = mxf_stream_layout(project, item.item)?;
+    let first = layout.iter().take(item.audio_stream).fold(0u32, |sum, &c| sum.saturating_add(c));
+    let own = layout.get(item.audio_stream).copied().unwrap_or(0);
+    let relative: Vec<u16> = if item.source_channels.is_empty() { (0..own.min(2) as u16).collect() } else { item.source_channels.clone() };
+    let mapped: Vec<u16> = relative.iter().map(|&c| u16::try_from(first.saturating_add(u32::from(c))).unwrap_or(u16::MAX)).collect();
+    Some(mapped)
+}
+
+fn to_track_item(project: &film::Project, item: &film::TrackItem, kind: film::TrackKind) -> Result<shared::TrackItem, serde_json::Error> {
+    let source_channels = if kind == film::TrackKind::Audio { file_wide_channels(project, item) } else { None };
     Ok(shared::TrackItem {
         id: shared::ClipId(item.id.0),
         item: shared::ItemId(item.item.0),
@@ -253,7 +279,7 @@ fn to_track_item(item: &film::TrackItem) -> Result<shared::TrackItem, serde_json
         gain_db: item.gain_db,
         frame_hold: item.frame_hold,
         scale_to_frame: item.scale_to_frame,
-        source_channels: item.source_channels.clone(),
+        source_channels: source_channels.unwrap_or_else(|| item.source_channels.clone()),
         ext: Some(serde_json::json!({"custom_label_color":item.custom_label_color}).to_string()),
     })
 }
@@ -270,12 +296,12 @@ fn to_transition(t: &film::Transition) -> Result<shared::Transition, serde_json:
         ext: None,
     })
 }
-fn to_track(t: &film::Track) -> Result<shared::Track, serde_json::Error> {
+fn to_track(project: &film::Project, t: &film::Track) -> Result<shared::Track, serde_json::Error> {
     Ok(shared::Track {
         id: shared::TrackId(t.id.0),
         kind: to_track_kind(t.kind),
         name: t.name.clone(),
-        items: t.items.iter().map(to_track_item).collect::<Result<_, _>>()?,
+        items: t.items.iter().map(|item| to_track_item(project, item, t.kind)).collect::<Result<_, _>>()?,
         transitions: t.transitions.iter().map(to_transition).collect::<Result<_, _>>()?,
         locked: t.locked,
         enabled: t.enabled,
@@ -285,11 +311,11 @@ fn to_track(t: &film::Track) -> Result<shared::Track, serde_json::Error> {
         ),
     })
 }
-fn to_sequence(s: &film::Sequence) -> Result<shared::Sequence, serde_json::Error> {
+fn to_sequence(project: &film::Project, s: &film::Sequence) -> Result<shared::Sequence, serde_json::Error> {
     Ok(shared::Sequence {
         settings: to_settings(&s.settings),
-        video_tracks: s.video_tracks.iter().map(to_track).collect::<Result<_, _>>()?,
-        audio_tracks: s.audio_tracks.iter().map(to_track).collect::<Result<_, _>>()?,
+        video_tracks: s.video_tracks.iter().map(|t| to_track(project, t)).collect::<Result<_, _>>()?,
+        audio_tracks: s.audio_tracks.iter().map(|t| to_track(project, t)).collect::<Result<_, _>>()?,
         markers: s.markers.iter().map(to_marker).collect::<Result<_, _>>()?,
         start_timecode: s.start_timecode,
     })
@@ -422,11 +448,20 @@ fn to_media(m: &film::MediaClip) -> Result<shared::MediaClip, serde_json::Error>
             kind,
             duration: info.duration,
             video: info.video.as_ref().map(|v| shared::VideoStreamInfo { width: v.width, height: v.height, frame_rate: v.frame_rate, par: v.par }),
-            audio_streams: info
-                .audio_streams
-                .iter()
-                .map(|a| shared::AudioStreamInfo { sample_rate: a.sample_rate, channels: a.channels, bits_per_sample: a.bits_per_sample })
-                .collect(),
+            audio_streams: if mxf_streams(info).is_some() {
+                // One stream with every channel of the file: the clips' channel numbers run through all its sound tracks.
+                let total = info.audio_streams.iter().fold(0u32, |sum, a| sum.saturating_add(a.channels));
+                info.audio_streams
+                    .first()
+                    .map(|a| shared::AudioStreamInfo { sample_rate: a.sample_rate, channels: total, bits_per_sample: a.bits_per_sample })
+                    .into_iter()
+                    .collect()
+            } else {
+                info.audio_streams
+                    .iter()
+                    .map(|a| shared::AudioStreamInfo { sample_rate: a.sample_rate, channels: a.channels, bits_per_sample: a.bits_per_sample })
+                    .collect()
+            },
             start_timecode: info.start_timecode,
         },
         interpret_frame_rate: m.interpret.frame_rate,
@@ -536,7 +571,7 @@ fn to_project(project: &film::Project, root: film::ItemId) -> Result<shared::Pro
                 (shared::ItemKind::Media(Box::new(to_media(m)?)), serde_json::json!({"filmcraft_info":m.info,"custom_label_color":item.custom_label_color}))
             }
             film::ItemKind::Sequence(seq) => (
-                shared::ItemKind::Sequence(Box::new(to_sequence(seq)?)),
+                shared::ItemKind::Sequence(Box::new(to_sequence(project, seq)?)),
                 serde_json::json!({"filmcraft_settings":seq.settings,"custom_label_color":item.custom_label_color,"master_volume_db":seq.master_volume_db,"master_effects":seq.master_effects,"custom_colors":project.custom_colors,"custom_color_names":project.custom_color_names}),
             ),
             film::ItemKind::Subclip { parent, range, .. } => {
@@ -1620,6 +1655,44 @@ mod tests {
         let mut quiet = crate::Report::default();
         report_surround71(&stereo, &mut quiet);
         assert!(quiet.is_empty(), "{quiet}");
+    }
+
+    #[test]
+    fn mxf_audio_streams_export_as_file_wide_channels() {
+        use filmcraft_media::AudioStreamInfo;
+        let mut b = crate::common::Builder::new("p");
+        let spec = crate::common::MediaSpec { audio: Some((48_000, 1)), ..Default::default() };
+        let id = b.file_media("a.mxf", "a", "a.mxf", &spec, None);
+        let plain = b.file_media("b.wav", "b", "b.wav", &spec, None);
+        let stream = |channels| AudioStreamInfo { sample_rate: 48_000, channels, codec: String::new(), bits_per_sample: None };
+        let media = b.p.item_mut(id).and_then(|i| i.as_media_mut()).unwrap();
+        media.info.container = "MXF OP1a".into();
+        media.info.audio_streams = vec![stream(1), stream(2), stream(1)];
+        let seq = b.p.new_sequence("s", Default::default(), 0, 4, None);
+        let mut clips = Vec::new();
+        for (track, (item, audio_stream, source_channels)) in
+            [(id, 0, vec![]), (id, 1, vec![]), (id, 1, vec![1]), (id, 2, vec![]), (plain, 0, vec![])].into_iter().enumerate()
+        {
+            let mut clip = b.clip(item, film::TrackKind::Audio, "c", Tick::ZERO, Tick::from_seconds_f64(1.0), Tick::ZERO);
+            clip.audio_stream = audio_stream;
+            clip.source_channels = source_channels;
+            clips.push(clip.id);
+            let seq = b.p.sequence_mut(seq).unwrap();
+            if track >= seq.audio_tracks.len() {
+                seq.audio_tracks.push(film::Track::new(film::TrackId(100 + track as u64), film::TrackKind::Audio, "A".into()));
+            }
+            seq.audio_tracks[track].items.push(clip);
+        }
+        let converted = to_project(&b.p, seq).unwrap();
+        let Some(shared::ItemKind::Sequence(out)) = converted.items.get(&shared::ItemId(seq.0)).map(|i| &i.kind) else { panic!("no sequence") };
+        let channels: Vec<Vec<u16>> = out.audio_tracks.iter().map(|t| t.items[0].source_channels.clone()).collect();
+        // Each stream's channels follow those of the streams before it; a mono stream plays on both sides with one
+        // channel; a file that is not a multi-stream MXF keeps its map.
+        assert_eq!(channels, [vec![0], vec![1, 2], vec![2], vec![3], vec![]]);
+        let Some(shared::ItemKind::Media(m)) = converted.items.get(&shared::ItemId(id.0)).map(|i| &i.kind) else { panic!("no media") };
+        assert_eq!(m.info.audio_streams.iter().map(|a| a.channels).collect::<Vec<_>>(), [4]);
+        let Some(shared::ItemKind::Media(w)) = converted.items.get(&shared::ItemId(plain.0)).map(|i| &i.kind) else { panic!("no media") };
+        assert_eq!(w.info.audio_streams.len(), 1);
     }
 
     #[test]

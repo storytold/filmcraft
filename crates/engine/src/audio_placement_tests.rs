@@ -566,3 +566,39 @@ fn flattening_a_multicam_clip_overwrites_no_other_sound() {
         assert_eq!(q.audio_tracks[1].items.iter().any(|c| c.id == other_id), holds_music, "the music stays");
     }
 }
+
+#[test]
+fn flattening_a_multicam_clip_keeps_each_track_soloed_like_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    s.execute("clip.createMulticam", json!({"items": [item.0], "method": "in"})).unwrap();
+    let source = *s.state.project_selection.first().unwrap();
+
+    // (A1 on Solo, A2 on Solo): A2 is empty where the second microphone would go
+    for (own_solo, other_solo) in [(false, true), (true, false), (true, true), (false, false)] {
+        let mut s = Session { project: s.project.clone(), ..Default::default() };
+        let mut p = (*s.project).clone();
+        let settings = p.sequence(source).unwrap().settings.clone();
+        let rate = settings.frame_rate;
+        let range = TimeRange::new(Tick::ZERO, rate.frame_duration());
+        let cut = p.new_sequence("Cut", settings, 1, 2, None);
+        let clip = p.make_track_item(source, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+        let clip_id = clip.id;
+        let q = p.sequence_mut(cut).unwrap();
+        q.audio_tracks[0].items.push(clip);
+        q.audio_tracks[0].solo = own_solo;
+        q.audio_tracks[1].solo = other_solo;
+        s.project = std::sync::Arc::new(p);
+        s.state.active_sequence = Some(cut);
+
+        s.execute("clip.multicamFlatten", json!({"clips": [clip_id.0]})).unwrap();
+
+        let q = s.active_sequence().unwrap();
+        let second = if own_solo == other_solo { 1 } else { 2 };
+        assert_eq!(q.audio_tracks.len(), second + 1, "{own_solo} {other_solo}");
+        let streams = |t: usize| q.audio_tracks[t].items.iter().map(|c| c.audio_stream).collect::<Vec<_>>();
+        assert_eq!(streams(0), vec![0]);
+        assert_eq!(streams(second), vec![1]);
+        assert_eq!(q.audio_tracks[second].solo, own_solo, "{own_solo} {other_solo}");
+    }
+}
