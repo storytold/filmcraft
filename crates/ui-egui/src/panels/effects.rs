@@ -495,6 +495,24 @@ fn preset_texture(app: &mut FilmcraftApp, ctx: &egui::Context, p: &filmcraft_ren
 mod tests {
     use super::*;
 
+    #[test]
+    fn effects_folders_start_closed_and_search_preserves_the_choice() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let initial = rows(&mut app, &ctx, "");
+        assert!(!initial.is_empty());
+        assert!(initial.iter().all(|row| row.depth == 0 && row.open == Some(false)));
+        let shows_dissolve =
+            |app: &mut FilmcraftApp, filter| rows(app, &ctx, filter).iter().any(|r| matches!(&r.kind, RowKind::Effect(id) if id == "cross_dissolve"));
+        assert!(shows_dissolve(&mut app, "cross dissolve"));
+        assert!(!shows_dissolve(&mut app, ""));
+        set_folder_open(&mut app, "Video Transitions", true);
+        assert!(!shows_dissolve(&mut app, ""));
+        set_folder_open(&mut app, "Video Transitions/Dissolve", true);
+        assert!(shows_dissolve(&mut app, ""));
+    }
+
     /// #1868: the search still finds Color Grading by the names it used to have, so someone who
     /// types "Lumetri" is not left with an empty panel.
     #[test]
