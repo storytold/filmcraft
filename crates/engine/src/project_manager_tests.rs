@@ -155,9 +155,17 @@ fn a_consolidated_copy_keeps_only_words_overlapping_the_trim_with_handles() {
     let words = [word("before", 0, 16), word("handle", 16, 19), word("inside", 21, 28), word("across", 35, 38), word("after", 39, 48)];
     s.execute("transcript.set", json!({"item":items[0].0, "transcript":{"language":"en", "words":words}})).unwrap();
     let r = s.execute("file.projectManager", json!({"destination":root.join("Trimmed"), "mode":"consolidate", "handles":4, "wait":true})).unwrap();
-    let copy = opened(r["project"].as_str().unwrap());
-    assert_eq!(copy.project.transcripts[&items[0]].text(), "handle inside across");
+    let mut copy = opened(r["project"].as_str().unwrap());
+    let kept = copy.project.transcripts[&items[0]].clone();
+    assert_eq!(kept.text(), "handle inside across");
+    // The same trim on the copy keeps frames 0..20. A word left at 21..28 would disappear.
+    let r = copy.execute("file.projectManager", json!({"destination":root.join("Again"), "mode":"consolidate", "handles":4, "wait":true})).unwrap();
+    let again = opened(r["project"].as_str().unwrap());
+    assert_eq!(again.project.transcripts[&items[0]].words, kept.words);
+    assert_eq!((kept.words[1].start, kept.words[1].end), (rate.tick_of(5), rate.tick_of(12)));
     assert_eq!(s.project.transcripts[&items[0]].text(), "before handle inside across after");
+    assert_eq!(s.project.transcripts[&items[0]].words[2].start, rate.tick_of(21));
+    drop(again);
     drop(copy);
     drop(s);
     let _ = std::fs::remove_dir_all(root);

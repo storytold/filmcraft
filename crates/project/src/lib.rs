@@ -505,6 +505,10 @@ impl Project {
             m.mark_out = m.mark_out.map(|t| t - delta);
             m.markers.iter_mut().for_each(|mk| mk.start -= delta);
         }
+        for w in self.transcripts.get_mut(&item).into_iter().flat_map(|t| &mut std::sync::Arc::make_mut(t).words) {
+            w.start -= delta;
+            w.end -= delta;
+        }
     }
 
     /// Build a track item for `item` placed at `start` covering `source` range (media time).

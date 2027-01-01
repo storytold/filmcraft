@@ -373,7 +373,7 @@ fn execute(
                 let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);
-                // Select words in the original file's clock, including the handles.
+                // Time-ordered, non-overlapping words give one slice to keep, including handles, before shifting media time.
                 if let Some(t) = proj.transcripts.get_mut(&w.item) {
                     let keep = t.words_in(r);
                     if keep.len() != t.words.len() {
