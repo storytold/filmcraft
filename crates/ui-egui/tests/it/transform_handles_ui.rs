@@ -121,6 +121,32 @@ const HANDLES: [&str; 12] = [
 ];
 
 #[test]
+fn a_bound_clip_transform_shortcut_shows_handles_for_the_selected_picture() {
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.exec("shortcuts.set", json!({"command": "view.showClipTransform", "keys": "Shift+F9"}));
+    d.ok("ui.set", json!({"tool": "razor", "focused": "Timeline"}));
+    d.frames(2);
+    assert!(d.find("program.transform").is_none());
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "Shift+F9"}));
+    d.frames(3);
+    assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
+    assert_eq!(d.harness.state().ui.tool, Tool::Selection);
+    assert_eq!(d.harness.state().ui.focused, filmcraft_ui_egui::dock::PanelKind::Program);
+    d.rect("program.transform.handle.2");
+    assert_eq!(d.undo_len(), undo, "showing handles does not edit the clip");
+
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("effects.select", json!({"none": true}));
+    let response = d.call("ui.menu.invoke", json!({"id": "view.showClipTransform"}));
+    assert_ne!(response["ok"], json!(true), "a command with no selected picture must fail");
+    d.frames(2);
+    assert!(d.find("program.transform").is_none());
+}
+
+#[test]
 fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     let mut d = Driver::demo();
     let (clip, _) = d.first_clip();

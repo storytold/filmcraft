@@ -15,6 +15,7 @@
 //! | `window.openSearch` / `panel.selectFindBox` | Open Search / Select Find Box | Cmd+Shift+F / Shift+F |
 //! | `view.programZoom100` / `view.programZoomFit` | Zoom Program Monitor to 100% / Fit | Cmd+Shift+1 / Cmd+Shift+0 |
 //! | `view.sourceZoom100` / `view.sourceZoomFit` | Zoom Source Monitor to 100% / Fit | Cmd+Alt+Shift+1 / Cmd+Alt+Shift+0 |
+//! | `view.showClipTransform` | Show Clip Transform Handles | (unbound) |
 //! | `playback.inToOutPreroll` / `playback.toOut` | Play In to Out with Preroll/Postroll / Play from Playhead to Out Point | Shift+Space / Ctrl+Space |
 //! | `timeline.expandAllTracks` / `timeline.minimizeAllTracks` | Expand / Minimize All Tracks | Shift+= / Shift+- |
 //! | `timeline.increaseVideoHeight` … `timeline.decreaseAudioHeight` | Increase / Decrease Video / Audio Tracks Height | Cmd+= / Cmd+- / Alt+= / Alt+- (Timeline) |
@@ -74,6 +75,7 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("view.programZoomFit", "Zoom Program Monitor to Fit", [], Some("Cmd+Shift+0")),
     uic!("view.sourceZoom100", "Zoom Source Monitor to 100%", [], Some("Cmd+Alt+Shift+1")),
     uic!("view.sourceZoomFit", "Zoom Source Monitor to Fit", [], Some("Cmd+Alt+Shift+0")),
+    uic!("view.showClipTransform", "Show Clip Transform Handles", [], None),
     uic!("playback.inToOutPreroll", "Play In to Out with Preroll/Postroll", [], Some("Shift+Space")),
     uic!("playback.toOut", "Play from Playhead to Out Point", [], Some("Ctrl+Space")),
     uic!("timeline.expandAllTracks", "Expand All Tracks", [], Some("Shift+=")),
@@ -207,6 +209,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             v.pan = [0.0, 0.0];
             Ok(json!({"zoom": v.zoom}))
         }
+        "view.showClipTransform" => show_clip_transform(app, ctx),
         "playback.inToOutPreroll" => {
             if crate::menus::targets_source(app, params) {
                 app.play_source_range(false, true).map(|_| Value::Null)
@@ -808,6 +811,37 @@ fn all_heights(app: &mut FilmcraftApp, expand: bool) -> Value {
         }
     }
     json!({"videoTrackHeight": tv.video_track_h, "audioTrackHeight": tv.audio_track_h})
+}
+
+/// Activate the same Motion handles as a double-click on the Program picture, but target the
+/// selection rather than whichever clip is uppermost. An accompanying linked audio clip is not
+/// a second picture; two selected pictures under the playhead are ambiguous.
+fn show_clip_transform(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    if app.ui.mode != crate::state::Mode::Edit || app.ui.fullscreen_program {
+        return Err("Clip transform handles are available in the Edit workspace".into());
+    }
+    if app.mask_pen.is_some() || crate::panels::eyedropper::is_armed(app) || app.ui.gfx_edit.is_some() {
+        return Err("Finish the current canvas edit before showing clip transform handles".into());
+    }
+    let seq = app.session.active_sequence().ok_or("no sequence open")?;
+    let mut pictures = seq
+        .video_tracks
+        .iter()
+        .filter(|track| track.enabled && !track.locked)
+        .filter_map(|track| track.item_at(app.session.playhead()))
+        .filter(|clip| clip.enabled && app.session.state.selection.contains(&clip.id));
+    let clip = pictures.next().ok_or("select one visible, unlocked video clip at the playhead")?;
+    if pictures.next().is_some() {
+        return Err("select only one video clip at the playhead".into());
+    }
+    if clip.effect("motion").is_none_or(|effect| !effect.enabled) {
+        return Err("the selected clip has no enabled Motion effect".into());
+    }
+    let id = clip.id.0;
+    app.session.execute("effects.select", json!({"clip": id, "effect": "motion"})).map_err(|e| e.to_string())?;
+    crate::panels::graphics::select_tool(app, ctx, crate::state::Tool::Selection);
+    app.show_panel(PanelKind::Program);
+    Ok(json!({"clip": id, "effect": "motion"}))
 }
 
 fn begin_text_editing(app: &mut FilmcraftApp) -> Result<Value, String> {
