@@ -37,6 +37,9 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
         }
     }
     crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services, |_| {});
+    // a file still loading fails the import before anything merges; the web import retries it
+    crate::lead_in_migration::migrate_dropped_lead_ins(&mut source, &source_media, &*s.services, |_| {})
+        .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
 
     let first = ItemId(s.project.next_id);
     let sequences = source.sequences().map(|item| item.id).collect();
