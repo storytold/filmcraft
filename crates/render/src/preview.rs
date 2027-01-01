@@ -347,10 +347,15 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     c.markers.clear();
     c.link = None;
     c.group = None;
-    if !c.effects.iter().any(|e| e.effect == "clip_name") {
+    let burns_in = |name| c.effects.iter().any(|e| e.enabled && crate::vfx::burnin_name(e) == Some(name));
+    let file_name = burns_in(crate::vfx::BurninName::File);
+    if !burns_in(crate::vfx::BurninName::Clip) && !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
     h.json(&c);
+    if file_name {
+        h.json(&("file name", project.item(it.item).map(|i| &i.name)));
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 

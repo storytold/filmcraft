@@ -370,3 +370,24 @@ fn an_echo_depends_on_a_matte_on_a_track_that_is_off() {
     add_fx(&mut p, seq, other, "invert");
     assert_ne!(by_frame(&video_segments(&p, seq), 60), before);
 }
+
+#[test]
+fn an_echo_depends_on_the_names_burned_into_earlier_clips() {
+    // Clip Name, File Name and Sequence Timecode
+    for (source, clip, file) in [(2, true, false), (3, false, true), (0, false, false)] {
+        let (mut p, seq, first, _) = echo_layer(0);
+        add_fx(&mut p, seq, first, "metadata_burnin");
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+        it.effects.last_mut().unwrap().params.get_mut("source").unwrap().value = ParamValue::Choice(source);
+        let media = it.item;
+        // (a generator's own name always counts, as it may draw it)
+        let ItemKind::Media(m) = &mut p.items.get_mut(&media).unwrap().kind else { panic!() };
+        m.media = MediaRef::File { path: "a.mov".into() };
+        let before = by_frame(&video_segments(&p, seq), 60);
+        p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap().1.name = "renamed".into();
+        let after = by_frame(&video_segments(&p, seq), 60);
+        assert_eq!(after != before, clip, "source {source}: the clip's name");
+        p.items.get_mut(&media).unwrap().name = "renamed".into();
+        assert_eq!(by_frame(&video_segments(&p, seq), 60) != after, file, "source {source}: the file's name");
+    }
+}
