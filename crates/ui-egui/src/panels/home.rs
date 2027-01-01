@@ -50,33 +50,16 @@ const SOURCE_GLYPH_SHARE: f32 = 0.7;
 const SIDEBAR_CONTROLS: f32 = 9.0;
 const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Controls(SIDEBAR_CONTROLS), ColumnWidth::fill(1.0)];
 
-/// The sidebar beside the page: New Project and Open Project… at its top, the community links at its foot. Returns
-/// the starting point pressed (its command), the link clicked and Open Project…'s id.
-fn sidebar(ui: &mut egui::Ui, wordmark: &'static [u8]) -> (Option<&'static str>, Option<&'static str>, Option<egui::Id>) {
-    let (mut start, mut link, mut open_id) = (None, None, None);
+/// The sidebar beside the page: New Project and Open Project… at its top. Returns the starting point pressed (its
+/// command) and Open Project…'s id. The community links at its foot are drawn after the page (`community`), so Tab
+/// reaches the page before them.
+fn sidebar(ui: &mut egui::Ui) -> (Option<&'static str>, Option<egui::Id>) {
+    let (mut start, mut open_id) = (None, None);
     Stack::new()
         .fill()
         .pad(Pad::Roomy)
-        .gap(Gap::Tight)
-        .footer(|ui, _| {
-            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                Picture::svg("ArtCraft", wordmark).show(ui);
-                Text::new(tl!("Community")).shade(Shade::Muted).show(ui);
-                for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
-                    let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
-                    let icon = ["chat", "globe", "globe", "code"][i];
-                    let button = Button::new(text)
-                        .icon(IconSpec::svg(IconId::new(icon)))
-                        .variant(Variant::GHOST)
-                        .size(ControlSize::Sm)
-                        .tooltip(*url)
-                        .automation_key(format!("home.link.{}", id.trim_start_matches("help.")));
-                    if button.show(ui).clicked() {
-                        link = Some(*url);
-                    }
-                }
-            });
-        })
+        // The two starting points stand a card column's gap apart, so each reads as its own button.
+        .gap(Gap::CardColumn)
         .show(ui, |ui, _| {
             // The way into a new project leads, filled with the accent; opening one from a file comes under it.
             let starts = [("file.newProject", tl!("New Project"), "new_file", Variant::PRIMARY), (OPEN, tl!("Open Project…"), "folder", Variant::SECONDARY)];
@@ -92,7 +75,43 @@ fn sidebar(ui: &mut egui::Ui, wordmark: &'static [u8]) -> (Option<&'static str>,
                 }
             }
         });
-    (start, link, open_id)
+    (start, open_id)
+}
+
+/// The community links at the foot of the sidebar, whose rect is `side`: the wordmark, "Community" and the links,
+/// drawn after the page so Tab reaches them last. Their height is kept from the pass before, to stand them on the
+/// sidebar's foot. Returns the link clicked.
+fn community(ui: &mut egui::Ui, side: egui::Rect, wordmark: &'static [u8]) -> Option<&'static str> {
+    let height_id = egui::Id::unique("home.community.height");
+    let pad = Env::of(ui).tokens.space.pad.roomy;
+    let height: f32 = ui.ctx().data(|d| d.get_temp(height_id)).unwrap_or(0.0);
+    let top = (side.bottom() - pad - height).max(side.top());
+    let rect = egui::Rect::from_min_max(egui::pos2(side.left() + pad, top), egui::pos2(side.right() - pad, side.bottom() - pad));
+    let mut link = None;
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    Stack::new().fill_width().gap(Gap::Tight).show(&mut child, |ui, _| {
+        Picture::svg("ArtCraft", wordmark).show(ui);
+        Text::new(tl!("Community")).shade(Shade::Muted).show(ui);
+        for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
+            let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
+            let icon = ["chat", "globe", "globe", "code"][i];
+            let button = Button::new(text)
+                .icon(IconSpec::svg(IconId::new(icon)))
+                .variant(Variant::GHOST)
+                .size(ControlSize::Sm)
+                .tooltip(*url)
+                .automation_key(format!("home.link.{}", id.trim_start_matches("help.")));
+            if button.show(ui).clicked() {
+                link = Some(*url);
+            }
+        }
+    });
+    let drawn = child.min_rect().height();
+    if (drawn - height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(height_id, drawn));
+        ui.ctx().request_repaint();
+    }
+    link
 }
 
 /// The card that starts the demo project.
@@ -302,16 +321,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let look = SurroundLook::of(&env.tokens).shown(env.canvas_pattern);
     let whole = ui.available_rect_before_wrap();
     paint_surround(ui.painter(), CheckerArea::Rect(whole, egui::CornerRadius::ZERO), &look);
+    let mut sidebar_rect = None;
     Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
         let side = ui.available_rect_before_wrap();
-        let (start, link, open_id) = sidebar(ui, svg);
+        let (start, open_id) = sidebar(ui);
         card_action = card_action.or(start);
-        link_action = link_action.or(link);
         // A rule down the sidebar's end edge sets it apart from the page.
         let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
         let line = egui::Stroke::new(sx.tokens.stroke.thin, sx.color(sx.tokens.color.line.divider).egui());
         let x = side.left() + env.tokens.size.control.md * SIDEBAR_CONTROLS;
         ui.painter().vline(x, whole.y_range(), line);
+        sidebar_rect = Some(egui::Rect::from_x_y_ranges(side.left()..=x, whole.y_range()));
         Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
             // Each section applies only the events in its own pass; a measuring pass does not replay input.
             let _ = StartScreen::new(Bind::given(RecentView::List), Bind::given(RecentSort::Opened), &[])
@@ -412,6 +432,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 .show(ui);
         });
     });
+    if let Some(side) = sidebar_rect {
+        link_action = community(ui, side, svg);
+    }
     if close_action {
         close(app, &ctx);
     }

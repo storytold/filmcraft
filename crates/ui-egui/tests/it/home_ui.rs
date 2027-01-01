@@ -625,3 +625,29 @@ fn with_no_project_open_a_bin_makes_a_project_and_text_fields_keep_their_edit_co
     assert!(d.app().project_open());
     assert_eq!(d.app().ui.mode, Mode::Edit);
 }
+
+/// Tab goes from the sidebar's buttons to the page, the Demo card first, and reaches the community links at the
+/// sidebar's foot only after the page.
+#[test]
+fn tab_goes_from_the_sidebar_buttons_to_the_page_before_the_community_links() {
+    let mut d = Driver::demo();
+    d.home();
+    d.snapshot("home-tab-order");
+    d.focus_node("Button", "Open Project…");
+    let links = ["Join us on Discord", "ArtCraft Website", "FilmCraft on getartcraft.com", "FilmCraft on GitHub"];
+    let focused = |d: &Driver, name: &str| d.harness.query_all_by_label(name).any(|node| node.accesskit_node().is_focused());
+    let mut order = Vec::new();
+    for _ in 0..12 {
+        d.ok("ui.key", json!({"key": "Tab"}));
+        d.frames(2);
+        let on_link = links.iter().position(|link| focused(&d, link));
+        let on_page = d
+            .harness
+            .query_all(egui_kittest::kittest::by().predicate(|node| node.is_focused()))
+            .any(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Demo project") || label.contains("Start a project")));
+        order.push((on_page, on_link));
+    }
+    let demo = order.iter().position(|(on_page, _)| *on_page).expect("Tab reaches the Demo card");
+    let first_link = order.iter().position(|(_, on_link)| on_link.is_some()).expect("Tab reaches the community links");
+    assert!(demo < first_link, "the Demo card ({demo}) comes before the first community link ({first_link}): {order:?}");
+}
