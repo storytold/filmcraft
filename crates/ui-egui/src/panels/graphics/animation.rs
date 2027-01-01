@@ -1,11 +1,18 @@
 //! Text Animation section of the Properties / Essential Graphics canvas: built-in and user-saved
-//! text animation presets, duration, delay, direction and easing, applied as editable keyframes.
+//! text animation presets (based on a built-in or made of free keyframe tracks), duration, delay,
+//! direction and easing, and the keyframe builder, all applied as editable keyframes.
 //!
 //! Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset`,
 //! `graphics.animation.duration`, `graphics.animation.delay`, `graphics.animation.direction`,
 //! `graphics.animation.easing`, `graphics.animation.apply`, `graphics.animation.clear`,
 //! `graphics.animation.presetName`, `graphics.animation.savePreset`,
-//! `graphics.animation.deletePreset`.
+//! `graphics.animation.deletePreset`; keyframe builder: `graphics.section.TextAnimationBuilder`,
+//! `graphics.animation.builder.parameter`, `graphics.animation.builder.easing`,
+//! `graphics.animation.builder.placement`, `graphics.animation.builder.keyTime.<i>`,
+//! `graphics.animation.builder.keyValue.<i>[.x|.y|.r|.g|.b|.a]`,
+//! `graphics.animation.builder.removeKey.<i>`, `graphics.animation.builder.addKey`,
+//! `graphics.animation.builder.addTrack`, `graphics.animation.builder.removeTrack.<i>`,
+//! `graphics.animation.builder.savePreset`.
 
 use craft::behavior::EditEvent;
 use craft::ui::buttons::Button;
@@ -16,12 +23,13 @@ use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
-use filmcraft_engine::graphic_animations::{self, AnimationPresetEntry};
+use filmcraft_engine::graphic_animations::{self, AnimationPresetEntry, AnimationValueKind, LayerAnimationParameter};
 use filmcraft_project::graphic::TEXT_LAYER;
-use filmcraft_project::{ClipId, EffectInstance};
-use serde_json::json;
+use filmcraft_project::{ClipId, EffectInstance, ParamValue};
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::panels::graphics_templates::{AnimationBuilderKey, AnimationBuilderTrack, AnimationBuilderValue};
 
 fn translated(name: &str) -> String {
     crate::i18n::t(name).to_string()
@@ -55,8 +63,225 @@ fn number_field(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops
     }
 }
 
+fn value_field(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, decimals: u8, key: &str) {
+    let out = NumberField::new(label.to_string(), Bind::given(Some(*value)))
+        .range(range)
+        .scrub_step(0.05)
+        .fixed_decimals(decimals.into())
+        .automation_key(key)
+        .show(ui);
+    for event in &out.events {
+        if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+            && after.is_finite()
+        {
+            *value = *after;
+        }
+    }
+}
+
+fn easing_entries() -> Vec<Entry<String>> {
+    [("linear", tl!("Linear")), ("easeIn", tl!("Ease In")), ("easeOut", tl!("Ease Out")), ("easeInOut", tl!("Ease In-Out"))]
+        .into_iter()
+        .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
+        .collect()
+}
+
 fn entry_of<'a>(presets: &'a [AnimationPresetEntry], id: &str) -> Option<&'a AnimationPresetEntry> {
     presets.iter().find(|preset| preset.id == id)
+}
+
+fn parameter_label(params: &[LayerAnimationParameter], id: &str) -> String {
+    params.iter().find(|param| param.id == id).map_or_else(|| id.to_string(), |param| translated(param.label))
+}
+
+fn default_builder_value(param: &LayerAnimationParameter) -> AnimationBuilderValue {
+    match param.kind {
+        AnimationValueKind::Float => AnimationBuilderValue::Float {
+            value: match &param.default {
+                ParamValue::Float(v) => *v,
+                _ => 0.0,
+            },
+        },
+        AnimationValueKind::Point => match &param.default {
+            ParamValue::Vec2(v) => AnimationBuilderValue::Point { x: v.x, y: v.y },
+            _ => AnimationBuilderValue::Point { x: 0.0, y: 0.0 },
+        },
+        AnimationValueKind::Color => match &param.default {
+            ParamValue::Color(c) => AnimationBuilderValue::Color { color: *c },
+            _ => AnimationBuilderValue::Color { color: [1.0, 1.0, 1.0, 1.0] },
+        },
+    }
+}
+
+fn seed_builder_keys(param: &LayerAnimationParameter) -> Vec<AnimationBuilderKey> {
+    let value = default_builder_value(param);
+    vec![AnimationBuilderKey { time: 0.0, value: value.clone() }, AnimationBuilderKey { time: 1.0, value }]
+}
+
+fn builder_key_json(key: &AnimationBuilderKey) -> Value {
+    let value = match &key.value {
+        AnimationBuilderValue::Float { value } => json!(value),
+        AnimationBuilderValue::Point { x, y } => json!([x, y]),
+        AnimationBuilderValue::Color { color } => json!(color),
+    };
+    json!({"time": key.time, "value": value})
+}
+
+fn builder_track_json(track: &AnimationBuilderTrack) -> Value {
+    json!({
+        "parameter": track.parameter,
+        "easing": track.easing,
+        "keys": track.keys.iter().map(builder_key_json).collect::<Vec<_>>(),
+    })
+}
+
+fn builder_key_row(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuilderKey) -> bool {
+    let mut remove = false;
+    Row::new().show(ui, |ui, _| {
+        number_field(ui, tl!("Time"), &mut key.time, 0.0..=3600.0, &format!("graphics.animation.builder.keyTime.{index}"));
+        match &mut key.value {
+            AnimationBuilderValue::Float { value } => {
+                value_field(ui, tl!("Value"), value, -1_000_000.0..=1_000_000.0, 2, &format!("graphics.animation.builder.keyValue.{index}"));
+            }
+            AnimationBuilderValue::Point { x, y } => {
+                value_field(ui, tl!("X"), x, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.x"));
+                value_field(ui, tl!("Y"), y, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.y"));
+            }
+            AnimationBuilderValue::Color { color } => {
+                for (component, label) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                    let mut value = color[component] as f64;
+                    value_field(ui, label, &mut value, 0.0..=1.0, 3, &format!("graphics.animation.builder.keyValue.{index}.{}", label.to_ascii_lowercase()));
+                    color[component] = value as f32;
+                }
+            }
+        }
+        remove = Button::new(tl!("Remove").to_string()).automation_key(format!("graphics.animation.builder.removeKey.{index}")).show(ui).clicked();
+    });
+    remove
+}
+
+fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let params = graphic_animations::animatable_parameters(TEXT_LAYER);
+    if params.is_empty() {
+        return;
+    }
+    let section_key = "gfx:Text Animation Keyframe Builder".to_string();
+    let mut open = crate::panels::graphics_templates::section_open(app, &section_key);
+    let mut parameter = app.ui.gfx_templates.animation_builder_parameter.clone();
+    if !params.iter().any(|param| param.id == parameter) {
+        parameter = params[0].id.to_string();
+    }
+    let mut easing = app.ui.gfx_templates.animation_builder_easing.clone();
+    if easing.is_empty() {
+        easing = "easeInOut".into();
+    }
+    let mut placement = app.ui.gfx_templates.animation_builder_placement.clone();
+    if placement.is_empty() {
+        placement = "start".into();
+    }
+    let mut keys = app.ui.gfx_templates.animation_builder_keys.clone();
+    let mut tracks = app.ui.gfx_templates.animation_builder_tracks.clone();
+    let preset_name = app.ui.gfx_templates.animation_preset_name.clone();
+    let delay = app.ui.gfx_templates.animation_delay.max(0.0);
+    let mut add_track = false;
+    let mut save = false;
+
+    crate::panels::graphics::property_section(tl!("Keyframe Builder").to_string())
+        .automation_key("graphics.section.TextAnimationBuilder")
+        .open(Bind::bound(&mut open))
+        .show(ui, |ui, _| {
+            crate::panels::graphics::section_rows(ui, |ui| {
+                let param_entries: Vec<Entry<String>> =
+                    params.iter().map(|param| Entry::new(param.id.to_string(), translated(param.label)).key(param.id)).collect();
+                if select_field(ui, tl!("Parameter"), &mut parameter, &param_entries, "graphics.animation.builder.parameter")
+                    && let Some(param) = params.iter().find(|param| param.id == parameter)
+                {
+                    keys = seed_builder_keys(param);
+                }
+                select_field(ui, tl!("Track Curve"), &mut easing, &easing_entries(), "graphics.animation.builder.easing");
+                let placements: Vec<Entry<String>> = [("start", tl!("Start")), ("end", tl!("End"))]
+                    .into_iter()
+                    .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
+                    .collect();
+                select_field(ui, tl!("Placement"), &mut placement, &placements, "graphics.animation.builder.placement");
+                let Some(current_param) = params.iter().find(|param| param.id == parameter) else { return };
+                let mut remove_key = None;
+                for (index, key) in keys.iter_mut().enumerate() {
+                    if builder_key_row(ui, index, key) {
+                        remove_key = Some(index);
+                    }
+                }
+                if let Some(index) = remove_key {
+                    keys.remove(index);
+                }
+                Row::new().show(ui, |ui, _| {
+                    if Button::new(tl!("Add Keyframe").to_string()).automation_key("graphics.animation.builder.addKey").show(ui).clicked() {
+                        let time = keys.last().map_or(0.0, |key| key.time + 1.0);
+                        keys.push(AnimationBuilderKey { time, value: default_builder_value(current_param) });
+                    }
+                    add_track = Button::new(tl!("Add Track").to_string())
+                        .enabled(keys.len() >= 2)
+                        .automation_key("graphics.animation.builder.addTrack")
+                        .show(ui)
+                        .clicked();
+                });
+                if add_track {
+                    let committed = std::mem::take(&mut keys);
+                    tracks.push(AnimationBuilderTrack { parameter: parameter.clone(), easing: easing.clone(), keys: committed });
+                }
+                let mut remove_track = None;
+                for (index, track) in tracks.iter().enumerate() {
+                    Row::new().show(ui, |ui, _| {
+                        let summary = format!("{} · {} · {}", parameter_label(&params, &track.parameter), translated(&track.easing), track.keys.len());
+                        Text::new(summary).role(TypeRole::Body).show(ui);
+                        if Button::new(tl!("Remove").to_string()).automation_key(format!("graphics.animation.builder.removeTrack.{index}")).show(ui).clicked() {
+                            remove_track = Some(index);
+                        }
+                    });
+                }
+                if let Some(index) = remove_track {
+                    tracks.remove(index);
+                }
+                let has_tracks = !tracks.is_empty() || keys.len() >= 2;
+                save = Button::new(tl!("Save Keyframe Preset").to_string())
+                    .enabled(has_tracks && !preset_name.trim().is_empty())
+                    .automation_key("graphics.animation.builder.savePreset")
+                    .show(ui)
+                    .clicked();
+            });
+        });
+    crate::panels::graphics_templates::section_sync(app, section_key, open);
+
+    app.ui.gfx_templates.animation_builder_parameter = parameter.clone();
+    app.ui.gfx_templates.animation_builder_easing = easing.clone();
+    app.ui.gfx_templates.animation_builder_placement = placement.clone();
+    app.ui.gfx_templates.animation_builder_keys = keys.clone();
+    app.ui.gfx_templates.animation_builder_tracks = tracks.clone();
+    if save {
+        let mut all = tracks;
+        if keys.len() >= 2 {
+            all.push(AnimationBuilderTrack { parameter, easing: easing.clone(), keys });
+        }
+        let tracks_json: Vec<Value> = all.iter().map(builder_track_json).collect();
+        let params = json!({
+            "name": preset_name.trim(), "tracks": tracks_json,
+            "delay": delay, "placement": placement.clone(), "easing": easing.clone(),
+        });
+        match app.session.execute("graphics.animation.savePreset", params) {
+            Ok(value) => {
+                if let Some(id) = value["preset"]["id"].as_str() {
+                    app.ui.gfx_templates.animation_preset = id.to_string();
+                }
+                app.ui.gfx_templates.animation_preset_name.clear();
+                app.ui.gfx_templates.animation_builder_tracks.clear();
+                app.ui.gfx_templates.animation_builder_keys.clear();
+                app.ui.gfx_templates.animation_duration = 0.0;
+                app.ui.gfx_templates.animation_easing = easing;
+                app.ui.status = tl!("Animation preset saved").to_string();
+            }
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
 }
 
 pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, layer: usize, effect: &EffectInstance) {
@@ -66,6 +291,7 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     let key = "gfx:Text Animation".to_string();
     let mut open = crate::panels::graphics_templates::section_open(app, &key);
     let presets = graphic_animations::preset_entries(&app.session);
+    let layer_params = graphic_animations::animatable_parameters(TEXT_LAYER);
     let mut selected = app.ui.gfx_templates.animation_preset.clone();
     if !presets.iter().any(|preset| preset.id == selected) {
         selected = presets.first().map(|preset| preset.id.clone()).unwrap_or_default();
@@ -108,8 +334,14 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                     easing = preset.default_easing.clone();
                 }
                 let Some(current) = entry_of(&presets, &selected) else { return };
-                let description =
-                    if current.custom { format!("{} · {}", tl!("Custom preset"), translated(&current.description)) } else { translated(&current.description) };
+                let description = if current.keyframed {
+                    let names: Vec<String> = current.parameters.iter().map(|id| parameter_label(&layer_params, id)).collect();
+                    format!("{} · {}", tl!("Custom keyframe preset"), names.join(", "))
+                } else if current.custom {
+                    format!("{} · {}", tl!("Custom preset"), translated(&current.description))
+                } else {
+                    translated(&current.description)
+                };
                 Text::new(description).role(TypeRole::Body).shade(Shade::Muted).show(ui);
                 number_field(ui, tl!("Duration"), &mut duration, 0.05..=60.0, "graphics.animation.duration");
                 number_field(ui, tl!("Delay"), &mut delay, 0.0..=60.0, "graphics.animation.delay");
@@ -128,12 +360,7 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                         .collect();
                     select_field(ui, tl!("Direction"), &mut direction, &directions, "graphics.animation.direction");
                 }
-                let easings: Vec<Entry<String>> =
-                    [("linear", tl!("Linear")), ("easeIn", tl!("Ease In")), ("easeOut", tl!("Ease Out")), ("easeInOut", tl!("Ease In-Out"))]
-                        .into_iter()
-                        .map(|(value, label)| Entry::new(value.to_string(), label.to_string()).key(value))
-                        .collect();
-                select_field(ui, tl!("Easing"), &mut easing, &easings, "graphics.animation.easing");
+                select_field(ui, tl!("Easing"), &mut easing, &easing_entries(), "graphics.animation.easing");
                 Row::new().show(ui, |ui, _| {
                     apply = Button::new(tl!("Apply Animation").to_string())
                         .variant(craft::theme::Variant::PRIMARY)
@@ -149,7 +376,7 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                         preset_name = event.value().cloned().unwrap_or_else(|| preset_name.clone());
                     }
                     save = Button::new(tl!("Save Preset").to_string())
-                        .enabled(!preset_name.trim().is_empty())
+                        .enabled(!preset_name.trim().is_empty() && !current.keyframed)
                         .automation_key("graphics.animation.savePreset")
                         .show(ui)
                         .clicked();
@@ -169,12 +396,18 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     app.ui.gfx_templates.animation_direction = direction.clone();
     app.ui.gfx_templates.animation_easing = easing.clone();
     app.ui.gfx_templates.animation_preset_name = preset_name.clone();
-    let needs_direction = entry_of(&presets, &selected).is_some_and(|preset| preset.needs_direction);
+    let current_entry = entry_of(&presets, &selected).cloned();
+    let needs_direction = current_entry.as_ref().is_some_and(|preset| preset.needs_direction);
+    let keyframed = current_entry.as_ref().is_some_and(|preset| preset.keyframed);
     if apply {
         let mut params = json!({
             "clip": clip.0, "layer": layer, "preset": selected,
-            "duration": duration, "delay": delay, "easing": easing,
+            "duration": duration, "delay": delay,
         });
+        let keep_track_curves = keyframed && current_entry.as_ref().is_some_and(|preset| preset.default_easing == easing);
+        if !keep_track_curves {
+            params["easing"] = json!(easing);
+        }
         if needs_direction {
             params["direction"] = json!(direction);
         }
@@ -221,4 +454,5 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
             Err(error) => app.ui.status = error.to_string(),
         }
     }
+    animation_builder_ui(app, ui);
 }

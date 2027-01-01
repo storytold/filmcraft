@@ -413,24 +413,50 @@ characters in chunks when the text is longer than the animation has frames.
 
 | Command | Params |
 |---|---|
-| `graphics.animation.list` | (query) returns `[{id, name, description, placement, durationSeconds, delaySeconds, needsDirection, textOnly, defaultDirection, defaultEasing, custom, basedOn}]` |
-| `graphics.animation.apply` | `clip`, `layer`, `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, preset, name, custom, basedOn, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}` |
+| `graphics.animation.list` | (query) returns `[{id, name, description, placement, durationSeconds, delaySeconds, needsDirection, textOnly, defaultDirection, defaultEasing, custom, basedOn, keyframed, parameters}]` |
+| `graphics.animation.apply` | `clip`, `layer`, `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: writes the preset's keyframes in one undo step and returns `{clip, layer, preset, name, custom, basedOn, keyframed, placement, start, end, durationSeconds, startSeconds, direction, easing, properties, animatedProperties}` |
 | `graphics.animation.clear` | `clip`, `layer`: clears every animated parameter of the layer, keeping its value at the playhead, in one undo step; returns `{clip, layer, cleared}` |
-| `graphics.animation.savePreset` | `name`, `preset` (built-in or custom id or name), `duration`, `delay`, `direction`, `easing`: saves a named custom preset in the data directory's `text-animation-presets.json` and returns `{preset, saved}`; saving an existing name (case-insensitive) replaces that preset and keeps its id |
+| `graphics.animation.savePreset` | either `name`, `preset` (built-in id or name), `duration`, `delay`, `direction`, `easing`, or `name`, `tracks` (see below), `duration`, `delay`, `placement` (`start`/`end`), `easing`: saves a named custom preset in the data directory's `text-animation-presets.json` and returns `{preset, saved}`; saving an existing name (case-insensitive) replaces that preset and keeps its id |
 | `graphics.animation.deletePreset` | `name`, `preset` or `id`: removes a custom preset and returns `{name, deleted}` |
 
-Custom animation presets bundle an animation preset with its own duration, delay, direction and
-easing. They appear after the built-in presets in **Properties ▸ Text Animation**; selecting one
-loads its values, **Apply Animation** writes its keyframes exactly like the built-in it is based
-on (the UI state and parameters can override duration, delay, direction or easing for one apply),
-**Save Preset** stores the current configuration under a name (1–100 characters, at most 100
-presets, persisted in `text-animation-presets.json`, format `filmcraft.text-animation-presets`
-version 1), and **Delete Preset** removes the selected custom preset. The custom preset's id is
-`custom-<slug>` (with `-2`, `-3`… on collision); an unreadable or corrupt preset file is ignored
-and reported rather than blocking startup.
+Custom animation presets come in two forms. A **based** preset bundles a built-in animation with
+its own duration, delay, direction and easing; **Apply Animation** writes its keyframes exactly
+like the built-in it is based on and parameters can override duration, delay, direction or easing
+for one apply. A **keyframe** preset carries free tracks: `tracks` is a list of up to 16 tracks
+`{parameter, easing?, keys: [{time, value}]}` with 2–64 keys per track. `time` is in seconds from
+the start of the preset (within its duration); `value` is a number for scalar/angle parameters, `[x, y]`
+for points (`position`, `anchor`, shape `size`) or `[r, g, b, a]` in 0–1 for colours, matching the
+target layer parameter's type and allowed range. Parameter ids are the animatable text or shape
+layer parameters (`opacity`, `scale`, `rotation`, `position`, `anchor`, `blur`, `reveal`,
+`shadow_*`, `gradient_*`, `tracking`, `glyph_progress`, `size`, …; text `size` is the font size,
+shape `size` is a point). Each track has an optional `easing` (`linear`, `easeIn`, `easeOut`,
+`easeInOut`) applied to its keys; a preset-level `easing` is the fallback, and an explicit
+`easing` on `apply` overrides every track's curve for that application. Applying a keyframe
+preset with another `duration` scales the key times proportionally, and a clip shorter than the
+animation compresses them to fit; a `delay` shifts the whole animation, and `placement` puts it at
+the clip start or end. A keyframe preset never modifies layer style flags (fill, gradient, stroke,
+shadow, glyph mode), only the parameters named by its tracks; a track whose parameter is missing
+or has a different type on the target layer is refused with the parameter named. `parameters`
+and `textOnly` in `list` tell which tracks a keyframe preset writes and whether any of them is
+unavailable on shape layers.
 
-Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear|presetName|savePreset|deletePreset`.
-The custom UI state is `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name`.
+Both forms appear after the built-in presets in **Properties ▸ Text Animation**; selecting one
+loads its values, **Save Preset** stores a based preset under a name (main **Save Preset** is
+disabled for a keyframe preset, which is edited by rebuilding it), and **Delete Preset** removes
+the selected custom preset. The **Keyframe Builder** section under Text Animation builds keyframe
+presets: choose a parameter, its track curve and placement (`start`/`end`), add/edit/remove keys
+(time and value fields for the parameter's type), add the track, repeat for further tracks, type
+a preset name above and click **Save Keyframe Preset**. Preset names are 1–100 characters, at most
+100 presets are stored, persisted in `text-animation-presets.json` (format
+`filmcraft.text-animation-presets` version 1, optional `base` or `tracks`/`placement` fields);
+the custom preset's id is `custom-<slug>` (with `-2`, `-3`… on collision); an unreadable or
+corrupt preset file is ignored and reported rather than blocking startup.
+
+Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|duration|delay|direction|easing|apply|clear|presetName|savePreset|deletePreset`;
+keyframe builder: `graphics.section.TextAnimationBuilder`,
+`graphics.animation.builder.parameter|easing|placement|addKey|addTrack|savePreset|removeKey.<i>|removeTrack.<i>|keyTime.<i>|keyValue.<i>[.x|.y|.r|.g|.b|.a]`.
+The custom UI state is
+`gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name|animation_builder_parameter|animation_builder_easing|animation_builder_placement|animation_builder_keys|animation_builder_tracks`.
 
 ## Graphic styles and linked palettes
 
@@ -453,6 +479,6 @@ media layers inside graphics. Presets can be saved and updated on a placed graph
 Properties, but there is no preset-delete control or template-wide preset editor for all future
 placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animation
 presets apply keyframes on the layer parameters (per-glyph presets animate Glyph Progress); there
-is no separate animation track, no arbitrary custom keyframe preset builder beyond saving a
-built-in preset's timing and easing, and per-glyph opacity or colour animation beyond Source Text
-and character styles is not implemented yet.
+is no separate animation track, the keyframe builder animates existing layer parameters (not
+arbitrary mask paths, curves or Source Text text keys), and per-glyph opacity or colour animation
+beyond Source Text and character styles is not implemented yet.

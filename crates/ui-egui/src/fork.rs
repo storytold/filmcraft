@@ -239,7 +239,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "text-animations",
         category: ForkCategory::Graphics,
         title: "Text animation presets",
-        description: "Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep, mask reveal, neon pulse, zoom blur, glitch and per-glyph cascade, wave, bounce and spin presets in Properties, plus a saved library of named custom presets; written as editable keyframes in one undo step.",
+        description: "Fade, slide, pop, zoom, typewriter, word reveal, tracking, shake, bounce, pulse, spin, light sweep, mask reveal, neon pulse, zoom blur, glitch and per-glyph cascade, wave, bounce and spin presets in Properties, plus a saved library of named custom presets and a free keyframe builder (parameter, values, times and curve); written as editable keyframes in one undo step.",
         commands: &["graphics.animation.*"],
         workspaces: &[],
         panels: ALL_PANELS,

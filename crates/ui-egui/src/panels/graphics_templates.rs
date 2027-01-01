@@ -50,6 +50,35 @@ use serde_json::json;
 
 use crate::FilmcraftApp;
 
+/// Value of a keyframe in the Text Animation keyframe builder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AnimationBuilderValue {
+    Float { value: f64 },
+    Point { x: f64, y: f64 },
+    Color { color: [f32; 4] },
+}
+
+/// One keyframe row of the Text Animation keyframe builder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationBuilderKey {
+    pub time: f64,
+    pub value: AnimationBuilderValue,
+}
+
+/// One finished track waiting to be saved with the Text Animation keyframe preset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationBuilderTrack {
+    pub parameter: String,
+    #[serde(default = "default_builder_easing")]
+    pub easing: String,
+    pub keys: Vec<AnimationBuilderKey>,
+}
+
+fn default_builder_easing() -> String {
+    "easeInOut".into()
+}
+
 /// Frontend state (`UiState::gfx_templates`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -85,6 +114,16 @@ pub struct GfxTemplatesState {
     pub animation_direction: String,
     /// Easing: linear, easeIn, easeOut or easeInOut.
     pub animation_easing: String,
+    /// Keyframe builder: parameter of the track being edited.
+    pub animation_builder_parameter: String,
+    /// Keyframe builder: easing of the track being edited.
+    pub animation_builder_easing: String,
+    /// Keyframe builder: placement of the keyframe preset ("start" or "end").
+    pub animation_builder_placement: String,
+    /// Keyframe builder: keyframes of the track being edited.
+    pub animation_builder_keys: Vec<AnimationBuilderKey>,
+    /// Keyframe builder: finished tracks included in the next saved preset.
+    pub animation_builder_tracks: Vec<AnimationBuilderTrack>,
 }
 
 impl Default for GfxTemplatesState {
@@ -106,6 +145,14 @@ impl Default for GfxTemplatesState {
             animation_delay: 0.0,
             animation_direction: "left".into(),
             animation_easing: "easeInOut".into(),
+            animation_builder_parameter: "opacity".into(),
+            animation_builder_easing: "easeInOut".into(),
+            animation_builder_placement: "start".into(),
+            animation_builder_keys: vec![
+                AnimationBuilderKey { time: 0.0, value: AnimationBuilderValue::Float { value: 0.0 } },
+                AnimationBuilderKey { time: 1.0, value: AnimationBuilderValue::Float { value: 100.0 } },
+            ],
+            animation_builder_tracks: Vec::new(),
         }
     }
 }

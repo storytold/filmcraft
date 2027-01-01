@@ -5,8 +5,9 @@
 //! No new renderer state is involved: the animations evaluate through the normal graphic keyframe
 //! path, appear in Effect Controls and can be edited or removed like any other keyframes.
 //!
-//! Custom presets are named bundles of a built-in animation with its duration, delay, direction and
-//! easing, saved in `<data dir>/text-animation-presets.json`.
+//! Custom presets are named bundles saved in `<data dir>/text-animation-presets.json`. A saved
+//! preset either combines a built-in animation with its duration, delay, direction and easing, or
+//! carries free-form keyframe tracks (parameter, key times, values and easing) chosen by the user.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -15,9 +16,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use filmcraft_geom::Vec2;
-use filmcraft_project::graphic::TEXT_LAYER;
+use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER};
 use filmcraft_project::keyframe::{Interpolation, Keyframe, Param, ParamValue};
-use filmcraft_project::{EffectInstance, ItemKind, TrackItem};
+use filmcraft_project::{EffectInstance, ItemKind, ParamDef, ParamKind, TrackItem, find_effect};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -281,15 +282,48 @@ const ANIMATION_PRESET_FORMAT: &str = "filmcraft.text-animation-presets";
 const MAX_CUSTOM_PRESETS: usize = 100;
 const MAX_PRESET_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_PRESET_NAME_CHARS: usize = 100;
+const MAX_PRESET_TRACKS: usize = 16;
+const MAX_TRACK_KEYS: usize = 64;
+const MAX_KEY_VALUE: f64 = 1_000_000.0;
 
-/// A user-saved text animation: a built-in animation pattern with its timing and direction.
+/// A value written by a free keyframe track: a scalar, a point `[x, y]` or a colour `[r, g, b, a]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AnimationKeyValue {
+    Float(f64),
+    Point([f64; 2]),
+    Color([f64; 4]),
+}
+
+/// One keyframe of a free track; `time` is in seconds from the start of the preset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAnimationKey {
+    pub time: f64,
+    pub value: AnimationKeyValue,
+}
+
+/// One animated parameter of a free keyframe preset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAnimationTrack {
+    pub parameter: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<String>,
+    pub keys: Vec<CustomAnimationKey>,
+}
+
+/// A user-saved animation: either a built-in animation pattern with its timing and direction, or
+/// free-form keyframe tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomAnimationPreset {
     pub id: String,
     pub name: String,
-    /// Built-in animation id this preset applies.
-    pub base: String,
+    /// Built-in animation id this preset applies (absent for a free keyframe preset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default)]
     pub duration: f64,
     #[serde(default)]
     pub delay: f64,
@@ -297,10 +331,55 @@ pub struct CustomAnimationPreset {
     pub direction: Option<String>,
     #[serde(default = "default_animation_easing")]
     pub easing: String,
+    /// Free keyframe tracks (empty for a preset based on a built-in animation).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<CustomAnimationTrack>,
+    /// Placement of a free keyframe preset: "start" or "end" (absent for based presets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
 }
 
 fn default_animation_easing() -> String {
     "easeInOut".into()
+}
+
+/// The value shape a free keyframe track must write for a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationValueKind {
+    Float,
+    Point,
+    Color,
+}
+
+/// One animatable layer parameter offered to the keyframe builder.
+#[derive(Clone, Debug)]
+pub struct LayerAnimationParameter {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: AnimationValueKind,
+    pub default: ParamValue,
+}
+
+/// Animatable scalar, point and colour parameters of a layer kind (text or shape), in effect order.
+pub fn animatable_parameters(layer_effect: &str) -> Vec<LayerAnimationParameter> {
+    let Some(def) = find_effect(layer_effect) else { return Vec::new() };
+    def.params
+        .iter()
+        .filter(|param| param.animatable)
+        .filter_map(|param| {
+            let kind = match param.kind {
+                ParamKind::Float { .. } | ParamKind::Angle => AnimationValueKind::Float,
+                ParamKind::Point => AnimationValueKind::Point,
+                ParamKind::Color => AnimationValueKind::Color,
+                _ => return None,
+            };
+            let default = match &param.default {
+                ParamValue::Vec2(v) if !v.x.is_finite() || !v.y.is_finite() => ParamValue::Vec2(Vec2::new(0.0, 0.0)),
+                other => other.clone(),
+            };
+            Some(LayerAnimationParameter { id: param.id, label: param.label, kind, default })
+        })
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -369,9 +448,7 @@ impl AnimationPresetLibrary {
     pub fn save(&mut self, mut preset: CustomAnimationPreset) -> std::result::Result<CustomAnimationPreset, String> {
         let name = clean_animation_preset_name(&preset.name)?;
         preset.name = name;
-        let base = find_preset(preset.base.trim()).ok_or_else(|| format!("unknown built-in animation `{}`", preset.base))?;
-        preset.base = base.id.to_string();
-        preset = clean_animation_values(preset, base)?;
+        preset = clean_animation_values(preset)?;
         let mut next = self.user.clone();
         let key = preset.name.to_lowercase();
         if let Some(existing) = next.iter_mut().find(|p| p.name.to_lowercase() == key) {
@@ -422,7 +499,99 @@ fn clean_animation_preset_name(raw: &str) -> std::result::Result<String, String>
     Ok(name.to_string())
 }
 
-fn clean_animation_values(mut preset: CustomAnimationPreset, base: &AnimationPreset) -> std::result::Result<CustomAnimationPreset, String> {
+fn parse_placement_name(value: Option<&str>) -> Option<AnimationPlacement> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "start" => Some(AnimationPlacement::Start),
+        "end" => Some(AnimationPlacement::End),
+        _ => None,
+    }
+}
+
+fn value_kind(value: &AnimationKeyValue) -> AnimationValueKind {
+    match value {
+        AnimationKeyValue::Float(_) => AnimationValueKind::Float,
+        AnimationKeyValue::Point(_) => AnimationValueKind::Point,
+        AnimationKeyValue::Color(_) => AnimationValueKind::Color,
+    }
+}
+
+fn param_value_kind(def: &ParamDef) -> Option<AnimationValueKind> {
+    match def.kind {
+        ParamKind::Float { .. } | ParamKind::Angle => Some(AnimationValueKind::Float),
+        ParamKind::Point => Some(AnimationValueKind::Point),
+        ParamKind::Color => Some(AnimationValueKind::Color),
+        _ => None,
+    }
+}
+
+fn layer_param_defs(id: &str) -> Vec<&'static ParamDef> {
+    [TEXT_LAYER, SHAPE_LAYER].into_iter().filter_map(find_effect).filter_map(|def| def.param(id)).filter(|def| def.animatable).collect()
+}
+
+fn value_matches_param(def: &ParamDef, value: &AnimationKeyValue) -> bool {
+    let scalar = |v: f64| v.is_finite() && v.abs() <= MAX_KEY_VALUE;
+    match (&def.kind, value) {
+        (ParamKind::Float { min, max, .. }, AnimationKeyValue::Float(v)) => scalar(*v) && *v >= *min && *v <= *max,
+        (ParamKind::Angle, AnimationKeyValue::Float(v)) => scalar(*v),
+        (ParamKind::Point, AnimationKeyValue::Point([x, y])) => scalar(*x) && scalar(*y),
+        (ParamKind::Color, AnimationKeyValue::Color(c)) => c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+        _ => false,
+    }
+}
+
+fn layer_supports_track(layer: &str, track: &CustomAnimationTrack) -> bool {
+    let Some(def) = find_effect(layer) else { return false };
+    let Some(param) = def.param(&track.parameter).filter(|def| def.animatable) else { return false };
+    track.keys.iter().all(|key| value_matches_param(param, &key.value))
+}
+
+fn clean_animation_tracks(mut tracks: Vec<CustomAnimationTrack>, duration: f64) -> std::result::Result<Vec<CustomAnimationTrack>, String> {
+    if tracks.is_empty() || tracks.len() > MAX_PRESET_TRACKS {
+        return Err(format!("a keyframe preset needs 1–{MAX_PRESET_TRACKS} tracks"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for track in &mut tracks {
+        let id = track.parameter.trim().to_string();
+        if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("invalid animation parameter name `{}`", track.parameter));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("the preset has two tracks for parameter `{id}`"));
+        }
+        track.parameter = id;
+        let defs = layer_param_defs(&track.parameter);
+        if defs.is_empty() {
+            return Err(format!("parameter `{}` is not animatable on a graphic layer", track.parameter));
+        }
+        if track.keys.len() < 2 || track.keys.len() > MAX_TRACK_KEYS {
+            return Err(format!("track `{}` needs 2–{MAX_TRACK_KEYS} keyframes", track.parameter));
+        }
+        for key in &track.keys {
+            if !key.time.is_finite() || key.time < 0.0 || key.time > duration + 1e-9 {
+                return Err(format!("track `{}` has a keyframe time outside 0–{duration} s", track.parameter));
+            }
+        }
+        track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+        if track.keys.windows(2).any(|pair| pair[1].time <= pair[0].time) {
+            return Err(format!("track `{}` has two keyframes at the same time", track.parameter));
+        }
+        let kind = value_kind(&track.keys[0].value);
+        if track.keys.iter().any(|key| value_kind(&key.value) != kind) {
+            return Err(format!("track `{}` mixes scalar, point and colour keyframe values", track.parameter));
+        }
+        let matched = defs.iter().any(|def| param_value_kind(def) == Some(kind) && track.keys.iter().all(|key| value_matches_param(def, &key.value)));
+        if !matched {
+            return Err(format!("track `{}` has a keyframe value of the wrong type or outside the parameter range", track.parameter));
+        }
+        if let Some(easing) = &track.easing {
+            let parsed = Easing::parse(Some(easing.as_str()), "graphics.animation").map_err(|_| format!("unknown easing `{easing}`"))?;
+            track.easing = Some(parsed.name().to_string());
+        }
+    }
+    Ok(tracks)
+}
+
+fn clean_animation_values(mut preset: CustomAnimationPreset) -> std::result::Result<CustomAnimationPreset, String> {
     if !preset.duration.is_finite() || preset.duration <= 0.0 || preset.duration > 3600.0 {
         return Err("preset duration must be a finite number of seconds greater than 0 and at most 3600".into());
     }
@@ -431,12 +600,31 @@ fn clean_animation_values(mut preset: CustomAnimationPreset, base: &AnimationPre
     }
     let easing = Easing::parse(Some(preset.easing.as_str()), "graphics.animation").map_err(|_| format!("unknown easing `{}`", preset.easing))?;
     preset.easing = easing.name().to_string();
-    if base.needs_direction {
-        let direction = Direction::parse(preset.direction.as_deref(), base.default_direction.unwrap_or("left"), "graphics.animation")
-            .map_err(|_| format!("unknown direction `{}`", preset.direction.as_deref().unwrap_or("")))?;
-        preset.direction = Some(direction.name().to_string());
+    let has_base = preset.base.as_deref().is_some_and(|base| !base.trim().is_empty());
+    if preset.tracks.is_empty() {
+        let base_id = preset.base.as_deref().map(str::trim).filter(|id| !id.is_empty()).ok_or("a preset needs either a built-in base or keyframe tracks")?;
+        let base = find_preset(base_id).ok_or_else(|| format!("unknown built-in animation `{base_id}`"))?;
+        preset.base = Some(base.id.to_string());
+        preset.placement = None;
+        if base.needs_direction {
+            let direction = Direction::parse(preset.direction.as_deref(), base.default_direction.unwrap_or("left"), "graphics.animation")
+                .map_err(|_| format!("unknown direction `{}`", preset.direction.as_deref().unwrap_or("")))?;
+            preset.direction = Some(direction.name().to_string());
+        } else {
+            preset.direction = None;
+        }
     } else {
+        if has_base {
+            return Err("a preset cannot have both a built-in base and keyframe tracks".into());
+        }
+        let placement = match preset.placement.as_deref() {
+            None => AnimationPlacement::Start,
+            Some(value) => parse_placement_name(Some(value)).ok_or_else(|| format!("unknown placement `{value}`: use start or end"))?,
+        };
+        preset.base = None;
         preset.direction = None;
+        preset.placement = Some(placement.name().to_string());
+        preset.tracks = clean_animation_tracks(preset.tracks, preset.duration)?;
     }
     Ok(preset)
 }
@@ -511,9 +699,7 @@ fn parse_animation_presets(bytes: &[u8]) -> std::result::Result<Vec<CustomAnimat
             return Err("text animation preset file contains duplicate preset names".into());
         }
         preset.name = name.clone();
-        let base = find_preset(preset.base.trim()).ok_or_else(|| format!("text animation preset `{name}` is based on unknown animation `{}`", preset.base))?;
-        preset.base = base.id.to_string();
-        preset = clean_animation_values(preset, base)?;
+        preset = clean_animation_values(preset).map_err(|e| format!("text animation preset `{name}`: {e}"))?;
         presets.push(preset);
     }
     Ok(presets)
@@ -534,6 +720,10 @@ pub struct AnimationPresetEntry {
     pub default_easing: String,
     pub custom: bool,
     pub base: Option<String>,
+    /// True for a user-saved free keyframe preset (not based on a built-in animation).
+    pub keyframed: bool,
+    /// Parameter ids animated by a free keyframe preset.
+    pub parameters: Vec<String>,
 }
 
 pub fn presets() -> &'static [AnimationPreset] {
@@ -556,24 +746,49 @@ pub fn preset_entries(s: &Session) -> Vec<AnimationPresetEntry> {
             default_easing: "easeInOut".into(),
             custom: false,
             base: None,
+            keyframed: false,
+            parameters: Vec::new(),
         })
         .collect();
     for custom in s.animation_presets.all() {
-        let Some(base) = find_preset(&custom.base) else { continue };
-        out.push(AnimationPresetEntry {
-            id: custom.id.clone(),
-            name: custom.name.clone(),
-            description: base.description.into(),
-            placement: base.placement,
-            default_duration: custom.duration,
-            default_delay: custom.delay,
-            needs_direction: base.needs_direction,
-            text_only: base.text_only,
-            default_direction: custom.direction.clone().or_else(|| base.default_direction.map(str::to_string)),
-            default_easing: custom.easing.clone(),
-            custom: true,
-            base: Some(base.id.into()),
-        });
+        if custom.tracks.is_empty() {
+            let Some(base) = custom.base.as_deref().and_then(find_preset) else { continue };
+            out.push(AnimationPresetEntry {
+                id: custom.id.clone(),
+                name: custom.name.clone(),
+                description: base.description.into(),
+                placement: base.placement,
+                default_duration: custom.duration,
+                default_delay: custom.delay,
+                needs_direction: base.needs_direction,
+                text_only: base.text_only,
+                default_direction: custom.direction.clone().or_else(|| base.default_direction.map(str::to_string)),
+                default_easing: custom.easing.clone(),
+                custom: true,
+                base: Some(base.id.into()),
+                keyframed: false,
+                parameters: Vec::new(),
+            });
+        } else {
+            let placement = parse_placement_name(custom.placement.as_deref()).unwrap_or(AnimationPlacement::Start);
+            let text_only = custom.tracks.iter().any(|track| !layer_supports_track(SHAPE_LAYER, track));
+            out.push(AnimationPresetEntry {
+                id: custom.id.clone(),
+                name: custom.name.clone(),
+                description: "Custom keyframe animation".into(),
+                placement,
+                default_duration: custom.duration,
+                default_delay: custom.delay,
+                needs_direction: false,
+                text_only,
+                default_direction: None,
+                default_easing: custom.easing.clone(),
+                custom: true,
+                base: None,
+                keyframed: true,
+                parameters: custom.tracks.iter().map(|track| track.parameter.clone()).collect(),
+            });
+        }
     }
     out
 }
@@ -596,6 +811,8 @@ fn entry_json(entry: &AnimationPresetEntry) -> Value {
         "defaultEasing": entry.default_easing,
         "custom": entry.custom,
         "basedOn": entry.base,
+        "keyframed": entry.keyframed,
+        "parameters": entry.parameters,
     })
 }
 
@@ -817,7 +1034,7 @@ fn clip_bounds(duration: Tick, placement: AnimationPlacement, clip_start: Tick, 
 }
 
 struct BuiltProperty {
-    id: &'static str,
+    id: String,
     base: ParamValue,
     keys: Vec<Keyframe>,
 }
@@ -843,7 +1060,7 @@ fn build_preset(preset: &AnimationPreset, e: &EffectInstance, frame: (u32, u32),
             ease_keys(&mut keys, easing);
         }
         if !keys.is_empty() {
-            out.push(BuiltProperty { id, base, keys });
+            out.push(BuiltProperty { id: id.to_string(), base, keys });
         }
     };
     match preset.id {
@@ -1092,24 +1309,55 @@ fn list_animations(s: &mut Session, _p: &Value) -> Result<Value> {
 fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "graphics.animation.savePreset";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
-    let base_key = str_p(p, "preset").or_else(|| str_p(p, "base")).ok_or_else(|| bad(cmd, "need `preset`"))?;
-    let base = find_preset(base_key).ok_or_else(|| bad(cmd, format!("no built-in animation preset `{base_key}`")))?;
-    let duration = duration_seconds(p, base.default_duration, cmd)?;
-    let delay = delay_seconds(p, 0.0, cmd)?;
-    let easing = Easing::parse(str_p(p, "easing"), cmd)?;
-    let direction = if base.needs_direction {
-        Some(Direction::parse(str_p(p, "direction"), base.default_direction.unwrap_or("left"), cmd)?.name().to_string())
+    let base_key = str_p(p, "preset").or_else(|| str_p(p, "base"));
+    let tracks_value = p.get("tracks").filter(|value| !value.is_null());
+    if base_key.is_some() && tracks_value.is_some() {
+        return Err(bad(cmd, "give either `preset` or `tracks`, not both"));
+    }
+    let draft = if let Some(base_key) = base_key {
+        let base = find_preset(base_key).ok_or_else(|| bad(cmd, format!("no built-in animation preset `{base_key}`")))?;
+        let duration = duration_seconds(p, base.default_duration, cmd)?;
+        let delay = delay_seconds(p, 0.0, cmd)?;
+        let easing = Easing::parse(str_p(p, "easing"), cmd)?;
+        let direction = if base.needs_direction {
+            Some(Direction::parse(str_p(p, "direction"), base.default_direction.unwrap_or("left"), cmd)?.name().to_string())
+        } else {
+            None
+        };
+        CustomAnimationPreset {
+            id: String::new(),
+            name: name.to_string(),
+            base: Some(base.id.to_string()),
+            duration,
+            delay,
+            direction,
+            easing: easing.name().to_string(),
+            tracks: Vec::new(),
+            placement: None,
+        }
+    } else if let Some(tracks_value) = tracks_value {
+        let tracks: Vec<CustomAnimationTrack> = serde_json::from_value(tracks_value.clone()).map_err(|e| bad(cmd, format!("invalid keyframe tracks: {e}")))?;
+        let max_time = tracks.iter().flat_map(|track| track.keys.iter()).map(|key| key.time).filter(|time| time.is_finite()).fold(0.0_f64, f64::max);
+        let duration = duration_seconds(p, max_time, cmd)?;
+        let delay = delay_seconds(p, 0.0, cmd)?;
+        let easing = Easing::parse(str_p(p, "easing"), cmd)?;
+        let placement = match str_p(p, "placement") {
+            Some(value) => parse_placement_name(Some(value)).ok_or_else(|| bad(cmd, format!("unknown placement `{value}`: use start or end")))?,
+            None => AnimationPlacement::Start,
+        };
+        CustomAnimationPreset {
+            id: String::new(),
+            name: name.to_string(),
+            base: None,
+            duration,
+            delay,
+            direction: None,
+            easing: easing.name().to_string(),
+            tracks,
+            placement: Some(placement.name().to_string()),
+        }
     } else {
-        None
-    };
-    let draft = CustomAnimationPreset {
-        id: String::new(),
-        name: name.to_string(),
-        base: base.id.to_string(),
-        duration,
-        delay,
-        direction,
-        easing: easing.name().to_string(),
+        return Err(bad(cmd, "need `preset` or `tracks`"));
     };
     let saved = s.animation_presets.save(draft).map_err(|e| bad(cmd, e))?;
     let entry = preset_entries(s).into_iter().find(|entry| entry.id == saved.id);
@@ -1130,49 +1378,133 @@ fn has_graphic(s: &Session) -> std::result::Result<(), String> {
     target_clip(s, &Value::Null).map(|_| ()).ok_or_else(|| "select a graphic clip".into())
 }
 
+fn key_time_tick(time: f64, start: Tick, duration_tick: Tick, preset_duration: f64) -> Tick {
+    let ticks = time * duration_tick.0 as f64 / preset_duration;
+    start + Tick(ticks.round() as i64)
+}
+
+fn build_keyframed(
+    custom: &CustomAnimationPreset,
+    e: &EffectInstance,
+    frame: (u32, u32),
+    start: Tick,
+    duration_tick: Tick,
+    override_easing: Option<Easing>,
+    cmd: &str,
+) -> Result<Vec<BuiltProperty>> {
+    let def = find_effect(&e.effect).ok_or_else(|| bad(cmd, "the layer has no parameter definition"))?;
+    let fallback_easing = Easing::parse(Some(custom.easing.as_str()), cmd)?;
+    let mut out = Vec::with_capacity(custom.tracks.len());
+    for track in &custom.tracks {
+        let param_def = def.param(&track.parameter).ok_or_else(|| bad(cmd, format!("parameter `{}` is not available on this layer", track.parameter)))?;
+        if !param_def.animatable || param_value_kind(param_def).is_none() {
+            return Err(bad(cmd, format!("parameter `{}` cannot be animated on this layer", track.parameter)));
+        }
+        let base = if track.parameter == "position" {
+            ParamValue::Vec2(base_position(e, frame))
+        } else {
+            base_param(e, &track.parameter).unwrap_or_else(|| param_def.default.clone())
+        };
+        let mut times: BTreeMap<Tick, ParamValue> = BTreeMap::new();
+        for key in &track.keys {
+            let value = match (&param_def.kind, &key.value) {
+                (ParamKind::Float { .. } | ParamKind::Angle, AnimationKeyValue::Float(v)) => ParamValue::Float(*v),
+                (ParamKind::Point, AnimationKeyValue::Point([x, y])) => ParamValue::Vec2(Vec2::new(*x, *y)),
+                (ParamKind::Color, AnimationKeyValue::Color(c)) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
+                _ => return Err(bad(cmd, format!("keyframes of `{}` do not match the layer parameter type", track.parameter))),
+            };
+            times.insert(key_time_tick(key.time, start, duration_tick, custom.duration), value);
+        }
+        let mut keys: Vec<Keyframe> = times.into_iter().map(|(time, value)| Keyframe::new(time, value)).collect();
+        if keys.len() < 2 {
+            return Err(bad(cmd, format!("track `{}` collapsed to fewer than two keyframes in this clip", track.parameter)));
+        }
+        let easing = match override_easing {
+            Some(easing) => easing,
+            None => match track.easing.as_deref() {
+                Some(value) => Easing::parse(Some(value), cmd)?,
+                None => fallback_easing,
+            },
+        };
+        ease_keys(&mut keys, easing);
+        out.push(BuiltProperty { id: track.parameter.clone(), base, keys });
+    }
+    Ok(out)
+}
+
 fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "graphics.animation.apply";
     let clip = target_clip(s, p).ok_or_else(|| bad(cmd, "no graphic clip"))?;
     let (layer, eidx) = layer_effect_index(s, clip, p)?;
     let key = str_p(p, "preset").or_else(|| str_p(p, "animation")).ok_or_else(|| bad(cmd, "need `preset`"))?;
-    let (preset, custom) = match find_preset(key) {
-        Some(preset) => (preset, None),
+    let (base, custom) = match find_preset(key) {
+        Some(preset) => (Some(preset), None),
         None => {
             let custom = s.animation_presets.find(key).ok_or_else(|| bad(cmd, format!("no animation preset `{key}`")))?;
-            let base = find_preset(&custom.base)
-                .ok_or_else(|| bad(cmd, format!("the custom preset `{}` is based on unknown animation `{}`", custom.name, custom.base)))?;
-            (base, Some(custom))
+            if custom.tracks.is_empty() {
+                let base_id = custom.base.as_deref().ok_or_else(|| bad(cmd, format!("the custom preset `{}` has no base animation", custom.name)))?;
+                let base =
+                    find_preset(base_id).ok_or_else(|| bad(cmd, format!("the custom preset `{}` is based on unknown animation `{base_id}`", custom.name)))?;
+                (Some(base), Some(custom))
+            } else {
+                (None, Some(custom))
+            }
         }
     };
+    let keyframed = custom.as_ref().is_some_and(|preset| !preset.tracks.is_empty());
+    let base_id = base.map(|preset| preset.id);
     let rate = frame_rate(s);
     let (clip_start, clip_len, frame, e) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         let (_, it) = seq.find_item(clip).ok_or_else(|| bad(cmd, "no such clip"))?;
         let e = it.effects.get(eidx).ok_or_else(|| bad(cmd, "no such layer"))?;
-        if preset.text_only && e.effect != TEXT_LAYER {
-            return Err(bad(cmd, format!("animation preset `{}` only applies to text layers", preset.name)));
+        if let Some(base) = base
+            && base.text_only
+            && e.effect != TEXT_LAYER
+        {
+            return Err(bad(cmd, format!("animation preset `{}` only applies to text layers", base.name)));
         }
         let clip_len = Tick((it.duration.0 as f64 * it.speed.abs()).round() as i64).max(Tick(1));
         let clip_start = it.source_in;
         let frame = canvas_size(s, it);
         (clip_start, clip_len, frame, e.clone())
     };
-    let default_duration = custom.as_ref().map_or(preset.default_duration, |c| c.duration);
-    let default_delay = custom.as_ref().map_or(0.0, |c| c.delay);
-    let default_easing = custom.as_ref().and_then(|c| Easing::parse(Some(&c.easing), cmd).ok()).unwrap_or(Easing::EaseInOut);
-    let default_direction = custom.as_ref().and_then(|c| c.direction.as_deref()).or(preset.default_direction).unwrap_or("left");
+    let default_duration = custom.as_ref().map_or_else(|| base.map_or(0.6, |preset| preset.default_duration), |custom| custom.duration);
+    let default_delay = custom.as_ref().map_or(0.0, |custom| custom.delay);
+    let default_easing = custom.as_ref().and_then(|custom| Easing::parse(Some(custom.easing.as_str()), cmd).ok()).unwrap_or(Easing::EaseInOut);
+    let explicit_easing = match str_p(p, "easing") {
+        Some(value) => Some(Easing::parse(Some(value), cmd)?),
+        None => None,
+    };
+    let easing = explicit_easing.unwrap_or(default_easing);
     let duration = duration_seconds(p, default_duration, cmd)?;
     let delay = delay_seconds(p, default_delay, cmd)?;
-    let easing = Easing::parse_or(str_p(p, "easing"), default_easing, cmd)?;
-    let direction = if preset.needs_direction { Direction::parse(str_p(p, "direction"), default_direction, cmd)? } else { Direction::Left };
+    let direction = if base.is_some_and(|preset| preset.needs_direction) {
+        let fallback =
+            custom.as_ref().and_then(|custom| custom.direction.as_deref()).or_else(|| base.and_then(|preset| preset.default_direction)).unwrap_or("left");
+        Direction::parse(str_p(p, "direction"), fallback, cmd)?
+    } else {
+        Direction::Left
+    };
+    let placement = if keyframed {
+        parse_placement_name(custom.as_ref().and_then(|custom| custom.placement.as_deref())).unwrap_or(AnimationPlacement::Start)
+    } else {
+        base.map_or(AnimationPlacement::Start, |preset| preset.placement)
+    };
     let fps = rate.as_f64();
     let requested_frames = ((duration * fps).round() as i64).max(1);
     let delay_frames = ((delay * fps).round() as i64).max(0);
     let delay_ticks = rate.tick_of(delay_frames);
     let duration_ticks = rate.tick_of(requested_frames);
-    let (start, duration_tick) = clip_bounds(duration_ticks, preset.placement, clip_start, clip_len, rate, delay_ticks)?;
+    let (start, duration_tick) = clip_bounds(duration_ticks, placement, clip_start, clip_len, rate, delay_ticks)?;
     let duration_frames = ((duration_tick.0 as f64 / rate.frame_duration().0 as f64).round() as i64).max(1);
-    let built = build_preset(preset, &e, frame, BuildTiming { start, duration: duration_tick, duration_frames, direction, easing }, cmd)?;
+    let built = if keyframed {
+        let custom = custom.as_ref().ok_or_else(|| bad(cmd, "keyframe preset is missing"))?;
+        build_keyframed(custom, &e, frame, start, duration_tick, explicit_easing, cmd)?
+    } else {
+        let base = base.ok_or_else(|| bad(cmd, "animation preset is missing"))?;
+        build_preset(base, &e, frame, BuildTiming { start, duration: duration_tick, duration_frames, direction, easing }, cmd)?
+    };
     let fill_color = match base_param(&e, "fill_color") {
         Some(ParamValue::Color(fill)) => fill,
         _ => [1.0, 1.0, 1.0, 1.0],
@@ -1183,7 +1515,7 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit_sequence("Apply Text Animation", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let e = it.effects.get_mut(eidx).ok_or_else(|| bad(cmd, "no such layer"))?;
-        if preset.id == "light-sweep" {
+        if base_id == Some("light-sweep") {
             for (id, value) in [
                 ("fill", ParamValue::Bool(true)),
                 ("fill_kind", ParamValue::Choice(1)),
@@ -1196,7 +1528,7 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
                 param.keyframes.clear();
             }
         }
-        if preset.id == "neon-pulse" {
+        if base_id == Some("neon-pulse") {
             let stroke_width = if e.effect == TEXT_LAYER { (base_float(e, "size", 100.0) * 0.03).clamp(2.0, 10.0) } else { 4.0 };
             for (id, value) in [
                 ("stroke", ParamValue::Bool(true)),
@@ -1215,21 +1547,23 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
                 param.keyframes.clear();
             }
         }
-        if preset.id.starts_with("glyph-") {
-            let choice = match preset.id {
+        if let Some(id) = base_id
+            && id.starts_with("glyph-")
+        {
+            let choice = match id {
                 "glyph-cascade" => 1,
                 "glyph-wave" => 2,
                 "glyph-bounce" => 3,
                 "glyph-spin" => 4,
                 _ => 0,
             };
-            for (id, value) in [("glyph_anim", ParamValue::Choice(choice)), ("glyph_stagger", ParamValue::Float(40.0))] {
-                let param = param_mut(e, id).ok_or_else(|| bad(cmd, format!("the layer has no `{id}` property")))?;
+            for (key, value) in [("glyph_anim", ParamValue::Choice(choice)), ("glyph_stagger", ParamValue::Float(40.0))] {
+                let param = param_mut(e, key).ok_or_else(|| bad(cmd, format!("the layer has no `{key}` property")))?;
                 param.value = value;
                 param.keyframes.clear();
             }
         }
-        if preset.id == "mask-reveal" {
+        if base_id == Some("mask-reveal") {
             let choice = match direction {
                 Direction::Left => 0,
                 Direction::Right => 1,
@@ -1249,23 +1583,24 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
                 // Typewriter starts on an empty Source Text keyframe; keep the layer's shown name.
                 name.value = property.base.clone();
             }
-            let param = param_mut(e, property.id).ok_or_else(|| bad(cmd, format!("the layer has no `{}` property", property.id)))?;
+            let param = param_mut(e, &property.id).ok_or_else(|| bad(cmd, format!("the layer has no `{}` property", property.id)))?;
             param.value = property.base.clone();
             param.keyframes = property.keys.clone();
-            counts.insert(property.id.to_string(), json!(property.keys.len()));
+            counts.insert(property.id.clone(), json!(property.keys.len()));
             total += 1;
         }
         Ok(())
     })?;
     let start_seconds = (start.0 - clip_start.0) as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
     let duration_seconds = duration_tick.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
-    let result_preset = custom.as_ref().map_or(preset.id, |c| c.id.as_str());
-    let result_name = custom.as_ref().map_or(preset.name, |c| c.name.as_str());
+    let result_preset = custom.as_ref().map_or(base_id.unwrap_or_default(), |custom| custom.id.as_str());
+    let result_name = custom.as_ref().map_or(base.map_or("", |preset| preset.name), |custom| custom.name.as_str());
     Ok(json!({
         "clip": clip.0, "layer": layer, "preset": result_preset, "name": result_name,
-        "custom": custom.is_some(), "basedOn": custom.as_ref().map(|_| preset.id),
+        "custom": custom.is_some(), "basedOn": base.filter(|_| custom.is_some()).map(|preset| preset.id),
+        "keyframed": keyframed, "placement": placement.name(),
         "start": start.0, "end": (start + duration_tick).0, "durationSeconds": duration_seconds,
-        "startSeconds": start_seconds.max(0.0), "direction": if preset.needs_direction { Some(direction.name()) } else { None },
+        "startSeconds": start_seconds.max(0.0), "direction": base.filter(|preset| preset.needs_direction).map(|_| direction.name()),
         "easing": easing.name(),
         "properties": counts, "animatedProperties": total,
     }))
@@ -1320,7 +1655,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "graphics.animation.savePreset",
             "Save Text Animation Preset",
-            r#"{"name":str,"preset":id|name,"duration":seconds?,"delay":seconds?,"direction":"left|right|top|bottom"?,"easing":"linear|easeIn|easeOut|easeInOut"?}"#,
+            r#"{"name":str,"preset":id|name,"duration":seconds?,"delay":seconds?,"direction":"left|right|top|bottom"?,"easing":"linear|easeIn|easeOut|easeInOut"?} or {"name":str,"tracks":[{"parameter":id,"easing"?:easing,"keys":[{"time":seconds,"value":number|[x,y]|[r,g,b,a]}]}],"duration":seconds?,"delay":seconds?,"placement":"start|end"?,"easing"?:easing}"#,
             always,
             save_preset,
         ),
@@ -1576,6 +1911,153 @@ mod tests {
         assert!(s.execute("graphics.animation.deletePreset", json!({"name": "Fast Slide"})).is_err());
     }
 
+    fn shape_clip(s: &mut Session) -> ClipId {
+        ClipId(s.execute("graphics.newShape", json!({"shape": "rectangle", "position": [400, 300]})).unwrap()["clip"].as_u64().unwrap())
+    }
+
+    fn assert_vec_near(value: &ParamValue, x: f64, y: f64) {
+        assert!(matches!(value, ParamValue::Vec2(p) if (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6), "expected ({x}, {y}), got {value:?}");
+    }
+
+    fn save_drop_and_fade(s: &mut Session) -> Value {
+        s.execute(
+            "graphics.animation.savePreset",
+            json!({
+                "name": "Drop And Fade",
+                "tracks": [
+                    {"parameter": "opacity", "easing": "easeInOut", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]},
+                    {"parameter": "position", "easing": "linear", "keys": [{"time": 0.0, "value": [500.0, 300.0]}, {"time": 0.5, "value": [500.0, 400.0]}, {"time": 1.0, "value": [500.0, 500.0]}]}
+                ],
+                "delay": 0.2,
+                "placement": "start"
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn keyframe_preset_applies_tracks_and_scales_with_duration() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Built");
+        let saved = save_drop_and_fade(&mut s);
+        assert_eq!(saved["saved"], json!(true));
+        assert_eq!(saved["preset"]["keyframed"], json!(true));
+        assert_eq!(saved["preset"]["custom"], json!(true));
+        assert_eq!(saved["preset"]["basedOn"], Value::Null);
+        assert_eq!(saved["preset"]["parameters"], json!(["opacity", "position"]));
+        assert_eq!(saved["preset"]["durationSeconds"], json!(1.0));
+        assert_eq!(saved["preset"]["delaySeconds"], json!(0.2));
+        assert_eq!(saved["preset"]["textOnly"], json!(false));
+        let id = saved["preset"]["id"].as_str().unwrap().to_string();
+        let applied = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Drop And Fade"})).unwrap();
+        assert_eq!(applied["keyframed"], json!(true));
+        assert_eq!(applied["basedOn"], Value::Null);
+        assert_eq!(applied["properties"], json!({"opacity": 2, "position": 3}));
+        let e = layer(&s, clip, 0);
+        let opacity = &e.params["opacity"];
+        assert_eq!(opacity.keyframes.len(), 2);
+        assert_eq!(opacity.keyframes[0].interp, Interpolation::EaseOut);
+        assert_eq!(opacity.keyframes[1].interp, Interpolation::EaseIn);
+        assert_eq!(opacity.keyframes[0].value, ParamValue::Float(0.0));
+        assert_eq!(opacity.keyframes[1].value, ParamValue::Float(100.0));
+        let position = &e.params["position"];
+        assert_eq!(position.keyframes.len(), 3);
+        assert_eq!(position.keyframes[0].interp, Interpolation::Linear);
+        assert_vec_near(&position.keyframes[0].value, 500.0, 300.0);
+        assert_vec_near(&position.keyframes[1].value, 500.0, 400.0);
+        assert_vec_near(&position.keyframes[2].value, 500.0, 500.0);
+        assert_eq!(position.keyframes[0].time, opacity.keyframes[0].time, "both tracks share the delayed start");
+        let span = position.keyframes[2].time - position.keyframes[0].time;
+        let applied_span = Tick(applied["end"].as_i64().unwrap() - applied["start"].as_i64().unwrap());
+        assert_eq!(span, applied_span, "track span equals the applied animation span");
+
+        let fast = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": id, "duration": 0.5})).unwrap();
+        assert!(fast["durationSeconds"].as_f64().unwrap() <= 0.6);
+        let scaled = layer(&s, clip, 0).params["position"].clone();
+        assert_eq!(scaled.keyframes.len(), 3);
+        let short_span = scaled.keyframes[2].time - scaled.keyframes[0].time;
+        assert!(short_span.0 < span.0 * 6 / 10, "keyframes scale with the requested duration: {short_span:?}");
+        let linear = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": id, "easing": "linear"})).unwrap();
+        assert_eq!(linear["easing"], json!("linear"));
+        assert_eq!(layer(&s, clip, 0).params["opacity"].keyframes[0].interp, Interpolation::Linear);
+    }
+
+    #[test]
+    fn keyframe_preset_reloads_and_handles_shape_and_text_only_tracks() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-shape");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Built");
+        save_drop_and_fade(&mut s);
+        let mut reloaded = AnimationPresetLibrary::default();
+        reloaded.set_dir(dir.path());
+        let stored = reloaded.find("drop and fade").expect("reloaded by name");
+        assert_eq!(stored.tracks.len(), 2);
+        assert_eq!(stored.base, None);
+        assert_eq!(stored.placement.as_deref(), Some("start"));
+        assert_eq!(stored.tracks[1].keys[1].value, AnimationKeyValue::Point([500.0, 400.0]));
+
+        let shape = shape_clip(&mut s);
+        let shape_preset = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({
+                    "name": "Shape Pulse",
+                    "tracks": [
+                        {"parameter": "opacity", "keys": [{"time": 0.0, "value": 100.0}, {"time": 0.4, "value": 40.0}]},
+                        {"parameter": "size", "keys": [{"time": 0.0, "value": [100.0, 50.0]}, {"time": 0.4, "value": [200.0, 100.0]}]}
+                    ],
+                    "placement": "end"
+                }),
+            )
+            .unwrap();
+        assert_eq!(shape_preset["preset"]["textOnly"], json!(false));
+        let shape_applied = s.execute("graphics.animation.apply", json!({"clip": shape.0, "preset": "Shape Pulse"})).unwrap();
+        assert_eq!(shape_applied["placement"], json!("end"));
+        let shape_layer = layer(&s, shape, 0);
+        assert_eq!(shape_layer.params["size"].keyframes.len(), 2);
+        assert_vec_near(&shape_layer.params["size"].keyframes[1].value, 200.0, 100.0);
+        let wrong_type = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Shape Pulse"})).unwrap_err();
+        assert!(wrong_type.to_string().contains("size"), "message names the offending parameter: {wrong_type}");
+        let text_only = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Tracking Keys", "tracks": [{"parameter": "tracking", "keys": [{"time": 0.0, "value": 100.0}, {"time": 0.5, "value": 0.0}]}]}),
+            )
+            .unwrap();
+        assert_eq!(text_only["preset"]["textOnly"], json!(true));
+        let shape_tracking = s.execute("graphics.animation.apply", json!({"clip": shape.0, "preset": "Tracking Keys"})).unwrap_err();
+        assert!(shape_tracking.to_string().contains("tracking"), "message names the unavailable parameter: {shape_tracking}");
+    }
+
+    #[test]
+    fn keyframe_presets_refuse_invalid_tracks_and_keep_based_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-bad");
+        s.animation_presets.set_dir(dir.path());
+        let invalid = [
+            json!({"name": "No tracks", "tracks": []}),
+            json!({"name": "Bad param", "tracks": [{"parameter": "nope", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 1.0}]}]}),
+            json!({"name": "One key", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}]}]}),
+            json!({"name": "Same time", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.5, "value": 0.0}, {"time": 0.5, "value": 100.0}]}]}),
+            json!({"name": "Out of range", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 180.0}]}]}),
+            json!({"name": "Wrong type", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": [0.0, 0.0]}, {"time": 1.0, "value": [1.0, 1.0]}]}]}),
+            json!({"name": "Too late", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 2.0, "value": 100.0}]}], "duration": 1.0}),
+            json!({"name": "Bad easing", "tracks": [{"parameter": "opacity", "easing": "bounce", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}]}),
+            json!({"name": "Duplicate param", "tracks": [
+                {"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]},
+                {"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}
+            ]}),
+            json!({"name": "Both", "preset": "fade-in", "tracks": [{"parameter": "opacity", "keys": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 100.0}]}]}),
+        ];
+        for params in invalid {
+            assert!(s.execute("graphics.animation.savePreset", params.clone()).is_err(), "{params} must be refused");
+        }
+        assert!(s.animation_presets.all().is_empty());
+    }
+
     #[test]
     fn custom_animation_presets_refuse_invalid_names_bases_and_values() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1599,13 +2081,33 @@ mod tests {
         let preset = CustomAnimationPreset {
             id: "custom-safe".into(),
             name: "Safe".into(),
-            base: "slide-in".into(),
+            base: Some("slide-in".into()),
             duration: 0.5,
             delay: 0.0,
             direction: Some("left".into()),
             easing: "easeInOut".into(),
+            tracks: Vec::new(),
+            placement: None,
         };
-        let valid = animation_preset_file_bytes(&[preset]).expect("valid preset serializes");
+        let keyframed = CustomAnimationPreset {
+            id: "custom-keys".into(),
+            name: "Keys".into(),
+            base: None,
+            duration: 1.0,
+            delay: 0.0,
+            direction: None,
+            easing: "linear".into(),
+            tracks: vec![CustomAnimationTrack {
+                parameter: "opacity".into(),
+                easing: Some("easeIn".into()),
+                keys: vec![
+                    CustomAnimationKey { time: 0.0, value: AnimationKeyValue::Float(0.0) },
+                    CustomAnimationKey { time: 1.0, value: AnimationKeyValue::Float(100.0) },
+                ],
+            }],
+            placement: Some("start".into()),
+        };
+        let valid = animation_preset_file_bytes(&[preset, keyframed]).expect("valid preset serializes");
         let mut candidates: Vec<Vec<u8>> = (0..valid.len()).map(|length| valid[..length].to_vec()).collect();
         candidates.push(valid.clone());
         for index in 0..valid.len() {
