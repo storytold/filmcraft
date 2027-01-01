@@ -158,6 +158,7 @@ pub fn clear_track_range(track: &mut Track, range: TimeRange, ctx: &mut EditCtx,
         !inside
     });
     remove_orphan_transitions(track);
+    fit_transitions(track, &[range], ctx.min_duration);
     removed
 }
 
@@ -180,6 +181,7 @@ pub fn shift_track_from(track: &mut Track, at: Tick, delta: Tick) {
 pub fn insert_track_gap(track: &mut Track, at: Tick, dur: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) {
     split_track_at(track, at, ctx, links);
     shift_track_from(track, at, dur);
+    fit_transitions(track, &[TimeRange::new(at, dur)], ctx.min_duration);
 }
 
 /// Whether `range` holds no items on a track.
@@ -323,6 +325,40 @@ fn transitions_stay_within_clips(track: &mut Track, clip: ClipId, frame: Tick) {
     }
 }
 
+/// [`clips_span`], and on over what razor cuts split off the two clips while it is still beside them: a transition
+/// reaches over that as if the clips weren't cut. Over anything else, or nothing, it would hide what is there.
+fn uncut_span(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
+    let (lo, cut, hi) = clips_span(track, tr)?;
+    let (before, after) = track.items.split_at(track.items.iter().position(|i| Some(i.id) == tr.to)?);
+    let goes_on = |w: &&[TrackItem]| through::is_through_edit(&w[0], &w[1]);
+    let lo = before.windows(2).rev().take_while(goes_on).last().map_or(lo, |w| w[0].start);
+    let hi = after.windows(2).take_while(goes_on).last().map_or(hi, |w| w[1].end());
+    Some((lo, cut, hi))
+}
+
+/// Keep each transition between two clips that reaches into `changed` (in time order), where clips went or
+/// came, within its own two clips ([`uncut_span`]).
+fn fit_transitions(track: &mut Track, changed: &[TimeRange], frame: Tick) {
+    let reaches_in = |tr: &Transition| changed.get(changed.partition_point(|r| r.end() <= tr.start)).is_some_and(|r| r.start < tr.end());
+    let spans: Vec<_> = track.transitions.iter().map(|tr| if reaches_in(tr) { uncut_span(track, tr) } else { None }).collect();
+    for (tr, span) in track.transitions.iter_mut().zip(spans) {
+        if let Some(span) = span {
+            keep_within_clips(tr, span, frame);
+        }
+    }
+}
+
+/// Put a transition on `track` with the clips it came with, between two clips kept within them ([`uncut_span`]): the
+/// rest of a clip it reached on over after a razor cut may have stayed behind.
+pub fn attach_transition(track: &mut Track, mut tr: Transition, frame: Tick) {
+    track.sort();
+    if let Some(span) = uncut_span(track, &tr) {
+        keep_within_clips(&mut tr, span, frame);
+    }
+    track.transitions.push(tr);
+    track.sort();
+}
+
 fn place(track: &mut Track, item: TrackItem) {
     let idx = track.items.partition_point(|i| i.start <= item.start);
     track.items.insert(idx, item);
@@ -460,15 +496,23 @@ pub fn extract(seq: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &m
 /// Delete track items (leaving gaps).
 pub fn delete_items(seq: &mut Sequence, items: &[ClipId]) -> usize {
     let items: HashSet<ClipId> = items.iter().copied().collect();
+    let frame = seq.settings.frame_rate.frame_duration();
     let mut n = 0;
     for tr in seq.all_tracks_mut() {
         if tr.locked {
             continue;
         }
-        let before = tr.items.len();
-        tr.items.retain(|i| !items.contains(&i.id));
-        n += before - tr.items.len();
+        let mut gone = Vec::new();
+        tr.items.retain(|i| {
+            let stays = !items.contains(&i.id);
+            if !stays {
+                gone.push(i.range());
+            }
+            stays
+        });
+        n += gone.len();
         remove_orphan_transitions(tr);
+        fit_transitions(tr, &gone, frame);
     }
     n
 }
@@ -643,8 +687,7 @@ pub fn move_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     for (dest, tr) in carried {
         let t = track_mut(&mut work, dest)?;
         if [tr.from, tr.to].into_iter().flatten().all(|c| t.item(c).is_some()) {
-            t.transitions.push(tr);
-            t.sort();
+            attach_transition(t, tr, ctx.min_duration);
         }
     }
     *seq = work;
@@ -703,8 +746,7 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
         tr.to = tr.to.and_then(|c| ids.get(&c).copied());
         let t = track_mut(&mut work, dest)?;
         if [tr.from, tr.to].into_iter().flatten().all(|c| t.item(c).is_some()) && (tr.from.is_some() || tr.to.is_some()) {
-            t.transitions.push(tr);
-            t.sort();
+            attach_transition(t, tr, ctx.min_duration);
         }
     }
     *seq = work;

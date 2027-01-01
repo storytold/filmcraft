@@ -639,7 +639,7 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
             nq.tracks_mut(kind)[ti].items.push(it);
         }
         for (kind, ti, t) in transitions {
-            nq.tracks_mut(kind)[ti].transitions.push(t);
+            edit::attach_transition(&mut nq.tracks_mut(kind)[ti], t, q.settings.frame_rate.frame_duration());
         }
         for tr in nq.all_tracks_mut() {
             tr.sort();

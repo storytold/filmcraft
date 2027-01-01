@@ -389,6 +389,30 @@ fn make_subsequence_from_in_out_and_from_selection() {
     assert!(s.project.items.values().all(|i| i.name != "Shot 3"));
 }
 
+/// A transition that goes along with a clip cut inside it ends with that clip: it does not reach over what Paste puts
+/// them on, nor over nothing in a nest or a subsequence.
+#[test]
+fn a_transition_taken_along_ends_with_its_clip() {
+    for cmd in ["edit.paste", "clip.nest", "sequence.makeSubsequence"] {
+        let (mut s, item) = fresh();
+        let first = place(&mut s, item, "V1", 0, 48, 24)[0];
+        let next = place(&mut s, item, "V1", 24, 48, 24)[0];
+        place(&mut s, item, "V1", 100, 0, 100);
+        s.execute("sequence.applyVideoTransition", json!({"clip": next, "edge": "in", "frames": 8, "effect": "cross_dissolve"})).unwrap();
+        s.execute("playhead.set", json!({"frame": 26})).unwrap();
+        s.execute("sequence.addEdit", json!({})).unwrap();
+        s.execute("timeline.select", json!({"clips": [first, next]})).unwrap();
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("playhead.set", json!({"frame": 120})).unwrap();
+        let made = s.execute(cmd, json!({})).unwrap();
+        let q = s.project.sequence(filmcraft_project::ItemId(made["sequence"].as_u64().unwrap_or_default())).or(s.active_sequence()).unwrap();
+        let t = &q.video_tracks[0];
+        let taken = t.transitions.last().unwrap();
+        let clip = t.item(taken.to.unwrap()).unwrap();
+        assert_eq!((clip.duration, taken.end()), (f(&s, 2), clip.end()), "{cmd}");
+    }
+}
+
 /// Sequence ▸ Add Tracks…: where the new tracks go, what they are, and what the amounts may be.
 /// Premiere Pro 26.5.2: Placement is "Before First Track" or after one of the tracks (after the
 /// last by default); a track added after Video 1 is the new Video 2, and what was on Video 2 is
