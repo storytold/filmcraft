@@ -19,7 +19,7 @@ use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Proje
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, bad, bool_p, checked_u32_p, str_p};
 use crate::media_pool::Identify;
 use crate::proxies::{Preset, preset, unique_path};
 use crate::{EngineError, Result, Session};
@@ -130,7 +130,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         m => return Err(bad("file.projectManager", format!("unknown mode `{m}` (collect | consolidate)"))),
     };
     let exclude_unused = bool_p(p, "excludeUnused").unwrap_or(true);
-    let handles = u64_p(p, "handles").unwrap_or(30) as i64;
+    let handles = i64::from(checked_u32_p(p, "handles", "file.projectManager")?.unwrap_or(30));
     let include_proxies = bool_p(p, "includeProxies").unwrap_or(!consolidate) && !consolidate;
     let include_previews = bool_p(p, "includePreviews").unwrap_or(false);
     let pr: &'static Preset =
@@ -179,7 +179,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mut taken: Vec<String> = Vec::new();
     let mut original_bytes = 0u64;
     let mut result_bytes = 0u64;
-    let fd_handles = |rate: filmcraft_time::FrameRate| Tick(rate.frame_duration().0 * handles);
+    let add_bytes = |total: u64, n| total.checked_add(n).ok_or_else(|| bad("file.projectManager", "project size exceeds the byte count limit"));
     let ids: Vec<ItemId> = proj.items.keys().copied().collect();
     for id in ids {
         let Some(m) = proj.item(id).and_then(|i| i.as_media()).cloned() else { continue };
@@ -188,7 +188,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // pathname for filesystem I/O. Keep the stored path in the project itself.
         let source_path = s.media.follow(path).map_err(|why| EngineError::Other(format!("{path} is not opened: {why}")))?;
         let size = s.services.file_size(&source_path).unwrap_or(0);
-        original_bytes += size;
+        original_bytes = add_bytes(original_bytes, size)?;
         let file = Path::new(path);
         let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("media-{}", id.0));
         let ext = file.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -196,16 +196,19 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let (out, range) = if transcode {
             let rate = m.frame_rate();
             let (lo, hi) = ranges[&id];
-            let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO));
-            let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
+            // A wrapped handle would shorten the copy and could discard used frames.
+            let padding =
+                Tick(rate.frame_duration().0.checked_mul(handles).ok_or_else(|| bad("file.projectManager", "too many handles for the source frame rate"))?);
+            let a = rate.snap((lo - padding).max(Tick::ZERO));
+            let b = (rate.snap(hi + padding + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
             // named for what the transcode writes, which follows the file as it opens
             let opened = s.media.full_res_source(&s.project, id, &*s.services);
             let (_, ext) = crate::proxies::output_format(opened.as_ref().map_or(&m.info, |src| src.info()), pr);
             let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
-            result_bytes += estimate_bytes(&m, b - a, pr);
+            result_bytes = add_bytes(result_bytes, estimate_bytes(&m, b - a, pr)?)?;
             (out, Some(TimeRange::from_bounds(a, b)))
         } else {
-            result_bytes += size;
+            result_bytes = add_bytes(result_bytes, size)?;
             (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
         };
         taken.push(out.clone());
@@ -222,8 +225,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
                         let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
                         taken.push(o.clone());
                         let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
-                        original_bytes += b;
-                        result_bytes += b;
+                        original_bytes = add_bytes(original_bytes, b)?;
+                        result_bytes = add_bytes(result_bytes, b)?;
                         (Some((resolved_proxy, o)), pre, None)
                     }
                     Err(why) => (None, None, why),
@@ -237,8 +240,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
         let b = dir_size(d).map_err(|e| EngineError::Other(format!("{}: {e}", d.display())))?;
-        original_bytes += b;
-        result_bytes += b;
+        original_bytes = add_bytes(original_bytes, b)?;
+        result_bytes = add_bytes(result_bytes, b)?;
     }
     let files: Vec<Value> = work
         .iter()
@@ -434,17 +437,21 @@ fn execute(
     Ok((bytes + data.len() as u64, warnings))
 }
 
-fn estimate_bytes(m: &filmcraft_project::MediaClip, dur: Tick, pr: &Preset) -> u64 {
+fn estimate_bytes(m: &filmcraft_project::MediaClip, dur: Tick, pr: &Preset) -> Result<u64> {
     let secs = dur.seconds().max(0.0);
     let audio = m.info.audio().map_or(0.0, |a| a.sample_rate as f64 * 2.0 * 2.0 * secs);
-    let Some(v) = &m.info.video else { return audio as u64 };
+    let Some(v) = &m.info.video else { return Ok(audio as u64) };
     let fps = v.frame_rate.num as f64 / v.frame_rate.den.max(1) as f64;
-    let px = (v.width * v.height) as f64 * (pr.scale * pr.scale) as f64;
+    let px = f64::from(v.width) * f64::from(v.height) * f64::from(pr.scale * pr.scale);
     let mbps = match pr.format {
         filmcraft_export::Format::ProRes => filmcraft_export::prores_profile(pr.prores).nominal_mbps_1080p30() * px / (1920.0 * 1080.0) * fps / 29.97,
         _ => (px / 200.0).max(800.0) / 1000.0,
     };
-    (mbps * 1e6 / 8.0 * secs + audio) as u64
+    let bytes = mbps * 1e6 / 8.0 * secs + audio;
+    if !(0.0..u64::MAX as f64).contains(&bytes) {
+        return Err(bad("file.projectManager", "transcode estimate exceeds the byte count limit"));
+    }
+    Ok(bytes as u64)
 }
 
 /// How deep the folder walks below go (a preview folder is one level, or a few).

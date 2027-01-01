@@ -93,6 +93,43 @@ fn project_manager_keeps_media_used_only_by_script_takes() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn consolidation_plan_rejects_overflowing_handles_before_writing() {
+    let root = tmp_dir("pm-handles-overflow");
+    let (mut s, _, _) = project(&root);
+    let dest = root.join("Consolidated");
+    let before = s.project.clone();
+    for handles in [json!(u32::MAX), json!(u64::MAX), json!(-1), json!(1.5)] {
+        let error = s.execute("file.projectManager", json!({"destination":dest,"mode":"consolidate","handles":handles})).unwrap_err();
+        assert!(error.to_string().contains("handles"), "{error}");
+        assert_eq!(s.project, before);
+        assert!(!dest.exists());
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn consolidation_plan_does_not_wrap_pixel_counts() {
+    let root = tmp_dir("pm-estimate-overflow");
+    let (mut s, items, _) = project(&root);
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let video = p.item_mut(items[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap();
+    video.width = 65_536;
+    video.height = 65_536;
+    let args = json!({"destination":root.join("Copy"),"mode":"consolidate","dryRun":true,"preset":"prores_hq"});
+    let plan = s.execute("file.projectManager", args.clone()).unwrap();
+    // A wrapped pixel count would treat this clip as having no video.
+    assert!(plan["resultBytes"].as_u64().unwrap() > 1_000_000_000);
+    let video = std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap();
+    video.width = u32::MAX;
+    video.height = u32::MAX;
+    let error = s.execute("file.projectManager", args).unwrap_err();
+    assert!(error.to_string().contains("byte count limit"), "{error}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// A trimmed copy keeps the timecode of the frames it holds, here one set with Modify Timecode. The
 /// copy names it itself, so there is nothing left to reset.
 #[test]
