@@ -2061,6 +2061,22 @@ fn own_importer_reads_32_bit_flac_at_full_scale() {
     }
 }
 
+#[test]
+fn invalid_output_names_are_rejected_by_both_exporters_before_file_creation() {
+    let dir = Scratch::new("invalid-output-filename");
+    let path = dir.path("uncreated/movie<draft.mp4");
+    let (project, seq, sources) = matte([0.1, 0.2, 0.3, 1.0], 16, 16, None);
+    let settings = ExportSettings { path, ..Default::default() };
+    let progress = Progress::default();
+    let audio = ExportSettings { format: Format::Wav, path: dir.path("movie?draft.wav"), ..Default::default() };
+    let error = export(&project, seq, &audio, &sources, &progress).err().unwrap();
+    assert!(error.to_string().to_ascii_lowercase().contains("file name"));
+    assert!(!std::path::Path::new(&audio.path).exists());
+    let error = Exporter::new(project, seq, &settings, &progress).err().unwrap();
+    assert!(error.to_string().to_ascii_lowercase().contains("file name"));
+    assert!(!dir.0.join("uncreated").exists());
+}
+
 /// What the project's own Matroska reader finds in `bytes`: the segment duration in seconds, the
 /// first timestamp (ns) of the video and of the audio track, and the audio track's CodecPrivate.
 fn mkv_facts(bytes: &[u8]) -> (f64, i64, i64, Vec<u8>) {

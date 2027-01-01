@@ -7,15 +7,29 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::Session;
+use crate::{EngineError, Session};
 
 #[test]
 fn project_names_become_one_export_filename_component() {
-    for name in ["../../outside", "/absolute/path", r"C:\\outside", ".."] {
+    for name in ["", " ", ".", "..", "../../outside", "/absolute/path", r"C:\\outside"] {
         let safe = crate::export_tools::file_safe(name);
         assert!(!safe.contains(['/', '\\']), "{name:?} became {safe:?}");
         assert_ne!(safe, ".");
         assert_ne!(safe, "..");
+    }
+}
+
+#[test]
+fn generated_names_preserve_supported_unicode_and_punctuation() {
+    for name in ["cafe\u{301}", "हिन्दी", "العَرَبِيَّة", "映像 🎬", "take #1 + 100% [final]", "l’été; =v2@home!"] {
+        assert!(filmcraft_export::validate_output_filename(name).is_ok(), "{name:?}");
+        assert_eq!(crate::export_tools::file_safe(name), name, "supported characters must retain their exact spelling");
+    }
+    for character in r#"<>:"/\|?*"#.chars().chain('\0'..='\u{1f}') {
+        let name = format!("cafe\u{301}{character}हिन्दी");
+        let safe = crate::export_tools::file_safe(&name);
+        assert_eq!(safe, "cafe\u{301}_हिन्दी", "{character:?}");
+        assert!(filmcraft_export::validate_output_filename(&safe).is_ok());
     }
 }
 
@@ -1953,6 +1967,101 @@ fn caption_sidecars_keep_only_the_exported_interval() {
     for format in [Format::Srt, Format::WebVtt] {
         let doc = sidecar(&mut edge, &edge_files, format, json!({"range":"inOut"}), ticks(30));
         assert!(doc.cues.is_empty(), "half-open export excludes cues touching either boundary: {doc:?}");
+    }
+}
+
+#[test]
+fn invalid_movie_output_names_are_rejected_before_jobs_or_queue_entries() {
+    let dir = Scratch::new("invalid-filenames");
+    let mut s = demo();
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    for character in ['<', '>', ':', '"', '|', '?', '*', '\0', '\u{1f}'] {
+        let path = dir.path(&format!("uncreated/output{character}draft.wav"));
+        for command in ["file.exportMedia", "export.quick", "export.queue.add", "export.resolve"] {
+            let params = json!({"format":"wav","path":path,"wait":true,"captionSidecar":"vtt"});
+            let result = s.execute(command, params);
+            assert!(result.is_err(), "{command} accepted unsupported filename {path:?}");
+            let error = result.unwrap_err();
+            assert!(matches!(&error, EngineError::BadParams { cmd, .. } if cmd == command), "{command} reported {error:?}, not BadParams");
+            assert!(error.to_string().to_ascii_lowercase().contains("file name"));
+            assert!(s.jobs.is_empty());
+            assert!(s.export_queue.items.is_empty());
+            assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+            assert_eq!(s.history.undo.len(), undo);
+            assert!(!dir.0.join("uncreated").exists(), "rejection precedes folder and output creation");
+        }
+    }
+}
+
+#[test]
+fn export_writes_audio_under_the_requested_unicode_name() {
+    let dir = Scratch::new("unicode-output");
+    let path = dir.path("cafe\u{301}-映像 100% 🎬.wav");
+    let mut s = demo();
+    let result = s.execute("file.exportMedia", json!({"path":path, "format":"wav", "startFrame":0, "endFrame":2, "wait":true})).unwrap();
+    assert_eq!(result["path"], path);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"RIFF") && bytes.len() > 44);
+}
+
+#[test]
+fn bin_export_uses_the_folder_and_keeps_unicode_in_generated_names() {
+    let dir = Scratch::new("bin-generated-name");
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "映像?cafe\u{301} 100%", "width":64, "height":36, "seconds":0.125})).unwrap();
+    let folder = dir.0.join("out.mp4");
+    let result = s.execute("export.queue.addBin", json!({"bin":bin, "path":folder, "format":"wav", "start":true, "wait":true})).unwrap();
+    assert_eq!(result["items"][0]["status"], "done", "{result}");
+    assert!(std::fs::metadata(folder.join("映像_cafe\u{301} 100%.wav")).is_ok_and(|m| m.len() > 44));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn rejecting_an_invalid_movie_filename_does_not_truncate_existing_output() {
+    let dir = Scratch::new("invalid-existing-filename");
+    let path = dir.path("movie<draft.wav");
+    std::fs::write(&path, b"existing output").unwrap();
+    let mut s = demo();
+    assert!(s.execute("file.exportMedia", json!({"format":"wav","path":path,"wait":true})).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing output");
+    assert!(s.jobs.is_empty());
+}
+
+#[test]
+fn export_validates_names_before_changing_format_extensions() {
+    let dir = Scratch::new("invalid-extension-filenames");
+    let mut s = demo();
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    for (format, ext) in [("aiff", "aif"), ("png", "png"), ("tiff", "tif"), ("tga", "tga"), ("bmp", "bmp"), ("dpx", "dpx"), ("exr", "exr"), ("jpg", "jpg")] {
+        let valid = dir.path(&format!("movie.{ext}"));
+        let existing = if format == "aiff" { valid.clone() } else { filmcraft_export::image_sequence_path(&valid, 0, 3) };
+        std::fs::write(&existing, b"existing output").unwrap();
+        for character in ['<', '>', ':', '"', '|', '?', '*', '\0', '\u{1f}'] {
+            let invalid = format!("{valid}{character}");
+            for command in ["file.exportMedia", "export.quick", "export.queue.add", "export.resolve"] {
+                let result = s.execute(command, json!({"format":format,"path":invalid,"wait":true}));
+                assert!(result.is_err(), "{command} accepted {format} filename {invalid:?} before extension correction");
+                assert!(result.unwrap_err().to_string().to_ascii_lowercase().contains("file name"));
+                assert_eq!(std::fs::read(&existing).unwrap(), b"existing output");
+                assert!(s.jobs.is_empty());
+                assert!(s.export_queue.items.is_empty());
+                assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+                assert_eq!(s.history.undo.len(), undo);
+            }
+        }
+        let converted = s.execute("export.resolve", json!({"format":format,"path":dir.path("format-change.wav")})).unwrap();
+        assert_eq!(converted["settings"]["path"], dir.path(&format!("format-change.{ext}")), "valid extension changes still work");
+        for path in [None, Some(dir.path("")), Some(format!("{}/", dir.0.to_string_lossy()))] {
+            let mut params = json!({"format":format});
+            if let Some(path) = path {
+                params["path"] = json!(path);
+            }
+            let resolved = s.execute("export.resolve", params).unwrap();
+            assert!(filmcraft_export::validate_output_path(resolved["settings"]["path"].as_str().unwrap()).is_ok());
+        }
     }
 }
 

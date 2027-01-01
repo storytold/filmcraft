@@ -17,6 +17,7 @@ use std::io::Write;
 
 mod aac_out;
 mod audio_out;
+mod filename;
 mod job;
 mod mix_store;
 mod mkv_out;
@@ -30,6 +31,7 @@ mod raster;
 pub mod settings;
 pub mod still;
 pub use audio_out::LoudnessReport;
+pub use filename::{file_safe, validate_output_filename, validate_output_path};
 pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
 pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};

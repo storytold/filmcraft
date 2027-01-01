@@ -332,6 +332,7 @@ impl Exporter {
         if !stepped(settings.format) {
             return Err(ExportError::Unsupported(format!("{} is not a stepped export", settings.format.label())));
         }
+        crate::validate_output_path(&settings.path).map_err(|message| ExportError::Unsupported(message.into()))?;
         settings.validate()?;
         let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
         // HDR sequences export HDR (H.264 / ProRes / DNxHR / APV, and H.265 where a registered encoder
@@ -938,7 +939,13 @@ mod tests {
         }
 
         let (project, seq, sources) = crate::tests::project();
-        let settings = ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Off, ..Default::default() };
+        let settings = ExportSettings {
+            format: Format::H264,
+            path: "frame.mp4".into(),
+            include_audio: false,
+            gpu_rendering: crate::GpuRendering::Off,
+            ..Default::default()
+        };
         let mut job = Exporter::new(project, seq, &settings, &Progress::default()).unwrap();
         let readbacks = Arc::new(AtomicUsize::new(0));
         let rgba = [19, 53, 221, 255].repeat(320 * 180);
@@ -1036,7 +1043,13 @@ mod tests {
         let (project, seq, sources) = crate::tests::project();
         crate::reset_frame_renderers_for_tests();
         crate::register_frame_renderer(|| Some(Box::new(PlansOneImage)));
-        let settings = ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Auto, ..Default::default() };
+        let settings = ExportSettings {
+            format: Format::H264,
+            path: "frame.mp4".into(),
+            include_audio: false,
+            gpu_rendering: crate::GpuRendering::Auto,
+            ..Default::default()
+        };
         let job = Exporter::new(project, seq, &settings, &Progress::default()).unwrap();
         match job.pipe.frame_for_encoder(job.f0 + 3, &sources, true) {
             Frame::Pixels(rgba, hdr) => {

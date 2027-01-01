@@ -474,12 +474,7 @@ pub fn default_export_dir(s: &Session) -> PathBuf {
     crate::temp_dir()
 }
 
-/// Convert project-derived display text into exactly one safe output filename component.
-pub fn file_safe(n: &str) -> String {
-    let s: String = n.chars().map(|c| if c.is_alphanumeric() || " -_().".contains(c) { c } else { '_' }).collect();
-    let s = s.trim().to_string();
-    if s.is_empty() || matches!(s.as_str(), "." | "..") { "Export".into() } else { s }
-}
+pub use filmcraft_export::file_safe;
 
 /// `path` with the settings' extension (added when missing; image sequences keep theirs).
 fn with_extension(path: &str, settings: &ExportSettings) -> String {
@@ -515,21 +510,23 @@ fn is_folder(x: &str) -> bool {
 
 /// Output path for `seq`: the `path` param (a file, or a directory ending in `/` or existing), else
 /// `<default dir>/<sequence name>.<ext>`; `suffix` distinguishes several items.
-fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, suffix: Option<usize>) -> String {
+fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, suffix: Option<usize>, cmd: &str) -> Result<String> {
     let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
     let base = match str_p(p, "path").map(expand_home) {
         Some(x) if is_folder(&x) => Path::new(&x).join(file_safe(&name)).to_string_lossy().to_string(),
         Some(x) => x,
         None => default_export_dir(s).join(file_safe(&name)).to_string_lossy().to_string(),
     };
+    // Validate the supplied name before AIFF or image-sequence extension correction can hide it.
+    filmcraft_export::validate_output_path(&base).map_err(|message| bad(cmd, message))?;
     let path = with_extension(&base, settings);
-    match suffix {
+    Ok(match suffix {
         Some(n) if n > 0 => match path.rsplit_once('.') {
             Some((a, e)) => format!("{a}_{}.{e}", n + 1),
             None => format!("{path}_{}", n + 1),
         },
         _ => path,
-    }
+    })
 }
 
 /// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
@@ -625,6 +622,7 @@ pub fn spawn_export(
     kind: crate::JobKind,
     wait: bool,
 ) -> Result<(u64, Option<Value>)> {
+    filmcraft_export::validate_output_path(&settings.path).map_err(|message| EngineError::Other(message.into()))?;
     let format = settings.format;
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
@@ -804,7 +802,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
-    settings.path = output_path(s, p, seq, &settings, None);
+    settings.path = output_path(s, p, seq, &settings, None, cmd)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1206,7 +1204,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.extend(range_warnings);
             // several ranges of one sequence get numbered names; several sequences their own names
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
-            st.path = output_path(s, p, seq, &st, suffix);
+            st.path = output_path(s, p, seq, &st, suffix, cmd)?;
             n += 1;
             items.push(PendingExport { sequence: seq, settings: st, source_item: None });
         }
@@ -1412,7 +1410,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, q.get("range"), &q, cmd)?;
     settings.range = range;
-    settings.path = output_path(s, &q, seq, &settings, None);
+    settings.path = output_path(s, &q, seq, &settings, None, cmd)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1431,7 +1429,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
-    settings.path = output_path(s, p, seq, &settings, None);
+    settings.path = output_path(s, p, seq, &settings, None, cmd)?;
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);

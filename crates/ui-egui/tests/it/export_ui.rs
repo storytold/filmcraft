@@ -543,6 +543,51 @@ fn export_mode_file_name_can_be_emptied_and_retyped() {
     assert_eq!(d.app().ui.export.file_name, "Final");
 }
 
+#[test]
+fn export_writes_the_name_shown_for_a_typed_filename() {
+    let mut d = Driver::new("shown-filename");
+    d.ok("ui.set", json!({"mode":"export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export":{"preset":"Waveform Audio 48 kHz 16-bit","location":loc,"range":"custom","customStart":0.0,"customEnd":0.1}}));
+    d.frames(3);
+    d.click("export.fileName");
+    d.ok("ui.key", json!({"key":"Cmd+A"}));
+    d.ok("ui.type", json!({"text":"Café?100%"}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.file_name, "Café?100%");
+    let name = "Café_100%.wav";
+    assert!(d.harness.query_by_label(&format!("Will save as {name}")).is_some());
+    d.click("export.button");
+    d.wait_until("export under the shown name", |d| d.app().session.jobs.last().is_some_and(|j| j.to_json()["finished"] == true));
+    let bytes = std::fs::read(d.path(name)).unwrap();
+    assert!(bytes.starts_with(b"RIFF") && bytes.len() > 44);
+}
+
+#[test]
+fn quick_export_reports_invalid_typed_and_picked_names_without_starting_a_job() {
+    let mut d = Driver::new("quick-filename");
+    let initial = d.path("original.wav");
+    d.ok("ui.set", json!({"export":{"quickPreset":"Waveform Audio 48 kHz 16-bit","quickPath":initial}}));
+    d.click("header.quickExport");
+    d.click("quickExport.path");
+    d.ok("ui.key", json!({"key":"Cmd+A"}));
+    d.ok("ui.type", json!({"text":"movie?draft"}));
+    d.frames(3);
+    for name in ["movie?draft.wav", "picked:draft.wav"] {
+        let path = d.path(name);
+        if name.starts_with("picked") {
+            d.click("header.quickExport");
+            d.click("quickExport.location");
+            d.answer_pick(Picked::Saved { path: PathBuf::from(&path), file_type: None });
+        }
+        assert_eq!(d.app().ui.export.quick_path, path);
+        d.click("quickExport.go");
+        assert!(d.app().ui.status.contains("File name"), "{}", d.app().ui.status);
+        assert!(d.app().session.jobs.is_empty());
+        assert!(!Path::new(&path).exists());
+    }
+}
+
 /// Sample Size lists every size (16, 24, 32 bit and 32 bit float) the way Audio Format lists every
 /// codec: what the chosen audio format and container cannot store is shown greyed out and cannot
 /// be picked, and a size that stops being available (float after switching to FLAC) becomes
