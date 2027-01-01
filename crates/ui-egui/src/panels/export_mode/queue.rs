@@ -1,10 +1,12 @@
 use super::{CUSTOM, FilmcraftApp, Value, json};
-use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
+use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
 use craft::theme::TypeRole;
 use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderStatus};
-use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _};
-use craft::ui::display::Text;
+use craft::ui::contract::{Bind, Props as _, RowAlign, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Icon, Text};
+use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
+use craft::ui::primitives::IconSpec;
 
 struct Destination;
 impl DisplayOrder<u8> for Destination {
@@ -18,6 +20,16 @@ impl DisplayOrder<u8> for Destination {
 impl ItemSource<u8> for Destination {}
 
 pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // what is exported heads the sidebar: the sequence, with the glyph the project list gives a sequence
+    if let Some(name) = app.session.state.active_sequence.and_then(|seq| app.session.project.item(seq)).map(|item| item.name.clone()) {
+        Text::new(tl!("Source")).role(TypeRole::BodyStrong).show(ui);
+        Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+            Icon::new(IconSpec::svg(IconId::new("sequence"))).show(ui);
+            Text::new(name.clone()).automation_key("export.source").show(ui);
+        });
+        let gap = craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row;
+        ui.add_space(gap);
+    }
     Text::new(tl!("Destinations")).role(TypeRole::BodyStrong).show(ui);
     let mut selected = Selection::single(0u8);
     List::new(tl!("Destinations"))
@@ -25,7 +37,9 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selected))
         .automation_key("export.destination")
-        .show_items(ui, &Destination, &mut |_, _| ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile"));
+        .show_items(ui, &Destination, &mut |_, _| {
+            ListRow::new(tl!("Media File")).icon(IconSpec::svg(IconId::new("import"))).automation_key("export.destination.mediaFile")
+        });
 
     let values: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
     let now = app.now();
