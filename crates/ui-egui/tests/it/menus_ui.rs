@@ -986,18 +986,55 @@ fn window_panel_rows_show_whether_the_panel_is_open() {
     assert_eq!(checked(&mut d), json!(false));
 }
 
-/// The header's Export tab and Progress button stop Program and Source playback before Export, which only previews.
+/// The header's Export tab, and Open Export Page in the Progress popover, stop Program and Source playback before
+/// Export, which only previews.
 #[test]
 fn the_export_tab_and_progress_button_stop_playback() {
-    for control in ["header.mode.export", "header.notifications"] {
+    for via_progress in [false, true] {
         let mut d = Driver::new();
         d.app().play(1.0);
         assert!(d.app().playback.playing, "the premise: Program plays");
-        d.click(control);
+        if via_progress {
+            d.click("header.notifications");
+            d.frames(2);
+            assert_ne!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "Progress opens its popover, not the page");
+            d.click("progressPopover.export");
+        } else {
+            d.click("header.mode.export");
+        }
         d.frames(2);
-        assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "{control} enters Export");
-        assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "{control} stopped playback");
+        assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "Export shows (via Progress: {via_progress})");
+        assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "playback stopped (via Progress: {via_progress})");
     }
+}
+
+/// The header's Progress button shows how the jobs stand: it names a running job and how far it is, opens a popover
+/// that lists the jobs and cancels one, and says when nothing runs.
+#[test]
+fn the_progress_button_names_the_running_job_and_its_popover_cancels_it() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut d = Driver::new();
+    let label = |d: &mut Driver| d.find_element("header.notifications").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
+    assert!(label(&mut d).contains("no jobs running"), "idle: {}", label(&mut d));
+    let job = filmcraft_engine::Job::new(41, "Render Previews".into(), filmcraft_engine::JobKind::Other);
+    job.progress.total.store(4, Relaxed);
+    job.progress.done.store(1, Relaxed);
+    let progress = job.progress.clone();
+    d.app().session.jobs.push(job);
+    d.frames(2);
+    let running = label(&mut d);
+    assert!(running.contains("Render Previews") && running.contains("25"), "names the job and its share: {running}");
+    d.snapshot("header-progress-running", None);
+    d.click("header.notifications");
+    d.frames(2);
+    d.snapshot("header-progress-open", None);
+    assert!(d.has("progressPopover.jobs"), "the popover lists the jobs");
+    use egui_kittest::kittest::Queryable as _;
+    assert!(d.harness.query_all_by_label_contains("Render Previews").count() > 1, "with the running one, beside the button");
+    let cancel = d.ids("progressPopover.jobs").into_iter().find(|id| id.contains("cancel")).expect("a running job has Cancel");
+    d.click(&cancel);
+    d.frames(2);
+    assert!(progress.cancel.load(Relaxed), "Cancel in the popover asks the job to stop");
 }
 
 /// In a translated interface, Find's marker Color list names the preset colours as the marker menu

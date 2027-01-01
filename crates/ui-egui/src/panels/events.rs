@@ -47,16 +47,22 @@ pub fn events(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
 /// Shows background jobs and dispatches cancellations.
 pub fn progress(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let mut child = super::padded_body(ui, rect);
+    job_list(app, &mut child, "progress");
+}
+
+/// The jobs as a list with their progress, each running one with Cancel: the Progress panel's, and the header's
+/// Progress popover's, keyed `key`.
+pub(crate) fn job_list(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str) {
     let views = crate::jobs::job_views(app);
     let items = crate::jobs::render_items(&views);
     let mut selection = Selection::default();
     let mut finished = app.ui.panels.progress.show_finished;
-    let mut child = super::padded_body(ui, rect);
     let out = RenderQueueList::new(tl!("Progress"), &items, Bind::bound(&mut selection))
         .style(RenderQueueStyle::Jobs)
         .show_finished(Bind::bound(&mut finished))
-        .automation_key("progress")
-        .show(&mut child);
+        .automation_key(key)
+        .show(ui);
     app.ui.panels.progress.show_finished = finished;
     for event in out.events {
         if let RenderQueueEvent::Cancel(id) = event
