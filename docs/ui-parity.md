@@ -1,6 +1,6 @@
 # UI and interaction parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2027-01-01 · **Change:** minor (transitions: A/B previews with Show Actual Sources and Start / End sliders; earlier: RFC-0052 Headless section, all unknown; earlier major: new file: tools, handles, panels, keyboard and feel against Premiere Pro 26.5.2, with the open UI issues) · **Target:** Adobe Premiere Pro 2026 (26.5.2, macOS)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2027-01-01 · **Change:** minor (transitions: A/B previews with Show Actual Sources, Start / End sliders and animated preview with Play the Transition; earlier: RFC-0052 Headless section, all unknown; earlier major: new file: tools, handles, panels, keyboard and feel against Premiere Pro 26.5.2, with the open UI issues) · **Target:** Adobe Premiere Pro 2026 (26.5.2, macOS)
 
 How FilmCraft looks, feels and responds compared with Premiere: tools, on-screen handles, snapping,
 nudging, modifier keys, shortcuts, drag behaviour, numeric entry, panels, context menus. Keyboard
@@ -24,7 +24,7 @@ open interaction reports (about 40 of the 188 open issues).
 | Panels and docking | 17 workspaces, dock / undock / float, drop zones | 11 workspaces, docking; rearranging windows reported missing (#493); multi-monitor floating windows (#466) | 60% | #493, #466 | 20–35 h | unknown |
 | Project panel | List / Icon / Freeform, hover scrub, marquee | all three views, hover scrub, view presets, New Item and File > New land in the open bin (#4093); no marquee (#578), Freeform bins (#579), bins can't be left on Windows (#587), duplicate imports allowed (#356) | 75% | #578, #579, #587, #456 | 10–20 h | unknown |
 | Timeline display | filmstrip thumbnails, waveforms, track heights, renaming, duplicate frame markers | clip thumbnails, waveforms, heights, duplicate frame markers; no continuous filmstrip (#614), no track rename (#654), wheel scroll in audio area (#400) | 70% | #614, #654, #400 | 8–15 h | unknown |
-| Transitions | drag, resize, alignment, edit in Effect Controls | drag / select / resize (#503); settings and the transition's own timeline in Effect Controls, drag to slide or resize (#577), drag the cut to move it with the transition; A/B previews with Show Actual Sources and Start / End percentage sliders (Shift moves both) limiting the rendered range | 85% | — | 1–2 h | unknown |
+| Transitions | drag, resize, alignment, edit in Effect Controls | drag / select / resize (#503); settings and the transition's own timeline in Effect Controls, drag to slide or resize (#577), drag the cut to move it with the transition; A/B previews with Show Actual Sources, Start / End percentage sliders (Shift moves both) limiting the rendered range, and an animated video-transition preview with Play the Transition | 85% | — | 1–2 h | unknown |
 | Numeric entry and scrubbing | scrubbable hot text, typed values | scrubbable values, timecode scrub-edit (#576), Up/Down step a number while typing it (Shift x10, Cmd x0.1; #4094); audio clip mixer values cannot be typed (#481) | 80% | #481 | 3–6 h | unknown |
 | Drag and drop | OS files into Project / Timeline, clipboard paste | OS drops into the timeline (#517); no clipboard paste of images / files (#611) | 70% | #519, #611 | 5–10 h | unknown |
 | Theme and appearance | dark / light, brightness | dark / light / system (#505, #555) | 85% | macOS window controls (#637), Wayland title bar (#433), X11 scale (#457) | 5–10 h | unknown |
@@ -41,6 +41,6 @@ The Areas table has a Headless column. Every area is `unknown` until it is check
 
 | Date | Change | Summary |
 |---|---|---|
-| 2027-01-01 | minor | Transitions: A/B previews with Show Actual Sources and Start / End percentage sliders (#577) |
+| 2027-01-01 | minor | Transitions: A/B previews with Show Actual Sources, Start / End percentage sliders and animated preview with Play the Transition (#577) |
 | 2026-11-28 | minor | Headless (RFC-0052) column on the Areas table: 14 unknown, with marking rules |
 | 2026-10-10 | major | Created: UI areas against Premiere 26.5.2, menu label diff, keyboard parity from keyboard.md, open UI issues itemized |

@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2027-01-01 · **Change:** minor (G8: transition A/B previews with Show Actual Sources and Start / End percentage sliders; earlier G2: Premiere projects open through File ▸ Open, save in place or as `.prproj`, and export a selection; captions, text graphics with styles, character ranges and transform keyframes, Opacity and blend modes, and common built-in effects round-trip; shape layers, masks, effects outside the supported list and measurement remain left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2027-01-01 · **Change:** minor (G8: transition A/B previews with Show Actual Sources, Start / End percentage sliders and animated preview with Play the Transition; earlier G2: Premiere projects open through File ▸ Open, save in place or as `.prproj`, and export a selection; captions, text graphics with styles, character ranges and transform keyframes, Opacity and blend modes, and common built-in effects round-trip; shape layers, masks, effects outside the supported list and measurement remain left) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -217,8 +217,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Freeform bins and middle-mouse pan (#579);
   Program monitor Button Editor (+) (#431); keyframe curves for Position (#448); transition
   editing controls (#577: Effect Controls has the transition's own timeline, drag to slide or resize,
-  drag the cut to move it with the transition, A/B previews with Show Actual Sources and Start / End
-  sliders); track renaming (#654); window controls on macOS (#637); UI scale on X11 (#457).
+  drag the cut to move it with the transition, A/B previews with Show Actual Sources, Start / End
+  sliders and an animated video-transition preview with Play the Transition); track renaming (#654); window controls on macOS (#637); UI scale on X11 (#457).
 - **Estimate:** 120–200 h. Doc: [ui-parity.md](ui-parity.md).
 
 ## G9. Windows and Linux at run time
@@ -440,7 +440,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-12 | minor | G10: OpenEXR PXR24 import |
 | 2026-10-21 | minor | G10: PSD stills import the flattened composite, 8/16-bit grayscale and RGB (#2116) |
 | 2026-10-24 | minor | G8: dragging the cut on a transition's timeline in Effect Controls moves the cut, and the transition moves with it (#577) |
-| 2027-01-01 | minor | G8: transition A/B previews with Show Actual Sources and Start / End percentage sliders (#577) |
+| 2027-01-01 | minor | G8: transition A/B previews with Show Actual Sources, Start / End percentage sliders and animated preview with Play the Transition (#577) |
 | 2026-10-26 | minor | G13: optional GIF binary transparency, threshold and frame-disposal regression coverage (#3396); estimates unchanged |
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |

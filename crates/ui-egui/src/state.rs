@@ -564,6 +564,19 @@ impl Default for LumetriView {
     }
 }
 
+/// Effect Controls' animated transition preview: which transition it belongs to, whether it is
+/// playing, when it started on [`crate::FilmcraftApp::now`] and its duration in seconds. [Fork]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TransitionPreviewState {
+    pub transition: Option<u64>,
+    pub playing: bool,
+    pub started: f64,
+    pub duration: f64,
+    /// Timeline fraction shown while stopped or last reached; `None` follows the playhead when it
+    /// lies within the transition, else the midpoint.
+    pub fraction: Option<f32>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiState {
     #[serde(skip)]
@@ -684,6 +697,9 @@ pub struct UiState {
     /// the plain A-roll / B-roll cards. [Fork]
     #[serde(default)]
     pub transition_show_sources: bool,
+    /// Transition Effect Controls animated preview playback; never saved. [Fork]
+    #[serde(skip)]
+    pub transition_preview: TransitionPreviewState,
     pub show_menu_bar: bool,
     /// The header bar (Home, Import, Edit, Export, workspaces). An app that embeds FilmCraft can hide it.
     #[serde(default = "shown")]
@@ -936,6 +952,7 @@ impl Default for UiState {
             essential_sound_presets: Default::default(),
             effect_controls_split: 0.0,
             transition_show_sources: false,
+            transition_preview: TransitionPreviewState::default(),
             show_menu_bar: true,
             show_header: true,
             show_status_bar: true,

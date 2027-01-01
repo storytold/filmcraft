@@ -4,16 +4,20 @@
 //! parameters. Above them the A/B previews show the outgoing (A-roll) and incoming (B-roll) cards,
 //! or their own clip frames when **Show Actual Sources** is on, and the Start / End sliders limit
 //! which part of the transition renders (Start/End percentages; hold Shift while moving one to
-//! move both together). The adjacent timeline shows the outgoing clip, transition, incoming clip,
-//! cut and ruler; its span edits change the transition, while a cut drag rolls the clips together
-//! on release. A right-click on a transition in the Timeline opens the same settings in a popup.
+//! move both together). A video transition also shows an animated picture of the sequence across
+//! the transition with a **Play the Transition** button (it plays the transition's timeline span
+//! without moving the playhead; audio transitions have no audible preview). The adjacent timeline
+//! shows the outgoing clip, transition, incoming clip, cut and ruler; its span edits change the
+//! transition, while a cut drag rolls the clips together on release. A right-click on a transition
+//! in the Timeline opens the same settings in a popup.
 //!
 //! Automation keys begin with `effectControls.transition`: `duration`, `alignment` and its
-//! `option.<id>` parts, `reverse`, `start`, `end`, `showSources`, `ab.a`, `ab.b`, `reset`,
-//! `param.<id>`, and `timeline` with its `ruler`, `a`, `b`, `span`, `span.in`, `span.out`, `cut`,
-//! `cut.a` and `cut.b` parts. The divider is `effectControls.divider`; the popup's keys begin
-//! with `timeline.transitionSettings` (`start` and `end` included), and the duration form uses
-//! `transitionDuration.value`, `.ok` and `.cancel`.
+//! `option.<id>` parts, `reverse`, `start`, `end`, `showSources`, `ab.a`, `ab.b`, `preview`,
+//! `play`, `previewPosition`, `reset`, `param.<id>`, and `timeline` with its `ruler`, `a`, `b`,
+//! `span`, `span.in`, `span.out`, `cut`, `cut.a` and `cut.b` parts. The divider is
+//! `effectControls.divider`; the popup's keys begin with `timeline.transitionSettings` (`start`
+//! and `end` included), and the duration form uses `transitionDuration.value`, `.ok` and
+//! `.cancel`.
 
 use craft::behavior::Axis;
 use craft::behavior::dock::SplitSize;
@@ -42,10 +46,11 @@ use craft::ui::value_drag::ScalarKeyPolicy;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_edit::transitions::{self as trn, Alignment};
 use filmcraft_project::{ParamValue, Transition, TransitionId};
-use filmcraft_time::Tick;
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::frames::{FrameKey, Target};
 
 // the same sizes as the clip view's (`effect_controls.rs`), so the two look alike
 const MIN_LIST_W: f32 = 260.0;
@@ -150,7 +155,7 @@ fn previews(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'
     let gap = 6.0;
     let aspect = if seq_w > 0 && seq_h > 0 { seq_w as f32 / seq_h as f32 } else { 16.0 / 9.0 };
     let card_w = ((width - gap) * 0.5).max(40.0);
-    let card_h = (card_w / aspect).clamp(48.0, 112.0);
+    let card_h = (card_w / aspect).clamp(44.0, 72.0);
     let (row, _) = ui.allocate_exact_size(vec2(card_w * 2.0 + gap, card_h), Sense::hover());
     let cards = [Rect::from_min_size(row.min, vec2(card_w, card_h)), Rect::from_min_size(pos2(row.min.x + card_w + gap, row.min.y), vec2(card_w, card_h))];
     let show = app.ui.transition_show_sources;
@@ -187,6 +192,10 @@ fn previews(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'
         painter.rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
         crate::automation::access_region(ui, &format!("{key}.ab.{part}"), rect, label);
     }
+    let is_audio = x.effect.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::AudioTransition);
+    if !is_audio {
+        transition_preview(app, ui, id, key, &x);
+    }
     let mut show = app.ui.transition_show_sources;
     let mut toggled = None;
     Field::new(tl!("Show Actual Sources")).sizing(Sizing::Content).show(ui, |ui, _| {
@@ -201,6 +210,110 @@ fn previews(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'
     });
     if let Some(next) = toggled {
         app.ui.transition_show_sources = next;
+    }
+}
+
+const PREVIEW_TEXTURE: &str = "transition-preview";
+const PREVIEW_HEIGHT: f32 = 64.0;
+
+/// The animated transition preview: a small sequence frame inside the transition's span, a
+/// **Play the Transition** button that walks the span at the transition's duration without moving
+/// the playhead, and the effect progress percent shown. Video transitions only. [Fork]
+fn transition_preview(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str, x: &Transition) {
+    let Some(seq_id) = app.session.state.active_sequence else { return };
+    let Some(seq) = app.session.active_sequence() else { return };
+    let rate = seq.settings.frame_rate.sane();
+    let frame_duration = rate.frame_duration();
+    let (seq_w, seq_h) = (seq.settings.width.max(1), seq.settings.height.max(1));
+    let span = x.duration.max(frame_duration).max(Tick(1));
+    let now = app.now();
+    let playhead = app.session.playhead();
+    let state = &mut app.ui.transition_preview;
+    if state.transition != Some(id.0) {
+        *state = crate::state::TransitionPreviewState { transition: Some(id.0), ..Default::default() };
+    }
+    if state.playing {
+        let elapsed = (now - state.started).max(0.0);
+        if state.duration <= 0.0 || elapsed >= state.duration {
+            state.playing = false;
+            state.fraction = Some(1.0);
+        } else {
+            state.fraction = Some((elapsed / state.duration).clamp(0.0, 1.0) as f32);
+        }
+    }
+    let playing = state.playing;
+    let fraction = if playing {
+        state.fraction.unwrap_or(0.0)
+    } else {
+        state
+            .fraction
+            .unwrap_or_else(|| if x.range().contains(playhead) { (((playhead - x.start).0 as f64) / span.0 as f64).clamp(0.0, 1.0) as f32 } else { 0.5 })
+    };
+    let percent = (x.progress_at_fraction(f64::from(fraction)) * 100.0).clamp(0.0, 100.0).round() as i32;
+    let width = ui.available_width().max(120.0);
+    let aspect = seq_w as f32 / seq_h as f32;
+    let preview_w = (PREVIEW_HEIGHT * aspect).min(width * 0.5).max(72.0);
+    let t = x.start + Tick((span.0 as f64 * f64::from(fraction)).round() as i64);
+    let last_frame = (x.end() - frame_duration).max(x.start);
+    let frame = rate.frame_at(t.clamp(x.start, last_frame));
+    let scale = crate::panels::monitor::quantize_scale((preview_w * ui.ctx().pixels_per_point() / seq_w as f32).clamp(1.0 / 32.0, 1.0));
+    let size_key = (scale * 1000.0) as u32;
+    let revision = app.session.render_revision();
+    let frame_key = FrameKey { target: Target::Sequence(seq_id), frame, size: size_key, revision, draft: false };
+    if app.texture_key(PREVIEW_TEXTURE).is_some_and(|old| old.target != frame_key.target) {
+        app.textures.remove(PREVIEW_TEXTURE);
+    }
+    let project = app.session.project.clone();
+    // An independent picture beside the monitors: cached frames are hits and a slow frame still
+    // rendering is not cancelled by the next preview frame.
+    app.frames.request_shown(frame_key, rate.tick_of(frame), scale, &project, 3);
+    let max_back = if playing { 4 } else { 0 };
+    let ready = (0..=max_back).find_map(|d| {
+        let k = FrameKey { frame: frame - d, ..frame_key };
+        app.frames.get(&k).map(|img| (k, img))
+    });
+    let texture = match ready {
+        Some((k, img)) => Some(app.texture_for(ui.ctx(), PREVIEW_TEXTURE, k, &img)),
+        None => app.texture_existing(PREVIEW_TEXTURE).map(|(id, _)| id),
+    };
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(preview_w, PREVIEW_HEIGHT), Sense::hover());
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        let color = |c: craft::theme::Rgba| Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, Color32::BLACK);
+        if let Some(tex) = texture {
+            let pic = crate::panels::monitor::fit(rect.shrink(1.0), seq_w as f32, seq_h as f32);
+            painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        } else {
+            painter.text(rect.center(), Align2::CENTER_CENTER, tl!("Preparing the preview…"), FontId::proportional(11.0), color(tokens.color.text.muted));
+        }
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, color(tokens.color.line.border)), StrokeKind::Inside);
+        crate::automation::access_region(ui, &format!("{key}.preview"), rect, tl!("Transition preview"));
+        Stack::new().show(ui, |ui, _| {
+            let label = if playing { tl!("Stop the Transition") } else { tl!("Play the Transition") };
+            if Button::new(label.to_string()).automation_key(format!("{key}.play")).show(ui).clicks > 0 {
+                clicked = true;
+            }
+            Text::new(tlf!("Preview {percent}%", percent)).shade(Shade::Muted).automation_key(format!("{key}.previewPosition")).show(ui);
+        });
+    });
+    if clicked {
+        let state = &mut app.ui.transition_preview;
+        if state.playing {
+            state.playing = false;
+        } else {
+            state.playing = true;
+            state.started = now;
+            state.duration = (span.0 as f64 / TICKS_PER_SECOND as f64).clamp(0.2, 30.0);
+            state.fraction = Some(0.0);
+        }
+        ui.ctx().request_repaint();
+    }
+    if playing {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
 }
 

@@ -4088,4 +4088,8 @@
 	B-roll	Toma B
 	Show Actual Sources	Mostrar fuentes reales
 	Transition A/B previews and Start / End range	Vistas previas A/B y rango Inicio/Fin de transiciones
-	Effect Controls A/B previews with Show Actual Sources, plus Start and End percentage sliders (Shift moves both) that render only part of any video or audio transition.	Vistas previas A/B en Controles de efectos con la opción Mostrar fuentes reales, y controles Inicio/Fin en porcentaje (Mayús mueve ambos) para renderizar solo una parte de cualquier transición de vídeo o audio.
+	Effect Controls A/B previews with Show Actual Sources, Start and End percentage sliders (Shift moves both), and an animated transition picture with Play the Transition.	Vistas previas A/B en Controles de efectos con la opción Mostrar fuentes reales, controles Inicio/Fin en porcentaje (Mayús mueve ambos) y una vista previa animada de la transición con Reproducir la transición.
+	Play the Transition	Reproducir la transición
+	Stop the Transition	Detener la transición
+	Transition preview	Vista previa de la transición
+	Preview {percent}%	Vista previa {percent}%

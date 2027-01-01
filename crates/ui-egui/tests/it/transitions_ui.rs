@@ -956,3 +956,71 @@ fn transition_ab_previews_and_start_end_sliders() {
     assert!(!d.harness.state().ui.transition_show_sources);
     d.snapshot("transition-ab-controls");
 }
+
+/// The animated transition preview in Effect Controls: it shows a picture of the transition,
+/// Play the Transition walks the transition's span without moving the playhead, stops on a second
+/// click, restarts from the start, follows the Start/End range, and is absent for audio transitions.
+#[test]
+fn transition_preview_plays_and_stops() {
+    let mut d = Driver::demo();
+    let c = d.crossing();
+    d.exec("playhead.set", json!({"time": 0}));
+    d.click(&format!("timeline.transition.{}", c.id));
+    assert!(d.find("effectControls.transition.preview").is_some(), "the preview picture is shown");
+    assert!(d.find("effectControls.transition.play").is_some(), "Play the Transition is shown");
+    let percent = |d: &mut Driver| -> i32 {
+        let label = d.label("effectControls.transition.previewPosition");
+        let digits: String = label.chars().filter(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or_else(|_| panic!("no percent in {label:?}"))
+    };
+    let idle_label = d.label("effectControls.transition.play");
+    assert_eq!(percent(&mut d), 50, "stopped with the playhead outside the transition shows its midpoint");
+    let before = d.exec("sequence.inspect", json!({}))["playhead"].clone();
+    d.click("effectControls.transition.play");
+    let playing_label = d.label("effectControls.transition.play");
+    assert_ne!(playing_label, idle_label, "the button becomes Stop the Transition");
+    let start = percent(&mut d);
+    assert!(start < 50, "playback starts near the beginning: {start}%");
+    d.frames(12);
+    let advancing = percent(&mut d);
+    assert!(advancing > start && advancing < 100, "the preview advances: {start}% -> {advancing}%");
+    // Stop on a second click: the picture and percent stay where they are.
+    d.click("effectControls.transition.play");
+    assert_eq!(d.label("effectControls.transition.play"), idle_label);
+    let stopped = percent(&mut d);
+    d.frames(10);
+    assert_eq!(percent(&mut d), stopped, "stopped preview holds its frame");
+    // Play from the start again and let it finish.
+    d.click("effectControls.transition.play");
+    assert!(percent(&mut d) < stopped, "restarting begins near the start");
+    d.wait_until_for("the transition preview to reach its end", std::time::Duration::from_secs(10), 4, |d| {
+        d.label("effectControls.transition.play") == idle_label
+    });
+    assert_eq!(percent(&mut d), 100);
+    // The preview follows the Start/End range: playing now ends on End's percent.
+    d.exec("sequence.setTransition", json!({"transition": c.id, "progressStart": 25, "progressEnd": 75}));
+    d.frames(4);
+    d.click("effectControls.transition.play");
+    assert!(percent(&mut d) < 75, "the restarted preview begins within the range");
+    d.wait_until_for("the ranged transition preview to finish", std::time::Duration::from_secs(10), 4, |d| {
+        d.label("effectControls.transition.play") == idle_label
+    });
+    assert_eq!(percent(&mut d), 75, "the preview ends on End's percentage");
+    assert_eq!(d.exec("sequence.inspect", json!({}))["playhead"], before, "Play the Transition leaves the playhead alone");
+    // Audio transitions keep A/B cards and the sliders, with no picture preview or Play button.
+    let q = d.exec("sequence.inspect", json!({}));
+    let audio = q["audio"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["transitions"].as_array().unwrap().clone())
+        .next()
+        .expect("the demo has an audio transition")["id"]
+        .as_u64()
+        .unwrap();
+    d.exec("timeline.select", json!({"transitions": [audio]}));
+    d.frames(4);
+    assert!(d.find("effectControls.transition.ab.a").is_some(), "audio transitions keep the A/B cards");
+    assert!(d.find("effectControls.transition.preview").is_none(), "no picture preview for audio transitions");
+    assert!(d.find("effectControls.transition.play").is_none(), "no Play the Transition for audio transitions");
+}

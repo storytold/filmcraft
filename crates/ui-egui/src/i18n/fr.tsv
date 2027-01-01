@@ -4089,4 +4089,8 @@
 	B-roll	Rush B
 	Show Actual Sources	Afficher les sources réelles
 	Transition A/B previews and Start / End range	Aperçus A/B et plage Début/Fin des transitions
-	Effect Controls A/B previews with Show Actual Sources, plus Start and End percentage sliders (Shift moves both) that render only part of any video or audio transition.	Aperçus A/B dans Contrôles d’effet avec l’option Afficher les sources réelles, et curseurs Début/Fin en pourcentage (Maj déplace les deux ensemble) pour ne rendre qu’une partie de toute transition vidéo ou audio.
+	Effect Controls A/B previews with Show Actual Sources, Start and End percentage sliders (Shift moves both), and an animated transition picture with Play the Transition.	Aperçus A/B dans Contrôles d’effet avec l’option Afficher les sources réelles, curseurs Début/Fin en pourcentage (Maj déplace les deux ensemble) et aperçu animé de la transition avec le bouton Lire la transition.
+	Play the Transition	Lire la transition
+	Stop the Transition	Arrêter la transition
+	Transition preview	Aperçu de la transition
+	Preview {percent}%	Aperçu {percent} %

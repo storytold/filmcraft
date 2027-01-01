@@ -257,7 +257,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "transition-preview-range",
         category: ForkCategory::Timeline,
         title: "Transition A/B previews and Start / End range",
-        description: "Effect Controls A/B previews with Show Actual Sources, plus Start and End percentage sliders (Shift moves both) that render only part of any video or audio transition.",
+        description: "Effect Controls A/B previews with Show Actual Sources, Start and End percentage sliders (Shift moves both), and an animated transition picture with Play the Transition.",
         commands: &[],
         workspaces: &[],
         panels: ALL_PANELS,
