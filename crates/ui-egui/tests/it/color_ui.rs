@@ -1050,7 +1050,7 @@ fn lumetri_at_the_playhead_passes_over_locked_and_untargeted_tracks() {
 }
 
 /// With nothing selected, Export .cube… run as a command exports the graded clip the panel shows at the playhead, as
-/// its enabled state promises.
+/// its enabled state promises, through the save dialog and given a path.
 #[test]
 fn export_cube_command_exports_the_graded_clip_at_the_playhead() {
     let mut d = Driver::demo();
@@ -1065,5 +1065,10 @@ fn export_cube_command_exports_the_graded_clip_at_the_playhead() {
     files.answer_next(Picked::Saved { path: path.clone(), file_type: None }).unwrap();
     d.frames(6);
     assert!(std::fs::read_to_string(&path).unwrap().contains("LUT_3D_SIZE 9"));
+    std::fs::remove_file(&path).unwrap();
+
+    // given a path, without the dialog, it exports the same clip
+    d.ok("ui.menu.invoke", json!({"id": "lumetri.exportCube", "params": {"path": path.to_string_lossy(), "size": 9}}));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("LUT_3D_SIZE 9"), "the direct export wrote the file");
     std::fs::remove_file(&path).unwrap();
 }
