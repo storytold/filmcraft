@@ -136,10 +136,19 @@ fn opts(labels: &[&str]) -> Vec<(String, bool)> {
     labels.iter().map(|l| (l.to_string(), true)).collect()
 }
 
-fn section(ui: &mut egui::Ui, open: &mut Vec<String>, key: &str, title: &str, mut body: impl FnMut(&mut egui::Ui)) {
+fn section(ui: &mut egui::Ui, open: &mut Vec<String>, key: &str, title: &str, body: impl FnMut(&mut egui::Ui)) {
+    gated_section(ui, open, key, title, None, body);
+}
+
+/// A section of the settings page, under a rule across the column; `gate`, when given, is the switch at the header's
+/// end that turns what the section exports on or off, its controls disabled while it is off.
+fn gated_section(ui: &mut egui::Ui, open: &mut Vec<String>, key: &str, title: &str, gate: Option<&mut bool>, mut body: impl FnMut(&mut egui::Ui)) {
     let mut expanded = open.iter().any(|entry| entry == key);
-    // The page's sections are headings of one settings page, with no rule between them, as production's.
-    Section::new(title.to_string()).quiet_header().open(Bind::bound(&mut expanded)).automation_key(format!("export.section.{key}")).show(ui, |ui, _| body(ui));
+    let mut section = Section::new(title.to_string()).open(Bind::bound(&mut expanded)).automation_key(format!("export.section.{key}"));
+    if let Some(gate) = gate {
+        section = section.gate(Bind::bound(gate));
+    }
+    section.show(ui, |ui, _| body(ui));
     if expanded {
         if !open.iter().any(|entry| entry == key) {
             open.push(key.to_owned());
@@ -236,7 +245,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let ex = &mut app.ui.export;
     Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
     // One label column down the page, through every section, as production's settings grid had. Its check boxes and
-    // uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control column, under the
+    // uncaptioned rows (More presets…, Render at Maximum Depth) stand in the control column, under the
     // controls, as production's did, apart from the app's dialogs, whose rows start under their captions.
     // Production wrote the captions bare ("Format"), centred in their column.
     let column = |overrides: &mut craft::ui::runtime::env::Overrides| {
@@ -328,9 +337,13 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
             {
-                section(ui, &mut ex.open_sections, "audio", tl!("Audio"), |ui| {
+                // the Audio header's switch turns the audio on or off, unless the format exports audio alone
+                let mut include = s.include_audio;
+                let gate = s.has_video().then_some(&mut include);
+                gated_section(ui, &mut ex.open_sections, "audio", tl!("Audio"), gate, |ui| {
                     audio_section(ui, s, seq_sr);
                 });
+                s.include_audio = include;
             }
             if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
                 section(ui, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), |ui| {
@@ -844,12 +857,6 @@ fn offers_hw_rate_control(s: &ExportSettings, seq_hdr: bool) -> bool {
 
 fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
     let audio_only = !s.has_video();
-    if !audio_only {
-        Checkbox::new(Bind::bound(&mut s.include_audio)).label(tl!("Export Audio")).automation_key("export.audio.include").show(ui);
-        if !s.include_audio {
-            return;
-        }
-    }
     let fixed = audio_only || s.format.is_mxf();
     let cur = match s.audio_codec() {
         AudioCodec::Aac => "AAC",
