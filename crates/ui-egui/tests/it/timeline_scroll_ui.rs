@@ -48,7 +48,8 @@ fn hovering_a_timeline_clip_reports_source_and_cut_durations_without_hiding_erro
     d.frames(4);
     let label = |d: &mut Driver| d.find_element("status.text").unwrap()["label"].as_str().unwrap().to_owned();
     let hint = label(&mut d);
-    assert!(hint.contains(&source) && hint.contains(&cut), "{hint}");
+    assert!(hint.contains(&format!("Source duration {source}")), "{hint}");
+    assert!(hint.contains(&format!("Timeline duration {cut}")), "{hint}");
     d.app().ui.status = "Could not save".into();
     d.frames(2);
     assert!(label(&mut d).contains("Could not save"));
