@@ -1056,6 +1056,16 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
     };
     let replacement = effects.remove(pos);
+    // Retiming establishes the span merge_keyframes will replace. A Blend key
+    // retained outside it cannot change between a falloff exponent and a radius.
+    if effect == "four_color_gradient"
+        && current.uses_four_color_blend_radius() != replacement.uses_four_color_blend_radius()
+        && let Some(blend) = replacement.param("blend")
+        && let (Some(first), Some(last)) = (blend.keyframes.first(), blend.keyframes.last())
+        && current.param("blend").is_some_and(|p| p.keyframes.iter().any(|k| k.time < first.time || k.time > last.time))
+    {
+        return Err(bad("presets.applyEffect", "Blend keyframes outside the preset use a different gradient model. Apply the preset as a separate effect."));
+    }
     // A preset that repeats the clicked intrinsic effect would send the extra copy through
     // `put_effects`, which replaces the same intrinsic slot and undoes the enabled state kept
     // below; refuse the ambiguous preset instead.

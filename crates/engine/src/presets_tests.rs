@@ -757,3 +757,78 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
     assert_eq!(points(b), applied, "presets.apply");
     assert_eq!(points(c), applied, "presets.applyEffect");
 }
+
+#[test]
+fn applying_a_gradient_preset_cannot_change_the_model_of_retained_blend_keys() {
+    use filmcraft_project::effect::FOUR_COLOR_BLEND_PX;
+    use filmcraft_render::{
+        Image,
+        effects::{FxCtx, apply},
+    };
+
+    let gradient = |radius: bool| {
+        let mut e = filmcraft_project::find_effect("four_color_gradient").unwrap().instance();
+        if !radius {
+            e.params.remove(FOUR_COLOR_BLEND_PX);
+        }
+        e
+    };
+    for (old_radius, preset_radius) in [(true, false), (false, true), (true, true), (false, false)] {
+        let (mut s, clips) = demo();
+        let clip = clips[0];
+        let before = item(&s, clip);
+        let index = before.effects.len();
+        let time = before.source_in + secs(0.1);
+        let mut existing = gradient(old_radius);
+        let early = if old_radius { 10_000.0 } else { 500.0 };
+        existing.param_mut("blend").unwrap().put_keyframe(time, ParamValue::Float(early));
+        s.edit_sequence("Animated gradient", |q, _, _| {
+            q.find_item_mut(clip).unwrap().1.effects.push(existing);
+            Ok(())
+        })
+        .unwrap();
+        let mut preset = gradient(preset_radius);
+        for at in [0.5, 1.0] {
+            preset.param_mut("blend").unwrap().put_keyframe(secs(at), ParamValue::Float(100.0));
+        }
+        s.presets.user.push(crate::presets::EffectPreset {
+            name: "gradient".into(),
+            description: String::new(),
+            keyframes: KeyframeMode::AnchorToIn,
+            source_duration: secs(2.0),
+            source_size: (1920, 1080),
+            effects: vec![preset],
+            builtin: false,
+        });
+        let result = s.execute("presets.applyEffect", json!({"clip":clip.0, "index":index, "preset":"gradient"}));
+        let after = item(&s, clip);
+        let current = &after.effects[index];
+        if old_radius == preset_radius {
+            result.unwrap();
+            assert_eq!(current.param("blend").unwrap().keyframes.len(), 3);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("Blend keyframes"));
+            assert_eq!(current.param("blend").unwrap().keyframes.len(), 1);
+        }
+        assert_eq!(current.uses_four_color_blend_radius(), old_radius);
+        assert_eq!(current.f64_at("blend", time), early);
+        let mut img = Image::new(320, 180);
+        apply(
+            &mut img,
+            current,
+            &FxCtx {
+                t: time,
+                px_scale: 1.0,
+                mask_scale: 1.0,
+                seconds: 0.1,
+                timecode: "",
+                clip_name: "",
+                project: None,
+                env: None,
+                frame_rate: 24.0,
+                working: filmcraft_color::WorkingSpace::Rec709,
+            },
+        );
+        assert!(img.px.iter().all(|v| v.is_finite()));
+    }
+}

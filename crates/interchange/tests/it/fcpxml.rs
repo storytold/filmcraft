@@ -9,6 +9,28 @@ use filmcraft_time::FrameRate;
 use proptest::prelude::*;
 use support::*;
 
+#[test]
+fn fcpxml_reports_lost_four_color_gradient_parameters() {
+    let rate = FrameRate::FPS_24;
+    let mut project = Project::new("Gradient");
+    let asset = media(&mut project, "/m/plate.mov", true, false, rate);
+    let seq = sequence(&mut project, "Main", rate, false);
+    let id = clip(&mut project, seq, TrackKind::Video, 0, asset, 0..24, 0);
+    let mut effect = filmcraft_project::find_effect("four_color_gradient").unwrap().instance();
+    let mut warn = |effect| {
+        let (_, item) = project.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        item.effects.retain(|e| e.effect != "four_color_gradient");
+        item.effects.push(effect);
+        let (xml, report) = filmcraft_interchange::export(&project, seq, Format::Fcpxml, &ExportOptions::default()).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains("4-Color Gradient") || xml.contains("four_color_gradient"));
+        report.entries.iter().any(|entry| entry.message.contains("FCPXML cannot retain explicit 4-Color Gradient points"))
+    };
+    assert!(!warn(effect.clone()), "an unmodified gradient needs no warning");
+    effect.params.get_mut("c1").unwrap().value = ParamValue::Color([0.3, 0.1, 0.5, 1.0]);
+    assert!(warn(effect), "the export report must name the loss of custom colors");
+}
+
 /// Frame `n` at 23.976 as an FCPXML time, offset by `base` frames.
 fn ft(n: i64) -> String {
     format!("{}/24000s", n * 1001)
