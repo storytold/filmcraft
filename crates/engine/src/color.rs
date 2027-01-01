@@ -9,6 +9,8 @@
 //! Color Grading configured as the preset to clips (one undo step), `lumetri.presetThumbnails`
 //! renders a folder's thumbnail grid (our Color Grading on the procedural preview picture) to a PNG.
 
+mod cdl;
+
 use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
 use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
 use serde_json::{Value, json};
@@ -54,6 +56,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             preset_thumbnails,
         ),
         query("media.colorInfo", "Media Colour Info", r#"{"item":id}"#, color_info),
+        spec("cdl.import", "Import ASC CDL", &[], r#"{"clip":id,"path":str,"id":str?}"#, has_seq, cdl::import),
+        query("cdl.export", "Export ASC CDL", r#"{"clip":id,"path":str}"#, cdl::export),
         spec("lut.import", "Import LUT…", &[], r#"{"path":str,"name":str?}"#, always, import),
         query("lut.list", "List LUTs", "{}", list),
         spec("lut.remove", "Remove LUT", &[], r#"{"id":str}"#, always, remove),

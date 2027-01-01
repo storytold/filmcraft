@@ -24,6 +24,53 @@ fn clip_ids(s: &Session, track: usize) -> Vec<u64> {
 }
 
 #[test]
+fn asc_cdl_files_select_update_round_trip_and_undo() {
+    let mut s = demo_unlocked();
+    let clip = clip_ids(&s, 0)[0];
+    let dir = tempfile::tempdir().unwrap();
+    let collection = dir.path().join("looks.ccc");
+    let correction = |id: &str, power: &str| {
+        format!(
+            r#"<ColorCorrection id="{id}"><SOPNode>
+        <Slope>1 0.9 1.1</Slope><Offset>-0.1 0.2 0</Offset><Power>1 1 {power}</Power>
+        </SOPNode><SatNode><Saturation>1.25</Saturation></SatNode></ColorCorrection>"#
+        )
+    };
+    let xml =
+        format!(r#"<ColorCorrectionCollection xmlns="urn:ASC:CDL:v1.01">{}{}</ColorCorrectionCollection>"#, correction("day", "1"), correction("night", "1.5"));
+    std::fs::write(&collection, xml).unwrap();
+    let original = s.project.clone();
+    for id in [None, Some("missing")] {
+        let mut args = json!({"clip":clip,"path":collection});
+        if let Some(id) = id {
+            args["id"] = json!(id);
+        }
+        assert!(s.execute("cdl.import", args).is_err());
+        assert_eq!(s.project, original);
+    }
+    let import = |s: &mut Session, id: &str| s.execute("cdl.import", json!({"clip":clip,"path":collection,"id":id})).unwrap();
+    import(&mut s, "night");
+    let night = s.project.clone();
+    let effects = &s.active_sequence().unwrap().video_tracks[0].items[0].effects;
+    let grade = effects.iter().find(|e| e.effect == "asc_cdl").unwrap();
+    assert_eq!(grade.params["b_power"].value, filmcraft_project::ParamValue::Float(1.5));
+    assert_eq!(grade.params["r_offset"].value, filmcraft_project::ParamValue::Float(-0.1));
+    for ext in ["cc", "cdl"] {
+        let out = dir.path().join(format!("night.{ext}"));
+        s.execute("cdl.export", json!({"clip":clip,"path":out})).unwrap();
+        import(&mut s, "day");
+        assert_ne!(s.project, night);
+        s.execute("cdl.import", json!({"clip":clip,"path":out})).unwrap();
+        assert_eq!(s.project, night);
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(s.project, night);
+    }
+    s.undo().unwrap();
+    assert_eq!(s.project, original);
+}
+
+#[test]
 fn demo_project_is_valid_and_renders() {
     let s = demo();
     assert_eq!(s.project.name, "FilmCraft – Demo Project");

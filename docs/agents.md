@@ -153,6 +153,17 @@ An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` i
 key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
+### Exchange ASC CDL corrections
+
+`cdl.import {"clip":42,"path":"looks.ccc","id":"night"}` reads one inline color correction
+from a UTF-8 `.cc`, `.ccc` or `.cdl` file (up to 4 MiB). Omit `id` for a single correction.
+It adds or updates the video clip’s ASC CDL effect in one undo step. It refuses ambiguous
+matches, animated parameters and values outside the effect’s range.
+
+`cdl.export {"clip":42,"path":"night.cdl"}` writes the ten static slope, offset, power and
+saturation values to a new `.cc` or `.cdl` file. Choose an unused path. The file contains
+only that correction, without masks, other effects or metadata.
+
 ### From an installed release
 
 The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
