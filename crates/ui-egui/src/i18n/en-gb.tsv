@@ -1,0 +1,271 @@
+@id	language.name	English (UK)
+# UK spelling variants only. Shared wording falls back to the English source.
+# Keep product names, command ids and placeholders unchanged.
+	10-bit color	10-bit colour
+	4-Color Gradient	4-Colour Gradient
+	A centered title with a single editable text layer.	A centred title with a single editable text layer.
+	Accent Color	Accent Colour
+	Accessible color contrast	Accessible colour contrast
+	Add Color Grading to clip	Add Colour Grading to clip
+	Add Colored Marker	Add Coloured Marker
+	Add Custom Color	Add Custom Colour
+	Add Custom Color…	Add Custom Colour…
+	Add color	Add colour
+	Add custom color	Add custom colour
+	Add custom color…	Add custom colour…
+	Add to Favorites	Add to Favourites
+	Add to favorites	Add to favourites
+	Align Center Horizontally	Align Centre Horizontally
+	Align Center Vertically	Align Centre Vertically
+	Align center	Align centre
+	Ambience Light Color	Ambience Light Colour
+	Amount to Decolor	Amount to Decolour
+	Analyze	Analyse
+	Analyze all imported media to search for visuals or audio	Analyse all imported media to search for visuals or audio
+	Any Color	Any Colour
+	Apply Candle Color	Apply Candle Colour
+	Apply Color Grading Preset	Apply Colour Grading Preset
+	Automation Keyframe Optimization	Automation Keyframe Optimisation
+	Background Color	Background Colour
+	Bar Color	Bar Colour
+	Binauralizer - Ambisonics	Binauraliser - Ambisonics
+	Border Color	Border Colour
+	Bottom Center	Bottom Centre
+	Box Color	Box Colour
+	Burn Color	Burn Colour
+	CQP (constant quantizer)	CQP (constant quantiser)
+	Candle Color	Candle Colour
+	Candle color	Candle colour
+	Center	Centre
+	Center Align Text	Centre Align Text
+	Center Channel Pan	Centre Channel Pan
+	Center Gradient	Centre Gradient
+	Center Horizontally	Centre Horizontally
+	Center Input	Centre Input
+	Center Left	Centre Left
+	Center Out	Centre Out
+	Center Point (Latitude)	Centre Point (Latitude)
+	Center Point (Longitude)	Centre Point (Longitude)
+	Center Right	Centre Right
+	Center Split	Centre Split
+	Center Vertically	Centre Vertically
+	Center align text	Centre align text
+	Center at Cut	Centre at Cut
+	Center of Sphere	Centre of Sphere
+	Centering Grid	Centring Grid
+	Centering Grid Pattern	Centring Grid Pattern
+	Change to Color	Change to Colour
+	Choose Color…	Choose Colour…
+	Choose color with system picker	Choose colour with system picker
+	Clear the edit point selection to sample a color.	Clear the edit point selection to sample a colour.
+	Click a color in the Program monitor, or press Esc to cancel picking.	Click a colour in the Program monitor, or press Esc to cancel picking.
+	Color	Colour
+	Color & Alpha	Colour & Alpha
+	Color 1	Colour 1
+	Color 2	Colour 2
+	Color 3	Colour 3
+	Color 4	Colour 4
+	Color Balance	Colour Balance
+	Color Burn	Colour Burn
+	Color Channel	Colour Channel
+	Color Correction	Colour Correction
+	Color Distortion	Colour Distortion
+	Color Dodge	Colour Dodge
+	Color Emboss	Colour Emboss
+	Color Grading	Colour Grading
+	Color Grading Preset Thumbnails	Colour Grading Preset Thumbnails
+	Color Grading Presets	Colour Grading Presets
+	Color Grading Section	Colour Grading Section
+	Color Key	Colour Key
+	Color Management	Colour Management
+	Color Management · {n} item	Colour Management · {n} item
+	Color Management · {n} items	Colour Management · {n} items
+	Color Management…	Colour Management…
+	Color Match	Colour Match
+	Color Matte Color	Colour Matte Colour
+	Color Matte…	Colour Matte…
+	Color Pass	Colour Pass
+	Color Picker	Colour Picker
+	Color Replace	Colour Replace
+	Color Space	Colour Space
+	Color Theme	Colour Theme
+	Color To Leave	Colour To Leave
+	Color Tolerance	Colour Tolerance
+	Color Wheels & Match	Colour Wheels & Match
+	Color picker	Colour picker
+	Color picking stopped.	Colour picking stopped.
+	Color picking stopped. {reason}	Colour picking stopped. {reason}
+	Color selected markers	Colour selected markers
+	Color/Black	Colour/Black
+	Color/Gray	Colour/Grey
+	Color:	Colour:
+	Colorize	Colourise
+	Colors	Colours
+	Color…	Colour…
+	Composite in Linear Color	Composite in Linear Colour
+	Crystallize	Crystallise
+	Custom Color	Custom Colour
+	Custom Color…	Custom Colour…
+	Darker Color	Darker Colour
+	Dip to Color	Dip to Colour
+	Display Color Management	Display Colour Management
+	Display Color Settings	Display Colour Settings
+	Dot Color	Dot Colour
+	Edge Behavior	Edge Behaviour
+	Edge Color	Edge Colour
+	Edit Custom Color	Edit Custom Colour
+	Edit color	Edit colour
+	Editing or removing a swatch leaves assigned colors unchanged.	Editing or removing a swatch leaves assigned colours unchanged.
+	Enable spatial adaptive quantization	Enable spatial adaptive quantisation
+	End Color	End Colour
+	Eyedropper (pick a color from the Program monitor)	Eyedropper (pick a colour from the Program monitor)
+	Favorites	Favourites
+	Favorites only	Favourites only
+	Fill Color	Fill Colour
+	Finish the slip edit to sample a color.	Finish the slip edit to sample a colour.
+	Flare Center	Flare Centre
+	Flare Color	Flare Colour
+	For color management parameters, go to the Settings tab in the Color Grading panel.	For colour management parameters, go to the Settings tab in the Colour Grading panel.
+	Frame Color	Frame Colour
+	Gamut Warning Color	Gamut Warning Colour
+	Gap Color	Gap Colour
+	Glow Color	Glow Colour
+	Graphic Equalizer (10 Bands)	Graphic Equaliser (10 Bands)
+	Graphic Equalizer (20 Bands)	Graphic Equaliser (20 Bands)
+	Graphic Equalizer (30 Bands)	Graphic Equaliser (30 Bands)
+	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 10 Mbps, loudness normalized to −14 LUFS	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 10 Mbps, loudness normalised to −14 LUFS
+	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 12 Mbps, loudness normalized to −14 LUFS	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 12 Mbps, loudness normalised to −14 LUFS
+	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 8 Mbps, loudness normalized to −14 LUFS	H.264 9:16 portrait, scaled to fill, VBR 1 pass, 8 Mbps, loudness normalised to −14 LUFS
+	Hex color	Hex colour
+	Highlight Color	Highlight Colour
+	Horizontal Decentering	Horizontal Decentring
+	Hue Center	Hue Centre
+	Inside Color	Inside Colour
+	Key Color	Key Colour
+	Label Color	Label Colour
+	Label Color Presets	Label Colour Presets
+	Label Colors	Label Colours
+	Leave Color	Leave Colour
+	Leave Full Screen Program Monitor to sample a color.	Leave Full Screen Program Monitor to sample a colour.
+	Light Color	Light Colour
+	Lighter Color	Lighter Colour
+	List Color Grading Presets	List Colour Grading Presets
+	Loudness Maximizer	Loudness Maximiser
+	Loudness Normalization	Loudness Normalisation
+	Manage Colors	Manage Colours
+	Manage Colors…	Manage Colours…
+	Marker Color:	Marker Colour:
+	Maximize Frame	Maximise Frame
+	Maximize or Restore Active Frame	Maximise or Restore Active Frame
+	Maximize or Restore Frame Under Cursor	Maximise or Restore Frame Under Cursor
+	Minimize All Tracks	Minimise All Tracks
+	Name Color	Name Colour
+	Neon Color	Neon Colour
+	New Color Matte	New Colour Matte
+	No saved colors	No saved colours
+	Normalize All Peaks to:	Normalise All Peaks to:
+	Normalize Max Peak to:	Normalise Max Peak to:
+	Normalize Mix Track	Normalise Mix Track
+	Normalize Mix Track to	Normalise Mix Track to
+	Normalize Mix Track to:	Normalise Mix Track to:
+	Normalize Mix Track…	Normalise Mix Track…
+	Outline Color	Outline Colour
+	Output color space: scene-linear Rec. 709	Output colour space: scene-linear Rec. 709
+	Outside Color	Outside Colour
+	Parametric Equalizer	Parametric Equaliser
+	Phosphor Color	Phosphor Colour
+	Photocopy Color	Photocopy Colour
+	Pick center color	Pick centre colour
+	Point 1 Color	Point 1 Colour
+	Point 2 Color	Point 2 Colour
+	Point 3 Color	Point 3 Colour
+	Point 4 Color	Point 4 Colour
+	Point 5 Color	Point 5 Colour
+	Point 6 Color	Point 6 Colour
+	Point 7 Color	Point 7 Colour
+	Point 8 Color	Point 8 Colour
+	Pointer Color	Pointer Colour
+	Posterize	Posterise
+	Posterize Time	Posterise Time
+	Project Colors	Project Colours
+	Quantizer	Quantiser
+	Quantizer (QP)	Quantiser (QP)
+	Randomize Colors	Randomise Colours
+	Ray Color	Ray Colour
+	Recognize when different speakers are talking	Recognise when different speakers are talking
+	Reflection Center	Reflection Centre
+	Relink canceled; Script marks were preserved.	Relink cancelled; Script marks were preserved.
+	Remove Custom Color	Remove Custom Colour
+	Remove from Favorites	Remove from Favourites
+	Remove from favorites	Remove from favourites
+	Remove saved color	Remove saved colour
+	Replace Color	Replace Colour
+	Revert to the preset's colors and names	Revert to the preset's colours and names
+	Roughen Color	Roughen Colour
+	Rule Color	Rule Colour
+	Rusty Color	Rusty Colour
+	Sampled color {color}	Sampled colour {color}
+	Save color	Save colour
+	Sequence Color Management	Sequence Colour Management
+	Set selected candle rows to the current color; right-click for palette	Set selected candle rows to the current colour; right-click for palette
+	Shadow Color	Shadow Colour
+	Sharp Colors	Sharp Colours
+	Shift Center To	Shift Centre To
+	Show All Marker Colors	Show All Marker Colours
+	Show row colors	Show row colours
+	Show the Program picture to sample a color.	Show the Program picture to sample a colour.
+	Slab Color	Slab Colour
+	Solarize	Solarise
+	Solid Colors	Solid Colours
+	Speaker Labeling	Speaker Labelling
+	Spherize	Spherise
+	Stabilization	Stabilisation
+	Stabilize	Stabilise
+	Stabilize Only	Stabilise Only
+	Stabilize, Crop	Stabilise, Crop
+	Stabilize, Crop, Auto-scale	Stabilise, Crop, Auto-scale
+	Stabilize, Synthesize Edges	Stabilise, Synthesise Edges
+	Stabilizing	Stabilising
+	Start Color	Start Colour
+	Straight Color	Straight Colour
+	Strobe Color	Strobe Colour
+	Stroke 2 Color	Stroke 2 Colour
+	Stroke Color	Stroke Colour
+	Stylize	Stylise
+	Synchronize Clips	Synchronise Clips
+	Synchronize Point	Synchronise Point
+	Synchronized {n} clip group(s)	Synchronised {n} clip group(s)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Synchronised {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.
+	Synchronize…	Synchronise…
+	Synthesizing speech	Synthesising speech
+	Synthesizing…	Synthesising…
+	System color picker unavailable: {error}	System colour picker unavailable: {error}
+	Tag Color	Tag Colour
+	Target Color	Target Colour
+	Text Color	Text Colour
+	The project changed. Reopen the Color Matte form to continue.	The project changed. Reopen the Colour Matte form to continue.
+	Three-Way Color Corrector	Three-Way Colour Corrector
+	Tint Color	Tint Colour
+	Title Color	Title Colour
+	Title – Centered	Title – Centred
+	Toggle Color Grading Section	Toggle Colour Grading Section
+	Top Center	Top Centre
+	Track Color	Track Colour
+	Twirl Center	Twirl Centre
+	Use Color Noise	Use Colour Noise
+	Use End Color	Use End Colour
+	Use Glow Color	Use Glow Colour
+	Use Tint Color	Use Tint Colour
+	VR Color Gradients	VR Colour Gradients
+	Vertical Decentering	Vertical Decentring
+	Warp Stabilizer	Warp Stabiliser
+	Wide gamut color (composite in BT.2020)	Wide gamut colour (composite in BT.2020)
+	Working Color Space	Working Colour Space
+	Working Color Space:	Working Colour Space:
+	{n} Color	{n} Colour
+# These feature names are explicitly checked across all catalogues and share the source spelling.
+	Read Video Scopes	Read Video Scopes
+	Video Scopes	Video Scopes
+	Ultra Key	Ultra Key
+	Morph Cut	Morph Cut
+	Enable External Video Output	Enable External Video Output

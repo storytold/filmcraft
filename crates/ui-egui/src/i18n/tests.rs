@@ -66,7 +66,11 @@ fn feature_labels_do_not_repeat_another_label() {
     for (code, lang) in translated() {
         for feature in ["Color Grading", "Video Scopes"] {
             let shown = I18N.t(lang, feature);
-            assert_ne!(shown, feature, "{code}: {feature} is translated");
+            if code == "en-gb" && feature == "Video Scopes" {
+                assert_eq!(shown, feature, "both English variants share this label");
+            } else {
+                assert_ne!(shown, feature, "{code}: {feature} is translated");
+            }
             for (_, source, translation) in raw_rows(catalog_text(code)) {
                 if source == feature {
                     continue;
@@ -783,10 +787,30 @@ fn language_commands_switch_and_persist_without_a_document() {
 /// own (Bosnian, Brazilian Portuguese and Simplified Chinese included), and an explicit choice
 /// ignores the tags.
 #[test]
+fn british_english_switches_and_keeps_english_lookup_keys() {
+    let _english = English::hold();
+    let ctx = with_build_fonts();
+    let mut app = App::new(english_session(), &ctx);
+    switch(&mut app, &ctx, "app.language.britishEnglish");
+    assert_menu_checked(&app, "app.language.britishEnglish");
+    assert_eq!(app.session.prefs.general.interface_language, "en-gb");
+    assert_eq!(bcp47(lang()), "en-GB");
+    assert_eq!(t("Color Grading"), "Colour Grading");
+    assert_eq!(t("Color Correction"), "Colour Correction");
+    assert_eq!(t("Selection Tool"), "Selection Tool");
+    assert!(matches_query("Color Grading", "colour"));
+    assert!(matches_query("Color Grading", "color"));
+    assert_restart_keeps(&app, "en-gb");
+    switch(&mut app, &ctx, "app.language.english");
+    assert_eq!(t("Color Grading"), "Color Grading");
+}
+
+#[test]
 fn system_language_preference_uses_the_host_languages() {
     let tags = |list: &[&str]| list.iter().map(|t| (*t).to_string()).collect::<Vec<_>>();
     let host_tag = |code: &str| match code {
         "en" => "en-US",
+        "en-gb" => "en_GB.UTF-8",
         "id" => "id_ID.UTF-8",
         "bs" => "bs-BA",
         "cs" => "cs-CZ",

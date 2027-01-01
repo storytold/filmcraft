@@ -10,7 +10,7 @@ Portuguese (Brazil), Russian, Simplified Chinese.
 
 Edit ▸ Language (also Settings ▸ General, `general.interfaceLanguage`) switches the interface and
 persists across restarts; System Language (the default) follows the OS's or browser's preferred
-languages and falls back to English. Commands `app.language.<english|japanese|spanish|portuguese|ukrainian|chinese|german|russian|french|indonesian|italian|korean|czech|polish|swedish|turkish|bosnian|traditionalChinese>`
+languages and falls back to English. Commands `app.language.<english|britishEnglish|japanese|spanish|portuguese|ukrainian|chinese|german|russian|french|indonesian|italian|korean|czech|polish|swedish|turkish|bosnian|traditionalChinese>`
 are reachable over the control channel. One catalog per language,
 `crates/ui-egui/src/i18n/<code>.tsv` (format in the header of `es.tsv`); UI code wraps strings in
 `tl!("…")` / `tlf!("…{name}", name)`, and registry names (effects and their parameters, settings,
@@ -49,6 +49,7 @@ whole interface, one PR) at ~4–8 h per language for the catalog plus tests.
 | Language | Code | UI strings | Dialogs / tooltips / help | Script support | Native review | Status | To `full` |
 |---|---|---|---|---|---|---|---|
 | English | en | 3,593 (100%, source) | yes; no help docs in-app | Latin | n/a | **full** | — |
+| English (UK) | en-gb | Spelling variants such as Colour Grading and Centre, with source English for shared wording | as English | Latin | pending | partial | review additional spellings |
 | Simplified Chinese | zh-cn | 3,485 (99.6%) | dialogs, Settings, effects, shortcuts, status; engine errors English | CJK font fallback; system IME via winit | not recorded | partial | 6–10 h + review |
 | Spanish | es | 3,592 (the reference catalog) | as above | Latin | not recorded | partial | 4–8 h + review |
 | Hindi | hi | 3,784 (every key of the other catalogs; shared with craft-i18n `locales/hi/`) | as Spanish | Devanagari: craft-fonts or an installed system face (Nirmala UI, Noto Sans Devanagari…); refused without one; System Language picks it for `hi` tags | not yet line by line; welcome | partial | native review |
