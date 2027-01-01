@@ -26,6 +26,13 @@ pub trait ByteReader: Send + Sync {
     fn modified(&self) -> Option<std::time::SystemTime> {
         None
     }
+    /// A number naming the bytes this reader reads: two readers that give the same number read
+    /// the same bytes, so work done on one (a scan left part way by a deferred read) holds for
+    /// the other. A replaced file gets another number. None when the host can't tell; work is
+    /// then not carried from one reader to another.
+    fn source_id(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub type SharedReader = Arc<dyn ByteReader>;
