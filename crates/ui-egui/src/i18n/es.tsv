@@ -4129,3 +4129,5 @@
 	Out tangent handle	Tirador de tangente saliente
 	{n} keyframe(s) copied	{n} fotograma(s) clave copiado(s)
 	{n} keyframe(s) pasted	{n} fotograma(s) clave pegado(s)
+	Delete keys	Eliminar fotogramas clave
+	{n} keyframe(s) deleted	{n} fotograma(s) clave eliminado(s)

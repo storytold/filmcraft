@@ -1767,6 +1767,72 @@ pub fn paste_keys(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Valu
     Ok(json!({"pasted": pasted}))
 }
 
+/// Move several keyframes on a layer in one edit. Each entry has a property `uid`, a source
+/// `fromTicks` and destination `toTicks`; every source key must exist.
+pub fn move_keys(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let moves = params.get("moves").and_then(Value::as_array).ok_or_else(|| "missing `moves` array".to_string())?;
+    if moves.is_empty() {
+        return Err("`moves` must contain at least one keyframe".into());
+    }
+    let mut groups: std::collections::BTreeMap<u64, Vec<(i64, i64)>> = std::collections::BTreeMap::new();
+    for entry in moves {
+        let uid = entry.get("uid").and_then(Value::as_u64).ok_or_else(|| "each move needs property `uid`".to_string())?;
+        let from = entry.get("fromTicks").and_then(Value::as_i64).ok_or_else(|| format!("move on property {uid} needs `fromTicks`"))?;
+        let to = entry.get("toTicks").and_then(Value::as_i64).ok_or_else(|| format!("move on property {uid} needs `toTicks`"))?;
+        if from < 0 || to < 0 {
+            return Err("keyframe times must not be negative".into());
+        }
+        groups.entry(uid).or_default().push((from, to));
+    }
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let mut moved = 0usize;
+    for (uid, list) in groups {
+        let prop = layer.props.find_mut(uid).ok_or_else(|| format!("no property uid {uid} on layer {layer_id}"))?;
+        let mut keys = Vec::with_capacity(list.len());
+        for (from, to) in list {
+            let position = prop.keys.iter().position(|key| key.time.0 == from).ok_or_else(|| format!("no key at tick {from} on property {uid}"))?;
+            let mut key = prop.keys.remove(position);
+            key.time = Tick(to);
+            keys.push(key);
+            moved += 1;
+        }
+        for key in keys {
+            effectcraft_keyframe::set_key(&mut prop.keys, key);
+        }
+    }
+    *doc = store_doc(&project)?;
+    Ok(json!({"moved": moved}))
+}
+
+/// Remove several keyframes on a layer in one edit (`keys`: `[{uid, timeTicks}]`).
+pub fn remove_keys(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let entries = params.get("keys").and_then(Value::as_array).ok_or_else(|| "missing `keys` array".to_string())?;
+    if entries.is_empty() {
+        return Err("`keys` must contain at least one keyframe".into());
+    }
+    let mut groups: std::collections::BTreeMap<u64, Vec<i64>> = std::collections::BTreeMap::new();
+    for entry in entries {
+        let uid = entry.get("uid").and_then(Value::as_u64).ok_or_else(|| "each removed key needs property `uid`".to_string())?;
+        let time = entry.get("timeTicks").and_then(Value::as_i64).ok_or_else(|| format!("removed key on property {uid} needs `timeTicks`"))?;
+        groups.entry(uid).or_default().push(time);
+    }
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let mut removed = 0usize;
+    for (uid, times) in groups {
+        let Some(prop) = layer.props.find_mut(uid) else { continue };
+        let before = prop.keys.len();
+        prop.keys.retain(|key| !times.contains(&key.time.0));
+        removed += before - prop.keys.len();
+    }
+    if removed == 0 {
+        return Err("no keyframe matched the selection".into());
+    }
+    *doc = store_doc(&project)?;
+    Ok(json!({"removed": removed}))
+}
+
 fn prop_keys_count(project: &Project, layer_id: u64, target: &str) -> usize {
     project.comp(COMP_ITEM).and_then(|c| c.layer(LayerId(layer_id))).and_then(|l| l.props.prop(target)).map(|p| p.keys.len()).unwrap_or(0)
 }
@@ -3200,5 +3266,47 @@ mod tests {
         assert!(paste_keys(&mut doc, solid, &json!({"keys": [{"path": "transform/opacity", "time": 0}]})).is_err(), "missing values are refused");
         assert!(paste_keys(&mut doc, solid, &json!({"keys": [{"path": "nope", "time": 0, "value": 5.0}]})).is_err());
         assert!(paste_keys(&mut doc, solid, &json!({"keys": []})).is_err());
+    }
+
+    #[test]
+    fn moved_and_removed_keyframes_apply_as_batches() {
+        let mut doc = default_document(64, 36, rate(), Tick::from_seconds_f64(2.0)).unwrap();
+        let solid = add_layer(&mut doc, "solid", &json!({"color": [1.0, 0.0, 0.0, 1.0], "size": 1.0})).unwrap()["id"].as_u64().unwrap();
+        let opacity_uid = properties(&doc, solid).unwrap().into_iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+        paste_keys(
+            &mut doc,
+            solid,
+            &json!({"keys": [
+                {"path": "transform/opacity", "time": 0, "value": 100.0},
+                {"path": "transform/opacity", "time": 508_032_000_000i64, "value": 0.0},
+            ]}),
+        )
+        .unwrap();
+        let moved = move_keys(
+            &mut doc,
+            solid,
+            &json!({"moves": [
+                {"uid": opacity_uid, "fromTicks": 0, "toTicks": 127_008_000_000i64},
+                {"uid": opacity_uid, "fromTicks": 508_032_000_000i64, "toTicks": 635_040_000_000i64},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(moved["moved"], json!(2));
+        let props = properties(&doc, solid).unwrap();
+        let times: Vec<i64> = props.iter().find(|p| p["uid"] == json!(opacity_uid)).unwrap()["keyframes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| key["time"].as_i64().unwrap())
+            .collect();
+        assert_eq!(times, vec![127_008_000_000, 635_040_000_000]);
+        let removed = remove_keys(&mut doc, solid, &json!({"keys": [{"uid": opacity_uid, "timeTicks": 127_008_000_000i64}]})).unwrap();
+        assert_eq!(removed["removed"], json!(1));
+        assert_eq!(properties(&doc, solid).unwrap().iter().find(|p| p["uid"] == json!(opacity_uid)).unwrap()["keyframes"].as_array().map(Vec::len), Some(1));
+        assert!(
+            move_keys(&mut doc, solid, &json!({"moves": [{"uid": opacity_uid, "fromTicks": 0, "toTicks": 1}]})).is_err(),
+            "missing source keys are refused"
+        );
+        assert!(remove_keys(&mut doc, solid, &json!({"keys": [{"uid": opacity_uid, "timeTicks": 0}]})).is_err(), "no matching keys is an error");
     }
 }

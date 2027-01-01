@@ -4130,3 +4130,5 @@
 	Out tangent handle	Poignée de tangente sortante
 	{n} keyframe(s) copied	{n} image(s) clé copiée(s)
 	{n} keyframe(s) pasted	{n} image(s) clé collée(s)
+	Delete keys	Supprimer les images clés
+	{n} keyframe(s) deleted	{n} image(s) clé supprimée(s)

@@ -819,6 +819,68 @@ fn graph_editor_drags_easing_handles_selects_keys_and_copies_them() {
 }
 
 #[test]
+fn graph_editor_marquee_moves_and_deletes_selected_keys() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+    d.exec("compositing.prop.set", json!({"layer": layer, "uid": uid, "value": 100.0}));
+    d.exec("compositing.key.add", json!({"layer": layer, "uid": uid, "time": 0.0, "value": 100.0}));
+    d.exec("compositing.key.add", json!({"layer": layer, "uid": uid, "time": 0.5, "value": 0.0}));
+    d.frames(4);
+    let graph = d.element("compositing.graph").expect("graph rect");
+    let (gx, gy, gw, gh) = (f64::from(graph[0]), f64::from(graph[1]), f64::from(graph[2]), f64::from(graph[3]));
+    d.ok("ui.drag", json!({"from": {"x": gx + 4.0, "y": gy + gh - 4.0}, "to": {"x": gx + gw - 24.0, "y": gy + 4.0}, "steps": 8}));
+    d.frames(3);
+    let before = d.exec("compositing.properties", json!({"layer": layer}));
+    let before_times: Vec<i64> = before["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["time"].as_i64().unwrap())
+        .collect();
+    let key0 = before_times[0];
+    let key_id = format!("compositing.graph.key.{uid}.{key0}");
+    let key_rect = d.element(&key_id).expect("graph key rect");
+    let (kx, ky) = (f64::from(key_rect[0]) + f64::from(key_rect[2]) / 2.0, f64::from(key_rect[1]) + f64::from(key_rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": kx, "y": ky}, "to": {"x": kx + 36.0, "y": ky}, "steps": 6}));
+    d.frames(4);
+    let moved = d.exec("compositing.properties", json!({"layer": layer}));
+    let times: Vec<i64> = moved["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["time"].as_i64().unwrap())
+        .collect();
+    assert_eq!(times.len(), 2, "both selected keys remain after moving: {times:?}");
+    assert!(
+        times[0] > before_times[0] && times[1] > before_times[1],
+        "the marquee selection moved together: {times:?} before {before_times:?} status {}",
+        d.app().ui.status
+    );
+    assert_eq!(times[1] - times[0], before_times[1] - before_times[0], "the keys kept their spacing: {times:?}");
+    d.click("compositing.key.delete");
+    d.frames(4);
+    let deleted = d.exec("compositing.properties", json!({"layer": layer}));
+    let remaining = deleted["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"].as_array().unwrap().len();
+    assert_eq!(remaining, 0, "the selected keys were deleted together");
+}
+
+#[test]
 fn compositing_mask_tracking_controls_run_over_the_clip() {
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();

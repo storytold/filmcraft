@@ -521,6 +521,16 @@ fn mask_remove_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     edit_doc(s, "Remove Compositing Mask", p, |doc| filmcraft_compositing::remove_mask(doc, layer, uid).map(|_| json!({"removed": uid})))
 }
 
+fn key_move_many_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Move Compositing Keyframes", p, |doc| filmcraft_compositing::move_keys(doc, layer, p))
+}
+
+fn key_remove_many_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Remove Compositing Keyframes", p, |doc| filmcraft_compositing::remove_keys(doc, layer, p))
+}
+
 fn key_interp_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = layer_id(p)?;
     edit_doc(s, "Set Compositing Keyframe Interpolation", p, |doc| filmcraft_compositing::set_key_interpolation(doc, layer, p))
@@ -3038,6 +3048,22 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec(
+            "compositing.key.moveMany",
+            "Move Compositing Keyframes",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"moves":[{"uid":n,"fromTicks":i64,"toTicks":i64}]}"#,
+            always,
+            key_move_many_cmd,
+            true,
+        ),
+        spec(
+            "compositing.key.removeMany",
+            "Remove Compositing Keyframes",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"keys":[{"uid":n,"timeTicks":i64}]}"#,
+            always,
+            key_remove_many_cmd,
+            true,
+        ),
+        spec(
             "compositing.key.interp",
             "Set Compositing Keyframe Interpolation",
             r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"path":str?,"uid":n?,"time":f,"side":"both"|"in"|"out"?,"interpolation":"linear"|"hold"|"bezier"|"ease"}"#,
@@ -4588,6 +4614,61 @@ mod tests {
         assert!(media.info.audio_streams.is_empty());
         s.execute("edit.undo", json!({})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compositing_keys_move_and_delete_as_batches() {
+        let mut s = Session::default();
+        let created = s
+            .execute("composition.create", json!({"name": "Batch Keys", "width": 64, "height": 36, "durationSeconds": 2.0, "fps": 24, "background": "#0000FF"}))
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let solid =
+            s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+        let half = TICKS_PER_SECOND / 2;
+        for (seconds, value) in [(0.0, 100.0), (0.5, 50.0), (1.0, 0.0)] {
+            s.execute("compositing.key.add", json!({"composition": comp.0, "layer": solid, "uid": uid, "time": seconds, "value": value})).unwrap();
+        }
+        let before = s.history.undo.len();
+        let moved = s
+            .execute(
+                "compositing.key.moveMany",
+                json!({"composition": comp.0, "layer": solid, "moves": [
+                    {"uid": uid, "fromTicks": 0, "toTicks": TICKS_PER_SECOND / 4},
+                    {"uid": uid, "fromTicks": half, "toTicks": TICKS_PER_SECOND * 3 / 4},
+                ]}),
+            )
+            .unwrap();
+        assert_eq!((moved["moved"].as_u64(), s.history.undo.len()), (Some(2), before + 1), "one undo step for the batch move");
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let times: Vec<i64> = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| key["time"].as_i64().unwrap())
+            .collect();
+        assert_eq!(times, vec![TICKS_PER_SECOND / 4, TICKS_PER_SECOND * 3 / 4, TICKS_PER_SECOND]);
+        let removed = s
+            .execute(
+                "compositing.key.removeMany",
+                json!({"composition": comp.0, "layer": solid, "keys": [
+                    {"uid": uid, "timeTicks": TICKS_PER_SECOND / 4},
+                    {"uid": uid, "timeTicks": TICKS_PER_SECOND},
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(removed["removed"], json!(2));
+        assert_eq!(s.history.undo.len(), before + 2, "one undo step for the batch delete");
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let remaining = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"].as_array().unwrap().len();
+        assert_eq!(remaining, 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        assert_eq!(props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"].as_array().unwrap().len(), 3);
     }
 
     #[test]

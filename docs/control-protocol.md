@@ -202,7 +202,9 @@ sets/clears a validated expression on numeric properties: `value`, `time`, `laye
 `exposed("Control")`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
 round sign exp ln min max pow atan2 clamp lerp mix vec vec2 vec3 vec4 point length dot distance
 normalize rgb rgba hsv`), `compositing.key.paste {layer, keys:[{path?|uid?, time, value,
-inInterp?, outInterp?, inEase?, outEase?}]}`,
+inInterp?, outInterp?, inEase?, outEase?}]}`, `compositing.key.moveMany {layer,
+moves:[{uid, fromTicks, toTicks}]}` and `compositing.key.removeMany {layer, keys:[{uid,
+timeTicks}]}` (batch edits in one undo step),
 `compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`),
 `compositing.layer.transform {x?, y?, scaleX?,
 scaleY?, rotation?, opacity?}` and `compositing.layer.box {time?}`. `clip` defaults to the

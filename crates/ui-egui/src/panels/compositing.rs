@@ -252,6 +252,23 @@ struct GraphHandleDrag {
 }
 
 #[derive(Clone)]
+struct GraphKeyDrag {
+    target_id: u64,
+    start_x: f32,
+    delta_ticks: i64,
+    duration: i64,
+    moves: Vec<(u64, i64)>,
+}
+
+#[derive(Clone)]
+struct GraphMarquee {
+    target_id: u64,
+    start: [f32; 2],
+    current: [f32; 2],
+    additive: bool,
+}
+
+#[derive(Clone)]
 struct MaskFeatherDrag {
     target_id: u64,
     layer: u64,
@@ -334,6 +351,8 @@ struct PanelState {
     selected_keys: Vec<(u64, i64)>,
     key_clipboard: Option<Vec<KeyClipboardEntry>>,
     graph_drag: Option<GraphHandleDrag>,
+    graph_key_drag: Option<GraphKeyDrag>,
+    graph_marquee: Option<GraphMarquee>,
     key_dimension: usize,
     view_preset: ViewPreset,
     view_camera: Option<u64>,
@@ -388,6 +407,8 @@ impl Default for PanelState {
             selected_keys: Vec::new(),
             key_clipboard: None,
             graph_drag: None,
+            graph_key_drag: None,
+            graph_marquee: None,
             key_dimension: 0,
             view_preset: ViewPreset::ActiveCamera,
             view_camera: None,
@@ -3732,6 +3753,49 @@ struct GraphCtx<'a> {
     props: &'a [Value],
 }
 
+fn delete_keys_action(app: &mut FilmcraftApp, target: &Value, layer: u64, props: &[Value]) -> bool {
+    let selected = STATE.with(|s| {
+        let st = s.borrow();
+        if st.selected_keys.is_empty() { st.selected_key.into_iter().collect::<Vec<_>>() } else { st.selected_keys.clone() }
+    });
+    if selected.is_empty() {
+        return false;
+    }
+    let mut keys = Vec::new();
+    for prop in props {
+        let uid = prop["uid"].as_u64().unwrap_or(0);
+        for key in prop["keyframes"].as_array().cloned().unwrap_or_default() {
+            let time = key["time"].as_i64().unwrap_or(0);
+            if selected.contains(&(uid, time)) {
+                keys.push(json!({"uid": uid, "timeTicks": time}));
+            }
+        }
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    let count = keys.len();
+    if run(app, "compositing.key.removeMany", target_with(target, json!({"layer": layer, "keys": keys}))).is_some() {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.selected_key = None;
+            st.selected_keys.clear();
+        });
+        app.ui.status = tlf!("{n} keyframe(s) deleted", n = count).to_string();
+        true
+    } else {
+        false
+    }
+}
+
+fn move_selected_keys_action(app: &mut FilmcraftApp, target: &Value, layer: u64, moves: &[(u64, i64, i64)]) -> bool {
+    let entries: Vec<Value> = moves.iter().map(|(uid, from, to)| json!({"uid": uid, "fromTicks": from, "toTicks": to})).collect();
+    if entries.is_empty() {
+        return false;
+    }
+    run(app, "compositing.key.moveMany", target_with(target, json!({"layer": layer, "moves": entries}))).is_some()
+}
+
 fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
     let GraphCtx { target, clip_id, local_ticks, duration, layer, props } = ctx;
     let active_uid = STATE.with(|s| {
@@ -3761,6 +3825,9 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
         }
         if Button::new(tl!("Paste keys")).variant(craft::theme::Variant::GHOST).automation_key("compositing.key.paste").show(ui).clicked() {
             paste_keys_action(app, target, layer, local_ticks, duration);
+        }
+        if Button::new(tl!("Delete keys")).variant(craft::theme::Variant::GHOST).automation_key("compositing.key.delete").show(ui).clicked() {
+            delete_keys_action(app, target, layer, props);
         }
     });
     let keys = prop["keyframes"].as_array().cloned().unwrap_or_default();
@@ -3841,19 +3908,60 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
             painter.add(egui::Shape::line(vec![p0, corner, p3], egui::Stroke::new(1.6, accent)));
         }
     }
+    let key_drag = STATE.with(|s| s.borrow().graph_key_drag.clone()).filter(|drag| drag.target_id == clip_id);
     for key in &keys {
         let time = key["time"].as_i64().unwrap_or(0);
         let value = graph_key_scalar(key, dim);
-        let point = point_of(time, value);
+        let shown_time = key_drag
+            .as_ref()
+            .and_then(|drag| {
+                drag.moves.iter().any(|(move_uid, from)| *move_uid == uid && *from == time).then_some((time + drag.delta_ticks).clamp(0, duration.max(1)))
+            })
+            .unwrap_or(time);
+        let point = point_of(shown_time, value);
         let selected = key_is_selected(uid, time);
         let radius = if selected { 5.0 } else { 4.0 };
         painter.circle_filled(point, radius, if selected { Color32::WHITE } else { accent });
         painter.circle_stroke(point, radius, egui::Stroke::new(1.0, Color32::BLACK));
-        let key_response =
-            ui.interact(Rect::from_center_size(point, vec2(14.0, 14.0)), ui.make_persistent_id(("compositing.graph.key", clip_id, uid, time)), Sense::click());
+        let key_response = ui.interact(
+            Rect::from_center_size(point, vec2(14.0, 14.0)),
+            ui.make_persistent_id(("compositing.graph.key", clip_id, uid, time)),
+            Sense::click_and_drag(),
+        );
         crate::automation::access_widget(&key_response, &format!("compositing.graph.key.{uid}.{time}"), tl!("Keyframe"));
-        if key_response.clicked() {
+        let dragging = STATE.with(|s| {
+            let st = s.borrow();
+            st.graph_key_drag.is_some() || st.graph_marquee.is_some() || st.graph_drag.is_some()
+        });
+        if key_response.clicked() && !dragging {
             select_key_state(uid, time, key_selection_additive(ui));
+        }
+        if key_response.drag_started() {
+            let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(point);
+            let additive = key_selection_additive(ui);
+            if !key_is_selected(uid, time) {
+                select_key_state(uid, time, additive);
+            }
+            let selected = STATE.with(|s| {
+                let st = s.borrow();
+                if st.selected_keys.is_empty() { st.selected_key.into_iter().collect::<Vec<_>>() } else { st.selected_keys.clone() }
+            });
+            let mut moves = Vec::new();
+            for prop in props {
+                let Some(prop_uid) = prop["uid"].as_u64() else { continue };
+                for key in prop["keyframes"].as_array().cloned().unwrap_or_default() {
+                    let key_time = key["time"].as_i64().unwrap_or(0);
+                    if selected.contains(&(prop_uid, key_time)) {
+                        moves.push((prop_uid, key_time));
+                    }
+                }
+            }
+            if moves.is_empty() {
+                moves.push((uid, time));
+            }
+            STATE.with(|s| {
+                s.borrow_mut().graph_key_drag = Some(GraphKeyDrag { target_id: clip_id, start_x: press.x, delta_ticks: 0, duration, moves });
+            });
         }
     }
     let selected_keys: Vec<(u64, i64)> = STATE.with(|s| {
@@ -3902,6 +4010,12 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
             },
         );
     }
+    let marquee = STATE.with(|s| s.borrow().graph_marquee.clone()).filter(|marquee| marquee.target_id == clip_id);
+    if let Some(marquee) = marquee {
+        let rect = Rect::from_two_pos(pos2(marquee.start[0], marquee.start[1]), pos2(marquee.current[0], marquee.current[1]));
+        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 35));
+        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+    }
     handle_graph_input(
         app,
         ui,
@@ -3915,6 +4029,7 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
             local_ticks,
             duration,
             props,
+            keys: &keys,
             value_min,
             value_max,
             graph: [graph.min.x, graph.min.y, graph.width(), graph.height()],
@@ -3924,6 +4039,7 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
     );
 }
 
+#[derive(Clone, Copy)]
 struct GraphInput<'a> {
     target: &'a Value,
     clip_id: u64,
@@ -3933,6 +4049,7 @@ struct GraphInput<'a> {
     local_ticks: i64,
     duration: i64,
     props: &'a [Value],
+    keys: &'a [Value],
     value_min: f64,
     value_max: f64,
     graph: [f32; 4],
@@ -3940,9 +4057,91 @@ struct GraphInput<'a> {
     handles: &'a [(TangentSide, i64, Value, Value, [f64; 2])],
 }
 
+fn active_graph_key_drag(app: &mut FilmcraftApp, ui: &Ui, input: GraphInput<'_>) -> bool {
+    let GraphInput { target, clip_id, layer, .. } = input;
+    let Some(mut drag) = STATE.with(|s| s.borrow().graph_key_drag.clone()).filter(|drag| drag.target_id == clip_id) else {
+        return false;
+    };
+    let (pointer, down) = ui.input(|i| (i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()), i.pointer.primary_down()));
+    if down && let Some(pointer) = pointer {
+        drag.delta_ticks = (((pointer.x - drag.start_x) / input.inner.width().max(1.0)) * drag.duration.max(1) as f32).round() as i64;
+        STATE.with(|s| s.borrow_mut().graph_key_drag = Some(drag.clone()));
+    }
+    if !down {
+        let done = STATE.with(|s| s.borrow_mut().graph_key_drag.take());
+        if let Some(done) = done
+            && done.delta_ticks != 0
+        {
+            let moves: Vec<(u64, i64, i64)> =
+                done.moves.iter().map(|(uid, from)| (*uid, *from, (*from + done.delta_ticks).clamp(0, done.duration.max(1)))).collect();
+            if move_selected_keys_action(app, target, layer, &moves) {
+                STATE.with(|s| {
+                    let mut st = s.borrow_mut();
+                    for (_, from, to) in &moves {
+                        for key in &mut st.selected_keys {
+                            if key.1 == *from {
+                                key.1 = *to;
+                            }
+                        }
+                        if let Some(selected) = st.selected_key.as_mut()
+                            && selected.1 == *from
+                        {
+                            selected.1 = *to;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    true
+}
+
+fn active_graph_marquee(response: &egui::Response, input: GraphInput<'_>) -> bool {
+    let GraphInput { clip_id, uid, dim, duration, keys, value_min, value_max, inner, .. } = input;
+    let Some(mut marquee) = STATE.with(|s| s.borrow().graph_marquee.clone()).filter(|marquee| marquee.target_id == clip_id) else {
+        return false;
+    };
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        marquee.current = [pointer.x, pointer.y];
+        STATE.with(|s| s.borrow_mut().graph_marquee = Some(marquee.clone()));
+    }
+    if response.drag_stopped() {
+        let done = STATE.with(|s| s.borrow_mut().graph_marquee.take());
+        if let Some(done) = done {
+            let rect = Rect::from_two_pos(pos2(done.start[0], done.start[1]), pos2(done.current[0], done.current[1]));
+            let hits: Vec<(u64, i64)> = keys
+                .iter()
+                .filter_map(|key| {
+                    let time = key["time"].as_i64()?;
+                    let point = point_from_data(key, time, dim, duration, value_min, value_max, inner);
+                    rect.contains(point).then_some((uid, time))
+                })
+                .collect();
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                if done.additive {
+                    for key in hits {
+                        if !st.selected_keys.contains(&key) {
+                            st.selected_keys.push(key);
+                        }
+                    }
+                } else {
+                    st.selected_keys = hits;
+                }
+                st.selected_key = st.selected_keys.last().copied();
+            });
+        }
+    }
+    true
+}
+
 fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response, input: GraphInput<'_>) {
-    let GraphInput { target, clip_id, layer, uid, dim, local_ticks, duration, props, value_min, value_max, graph, inner, handles } = input;
-    let graph_rect = Rect::from_min_size(pos2(graph[0], graph[1]), vec2(graph[2], graph[3]));
+    if active_graph_key_drag(app, ui, input) || active_graph_marquee(response, input) {
+        return;
+    }
+    let GraphInput { target, clip_id, layer, uid, dim, local_ticks, duration, props, keys, value_min, value_max, graph, inner, handles } = input;
     if let Some(drag) = STATE.with(|s| s.borrow().graph_drag.clone()).filter(|drag| drag.target_id == clip_id) {
         if response.dragged()
             && let Some(pointer) = response.interact_pointer_pos()
@@ -3997,13 +4196,14 @@ fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response
     if response.drag_started()
         && let Some(pointer) = response.interact_pointer_pos()
     {
+        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
         let mut best: Option<(usize, f32)> = None;
         for (index, (_, time, key, _, control)) in handles.iter().enumerate() {
             let key_point = point_from_data(key, *time, dim, duration, value_min, value_max, inner);
             let handle_point =
                 point_from_data(&json!({"time": control[0], "value": control[1]}), control[0] as i64, dim, duration, value_min, value_max, inner);
             let _ = key_point;
-            let distance = handle_point.distance(pointer);
+            let distance = handle_point.distance(press);
             if distance <= 13.0 && best.is_none_or(|best| distance < best.1) {
                 best = Some((index, distance));
             }
@@ -4038,11 +4238,55 @@ fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response
             response.request_focus();
             return;
         }
+        let key_hit = keys.iter().find_map(|key| {
+            let time = key["time"].as_i64()?;
+            let point = point_from_data(key, time, dim, duration, value_min, value_max, inner);
+            (point.distance(press) <= 14.0).then_some(time)
+        });
+        if let Some(time) = key_hit {
+            let additive = key_selection_additive(ui);
+            if !key_is_selected(uid, time) {
+                select_key_state(uid, time, additive);
+            } else if additive {
+                select_key_state(uid, time, true);
+            }
+            let selected = STATE.with(|s| {
+                let st = s.borrow();
+                if st.selected_keys.is_empty() { st.selected_key.into_iter().collect::<Vec<_>>() } else { st.selected_keys.clone() }
+            });
+            let mut moves = Vec::new();
+            for prop in props {
+                let Some(prop_uid) = prop["uid"].as_u64() else { continue };
+                for key in prop["keyframes"].as_array().cloned().unwrap_or_default() {
+                    let key_time = key["time"].as_i64().unwrap_or(0);
+                    if selected.contains(&(prop_uid, key_time)) {
+                        moves.push((prop_uid, key_time));
+                    }
+                }
+            }
+            if moves.is_empty() {
+                moves.push((uid, time));
+            }
+            STATE.with(|s| {
+                s.borrow_mut().graph_key_drag = Some(GraphKeyDrag { target_id: clip_id, start_x: press.x, delta_ticks: 0, duration, moves });
+            });
+            response.request_focus();
+            return;
+        }
+        STATE.with(|s| {
+            s.borrow_mut().graph_marquee =
+                Some(GraphMarquee { target_id: clip_id, start: [press.x, press.y], current: [press.x, press.y], additive: key_selection_additive(ui) });
+        });
+        response.request_focus();
     }
     if response.has_focus() {
-        let (copy, paste) = ui.input(|i| {
+        let (copy, paste, delete) = ui.input(|i| {
             let command = i.modifiers.command || i.modifiers.ctrl;
-            (command && i.key_pressed(egui::Key::C), command && i.key_pressed(egui::Key::V))
+            (
+                command && i.key_pressed(egui::Key::C),
+                command && i.key_pressed(egui::Key::V),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+            )
         });
         if copy {
             copy_keys_action(app, props);
@@ -4050,8 +4294,10 @@ fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response
         if paste {
             paste_keys_action(app, target, layer, local_ticks, duration);
         }
+        if delete {
+            delete_keys_action(app, target, layer, props);
+        }
     }
-    let _ = graph_rect;
 }
 
 fn point_from_data(key: &Value, time: i64, dim: usize, duration: i64, value_min: f64, value_max: f64, inner: Rect) -> Pos2 {
