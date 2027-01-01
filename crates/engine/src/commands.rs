@@ -4735,6 +4735,12 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Queries =================
+        query!(
+            "command.previewBatch",
+            "Preview Timeline Edits",
+            r#"{"steps":[{"id":str,"params":object?}],"stopOnError":bool?}"#,
+            crate::batch_preview::preview
+        ),
         query!("command.list", "List Commands", "{}", |s, _| {
             Ok(Value::Array(
                 command_specs()

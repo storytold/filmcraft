@@ -125,6 +125,7 @@ OPTIONS
                                 https://github.com/storytold/filmcraft/blob/main/docs/control-protocol.md)
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
                                 default: the app's data directory)
+  --dry-run                     preview supported timeline edits in `run` as one JSON report without saving
   --keep-going                  `run`: report failing lines and continue; without it a run stops
                                 at the first failure and skips --save / --save-as
   --compact                     one-line JSON output
@@ -410,6 +411,9 @@ async fn cli() {
     register_hardware_decoders();
     register_gpu_frame_renderer();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
+    if a.flag("--dry-run") && (cmd != "run" || a.flag("--save") || a.flag("--save-as")) {
+        usage("--dry-run requires run without --save or --save-as");
+    }
     match cmd {
         "help" | "-h" => out!("{HELP}"),
         "version" => outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION")),
@@ -516,6 +520,16 @@ async fn cli_run(a: &Args) {
         let mut v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
         let id = v["id"].as_str().map(str::to_string).unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
         steps.push((n + 1, id, v.get_mut("params").map(Value::take).unwrap_or(json!({}))));
+    }
+    if a.flag("--dry-run") {
+        let steps: Vec<_> = steps.into_iter().map(|(_, id, params)| json!({"id":id, "params":params})).collect();
+        let params = json!({"steps":steps, "stopOnError":!a.flag("--keep-going")});
+        let report = Backend::open(a).exec("command.previewBatch", params).await.unwrap_or_else(|e| fail(e));
+        outln!("{report}");
+        if report["failed"] != 0 {
+            std::process::exit(1);
+        }
+        return;
     }
     let _lock = project_lock::for_save(a);
     let mut b = Backend::open(a);

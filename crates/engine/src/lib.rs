@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod autosave;
+mod batch_preview;
 pub mod captions;
 pub mod clip_ops;
 pub mod color;
@@ -1134,6 +1135,18 @@ impl Session {
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
+        // becomes an error for the caller (UI, CLI, control channel, MCP) instead of taking the
+        // session and its unsaved project down. The panic hook has logged where it happened.
+        let run = |session: &mut Self| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(session, &params)))
+                .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))))
+        };
+        // This always-enabled query must observe the exact starting state. Polling
+        // completed jobs or updating source history here can commit live changes.
+        if id == "command.previewBatch" {
+            return run(self);
+        }
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
@@ -1187,11 +1200,7 @@ impl Session {
             self.command_origin = Some(id.to_string());
         }
         self.exec_depth += 1;
-        // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
-        // becomes an error for the caller (UI, CLI, control channel, MCP) instead of taking the
-        // session and its unsaved project down. The panic hook has logged where it happened.
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)))
-            .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))));
+        let r = run(self);
         self.exec_depth -= 1;
         if outermost {
             self.command_origin = None;

@@ -24,6 +24,88 @@ fn clip_ids(s: &Session, track: usize) -> Vec<u64> {
 }
 
 #[test]
+fn dry_run_reports_a_ripple_but_preserves_live_state_and_redo() {
+    let mut s = demo_unlocked();
+    let clips = v1(&s);
+    let first = clips[0].0;
+    let next = clips[1].0;
+    s.execute("timeline.select", json!({"clips":[first]})).unwrap();
+    s.execute("markers.add", json!({"name":"redo me"})).unwrap();
+    s.undo().unwrap();
+    let before = s.project.clone();
+    let selection = s.state.selection.clone();
+    let playhead = s.playhead();
+    let saved = (s.is_dirty(), s.history.undo.len(), s.history.redo.len(), s.revision);
+    let report = s
+        .execute(
+            "command.previewBatch",
+            json!({"steps":[
+                {"id":"playhead.set","params":{"seconds":1}},
+                {"id":"edit.rippleDelete","params":{"clips":[first]}},
+                {"id":"markers.add","params":{"name":"temporary"}}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(report["completed"], 3, "{report}");
+    let changes = report["changes"].as_array().unwrap();
+    assert!(changes.iter().any(|r| r["clip"] == first && r["change"] == "removed"));
+    assert!(changes.iter().any(|r| r["marker"].is_number() && r["change"] == "added"));
+    let moved = changes.iter().find(|r| r["clip"] == next).unwrap();
+    assert_eq!(moved["before"]["start"], clips[1].1.0);
+    assert_eq!(moved["after"]["start"], clips[0].1.0);
+    assert_eq!(moved["before"]["sourceIn"], moved["after"]["sourceIn"]);
+    assert!(Arc::ptr_eq(&before, &s.project));
+    assert_eq!(s.state.selection, selection);
+    assert_eq!(s.playhead(), playhead);
+    assert_eq!((s.is_dirty(), s.history.undo.len(), s.history.redo.len(), s.revision), saved);
+    assert!(s.redo().is_some());
+}
+
+#[test]
+fn dry_run_includes_linked_moves_and_transition_edits() {
+    let mut s = demo_unlocked();
+    let q = s.active_sequence().unwrap();
+    let a = &q.video_tracks[0].items[0];
+    let partner = q.audio_tracks[0].items.iter().find(|i| i.link.is_some() && i.link == a.link).unwrap().id.0;
+    let transition = demo_crossing(&s).0;
+    let steps = json!([
+        {"id":"sequence.removeTransition","params":{"transitions":[transition]}},
+        {"id":"timeline.move","params":{"moves":[{"clip":a.id.0,"track":"V1","time":q.duration().0}],"linked":true}}
+    ]);
+    let report = s.execute("command.previewBatch", json!({"steps":steps})).unwrap();
+    assert_eq!(report["completed"], 2, "{report}");
+    let changes = report["changes"].as_array().unwrap();
+    assert!(changes.iter().any(|r| r["clip"] == partner && r["after"]["start"] != r["before"]["start"]));
+    assert!(changes.iter().any(|r| r["transition"] == transition && r["change"] == "removed"));
+}
+
+#[test]
+fn dry_run_preflights_every_step_and_discards_a_failed_preview() {
+    let mut s = demo();
+    let before = s.project.clone();
+    for id in ["file.save", "file.exportMedia", "command.previewBatch", "no.such.command"] {
+        let err = s.execute("command.previewBatch", json!({"steps":[{"id":"markers.add"},{"id":id}]})).unwrap_err();
+        assert!(err.to_string().contains("step 2"), "{err}");
+    }
+    for bad in [json!({}), json!({"steps":[{}]}), json!({"steps":[],"stopOnError":"false"}), json!({"steps":vec![json!({"id":"markers.add"});129]})] {
+        assert!(s.execute("command.previewBatch", bad).is_err());
+    }
+    for stop in [true, false] {
+        let report = s
+            .execute(
+                "command.previewBatch",
+                json!({"steps":[
+            {"id":"markers.add"},{"id":"timeline.trim","params":{"clip":999999999}},{"id":"playhead.set","params":{"seconds":2}}
+        ],"stopOnError":stop}),
+            )
+            .unwrap();
+        assert_eq!(report["completed"], if stop { 1 } else { 2 });
+        assert_eq!(report["failed"], 1);
+        assert!(Arc::ptr_eq(&before, &s.project));
+    }
+}
+
+#[test]
 fn demo_project_is_valid_and_renders() {
     let s = demo();
     assert_eq!(s.project.name, "FilmCraft – Demo Project");

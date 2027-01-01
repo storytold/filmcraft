@@ -1,5 +1,51 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn dry_run_mcp_reports_changes_without_committing_them() {
+    let mut client = Client::start(demo());
+    client.init().await;
+    let steps = json!([{"id":"markers.add","params":{"name":"preview only"}}]);
+    let response = client.call(1, "command_batch", json!({"dry_run": true, "steps": steps})).await;
+    let text = response["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    let report: Value = serde_json::from_str(text).unwrap_or_default();
+    assert_eq!(report["rolledBack"], true, "{response}");
+    assert_eq!(report["completed"], 1);
+    assert_eq!(report["changes"][0]["change"], "added");
+    let live = client.call(2, "sequence_inspect", json!({})).await;
+    assert!(live["result"]["content"][0]["text"].is_string());
+    assert!(!live.to_string().contains("preview only"));
+}
+
+#[tokio::test]
+async fn dry_run_crosses_the_bridge_as_one_request() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let request = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = tokio::io::BufReader::new(reader).lines();
+        loop {
+            let req: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            let line = format!("{}\n", json!({"id":req["id"],"ok":true,"result":{"failed":0,"rolledBack":true}}));
+            writer.write_all(line.as_bytes()).await.unwrap();
+            if req["method"] != "auth" {
+                return req;
+            }
+        }
+    });
+    let server = FilmcraftMcp::bridge(&addr).unwrap();
+    let steps = json!([{"id":"markers.add"},{"id":"playhead.set"}]);
+    let batch = serde_json::from_value(json!({"dry_run":true,"steps":steps,"stop_on_error":false})).unwrap();
+    let result = server.command_batch(Parameters(batch)).await.unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let req = request.await.unwrap();
+    assert_eq!(req["method"], "engine.execute");
+    assert_eq!(req["params"]["command"], "command.previewBatch");
+    assert_eq!(req["params"]["params"]["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(req["params"]["params"]["stopOnError"], false);
+}
+
 #[test]
 fn render_scale_zero_means_no_limit() {
     assert_eq!(render_scale(0, 1920, 1080), 1.0);

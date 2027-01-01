@@ -72,7 +72,7 @@ pub struct RunParams {
     pub params: Option<Value>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct BatchStep {
     /// Command id.
     pub id: String,
@@ -88,6 +88,9 @@ pub struct BatchParams {
     /// Stop at the first failing step (default true).
     #[serde(default)]
     pub stop_on_error: Option<bool>,
+    /// Preview supported timeline edits and return their net changes without committing.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -374,11 +377,20 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Run several commands",
-        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true}. Returns {completed, failed, results: [{ok, result | error}]}; each edit is its own undo step.",
+        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true, dry_run?: false}. Returns {completed, failed, results: [{ok, result | error}]}. Each edit is its own undo step. Use dry_run to preview supported timeline edits in one request and return changes without modifying the project.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn command_batch(&self, Parameters(p): Parameters<BatchParams>) -> Result<CallToolResult, McpError> {
         let stop = p.stop_on_error.unwrap_or(true);
+        if p.dry_run {
+            // One session lock or one bridge request. An older host must fail
+            // closed here, never retry the edits as ordinary commands.
+            return Ok(match self.run("command.previewBatch", json!({"steps":p.steps, "stopOnError":stop})).await {
+                Ok(v) if v["failed"] == 0 => ok_json(&v),
+                Ok(v) => fail(v),
+                Err(e) => fail(e),
+            });
+        }
         let on = match self.on().await {
             Ok(on) => on,
             Err(e) => return Ok(fail(e)),

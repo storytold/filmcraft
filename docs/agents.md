@@ -172,7 +172,7 @@ claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft
 |---|---|---|
 | `command_list` | both | every command: id, label, menu, shortcut, params, enabled now (`filter`, `enabled_only`) |
 | `command_run` | both | run a command `{id, params}`; edits are undoable |
-| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}` |
+| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error, dry_run}` → `{completed, failed, results}` plus `changes` for a preview |
 | `doc_inspect` | both | the project tree and the active sequence in one call (`project_inspect` + `sequence_inspect`) |
 | `render_preview` | both | same as `render_frame` |
 | `project_inspect` | both | bins and items with ids, types, durations; active sequence |
@@ -385,6 +385,33 @@ Notes:
   It returns `{"moved": [ids]}`, every clip that moved.
 - Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
+
+### Preview a batch
+
+Set `dry_run: true` on `command_batch` or run `filmcraft-cli --project cut.fcproj run edits.jsonl --dry-run`.
+The client sends one `command.previewBatch` request, including over a bridge. The engine
+checks the whole list first, then runs it against an isolated copy of the current state.
+The CLI prints one report and refuses `--save` and `--save-as`. Use `stop_on_error: false`
+or `--keep-going` to continue after an edit fails.
+
+```json
+{"dry_run":true,"steps":[{"id":"edit.rippleDelete","params":{"clips":[41]}}]}
+```
+
+The report includes the usual step results, `rolledBack: true` and the net `changes`
+from successful steps. Each row identifies a clip, caption, transition or marker and its
+owner. For each change (`added`, `removed` or `changed`), `before` and `after` give
+start and end ticks, the track id where applicable and source In and Out ticks for clips.
+An absent side is null. One second is 254016000000 ticks. A change to properties alone can
+leave the time ranges equal. The live selection, playhead and undo and redo stacks stay put.
+
+Supported steps are `timeline.select`, `playhead.set`, `timeline.move`, `timeline.trim`,
+`timeline.razor`, `edit.clear`, `edit.rippleDelete`, `sequence.addEdit`,
+`sequence.addEditAllTracks`, `sequence.applyVideoTransition`, `sequence.applyAudioTransition`,
+`sequence.setTransition`, `sequence.removeTransition`, `markers.add`, `markers.edit` and
+`markers.delete`. Unsupported commands, including saves, exports and nested previews,
+reject the whole list. A preview accepts up to 128 steps, 100,000 indexed objects per
+project state and 10,000 reported changes.
 
 ## 2b. Command-line interface
 
