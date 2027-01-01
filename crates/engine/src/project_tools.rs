@@ -280,7 +280,7 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
 }
 
 /// The Sequence menu in Premiere's order (submenu items where their submenu goes).
-const SEQUENCE_MENU: [&str; 34] = [
+const SEQUENCE_MENU: [&str; 35] = [
     "sequence.settings",
     "sequence.renderEffectsInToOut",
     "sequence.renderInToOut",
@@ -296,6 +296,7 @@ const SEQUENCE_MENU: [&str; 34] = [
     "sequence.applyVideoTransition",
     "sequence.applyAudioTransition",
     "trim.applyDefaultTransition",
+    "sequence.rippleDissolve",
     "sequence.lift",
     "sequence.extract",
     "sequence.closeGap",
