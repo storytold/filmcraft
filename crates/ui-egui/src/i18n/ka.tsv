@@ -808,7 +808,7 @@
 	Use file metadata	ფაილის მეტამონაცემების გამოყენება
 	Sequence Color Management	სეკვენციის ფერის მართვა
 	Working Color Space	სამუშაო ფერთა სივრცე
-	Wide gamut color (composite in BT.2020)	ფართო გამის ფერი (კომპოზიტი BT.2020-ში)
+	Wide gamut color (composite in BT.2020)	ფართო დიაპაზონის ფერი (კომპოზიტი BT.2020-ში)
 	Auto tone map media (HDR and log into SDR)	მედიის ავტომატური ტონური ასახვა (HDR და log SDR-ში)
 	Audio Gain	აუდიოს გაძლიერება
 	Set Gain to:	გაძლიერების დაყენება:
@@ -2195,8 +2195,8 @@
 	GB	GB
 	Gamma	გამა
 	Gamma Correction	გამა-კორექცია
-	Gamut Warning	ფერთა გამიდან გასვლის გაფრთხილება
-	Gamut Warning Color	ფერთა გამიდან გასვლის გაფრთხილების ფერი
+	Gamut Warning	ფერთა დიაპაზონიდან გასვლის გაფრთხილება
+	Gamut Warning Color	ფერთა დიაპაზონიდან გასვლის გაფრთხილების ფერი
 	Gap	შუალედი
 	Gap Color	შუალედის ფერი
 	Gaussian Blur	გაუსის გაბუნდოვნება
