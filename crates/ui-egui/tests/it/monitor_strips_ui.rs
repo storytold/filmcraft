@@ -19,6 +19,20 @@ impl Driver {
         d
     }
 
+    /// The shares of `length` that presses at three places along `monitor`'s strip send its playhead to.
+    fn pressed(&mut self, monitor: &str, length: f64) -> [f64; 3] {
+        let shares = [0.1, 0.5, 0.9].map(|fx| {
+            self.ok("ui.click", json!({"id": format!("{monitor}.scrubBar"), "fx": fx}));
+            self.frames(2);
+            let session = &self.harness.state().session;
+            let time = if monitor == "source" { session.state.source_playhead } else { session.playhead() };
+            time.0 as f64 / length
+        });
+        let ui = &self.harness.state().ui;
+        assert_eq!((ui.source.time_zoom, ui.program.time_zoom), (None, None), "the strips stay fitted");
+        shares
+    }
+
     /// Why the next frames end still asking egui to run their pass again.
     fn reruns(&mut self) -> Vec<String> {
         let mut asked = Vec::new();
@@ -62,4 +76,49 @@ fn zoomed_strips_settle_and_keep_their_own_views() {
     assert_eq!(d.reruns(), Vec::<String>::new());
     let ui = &d.harness.state().ui;
     assert_eq!((ui.source.time_zoom, ui.program.time_zoom), (None, None));
+}
+
+/// A fitted strip follows its content: whatever the length of the sequence or of the clip in the Source monitor, and
+/// whatever the width of the window, a press at one place along the strip goes to one share of the length.
+#[test]
+fn fitted_strips_follow_a_new_length() {
+    let mut d = Driver::both_monitors(1600.0);
+    let length = |d: &mut Driver| d.exec("sequence.inspect", json!({}))["duration"].as_f64().expect("the sequence has a length");
+    // the strip leaves some room at both ends, so a press lands near its place along the strip, not on it
+    let same = |shares: [f64; 3], of: [f64; 3], tolerance: f64, what: &str| {
+        assert!(shares.iter().zip(of).all(|(a, b)| (a - b).abs() < tolerance), "{what}: presses went to {shares:?}, not {of:?}");
+    };
+    let before = length(&mut d);
+    let program = d.pressed("program", before);
+    same(program, [0.1, 0.5, 0.9], 0.05, "program");
+
+    // a clip far past the end makes the sequence longer, and undoing it makes it short again
+    d.exec("playhead.set", json!({"time": (before * 2.0) as i64}));
+    d.exec("source.overwrite", json!({}));
+    d.frames(2);
+    let longer = length(&mut d);
+    assert!(longer > before * 2.0, "{before} to {longer}");
+    same(d.pressed("program", longer), program, 0.01, "a longer sequence");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert_eq!(length(&mut d), before);
+    same(d.pressed("program", before), program, 0.01, "the short sequence again");
+
+    // clips of other lengths in the Source monitor, longer and then shorter
+    let project = d.app().session.project.clone();
+    let mut clips: Vec<(i64, u64)> = project.items.values().filter_map(|i| i.as_media().map(|m| (m.duration().0, i.id.0))).filter(|(l, _)| *l > 0).collect();
+    clips.sort_unstable();
+    clips.dedup_by_key(|(l, _)| *l);
+    assert!(clips.len() > 1, "the demo has clips of several lengths: {clips:?}");
+    for (length, clip) in clips.iter().chain(clips.iter().rev()) {
+        d.exec("source.open", json!({"item": clip}));
+        d.frames(2);
+        same(d.pressed("source", *length as f64), program, 0.03, &format!("a source clip of {length} ticks"));
+    }
+
+    // another width, where the same room is a larger share of the strip
+    d.harness.set_size(egui::vec2(1300.0, 980.0));
+    d.frames(3);
+    same(d.pressed("program", before), program, 0.03, "a narrower window");
+    assert_eq!(d.reruns(), Vec::<String>::new());
 }
