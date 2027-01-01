@@ -308,7 +308,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             // Shows the spiral, turned to the next corner: a press from another pattern shows it as it last stood.
             let v = view_mut(app, w);
             if v.center_grid && v.center_grid_pattern == CenterGridPattern::GoldenSpiral {
-                v.spiral_turn = (v.spiral_turn + 1) % 4;
+                v.spiral_turn = (v.spiral_turn % 4 + 1) % 4;
             }
             v.center_grid = true;
             v.center_grid_pattern = CenterGridPattern::GoldenSpiral;
