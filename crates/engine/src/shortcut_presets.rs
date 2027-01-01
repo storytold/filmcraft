@@ -274,6 +274,22 @@ pub const PREMIERE: &[Entry] = &[
 /// Premiere's panel-scoped default keys for the keyboard-only commands (M3.12). FilmCraft Default
 /// uses them as they are, and they are part of the "Premiere Pro Compatible" preset ([`premiere`]).
 pub const PREMIERE_PANEL: &[Entry] = &[
+    // The step keys again in the panels an editor steps from. A focused control that does not act on the
+    // arrows (a transport button, the Timeline's body) leaves an arrow to a command bound in a scope around
+    // it, and to no application-wide one: without these, the focused transport bar took Left and Right as
+    // moves along its buttons.
+    ("playhead.stepBack", "Left", "Timeline"),
+    ("playhead.stepForward", "Right", "Timeline"),
+    ("playhead.stepBack5", "Shift+Left", "Timeline"),
+    ("playhead.stepForward5", "Shift+Right", "Timeline"),
+    ("playhead.stepBack", "Left", "Program"),
+    ("playhead.stepForward", "Right", "Program"),
+    ("playhead.stepBack5", "Shift+Left", "Program"),
+    ("playhead.stepForward5", "Shift+Right", "Program"),
+    ("playhead.stepBack", "Left", "Source"),
+    ("playhead.stepForward", "Right", "Source"),
+    ("playhead.stepBack5", "Shift+Left", "Source"),
+    ("playhead.stepForward5", "Shift+Right", "Source"),
     ("timeline.nudgeLeft", "Cmd+Left", "Timeline"),
     ("timeline.nudgeRight", "Cmd+Right", "Timeline"),
     ("timeline.nudgeLeft5", "Cmd+Shift+Left", "Timeline"),

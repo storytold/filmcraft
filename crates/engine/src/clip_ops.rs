@@ -69,6 +69,7 @@ pub(crate) use common::collect_ids;
 pub use common::{SourceView, source_view};
 pub use edit_menu::is_attribute_effect;
 use edit_menu::{apply_label, consolidate_duplicates, paste_attributes, remove_attributes, remove_unused, select_all_matching, select_label_group};
+pub(crate) use enabled::is_clip_item;
 use enabled::{
     can_label, can_make_subclip, can_paste_attributes, can_replace_from_bin, can_replace_from_source, has_audio_items, has_audio_target, has_clip_items,
     has_extractable, has_media_selection, has_project_items, has_subclip,

@@ -139,6 +139,34 @@ fn still_dropped_on_empty_timeline_creates_a_sequence() {
     let status = d.status();
     assert!(d.app().session.active_sequence().is_some(), "status: {status}");
     assert_eq!(d.clip_counts(), (1, 0), "status: {status}");
+    // The sequence made takes the keys: a step key right after the drop steps it (with nothing focused, as the
+    // drop left it, the runtime took a plain arrow for the window and dropped it).
+    d.frames(2);
+    assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["label"], json!("Timeline"), "the Timeline has the focus");
+    let rate = d.app().session.sequence_rate();
+    d.ok("ui.key", json!({"key": "Right"}));
+    d.frames(3);
+    assert_eq!(d.app().session.playhead(), rate.tick_of(1), "Right steps a frame");
+}
+
+/// A file dropped anywhere else in the window (the Program monitor, the Project panel) imports into the bin; into
+/// a project with no sequence yet it also goes onto a sequence of its own, which takes the keys, as a launch's
+/// clip does. A project with a sequence keeps the import in the bin.
+#[test]
+fn a_file_dropped_elsewhere_in_a_project_with_no_sequence_goes_onto_one() {
+    let mut d = Driver::empty();
+    let at = d.control_rect("panel.Program").center();
+    d.drop_files(at, &[still("drop_still_program_empty.png")]);
+    let status = d.status();
+    assert!(d.app().session.active_sequence().is_some(), "the still is on a sequence of its own: {status}");
+    assert_eq!(d.clip_counts(), (1, 0), "status: {status}");
+    d.frames(2);
+    assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["label"], json!("Timeline"), "the Timeline has the focus");
+    // with a sequence there, a second drop on the Program monitor only imports
+    let items = d.app().session.project.items.len();
+    d.drop_files(at, &[still("drop_still_program_again.png")]);
+    assert_eq!(d.app().session.project.items.len(), items + 1, "imported");
+    assert_eq!(d.clip_counts(), (1, 0), "not placed");
 }
 
 #[test]

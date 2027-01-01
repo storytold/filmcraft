@@ -164,6 +164,14 @@ impl FilmcraftApp {
         self.ui.focused = p;
     }
 
+    /// Gives panel `p` the keys: it is the focused panel, and the next dock pass moves the key focus into its group,
+    /// as a press in its body would (`ui.set {focused}`). A sequence that opens at launch takes them this way, so
+    /// the step keys reach it before anything is clicked, as an opened Source clip takes them (#3669).
+    pub fn focus_panel(&mut self, p: PanelKind) {
+        self.ui.focused = p;
+        self.dock_focus = Some(p);
+    }
+
     /// Reveal in Project: bring the Project panel forward, showing the bin that holds `item` with
     /// the search cleared, so the item is selected and on show.
     pub(crate) fn reveal_in_project(&mut self, item: filmcraft_project::ItemId) {
