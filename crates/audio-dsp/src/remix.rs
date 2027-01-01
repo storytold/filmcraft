@@ -23,10 +23,11 @@
 //! | variations | 0 … 100 | 50 | how far from the evenly spaced positions a joint may move to find a better match: ±(1 + 7·v/100) beats |
 //!
 //! The first piece starts at the beginning of the source and the last ends at its end (intro and
-//! outro are kept). Joints jump an even number of beats when they can, unless the music counts in
-//! three: slow music is often read at double tempo, and an odd jump would cut it half a beat off.
-//! The plan length is always within one beat of the target. Everything is deterministic: the same
-//! audio, target and parameters give the same plan.
+//! outro are kept). Joints jump an even number of beats when they can: slow music is often read at
+//! double tempo, and an odd jump would cut it half a beat off. Music that counts in three, or is
+//! too slow to be read at double tempo, may jump any number. The plan length is always within one
+//! beat of the target. Everything is deterministic: the same audio, target and parameters give the
+//! same plan.
 //!
 //! Positions are in samples of the analysed signal (`i64`).
 
@@ -36,6 +37,8 @@ use crate::fft::Fft;
 pub const CONTEXT: usize = 4;
 /// Longest distance, in beats, looked at to tell whether the music counts in three.
 const LONGEST_REPEAT_LAG: i64 = 10;
+/// Tempo of the slowest music, just under the 40 BPM of the slowest songs.
+const SLOWEST_BPM: f64 = 38.0;
 /// Least `repeat_strength` of music in three.
 const MIN_THREE_STRENGTH: f32 = 0.01;
 /// Shortest piece, in beats (no stutter edits).
@@ -209,6 +212,11 @@ impl Analysis {
     fn counts_in_three(&self) -> bool {
         let three = self.repeat_strength(3);
         three > MIN_THREE_STRENGTH && three > self.repeat_strength(2)
+    }
+
+    /// Whether the music may be half as fast as the beats found, which then lie between its own beats too.
+    fn may_be_double_tempo(&self) -> bool {
+        self.bpm >= 2.0 * SLOWEST_BPM
     }
 
     /// The number of each beat, counting the ones the tracker missed. Counted from beat to beat, so
@@ -605,7 +613,8 @@ pub fn joints_for(segments: f64) -> usize {
 
 /// Plan a remix of the analysed music to `target` samples.
 pub fn plan(a: &Analysis, target: i64, params: Params) -> Result<Plan, RemixError> {
-    if !a.counts_in_three()
+    if a.may_be_double_tempo()
+        && !a.counts_in_three()
         && let Ok(even) = plan_joints(a, target, params, true)
     {
         return Ok(even);
@@ -751,7 +760,8 @@ impl Cutter<'_> {
     /// Whether `joints` more joints can still reach the target from `at`.
     fn can_finish(&self, at: Position, joints: i64) -> bool {
         // how far from the target the last joint may land
-        let tolerance = self.half * 2;
+        // (an even jump can miss it by exactly a beat, and beat places are rounded)
+        let tolerance = if self.even_jumps { (self.a.period * 1.01) as i64 } else { self.half * 2 };
         let rest = self.a.len - at.src;
         if rest < self.min_piece {
             return false;
@@ -1026,7 +1036,7 @@ mod tests {
     /// Beats 100 samples apart that sound alike when `alike` says so for their distance.
     fn analysis_of(beats: Vec<i64>, alike: impl Fn(i64) -> bool) -> Analysis {
         let sim = beats.iter().flat_map(|x| beats.iter().map(|y| if alike((x - y) / 100) { 1.0 } else { 0.4 }).collect::<Vec<f32>>()).collect();
-        Analysis { sample_rate: SR, len: beats[beats.len() - 1] + 100, beats, period: 100.0, bpm: 0.0, sim }
+        Analysis { sample_rate: SR, len: beats[beats.len() - 1] + 100, beats, period: 100.0, bpm: 120.0, sim }
     }
 
     #[test]
@@ -1068,6 +1078,30 @@ mod tests {
         let song = analysis_of(beats, |_| true);
         let p = plan(&song, 1200, Params { segments: 50.0, variations: 0.0 }).unwrap();
         assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
+    }
+
+    #[test]
+    fn an_even_jump_reaches_a_length_halfway_between_two() {
+        // an odd number of samples per beat, so that half a beat is rounded
+        let song = Analysis { period: 101.0, ..analysis_of((0..60).map(|i| i * 101).collect(), |_| true) };
+        for beats in [-19, -7, -3, 3, 7, 19] {
+            for segments in [0.0, 50.0, 100.0] {
+                let p = plan(&song, song.len + beats * 101, Params { segments, variations: 50.0 }).unwrap();
+                assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 202 == 0), "{beats} beats, segments {segments}: {:?}", p.cuts());
+            }
+        }
+    }
+
+    #[test]
+    fn music_too_slow_to_be_read_at_double_tempo_may_jump_an_odd_number_of_beats() {
+        let song = analysis_of((0..60).map(|i| i * 100).collect(), |distance| distance % 2 == 0);
+        let slow = Analysis { bpm: 60.0, ..song.clone() };
+        let one_joint = Params { segments: 0.0, variations: 50.0 };
+        for beats in [-9, -5, 5, 9] {
+            let target = song.len + beats * 100;
+            assert_eq!(plan(&slow, target, one_joint).unwrap().len(), target);
+            assert_eq!((plan(&song, target, one_joint).unwrap().len() - target).abs(), 100);
+        }
     }
 
     #[test]
