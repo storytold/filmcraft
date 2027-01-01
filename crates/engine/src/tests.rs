@@ -1005,6 +1005,29 @@ fn ripple_dissolve_only_trims_the_missing_handles_and_undo_restores_both_tracks(
         let tr = &seq.video_tracks[0].transitions[0];
         assert_eq!(tr.effect.effect, "cross_dissolve");
         assert_eq!((tr.start, tr.end()), (cut - rate.tick_of(6), cut + rate.tick_of(6)));
+        let applied = s.project.clone();
+        s.undo().unwrap();
+        assert_eq!(s.project, before);
+        s.redo().unwrap();
+        assert_eq!(s.project, applied);
+    }
+}
+
+#[test]
+fn ripple_dissolve_follows_the_marker_setting_at_each_trim() {
+    for enabled in [true, false] {
+        let mut s = dissolve_pair(0, 0);
+        let rate = s.sequence_rate();
+        let id = s.state.active_sequence.unwrap();
+        Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().markers.clear();
+        for frame in [50, 55, 64, 66, 80] {
+            s.execute("markers.add", json!({"time":rate.tick_of(frame).0})).unwrap();
+        }
+        s.state.ripple_sequence_markers = enabled;
+        let before = s.project.clone();
+        s.execute("sequence.rippleDissolve", json!({"frames":12})).unwrap();
+        let positions: Vec<_> = s.active_sequence().unwrap().markers.iter().map(|m| rate.frame_at(m.start)).collect();
+        assert_eq!(positions, if enabled { vec![50, 54, 68] } else { vec![50, 55, 64, 66, 80] });
         s.undo().unwrap();
         assert_eq!(s.project, before);
     }
@@ -1012,6 +1035,13 @@ fn ripple_dissolve_only_trims_the_missing_handles_and_undo_restores_both_tracks(
 
 #[test]
 fn ripple_dissolve_rejects_bad_inputs_and_blocked_second_trims_atomically() {
+    let mut empty = Session::default();
+    let original = empty.project.clone();
+    assert!(!empty.is_enabled("sequence.rippleDissolve"));
+    assert!(matches!(empty.execute("sequence.rippleDissolve", json!({})), Err(EngineError::Disabled(..))));
+    assert!(Arc::ptr_eq(&empty.project, &original));
+    assert!(!empty.history.can_undo());
+
     let mut s = dissolve_pair(0, 0);
     let before = s.project.clone();
     for p in [json!({"clip": -1}), json!({"frames": 0}), json!({"frames": 2.5}), json!({"edge": "near"}), json!({"frames": 90})] {

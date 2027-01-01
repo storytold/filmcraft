@@ -91,8 +91,9 @@ to restore it or undo its last adjustment.
 **Sequence ▸ Cross Dissolve with Ripple Trim**. This uses the default video transition
 duration and trims only the missing handles. For example, a 12-frame dissolve with no
 extra footage takes six frames from each side. **The sequence gets shorter.** Aligned
-linked audio follows the trims and later clips on sync-locked tracks ripple. One Undo
-restores both trims and the transition. Use forward, normal-speed clips. Unlock and
+linked audio follows the trims and later clips on sync-locked tracks ripple. With
+**Ripple Sequence Markers** on, later markers follow and markers inside the removed
+spans disappear. One Undo restores the markers, both trims and the transition. Use forward, normal-speed clips. Unlock and
 align linked partners first.
 
 For automation, `sequence.rippleDissolve` takes optional `clip`, `edge` (`in` or `out`)

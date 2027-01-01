@@ -5905,76 +5905,14 @@ fn ripple_dissolve(s: &mut Session, p: &Value) -> Result<Value> {
         let frames = checked_u32_p(p, "frames", "sequence.rippleDissolve")?.filter(|n| *n > 0).ok_or_else(|| invalid("expected a positive frame count"))?;
         args["frames"] = json!(frames);
     }
-    let (track, mut tr) = preview_transition(s, &args, TrackKind::Video)?;
-    let (Some(from), Some(to)) = (tr.from, tr.to) else {
-        return Err(invalid("place the playhead on a cut between two video clips"));
-    };
-    s.edit_sequence("Cross Dissolve with Ripple Trim", |q, ctx, _| {
-        let (_, a) = q.find_item(from).ok_or(edit::EditError::NoItem(from))?;
-        let (_, b) = q.find_item(to).ok_or(edit::EditError::NoItem(to))?;
-        for it in [a, b] {
-            let remapped = it
-                .effects
-                .iter()
-                .filter(|e| e.enabled && e.effect == "time_remap")
-                .filter_map(|e| e.param("speed"))
-                .any(|p| p.is_animated() || p.value.as_f64() != Some(100.0));
-            if it.speed != 1.0 || it.reverse || it.frame_hold.is_some() || remapped {
-                return Err(invalid("ripple dissolve needs two forward, normal-speed clips"));
-            }
+    let (track, tr) = preview_transition(s, &args, TrackKind::Video)?;
+    s.edit_sequence("Cross Dissolve with Ripple Trim", |q, ctx, st| {
+        let r = edit::transitions::ripple_dissolve(q, track, tr, ctx)?;
+        if st.ripple_sequence_markers {
+            crate::sequence_tools::ripple_markers(&mut q.markers, r.cut, -r.trim_out);
+            crate::sequence_tools::ripple_markers(&mut q.markers, r.cut - r.trim_out + r.trim_in, -r.trim_in);
         }
-        let cut = b.start;
-        // The outgoing shot needs its tail after the cut, the incoming shot its
-        // head before it. Use the snapped span, including the odd frame.
-        let tail = tr.end() - cut;
-        let head = cut - tr.start;
-        let trim_out = tail - edit::clamp_trim(q, from, Edge::Out, TrimMode::Ripple, tail, ctx)?;
-        let trim_in = head + edit::clamp_trim(q, to, Edge::In, TrimMode::Ripple, -head, ctx)?;
-        if trim_out < Tick::ZERO || trim_in < Tick::ZERO || a.duration - trim_out < head || b.duration - trim_in < tail {
-            return Err(invalid("not enough footage for the dissolve after trimming, try fewer frames"));
-        }
-        // Include aligned partners even when Linked Selection is off. Cutting
-        // across a split edit or leaving locked sound behind would lose sync.
-        let mut left = vec![from];
-        let mut right = vec![to];
-        if trim_out > Tick::ZERO || trim_in > Tick::ZERO {
-            for t in q.all_tracks() {
-                let follows = t.sync_lock || t.id == track || a.link.is_some_and(|link| t.items.iter().any(|c| c.link == Some(link)));
-                for it in &t.items {
-                    let Some(link) = it.link else { continue };
-                    if a.link == Some(link) && it.id != from {
-                        if t.locked || it.end() != cut {
-                            return Err(invalid("unlock and align the outgoing linked clips first"));
-                        }
-                        left.push(it.id);
-                    }
-                    if b.link == Some(link) && it.id != to {
-                        if t.locked || it.start != cut || (trim_out > Tick::ZERO && !follows) {
-                            return Err(invalid("unlock, sync-lock and align the incoming linked clips first"));
-                        }
-                        right.push(it.id);
-                    }
-                }
-            }
-        }
-        for (group, edge, delta) in [(&left, Edge::Out, -trim_out), (&right, Edge::In, trim_in)] {
-            if delta != Tick::ZERO && edit::ripple_trim_group(q, group, edge, delta, ctx)? != delta {
-                return Err(invalid("the linked clips have too little room to trim"));
-            }
-        }
-        tr.start -= trim_out;
-        let (_, a) = q.find_item(from).ok_or(edit::EditError::NoItem(from))?;
-        let (_, b) = q.find_item(to).ok_or(edit::EditError::NoItem(to))?;
-        if a.end() != b.start
-            || tr.start < a.start
-            || tr.end() > b.end()
-            || edit::clamp_trim(q, from, Edge::Out, TrimMode::Ripple, tail, ctx)? != tail
-            || edit::clamp_trim(q, to, Edge::In, TrimMode::Ripple, -head, ctx)? != -head
-        {
-            return Err(invalid("the trimmed clips cannot supply the full dissolve"));
-        }
-        let id = edit::add_transition(q, track, tr, ctx)?;
-        Ok(json!({"transition": id.0, "trimOut": trim_out.0, "trimIn": trim_in.0}))
+        Ok(json!({"transition": r.id.0, "trimOut": r.trim_out.0, "trimIn": r.trim_in.0}))
     })
 }
 
