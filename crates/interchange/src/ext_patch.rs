@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine as _;
 use filmcraft_project as film;
 use filmcraft_project::{EffectInstance, ItemId, Marker, Project, Sequence, Track, TrackItem, Transition};
+use filmcraft_time::Tick;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -407,10 +408,29 @@ fn sequence_patch(item: &film::ProjectItem, seq: &Sequence) -> Option<Value> {
     tracks.extend(seq.audio_tracks.iter().enumerate().filter_map(|(i, t)| track_patch("audio", i, t)));
     let markers = markers_extras(&seq.markers);
     let has_markers = markers.as_array().is_some_and(|m| !m.is_empty());
-    let has_extra = item.custom_label_color.is_some() || seq.master_volume_db != 0.0 || !seq.master_effects.is_empty() || has_markers || !tracks.is_empty();
+    let composition = seq.composition.as_ref().map(|comp| {
+        let mut value = json!({
+            "duration": comp.duration.0,
+            "background": comp.background,
+            "document": comp.document,
+        });
+        if let Some(linked) = &comp.linked {
+            value["linked"] = to_json(linked);
+        }
+        value
+    });
+    let has_extra = item.custom_label_color.is_some()
+        || seq.master_volume_db != 0.0
+        || !seq.master_effects.is_empty()
+        || has_markers
+        || !tracks.is_empty()
+        || composition.is_some();
     has_extra.then(|| {
         let mut out = serde_json::Map::new();
         out.insert("name".into(), json!(item.name));
+        if let Some(composition) = composition {
+            out.insert("composition".into(), composition);
+        }
         if let Some(color) = item.custom_label_color {
             out.insert("custom_label_color".into(), to_json(&color));
         }
@@ -693,6 +713,26 @@ fn restore_sequence(project: &mut Project, seq_id: ItemId, patch: &Value) {
                 restore_track(track, track_patch);
             }
         }
+    }
+    if let Some(composition) = patch.get("composition")
+        && let (Some(duration), Some(background), Some(document)) = (
+            composition.get("duration").and_then(Value::as_i64).filter(|duration| *duration > 0),
+            composition.get("background").and_then(|value| {
+                let channels = value.as_array()?;
+                if channels.len() != 4 {
+                    return None;
+                }
+                let mut out = [0u8; 4];
+                for (slot, channel) in out.iter_mut().zip(channels) {
+                    *slot = u8::try_from(channel.as_u64()?).ok()?;
+                }
+                Some(out)
+            }),
+            composition.get("document").filter(|document| document.is_object()),
+        )
+    {
+        let linked = composition.get("linked").and_then(from_json::<film::LinkedEffectCraftFile>);
+        seq.composition = Some(Box::new(film::SequenceComposition { document: document.clone(), background, duration: Tick(duration), linked }));
     }
 }
 

@@ -162,12 +162,20 @@ fn filmcraft_extensions_survive_aaf_and_omf_conversions() {
     p.item_mut(s).unwrap().custom_label_color = Some(HexColor([4, 5, 6]));
     p.custom_colors.push(HexColor([10, 11, 12]));
     p.custom_color_names.insert(HexColor([10, 11, 12]), "Palette".into());
+    let document = serde_json::json!({"schema": 1, "composition": "aaf omf document"});
+    p.sequence_mut(s).unwrap().composition = Some(Box::new(filmcraft_project::SequenceComposition {
+        document: document.clone(),
+        background: [1, 2, 3, 255],
+        duration: filmcraft_time::Tick(254_016_000_000),
+        linked: None,
+    }));
 
     let (bytes, report) = export(&p, s, Format::Aaf, &ExportOptions::default()).unwrap();
     assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
     let (imp, report) = import(&bytes, Format::Aaf, None).unwrap();
     assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
     let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(q.composition.as_ref().map(|comp| &comp.document), Some(&document), "AAF composition document");
     assert_eq!(imp.project.custom_colors, vec![HexColor([10, 11, 12])], "AAF palette");
     assert_eq!(imp.project.custom_color_names.get(&HexColor([10, 11, 12])).map(String::as_str), Some("Palette"));
     assert_eq!(imp.project.item(only_seq(&imp)).unwrap().custom_label_color, Some(HexColor([4, 5, 6])), "AAF sequence label");
@@ -187,6 +195,7 @@ fn filmcraft_extensions_survive_aaf_and_omf_conversions() {
     let (imp, report) = import(&bytes, Format::Omf, None).unwrap();
     assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
     let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(q.composition.as_ref().map(|comp| &comp.document), Some(&document), "OMF composition document");
     assert_eq!(imp.project.custom_colors, vec![HexColor([10, 11, 12])], "OMF palette");
     assert_eq!(imp.project.custom_color_names.get(&HexColor([10, 11, 12])).map(String::as_str), Some("Palette"));
     assert_eq!(imp.project.item(only_seq(&imp)).unwrap().custom_label_color, Some(HexColor([4, 5, 6])), "OMF sequence label");
@@ -275,6 +284,13 @@ fn filmcraft_extensions_survive_lossy_interchange_conversions() {
     p.item_mut(s).unwrap().custom_label_color = Some(HexColor([4, 5, 6]));
     p.custom_colors.push(HexColor([10, 11, 12]));
     p.custom_color_names.insert(HexColor([10, 11, 12]), "Palette".into());
+    let document = serde_json::json!({"schema": 1, "composition": "embedded document"});
+    p.sequence_mut(s).unwrap().composition = Some(Box::new(filmcraft_project::SequenceComposition {
+        document: document.clone(),
+        background: [4, 8, 12, 255],
+        duration: filmcraft_time::Tick(254_016_000_000),
+        linked: None,
+    }));
 
     for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Prproj, Format::Edl] {
         let (bytes, report) = export(&p, s, format, &ExportOptions::default()).unwrap();
@@ -287,6 +303,13 @@ fn filmcraft_extensions_survive_lossy_interchange_conversions() {
         let (imp, report) = import(&bytes, format, base_dir).unwrap();
         assert!(!report.to_string().contains("palette"), "{format:?}: {report}");
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let composition = q.composition.as_ref().unwrap_or_else(|| panic!("{format:?}: composition document missing"));
+        assert_eq!(composition.document, document, "{format:?}: composition document");
+        assert_eq!(
+            (composition.background, composition.duration),
+            ([4, 8, 12, 255], filmcraft_time::Tick(254_016_000_000)),
+            "{format:?}: composition settings"
+        );
         assert_eq!(
             (q.video_tracks[0].transitions[0].progress_start, q.video_tracks[0].transitions[0].progress_end),
             (25.0, 75.0),

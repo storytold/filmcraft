@@ -32,8 +32,8 @@ only). "Tested" names the evidence.
 | LUTs `.cube`, `.3dl` | read | yes (1D / 3D / shaper) | — | tetrahedral CPU = WGSL | 95% |
 
 FilmCraft round-trips its own extension fields (transition Start/End progress, Source Text
-character interpolation, effect masks, track mix settings, project palettes, custom labels and
-marker details) through FCP7 XML, FCPXML, EDL and `.prproj` by embedding a bounded base64 JSON
+character interpolation, effect masks, track mix settings, project palettes, custom labels,
+marker details and standalone composition documents with their background and duration) through FCP7 XML, FCPXML, EDL and `.prproj` by embedding a bounded base64 JSON
 snapshot (an XML comment `filmcraft-ext`, `* FILMCRAFT-EXT` comment lines in an EDL, a root
 stream in AAF, or a private property on the OMF composition mob) that other applications ignore;
 OTIO stores those fields natively in `metadata.filmcraft`. AAF and OMF restore those fields where

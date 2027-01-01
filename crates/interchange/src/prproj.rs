@@ -314,7 +314,7 @@ impl<'a> Writer<'a> {
             || !self.project.source_graphics.is_empty()
             || !self.project.compositing.is_empty()
         {
-            self.warn_once("project-extras", "transcripts, narrations, source graphics and compositing documents are not exported to Premiere Pro projects");
+            self.warn_once("project-extras", "transcripts, narrations and source graphics are not exported to Premiere Pro projects");
         }
         let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PremiereData Version=\"3\">\n");
         for object in &self.out {

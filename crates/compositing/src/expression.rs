@@ -8,8 +8,9 @@
 //! is not implemented (no strings, layers, footage, loops or random state).
 
 use effectcraft_keyframe::Value;
-use effectcraft_project::{Layer, Property};
+use effectcraft_project::{ItemId, Layer, Project, Property};
 use effectcraft_render::{EvalCtx, ExprHost};
+use effectcraft_time::Tick;
 
 /// Longest expression text accepted, in characters.
 pub const MAX_EXPRESSION_CHARS: usize = 4096;
@@ -17,22 +18,117 @@ pub const MAX_EXPRESSION_CHARS: usize = 4096;
 /// The expression host installed on every FilmCraft compositing render.
 pub(crate) struct SimpleExpressions;
 
+struct HostResolver<'a, 'b> {
+    ctx: &'a EvalCtx<'b>,
+    layer: &'a Layer,
+}
+
+impl HostResolver<'_, '_> {
+    fn property_value(&self, layer: &Layer, path: &str) -> Result<Vec<f64>, String> {
+        let prop = layer
+            .props
+            .prop(path)
+            .or_else(|| {
+                let uid = path.strip_prefix('@')?.parse::<u64>().ok()?;
+                layer.props.find(uid)
+            })
+            .ok_or_else(|| format!("no property `{path}` on layer `{}`", layer.name))?;
+        let value = prop.value_at(layer.layer_time(self.ctx.time));
+        let components = value.components();
+        if components.is_empty() {
+            return Err(format!("property `{path}` on layer `{}` is not numeric", layer.name));
+        }
+        Ok(components)
+    }
+}
+
+impl References for HostResolver<'_, '_> {
+    fn layer_property(&self, layer_name: &str, path: &str) -> Result<Vec<f64>, String> {
+        let layer = if layer_name.eq_ignore_ascii_case("thisLayer") || layer_name == self.layer.name {
+            self.layer
+        } else {
+            self.ctx.comp.layers.iter().find(|layer| layer.name == layer_name).ok_or_else(|| format!("no layer named `{layer_name}` in this composition"))?
+        };
+        self.property_value(layer, path)
+    }
+
+    fn exposed(&self, name: &str) -> Result<Vec<f64>, String> {
+        let controls = self.ctx.comp.essential.as_ref().ok_or_else(|| "this composition has no exposed controls".to_string())?;
+        let control = controls
+            .flat()
+            .into_iter()
+            .find(|control| control.name == name || control.id.to_string() == name)
+            .ok_or_else(|| format!("no exposed control named `{name}`"))?;
+        let (layer, prop) = effectcraft_project::essential::source_prop(self.ctx.project, self.ctx.comp_id, control)
+            .ok_or_else(|| format!("exposed control `{name}` has no property source"))?;
+        let value = prop.value_at(layer.layer_time(self.ctx.time));
+        let components = value.components();
+        if components.is_empty() {
+            return Err(format!("exposed control `{name}` is not numeric"));
+        }
+        Ok(components)
+    }
+}
+
+trait References {
+    fn layer_property(&self, layer: &str, path: &str) -> Result<Vec<f64>, String>;
+    fn exposed(&self, name: &str) -> Result<Vec<f64>, String>;
+}
+
+#[derive(Clone, Copy)]
+struct CompMetrics {
+    width: f64,
+    height: f64,
+    duration: f64,
+    frame_rate: f64,
+}
+
+impl CompMetrics {
+    fn of(comp: &effectcraft_project::Comp) -> Self {
+        Self {
+            width: f64::from(comp.width),
+            height: f64::from(comp.height),
+            duration: comp.duration.seconds(),
+            frame_rate: comp.frame_rate.num as f64 / comp.frame_rate.den.max(1) as f64,
+        }
+    }
+}
+
 impl ExprHost for SimpleExpressions {
     fn eval(&self, ctx: &EvalCtx, layer: &Layer, prop: &Property, value: &Value) -> Result<Value, String> {
         let text = prop.expr.as_ref().filter(|expr| expr.enabled).map(|expr| expr.text.as_str()).unwrap_or("");
         if text.trim().is_empty() {
             return Ok(value.clone());
         }
-        evaluate_value(text, ctx.time.seconds(), layer.layer_time(ctx.time).seconds(), value)
+        let resolver = HostResolver { ctx, layer };
+        evaluate_value_with(text, ctx.time.seconds(), layer.layer_time(ctx.time).seconds(), Some(CompMetrics::of(ctx.comp)), value, Some(&resolver))
     }
 }
 
-/// Validate an expression against the property's base value at `time_seconds`.
+/// Validate an expression against the property's base value at `time_seconds` (without a project
+/// context: references to other layers, exposed controls and composition metrics are unavailable).
 pub fn validate_expression(text: &str, time_seconds: f64, layer_time_seconds: f64, base: &Value) -> Result<(), String> {
-    evaluate_value(text, time_seconds, layer_time_seconds, base).map(|_| ())
+    evaluate_value_with(text, time_seconds, layer_time_seconds, None, base, None).map(|_| ())
 }
 
-fn evaluate_value(text: &str, time_seconds: f64, layer_time_seconds: f64, base: &Value) -> Result<Value, String> {
+/// Validate an expression in a project's composition context (so layer/exposed/comp references
+/// resolve) against the property's base value at `time`.
+pub fn validate_expression_for_property(project: &Project, comp_id: ItemId, layer: &Layer, prop: &Property, time: Tick, text: &str) -> Result<(), String> {
+    let comp = project.comp(comp_id).ok_or_else(|| "compositing comp is missing".to_string())?;
+    let ctx = EvalCtx::new(project, comp_id, comp, time);
+    let base = prop.value_at(layer.layer_time(time));
+    let resolver = HostResolver { ctx: &ctx, layer };
+    evaluate_value_with(text, time.seconds(), layer.layer_time(time).seconds(), Some(CompMetrics::of(comp)), &base, Some(&resolver)).map(|_| ())
+}
+
+fn evaluate_value_with(
+    text: &str,
+    time_seconds: f64,
+    layer_time_seconds: f64,
+    comp: Option<CompMetrics>,
+    base: &Value,
+    references: Option<&dyn References>,
+) -> Result<Value, String> {
     if text.chars().count() > MAX_EXPRESSION_CHARS {
         return Err(format!("expression is longer than {MAX_EXPRESSION_CHARS} characters"));
     }
@@ -42,12 +138,16 @@ fn evaluate_value(text: &str, time_seconds: f64, layer_time_seconds: f64, base: 
         return Err(format!("expressions need a numeric property, not {}", base.kind_name()));
     }
     let expression = parse(text)?;
-    let context = Context { value: &components, time: time_seconds, layer_time: layer_time_seconds };
+    let context = Context { value: &components, time: time_seconds, layer_time: layer_time_seconds, comp, references };
     let value = eval(&expression, &context)?;
-    let result = match value {
+    let mut result = match value {
         EvalValue::Scalar(number) => vec![number],
         EvalValue::Vector(numbers) => numbers,
+        EvalValue::Text(_) => return Err("an expression result must be numeric, not text".into()),
     };
+    if result.len() == 3 && dims == 4 && matches!(base, Value::Color(_)) {
+        result.push(1.0);
+    }
     if result.len() != dims {
         return Err(format!("expression returns {} value(s) for a {dims}-dimensional property", result.len()));
     }
@@ -60,6 +160,7 @@ fn evaluate_value(text: &str, time_seconds: f64, layer_time_seconds: f64, base: 
 #[derive(Clone, Debug)]
 enum Expr {
     Number(f64),
+    Text(String),
     Variable(String),
     Negate(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -207,7 +308,34 @@ impl Parser {
         if character.is_alphabetic() || character == '_' {
             return self.identifier();
         }
+        if character == '"' || character == '\'' {
+            return self.string();
+        }
         Err(format!("unexpected `{character}` at position {}", self.position + 1))
+    }
+
+    fn string(&mut self) -> Result<Expr, String> {
+        let quote = self.peek().ok_or("missing string quote")?;
+        self.position += 1;
+        let mut out = String::new();
+        while let Some(character) = self.peek() {
+            self.position += 1;
+            if character == quote {
+                return Ok(Expr::Text(out));
+            }
+            if character == '\\' {
+                let Some(escaped) = self.peek() else { return Err("unterminated escape in string".into()) };
+                self.position += 1;
+                out.push(match escaped {
+                    'n' => '\n',
+                    't' => '\t',
+                    other => other,
+                });
+            } else {
+                out.push(character);
+            }
+        }
+        Err("unterminated string literal".into())
     }
 
     fn number(&mut self) -> Result<Expr, String> {
@@ -270,12 +398,15 @@ struct Context<'a> {
     value: &'a [f64],
     time: f64,
     layer_time: f64,
+    comp: Option<CompMetrics>,
+    references: Option<&'a dyn References>,
 }
 
 #[derive(Clone, Debug)]
 enum EvalValue {
     Scalar(f64),
     Vector(Vec<f64>),
+    Text(String),
 }
 
 impl EvalValue {
@@ -283,6 +414,7 @@ impl EvalValue {
         match self {
             EvalValue::Scalar(number) => vec![*number],
             EvalValue::Vector(values) => values.clone(),
+            EvalValue::Text(_) => Vec::new(),
         }
     }
 
@@ -290,6 +422,7 @@ impl EvalValue {
         match self {
             EvalValue::Scalar(value) => EvalValue::Scalar(function(value)),
             EvalValue::Vector(values) => EvalValue::Vector(values.into_iter().map(function).collect()),
+            EvalValue::Text(text) => EvalValue::Text(text),
         }
     }
 
@@ -301,7 +434,7 @@ impl EvalValue {
             }
             (EvalValue::Vector(a), EvalValue::Scalar(b)) => Ok(EvalValue::Vector(a.into_iter().map(|x| function(x, b)).collect())),
             (EvalValue::Scalar(a), EvalValue::Vector(b)) => Ok(EvalValue::Vector(b.into_iter().map(|y| function(a, y)).collect())),
-            _ => Err("vector sizes do not match".into()),
+            _ => Err("vector sizes do not match (or text used in arithmetic)".into()),
         }
     }
 }
@@ -309,6 +442,7 @@ impl EvalValue {
 fn eval(expr: &Expr, context: &Context<'_>) -> Result<EvalValue, String> {
     match expr {
         Expr::Number(number) => Ok(EvalValue::Scalar(*number)),
+        Expr::Text(text) => Ok(EvalValue::Text(text.clone())),
         Expr::Variable(name) => variable(name, context),
         Expr::Negate(inner) => Ok(eval(inner, context)?.unary(|value| -value)),
         Expr::Binary(op, left, right) => {
@@ -346,8 +480,103 @@ fn variable(name: &str, context: &Context<'_>) -> Result<EvalValue, String> {
         "layerTime" => Ok(EvalValue::Scalar(context.layer_time)),
         "pi" => Ok(EvalValue::Scalar(std::f64::consts::PI)),
         "e" => Ok(EvalValue::Scalar(std::f64::consts::E)),
-        other => Err(format!("unknown variable `{other}` (use value, time, layerTime, pi or e)")),
+        "compWidth" => Ok(EvalValue::Scalar(context.comp.map_or(0.0, |c| c.width))),
+        "compHeight" => Ok(EvalValue::Scalar(context.comp.map_or(0.0, |c| c.height))),
+        "compDuration" => Ok(EvalValue::Scalar(context.comp.map_or(0.0, |c| c.duration))),
+        "frameRate" => Ok(EvalValue::Scalar(context.comp.map_or(0.0, |c| c.frame_rate))),
+        other => Err(format!("unknown variable `{other}` (use value, time, layerTime, compWidth, compHeight, compDuration, frameRate, pi or e)")),
     }
+}
+
+fn scalar_components(arguments: &[Expr], context: &Context<'_>, name: &str, count: usize) -> Result<Vec<f64>, String> {
+    let values = expect_args(name, arguments, count, context)?;
+    let mut out = Vec::with_capacity(count);
+    for value in values {
+        match value {
+            EvalValue::Scalar(number) => out.push(number),
+            EvalValue::Vector(_) | EvalValue::Text(_) => return Err(format!("`{name}` takes scalar components, not vectors or text")),
+        }
+    }
+    Ok(out)
+}
+
+fn vector_math(name: &str, arguments: &[Expr], context: &Context<'_>) -> Result<EvalValue, String> {
+    match name {
+        "length" => {
+            let value = expect_args(name, arguments, 1, context)?.into_iter().next().ok_or("missing argument")?;
+            let components = value.components();
+            if components.is_empty() {
+                return Err("`length` needs a numeric value".into());
+            }
+            Ok(EvalValue::Scalar(components.iter().map(|v| v * v).sum::<f64>().sqrt()))
+        }
+        "dot" | "distance" => {
+            let values = expect_args(name, arguments, 2, context)?;
+            let mut iter = values.into_iter();
+            let (Some(a), Some(b)) = (iter.next(), iter.next()) else { return Err("missing arguments".into()) };
+            let (a, b) = (a.components(), b.components());
+            if a.is_empty() || b.is_empty() || a.len() != b.len() {
+                return Err(format!("`{name}` needs numeric vectors of the same size"));
+            }
+            let result =
+                if name == "dot" { a.iter().zip(&b).map(|(x, y)| x * y).sum() } else { a.iter().zip(&b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt() };
+            Ok(EvalValue::Scalar(result))
+        }
+        "normalize" => {
+            let value = expect_args(name, arguments, 1, context)?.into_iter().next().ok_or("missing argument")?;
+            let components = value.components();
+            let length = components.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !length.is_finite() || length <= 1e-12 {
+                return Err("cannot normalize a zero-length vector".into());
+            }
+            Ok(EvalValue::Vector(components.into_iter().map(|v| v / length).collect()))
+        }
+        _ => Err(format!("unknown vector function `{name}`")),
+    }
+}
+
+fn color_function(name: &str, arguments: &[Expr], context: &Context<'_>) -> Result<EvalValue, String> {
+    match name {
+        "rgb" | "rgba" => {
+            let count = if name == "rgb" { 3 } else { 4 };
+            let values = scalar_components(arguments, context, name, count)?;
+            Ok(EvalValue::Vector(values))
+        }
+        "hsv" => {
+            let values = scalar_components(arguments, context, name, 3)?;
+            let (h, s, v) = (
+                values.first().copied().unwrap_or(0.0),
+                values.get(1).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                values.get(2).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            );
+            let h = (h.rem_euclid(360.0)) / 60.0;
+            let c = v * s;
+            let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+            let (r, g, b) = match h as u32 {
+                0 => (c, x, 0.0),
+                1 => (x, c, 0.0),
+                2 => (0.0, c, x),
+                3 => (0.0, x, c),
+                4 => (x, 0.0, c),
+                _ => (c, 0.0, x),
+            };
+            let m = v - c;
+            Ok(EvalValue::Vector(vec![r + m, g + m, b + m]))
+        }
+        _ => Err(format!("unknown color function `{name}`")),
+    }
+}
+
+fn text_argument(arguments: &[Expr], position: usize, context: &Context<'_>, name: &str) -> Result<String, String> {
+    let expression = arguments.get(position).ok_or_else(|| format!("`{name}` is missing argument {}", position + 1))?;
+    match eval(expression, context)? {
+        EvalValue::Text(text) => Ok(text),
+        _ => Err(format!("`{name}` argument {} must be a quoted string", position + 1)),
+    }
+}
+
+fn reference_value(components: Vec<f64>) -> EvalValue {
+    if components.len() == 1 { EvalValue::Scalar(components.first().copied().unwrap_or(0.0)) } else { EvalValue::Vector(components) }
 }
 
 fn expect_args(name: &str, arguments: &[Expr], count: usize, context: &Context<'_>) -> Result<Vec<EvalValue>, String> {
@@ -406,7 +635,9 @@ fn call(name: &str, arguments: &[Expr], context: &Context<'_>) -> Result<EvalVal
             let clamped = value.binary(minimum, |v, low| v.max(low))?;
             clamped.binary(maximum, |v, high| v.min(high))
         }
-        "lerp" => lerp_values(arguments, context),
+        "lerp" | "mix" => lerp_values(arguments, context),
+        "length" | "dot" | "distance" | "normalize" => vector_math(&lower, arguments, context),
+        "rgb" | "rgba" | "hsv" => color_function(&lower, arguments, context),
         "vec" | "point" => {
             if !(2..=4).contains(&arguments.len()) {
                 return Err(format!("`{lower}` takes 2 to 4 components, not {}", arguments.len()));
@@ -415,13 +646,34 @@ fn call(name: &str, arguments: &[Expr], context: &Context<'_>) -> Result<EvalVal
             for argument in arguments {
                 match eval(argument, context)? {
                     EvalValue::Scalar(value) => components.push(value),
-                    EvalValue::Vector(_) => return Err(format!("`{lower}` takes scalar components")),
+                    EvalValue::Vector(_) | EvalValue::Text(_) => return Err(format!("`{lower}` takes scalar components")),
                 }
             }
             Ok(EvalValue::Vector(components))
         }
+        "vec2" | "vec3" | "vec4" => {
+            let count = lower.as_bytes().get(3).map_or(2, |digit| usize::from(digit.saturating_sub(b'0')));
+            Ok(EvalValue::Vector(scalar_components(arguments, context, &lower, count)?))
+        }
+        "layer" | "layerproperty" => {
+            if arguments.len() != 2 {
+                return Err(format!("`{lower}` takes a layer name and a property path/uid"));
+            }
+            let name = text_argument(arguments, 0, context, &lower)?;
+            let path = text_argument(arguments, 1, context, &lower)?;
+            let references = context.references.ok_or_else(|| "layer references are not available in this context".to_string())?;
+            Ok(reference_value(references.layer_property(&name, &path)?))
+        }
+        "exposed" | "control" => {
+            if arguments.len() != 1 {
+                return Err(format!("`{lower}` takes an exposed control name or id"));
+            }
+            let name = text_argument(arguments, 0, context, &lower)?;
+            let references = context.references.ok_or_else(|| "exposed controls are not available in this context".to_string())?;
+            Ok(reference_value(references.exposed(&name)?))
+        }
         other => Err(format!(
-            "unknown function `{other}` (use abs, sin, cos, tan, sqrt, floor, ceil, round, sign, exp, ln, min, max, pow, atan2, clamp, lerp or vec)"
+            "unknown function `{other}` (use abs, sin, cos, tan, sqrt, floor, ceil, round, sign, exp, ln, min, max, pow, atan2, clamp, lerp/mix, vec, vec2, vec3, vec4, point, length, dot, distance, normalize, rgb, rgba, hsv, layer or exposed)"
         )),
     }
 }

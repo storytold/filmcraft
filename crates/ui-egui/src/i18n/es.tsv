@@ -4119,3 +4119,13 @@
 	Track mask	Seguir la máscara
 	Track backward	Seguir hacia atrás
 	Tracking mask in the background	Siguiendo la máscara en segundo plano
+	Expression help	Las expresiones pueden usar value, time, layerTime, compWidth, compHeight, compDuration, frameRate, pi, e, layer("Capa","ruta") y exposed("Control"); operadores + - * / % ^; value[i]; y funciones abs, sin, cos, tan, sqrt, floor, ceil, round, sign, exp, ln, min, max, pow, atan2, clamp, lerp/mix, vec, vec2, vec3, vec4, point, length, dot, distance, normalize, rgb, rgba, hsv.
+	Example	Ejemplo
+	Copy keys	Copiar fotogramas clave
+	Paste keys	Pegar fotogramas clave
+	Graph editor — {name}	Editor de curvas — {name}
+	Graph editor	Editor de curvas
+	In tangent handle	Tirador de tangente entrante
+	Out tangent handle	Tirador de tangente saliente
+	{n} keyframe(s) copied	{n} fotograma(s) clave copiado(s)
+	{n} keyframe(s) pasted	{n} fotograma(s) clave pegado(s)

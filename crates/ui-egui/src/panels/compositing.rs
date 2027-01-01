@@ -13,7 +13,8 @@
 //! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`,
 //! `compositing.mask.tangent.<i>.in|out` and `compositing.mask.feather.<i>.point|handle`
 //! (Bézier and variable feather handles on the selected mask), `compositing.mask.track` controls,
-//! and `compositing.expr.<uid>` expression fields.
+//! `compositing.expr.<uid>` expression fields, and the keyframe graph editor
+//! (`compositing.graph`, `compositing.graph.handle.in|out.<uid>.<time>`, `compositing.key.copy|paste`).
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -226,6 +227,31 @@ struct FeatherPointEdit {
 }
 
 #[derive(Clone)]
+struct KeyClipboardEntry {
+    path: String,
+    time: i64,
+    value: Value,
+    in_interp: String,
+    out_interp: String,
+    in_ease: Value,
+    out_ease: Value,
+}
+
+#[derive(Clone)]
+struct GraphHandleDrag {
+    target_id: u64,
+    uid: u64,
+    time: i64,
+    neighbor_time: i64,
+    value: f64,
+    side: TangentSide,
+    dim: usize,
+    speed: f64,
+    influence: f64,
+    rect: [f32; 4],
+}
+
+#[derive(Clone)]
 struct MaskFeatherDrag {
     target_id: u64,
     layer: u64,
@@ -305,6 +331,9 @@ struct PanelState {
     selected_mask: Option<u64>,
     selected_target: Option<u64>,
     selected_key: Option<(u64, i64)>,
+    selected_keys: Vec<(u64, i64)>,
+    key_clipboard: Option<Vec<KeyClipboardEntry>>,
+    graph_drag: Option<GraphHandleDrag>,
     key_dimension: usize,
     view_preset: ViewPreset,
     view_camera: Option<u64>,
@@ -356,6 +385,9 @@ impl Default for PanelState {
             selected_mask: None,
             selected_target: None,
             selected_key: None,
+            selected_keys: Vec::new(),
+            key_clipboard: None,
+            graph_drag: None,
             key_dimension: 0,
             view_preset: ViewPreset::ActiveCamera,
             view_camera: None,
@@ -781,16 +813,30 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, target: &Value, layer: u64, 
     });
     if prop["animatable"].as_bool().unwrap_or(false) {
         let expression = prop["expression"].as_str().unwrap_or("").to_string();
-        let out = TextField::new(tl!("Expression"), Bind::given(expression.clone()).policy(EditPolicy::OnCommit))
-            .automation_key(format!("compositing.expr.{uid}"))
-            .show(ui);
-        if let Some(text) = out.events.committed() {
-            let next = text.trim();
-            if next != expression {
-                let value = if next.is_empty() { Value::Null } else { json!(next) };
-                run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": value})));
+        Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+            let out = TextField::new(tl!("Expression"), Bind::given(expression.clone()).policy(EditPolicy::OnCommit))
+                .automation_key(format!("compositing.expr.{uid}"))
+                .show(ui);
+            if let Some(text) = out.events.committed() {
+                let next = text.trim();
+                if next != expression {
+                    let value = if next.is_empty() { Value::Null } else { json!(next) };
+                    run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": value})));
+                }
             }
-        }
+            if Button::new(tl!("Example")).variant(craft::theme::Variant::GHOST).automation_key(format!("compositing.expr.{uid}.example")).show(ui).clicked() {
+                run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": "value + sin(time * 2) * 10"})));
+            }
+            if !expression.is_empty()
+                && Button::new(tl!("Clear")).variant(craft::theme::Variant::GHOST).automation_key(format!("compositing.expr.{uid}.clear")).show(ui).clicked()
+            {
+                run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": Value::Null})));
+            }
+            let help = Button::new("?").variant(craft::theme::Variant::GHOST).tooltip(tl!("Expression help"));
+            if help.automation_key(format!("compositing.expr.{uid}.help")).show(ui).clicked() {
+                app.ui.status = tl!("Expression help").to_string();
+            }
+        });
     }
 }
 
@@ -2154,15 +2200,18 @@ fn keyframe_strip(app: &mut FilmcraftApp, ui: &mut Ui, strip: KeyStrip, props: &
                 ui.skip_ahead_auto_ids(1);
                 let resp = ui.interact(key_rect.expand(4.0), id, Sense::click_and_drag());
                 crate::automation::access_widget(&resp, &format!("compositing.keyMarker.{uid}.{time}"), tl!("Keyframe"));
-                let selected_key = STATE.with(|s| s.borrow().selected_key == Some((uid, time)));
+                let selected_key = key_is_selected(uid, time);
                 let fill = if dragging_here || resp.hovered() || selected_key { Color32::WHITE } else { accent };
                 let c = key_rect.center();
                 let diamond = vec![pos2(c.x, c.y - 5.0), pos2(c.x + 5.0, c.y), pos2(c.x, c.y + 5.0), pos2(c.x - 5.0, c.y)];
                 painter.add(egui::Shape::convex_polygon(diamond, fill, egui::Stroke::new(1.0, Color32::BLACK)));
                 if resp.clicked() {
-                    STATE.with(|s| s.borrow_mut().selected_key = Some((uid, time)));
+                    select_key_state(uid, time, key_selection_additive(ui));
                     run(app, "playhead.set", json!({"time": clip_start + time}));
                 } else if resp.drag_started() {
+                    if !key_is_selected(uid, time) {
+                        select_key_state(uid, time, false);
+                    }
                     STATE.with(|s| {
                         let mut st = s.borrow_mut();
                         st.selected_key = Some((uid, time));
@@ -2206,6 +2255,7 @@ fn keyframe_strip(app: &mut FilmcraftApp, ui: &mut Ui, strip: KeyStrip, props: &
             }
         });
     }
+    graph_editor(app, ui, GraphCtx { target: &target, clip_id: clip, local_ticks, duration, layer, props });
 }
 
 struct TargetCtx {
@@ -2346,6 +2396,35 @@ fn select_mask(app: &FilmcraftApp, id: Option<u64>) {
         st.selected_tangent = None;
         st.selected_feather = None;
     });
+}
+
+fn key_is_selected(uid: u64, time: i64) -> bool {
+    STATE.with(|s| {
+        let st = s.borrow();
+        st.selected_keys.contains(&(uid, time)) || st.selected_key == Some((uid, time))
+    })
+}
+
+fn select_key_state(uid: u64, time: i64, additive: bool) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if additive {
+            if let Some(position) = st.selected_keys.iter().position(|key| *key == (uid, time)) {
+                st.selected_keys.remove(position);
+                st.selected_key = st.selected_keys.last().copied();
+            } else {
+                st.selected_keys.push((uid, time));
+                st.selected_key = Some((uid, time));
+            }
+        } else {
+            st.selected_key = Some((uid, time));
+            st.selected_keys = vec![(uid, time)];
+        }
+    });
+}
+
+fn key_selection_additive(ui: &Ui) -> bool {
+    ui.input(|i| i.modifiers.shift || i.modifiers.command || i.modifiers.ctrl)
 }
 
 fn layer_by_id(layers: &[Value], id: u64) -> Option<&Value> {
@@ -3546,6 +3625,442 @@ pub(crate) fn info_lines(app: &FilmcraftApp) -> Vec<(String, String)> {
     lines
 }
 
+fn graph_key_scalar(key: &Value, dim: usize) -> f64 {
+    match key.get("value") {
+        Some(Value::Array(values)) => values.get(dim).or_else(|| values.first()).and_then(Value::as_f64).unwrap_or(0.0),
+        Some(value) => value.as_f64().unwrap_or(0.0),
+        None => 0.0,
+    }
+}
+
+fn graph_key_interp<'a>(key: &'a Value, side: &str) -> &'a str {
+    key.get(side).and_then(Value::as_str).unwrap_or("Linear")
+}
+
+fn graph_segment_controls(a: &Value, b: &Value, dim: usize) -> Option<([f64; 2], [f64; 2])> {
+    if graph_key_interp(a, "outInterp") == "Hold" || graph_key_interp(b, "inInterp") == "Hold" {
+        return None;
+    }
+    let ta = a["time"].as_i64().unwrap_or(0) as f64;
+    let tb = b["time"].as_i64().unwrap_or(0) as f64;
+    let duration_ticks = (tb - ta).max(1.0);
+    let duration_seconds = duration_ticks / TICKS_PER_SECOND as f64;
+    let va = graph_key_scalar(a, dim);
+    let vb = graph_key_scalar(b, dim);
+    let dv = vb - va;
+    let (out_speed, out_influence) =
+        if graph_key_interp(a, "outInterp") == "Bezier" { key_ease_pair(a, "outEase", dim) } else { (dv / duration_seconds.max(1e-9), 1.0 / 6.0) };
+    let (in_speed, in_influence) =
+        if graph_key_interp(b, "inInterp") == "Bezier" { key_ease_pair(b, "inEase", dim) } else { (dv / duration_seconds.max(1e-9), 1.0 / 6.0) };
+    let c1 = [ta + out_influence.clamp(0.0, 1.0) * duration_ticks, va + out_speed * out_influence.clamp(0.0, 1.0) * duration_seconds];
+    let c2 = [tb - in_influence.clamp(0.0, 1.0) * duration_ticks, vb - in_speed * in_influence.clamp(0.0, 1.0) * duration_seconds];
+    Some((c1, c2))
+}
+
+fn copy_selected_keys_from_props(props: &[Value]) -> Option<Vec<KeyClipboardEntry>> {
+    let selected = STATE.with(|s| {
+        let st = s.borrow();
+        if st.selected_keys.is_empty() { st.selected_key.into_iter().collect::<Vec<_>>() } else { st.selected_keys.clone() }
+    });
+    if selected.is_empty() {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for prop in props {
+        let uid = prop["uid"].as_u64()?;
+        let path = prop["path"].as_str()?.to_string();
+        for key in prop["keyframes"].as_array().cloned().unwrap_or_default() {
+            let time = key["time"].as_i64().unwrap_or(0);
+            if !selected.contains(&(uid, time)) {
+                continue;
+            }
+            entries.push(KeyClipboardEntry {
+                path: path.clone(),
+                time,
+                value: key["value"].clone(),
+                in_interp: key["inInterp"].as_str().unwrap_or("Linear").to_string(),
+                out_interp: key["outInterp"].as_str().unwrap_or("Linear").to_string(),
+                in_ease: key["inEase"].clone(),
+                out_ease: key["outEase"].clone(),
+            });
+        }
+    }
+    (!entries.is_empty()).then_some(entries)
+}
+
+fn copy_keys_action(app: &mut FilmcraftApp, props: &[Value]) -> bool {
+    let Some(entries) = copy_selected_keys_from_props(props) else { return false };
+    let count = entries.len();
+    STATE.with(|s| s.borrow_mut().key_clipboard = Some(entries));
+    app.ui.status = tlf!("{n} keyframe(s) copied", n = count).to_string();
+    true
+}
+
+fn paste_keys_action(app: &mut FilmcraftApp, target: &Value, layer: u64, local_ticks: i64, duration: i64) -> bool {
+    let Some(entries) = STATE.with(|s| s.borrow().key_clipboard.clone()) else { return false };
+    let Some(earliest) = entries.iter().map(|entry| entry.time).min() else { return false };
+    let offset = local_ticks - earliest;
+    let keys: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "path": entry.path,
+                "time": (entry.time + offset).clamp(0, duration.max(1)),
+                "value": entry.value,
+                "inInterp": entry.in_interp,
+                "outInterp": entry.out_interp,
+                "inEase": entry.in_ease,
+                "outEase": entry.out_ease,
+            })
+        })
+        .collect();
+    let count = keys.len();
+    if run(app, "compositing.key.paste", target_with(target, json!({"layer": layer, "keys": keys}))).is_some() {
+        app.ui.status = tlf!("{n} keyframe(s) pasted", n = count).to_string();
+        true
+    } else {
+        false
+    }
+}
+
+struct GraphCtx<'a> {
+    target: &'a Value,
+    clip_id: u64,
+    local_ticks: i64,
+    duration: i64,
+    layer: u64,
+    props: &'a [Value],
+}
+
+fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
+    let GraphCtx { target, clip_id, local_ticks, duration, layer, props } = ctx;
+    let active_uid = STATE.with(|s| {
+        let st = s.borrow();
+        st.selected_key.map(|(uid, _)| uid).or_else(|| st.selected_keys.last().map(|(uid, _)| *uid))
+    });
+    let Some(prop) = props
+        .iter()
+        .find(|prop| prop["animated"].as_bool().unwrap_or(false) && active_uid.is_none_or(|uid| prop["uid"].as_u64() == Some(uid)))
+        .or_else(|| props.iter().find(|prop| prop["animated"].as_bool().unwrap_or(false)))
+    else {
+        return;
+    };
+    let uid = prop["uid"].as_u64().unwrap_or(0);
+    let name = prop["name"].as_str().unwrap_or("");
+    if !STATE.with(|s| {
+        let st = s.borrow();
+        st.selected_key.is_some() || !st.selected_keys.is_empty()
+    }) && let Some(first) = prop["keyframes"].as_array().and_then(|keys| keys.first()).and_then(|key| key["time"].as_i64())
+    {
+        select_key_state(uid, first, false);
+    }
+    Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+        Text::new(tlf!("Graph editor — {name}", name = name)).role(TypeRole::Heading).show(ui);
+        if Button::new(tl!("Copy keys")).variant(craft::theme::Variant::GHOST).automation_key("compositing.key.copy").show(ui).clicked() {
+            copy_keys_action(app, props);
+        }
+        if Button::new(tl!("Paste keys")).variant(craft::theme::Variant::GHOST).automation_key("compositing.key.paste").show(ui).clicked() {
+            paste_keys_action(app, target, layer, local_ticks, duration);
+        }
+    });
+    let keys = prop["keyframes"].as_array().cloned().unwrap_or_default();
+    if keys.is_empty() {
+        return;
+    }
+    let dims = key_value_dims(&keys[0]);
+    let dim = STATE.with(|s| s.borrow().key_dimension).min(dims.saturating_sub(1));
+    let mut value_min = f64::INFINITY;
+    let mut value_max = f64::NEG_INFINITY;
+    for key in &keys {
+        let value = graph_key_scalar(key, dim);
+        value_min = value_min.min(value);
+        value_max = value_max.max(value);
+    }
+    if !value_min.is_finite() || !value_max.is_finite() {
+        return;
+    }
+    if (value_max - value_min).abs() < 1e-9 {
+        value_min -= 1.0;
+        value_max += 1.0;
+    }
+    let pad = (value_max - value_min) * 0.12;
+    let (value_min, value_max) = (value_min - pad, value_max + pad);
+    let width = ui.available_width().max(140.0);
+    let (graph, response) = ui.allocate_exact_size(vec2(width, 136.0), Sense::click_and_drag());
+    crate::automation::access_region(ui, "compositing.graph", graph, tl!("Graph editor"));
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let tokens = env.tokens.tokens();
+    let accent = Color32::from_rgba_unmultiplied(
+        tokens.color.accent.solid.0[0],
+        tokens.color.accent.solid.0[1],
+        tokens.color.accent.solid.0[2],
+        tokens.color.accent.solid.0[3],
+    );
+    let muted =
+        Color32::from_rgba_unmultiplied(tokens.color.text.muted.0[0], tokens.color.text.muted.0[1], tokens.color.text.muted.0[2], tokens.color.text.muted.0[3]);
+    let line = Color32::from_rgba_unmultiplied(
+        tokens.color.line.divider.0[0],
+        tokens.color.line.divider.0[1],
+        tokens.color.line.divider.0[2],
+        tokens.color.line.divider.0[3],
+    );
+    let inner = graph.shrink(8.0);
+    let painter = ui.painter_at(graph);
+    painter.rect_filled(graph, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 80));
+    for step in 1..4 {
+        let y = inner.min.y + inner.height() * step as f32 / 4.0;
+        painter.line_segment([pos2(inner.min.x, y), pos2(inner.max.x, y)], egui::Stroke::new(1.0, line));
+        let x = inner.min.x + inner.width() * step as f32 / 4.0;
+        painter.line_segment([pos2(x, inner.min.y), pos2(x, inner.max.y)], egui::Stroke::new(1.0, line));
+    }
+    let x_of = |ticks: i64| inner.min.x + ticks.clamp(0, duration.max(1)) as f32 / duration.max(1) as f32 * inner.width();
+    let y_of = |value: f64| inner.max.y - ((value.clamp(value_min, value_max) - value_min) / (value_max - value_min)) as f32 * inner.height();
+    let point_of = |time: i64, value: f64| pos2(x_of(time), y_of(value));
+    painter.line_segment([pos2(x_of(local_ticks), inner.min.y), pos2(x_of(local_ticks), inner.max.y)], egui::Stroke::new(1.0, muted));
+    for pair in keys.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let ta = a["time"].as_i64().unwrap_or(0);
+        let tb = b["time"].as_i64().unwrap_or(0);
+        let va = graph_key_scalar(a, dim);
+        let vb = graph_key_scalar(b, dim);
+        if let Some((c1, c2)) = graph_segment_controls(a, b, dim) {
+            let (p0, p1, p2, p3) = (point_of(ta, va), point_of(c1[0] as i64, c1[1]), point_of(c2[0] as i64, c2[1]), point_of(tb, vb));
+            let mut points = Vec::new();
+            for step in 0..=24 {
+                let t = step as f32 / 24.0;
+                let u = 1.0 - t;
+                let x = u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x;
+                let y = u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y;
+                points.push(pos2(x, y));
+            }
+            painter.add(egui::Shape::line(points, egui::Stroke::new(1.6, accent)));
+        } else {
+            let p0 = point_of(ta, va);
+            let corner = point_of(tb, va);
+            let p3 = point_of(tb, vb);
+            painter.add(egui::Shape::line(vec![p0, corner, p3], egui::Stroke::new(1.6, accent)));
+        }
+    }
+    for key in &keys {
+        let time = key["time"].as_i64().unwrap_or(0);
+        let value = graph_key_scalar(key, dim);
+        let point = point_of(time, value);
+        let selected = key_is_selected(uid, time);
+        let radius = if selected { 5.0 } else { 4.0 };
+        painter.circle_filled(point, radius, if selected { Color32::WHITE } else { accent });
+        painter.circle_stroke(point, radius, egui::Stroke::new(1.0, Color32::BLACK));
+        let key_response =
+            ui.interact(Rect::from_center_size(point, vec2(14.0, 14.0)), ui.make_persistent_id(("compositing.graph.key", clip_id, uid, time)), Sense::click());
+        crate::automation::access_widget(&key_response, &format!("compositing.graph.key.{uid}.{time}"), tl!("Keyframe"));
+        if key_response.clicked() {
+            select_key_state(uid, time, key_selection_additive(ui));
+        }
+    }
+    let selected_keys: Vec<(u64, i64)> = STATE.with(|s| {
+        let st = s.borrow();
+        if st.selected_keys.is_empty() { st.selected_key.into_iter().collect() } else { st.selected_keys.clone() }
+    });
+    let mut handles: Vec<(TangentSide, i64, Value, Value, [f64; 2])> = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        let time = key["time"].as_i64().unwrap_or(0);
+        if !selected_keys.contains(&(uid, time)) {
+            continue;
+        }
+        if let Some(previous) = index.checked_sub(1).and_then(|i| keys.get(i))
+            && let Some((c1, c2)) = graph_segment_controls(previous, key, dim)
+        {
+            let _ = c1;
+            handles.push((TangentSide::In, time, previous.clone(), key.clone(), c2));
+        }
+        if let Some(next) = keys.get(index + 1)
+            && let Some((c1, _)) = graph_segment_controls(key, next, dim)
+        {
+            handles.push((TangentSide::Out, time, key.clone(), next.clone(), c1));
+        }
+    }
+    for (side, time, _, _, control) in &handles {
+        let key_time = *time;
+        let key = keys.iter().find(|key| key["time"].as_i64() == Some(key_time));
+        let Some(key) = key else { continue };
+        let value = graph_key_scalar(key, dim);
+        let key_point = point_of(key_time, value);
+        let handle_point = point_of(control[0] as i64, control[1]);
+        painter.line_segment([key_point, handle_point], egui::Stroke::new(1.0, muted));
+        let active = STATE.with(|s| {
+            s.borrow().graph_drag.as_ref().is_some_and(|drag| drag.target_id == clip_id && drag.uid == uid && drag.time == key_time && drag.side == *side)
+                || s.borrow().selected_key == Some((uid, key_time))
+        });
+        painter.circle_filled(handle_point, 4.5, if active { Color32::WHITE } else { accent });
+        painter.circle_stroke(handle_point, 4.5, egui::Stroke::new(1.0, Color32::BLACK));
+        crate::automation::access_region(
+            ui,
+            &format!("compositing.graph.handle.{}.{uid}.{time}", side.key()),
+            Rect::from_center_size(handle_point, vec2(14.0, 14.0)),
+            match side {
+                TangentSide::In => tl!("In tangent handle"),
+                TangentSide::Out => tl!("Out tangent handle"),
+            },
+        );
+    }
+    handle_graph_input(
+        app,
+        ui,
+        &response,
+        GraphInput {
+            target,
+            clip_id,
+            layer,
+            uid,
+            dim,
+            local_ticks,
+            duration,
+            props,
+            value_min,
+            value_max,
+            graph: [graph.min.x, graph.min.y, graph.width(), graph.height()],
+            inner,
+            handles: &handles,
+        },
+    );
+}
+
+struct GraphInput<'a> {
+    target: &'a Value,
+    clip_id: u64,
+    layer: u64,
+    uid: u64,
+    dim: usize,
+    local_ticks: i64,
+    duration: i64,
+    props: &'a [Value],
+    value_min: f64,
+    value_max: f64,
+    graph: [f32; 4],
+    inner: Rect,
+    handles: &'a [(TangentSide, i64, Value, Value, [f64; 2])],
+}
+
+fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response, input: GraphInput<'_>) {
+    let GraphInput { target, clip_id, layer, uid, dim, local_ticks, duration, props, value_min, value_max, graph, inner, handles } = input;
+    let graph_rect = Rect::from_min_size(pos2(graph[0], graph[1]), vec2(graph[2], graph[3]));
+    if let Some(drag) = STATE.with(|s| s.borrow().graph_drag.clone()).filter(|drag| drag.target_id == clip_id) {
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let rect = Rect::from_min_size(pos2(drag.rect[0], drag.rect[1]), vec2(drag.rect[2], drag.rect[3])).shrink(8.0);
+            let x = f64::from(pointer.x - rect.min.x) / f64::from(rect.width().max(1.0)) * duration.max(1) as f64;
+            let y = value_max - f64::from(pointer.y - rect.min.y) / f64::from(rect.height().max(1.0)) * (value_max - value_min);
+            let duration_ticks = (drag.neighbor_time - drag.time).abs().max(1) as f64;
+            let duration_seconds = duration_ticks / TICKS_PER_SECOND as f64;
+            let (influence, speed) = match drag.side {
+                TangentSide::Out => {
+                    let influence = ((x - drag.time as f64) / duration_ticks).clamp(0.0, 1.0);
+                    let speed = if influence > 1e-6 { (y - drag.value) / (influence * duration_seconds) } else { drag.speed };
+                    (influence, speed)
+                }
+                TangentSide::In => {
+                    let influence = ((drag.time as f64 - x) / duration_ticks).clamp(0.0, 1.0);
+                    let speed = if influence > 1e-6 { (drag.value - y) / (influence * duration_seconds) } else { drag.speed };
+                    (influence, speed)
+                }
+            };
+            STATE.with(|s| {
+                if let Some(active) = s.borrow_mut().graph_drag.as_mut() {
+                    active.influence = influence;
+                    active.speed = if speed.is_finite() { speed } else { 0.0 };
+                }
+            });
+        }
+        if response.drag_stopped() {
+            let done = STATE.with(|s| s.borrow_mut().graph_drag.take());
+            if let Some(done) = done {
+                run(
+                    app,
+                    "compositing.key.ease",
+                    target_with(
+                        target,
+                        json!({
+                            "layer": layer,
+                            "uid": done.uid,
+                            "time": done.time as f64 / TICKS_PER_SECOND as f64,
+                            "side": if done.side == TangentSide::In { "in" } else { "out" },
+                            "speed": done.speed,
+                            "influence": done.influence,
+                            "dimension": done.dim,
+                        }),
+                    ),
+                );
+            }
+        }
+        return;
+    }
+    if response.drag_started()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let mut best: Option<(usize, f32)> = None;
+        for (index, (_, time, key, _, control)) in handles.iter().enumerate() {
+            let key_point = point_from_data(key, *time, dim, duration, value_min, value_max, inner);
+            let handle_point =
+                point_from_data(&json!({"time": control[0], "value": control[1]}), control[0] as i64, dim, duration, value_min, value_max, inner);
+            let _ = key_point;
+            let distance = handle_point.distance(pointer);
+            if distance <= 13.0 && best.is_none_or(|best| distance < best.1) {
+                best = Some((index, distance));
+            }
+        }
+        if let Some((index, _)) = best
+            && let Some((side, time, key, neighbor, _)) = handles.get(index)
+        {
+            let value = graph_key_scalar(key, dim);
+            let (speed, influence) = match side {
+                TangentSide::In => key_ease_pair(key, "inEase", dim),
+                TangentSide::Out => key_ease_pair(key, "outEase", dim),
+            };
+            STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                st.selected_key = Some((uid, *time));
+                if !st.selected_keys.contains(&(uid, *time)) {
+                    st.selected_keys = vec![(uid, *time)];
+                }
+                st.graph_drag = Some(GraphHandleDrag {
+                    target_id: clip_id,
+                    uid,
+                    time: *time,
+                    neighbor_time: neighbor["time"].as_i64().unwrap_or(*time),
+                    value,
+                    side: *side,
+                    dim,
+                    speed,
+                    influence,
+                    rect: [graph[0], graph[1], graph[2], graph[3]],
+                });
+            });
+            response.request_focus();
+            return;
+        }
+    }
+    if response.has_focus() {
+        let (copy, paste) = ui.input(|i| {
+            let command = i.modifiers.command || i.modifiers.ctrl;
+            (command && i.key_pressed(egui::Key::C), command && i.key_pressed(egui::Key::V))
+        });
+        if copy {
+            copy_keys_action(app, props);
+        }
+        if paste {
+            paste_keys_action(app, target, layer, local_ticks, duration);
+        }
+    }
+    let _ = graph_rect;
+}
+
+fn point_from_data(key: &Value, time: i64, dim: usize, duration: i64, value_min: f64, value_max: f64, inner: Rect) -> Pos2 {
+    let value = graph_key_scalar(key, dim);
+    let x = inner.min.x + time.clamp(0, duration.max(1)) as f32 / duration.max(1) as f32 * inner.width();
+    let y = inner.max.y - ((value.clamp(value_min, value_max) - value_min) / (value_max - value_min)) as f32 * inner.height();
+    pos2(x, y)
+}
+
 fn draw_interp_curve(painter: &egui::Painter, rect: Rect, kind: &str, color: Color32) {
     let steps = 24;
     let mut points = Vec::with_capacity(steps + 1);
@@ -3928,7 +4443,7 @@ fn timeline_prop_row(app: &mut FilmcraftApp, ui: &mut Ui, ctx: &TargetCtx, prop:
             if x < bar.min.x - 6.0 || x > bar.max.x + 6.0 {
                 continue;
             }
-            let selected = STATE.with(|s| s.borrow().selected_key == Some((uid, time)));
+            let selected = key_is_selected(uid, time);
             let key_rect = Rect::from_center_size(pos2(x, bar.center().y), vec2(10.0, 10.0));
             let r_id = ui.next_auto_id();
             ui.skip_ahead_auto_ids(1);
@@ -3939,9 +4454,12 @@ fn timeline_prop_row(app: &mut FilmcraftApp, ui: &mut Ui, ctx: &TargetCtx, prop:
             let fill = if selected || resp.hovered() { Color32::WHITE } else { accent };
             painter.add(egui::Shape::convex_polygon(diamond, fill, egui::Stroke::new(1.0, Color32::BLACK)));
             if resp.clicked() {
-                STATE.with(|s| s.borrow_mut().selected_key = Some((uid, time)));
+                select_key_state(uid, time, key_selection_additive(ui));
                 run(app, "playhead.set", json!({"time": ctx.clip_start + time}));
             } else if resp.drag_started() {
+                if !key_is_selected(uid, time) {
+                    select_key_state(uid, time, false);
+                }
                 STATE.with(|s| {
                     let mut st = s.borrow_mut();
                     st.selected_key = Some((uid, time));

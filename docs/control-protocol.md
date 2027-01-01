@@ -197,9 +197,12 @@ needs a clip with media),
 `.reset {uid}` / `.move {uid, to}` / `.catalog`,
 `compositing.properties {layer}` (properties carry `group`, `effectUid` and keyframe
 interpolation fields), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
-sets/clears a validated simple arithmetic expression on numeric properties: `value`, `time`,
-`layerTime`, `pi`, `e`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
-round sign exp ln min max pow atan2 clamp lerp vec`),
+sets/clears a validated expression on numeric properties: `value`, `time`, `layerTime`,
+`compWidth`, `compHeight`, `compDuration`, `frameRate`, `pi`, `e`, strings, `layer("Layer","path")`,
+`exposed("Control")`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
+round sign exp ln min max pow atan2 clamp lerp mix vec vec2 vec3 vec4 point length dot distance
+normalize rgb rgba hsv`), `compositing.key.paste {layer, keys:[{path?|uid?, time, value,
+inInterp?, outInterp?, inEase?, outEase?}]}`,
 `compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`),
 `compositing.layer.transform {x?, y?, scaleX?,
 scaleY?, rotation?, opacity?}` and `compositing.layer.box {time?}`. `clip` defaults to the

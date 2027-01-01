@@ -341,6 +341,7 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `compositing.properties` | flattened editable properties of a layer with paths, values, UI hints, key counts |
 | `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time`; `expression` sets or clears (`null`/empty) a simple expression, validated against the property |
 | `compositing.key.add` / `.remove` / `.move` / `.interp` / `.ease` | add or replace, remove, retime, set interpolation (`linear`, `hold`, `bezier`, `ease`, optional `side`: `both`, `in`, `out`) or edit separate in/out Bezier easing handles (`side`, `speed`, `influence`, optional `dimension`) |
+| `compositing.key.paste` | paste copied keys on a layer in one edit (`keys`: `[{path?|uid?, time, value, inInterp?, outInterp?, inEase?, outEase?}]`); used by the graph editor clipboard |
 | `compositing.layer.transform` | set any of `x`, `y`, `scaleX`, `scaleY`, `rotation`, `opacity` in one edit (preview handles use it) |
 | `compositing.layer.box` | the layer's transform box at a time (centre, size, rotation, corners) for preview handles |
 | `composition.create` | create a standalone composition item with its own timeline/document and open it |
@@ -380,7 +381,8 @@ duration/background controls;
   **Track mask** / **Track backward** / **Stop tracking** for clip compositing masks) and grouped,
   collapsible property sections (Transform, Text, Contents, and one section per effect with
   Enabled, Reset, Up/Down and Remove actions); every animatable property has an **Expression**
-  field and an **Expose** action. **Tracker** creates
+  field plus **Example**/**Clear**/**?** buttons and an **Expose** action, and the keyframe strip
+  opens the graph editor for the active animated property. **Tracker** creates
   Transform/Stabilize/Affine/Perspective/Raw motion trackers (with optional Rotation and Scale
   tracking for Transform/Stabilize), runs tracking over preview frames, applies the solved motion
   to a target layer (Position/Rotation/Scale, or a keyed Corner Pin effect for
@@ -504,8 +506,13 @@ Current limits (stated rather than hidden):
   (Left/Down) the selected feather radius by 1 pixel (Shift for 10); the same values remain
   editable in Controls.
 - The keyframe interpolation strip sets Linear, Hold or Easy Ease on the selected key with a
-  curve preview and edits separate in/out influence and speed values per dimension; a full
-  graph editor with draggable Bezier handles, multi-selection/copy-paste of keyframes, spatial
+  curve preview and edits separate in/out influence and speed values per dimension. The
+  **Graph editor** (`compositing.graph`) plots the active animated property's value curve with
+  draggable Bezier In/Out handles (`compositing.graph.handle.in|out.<uid>.<time>`), Shift/Cmd
+  clicks select several keys (`compositing.graph.key.<uid>.<time>` and the keyframe strips),
+  **Copy keys**/**Paste keys** (`compositing.key.copy|paste`, and Cmd/Ctrl+C/V when the graph has
+  focus) paste copied keys at the playhead on matching property paths in one undo step
+  (`compositing.key.paste`), and keyboard easing value fields remain in the strip. Spatial
   motion-path tangents, time remap/freeze frame, layer markers and work-area handles are not
   exposed yet. Timeline zoom/pan uses Zoom buttons and a scrollbar rather than pinch/wheel
   gestures, and the timeline does not yet have the full native keyboard shortcut set.
@@ -527,12 +534,17 @@ Current limits (stated rather than hidden):
 - Exposed controls are stored in the composition's `essential` model and shown in the Controls
   panel; per-instance overrides on nested composition layers remain unavailable because those
   layers are host-resolved footage layers.
-- Numeric layer properties accept simple expressions (`compositing.expr.<uid>` field in each
-  property, or `compositing.prop.set {expression}`): `value` (the keyframed/base value, scalar
-  or vector), `time` (comp seconds), `layerTime`, `pi`, `e`, arithmetic `+ - * / % ^` with
-  parentheses and unary signs, indices such as `value[0]`, and `abs`, `sin`, `cos`, `tan`,
-  `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `ln`, `min`, `max`, `pow`, `atan2`, `clamp`,
-  `lerp` and `vec`/`point`. Expressions are validated on set (syntax, unknown names, result
-  dimension and finiteness) and rendered through the host; empty or `null` clears one. Strings,
-  layers, footage, loops, random values and the full EffectCraft expression language are not
-  implemented.
+- Numeric layer properties accept expressions (`compositing.expr.<uid>` field in each property
+  with **Example**, **Clear** and **?** help buttons, or `compositing.prop.set {expression}`):
+  `value` (the keyframed/base value, scalar or vector), `time` (comp seconds), `layerTime`,
+  `compWidth`, `compHeight`, `compDuration`, `frameRate`, `pi`, `e`, quoted strings and
+  `layer("Layer","path")`/`exposed("Control")` references (read from the referenced layer's
+  keyframed/base value or exposed control at the same time; `thisLayer` names the current layer),
+  arithmetic `+ - * / % ^` with parentheses and unary signs, indices such as `value[0]`, and
+  `abs`, `sin`, `cos`, `tan`, `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `ln`, `min`, `max`,
+  `pow`, `atan2`, `clamp`, `lerp`/`mix`, `vec`/`vec2`/`vec3`/`vec4`/`point`, `length`, `dot`,
+  `distance`, `normalize`, `rgb`, `rgba` and `hsv` (rgb fills a four-channel color with alpha 1).
+  Expressions are validated on set in the property's project context (syntax, unknown names,
+  missing layers/controls, result dimension and finiteness) and rendered through the host;
+  empty or `null` clears one. Strings as results, footage, loops, random values and the rest of
+  the EffectCraft expression language are not implemented.

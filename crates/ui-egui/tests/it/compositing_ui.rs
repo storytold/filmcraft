@@ -749,6 +749,76 @@ fn compositing_property_expressions_are_editable_and_cleared() {
 }
 
 #[test]
+fn graph_editor_drags_easing_handles_selects_keys_and_copies_them() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    d.exec("compositing.prop.set", json!({"layer": layer, "path": "transform/opacity", "value": 100.0}));
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap().clone();
+    let uid = opacity["uid"].as_u64().unwrap();
+    d.exec("compositing.key.add", json!({"layer": layer, "uid": uid, "time": 0.0, "value": 100.0}));
+    d.exec("compositing.key.add", json!({"layer": layer, "uid": uid, "time": 0.5, "value": 0.0}));
+    d.exec("compositing.key.interp", json!({"layer": layer, "uid": uid, "time": 0.0, "interpolation": "ease"}));
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let times: Vec<i64> = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["time"].as_i64().unwrap())
+        .collect();
+    assert_eq!(times.len(), 2);
+    assert!(d.has("compositing.graph"), "the graph editor is shown for the active animated property");
+    let key0 = format!("compositing.graph.key.{uid}.{}", times[0]);
+    let key1 = format!("compositing.graph.key.{uid}.{}", times[1]);
+    let handle = format!("compositing.graph.handle.out.{uid}.{}", times[0]);
+    assert!(d.has(&key0) && d.has(&key1) && d.has(&handle), "graph keys and Bezier handles are exposed");
+    let rect = d.element(&handle).expect("handle rect");
+    let center = (f64::from(rect[0]) + f64::from(rect[2]) / 2.0, f64::from(rect[1]) + f64::from(rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": center.0, "y": center.1}, "to": {"x": center.0 + 24.0, "y": center.1 + 18.0}, "steps": 6}));
+    d.frames(4);
+    let edited = d.exec("compositing.properties", json!({"layer": layer}));
+    let key0_after = edited["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"][0].clone();
+    let out_ease = &key0_after["outEase"][0];
+    assert!(
+        out_ease["influence"].as_f64().unwrap() != 1.0 / 3.0 || out_ease["speed"].as_f64().unwrap() != 0.0,
+        "dragging the handle changed the ease: {key0_after}"
+    );
+    d.ok("ui.click", json!({"id": key0}));
+    d.ok("ui.click", json!({"id": key1, "shift": true}));
+    d.frames(2);
+    d.click("compositing.key.copy");
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    d.frames(2);
+    d.click("compositing.key.paste");
+    d.frames(4);
+    let after = d.exec("compositing.properties", json!({"layer": layer}));
+    let keys = after["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["time"].as_i64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 4, "two selected keys pasted at the playhead: {keys:?}");
+    assert!(keys.contains(&254_016_000_000), "the first copied key pasted at 1 s: {keys:?}");
+    assert!(keys.contains(&381_024_000_000), "the second copied key kept its relative offset: {keys:?}");
+}
+
+#[test]
 fn compositing_mask_tracking_controls_run_over_the_clip() {
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();

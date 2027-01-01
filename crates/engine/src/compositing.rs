@@ -469,6 +469,11 @@ fn key_add_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     edit_doc(s, "Add Compositing Keyframe", p, |doc| filmcraft_compositing::add_key(doc, layer, p))
 }
 
+fn key_paste_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Paste Compositing Keyframes", p, |doc| filmcraft_compositing::paste_keys(doc, layer, p))
+}
+
 fn key_remove_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = layer_id(p)?;
     edit_doc(s, "Remove Compositing Keyframe", p, |doc| filmcraft_compositing::remove_key(doc, layer, p).map(|_| Value::Null))
@@ -3017,6 +3022,14 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec(
+            "compositing.key.paste",
+            "Paste Compositing Keyframes",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"keys":[{"path":str?|"uid":n?,"time":ticks,"value":any,"inInterp":"Linear"|"Hold"|"Bezier"?,"outInterp":"Linear"|"Hold"|"Bezier"?,"inEase":[{"speed":f,"influence":f}]?,"outEase":[{"speed":f,"influence":f}]?}]}"#,
+            always,
+            key_paste_cmd,
+            true,
+        ),
+        spec(
             "compositing.key.remove",
             "Remove Compositing Keyframe",
             r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"path":str?,"uid":n?,"time":f}"#,
@@ -4575,6 +4588,46 @@ mod tests {
         assert!(media.info.audio_streams.is_empty());
         s.execute("edit.undo", json!({})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compositing_keyframes_paste_with_curves_in_one_undo_step() {
+        let mut s = Session::default();
+        let created = s
+            .execute("composition.create", json!({"name": "Paste Keys", "width": 64, "height": 36, "durationSeconds": 2.0, "fps": 24, "background": "#0000FF"}))
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let solid =
+            s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let before = s.history.undo.len();
+        let pasted = s
+            .execute(
+                "compositing.key.paste",
+                json!({
+                    "composition": comp.0,
+                    "layer": solid,
+                    "keys": [
+                        {"path": "transform/opacity", "time": 0, "value": 100.0, "outInterp": "Bezier", "outEase": [{"speed": 0.0, "influence": 0.4}]},
+                        {"path": "transform/opacity", "time": TICKS_PER_SECOND, "value": 0.0, "inInterp": "Bezier"},
+                    ],
+                }),
+            )
+            .unwrap();
+        assert_eq!(pasted["pasted"], json!(2));
+        assert_eq!(s.history.undo.len(), before + 1, "one paste is one undo step");
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        let keys = opacity["keyframes"].as_array().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0]["outEase"][0]["influence"], json!(0.4));
+        assert_eq!(keys[1]["inInterp"], json!("Bezier"));
+        assert!(s.execute("compositing.key.paste", json!({"composition": comp.0, "layer": solid, "keys": []})).is_err());
+        s.execute("edit.undo", json!({})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        assert_eq!(opacity["keyframes"].as_array().map(Vec::len), Some(0));
     }
 
     #[test]

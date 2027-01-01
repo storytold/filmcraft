@@ -4120,3 +4120,13 @@
 	Track mask	Suivre le masque
 	Track backward	Suivre vers l’arrière
 	Tracking mask in the background	Suivi du masque en arrière-plan
+	Expression help	Les expressions peuvent utiliser value, time, layerTime, compWidth, compHeight, compDuration, frameRate, pi, e, layer("Calque","chemin") et exposed("Contrôle") ; opérateurs + - * / % ^ ; value[i] ; et les fonctions abs, sin, cos, tan, sqrt, floor, ceil, round, sign, exp, ln, min, max, pow, atan2, clamp, lerp/mix, vec, vec2, vec3, vec4, point, length, dot, distance, normalize, rgb, rgba, hsv.
+	Example	Exemple
+	Copy keys	Copier les images clés
+	Paste keys	Coller les images clés
+	Graph editor — {name}	Éditeur de courbes — {name}
+	Graph editor	Éditeur de courbes
+	In tangent handle	Poignée de tangente entrante
+	Out tangent handle	Poignée de tangente sortante
+	{n} keyframe(s) copied	{n} image(s) clé copiée(s)
+	{n} keyframe(s) pasted	{n} image(s) clé collée(s)

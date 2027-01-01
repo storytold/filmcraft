@@ -1640,24 +1640,27 @@ pub fn set_property(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Va
     let target = prop_target(params)?;
     let time = time_of(params)?;
     let key = params.get("key").and_then(Value::as_bool).unwrap_or(false);
+    let at = time.unwrap_or(Tick::ZERO);
+    let expression_change = match params.get("expression") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            if text.is_empty() { Some(None) } else { Some(Some(text.to_string())) }
+        }
+        Some(_) => return Err("`expression` must be a string or null".into()),
+    };
+    if let Some(Some(text)) = &expression_change {
+        let layer = find_layer(&project, layer_id)?;
+        let prop = layer.props.prop(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
+        crate::expression::validate_expression_for_property(&project, COMP_ITEM, layer, prop, at, text)?;
+    }
     let layer = find_layer_mut(&mut project, layer_id)?;
     let prop = layer.props.prop_mut(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
-    let at = time.unwrap_or(Tick::ZERO);
-    if let Some(expression) = params.get("expression") {
-        match expression {
-            Value::Null => prop.expr = None,
-            Value::String(text) => {
-                let text = text.trim();
-                if text.is_empty() {
-                    prop.expr = None;
-                } else {
-                    let base = prop.value_at(at);
-                    crate::expression::validate_expression(text, at.seconds(), at.seconds(), &base)?;
-                    prop.expr = Some(effectcraft_project::Expression { text: text.to_string(), enabled: true });
-                }
-            }
-            _ => return Err("`expression` must be a string or null".into()),
-        }
+    match expression_change {
+        Some(None) => prop.expr = None,
+        Some(Some(text)) => prop.expr = Some(effectcraft_project::Expression { text, enabled: true }),
+        None => {}
     }
     let Some(value) = params.get("value") else {
         if params.get("expression").is_none() {
@@ -1705,6 +1708,63 @@ pub fn add_key(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, 
     let out = prop.value_at(t).to_json();
     *doc = store_doc(&project)?;
     Ok(json!({"keys": prop_keys_count(&project, layer_id, &target), "value": out}))
+}
+
+fn parse_ease_list(value: &Value, name: &str) -> Result<Vec<Ease>, String> {
+    let entries = value.as_array().ok_or_else(|| format!("`{name}` must be an array of {{speed, influence}} objects"))?;
+    entries
+        .iter()
+        .map(|entry| {
+            let speed = entry.get("speed").and_then(Value::as_f64).filter(|speed| speed.is_finite()).unwrap_or(0.0);
+            let influence = entry.get("influence").and_then(Value::as_f64).filter(|influence| influence.is_finite()).unwrap_or(1.0 / 6.0).clamp(0.0, 1.0);
+            Ok(Ease { speed, influence })
+        })
+        .collect()
+}
+
+/// Paste copied keyframes onto a layer in one edit. Each entry names its property by `path` or
+/// `uid`, has a tick `time` and `value`, and optionally carries `inInterp`, `outInterp`,
+/// `inEase` and `outEase`.
+pub fn paste_keys(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let entries = params.get("keys").and_then(Value::as_array).ok_or_else(|| "missing `keys` array".to_string())?;
+    if entries.is_empty() {
+        return Err("`keys` must contain at least one keyframe".into());
+    }
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let mut pasted = 0usize;
+    for entry in entries {
+        let target = prop_target(entry)?;
+        let prop = layer.props.prop_mut(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
+        if prop.static_only {
+            return Err(format!("property `{}` cannot be keyframed", prop.name));
+        }
+        let value = entry.get("value").ok_or_else(|| format!("key for `{target}` needs `value`"))?;
+        let value = coerce(prop, value)?;
+        let ticks = entry.get("time").and_then(Value::as_i64).ok_or_else(|| format!("key for `{target}` needs `time` in ticks"))?;
+        let mut key = Keyframe::new(Tick(ticks), value);
+        let parse_interp = |field: &str, current: Interp| -> Result<Interp, String> {
+            let Some(label) = entry.get(field).and_then(Value::as_str) else { return Ok(current) };
+            match label.to_ascii_lowercase().as_str() {
+                "linear" => Ok(Interp::Linear),
+                "hold" => Ok(Interp::Hold),
+                "bezier" | "ease" | "easyease" => Ok(Interp::Bezier),
+                other => Err(format!("unknown interpolation `{other}`")),
+            }
+        };
+        key.in_interp = parse_interp("inInterp", key.in_interp)?;
+        key.out_interp = parse_interp("outInterp", key.out_interp)?;
+        if let Some(ease) = entry.get("inEase") {
+            key.in_ease = parse_ease_list(ease, "inEase")?;
+        }
+        if let Some(ease) = entry.get("outEase") {
+            key.out_ease = parse_ease_list(ease, "outEase")?;
+        }
+        effectcraft_keyframe::set_key(&mut prop.keys, key);
+        pasted += 1;
+    }
+    *doc = store_doc(&project)?;
+    Ok(json!({"pasted": pasted}))
 }
 
 fn prop_keys_count(project: &Project, layer_id: u64, target: &str) -> usize {
@@ -3040,6 +3100,21 @@ mod tests {
         assert!(validate_expression("pow(value, 2) + max(1, 2) + min(3, 4) + lerp(0, 10, 0.5)", 0.0, 0.0, &KV::Scalar(2.0)).is_ok());
         assert!(validate_expression("vec(value[0] + 1, value[1] * 2)", 0.0, 0.0, &KV::Vec2([3.0, 4.0])).is_ok(), "vector indexing and component maths");
         assert!(validate_expression("value * 2", 0.0, 0.0, &KV::Vec2([3.0, 4.0])).is_ok(), "vector value scales component-wise");
+        assert!(validate_expression("vec2(3, 4) * 2 + normalize(vec2(3, 4)) * 0", 0.0, 0.0, &KV::Vec2([0.0, 0.0])).is_ok());
+        assert!(
+            validate_expression(
+                "value + length(vec2(3, 4)) * 0 + dot(vec2(1, 2), vec2(3, 4)) * 0 + distance(vec2(0, 0), vec2(3, 4)) * 0",
+                0.0,
+                0.0,
+                &KV::Vec2([1.0, 2.0])
+            )
+            .is_ok()
+        );
+        assert!(validate_expression("rgb(1, 0.5, 0.25)", 0.0, 0.0, &KV::Color([0.0; 4])).is_ok(), "rgb values fill a color property with opaque alpha");
+        assert!(validate_expression("rgba(1, 0.5, 0.25, 0.5)", 0.0, 0.0, &KV::Color([0.0; 4])).is_ok());
+        assert!(validate_expression("hsv(120, 1, 1)", 0.0, 0.0, &KV::Color([0.0; 4])).is_ok());
+        assert!(validate_expression("layer(\"Nope\", \"transform/opacity\")", 0.0, 0.0, &KV::Scalar(1.0)).is_err(), "references need project context");
+        assert!(validate_expression("normalize(vec2(0, 0))", 0.0, 0.0, &KV::Vec2([1.0, 1.0])).is_err());
         assert!(validate_expression("1 / 0", 0.0, 0.0, &KV::Scalar(1.0)).is_err(), "non-finite results are refused");
         assert!(validate_expression("unknown + 1", 0.0, 0.0, &KV::Scalar(1.0)).is_err());
         assert!(validate_expression("value +", 0.0, 0.0, &KV::Scalar(1.0)).is_err());
@@ -3054,8 +3129,23 @@ mod tests {
         let props = properties(&doc, solid).unwrap();
         let opacity = props.iter().find(|p| p["path"] == "transform/opacity").unwrap();
         assert_eq!(opacity["expression"], json!("value + time * 100"));
+        let opacity_uid = opacity["uid"].as_u64().unwrap();
         let evaluated = render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap();
         assert_eq!(evaluated.2, expected.2, "the expression result renders like the same static value");
+        // Layer, exposed control and composition references resolve in the property context.
+        let other = add_layer(&mut doc, "solid", &json!({"color": [0.0, 1.0, 0.0, 1.0], "size": 0.25})).unwrap()["id"].as_u64().unwrap();
+        let other_name = layers(&doc).unwrap().into_iter().find(|l| l["id"] == json!(other)).unwrap()["name"].as_str().unwrap().to_string();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 20.0})).unwrap();
+        set_property(&mut doc, other, &json!({"path": "transform/opacity", "value": 30.0})).unwrap();
+        add_exposed_control(&mut doc, &json!({"layer": solid, "uid": opacity_uid, "name": "Base Fade"})).unwrap();
+        let formula = format!("exposed(\"Base Fade\") + layer(\"{other_name}\", \"transform/opacity\") * 0 + compWidth * 0");
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": formula})).unwrap();
+        let props = properties(&doc, solid).unwrap();
+        assert_eq!(props.iter().find(|p| p["path"] == "transform/opacity").unwrap()["expression"], json!(formula));
+        let with_refs = render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": null})).unwrap();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 20.0})).unwrap();
+        assert_eq!(with_refs.2, render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap().2);
         set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": null})).unwrap();
         assert!(properties(&doc, solid).unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["expression"].is_null());
     }
@@ -3085,5 +3175,30 @@ mod tests {
         let at_one = mask_path_at(&doc, solid, uid, Tick::from_seconds_f64(1.0)).unwrap();
         assert_eq!(at_one["vertices"], json!([[20.0, 12.0], [60.0, 12.0], [40.0, 32.0]]));
         assert_eq!(at_one["featherPoints"].as_array().map(Vec::len), Some(1), "feather points travel with tracked keys");
+    }
+
+    #[test]
+    fn pasted_keyframes_keep_interpolation_and_eases() {
+        let mut doc = default_document(64, 36, rate(), Tick::from_seconds_f64(2.0)).unwrap();
+        let solid = add_layer(&mut doc, "solid", &json!({"color": [1.0, 0.0, 0.0, 1.0], "size": 1.0})).unwrap()["id"].as_u64().unwrap();
+        let pasted = paste_keys(
+            &mut doc,
+            solid,
+            &json!({"keys": [
+                {"path": "transform/opacity", "time": 0, "value": 100.0, "inInterp": "Linear", "outInterp": "Bezier", "outEase": [{"speed": 0.0, "influence": 0.5}]},
+                {"path": "transform/opacity", "time": filmcraft_time::TICKS_PER_SECOND, "value": 0.0, "inInterp": "Bezier", "inEase": [{"speed": 0.0, "influence": 0.5}]},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(pasted["pasted"], json!(2));
+        let props = properties(&doc, solid).unwrap();
+        let opacity = props.iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        let keys = opacity["keyframes"].as_array().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0]["outEase"][0]["influence"], json!(0.5));
+        assert_eq!(keys[1]["inInterp"], json!("Bezier"));
+        assert!(paste_keys(&mut doc, solid, &json!({"keys": [{"path": "transform/opacity", "time": 0}]})).is_err(), "missing values are refused");
+        assert!(paste_keys(&mut doc, solid, &json!({"keys": [{"path": "nope", "time": 0, "value": 5.0}]})).is_err());
+        assert!(paste_keys(&mut doc, solid, &json!({"keys": []})).is_err());
     }
 }
