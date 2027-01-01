@@ -540,20 +540,45 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
     };
     // An effect dropped on one of several selected clips applies to the whole selection, in one
     // undo step; `effects.apply` skips the selected clips it doesn't fit (a video effect on
-    // audio). Selected clips on locked tracks are left out, as other selection edits leave them;
+    // audio). Selected clips on locked tracks, and the linked audio on locked tracks an audio effect
+    // would go to, are left out, as other selection edits leave them;
     // a drop on a clip of a locked track, or a selection of fewer than two unlocked clips, applies
     // to the dropped clip alone, as a drop on a clip outside the selection does, and selects it.
     let plain_effect = transition.is_none() && !effect.starts_with("preset:") && !effect.starts_with(crate::drag::LUMETRI_PRESET_PREFIX);
     let selection = &app.session.state.selection;
-    let whole_selection: Option<Vec<u64>> = app
-        .session
-        .active_sequence()
-        .filter(|_| plain_effect && selection.contains(&clip))
-        .map(|seq| {
-            let unlocked = |id: &filmcraft_project::ClipId| seq.find_item(*id).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked));
-            if unlocked(&clip) { selection.iter().filter(|c| unlocked(c)).map(|c| c.0).collect() } else { Vec::new() }
-        })
-        .filter(|clips: &Vec<u64>| clips.len() > 1);
+    let is_audio = filmcraft_project::find_effect(effect).is_some_and(|d| d.kind == filmcraft_project::EffectKind::Audio);
+    let whole_selection: Option<Vec<u64>> = app.session.active_sequence().filter(|_| plain_effect && selection.contains(&clip)).and_then(|seq| {
+        let unlocked = |id: &filmcraft_project::ClipId| seq.find_item(*id).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked));
+        if !unlocked(&clip) {
+            return None;
+        }
+        let picked: Vec<filmcraft_project::ClipId> = selection.iter().copied().filter(|c| unlocked(c)).collect();
+        if picked.len() < 2 {
+            return None;
+        }
+        if !is_audio {
+            return Some(picked.iter().map(|c| c.0).collect());
+        }
+        // An audio effect goes to the linked audio of the selected video clips. `effects.apply` would
+        // add linked audio on locked tracks back, so the audio targets are resolved here.
+        let mut targets = Vec::new();
+        for c in &picked {
+            let Some((track, item)) = seq.find_item(*c) else { continue };
+            let ids: Vec<u64> = if seq.track(track).is_some_and(|t| t.kind == filmcraft_project::TrackKind::Audio) {
+                vec![c.0]
+            } else if let Some(link) = item.link {
+                seq.audio_tracks.iter().filter(|t| !t.locked).flat_map(|t| t.items.iter()).filter(|i| i.link == Some(link)).map(|i| i.id.0).collect()
+            } else {
+                Vec::new()
+            };
+            for id in ids {
+                if !targets.contains(&id) {
+                    targets.push(id);
+                }
+            }
+        }
+        Some(targets)
+    });
     let result = if let Some(name) = effect.strip_prefix("preset:") {
         app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
