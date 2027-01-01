@@ -35,8 +35,8 @@ use crate::{Result, Session};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ViewMode {
-    List,
     #[default]
+    List,
     Icon,
     Freeform,
 }
@@ -123,7 +123,7 @@ pub struct ViewSettings {
 impl Default for ViewSettings {
     fn default() -> Self {
         ViewSettings {
-            mode: ViewMode::Icon,
+            mode: ViewMode::List,
             icon_size: 110.0,
             font_size: FontSize::Medium,
             columns: DEFAULT_COLUMNS.iter().map(|c| Column { name: c.to_string(), width: default_width(c) }).collect(),

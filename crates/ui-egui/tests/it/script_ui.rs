@@ -1319,6 +1319,8 @@ fn repeated_source_uses_one_setup_thumbnail_and_multiple_candles() {
 #[test]
 fn dropping_repeated_source_on_script_row_creates_a_new_setup() {
     let mut driver = Driver::new();
+    // the drag starts on the source's Icon view card
+    driver.exec("project.view.set", json!({"view": "icon"}));
     let source = driver.harness.state_mut().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).expect("demo media").id.0;
     let script = driver.exec("script.importText", json!({"name":"Repeated source", "text":"First\nSecond\nThird"}))["item"].as_u64().expect("script");
     let inspected = driver.exec("script.inspect", json!({"item":script}));
