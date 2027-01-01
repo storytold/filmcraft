@@ -786,6 +786,26 @@ fn new_offline_file_keeps_only_the_file_name() {
     }
 }
 
+/// What one project misses says nothing about the next: a project from a template that has all its
+/// media, under the same item ids, keeps it through Offline All.
+#[test]
+fn the_list_of_missing_media_ends_with_its_project() {
+    let (gone, whole) = (tmp_dir("relink-list-gone"), tmp_dir("relink-list-whole"));
+    let (path, _) = saved_project(&gone);
+    let (template, items) = saved_project(&whole);
+    std::fs::remove_dir_all(gone.join("Media")).unwrap();
+    let mut s = open(&path);
+    assert!(s.offline.missing.iter().any(|i| items.contains(i)), "setup: the ids are the same in both");
+    s.execute("file.newProjectFromTemplate", json!({"template": template, "force": true})).unwrap();
+    s.execute("media.offlineAll", json!({})).unwrap();
+    assert!(items.iter().all(|i| !s.project.item(*i).unwrap().as_media().unwrap().offline), "its files are on disk");
+    for command in ["file.closeProject", "file.newProject", "file.openDemoProject"] {
+        let mut s = open(&path);
+        s.execute(command, json!({"force": true})).unwrap();
+        assert!(s.offline.missing.is_empty() && !s.offline.prompt, "{command}");
+    }
+}
+
 // Offline All must be saved with the project: reopening it should not ask for the files again
 // (Premiere behaves this way). It used to only close the dialog, so every open asked again.
 #[test]

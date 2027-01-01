@@ -865,6 +865,8 @@ impl Session {
         {
             self.folder = None;
         }
+        // Item ids start again in each project: one kept from the last would name another file here.
+        self.offline = Default::default();
     }
 
     pub fn new(services: Arc<dyn Services>) -> Self {
