@@ -712,7 +712,8 @@ pub(crate) fn transition_effect(name: &str, audio: bool, report: &mut Report) ->
         return d.instance();
     }
     let want = if audio { EffectKind::AudioTransition } else { EffectKind::VideoTransition };
-    if let Some(d) = find_effect_by_name(name.trim()).filter(|d| d.kind == want) {
+    // by kind first: a video effect may share the transition's name (Radial Blur, Zoom Blur)
+    if let Some(d) = filmcraft_project::vtransition::find_transition(name, want).or_else(|| find_effect_by_name(name.trim()).filter(|d| d.kind == want)) {
         return d.instance();
     }
     let fallback = if audio { "constant_power" } else { "cross_dissolve" };

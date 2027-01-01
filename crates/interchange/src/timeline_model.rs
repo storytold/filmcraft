@@ -620,6 +620,10 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
     Ok(out)
 }
 
+/// Transition names that a video effect added later also carries (see
+/// [`FilmCatalog::effect_by_name`]).
+const TRANSITION_NAMES_SHARED_WITH_LATER_EFFECTS: &[&str] = &["Radial Blur", "Zoom Blur"];
+
 struct FilmCatalog;
 impl FilmCatalog {
     fn convert(def: &film::effect::EffectDef) -> Option<shared::EffectDef> {
@@ -650,7 +654,15 @@ impl shared::Catalog for FilmCatalog {
         film::find_effect(id).and_then(Self::convert)
     }
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
-        film::effect::find_effect_by_name(name).and_then(Self::convert)
+        // craft-timeline asks for one definition per name and keeps a transition only when that
+        // definition is one. These names were transitions before a video effect took the same
+        // name, so they stay with the transition here until the shared reader can ask by kind.
+        let transition = TRANSITION_NAMES_SHARED_WITH_LATER_EFFECTS
+            .iter()
+            .any(|shared| shared.eq_ignore_ascii_case(name.trim()))
+            .then(|| film::vtransition::find_transition(name, film::effect::EffectKind::VideoTransition))
+            .flatten();
+        transition.or_else(|| film::effect::find_effect_by_name(name)).and_then(Self::convert)
     }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
         let scene = filmcraft_media::DemoScene::ALL.iter().find(|scene| scene.file_name().eq_ignore_ascii_case(name))?;
