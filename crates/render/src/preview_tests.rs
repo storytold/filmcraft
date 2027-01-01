@@ -371,23 +371,45 @@ fn an_echo_depends_on_a_matte_on_a_track_that_is_off() {
     assert_ne!(by_frame(&video_segments(&p, seq), 60), before);
 }
 
-#[test]
-fn an_echo_depends_on_the_names_burned_into_earlier_clips() {
-    // Clip Name, File Name and Sequence Timecode
-    for (source, clip, file) in [(2, true, false), (3, false, true), (0, false, false)] {
-        let (mut p, seq, first, _) = echo_layer(0);
-        add_fx(&mut p, seq, first, "metadata_burnin");
-        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
-        it.effects.last_mut().unwrap().params.get_mut("source").unwrap().value = ParamValue::Choice(source);
-        let media = it.item;
+/// An earlier clip with a burn-in of `source` under an Echo. Returns whether its own preview and the later
+/// one change when the clip, its file and the sequence are renamed.
+fn renames(source: u32, adjustment: bool) -> [[bool; 2]; 3] {
+    let (mut p, seq, first, _) = echo_layer(0);
+    add_fx(&mut p, seq, first, "metadata_burnin");
+    let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+    it.effects.last_mut().unwrap().params.get_mut("source").unwrap().value = ParamValue::Choice(source);
+    let item = it.item;
+    let kind = &mut p.items.get_mut(&item).unwrap().kind;
+    if adjustment {
+        let r = FrameRate::FPS_24;
+        *kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) };
+    } else if let ItemKind::Media(m) = kind {
         // (a generator's own name always counts, as it may draw it)
-        let ItemKind::Media(m) = &mut p.items.get_mut(&media).unwrap().kind else { panic!() };
         m.media = MediaRef::File { path: "a.mov".into() };
-        let before = by_frame(&video_segments(&p, seq), 60);
-        p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap().1.name = "renamed".into();
-        let after = by_frame(&video_segments(&p, seq), 60);
-        assert_eq!(after != before, clip, "source {source}: the clip's name");
-        p.items.get_mut(&media).unwrap().name = "renamed".into();
-        assert_eq!(by_frame(&video_segments(&p, seq), 60) != after, file, "source {source}: the file's name");
+    }
+    [0, 1, 2].map(|what| {
+        let hashes = |p: &Project| [0, 60].map(|f| by_frame(&video_segments(p, seq), f));
+        let before = hashes(&p);
+        match what {
+            0 => p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap().1.name = "renamed".into(),
+            1 => p.items.get_mut(&item).unwrap().name = "renamed".into(),
+            _ => p.items.get_mut(&seq).unwrap().name = "renamed".into(),
+        }
+        let after = hashes(&p);
+        [0, 1].map(|i| after[i] != before[i])
+    })
+}
+
+#[test]
+fn previews_depend_on_burned_in_names_and_an_echo_on_earlier_ones() {
+    // Clip Name, File Name and Sequence Name, each also on an adjustment layer, where File Name is the layer's
+    for source in [2, 3, 5] {
+        for adjustment in [false, true] {
+            assert_eq!(renames(source, adjustment), [[true; 2]; 3], "source {source}, adjustment layer: {adjustment}");
+        }
+    }
+    // the timecodes and the frame count
+    for source in [0, 1, 4] {
+        assert_eq!(renames(source, false), [[false; 2]; 3], "source {source}");
     }
 }

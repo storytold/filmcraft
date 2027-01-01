@@ -136,6 +136,7 @@ fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
 /// Compute the render-bar segments of sequence `seq_id`.
 pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let seq_name = project.item(seq_id).map_or("", |i| i.name.as_str());
     let rate = seq.settings.frame_rate;
     let mut cuts: Vec<i64> = Vec::new();
     for tr in seq.video_tracks.iter().filter(|t| t.enabled) {
@@ -171,7 +172,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             match l {
                 Layer::Item(ti, it) => {
                     h.json(&("item", ti));
-                    hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                    hash_item(&mut h, project, seq_name, it, t, TrackKind::Video, 0);
                     absolute |= prints_time(it);
                     clips.push(it.id);
                 }
@@ -185,7 +186,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     for side in [a, b] {
                         match side {
                             Some(it) => {
-                                hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                                hash_item(&mut h, project, seq_name, it, t, TrackKind::Video, 0);
                                 absolute |= prints_time(it);
                                 clips.push(it.id);
                             }
@@ -200,7 +201,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             for (ti, tr) in seq.video_tracks.iter().enumerate() {
                 h.json(&("other frames", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
-                    hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                    hash_item(&mut h, project, seq_name, it, t, TrackKind::Video, 0);
                 }
                 for x in &tr.transitions {
                     let mut xc = x.clone();
@@ -252,6 +253,7 @@ pub struct AudioSegment {
 /// tails (delay, reverb) carried across a cut from the previous segment are not part of the hash.
 pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let seq_name = project.item(seq_id).map_or("", |i| i.name.as_str());
     let sr = seq.settings.sample_rate.max(1) as i64;
     let ceil = |t: Tick| {
         let s = t.to_units_floor(sr);
@@ -302,7 +304,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 for side in [x.from, x.to] {
                     match side.and_then(|id| tr.item(id)).filter(|i| i.enabled) {
                         Some(it) => {
-                            hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
+                            hash_item(&mut h, project, seq_name, it, t, TrackKind::Audio, 0);
                             heard = true;
                         }
                         None => h.json(&"none"),
@@ -310,7 +312,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 }
             } else if let Some(it) = tr.item_at(t).filter(|i| i.enabled) {
                 h.json(&("item", ti));
-                hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
+                hash_item(&mut h, project, seq_name, it, t, TrackKind::Audio, 0);
                 heard = true;
             }
         }
@@ -339,7 +341,7 @@ fn prints_time(it: &TrackItem) -> bool {
 
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
 /// contributes only the tracks of that kind, so editing its picture keeps its sound's previews.
-fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
+fn hash_item(h: &mut Fnv128, project: &Project, seq_name: &str, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
     let mut c = it.clone();
     c.id = Default::default();
     c.start -= origin;
@@ -347,14 +349,14 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     c.markers.clear();
     c.link = None;
     c.group = None;
-    let burns_in = |name| c.effects.iter().any(|e| e.enabled && crate::vfx::burnin_name(e) == Some(name));
-    let file_name = burns_in(crate::vfx::BurninName::File);
-    if !burns_in(crate::vfx::BurninName::Clip) && !c.effects.iter().any(|e| e.effect == "clip_name") {
+    // (on an adjustment layer a file's name is the layer's own, so any of them counts all three)
+    let names = c.effects.iter().any(|e| e.enabled && crate::vfx::burns_in_name(e));
+    if !names && !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
     h.json(&c);
-    if file_name {
-        h.json(&("file name", project.item(it.item).map(|i| &i.name)));
+    if names {
+        h.json(&("names", project.item(it.item).map(|i| &i.name), seq_name));
     }
     hash_source(h, project, it.item, kind, depth);
 }
@@ -391,7 +393,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
                 for (ti, tr) in s.audio_tracks.iter().enumerate() {
                     h.json(&("track", ti, tr.muted, tr.solo, tr.volume_db, tr.pan, tr.channels, &tr.effects, &tr.mixer, tr.items.len()));
                     for it in &tr.items {
-                        hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
+                        hash_item(h, project, &pi.name, it, Tick::ZERO, kind, depth + 1);
                     }
                     for x in &tr.transitions {
                         let mut xc = x.clone();
@@ -406,7 +408,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
             for (ti, tr) in s.video_tracks.iter().enumerate() {
                 h.json(&("track", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
-                    hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
+                    hash_item(h, project, &pi.name, it, Tick::ZERO, kind, depth + 1);
                 }
                 for x in &tr.transitions {
                     let mut xc = x.clone();
