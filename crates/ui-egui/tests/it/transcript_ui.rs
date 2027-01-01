@@ -268,16 +268,31 @@ fn transcript_search_next_and_previous_step_to_each_match() {
     assert!(first > before, "Next moved the playhead forward");
     d.snapshot("search-next-1");
     assert!(shown(&mut d, 30), "the first match's paragraph scrolled into view");
-    assert!(place(&mut d).starts_with('1'), "the place reads 1 of 2: {}", place(&mut d));
+    assert_eq!(place(&mut d), "1 of 2");
 
     d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
     d.frames(90);
     assert!(playhead(&mut d) > first, "the second Next moved on to the later match");
     d.snapshot("search-next-2");
     assert!(shown(&mut d, 59), "the second match's paragraph scrolled into view");
-    assert!(place(&mut d).starts_with('2'), "the place reads 2 of 2: {}", place(&mut d));
+    assert_eq!(place(&mut d), "2 of 2");
 
     d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
     d.frames(90);
     assert_eq!(playhead(&mut d), first, "Previous went back to the first match");
+
+    // a step during playback stops at the match, as stepping to an edit point does
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+    d.frames(2);
+    assert!(d.harness.state().playback.playing, "playback started");
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(30);
+    assert!(!d.harness.state().playback.playing, "playback stopped at the match");
+    assert!(playhead(&mut d) > first, "the playhead stayed at the later match");
+
+    // a transcript without the word drops the stale place
+    let plain: Vec<Value> = (0..3).map(|i| json!({"text": format!("x{i}"), "start": tk(0.5 + i as f64 * 0.02), "end": tk(0.51 + i as f64 * 0.02)})).collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": plain}}}));
+    d.frames(4);
+    assert_eq!(place(&mut d), "No matches");
 }

@@ -144,8 +144,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             }
             // Previous and Next step the playhead through the matches; the place shows once a step landed.
             if !app.ui.transcript_search.trim().is_empty() {
-                let any = app.transcript_cache.highlights(&app.ui.transcript_search).iter().any(|hit| *hit);
-                if let Some((_, index, count)) = app.ui.transcript_find.as_ref().filter(|(query, ..)| *query == app.ui.transcript_search) {
+                let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
+                let any = highlights.iter().any(|hit| *hit);
+                if let Some((_, index, count)) = app.ui.transcript_find.as_ref().filter(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights)) {
                     Text::new(tlf!("{index} of {count}", index = index + 1, count = count))
                         .shade(Shade::Muted)
                         .automation_key("text.transcript.search.place")
@@ -282,7 +283,7 @@ fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
         Ok(found) => {
             let place = |key: &str| found.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
             if let (Some(index), Some(count)) = (place("index"), place("count")) {
-                app.ui.transcript_find = Some((query, index, count));
+                app.ui.transcript_find = Some((app.transcript_cache.highlights(&query), index, count));
             }
             app.ui.transcript_reveal = place("from").map(|word| (word, REVEAL_PASSES));
             ui.ctx().request_repaint();

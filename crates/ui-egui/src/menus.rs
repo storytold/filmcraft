@@ -1475,7 +1475,7 @@ fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Val
     executed
 }
 
-/// Commands that move the playhead a frame or to an edit point: playback stops where they land,
+/// Commands that move the playhead a frame, to an edit point or to a transcript search match: playback stops where they land,
 /// as Premiere Pro's Step and Go to Edit Point keys do (#4655).
 fn parks_playhead(id: &str) -> bool {
     matches!(
@@ -1488,6 +1488,7 @@ fn parks_playhead(id: &str) -> bool {
             | "playhead.nextEdit"
             | "playhead.prevEditAnyTrack"
             | "playhead.nextEditAnyTrack"
+            | "transcript.findNext"
     )
 }
 
