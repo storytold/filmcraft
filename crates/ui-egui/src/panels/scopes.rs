@@ -1,9 +1,8 @@
 //! Video Scopes: Vectorscope YUV / HLS, Histogram, Parade (RGB / YUV / RGB-White) and Waveform
 //! (RGB / Luma / YC / YC no Chroma) of the Program frame, in a grid when several are shown.
 //!
-//! The maths is in `filmcraft-scopes` (count grids from the decimated frame); this module has them
-//! counted on the scope worker (`crate::scope_worker`, never in the UI pass, so open scopes do not
-//! stall playback) and hands the counts to the framework's `VideoScopes`, which draws the cells,
+//! On GPU devices, shared craft-scopes draws all five traces from the displayed Program texture
+//! or a separate signal. Software rendering uses the scope worker. VideoScopes owns the cells,
 //! graticules and targets. The panel chrome is the footer (colour space, wrench, Clamp Signal,
 //! 8 Bit / Float / HDR) and the settings menu (wrench or right-click: Presets, the scopes,
 //! Waveform / Parade Type, Colour Space, Brightness, Vectorscope Targets).
@@ -13,6 +12,11 @@
 //! `scopes.menu.waveformType.<type>`, `scopes.menu.paradeType.<type>`,
 //! `scopes.menu.colorSpace.<space>`, `scopes.menu.brightness.<b>`, `scopes.menu.targets.<75|100>`;
 //! `scopes.hdrWaveform` while levels are shown in cd/m². State: `ui.panels.scopes`.
+
+#[cfg(test)]
+#[path = "scopes_gpu_tests.rs"]
+mod gpu_tests;
+mod live;
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -51,6 +55,9 @@ pub struct ScopeFrame {
     /// PQ code values of a working-space render (levels in cd/m²).
     pub pq: bool,
     pub space: ColorSpace,
+    /// The signal is of the frame and project revision asked for, not an earlier one kept
+    /// while the new one is made.
+    pub exact: bool,
 }
 
 fn hash_of(v: impl Hash) -> u64 {
@@ -59,28 +66,66 @@ fn hash_of(v: impl Hash) -> u64 {
     h.finish()
 }
 
+/// Identity of a measured signal: every input that changes the sampled values (the frame's
+/// target, time, revision and render size, and whether the values are PQ).
+fn signal_key(k: FrameKey, pq: bool) -> u64 {
+    hash_of((k, pq))
+}
+
+/// The newest candidate whose image is still cached and improves on `current` (if `current` is a
+/// measurement of the same sequence and frame), the scopes' own render (`own`) on a tie.
+/// A key can outlive its image: the Program monitor keeps a texture key after its CPU image is
+/// evicted, so a newer key with nothing behind it does not hide an available older render, while an
+/// older cached render must not replace a newer signal already measured for the same frame.
+fn newest_cached<T>(shown: Option<FrameKey>, own: Option<FrameKey>, current: Option<FrameKey>, get: impl Fn(&FrameKey) -> Option<T>) -> Option<(FrameKey, T)> {
+    let improves = |k: FrameKey, is_own: bool| match current {
+        Some(c) if c.target == k.target && c.frame == k.frame => k.revision > c.revision || (is_own && k.revision == c.revision && k != c),
+        _ => true,
+    };
+    [(shown, false), (own, true)]
+        .into_iter()
+        .filter_map(|(k, is_own)| k.filter(|&k| improves(k, is_own)).map(|k| (k, is_own)))
+        .filter_map(|(k, is_own)| get(&k).map(|v| (k, is_own, v)))
+        .max_by_key(|(k, is_own, _)| (k.revision, *is_own))
+        .map(|(k, _, v)| (k, v))
+}
+
 /// While playing, a new HDR scope render starts at most this often: it renders (and decodes) the
 /// frame a second time, next to the Program monitor's own work.
 const HDR_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// A scope signal the worker made, and whether it holds PQ code values.
+/// A scope signal the worker made, whether it holds PQ code values, and the render it measured
+/// (the frame asked for or, while that renders, a recent stand-in: #4567).
 struct SignalOut {
+    source: (u64, filmcraft_project::ItemId),
     signal: Arc<Signal>,
     pq: bool,
+    measured: FrameKey,
 }
 
 /// Whether the newest signal the scope worker finished for `slot` (`"program"`, `"reference"`)
 /// holds PQ code values: `None` until the worker has made one.
 pub fn worker_signal_pq(app: &FilmcraftApp, slot: &str) -> Option<bool> {
     let (_, done) = app.scope_worker.result(&format!("signal-{slot}"))?;
-    done.downcast_ref::<SignalOut>().map(|o| o.pq)
+    let source = (app.session.document_epoch, app.session.state.active_sequence?);
+    done.downcast_ref::<SignalOut>().filter(|o| o.source == source).map(|o| o.pq)
+}
+
+/// The render the newest signal the scope worker finished for `slot` (`"program"`,
+/// `"reference"`) measured, and that signal: `None` until the worker has made one.
+pub fn worker_signal(app: &FilmcraftApp, slot: &str) -> Option<(FrameKey, Arc<Signal>)> {
+    let (_, done) = app.scope_worker.result(&format!("signal-{slot}"))?;
+    let source = (app.session.document_epoch, app.session.state.active_sequence?);
+    done.downcast_ref::<SignalOut>().filter(|o| o.source == source).map(|o| (o.measured, o.signal.clone()))
 }
 
 /// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
 /// the frame workers at priority `prio`) or, for Rec. 2100 scopes of an HDR sequence, a small
-/// working-space render. Both are turned into a signal on the scope worker, never in the UI pass;
-/// until the new frame's signal is there the last one stays.
-pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32) -> Option<ScopeFrame> {
+/// working-space render. Both are turned into a signal on the scope worker, never in the UI pass.
+/// While a new frame renders, the newest one ready for a recent revision stands in (#4567); until
+/// that is measured, the previous signal of this document, sequence and encoding stays, so a seek
+/// or an edit keeps the last counts or traces until the new ones land.
+fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32) -> Option<ScopeFrame> {
     let seq_id = app.session.state.active_sequence?;
     let q = app.session.active_sequence()?;
     let hdr_seq = q.settings.color.working.is_hdr();
@@ -88,22 +133,38 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
     let pq = hdr_seq && space == ColorSpace::Rec2100;
     let rate = q.settings.frame_rate;
     let rev = app.session.render_revision();
-    let id = egui::Id::unique(("scope-signal", slot));
-    let mut cached: Option<(u64, Arc<Signal>, bool)> = ctx.data(|d| d.get_temp(id));
-    let key = hash_of((seq_id.0, frame, rev, pq));
-    // the newest signal the worker finished for this slot (while playing, an earlier frame's)
+    let source = (app.session.document_epoch, seq_id);
+    // A frame key names a sequence by its project-local id and has no document in it, and the
+    // frame server keeps its renders when another project replaces this one. Revisions only
+    // grow, so a render from before the first revision this panel saw in this document is of
+    // another one and never stands in.
+    let floor_id = egui::Id::unique(("scope-document-floor", slot));
+    let floor = ctx.data_mut(|d| {
+        let first = d.get_temp::<(u64, u64)>(floor_id).filter(|(epoch, _)| *epoch == source.0).map_or(rev, |(_, first)| first.min(rev));
+        d.insert_temp(floor_id, (source.0, first));
+        first
+    });
+    let fkey = FrameKey { target: Target::Sequence(seq_id), frame, size: 250, revision: rev, draft: false };
+    // A signal's key is its document and sequence and the render it measured.
+    let key_of = |measured: FrameKey| hash_of((source, signal_key(measured, pq)));
+    let key = key_of(fkey);
+    // The worker retains the newest result for each slot. Never carry a signal
+    // across sequences or documents, even when their frame numbers coincide.
     let wslot = format!("signal-{slot}");
-    if let Some((k, done)) = app.scope_worker.result(&wslot)
-        && cached.as_ref().is_none_or(|c| c.0 != k)
-        && let Some(out) = done.downcast_ref::<SignalOut>()
-    {
-        cached = Some((k, out.signal.clone(), out.pq));
-        ctx.data_mut(|d| d.insert_temp(id, (k, out.signal.clone(), out.pq)));
-    }
-    if let Some((k, s, p)) = &cached
-        && *k == key
-    {
-        return Some(ScopeFrame { signal: s.clone(), key, pq: *p, space });
+    let wanted = key;
+    let kept = app.scope_worker.result(&wslot).and_then(|(key, done)| {
+        let out = done.downcast_ref::<SignalOut>()?;
+        (out.source == source && out.pq == pq).then(|| (ScopeFrame { signal: out.signal.clone(), key, pq, space, exact: key == wanted }, out.measured))
+    });
+    let (cached, current) = kept.map_or((None, None), |(s, m)| (Some(s), Some(m)));
+    // The render last handed to the worker for this slot, while it is queued or running: a
+    // stand-in is never older than it, or an older measurement queued behind a newer one would
+    // replace it and move the signal backwards.
+    let asked_id = egui::Id::unique(("scope-signal-asked", slot));
+    let asked = || ctx.data(|d| d.get_temp::<((u64, filmcraft_project::ItemId), FrameKey, bool)>(asked_id));
+    let note_asked = |measured: FrameKey, pq: bool| ctx.data_mut(|d| d.insert_temp(asked_id, (source, measured, pq)));
+    if cached.as_ref().is_some_and(|s| s.exact) {
+        return cached;
     }
     if pq {
         let at = egui::Id::unique(("scope-signal-at", slot));
@@ -111,23 +172,84 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
         let last: Option<web_time::Instant> = ctx.data(|d| d.get_temp(at));
         if !app.playback.playing || last.is_none_or(|t| now.duration_since(t) >= HDR_INTERVAL) {
             ctx.data_mut(|d| d.insert_temp(at, now));
+            note_asked(fkey, true);
             let (project, pool, services, t) = (app.session.project.clone(), app.session.media.clone(), app.session.services.clone(), rate.tick_of(frame));
             app.scope_worker.submit(ctx, &wslot, key, move || {
                 let provider = pool.provider(project.clone(), services);
                 let signal = Arc::new(filmcraft_engine::scopes::scope_signal_of(&project, seq_id, &provider, t, 0.125, true));
-                Some(Arc::new(SignalOut { signal, pq: true }) as Done)
+                Some(Arc::new(SignalOut { source, signal, pq: true, measured: fkey }) as Done)
             });
         }
     } else {
-        let fkey = FrameKey { target: Target::Sequence(seq_id), frame, size: 250, revision: rev, draft: false };
         let project = app.session.project.clone();
         app.frames.request(fkey, rate.tick_of(frame), 0.25, &project, prio);
-        if let Some(img) = app.frames.get(&fkey) {
-            app.scope_worker
-                .submit(ctx, &wslot, key, move || Some(Arc::new(SignalOut { signal: Arc::new(Signal::from_rgba8(img.w, img.h, &img.px)), pq: false }) as Done));
+        // A dragged value (a colour wheel, a slider) makes a revision per pass, so the frame
+        // asked for is never ready yet: measure the newest one rendered for a recent revision
+        // instead of the picture from before the drag (#4567). The Program monitor's picture
+        // of this frame counts too: its jobs come first, so while each render takes longer than
+        // a pass the scopes' own ones wait for the mouse to rest.
+        let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG).filter(|k| k.revision >= floor);
+        let shown = app.program_shown.filter(|k| {
+            k.target == fkey.target
+                && k.frame == frame
+                && !k.draft
+                && k.revision <= rev
+                && k.revision >= floor
+                && k.revision.saturating_add(crate::frames::PLAYING_REVISION_LAG) >= rev
+        });
+        // The render the worker was last asked to measure in this document while work for the
+        // slot is still queued or running (once it is idle its newest result, `cached`, says what
+        // was measured: a request the worker took as already running or done may never have
+        // replaced a queued one for another frame), else the one it last measured, unless from a
+        // later revision.
+        let outstanding = app.scope_worker.busy(&wslot);
+        let asked = asked().filter(|(s, _, pq)| outstanding && *s == source && !*pq).map(|(_, m, _)| m);
+        let current = asked.or(current).filter(|m| m.revision <= rev);
+        if let Some((measured, img)) = newest_cached(shown, own, current, |k| app.frames.get(k)) {
+            note_asked(measured, false);
+            app.scope_worker.submit(ctx, &wslot, key_of(measured), move || {
+                Some(Arc::new(SignalOut { source, signal: Arc::new(Signal::from_rgba8(img.w, img.h, &img.px)), pq: false, measured }) as Done)
+            });
         }
     }
-    cached.filter(|c| c.2 == pq).map(|(k, s, p)| ScopeFrame { signal: s, key: k, pq: p, space })
+    cached
+}
+
+pub(super) struct ScopePicture {
+    space: ColorSpace,
+    pq: bool,
+    gpu_unavailable: bool,
+    software: Option<ScopeFrame>,
+    textures: Vec<egui::TextureId>,
+}
+
+/// Pick one source for the whole grid. A pending GPU picture must never enqueue
+/// CPU trace computation, including when a vectorscope shares a grid with levels.
+pub(super) fn scope_picture(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    slot: &str,
+    frame: Option<i64>,
+    shown: &[ScopeKind],
+    st: &ScopesState,
+    prio: u32,
+) -> ScopePicture {
+    let hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
+    let space = st.color_space.resolve(hdr);
+    let mut picture = ScopePicture { space, pq: hdr && space == ColorSpace::Rec2100, gpu_unavailable: false, software: None, textures: Vec::new() };
+    if let Some(frame) = frame
+        && !shown.is_empty()
+    {
+        if app.gpu.is_none() || crate::panels::menu_commands::software_renderer(app) {
+            picture.software = frame_signal(app, ctx, slot, frame, st, prio);
+        } else if app.supports_gpu_scopes() {
+            picture.textures = live::textures(app, ctx, slot, frame, shown, st, prio).unwrap_or_default();
+        } else {
+            // Some adapters support compositing but lack compute or storage textures.
+            picture.gpu_unavailable = true;
+        }
+    }
+    picture
 }
 
 /// The Video Scopes panel.
@@ -137,13 +259,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let frame = app.session.state.active_sequence.map(|_| app.session.sequence_rate().frame_at(app.session.playhead()));
     // while playing, scopes come after the Program monitor's prefetch
     let prio = if app.playback.playing { 40 } else { 2 };
-    let sf = frame.and_then(|f| frame_signal(app, &ctx, "program", f, &st, prio));
-    let space = sf.as_ref().map_or_else(|| st.color_space.resolve(false), |s| s.space);
+    let picture = scope_picture(app, &ctx, "program", frame, &st.shown, &st, prio);
+    let space = picture.space;
     let viewer: &FilmcraftApp = app;
     let mut footer_picks = Vec::new();
     let body = Stack::new().fill().gap(Gap::None).footer(|ui, _| footer_picks = footer(ui, &st, space)).show_at(ui, rect, |ui, _| {
         let view = ScopesView { slot: "program", key: "scopes", outline: None };
-        let scopes = show_scopes(viewer, ui, view, &st.shown, sf.as_ref(), &st);
+        let scopes = show_scopes(viewer, ui, view, &st.shown, &picture, &st);
         // right-click anywhere on the scopes: the settings menu
         Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| settings_menu(&st, ui)).inner.flatten()
     });
@@ -376,6 +498,11 @@ impl Levels {
     }
 }
 
+struct WorkerCounts {
+    source: (u64, Option<filmcraft_project::ItemId>),
+    counts: ScopeCounts,
+}
+
 /// What the scope worker counted of one frame for the scopes shown.
 struct ScopeCounts {
     /// The level axis the counts were made for: they are drawn on it until counts on the new one land.
@@ -459,24 +586,36 @@ pub struct ScopesView<'a> {
     pub outline: Option<Tone>,
 }
 
-/// The scopes `shown` of `sf` in `view`, counted on the scope worker in the view's slot. Until the counts of this
-/// frame and these settings land, the slot's last counts stay; with no frame the cells show they have no data.
-pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, shown: &[ScopeKind], sf: Option<&ScopeFrame>, st: &ScopesState) -> Response {
+/// Draw the GPU traces or the latest completed software counts for this panel.
+pub(super) fn show_scopes(
+    app: &FilmcraftApp,
+    ui: &mut egui::Ui,
+    view: ScopesView<'_>,
+    shown: &[ScopeKind],
+    picture: &ScopePicture,
+    st: &ScopesState,
+) -> Response {
+    let sf = picture.software.as_ref();
+    let live = !picture.textures.is_empty();
     let ScopesView { slot, key, outline } = view;
     // one slot per set of scopes shown, so a job for one set never replaces the last counts of another
     let wslot = format!("counts-{slot}-{:x}", hash_of(shown));
+    let source = (app.session.document_epoch, app.session.state.active_sequence);
     let done = sf.and_then(|sf| {
         let want = hash_of((sf.key, sf.space, shown, st.waveform_type, st.parade_type, st.scale, st.clamp));
         let (sf, st, kinds) = (sf.clone(), st.clone(), shown.to_vec());
-        app.scope_worker.submit(ui.ctx(), &wslot, want, move || Some(Arc::new(scope_counts(&sf, &st, &kinds)) as Done));
+        app.scope_worker.submit(ui.ctx(), &wslot, want, move || Some(Arc::new(WorkerCounts { source, counts: scope_counts(&sf, &st, &kinds) }) as Done));
         app.scope_worker.result(&wslot)
     });
-    let counts = done.as_ref().and_then(|(revision, d)| d.downcast_ref::<ScopeCounts>().map(|c| (*revision, c)));
+    let counts = done.as_ref().and_then(|(revision, d)| {
+        let out = d.downcast_ref::<WorkerCounts>()?;
+        (out.source == source).then_some((*revision, &out.counts))
+    });
     // the axis of the counts drawn: until counts on a new scale land, the last ones keep their own
-    let scale = counts.map_or_else(|| level_scale(st, sf), |(_, c)| c.scale);
+    let scale = counts.map_or_else(|| if picture.pq { LevelScale::nits(10_000.) } else { level_scale(st, sf) }, |(_, c)| c.scale);
     // the colour-bar targets of both amplitudes, one box per colour each as production drew them: the chosen
     // amplitude's strong and captioned, the other's weak
-    let m = sf.map_or_else(|| st.color_space.resolve(false), |sf| sf.space).matrix();
+    let m = picture.space.matrix();
     let red = sc::red_angle(m);
     let targets: Vec<ScopeTarget> = [Targets::Percent75, Targets::Percent100]
         .into_iter()
@@ -487,28 +626,35 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
             })
         })
         .collect();
+    // Empty plots supply just the shared graticule when a native trace is ready.
+    // They never enter the worker or report invented saturation or hue readings.
     let channels: Vec<ScopeChannel<'_>> = counts
         .and_then(|(_, c)| c.histogram.as_ref())
-        .map(|h| {
+        .map(|h| [h.y.as_slice(), h.r.as_slice(), h.g.as_slice(), h.b.as_slice()])
+        .or_else(|| (live && shown.contains(&ScopeKind::Histogram)).then_some([&[0, 0][..]; 4]))
+        .map(|[y, r, g, b]| {
             vec![
-                ScopeChannel::new("luma", tl!("Luma"), ChannelColor::Channel(DataChannel::Luma), &h.y, false),
-                ScopeChannel::new("red", tl!("Red"), ChannelColor::Channel(DataChannel::Red), &h.r, true),
-                ScopeChannel::new("green", tl!("Green"), ChannelColor::Channel(DataChannel::Green), &h.g, true),
-                ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Channel(DataChannel::Blue), &h.b, true),
+                ScopeChannel::new("luma", tl!("Luma"), ChannelColor::Channel(DataChannel::Luma), y, false),
+                ScopeChannel::new("red", tl!("Red"), ChannelColor::Channel(DataChannel::Red), r, true),
+                ScopeChannel::new("green", tl!("Green"), ChannelColor::Channel(DataChannel::Green), g, true),
+                ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Channel(DataChannel::Blue), b, true),
             ]
         })
         .unwrap_or_default();
     // R, G and B added, as light
     let histogram = (!channels.is_empty()).then(|| HistogramSet::new(&channels).colors(ChannelOverlay::Light));
-    let yuv = counts.and_then(|(_, c)| c.yuv.as_deref()).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None).targets(&targets));
+    let yuv = counts.and_then(|(_, c)| c.yuv.as_deref()).or(live.then_some(&[])).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None).targets(&targets));
     // the plot's own hue letters are the HLS scope's labels
-    let hls = counts.and_then(|(_, c)| c.hls.as_deref()).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None));
+    let hls = counts.and_then(|(_, c)| c.hls.as_deref()).or(live.then_some(&[])).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None));
     // each level scope is named by its type, as production's cells are ("Waveform (RGB)")
     let mut frame = VideoScopeFrame::new(scale)
         .gain(st.brightness.gain())
         .name(VideoScope::Waveform, tlf!("Waveform ({kind})", kind = crate::i18n::t(st.waveform_type.label())))
         .name(VideoScope::Parade, tlf!("Parade ({kind})", kind = crate::i18n::t(st.parade_type.label())));
-    if let Some((revision, c)) = counts {
+    if live {
+        let parts = if st.parade_type == ParadeType::RgbWhite { 4 } else { 3 };
+        frame = frame.levels(LevelFrame::new(&[0], 1, 1, 1, 0)).parade(LevelFrame::new(&[0; 4][..parts], 1, 1, parts, 0));
+    } else if let Some((revision, c)) = counts {
         if let Some(l) = &c.waveform {
             frame = frame.levels(l.frame(revision));
         }
@@ -530,12 +676,36 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
     // With no sequence there is nothing to scope: one line in place of the cells, as production's panel said it.
     if app.session.state.active_sequence.is_none() {
         scopes = scopes.status(tl!("(no sequence)"));
+    } else if picture.gpu_unavailable {
+        scopes = scopes.status(format!("{}{}", tl!("GPU Rendering"), tl!(" (unavailable)")));
     }
     let scopes = match outline {
         Some(tone) => scopes.outline(tone),
         None => scopes,
     };
-    with_env(ui, |overrides| overrides.words = Some(hue_words()), |ui| scopes.show(ui))
+    with_env(
+        ui,
+        |overrides| {
+            overrides.words = Some(hue_words());
+            if live {
+                overrides.values.set(craft::imaging::ui::ScopeCells::Plot);
+            }
+        },
+        |ui| {
+            let response = scopes.show(ui);
+            if live {
+                // The GPU API returns a texture without the polar counts the widget
+                // uses for its numeric summary. Make that state explicit in the tree.
+                if shown.iter().any(|kind| matches!(kind, ScopeKind::VectorscopeHls | ScopeKind::VectorscopeYuv)) {
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_description(format!("{} / {}{}", tl!("Hue"), tl!("Saturation"), tl!(" (unavailable)")));
+                    });
+                }
+                live::paint(ui, response.rect, shown, &picture.textures, red);
+            }
+            response
+        },
+    )
 }
 
 /// The HLS vectorscope's hue letters as production wrote them: two letters for yellow, cyan and magenta ("Yl", "Cy",
@@ -552,6 +722,7 @@ fn hue_words() -> craft::ui::runtime::env::WordsOverride {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     /// Whether `bins` has a count within one bin of (`hue`, `saturation`), hue wrapping.
     fn hit(bins: &[u32], hue: usize, saturation: usize) -> bool {
@@ -562,7 +733,7 @@ mod tests {
     }
 
     fn frame_of(rgb: [f32; 3], pq: bool) -> ScopeFrame {
-        ScopeFrame { signal: Arc::new(Signal::from_fn(8, 8, |_, _| rgb)), key: 1, pq, space: ColorSpace::default() }
+        ScopeFrame { signal: Arc::new(Signal::from_fn(8, 8, |_, _| rgb)), key: 1, pq, space: ColorSpace::default(), exact: true }
     }
 
     /// The YC waveform keeps luma and chroma apart: Y in the luma channel, C in the blue, over each other; Luma and
@@ -596,6 +767,56 @@ mod tests {
         assert_ne!(counts.scale, level_scale(&hdr, Some(&frame)), "the scales differ, so the counts must carry theirs");
     }
 
+    /// Without a GPU, a paused seek keeps the last readings on screen until the new frame's signal lands.
+    #[test]
+    fn a_paused_software_seek_keeps_the_last_counts_until_the_new_ones_arrive() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).expect("demo sequence");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.enable_accesskit();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let st = ScopesState::default();
+        let shown = [ScopeKind::VectorscopeYuv];
+        // one pass: the signal picked and the readings the scope announces
+        let mut draw = |frame| {
+            crate::framework::before_input(&ctx, &mut app);
+            let mut signal = None;
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let picture = scope_picture(&mut app, ui.ctx(), "program", Some(frame), &shown, &st, 3);
+                signal = picture.software.as_ref().map(|sf| sf.signal.clone());
+                let _ = show_scopes(&app, ui, ScopesView { slot: "program", key: "scopes", outline: None }, &shown, &picture, &st);
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("accessibility tree");
+            let readings: std::collections::BTreeSet<String> = tree.nodes.iter().filter_map(|(_, node)| node.value().map(str::to_owned)).collect();
+            (signal, readings)
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let pause = || {
+            assert!(std::time::Instant::now() < until, "the scope worker never finished");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let (none, blank) = draw(5);
+        assert!(none.is_none());
+        let (first, readings) = loop {
+            let (signal, readings) = draw(5);
+            if let Some(signal) = signal
+                && readings != blank
+            {
+                break (signal, readings);
+            }
+            pause();
+        };
+        let (kept, still) = draw(40);
+        assert!(kept.is_some_and(|kept| Arc::ptr_eq(&kept, &first)), "the last signal stays");
+        assert_eq!(still, readings, "the last counts stay drawn");
+        while draw(40).0.is_some_and(|signal| Arc::ptr_eq(&signal, &first)) {
+            pause();
+        }
+    }
+
     #[test]
     fn a_vectorscope_cell_lands_in_the_polar_bin_of_its_hue_and_radius() {
         let m = sc::Matrix::Bt709;
@@ -622,5 +843,84 @@ mod tests {
         assert!(hues[0].min(HUES - hues[0]) <= 1, "red sits at hue 0: {hues:?}");
         assert!(hues[1..].windows(2).all(|w| w[0] > w[1]), "the bars' hues turn the plot's way: {hues:?}");
         assert!((0..HUES).any(|h| bins[h * SATURATIONS] > 0), "the grey lands at saturation 0");
+    }
+
+    fn key(revision: u64, size: u32) -> FrameKey {
+        FrameKey { target: Target::Sequence(filmcraft_project::ItemId(1)), frame: 0, size, revision, draft: false }
+    }
+
+    /// The Program monitor's texture key can outlive its CPU image: the scopes must still measure
+    /// an available older render instead of keeping the previous signal.
+    #[test]
+    fn a_newer_key_without_an_image_does_not_hide_a_cached_one() {
+        let (shown, own) = (key(2, 500), key(1, 250));
+        let cache = HashMap::from([(own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((own, ())));
+    }
+
+    /// A Program monitor render at another size samples differently and must not be served as
+    /// the scopes' own size-250 render.
+    #[test]
+    fn the_signal_key_covers_the_render_size() {
+        assert_ne!(signal_key(key(2, 500), false), signal_key(key(2, 250), false));
+    }
+
+    /// On a tie the scopes' own render replaces the Program monitor's picture.
+    #[test]
+    fn the_own_render_wins_a_tie() {
+        let (shown, own) = (key(2, 500), key(2, 250));
+        let cache = HashMap::from([(shown, ()), (own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((own, ())));
+    }
+
+    #[test]
+    fn a_newer_cached_render_wins() {
+        let (shown, own) = (key(2, 500), key(1, 250));
+        let cache = HashMap::from([(shown, ()), (own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((shown, ())));
+    }
+
+    /// Once the scopes have measured a newer Program render, evicting its CPU image must not let
+    /// an older cached `own` render replace that signal for the same sequence and frame.
+    #[test]
+    fn evicting_a_measured_program_image_keeps_it_over_an_older_own_render() {
+        let (shown, own) = (key(2, 500), key(1, 250));
+        let cache = HashMap::from([(own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), Some(shown), |k| cache.get(k).copied()), None);
+
+        let newer_evicted_shown = key(3, 500);
+        assert_eq!(newest_cached(Some(newer_evicted_shown), Some(own), Some(shown), |k| cache.get(k).copied()), None);
+
+        let newer_own = key(2, 250);
+        let cache_with_newer_own = HashMap::from([(newer_own, ())]);
+        assert_eq!(
+            newest_cached(Some(newer_evicted_shown), Some(newer_own), Some(key(1, 500)), |k| cache_with_newer_own.get(k).copied()),
+            Some((newer_own, ())),
+        );
+    }
+
+    /// On a revision tie, the scopes' own render still replaces an already-measured Program render,
+    /// whereas a Program render does not replace an already-measured own render or re-select itself.
+    #[test]
+    fn the_own_render_replaces_a_measured_program_render_on_a_tie() {
+        let (shown, own) = (key(2, 500), key(2, 250));
+        let cache_own = HashMap::from([(own, ())]);
+        assert_eq!(newest_cached(Some(shown), Some(own), Some(shown), |k| cache_own.get(k).copied()), Some((own, ())));
+
+        let cache_shown = HashMap::from([(shown, ())]);
+        assert_eq!(newest_cached(Some(shown), None, Some(own), |k| cache_shown.get(k).copied()), None);
+        assert_eq!(newest_cached(Some(shown), Some(own), Some(own), |k| cache_own.get(k).copied()), None);
+    }
+
+    /// Moving to another frame or sequence accepts an older revision than the previous frame's
+    /// measurement.
+    #[test]
+    fn an_older_revision_replaces_a_measurement_from_another_frame_or_sequence() {
+        let current = key(5, 500);
+        let own_other_frame = FrameKey { frame: 1, ..key(1, 250) };
+        let own_other_seq = FrameKey { target: Target::Sequence(filmcraft_project::ItemId(2)), ..key(1, 250) };
+        let cache = HashMap::from([(own_other_frame, ()), (own_other_seq, ())]);
+        assert_eq!(newest_cached(None, Some(own_other_frame), Some(current), |k| cache.get(k).copied()), Some((own_other_frame, ())));
+        assert_eq!(newest_cached(None, Some(own_other_seq), Some(current), |k| cache.get(k).copied()), Some((own_other_seq, ())));
     }
 }

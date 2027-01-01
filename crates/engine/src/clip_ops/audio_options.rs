@@ -35,6 +35,7 @@ pub(super) fn breakout_to_mono(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(copy) = pr.item_mut(id) {
                     copy.custom_label_color = it.custom_label_color;
                 }
+                super::copy_file_tc(pr, it.id, id);
                 made.push(id);
             }
         }

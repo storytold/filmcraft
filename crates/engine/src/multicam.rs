@@ -1035,7 +1035,7 @@ fn cut_to_camera(s: &mut Session, p: &Value) -> Result<Value> {
         clips.extend(audio_partners(q, &clip));
     }
     let n = s.edit_sequence("Cut to Camera", |seq, ctx, _| {
-        let new = edit::razor_items(seq, &clips, t, ctx);
+        let new = edit::split_items(seq, &clips, t, ctx);
         // the pieces starting at t (new right halves, or the clips themselves at an edit point)
         let right: Vec<ClipId> =
             seq.all_tracks().flat_map(|tr| tr.items.iter()).filter(|i| i.start == t && (new.contains(&i.id) || clips.contains(&i.id))).map(|i| i.id).collect();

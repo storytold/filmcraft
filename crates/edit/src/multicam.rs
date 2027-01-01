@@ -267,7 +267,8 @@ pub fn replace_with(seq: &mut Sequence, clip: ClipId, pieces: Vec<(TrackId, Trac
         return Err(EditError::Locked);
     }
     t.items.retain(|i| i.id != clip);
-    remove_orphan_transitions(t);
+    // the pieces are not placed yet: nothing is fitted to the gap
+    crate::drop_orphans(t);
     crate::overwrite(seq, pieces, ctx)
 }
 

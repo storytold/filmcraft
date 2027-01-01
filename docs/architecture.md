@@ -683,12 +683,20 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   has such a file shows the unreadable slate in place of its picture, says why, and keeps its sound
   (`filmcraft_engine::dolby_vision`). The clip's information names the configuration, e.g.
   `Dolby Vision: 8.4 (HLG base layer)`.
-  The scopes of an HDR sequence show the
-  working-space values (waveform in cd/m² on a PQ scale, BT.2020 vectorscope). The Video Scopes
-  panel computes its signal and images on the UI's scope worker (`crates/ui-egui/src/scope_worker.rs`),
-  never in the UI pass: the newest request per scope wins and the last result stays on screen until
-  the next lands. An HDR scope render (the frame rendered again, in working space) starts at most
-  every 100 ms while playing.
+  On a GPU compositor, Video Scopes uses the Program picture selected in the same dock pass
+  for all five traces. Floating scopes that run before Program in that pass use its last picture,
+  and the app repaints if Program then changes it. While waiting for a requested picture, the
+  traces last drawn for that panel stay (the plot is empty only when it has none yet, or after
+  a document change) and are replaced when the exact picture arrives. A separately parked Reference or a hidden monitor can need its own signal.
+  Rec. 2100 scopes of an HDR sequence use a separate working-space render (PQ levels in cd/m² and a BT.2020 vectorscope),
+  started at most every 100 ms during playback. These separate signals are uploaded once per
+  panel and shared by its traces. Until the next separate signal is ready, its traces stay, also
+  when they were last drawn from Program's picture (a parked Reference, a hidden Program). The compositor never reads the Program texture back.
+  A GPU without scope compute support shows an unavailable status. The software renderer
+  computes counts on the scope worker (`crates/ui-egui/src/scope_worker.rs`), where the
+  newest request per scope wins; the last counts stay until the next are ready, paused or
+  playing. The app drops a failed device before laying out panels, including when Program is
+  hidden.
 - **LUTs.** Color Grading Input LUT and Creative Look reference `lib:<id>` (the project's LUT library,
   `Project::luts`, embedded `.cube`/`.3dl` text) or `builtin:<id>` (code-generated camera
   conversions and looks). `filmcraft-gpu::GpuLut` is the WGSL tetrahedral counterpart, tested for
