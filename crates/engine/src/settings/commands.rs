@@ -17,6 +17,7 @@ fn kind_json(k: Kind) -> Value {
         Kind::Choice(o) => json!({"type": "choice", "choices": o.iter().map(|(v, l)| json!({"value": v, "label": l})).collect::<Vec<_>>()}),
         Kind::Duration { unit_key } => json!({"type": "duration", "unitKey": unit_key}),
         Kind::Text => json!({"type": "text"}),
+        Kind::Template => json!({"type": "template", "list": "file.templates"}),
         Kind::Path => json!({"type": "path"}),
         Kind::Color => json!({"type": "color"}),
         Kind::Font => json!({"type": "font"}),

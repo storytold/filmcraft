@@ -64,6 +64,9 @@ pub struct SettingsDraft {
     /// Audio devices reported by the platform (Audio Hardware page).
     #[serde(default)]
     pub devices: Option<AudioDevices>,
+    /// Names from file.templates, read once when the template selector first appears.
+    #[serde(skip)]
+    pub project_templates: Option<Vec<String>>,
     /// Label color presets found when the Labels page was shown (the built-in one first).
     #[serde(default)]
     pub label_presets: Option<Vec<settings::LabelPreset>>,
@@ -295,6 +298,15 @@ impl<'a> SettingsModel<'a> {
         if draft.devices.is_none() {
             draft.devices = Some(app.audio.as_ref().map(|a| a.devices()).unwrap_or_default());
         }
+        if draft.project_templates.is_none() && get(&draft.values, "general.atStartup") == "fromTemplate" {
+            draft.project_templates = Some(match app.session.execute("file.templates", json!({})) {
+                Ok(list) => list.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect(),
+                Err(e) => {
+                    draft.message = e.to_string();
+                    Vec::new()
+                }
+            });
+        }
         if draft.label_presets.is_none() {
             draft.label_presets = Some(app.session.label_presets().into_iter().map(|(p, _)| p).collect());
         }
@@ -353,6 +365,20 @@ impl<'a> SettingsModel<'a> {
             Kind::Choice(opts) => {
                 let options = opts.iter().map(|(v, l)| Entry::new(*v, t(l).to_string())).collect();
                 RowKind::choice(Self::choice_value(cur, opts), options)
+            }
+            Kind::Template => {
+                if get(values, "general.atStartup") != "fromTemplate" {
+                    return;
+                }
+                let names = self.draft.project_templates.as_deref().unwrap_or_default();
+                let current = cur.as_str().unwrap_or("");
+                let prompt = if names.is_empty() { tl!("No saved templates") } else { tl!("Choose a template") };
+                let mut options = vec![Entry::new("", prompt.to_string())];
+                if !current.is_empty() && !names.iter().any(|name| name == current) {
+                    options.push(Entry::new(current, format!("{current} ({})", tl!("missing"))));
+                }
+                options.extend(names.iter().map(|n| Entry::new(n.as_str(), n.clone())));
+                RowKind::choice(current, options)
             }
             Kind::Device(list) => {
                 let devices = self.draft.devices.clone().unwrap_or_default();
@@ -1012,6 +1038,12 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
     // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
     changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
+    if (changes.contains_key("general.atStartup") || changes.contains_key("general.startupTemplate"))
+        && get(&d.values, "general.atStartup") == "fromTemplate"
+        && !d.project_templates.iter().flatten().any(|name| get(&d.values, "general.startupTemplate") == name)
+    {
+        return Err(tl!("Choose a saved startup template in General settings.").to_string());
+    }
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {

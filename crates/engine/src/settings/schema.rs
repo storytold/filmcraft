@@ -35,6 +35,8 @@ pub enum Kind {
     Color,
     /// A font family name.
     Font,
+    /// A saved project template name from `file.templates`.
+    Template,
     /// An audio device chosen from what the host reports.
     Device(DeviceList),
     /// One of the 16 labels.
@@ -129,7 +131,13 @@ const fn float(min: f64, max: f64, decimals: usize, unit: &'static str) -> Kind 
     Kind::Float { min, max, decimals, unit }
 }
 
-const STARTUP: &[(&str, &str)] = &[("showHome", "Show Home"), ("openMostRecent", "Open Most Recent"), ("emptyProject", "Start with an Empty Project")];
+const STARTUP: &[(&str, &str)] = &[
+    ("showHome", "Show Home"),
+    ("openMostRecent", "Open Most Recent"),
+    ("emptyProject", "Start with an Empty Project"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("fromTemplate", "New Project from Template"),
+];
 
 const OPENING: &[(&str, &str)] = &[("showOpenDialog", "Show Open Dialog"), ("showHome", "Show Home")];
 
@@ -263,6 +271,8 @@ pub(super) static CATEGORIES: &[Category] = &[
                 true,
             ),
             f("general.atStartup", "At Startup", Kind::Choice(STARTUP), true),
+            #[cfg(not(target_arch = "wasm32"))]
+            f("general.startupTemplate", "Startup Template", Kind::Template, true),
             f("general.whenOpeningProject", "When Opening a Project", Kind::Choice(OPENING), false),
             #[cfg(not(target_arch = "wasm32"))]
             f("general.defaultOutputFolder", "Default Output Folder", Kind::Path, true),

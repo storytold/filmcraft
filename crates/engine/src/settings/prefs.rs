@@ -11,8 +11,10 @@ pub struct GeneralPrefs {
     /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, `bs`, native `zh-tw`, or `system` (the default: the operating system's preferred language when the
     /// interface has it, otherwise English).
     pub interface_language: String,
-    /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
+    /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`, `fromTemplate`.
     pub at_startup: String,
+    /// Name from `file.templates`, resolved in the current profile when launching from a template.
+    pub startup_template: String,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
     pub when_opening_project: String,
     /// Preferred folder for exports without an explicit destination.
@@ -47,6 +49,7 @@ impl Default for GeneralPrefs {
         Self {
             interface_language: "system".into(),
             at_startup: "showHome".into(),
+            startup_template: String::new(),
             when_opening_project: "showOpenDialog".into(),
             default_output_folder: String::new(),
             bins_double_click: "openInPlace".into(),

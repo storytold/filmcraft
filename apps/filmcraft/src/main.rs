@@ -6,7 +6,7 @@
 //!
 //! Without a project, media, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
 //! (the Home page with no project open: New Project, Demo project and the recent projects),
-//! Open Most Recent (Home when none is there), or an empty project. `--demo` opens the demo project.
+//! Open Most Recent (Home when none is there), an empty project or a new project from a template. `--demo` opens the demo project.
 //!
 //! On macOS, files opened from Finder, with Open With or on the Dock icon arrive as Apple events and
 //! open like the files on the command line.
@@ -456,6 +456,24 @@ fn main() -> eframe::Result {
     started
 }
 
+/// Resolve only a listed template. The preference is a name, while the command also accepts arbitrary paths.
+fn startup_template(session: &mut Session) -> filmcraft_engine::Result<serde_json::Value> {
+    let templates = session.execute("file.templates", json!({}))?;
+    let name = &session.prefs.general.startup_template;
+    let path = templates
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| !name.is_empty() && t["name"].as_str() == Some(name.as_str()))
+        .and_then(|t| t["path"].as_str())
+        .ok_or_else(|| {
+            filmcraft_engine::EngineError::Other(
+                filmcraft_ui_egui::i18n::t("Startup template unavailable. Choose a saved template in General settings.").to_owned(),
+            )
+        })?;
+    session.execute("file.newProjectFromTemplate", json!({"template":path}))
+}
+
 /// The message for the status bar (and the log) when a start-up step failed; the launch goes on
 /// with what it has, but never silently. A step that partly worked (an import where some files
 /// came in and others did not) reports the ones that failed from its `errors` list.
@@ -668,10 +686,13 @@ fn app_creator(
             args::Startup::Demo => {
                 open_error = startup_error(session.execute("file.openDemoProject", json!({})));
             }
+            args::Startup::Template => {
+                open_error = startup_error(startup_template(&mut session));
+            }
             args::Startup::Empty | args::Startup::Home => {}
         }
         // Home with no project open, when nothing else was asked for (a recovered project below shows instead).
-        let mut show_home = start == args::Startup::Home;
+        let mut show_home = start == args::Startup::Home || (start == args::Startup::Template && open_error.is_some());
         // what came with a project that can't be opened isn't for another one
         if !media.is_empty() && open_error.is_none() {
             open_error = startup_error(session.import_startup_media(&media));
@@ -1058,6 +1079,37 @@ mod tests {
 #[cfg(test)]
 mod startup_error_tests {
     use serde_json::json;
+
+    #[test]
+    fn startup_template_creates_an_unbound_project_from_the_saved_choice() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-startup-template-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let prefs = dir.join("preferences.json");
+        let mut source = filmcraft_engine::Session::default();
+        source.prefs_path = Some(prefs.clone());
+        source.execute("file.newSequence", json!({"name":"Intro"})).unwrap();
+        let template = source.execute("file.saveAsTemplate", json!({"name":"Titles"})).unwrap();
+        source.execute("prefs.set", json!({"values":{"general.atStartup":"fromTemplate","general.startupTemplate":"Titles"}})).unwrap();
+        let mut session = filmcraft_engine::Session::default();
+        session.prefs = filmcraft_engine::autosave::Preferences::load(&prefs);
+        session.prefs_path = Some(prefs);
+        assert_eq!(session.prefs.general.at_startup, "fromTemplate");
+        let path = template["path"].as_str().unwrap();
+        let data = std::fs::read(path).unwrap();
+        super::startup_template(&mut session).unwrap();
+        assert_eq!(session.project.sequences().next().unwrap().name, "Intro");
+        assert!(session.path.is_none() && !session.is_dirty());
+        assert_eq!(std::fs::read(path).unwrap(), data);
+
+        let epoch = session.document_epoch;
+        session.prefs.general.startup_template = path.to_owned();
+        assert!(super::startup_template(&mut session).is_err(), "a path is not a template name");
+        session.prefs.general.startup_template = "Titles".into();
+        std::fs::remove_file(path).unwrap();
+        assert!(super::startup_template(&mut session).is_err());
+        assert_eq!(session.document_epoch, epoch);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// `filmcraft --empty bad.mp4 missing.mov` used to open an empty project with no message at all.
     #[test]
