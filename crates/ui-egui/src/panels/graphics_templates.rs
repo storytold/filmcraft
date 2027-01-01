@@ -190,7 +190,8 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut install = false;
     let state = &mut app.ui.gfx_templates;
     let category = &mut state.category;
-    // The category filter and Install share the search's row, after the search field.
+    // The category filter shares the search's row, after the search field; Install stands with Apply and Remove
+    // under the cards, so a narrow panel keeps the search field wide enough to read.
     let out = PresetBrowser::new(tl!("Templates").to_string(), Bind::bound(&mut state.browser), &source)
         .selection(Bind::given(selection))
         .search_hint(tl!("Search templates").to_string())
@@ -204,11 +205,6 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .search_key("gfxTemplates.search")
         .tools(|ui| {
             Select::new(tl!("Category").to_string(), Bind::bound(&mut *category), &choices).automation_key("gfxTemplates.category").show(ui);
-            install = Button::new(tl!("Install…").to_string())
-                .tooltip(tl!("Install Motion Graphics Template (.fcgt)").to_string())
-                .automation_key("gfxTemplates.install")
-                .show(ui)
-                .clicked();
         })
         .drag_payload(|drag| Some(crate::drag::DragPayload::Template(drag.grabbed.clone())))
         .show(ui);
@@ -229,11 +225,17 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let selected_entry = selected.as_ref().and_then(|id| library.iter().find(|entry| entry.template.id == *id));
     let user = selected_entry.is_some_and(|entry| entry.path.is_some());
     let mut remove = false;
-    Row::new().show(ui, |ui, _| {
+    // a narrow panel wraps the count under the buttons
+    Row::new().wrap(true).show(ui, |ui, _| {
         if Button::new(tl!("Apply").to_string()).enabled(selected.is_some()).automation_key("gfxTemplates.apply").show(ui).clicked() {
             apply = selected.clone();
         }
         remove = Button::new(tl!("Remove").to_string()).enabled(user).automation_key("gfxTemplates.remove").show(ui).clicked();
+        install = Button::new(tl!("Install…").to_string())
+            .tooltip(tl!("Install Motion Graphics Template (.fcgt)").to_string())
+            .automation_key("gfxTemplates.install")
+            .show(ui)
+            .clicked();
         if let Some(entry) = selected_entry {
             Text::new(tlf!("{n} editable properties", n = entry.template.controls.len())).shade(Shade::Faint).show(ui);
         }
