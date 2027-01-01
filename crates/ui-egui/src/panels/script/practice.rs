@@ -562,6 +562,32 @@ mod tests {
     }
 
     #[test]
+    fn a_project_played_right_after_it_opens_is_heard_on_when_an_example_played_before() {
+        use crate::scrub::tests::{Fill, Out};
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let fill: Arc<std::sync::Mutex<Option<Fill>>> = Arc::default();
+        app.audio = Some(Box::new(Out { fill: fill.clone() }));
+        let sounds = || fill.lock().unwrap().is_some();
+        open(&mut app);
+        let source = document(&app).unwrap().slates[0].takes[0].source.unwrap();
+        open_example(&mut app, source, None, false).unwrap();
+        with_example_monitor(&mut app, |monitor| monitor.play_source()).unwrap().unwrap();
+        assert!(sounds(), "the premise: the example is heard");
+
+        app.session.execute("file.openDemoProject", json!({"force": true})).unwrap();
+        app.sync_document();
+        assert!(!sounds(), "the example stops with its project");
+        let clip = app.session.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
+        crate::menus::invoke(&mut app, &ctx, "source.open", json!({"item": clip.0})).unwrap();
+        app.play_source().unwrap();
+        assert!(sounds(), "the premise: the new project's clip is heard");
+        // what every logic pass does while Help was open
+        assert!(with_example_monitor(&mut app, |_| ()).is_none());
+        assert!(sounds(), "closing the example must not stop it");
+    }
+
+    #[test]
     fn sample_takes_cue_and_mark_in_an_empty_project_without_becoming_project_media() {
         let mut app = app();
         let live = app.session.project.clone();

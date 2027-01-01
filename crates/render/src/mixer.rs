@@ -89,7 +89,8 @@ pub struct LiveMix {
     meters: Mutex<HashMap<TrackId, Vec<f32>>>,
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
-    project: Mutex<Option<Arc<Project>>>,
+    /// The newest project snapshot, and the document it is of.
+    project: Mutex<Option<(u64, Arc<Project>)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -178,12 +179,13 @@ impl LiveMix {
     pub fn take_input_meter(&self) -> Vec<f32> {
         std::mem::take(&mut *lock(&self.input_meter))
     }
-    /// Publish the newest project snapshot (playback picks up edits made while it runs).
-    pub fn publish_project(&self, p: Arc<Project>) {
-        *lock(&self.project) = Some(p);
+    /// Publish the newest project snapshot of `document` (playback picks up edits made while it runs).
+    pub fn publish_project(&self, document: u64, p: Arc<Project>) {
+        *lock(&self.project) = Some((document, p));
     }
-    pub fn project(&self) -> Option<Arc<Project>> {
-        lock(&self.project).clone()
+    /// The newest snapshot, while it is one of `document`: another project's items can have the same ids.
+    pub fn project(&self, document: u64) -> Option<Arc<Project>> {
+        lock(&self.project).as_ref().filter(|(of, _)| *of == document).map(|(_, p)| p.clone())
     }
 }
 

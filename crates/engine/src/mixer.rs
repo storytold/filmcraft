@@ -497,7 +497,7 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
         Ok(())
     });
     s.previews.live.clear_all();
-    s.previews.live.publish_project(s.project.clone());
+    s.publish_live();
     result?;
     Ok(json!({"recording": false, "lanes": written.len(), "keyframes": keyframes, "written": written}))
 }

@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::media_pool::{MediaPool, PoolProvider};
 use crate::{EngineError, Event, Result, Session};
 
 mod bin;
@@ -614,11 +615,12 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
     format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
 }
 
-/// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
-/// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
+/// Run an export of `seq` as a background job (or now, with `wait`); returns the job id and the
+/// caption sidecar it wrote first, as [`write_sidecar`] reports it. `provider` has the project and
+/// that project's media, which is read at full resolution whatever the proxy toggle says.
 pub fn spawn_export(
     s: &mut Session,
-    project: Arc<Project>,
+    provider: PoolProvider,
     seq: ItemId,
     mut settings: ExportSettings,
     label: String,
@@ -642,9 +644,9 @@ pub fn spawn_export(
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    let sidecar = write_sidecar(s, &provider.project, seq, &settings)?;
     let exclusive = settings.exclusive_output;
-    let started = start_export(s, project, seq, settings, label, kind, wait);
+    let started = start_export(s, provider, seq, settings, label, kind, wait);
     if started.is_err() {
         // The job never ran: the exclusive sidecar written above would stay behind, and a retry
         // writes another one under a new name. A failed `write_sidecar` returned before this point.
@@ -662,13 +664,22 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 }
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+fn start_export(
+    s: &mut Session,
+    mut provider: PoolProvider,
+    seq: ItemId,
+    settings: ExportSettings,
+    label: String,
+    kind: crate::JobKind,
+    wait: bool,
+) -> Result<u64> {
     let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
-    // Export always renders full-resolution media, whatever the proxy toggle says, from its own
-    // copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    provider.full_res = true;
+    // Its own copies of the files, so the monitors keep their decoders.
+    let provider = provider.own_sources().recording();
+    let project = provider.project.clone();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
     if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
@@ -808,7 +819,8 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
-    let (id, sidecar) = spawn_export(s, project, seq, settings, format!("Export {}", file_name(&path)), crate::JobKind::Export, wait)?;
+    let provider = s.media.full_res_provider(project, s.services.clone());
+    let (id, sidecar) = spawn_export(s, provider, seq, settings, format!("Export {}", file_name(&path)), crate::JobKind::Export, wait)?;
     let mut out = json!({"job": id, "warnings": warnings});
     output_json(&mut out, &path, files);
     if let Some(sidecar) = sidecar {
@@ -870,6 +882,9 @@ pub struct QueueItem {
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
+    /// That project's media, which another project opened since does not share ([`ExportQueue::close_media`]).
+    #[serde(skip)]
+    pub media: Arc<MediaPool>,
 }
 
 /// The export queue (session state).
@@ -886,6 +901,15 @@ pub struct ExportQueue {
 impl ExportQueue {
     pub fn is_active(&self) -> bool {
         self.items.iter().any(|i| i.status == QueueStatus::Encoding) || (self.running && self.items.iter().any(|i| i.status == QueueStatus::Ready))
+    }
+
+    /// The project whose media is `media` closes. Its exports may be listed long after that, so they keep none of its
+    /// files open.
+    pub(crate) fn close_media(&mut self, media: &Arc<MediaPool>) {
+        let closed = Arc::new(media.unopened());
+        for item in self.items.iter_mut().filter(|item| Arc::ptr_eq(&item.media, media)) {
+            item.media = closed.clone();
+        }
     }
 }
 
@@ -1002,7 +1026,11 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         };
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
-        match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
+        // Only the open project's files are looked at for changes. An export of a closed project opens its files anew, as
+        // they may have changed or come back since, and they close when it ends.
+        let media = if Arc::ptr_eq(&it.media, &s.media) { it.media.clone() } else { Arc::new(it.media.unopened()) };
+        let provider = media.full_res_provider(it.project.clone(), s.services.clone());
+        match spawn_export(s, provider, it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
@@ -1248,6 +1276,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             error: None,
             reached: None,
             project: project.clone(),
+            media: s.media.clone(),
         });
         ids.push(id);
     }
@@ -1416,7 +1445,8 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
-    let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
+    let provider = s.media.full_res_provider(project, s.services.clone());
+    let (id, _) = spawn_export(s, provider, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
     let used = preset.map(|x| x.name).unwrap_or(name);
     s.export_queue.quick_preset = Some(used.clone());
     let mut out = json!({"job": id, "preset": used, "warnings": warnings});
