@@ -69,9 +69,14 @@ impl DropRequest {
     }
 }
 
-/// A drop can be the middle or last frame. Use the importer's numbering
-/// rules, including a width change from 9 to 10. Bound directory work and
-/// keep only the first matching file, without decoding any pictures.
+/// The largest step between two frame numbers of one run: as far as the importer
+/// looks for the next frame on a host that cannot list a folder.
+const MAX_STEP: u64 = 100;
+
+/// A drop can be the middle or last frame: give the first file of the run it
+/// belongs to, or `None` when no matching frame is near it. Use the importer's
+/// numbering rules, including a width change from 9 to 10. Bound directory
+/// work, without decoding any pictures.
 fn first_frame(path: &str, frame: &Numbered) -> Option<String> {
     let file = std::path::Path::new(path);
     if !file.is_file() {
@@ -79,9 +84,8 @@ fn first_frame(path: &str, frame: &Numbered) -> Option<String> {
     }
     let name = file.file_name()?.to_str()?;
     let parent = file.parent()?;
-    let mut first = frame.number;
-    let mut start = path.to_owned();
-    let mut another = false;
+    let mut earlier = Vec::new();
+    let mut later = false;
     let entries = std::fs::read_dir(if parent.as_os_str().is_empty() { std::path::Path::new(".") } else { parent }).ok()?;
     for entry in entries.take(100_000).flatten() {
         let sibling = entry.file_name();
@@ -95,13 +99,26 @@ fn first_frame(path: &str, frame: &Numbered) -> Option<String> {
         if !matches || !entry.path().is_file() {
             continue;
         }
-        another = true;
-        if other.number < first {
-            first = other.number;
-            start = format!("{}{sibling}", frame.dir);
+        if other.number < frame.number {
+            earlier.push((other.number, sibling.to_owned()));
+        } else {
+            later |= other.number - frame.number <= MAX_STEP;
         }
     }
-    another.then_some(start)
+    // walk back from the dropped frame: another run, further off, is not this one
+    earlier.sort_by_key(|&(number, _)| std::cmp::Reverse(number));
+    let mut first = frame.number;
+    let mut start = None;
+    for (number, sibling) in earlier {
+        if first - number > MAX_STEP {
+            break;
+        }
+        if number < first {
+            first = number;
+            start = Some(format!("{}{sibling}", frame.dir));
+        }
+    }
+    start.or_else(|| later.then(|| path.to_owned()))
 }
 
 type Queue = std::collections::VecDeque<DropRequest>;
@@ -248,6 +265,21 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !queue.is_empty() {
         ctx.data_mut(|data| data.insert_temp(queue_id(), queue));
     }
+}
+
+#[test]
+fn numbered_drop_starts_at_its_own_run_of_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: u64| dir.path().join(format!("shot_{n:04}.png")).to_string_lossy().to_string();
+    // two runs, the second with missing frames, and a lone still
+    for n in [1, 2, 3, 500, 501, 540, 541, 900] {
+        std::fs::write(path(n), []).unwrap();
+    }
+    let start = |n| first_frame(&path(n), &Numbered::parse(&path(n)).unwrap());
+    assert_eq!(start(3), Some(path(1)));
+    assert_eq!(start(541), Some(path(500)));
+    assert_eq!(start(500), Some(path(500)));
+    assert_eq!(start(900), None);
 }
 
 #[test]
