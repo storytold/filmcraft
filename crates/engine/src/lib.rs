@@ -302,6 +302,11 @@ pub trait Services: Send + Sync {
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
         self.list_dir(dir).map(|r| r.map(|names| names.into_iter().map(|name| media_browser::DirEntry { name, ..Default::default() }).collect()))
     }
+    /// The entries of a folder an export writes into, listed to pick free names. A host that confines
+    /// access may allow its write folder here, which [`Services::list_entries`] does not allow.
+    fn list_output_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
+        self.list_entries(dir)
+    }
     /// Drives and network locations (Media Browser ▸ Local Drives / Network).
     fn volumes(&self) -> Vec<media_browser::Volume> {
         Vec::new()

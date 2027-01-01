@@ -289,12 +289,13 @@ struct OutputNames<'a> {
 }
 
 impl<'a> OutputNames<'a> {
+    /// The names already in `dir`, listed through the host's output listing so an export can write into the write root.
     fn new(s: &Session, dir: &'a Path, exclude: Option<u64>, command: &str) -> Result<Self> {
         // List the folder the export will really write to: `new/../renders` cannot be listed
         // while `new` does not exist, yet it becomes usable when the export creates its parents.
         let resolved = normalized_dir(dir);
         let listed = if s.services.export_in_memory() { dir } else { &resolved };
-        let entries = match s.services.list_entries(&listed.to_string_lossy()) {
+        let entries = match s.services.list_output_entries(&listed.to_string_lossy()) {
             Some(Ok(entries)) => entries,
             Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => return Err(bad(command, format!("{}: {error}", dir.display()))),
             _ => Vec::new(),

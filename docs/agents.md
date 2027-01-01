@@ -73,7 +73,7 @@ with neither flag, nothing is confined. While confined:
   nobody else is driving.
 - A headless session skips ingest while confined: `file.import` still adds the files, without copying
   or transcoding them, and its result says so in `ingest.skipped`. An import is not a media copy.
-- Folder preferences (`mediaCache.location`, `mediaCache.databaseLocation`) must be given as an
+- Folder preferences (`general.defaultOutputFolder`, `mediaCache.location`, `mediaCache.databaseLocation`) must be given as an
   absolute folder; empty or null is refused, because it would pick a default folder beside the
   project, and a bare name would be read against the server's working folder.
 - The app's Auto Save writes a folder beside the open project, and with `autoSave.saveCurrentProject` over the
@@ -147,7 +147,7 @@ now; it is deprecated.
 
 Without `--automation-read-root` / `--automation-write-root`, headless `mcp` reads and writes
 wherever your user account can. Pass those flags (see **File confinement** above) to hold an agent
-to specific folders.
+to specific folders. Refusing to start without both flags is still missing, so `mcp` still starts without them.
 
 ### Agents in the open window
 
@@ -173,10 +173,10 @@ to specific folders.
   Closed decides (`--when-closed launch|headless|error` overrides it): open FilmCraft and wait for it,
   work without a window, or answer with an error that says to open it. A session that went headless
   stays headless, so the project doesn't move under the agent.
-- `agent_folders` tells the agent where to put files for FilmCraft and where it saves:
-  Settings › AI Integrations' folders, else `Documents/ArtCraft/Agents/FilmCraft`. FilmCraft does not
-  hold agents to them yet (`"confined": false`); the folder lock is
-  [#4289](https://github.com/storytold/filmcraft/pull/4289).
+- `agent_folders` tells the agent where to put files for FilmCraft and where it saves. With both root
+  flags it reports those roots and `"confined": true`, and FilmCraft enforces them. Without them it reports
+  Settings › AI Integrations' folders, else `Documents/ArtCraft/Agents/FilmCraft`, with `"confined": false`:
+  FilmCraft does not refuse paths outside them, and the agent must stay inside them itself.
 - Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
   `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
   puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't

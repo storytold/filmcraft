@@ -487,8 +487,6 @@ const READS: &[(&str, &[&str])] = &[
     ("lut.import", &["path"]),
     ("lumetri.setInputLut", &["path"]),
     ("lumetri.setLook", &["path"]),
-    ("lumetri.presets", &["folder"]),
-    ("lumetri.presetThumbnails", &["folder"]),
     ("captions.import", &["path"]),
     ("graphics.newFromFile", &["path"]),
     ("graphics.template.apply", &["template"]),
@@ -559,7 +557,6 @@ const LOCATION_OPTIONAL: &[&str] = &[
     "file.newProject",
     "lumetri.setInputLut",
     "lumetri.setLook",
-    "lumetri.presets",
     "lumetri.presetThumbnails",
     "graphics.template.thumbnail",
     "file.projectSettings.scratchDisks",
@@ -573,12 +570,14 @@ const NAME_OR_PATH: &[(&str, &str)] =
 
 /// Path-like keys that name no file here.
 const IGNORED_KEYS: &[(&str, &str)] = &[
-    ("effects.list", "folder"),        // a folder of the Effects panel
-    ("masks.add", "path"),             // the mask's outline
-    ("media.autoRelink", "from"),      // the part of the stored paths to replace: not opened
-    ("masks.set", "path"),             // the mask's outline
-    ("mixer.setStrip", "output"),      // the bus the strip feeds
-    ("clip.sourceSettings", "output"), // colour-space output option, not a file path
+    ("effects.list", "folder"),             // a folder of the Effects panel
+    ("lumetri.presets", "folder"),          // a category of the built-in presets
+    ("lumetri.presetThumbnails", "folder"), // the same
+    ("masks.add", "path"),                  // the mask's outline
+    ("media.autoRelink", "from"),           // the part of the stored paths to replace: not opened
+    ("masks.set", "path"),                  // the mask's outline
+    ("mixer.setStrip", "output"),           // the bus the strip feeds
+    ("clip.sourceSettings", "output"),      // colour-space output option, not a file path
 ];
 
 /// Commands an agent can't run while confined, and why.
@@ -798,7 +797,9 @@ fn first_link_replaced(at: &Path, given: &str) -> Result<Option<PathBuf>, String
     Ok(None)
 }
 
-/// Is `path` (resolved) the root or inside it, component by component?
+/// Is `path` (resolved) the root or inside it, component by component? Names are compared exactly, case included, so
+/// on Windows `\Root` and `\root` differ. A case mismatch refuses a path that is inside and never lets one outside
+/// pass; the drive letter is compared as Rust's path parser reads it.
 fn inside(path: &Path, root: &Path) -> bool {
     let mut path = path.components();
     root.components().all(|r| path.next() == Some(r))
@@ -1602,6 +1603,10 @@ mod tests {
         assert!(roots.check_command("playhead.set", &json!({"other": s(base.join("outside/x"))})).is_err());
         assert_eq!(roots.check_command("captions.setText", &json!({"text": "/ ~ not a path"})), Ok(()));
         assert_eq!(roots.check_command("effects.list", &json!({"folder": "Video Transitions/Wipe"})), Ok(()));
+        // A Color Grading preset folder is a category name, not a place on disk: it is never opened.
+        for id in ["lumetri.presets", "lumetri.presetThumbnails"] {
+            assert_eq!(roots.check_command(id, &json!({"folder": "Creative"})), Ok(()), "{id}");
+        }
         assert_eq!(roots.check_command("graphics.template.apply", &json!({"template": "Lower Third"})), Ok(()), "a library name");
         assert!(roots.check_command("graphics.template.apply", &json!({"template": "../x.fcgt"})).is_err());
         let mut deep = json!("x");

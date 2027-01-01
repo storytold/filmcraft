@@ -808,6 +808,36 @@ fn a_confined_listing_leaves_out_links_that_lead_outside() {
     assert!(confined.list_entries(&base.join("outside").to_string_lossy()).unwrap().is_err());
 }
 
+/// An export lists its own write folder to pick free names, so `export.queue.addBin` works when the two roots are
+/// different folders. Browsing the write folder is still refused: only the read root is browsed.
+#[test]
+fn an_export_lists_its_write_folder_but_browsing_does_not() {
+    use filmcraft_engine::Services;
+    let (base, roots) = roots_base("output-listing");
+    std::fs::write(base.join("out/take.wav"), "x").unwrap();
+    let confined = crate::confined_services::ConfinedServices::new(Arc::new(filmcraft_engine::FsServices), roots);
+    let out = base.join("out").to_string_lossy().into_owned();
+    let listed = confined.list_output_entries(&out).unwrap().unwrap();
+    assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["take.wav"]);
+    assert!(confined.list_entries(&out).unwrap().is_err(), "browsing the write folder is refused");
+    assert!(confined.list_output_entries(&base.join("outside").to_string_lossy()).unwrap().is_err());
+}
+
+/// A bin export into a write folder that is not the read root is queued: the folder is listed to choose names,
+/// and no "outside the read root" refusal is raised.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bin_export_into_a_write_folder_outside_the_read_root_is_queued() {
+    let (base, roots) = roots_base("bin-export");
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "p"})).unwrap();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].as_u64().unwrap();
+    s.execute("file.newColorMatte", json!({"bin": bin, "name": "Shot", "color": "#ff0000", "width": 64, "height": 36, "seconds": 0.2})).unwrap();
+    let m = FilmcraftMcp::headless(s).with_roots(Some(roots)).unwrap();
+    let out = base.join("out");
+    let added = m.run("export.queue.addBin", json!({"bin": bin, "path": out.to_string_lossy(), "format": "png"})).await.unwrap();
+    assert_eq!(added["items"].as_array().map(Vec::len), Some(1), "{added}");
+}
+
 /// A session with an autosave worker can't be confined: it writes beside the open project, or over it, which goes
 /// round the roots. With no worker, it can.
 #[test]

@@ -287,6 +287,7 @@ pub(super) const NO_FILES: &[&str] = &[
     "labels.presets",
     "lumetri.applyMatch",
     "lumetri.applyPreset",
+    "lumetri.presets",
     "lumetri.setSection",
     "lut.list",
     "lut.remove",

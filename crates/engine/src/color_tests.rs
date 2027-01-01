@@ -299,6 +299,18 @@ fn mxf_colour_labels_are_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A preset `folder` is a category name and only filters the built-in list: a value that looks like a path
+/// matches nothing, is not an error, and reads no file.
+#[test]
+fn a_preset_folder_is_a_category_filter_never_a_path() {
+    let mut s = demo();
+    let listed = s.execute("lumetri.presets", json!({"folder": "../../etc"})).unwrap();
+    assert_eq!(listed["presets"], json!([]), "a path-like folder names no preset category");
+    let thumbs = s.execute("lumetri.presetThumbnails", json!({"folder": "/etc/passwd"}));
+    assert!(thumbs.is_err(), "no preset is in that category, so no thumbnail is made");
+    assert!(thumbs.unwrap_err().to_string().contains("no presets match"));
+}
+
 #[test]
 fn lumetri_presets_list_apply_and_thumbnails() {
     let mut s = demo();

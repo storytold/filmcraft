@@ -198,7 +198,38 @@ impl Services for ConfinedServices {
     /// before any check. So a link is put to the roots first and left out when they refuse it, and the rest is
     /// listed as the host lists it.
     fn list_entries(&self, dir: &str) -> Option<Result<Vec<DirEntry>>> {
-        if let Err(e) = self.check(dir, Access::Read) {
+        self.list_checked(dir, false)
+    }
+
+    /// Allowed inside either root, for an export picking free names in its folder, as [`Self::file_size`] already
+    /// allows: names, kinds and sizes only, and a link in it is kept only when the roots allow it. Browsing uses
+    /// [`Self::list_entries`], which stays inside the read root.
+    fn list_output_entries(&self, dir: &str) -> Option<Result<Vec<DirEntry>>> {
+        self.list_checked(dir, true)
+    }
+
+    /// Drives and the home folder name places outside the roots.
+    fn volumes(&self) -> Vec<Volume> {
+        Vec::new()
+    }
+
+    /// No home directory: reporting one would name a folder outside the roots.
+    fn home_dir(&self) -> Option<String> {
+        None
+    }
+
+    /// No Documents directory: reporting one would name a folder outside the roots.
+    fn documents_dir(&self) -> Option<String> {
+        None
+    }
+}
+
+impl ConfinedServices {
+    /// Lists `dir` when the read root allows it, or the write root too when `write_too`. Each link is checked the same
+    /// way before it is listed.
+    fn list_checked(&self, dir: &str, write_too: bool) -> Option<Result<Vec<DirEntry>>> {
+        let allowed = |path: &str| self.check(path, Access::Read).or_else(|e| if write_too { self.check(path, Access::Write) } else { Err(e) });
+        if let Err(e) = allowed(dir) {
             return Some(Err(e));
         }
         let read = match std::fs::read_dir(if dir.is_empty() { "." } else { dir }) {
@@ -215,26 +246,11 @@ impl Services for ConfinedServices {
                 Ok(file_type) => file_type,
                 Err(e) => return Some(Err(e)),
             };
-            if file_type.is_symlink() && !entry.path().to_str().is_some_and(|path| self.roots.check(path, Access::Read).is_ok()) {
+            if file_type.is_symlink() && !entry.path().to_str().is_some_and(|path| allowed(path).is_ok()) {
                 continue;
             }
             entries.extend(listed(&entry));
         }
         Some(Ok(entries))
-    }
-
-    /// Drives and the home folder name places outside the roots.
-    fn volumes(&self) -> Vec<Volume> {
-        Vec::new()
-    }
-
-    /// No home directory: reporting one would name a folder outside the roots.
-    fn home_dir(&self) -> Option<String> {
-        None
-    }
-
-    /// No Documents directory: reporting one would name a folder outside the roots.
-    fn documents_dir(&self) -> Option<String> {
-        None
     }
 }
