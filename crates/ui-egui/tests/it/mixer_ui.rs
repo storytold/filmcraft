@@ -235,6 +235,32 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
 /// During playback (an automation pass) a drag of the Timeline's Mix level is one held gesture:
 /// with nothing to record it changes the level once, as one undo step; in Touch it is written as
 /// automation when the pass ends and returns from where it was let go.
+/// Closing the project or the window while fader moves are recorded asks to save them first.
+#[test]
+fn closing_during_an_automation_pass_asks_about_its_moves() {
+    for (key, quit) in [("closeProject", false), ("quit", true)] {
+        let mut d = Driver::demo();
+        let session = &mut d.harness.state_mut().session;
+        session.saved_revision = session.revision;
+        d.exec("mixer.setStrip", json!({"strip": "Mix", "mode": "Touch"}));
+        let session = &mut d.harness.state_mut().session;
+        session.saved_revision = session.revision;
+        d.exec("mixer.recordStart", json!({}));
+        d.exec("mixer.touch", json!({"strip": "Mix", "lane": "volume", "value": -10.0}));
+        assert!(!d.harness.state().session.is_dirty(), "the moves are not in the project yet");
+        if quit {
+            d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        } else {
+            d.ok("ui.menu.invoke", json!({"command": "file.closeProject"}));
+        }
+        d.frames(3);
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+        assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == key), "{key}: the save prompt asks: {dialogs}");
+        let session = &d.harness.state().session;
+        assert!(session.is_dirty() && !session.mixrec.active(), "{key}: the moves are in the project");
+    }
+}
+
 #[test]
 fn timeline_mix_drag_during_playback_is_one_gesture() {
     use filmcraft_project::mixer::{LANE_VOLUME, MASTER_STRIP};

@@ -788,3 +788,21 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
     }
 }
+
+/// Fader moves of a pass that still runs are unsaved changes: a saved project isn't replaced over them.
+#[test]
+fn replacing_the_project_during_a_pass_keeps_its_moves() {
+    for command in ["file.closeProject", "file.closeAllProjects", "file.newProject", "file.openDemoProject"] {
+        let mut s = demo();
+        set_mode(&mut s, "A1", "Touch");
+        s.saved_revision = s.revision;
+        s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+        gesture(&mut s, "A1", &[(0.0, -10.0), (1.0, -10.0), (2.0, -10.0)]);
+        assert!(!s.is_dirty(), "the moves are not in the project yet");
+        let r = s.execute(command, json!({}));
+        assert!(matches!(r, Err(EngineError::UnsavedChanges(_))), "{command}: {r:?}");
+        assert!(s.is_dirty() && !s.mixrec.active(), "{command}");
+        assert_eq!(vol_at(&s, 1.0), -10.0, "{command}: the moves are in the project");
+        s.execute(command, json!({"force": true})).unwrap();
+    }
+}

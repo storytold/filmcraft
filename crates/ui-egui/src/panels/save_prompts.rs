@@ -94,12 +94,22 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
 }
 
+/// Whether replacing or closing the project would lose something. A running automation pass writes its fader moves
+/// when playback stops, so it stops first.
+pub(crate) fn unsaved(app: &mut FilmcraftApp) -> bool {
+    if app.session.mixrec.active() {
+        app.stop();
+    }
+    app.session.is_dirty()
+}
+
 /// Routes commands that require a save decision. `menu`: the command comes from the interface, not `engine.execute`.
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, menu: bool) -> Option<Result<Value, String>> {
     if id == "file.open" {
         return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false, Vec::new()));
     }
-    if !params.as_object().is_none_or(|p| p.is_empty()) || !app.session.is_dirty() {
+    let asks = matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.revert") || (menu && id == "file.openDemoProject");
+    if !asks || !params.as_object().is_none_or(|p| p.is_empty()) || !unsaved(app) {
         return None;
     }
     match id {
@@ -132,7 +142,7 @@ pub(crate) fn ask_before_open(
     edit_after_open: bool,
     media: Vec<String>,
 ) -> Option<Result<Value, String>> {
-    if !app.session.is_dirty() {
+    if !unsaved(app) {
         return None;
     }
     ask(app, ctx, After::Open { path: path.into(), edit_after_open, media });
@@ -151,7 +161,7 @@ pub(crate) fn waiting_to_create(app: &FilmcraftApp, request: &Arc<new_project::R
 
 /// Holds a window close until the save decision is answered.
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
-    if app.quit_confirmed || !app.session.is_dirty() {
+    if app.quit_confirmed || !unsaved(app) {
         return false;
     }
     if !app.save_prompt.as_ref().is_some_and(|p| p.after == After::Quit) {
