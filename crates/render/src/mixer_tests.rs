@@ -484,6 +484,9 @@ fn audio_transition_on_a_cut_crossfades_through_the_handles() {
         to: Some(b.id),
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     };
     r.track(1).items.clear();
     let t0 = r.track(0);
@@ -500,6 +503,16 @@ fn audio_transition_on_a_cut_crossfades_through_the_handles() {
     // outside the transition each clip plays alone, at full level
     for (s, want) in [(35_000, 0.1), (61_000, b_at(61_000))] {
         assert!(close(r.mix(s, 1)[0][0], want, 1e-6), "sample {s}");
+    }
+    // Start/End hold a sub-range of the crossfade: the gains follow the remapped progress.
+    if let Some(tr) = r.track(0).transitions.first_mut() {
+        tr.progress_start = 25.0;
+        tr.progress_end = 75.0;
+    }
+    for (s, p) in [(42_000, 0.375), (48_000, 0.5), (54_000, 0.625)] {
+        let want = (1.0 - p) * 0.1 + p * b_at(s);
+        let [l, rr] = r.mix(s, 1);
+        assert!(close(l[0], want, 1e-5) && close(rr[0], want, 1e-5), "sample {s}: {} (want {want})", l[0]);
     }
 }
 

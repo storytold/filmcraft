@@ -127,7 +127,8 @@ pub(crate) fn track_input_at(
             let first = start.max(fade_start).max(span.start.to_units_floor(sr as i64));
             let end = (start + frames as i64).min(tr.end().to_units_floor(sr as i64)).min(span.end().to_units_floor(sr as i64));
             for sample in first..end {
-                let (outgoing, incoming) = transitions::audio_gains(&tr.effect.effect, (sample - fade_start) as f32 / duration);
+                let p = tr.progress_at_fraction((sample - fade_start) as f64 / f64::from(duration));
+                let (outgoing, incoming) = transitions::audio_gains(&tr.effect.effect, p as f32);
                 let gain = if tr.to.is_some() { incoming } else { outgoing };
                 let i = (sample - start) as usize;
                 for (dst, src) in output.channels.iter_mut().zip(&dry.channels) {
@@ -157,10 +158,10 @@ pub(crate) fn track_input_at(
         if let (Some(tt), Some(orig)) = (&to, to_src) {
             mix_item(project, tt, orig, Window { start: s0, frames: n, sr }, sources, &mut b, &live);
         }
-        let dur = (tr.end() - tr.start).to_units_floor(sr as i64).max(1) as f32;
-        let base = (s0 - tr.start.to_units_floor(sr as i64)) as f32;
+        let dur = (tr.end() - tr.start).to_units_floor(sr as i64).max(1) as f64;
+        let base = (s0 - tr.start.to_units_floor(sr as i64)) as f64;
         for i in 0..n {
-            let p = (base + i as f32) / dur;
+            let p = tr.progress_at_fraction((base + i as f64) / dur) as f32;
             let (ga, gb) = transitions::audio_gains(&tr.effect.effect, p);
             for c in 0..w {
                 output.channels[c][off + i] = a.channels[c][i] * ga + b.channels[c][i] * gb;

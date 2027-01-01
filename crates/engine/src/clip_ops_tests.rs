@@ -1537,6 +1537,9 @@ fn edits_leave_untouched_sequences_alone() {
             to: Some(ClipId(2)),
             align: Default::default(),
             reverse: false,
+
+            progress_start: 0.0,
+            progress_end: 100.0,
         });
     }
     s.execute("file.newSequence", json!({"name": "New", "video": 1, "audio": 0})).unwrap();

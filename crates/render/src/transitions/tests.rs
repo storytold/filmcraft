@@ -50,6 +50,9 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
         to: None,
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     }
 }
 
@@ -1430,4 +1433,23 @@ fn typewriter_cursor_stays_on_the_text_block() {
             assert!(cy1 - cy0 <= max_h, "rows={rows} p={p}: cursor {} px tall, row is {max_h}", cy1 - cy0);
         }
     }
+}
+
+#[test]
+fn progress_range_remaps_apply_timed_and_reverse() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut tr = timed_flicker(filmcraft_project::find_effect("cross_dissolve").unwrap().instance());
+    tr.duration = Tick(100);
+    tr.progress_start = 25.0;
+    tr.progress_end = 75.0;
+    let at = |t: Tick, tr: &filmcraft_project::Transition| apply_timed(tr, &a, &b, t, t, 1.0);
+    assert_eq!(at(tr.start, &tr), apply(&tr.effect, &a, &b, 0.25));
+    assert_eq!(at(tr.start + Tick(50), &tr), apply(&tr.effect, &a, &b, 0.5));
+    assert_eq!(at(tr.start + Tick(100), &tr), apply(&tr.effect, &a, &b, 0.75));
+    assert_eq!(at(tr.start - Tick(20), &tr), apply(&tr.effect, &a, &b, 0.25), "held at Start outside");
+    assert_eq!(at(tr.start + Tick(120), &tr), apply(&tr.effect, &a, &b, 0.75), "held at End outside");
+    // Reverse still swaps the incoming and outgoing shots over the remapped progress.
+    tr.reverse = true;
+    assert_eq!(at(tr.start, &tr), apply(&tr.effect, &b, &a, 0.75));
+    assert_eq!(at(tr.start + Tick(100), &tr), apply(&tr.effect, &b, &a, 0.25));
 }

@@ -263,6 +263,18 @@ pub enum TransitionAlign {
     EndAtCut,
 }
 
+fn progress_end_default() -> f64 {
+    100.0
+}
+
+fn is_progress_start_default(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_progress_end_default(v: &f64) -> bool {
+    *v == 100.0
+}
+
 /// A transition on a track. `at` is the cut point (or clip edge for single-sided transitions).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transition {
@@ -277,6 +289,15 @@ pub struct Transition {
     pub align: TransitionAlign,
     #[serde(default)]
     pub reverse: bool,
+    /// Percentage of the transition already complete at its first frame (Effect Controls' Start
+    /// slider, 0..=100). [Fork] Default 0 keeps old projects and full-range transitions unchanged.
+    #[serde(default, skip_serializing_if = "is_progress_start_default")]
+    pub progress_start: f64,
+    /// Percentage of the transition complete at its last frame (Effect Controls' End slider,
+    /// 0..=100). [Fork] Default 100 plays the whole transition; Start and End may hold any
+    /// sub-range, with Start no greater than End.
+    #[serde(default = "progress_end_default", skip_serializing_if = "is_progress_end_default")]
+    pub progress_end: f64,
 }
 
 impl Transition {
@@ -286,12 +307,28 @@ impl Transition {
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
     }
+    /// The Start/End progress percentages actually applied: finite, in 0..=100 and ordered.
+    /// Hostile project files with non-finite or reversed values are sanitized here so rendering
+    /// and controls never see them.
+    pub fn progress_range(&self) -> (f64, f64) {
+        let clamp = |v: f64, fallback: f64| if v.is_finite() { v.clamp(0.0, 100.0) } else { fallback };
+        let (start, end) = (clamp(self.progress_start, 0.0), clamp(self.progress_end, 100.0));
+        if start <= end { (start, end) } else { (end, start) }
+    }
+    /// Remap a fraction 0..1 of the transition's timeline span into the transition effect's own
+    /// progress: Start% at the beginning, End% at the end. [Fork]
+    pub fn progress_at_fraction(&self, fraction: f64) -> f64 {
+        let p = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+        let (start, end) = self.progress_range();
+        (start + p * (end - start)) / 100.0
+    }
     /// Progress 0..1 at timeline `t`.
     pub fn progress(&self, t: Tick) -> f64 {
         if self.duration.0 <= 0 {
-            return 1.0;
+            return self.progress_at_fraction(1.0);
         }
-        (((t - self.start).0 as f64) / self.duration.0 as f64).clamp(0.0, 1.0)
+        let p = (((t - self.start).0 as f64) / self.duration.0 as f64).clamp(0.0, 1.0);
+        self.progress_at_fraction(p)
     }
 }
 

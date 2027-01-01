@@ -2962,7 +2962,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"progressStart":percent?,"progressEnd":percent?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -5664,6 +5664,9 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    let (stored_start, stored_end) = cur.progress_range();
+    cur.progress_start = stored_start;
+    cur.progress_end = stored_end;
     if let Some(name) = str_p(p, "effect") {
         if track.locked {
             return Err(edit::EditError::Locked.into());
@@ -5698,6 +5701,24 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if start.is_some() && align.is_some() {
         return Err(bad(CMD, "give `start` or `align`, not both"));
     }
+    if p.get("progressStart").is_some() || p.get("progressEnd").is_some() {
+        let parse = |key: &str, current: f64| -> Result<f64> {
+            let Some(v) = p.get(key) else { return Ok(current) };
+            let n = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| bad(CMD, format!("`{key}` must be a number between 0 and 100")))?;
+            if !(0.0..=100.0).contains(&n) {
+                return Err(bad(CMD, format!("`{key}` must be between 0 and 100")));
+            }
+            Ok(n)
+        };
+        let (current_start, current_end) = cur.progress_range();
+        let progress_start = parse("progressStart", current_start)?;
+        let progress_end = parse("progressEnd", current_end)?;
+        if progress_start > progress_end {
+            return Err(bad(CMD, "`progressStart` must not be greater than `progressEnd`"));
+        }
+        cur.progress_start = progress_start;
+        cur.progress_end = progress_end;
+    }
     let span = if duration.is_some() || align.is_some() || start.is_some() {
         let d = duration.unwrap_or(cur.duration);
         let st = match start {
@@ -5711,10 +5732,12 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    if p.get("reset").and_then(Value::as_bool).unwrap_or(false)
-        && let Some(def) = cur.effect.def()
-    {
-        cur.effect = def.instance();
+    if p.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(def) = cur.effect.def() {
+            cur.effect = def.instance();
+        }
+        cur.progress_start = 0.0;
+        cur.progress_end = 100.0;
     }
     if let Some(params) = p.get("params") {
         set_transition_params(&mut cur.effect, params, CMD)?;
@@ -5736,6 +5759,8 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(x) = tr.transitions.iter_mut().find(|x| x.id == tid) {
                 x.effect = cur.effect.clone();
                 x.reverse = cur.reverse;
+                x.progress_start = cur.progress_start;
+                x.progress_end = cur.progress_end;
                 after = Some((x.start, x.duration));
             }
         }
@@ -5748,7 +5773,9 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
             q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).and_then(|x| edit::transitions::bounds(tr, x).map(|b| (x.clone(), b.1))))
         })
         .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
-    Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+    Ok(
+        json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al, "progressStart": cur.progress_start, "progressEnd": cur.progress_end}),
+    )
 }
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
@@ -5864,7 +5891,18 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     } else {
         (cut - dur, TransitionAlign::EndAtCut)
     };
-    let tr = Transition { id: TransitionId(0), effect: instance, start: rate.snap(start), duration: dur, from, to, align, reverse };
+    let tr = Transition {
+        id: TransitionId(0),
+        effect: instance,
+        start: rate.snap(start),
+        duration: dur,
+        from,
+        to,
+        align,
+        reverse,
+        progress_start: 0.0,
+        progress_end: 100.0,
+    };
     Ok((track, tr))
 }
 
@@ -5930,7 +5968,10 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.keyframes.len()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| {
+                let (progress_start, progress_end) = x.progress_range();
+                json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "progressStart": progress_start, "progressEnd": progress_end, "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})
+            }).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included

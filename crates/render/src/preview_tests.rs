@@ -103,6 +103,9 @@ fn transitions_are_their_own_segments() {
         to: Some(b),
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     };
     p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(tr);
     let s = video_segments(&p, seq);

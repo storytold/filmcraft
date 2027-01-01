@@ -1,15 +1,19 @@
 //! Effect Controls for a selected transition and its Set Transition Duration form.
 //!
-//! The settings edit the duration, alignment, direction and effect parameters. The adjacent
-//! timeline shows the outgoing clip, transition, incoming clip, cut and ruler; its span edits
-//! change the transition, while a cut drag rolls the clips together on release. A right-click on a transition in the
-//! Timeline opens the same settings in a popup.
+//! The settings edit the duration, alignment, direction, Start/End progress range and effect
+//! parameters. Above them the A/B previews show the outgoing (A-roll) and incoming (B-roll) cards,
+//! or their own clip frames when **Show Actual Sources** is on, and the Start / End sliders limit
+//! which part of the transition renders (Start/End percentages; hold Shift while moving one to
+//! move both together). The adjacent timeline shows the outgoing clip, transition, incoming clip,
+//! cut and ruler; its span edits change the transition, while a cut drag rolls the clips together
+//! on release. A right-click on a transition in the Timeline opens the same settings in a popup.
 //!
 //! Automation keys begin with `effectControls.transition`: `duration`, `alignment` and its
-//! `option.<id>` parts, `reverse`, `reset`, `param.<id>`, and `timeline` with its `ruler`, `a`,
-//! `b`, `span`, `span.in`, `span.out`, `cut`, `cut.a` and `cut.b` parts. The divider is
-//! `effectControls.divider`; the popup's keys begin with `timeline.transitionSettings`, and the duration form uses `transitionDuration.value`, `.ok` and
-//! `.cancel`.
+//! `option.<id>` parts, `reverse`, `start`, `end`, `showSources`, `ab.a`, `ab.b`, `reset`,
+//! `param.<id>`, and `timeline` with its `ruler`, `a`, `b`, `span`, `span.in`, `span.out`, `cut`,
+//! `cut.a` and `cut.b` parts. The divider is `effectControls.divider`; the popup's keys begin
+//! with `timeline.transitionSettings` (`start` and `end` included), and the duration form uses
+//! `transitionDuration.value`, `.ok` and `.cancel`.
 
 use craft::behavior::Axis;
 use craft::behavior::dock::SplitSize;
@@ -27,13 +31,15 @@ use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Entry, LabelScheme, LeastWidth, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::docking::{DockSizes, SourceKind, SplitArea, SplitFramesCx, tree::FrameRules};
-use craft::ui::form::{Field, FieldGroup};
+use craft::ui::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::style::TypeRole;
-use egui::Rect;
+use craft::ui::value_drag::ScalarKeyPolicy;
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_edit::transitions::{self as trn, Alignment};
 use filmcraft_project::{ParamValue, Transition, TransitionId};
 use filmcraft_time::Tick;
@@ -115,7 +121,134 @@ fn settings_form(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     let Some((x, ..)) = lookup(app, id) else { return };
     let seq_name = app.session.state.active_sequence.and_then(|i| app.session.project.item(i)).map(|i| i.name.clone()).unwrap_or_default();
     Text::new(format!("{seq_name} · {}", name_of(&x))).shade(Shade::Muted).show(ui);
-    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "effectControls.transition"));
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        previews(app, ui, id, "effectControls.transition");
+        Divider::horizontal().show(ui);
+        fields(app, ui, id, "effectControls.transition");
+    });
+}
+
+/// The A/B previews above a transition's Effect Controls: an A-roll card for the outgoing clip and
+/// a B-roll card for the incoming one, showing the clips' own frames at the transition's start
+/// and end when **Show Actual Sources** is on (otherwise plain cards), plus that option's check
+/// box. [Fork]
+fn previews(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
+    let Some((x, ..)) = lookup(app, id) else { return };
+    let Some(seq) = app.session.active_sequence() else { return };
+    let Some(track) = seq.all_tracks().find(|tr| tr.transitions.iter().any(|x| x.id == id)) else { return };
+    let rate = seq.settings.frame_rate.sane();
+    let frame = rate.frame_duration();
+    let (seq_w, seq_h) = (seq.settings.width, seq.settings.height);
+    let clip_at = |clip: Option<filmcraft_project::ClipId>, at: Tick| -> Option<(filmcraft_project::TrackItem, Tick)> {
+        let item = track.item(clip?)?;
+        let last = (item.end() - frame).max(item.start);
+        let t = at.clamp(item.start, last);
+        Some((item.clone(), item.source_time_at(t)))
+    };
+    let sides = [clip_at(x.from, x.start), clip_at(x.to, x.end() - frame)];
+    let width = ui.available_width().max(120.0);
+    let gap = 6.0;
+    let aspect = if seq_w > 0 && seq_h > 0 { seq_w as f32 / seq_h as f32 } else { 16.0 / 9.0 };
+    let card_w = ((width - gap) * 0.5).max(40.0);
+    let card_h = (card_w / aspect).clamp(48.0, 112.0);
+    let (row, _) = ui.allocate_exact_size(vec2(card_w * 2.0 + gap, card_h), Sense::hover());
+    let cards = [Rect::from_min_size(row.min, vec2(card_w, card_h)), Rect::from_min_size(pos2(row.min.x + card_w + gap, row.min.y), vec2(card_w, card_h))];
+    let show = app.ui.transition_show_sources;
+    let thumb_w = ((card_w * ui.ctx().pixels_per_point()).round() as u32).clamp(48, 320);
+    let textures: Vec<Option<(egui::TextureId, egui::Vec2)>> = sides
+        .iter()
+        .map(|side| match side {
+            Some((item, time)) if show => app.thumbnail(ui.ctx(), item.item, *time, thumb_w),
+            _ => None,
+        })
+        .collect();
+    let env = Env::of(ui);
+    let tokens = env.tokens.tokens();
+    let color = |c: craft::theme::Rgba| Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
+    let (bg, border, muted) = (color(tokens.color.surface.sunken), color(tokens.color.line.border), color(tokens.color.text.muted));
+    let painter = ui.painter_at(row);
+    let labels = [("a", tl!("A-roll")), ("b", tl!("B-roll"))];
+    for ((rect, (part, label)), texture) in cards.into_iter().zip(labels).zip(textures) {
+        painter.rect_filled(rect, 4.0, bg);
+        if let Some((tex, size)) = texture {
+            let aspect = (size.x / size.y.max(1.0)).max(0.01);
+            let inner = rect.shrink(1.0);
+            let w = inner.width().min(inner.height() * aspect);
+            let h = w / aspect;
+            let pic = Rect::from_center_size(inner.center(), vec2(w, h));
+            painter.image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        } else {
+            let letter = label.chars().next().map(String::from).unwrap_or_default();
+            painter.text(rect.center(), Align2::CENTER_CENTER, letter, FontId::proportional(28.0), muted);
+        }
+        let strip = Rect::from_min_max(pos2(rect.min.x, rect.max.y - 18.0), rect.max);
+        painter.rect_filled(strip, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
+        painter.text(pos2(rect.min.x + 6.0, rect.max.y - 4.0), Align2::LEFT_BOTTOM, label, FontId::proportional(11.0), Color32::WHITE);
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
+        crate::automation::access_region(ui, &format!("{key}.ab.{part}"), rect, label);
+    }
+    let mut show = app.ui.transition_show_sources;
+    let mut toggled = None;
+    Field::new(tl!("Show Actual Sources")).sizing(Sizing::Content).show(ui, |ui, _| {
+        let shown = Checkbox::new(Bind::bound(&mut show)).sizing(Sizing::Content).automation_key(format!("{key}.showSources")).show(ui);
+        for event in &shown.events {
+            let next = match event {
+                EditEvent::Begin { before: Mixed::Same(v), .. } => *v,
+                _ => event.value().copied().unwrap_or(show),
+            };
+            toggled = Some(next);
+        }
+    });
+    if let Some(next) = toggled {
+        app.ui.transition_show_sources = next;
+    }
+}
+
+/// One of the two Start/End progress sliders of a transition: percent of the transition already
+/// complete at its first or last frame. Holding Shift moves both sliders together by the same
+/// amount, keeping the selected sub-range's length. [Fork]
+fn progress_slider(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str, x: &Transition, start: bool) {
+    let (mut current_start, mut current_end) = x.progress_range();
+    let (label, part, value) = if start { (tl!("Start"), "start", current_start) } else { (tl!("End"), "end", current_end) };
+    let slider = || {
+        SliderField::new(label.to_string(), Bind::given(value), 0.0..=100.0)
+            .unit_kind(UnitKind::Percent)
+            .step(1.0)
+            .layout(SliderFieldLayout::Inline)
+            .field_decimals(FieldDecimals::Step)
+            .field_sizing(Sizing::Content)
+            .select_on_focus()
+            .key_policy(ScalarKeyPolicy::new(1.0))
+            .automation_key(format!("{key}.{part}"))
+    };
+    let Some(edit) = Field::new(label.to_string()).show(ui, |ui, _| slider().show(ui).edit).inner else { return };
+    let shift = ui.input(|i| i.modifiers.shift);
+    for event in &edit.events {
+        let proposed = match event {
+            EditEvent::Begin { before: Mixed::Same(v), .. } => *v,
+            _ => event.value().copied().unwrap_or(value),
+        };
+        let width = current_end - current_start;
+        let (new_start, new_end) = if start {
+            if shift {
+                let ns = proposed.clamp(0.0, 100.0 - width);
+                (ns, ns + width)
+            } else {
+                (proposed.clamp(0.0, current_end), current_end)
+            }
+        } else if shift {
+            let ne = proposed.clamp(width, 100.0);
+            (ne - width, ne)
+        } else {
+            (current_start, proposed.clamp(current_start, 100.0))
+        };
+        let params = json!({"transition": id.0, "progressStart": new_start, "progressEnd": new_end});
+        if let Err(error) = crate::value_edit::run(app, event, "sequence.setTransition", params, &format!("transition:{}", id.0)) {
+            app.ui.status = error;
+        } else {
+            (current_start, current_end) = (new_start, new_end);
+        }
+    }
 }
 
 fn mosaic_tiles(x: &Transition) -> bool {
@@ -267,6 +400,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 }
             }
         });
+        Divider::horizontal().show(ui);
+        progress_slider(app, ui, id, key, &x, true);
+        progress_slider(app, ui, id, key, &x, false);
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         let roll = x.effect.effect == "roll_3d";

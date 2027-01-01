@@ -187,6 +187,9 @@ fn importing_a_project_remaps_the_editable_relationships_between_sequences_and_a
         to: Some(title.id),
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     };
     title.effects.push(grade);
     let q = source.sequence_mut(outer).unwrap();

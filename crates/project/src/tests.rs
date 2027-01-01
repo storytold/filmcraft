@@ -508,6 +508,9 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
         to: Some(v[1].id),
         align: TransitionAlign::CenterAtCut,
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     };
     let submix = Track::new(TrackId(p.alloc_id()), TrackKind::Audio, "Submix 1".into());
     let mut captions = CaptionTrack::new(TrackId(p.alloc_id()), "Subtitle".into(), CaptionFormat::Cea608);
@@ -590,4 +593,48 @@ fn source_items_are_those_an_item_names() {
     q.video_tracks[0].items = vec![used];
     q.merged = Some(MergedClip { video: Some(ItemId(901)), audio: vec![ItemId(902)], ..Default::default() });
     assert_eq!(sources(&p, seq), [clip.0, 901, 902], "one the project doesn't have included");
+}
+
+#[test]
+fn transition_progress_range_serializes_defaults_and_remaps_progress() {
+    let effect = find_effect("opacity").unwrap().instance();
+    let mut tr = Transition {
+        id: TransitionId(7),
+        effect,
+        start: Tick(10),
+        duration: Tick(100),
+        from: None,
+        to: None,
+        align: Default::default(),
+        reverse: false,
+        progress_start: 0.0,
+        progress_end: 100.0,
+    };
+    let json = serde_json::to_value(&tr).unwrap();
+    assert!(json.get("progress_start").is_none() && json.get("progress_end").is_none(), "defaults are not written: {json}");
+    let old: Transition = serde_json::from_value(json).unwrap();
+    assert_eq!(old, tr, "old projects read as the full transition");
+    assert_eq!((tr.progress(Tick(10)), tr.progress(Tick(60)), tr.progress(Tick(110))), (0.0, 0.5, 1.0));
+    tr.progress_start = 25.0;
+    tr.progress_end = 75.0;
+    let json = serde_json::to_value(&tr).unwrap();
+    assert_eq!((json["progress_start"].as_f64(), json["progress_end"].as_f64()), (Some(25.0), Some(75.0)));
+    let back: Transition = serde_json::from_value(json).unwrap();
+    assert_eq!(back, tr);
+    assert_eq!((tr.progress(Tick(10)), tr.progress(Tick(60)), tr.progress(Tick(110))), (0.25, 0.5, 0.75));
+    assert_eq!((tr.progress(Tick(0)), tr.progress(Tick(200))), (0.25, 0.75));
+    assert_eq!(tr.progress_at_fraction(0.5), 0.5);
+    // Hostile stored values stay finite and in range; reversed bounds are swapped.
+    tr.progress_start = f64::NAN;
+    tr.progress_end = f64::INFINITY;
+    assert_eq!(tr.progress_range(), (0.0, 100.0));
+    tr.progress_start = 150.0;
+    tr.progress_end = -10.0;
+    assert_eq!(tr.progress_range(), (0.0, 100.0));
+    tr.progress_start = 70.0;
+    tr.progress_end = 20.0;
+    assert_eq!(tr.progress_range(), (20.0, 70.0));
+    assert_eq!(tr.progress_at_fraction(f64::NAN), 0.2);
+    tr.duration = Tick(0);
+    assert_eq!(tr.progress(tr.start), 0.7);
 }

@@ -886,3 +886,73 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     assert_eq!(params["roundness"], json!({"Float":17.0}));
     assert_eq!(params["angle"], json!({"Float":47.0}));
 }
+
+/// #577 gap: Effect Controls shows the transition's A/B previews (with the Show Actual Sources
+/// option) and Start / End sliders that limit the rendered range; Shift moves both together and
+/// every edit is undoable. The range reaches the renderer through `sequence.setTransition`.
+#[test]
+fn transition_ab_previews_and_start_end_sliders() {
+    let mut d = Driver::demo();
+    let c = d.crossing();
+    let tid = format!("timeline.transition.{}", c.id);
+    d.click(&tid);
+    // A/B cards and the option to show the clips' own frames.
+    for id in ["effectControls.transition.ab.a", "effectControls.transition.ab.b", "effectControls.transition.showSources"] {
+        assert!(d.find(id).is_some(), "{id} is shown");
+    }
+    assert!(!d.label("effectControls.transition.ab.a").is_empty() && !d.label("effectControls.transition.ab.b").is_empty());
+    assert_eq!(d.toggled("effectControls.transition.showSources"), Some(egui::accesskit::Toggled::False));
+    let progress = |d: &mut Driver| {
+        let tr = d.transition(c.id).unwrap();
+        (tr["progressStart"].as_f64().unwrap(), tr["progressEnd"].as_f64().unwrap())
+    };
+    assert_eq!(progress(&mut d), (0.0, 100.0));
+    let type_value = |d: &mut Driver, key: &str, text: &str| {
+        d.click(key);
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(4);
+    };
+    type_value(&mut d, "effectControls.transition.start.field", "25");
+    assert_eq!(progress(&mut d), (25.0, 100.0));
+    type_value(&mut d, "effectControls.transition.end.field", "75");
+    assert_eq!(progress(&mut d), (25.0, 75.0));
+    // Range edits are undo steps.
+    d.exec("edit.undo", json!({}));
+    d.frames(4);
+    assert_eq!(progress(&mut d), (25.0, 100.0));
+    d.exec("edit.undo", json!({}));
+    d.frames(4);
+    assert_eq!(progress(&mut d), (0.0, 100.0));
+    // The two sliders keep their order: End cannot drop below Start, Start cannot pass End.
+    type_value(&mut d, "effectControls.transition.end.field", "40");
+    assert_eq!(progress(&mut d), (0.0, 40.0));
+    type_value(&mut d, "effectControls.transition.start.field", "80");
+    assert_eq!(progress(&mut d), (40.0, 40.0), "Start clamps to End");
+    type_value(&mut d, "effectControls.transition.start.field", "25");
+    type_value(&mut d, "effectControls.transition.end.field", "75");
+    assert_eq!(progress(&mut d), (25.0, 75.0));
+    // Shift drags both sliders by the same amount, keeping the 50-point sub-range.
+    let (x, y, w, h, _) = d.find("effectControls.transition.start").unwrap();
+    let (px, py) = (x + w * 0.5, y + h * 0.5);
+    d.ok("ui.drag", json!({"from": {"x": px, "y": py}, "to": {"x": px - 60.0, "y": py}, "steps": 8, "modifiers": {"shift": true}}));
+    d.frames(4);
+    let (s1, e1) = progress(&mut d);
+    assert!((e1 - s1 - 50.0).abs() < 1e-6, "Shift keeps the sub-range: {s1}..{e1}");
+    assert!(s1 < 25.0 && e1 < 75.0, "both bounds moved left together: {s1}..{e1}");
+    // Reset clears the range with the effect settings.
+    d.exec("sequence.setTransition", json!({"transition": c.id, "reset": true}));
+    d.frames(4);
+    assert_eq!(progress(&mut d), (0.0, 100.0));
+    // Show Actual Sources persists in the UI state and makes the cards fetch clip frames.
+    let before = d.harness.state().thumbnail_textures();
+    d.click("effectControls.transition.showSources");
+    assert_eq!(d.toggled("effectControls.transition.showSources"), Some(egui::accesskit::Toggled::True));
+    assert!(d.harness.state().ui.transition_show_sources);
+    d.wait_until_for("the A/B previews to show their clip frames", std::time::Duration::from_secs(10), 2, |d| d.harness.state().thumbnail_textures() > before);
+    d.click("effectControls.transition.showSources");
+    assert_eq!(d.toggled("effectControls.transition.showSources"), Some(egui::accesskit::Toggled::False));
+    assert!(!d.harness.state().ui.transition_show_sources);
+    d.snapshot("transition-ab-controls");
+}

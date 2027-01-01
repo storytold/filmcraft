@@ -578,6 +578,9 @@ mod tests {
                 to: Some(b),
                 align: Default::default(),
                 reverse,
+
+                progress_start: 0.0,
+                progress_end: 100.0,
             }];
             for scale in [1.0, 0.5] {
                 let opts = RenderOptions { scale, ..Default::default() };
@@ -740,6 +743,9 @@ mod tests {
                 to: ids.get(1).copied(),
                 align: Default::default(),
                 reverse,
+
+                progress_start: 0.0,
+                progress_end: 100.0,
             }];
             for f in [20, 24, 27] {
                 let t = rate.tick_of(f);
@@ -828,6 +834,9 @@ mod tests {
                 to,
                 align: Default::default(),
                 reverse,
+
+                progress_start: 0.0,
+                progress_end: 100.0,
             }];
             let opts = RenderOptions { scale, ..Default::default() };
             for f in [start + 1, start + length / 2, start + length - 1] {

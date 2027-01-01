@@ -78,6 +78,9 @@ fn project() -> (Project, ItemId) {
             to: Some(ids[i + 1]),
             align: TransitionAlign::CenterAtCut,
             reverse: false,
+
+            progress_start: 0.0,
+            progress_end: 100.0,
         });
     }
     let q = p.sequence_mut(s).unwrap();

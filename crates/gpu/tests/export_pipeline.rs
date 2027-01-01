@@ -149,6 +149,9 @@ fn project_with_push_transition(width: u32, height: u32) -> (Arc<filmcraft_proje
         to: Some(b_id),
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     });
     (Arc::new(p), seq, m)
 }

@@ -45,6 +45,9 @@ fn shortened_fades_leave_the_neighbour_or_gap_visible_and_undo_together() {
                     to: Some(red),
                     align: Default::default(),
                     reverse: false,
+
+                    progress_start: 0.0,
+                    progress_end: 100.0,
                 },
                 ctx,
             )?;

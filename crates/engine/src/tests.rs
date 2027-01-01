@@ -1990,3 +1990,63 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+#[test]
+fn transition_progress_start_end_edit_reset_and_undo() {
+    let mut s = demo();
+    let (tid, _, _, _) = demo_crossing(&s);
+    let read = |s: &Session| s.active_sequence().unwrap().all_tracks().flat_map(|t| t.transitions.iter()).find(|x| x.id.0 == tid).cloned().unwrap();
+    let tr = read(&s);
+    assert_eq!((tr.progress_start, tr.progress_end), (0.0, 100.0));
+    let inspect = |s: &mut Session| {
+        s.execute("sequence.inspect", json!({})).unwrap()["video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["transitions"].as_array().unwrap().clone())
+            .find(|x| x["id"] == tid)
+            .unwrap()
+    };
+    let j = inspect(&mut s);
+    assert_eq!((j["progressStart"].as_f64(), j["progressEnd"].as_f64()), (Some(0.0), Some(100.0)));
+    let history = s.history.undo.len();
+    let r = s.execute("sequence.setTransition", json!({"transition": tid, "progressStart": 25.0, "progressEnd": 75.5})).unwrap();
+    assert_eq!((r["progressStart"].as_f64(), r["progressEnd"].as_f64()), (Some(25.0), Some(75.5)));
+    assert_eq!(s.history.undo.len(), history + 1, "one undo step");
+    let tr = read(&s);
+    assert_eq!((tr.progress_start, tr.progress_end), (25.0, 75.5));
+    // One bound at a time keeps the other; moving/resizing keeps the range.
+    s.execute("sequence.setTransition", json!({"transition": tid, "progressEnd": 60.0})).unwrap();
+    assert_eq!((read(&s).progress_start, read(&s).progress_end), (25.0, 60.0));
+    s.execute("sequence.setTransition", json!({"transition": tid, "progressStart": 30.0})).unwrap();
+    s.execute("sequence.setTransition", json!({"transition": tid, "frames": 10})).unwrap();
+    let tr = read(&s);
+    assert_eq!((tr.progress_start, tr.progress_end), (30.0, 60.0));
+    let j = inspect(&mut s);
+    assert_eq!((j["progressStart"].as_f64(), j["progressEnd"].as_f64()), (Some(30.0), Some(60.0)));
+    // Invalid requests leave the project, its history and its values unchanged.
+    let before = (*s.project).clone();
+    let history = s.history.undo.len();
+    for p in [
+        json!({"progressStart": -1}),
+        json!({"progressEnd": 101}),
+        json!({"progressStart": 70, "progressEnd": 60}),
+        json!({"progressStart": "50"}),
+        json!({"progressEnd": null}),
+    ] {
+        let mut req = p.clone();
+        req["transition"] = json!(tid);
+        assert!(s.execute("sequence.setTransition", req).is_err(), "{p}");
+        assert_eq!(*s.project, before, "{p}");
+        assert_eq!(s.history.undo.len(), history, "{p}");
+    }
+    // Reset restores the whole transition (0..100) and undo/redo walk the steps.
+    s.execute("sequence.setTransition", json!({"transition": tid, "reset": true})).unwrap();
+    assert_eq!((read(&s).progress_start, read(&s).progress_end), (0.0, 100.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((read(&s).progress_start, read(&s).progress_end), (30.0, 60.0));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!((read(&s).progress_start, read(&s).progress_end), (0.0, 100.0));
+    let j = inspect(&mut s);
+    assert_eq!((j["progressStart"].as_f64(), j["progressEnd"].as_f64()), (Some(0.0), Some(100.0)));
+}

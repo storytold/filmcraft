@@ -939,6 +939,9 @@ fn build_track(b: &mut Builder, track: &mut Track, kind: TrackKind, t: &CTrack, 
             to: next.map(|c| clips[c].id),
             align,
             reverse: false,
+
+            progress_start: 0.0,
+            progress_end: 100.0,
         });
     }
     clips.retain(|c| c.duration > Tick::ZERO);

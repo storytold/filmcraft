@@ -254,6 +254,15 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         panels: ALL_PANELS,
     },
     ForkFeature {
+        id: "transition-preview-range",
+        category: ForkCategory::Timeline,
+        title: "Transition A/B previews and Start / End range",
+        description: "Effect Controls A/B previews with Show Actual Sources, plus Start and End percentage sliders (Shift moves both) that render only part of any video or audio transition.",
+        commands: &[],
+        workspaces: &[],
+        panels: ALL_PANELS,
+    },
+    ForkFeature {
         id: "quick-edit",
         category: ForkCategory::Timeline,
         title: "Quick Edit workspace and timeline overview",

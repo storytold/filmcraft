@@ -132,6 +132,9 @@ pub fn transition(
         to: clips.1,
         align,
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     });
     t.sort();
 }

@@ -4084,3 +4084,8 @@
 	Glyph Animation	Animación de glifos
 	Glyph Progress	Progreso de glifos
 	Glyph Stagger	Desfase de glifos
+	A-roll	Toma A
+	B-roll	Toma B
+	Show Actual Sources	Mostrar fuentes reales
+	Transition A/B previews and Start / End range	Vistas previas A/B y rango Inicio/Fin de transiciones
+	Effect Controls A/B previews with Show Actual Sources, plus Start and End percentage sliders (Shift moves both) that render only part of any video or audio transition.	Vistas previas A/B en Controles de efectos con la opción Mostrar fuentes reales, y controles Inicio/Fin en porcentaje (Mayús mueve ambos) para renderizar solo una parte de cualquier transición de vídeo o audio.

@@ -680,6 +680,10 @@ pub struct UiState {
     /// share of the panel). Dragging the divider sets it (#643).
     #[serde(default)]
     pub effect_controls_split: f32,
+    /// Show the outgoing and incoming clips' own frames in a transition's A/B previews; off shows
+    /// the plain A-roll / B-roll cards. [Fork]
+    #[serde(default)]
+    pub transition_show_sources: bool,
     pub show_menu_bar: bool,
     /// The header bar (Home, Import, Edit, Export, workspaces). An app that embeds FilmCraft can hide it.
     #[serde(default = "shown")]
@@ -931,6 +935,7 @@ impl Default for UiState {
             collapsed_fx: vec![],
             essential_sound_presets: Default::default(),
             effect_controls_split: 0.0,
+            transition_show_sources: false,
             show_menu_bar: true,
             show_header: true,
             show_status_bar: true,

@@ -4085,3 +4085,8 @@
 	Glyph Animation	Animation des glyphes
 	Glyph Progress	Progression des glyphes
 	Glyph Stagger	Décalage des glyphes
+	A-roll	Rush A
+	B-roll	Rush B
+	Show Actual Sources	Afficher les sources réelles
+	Transition A/B previews and Start / End range	Aperçus A/B et plage Début/Fin des transitions
+	Effect Controls A/B previews with Show Actual Sources, plus Start and End percentage sliders (Shift moves both) that render only part of any video or audio transition.	Aperçus A/B dans Contrôles d’effet avec l’option Afficher les sources réelles, et curseurs Début/Fin en pourcentage (Maj déplace les deux ensemble) pour ne rendre qu’une partie de toute transition vidéo ou audio.

@@ -259,6 +259,11 @@ fn to_track_item(item: &film::TrackItem) -> Result<shared::TrackItem, serde_json
     })
 }
 fn to_transition(t: &film::Transition) -> Result<shared::Transition, serde_json::Error> {
+    let ext = if t.progress_start == 0.0 && t.progress_end == 100.0 {
+        None
+    } else {
+        Some(serde_json::json!({"progress_start": t.progress_start, "progress_end": t.progress_end}).to_string())
+    };
     Ok(shared::Transition {
         id: shared::TransitionId(t.id.0),
         effect: to_effect(&t.effect)?,
@@ -268,7 +273,7 @@ fn to_transition(t: &film::Transition) -> Result<shared::Transition, serde_json:
         to: t.to.map(|id| shared::ClipId(id.0)),
         align: to_align(t.align),
         reverse: t.reverse,
-        ext: None,
+        ext,
     })
 }
 fn to_track(t: &film::Track) -> Result<shared::Track, serde_json::Error> {
@@ -328,6 +333,9 @@ fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mu
     Ok(out)
 }
 fn from_transition(t: &shared::Transition) -> Result<film::Transition, serde_json::Error> {
+    let meta = legacy_or_ext(&t.ext);
+    let progress_start = meta.as_ref().and_then(|m| m.get("progress_start")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    let progress_end = meta.as_ref().and_then(|m| m.get("progress_end")).and_then(serde_json::Value::as_f64).unwrap_or(100.0);
     Ok(film::Transition {
         id: film::TransitionId(t.id.0),
         effect: from_effect(&t.effect)?,
@@ -337,6 +345,8 @@ fn from_transition(t: &shared::Transition) -> Result<film::Transition, serde_jso
         to: t.to.map(|id| film::ClipId(id.0)),
         align: from_align(t.align),
         reverse: t.reverse,
+        progress_start,
+        progress_end,
     })
 }
 fn from_track(t: &shared::Track, builder: &mut crate::common::Builder) -> Result<film::Track, serde_json::Error> {

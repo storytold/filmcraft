@@ -224,7 +224,13 @@ stream is cut into blocks (there are tests for this).
    every transition automatically; re-bless `goldens.txt` (see testing.md).
 3. It can then be applied with `sequence.applyVideoTransition {"effect": "<id or name>", "params":
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
-   "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
+   "Video Transitions/Wipe", "detail": true}` lists it with its parameters. Effect Controls' Start
+   and End sliders limit the rendered range without moving the transition's timeline span:
+   `sequence.setTransition {"progressStart": 0..100, "progressEnd": 0..100}` and `reset` restores
+   the full 0..100 range; `sequence.inspect` reports `progressStart`/`progressEnd`. A transition
+   stores the optional `progress_start`/`progress_end` percentages (defaults 0 and 100 are omitted
+   from project files) and `Transition::progress` remaps every video and audio render path through
+   them; `reverse` applies after the remap.
 
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**

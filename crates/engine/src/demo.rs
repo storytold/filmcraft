@@ -183,6 +183,9 @@ fn build_demo(pool: &MediaPool) -> Option<(Project, ItemId)> {
         to,
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     };
     let cut = |i: usize| placed[i].2;
     let trs = vec![
@@ -201,6 +204,9 @@ fn build_demo(pool: &MediaPool) -> Option<(Project, ItemId)> {
         to: Some(placed[1].1),
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     });
     let end = t;
     // Markers

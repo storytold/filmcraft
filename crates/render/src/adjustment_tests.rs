@@ -251,6 +251,9 @@ fn dissolve(s: &mut Scene, track: usize, from: Option<ClipId>, to: Option<ClipId
         to,
         align: Default::default(),
         reverse: false,
+
+        progress_start: 0.0,
+        progress_end: 100.0,
     };
     s.p.sequence_mut(s.seq).unwrap().video_tracks[track].transitions.push(tr);
 }
@@ -569,6 +572,9 @@ fn a_push_under_an_adjustment_layer_plans_the_push_then_the_adjustment() {
             to: Some(b),
             align: Default::default(),
             reverse,
+
+            progress_start: 0.0,
+            progress_end: 100.0,
         }];
         for scale in [1.0, 0.5] {
             let opts = RenderOptions { scale, ..Default::default() };

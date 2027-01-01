@@ -131,6 +131,9 @@ impl Builder {
             to: Some(b),
             align: Default::default(),
             reverse: false,
+
+            progress_start: 0.0,
+            progress_end: 100.0,
         };
         self.p.sequence_mut(self.seq).unwrap().video_tracks[track].transitions.push(tr);
     }
