@@ -12,13 +12,16 @@
 //!    Each feature is tracked forward and then backward; it is kept only when the backward track
 //!    returns within 0.5 px of where it started (forward–backward error, Kalal et al. 2010).
 //! 3. **Fit** — RANSAC (Fischler & Bolles 1981) over minimal samples (1 point for Position,
-//!    2 for Position & Rotation and Position, Scale & Rotation) with a 1 px inlier threshold and
+//!    2 for rotation with or without scale, 4 for Perspective) with a 1 px inlier threshold and
 //!    a fixed-seed generator (deterministic), then a least-squares refit on the inliers:
 //!    translation = mean displacement, similarity = the closed-form 2D Umeyama / Procrustes
 //!    solution, rigid = the same with the scale normalised away.
 //!
 //! The result is the transform mapping frame A's pixels to frame B's; the engine applies it to
 //! the mask path to write the next Mask Path keyframe.
+
+mod perspective;
+pub use perspective::Homography;
 
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::TrackMethod;
@@ -380,8 +383,10 @@ pub fn fit_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<(Af
 /// One tracking step's result.
 #[derive(Clone, Debug)]
 pub struct Step {
-    /// Maps frame A pixels to frame B pixels.
+    /// Maps frame A pixels to frame B pixels. For Perspective this is the similarity fallback.
     pub transform: Affine,
+    pub perspective: Option<Homography>,
+    pub affine_inliers: usize,
     pub features: usize,
     pub tracked: usize,
     pub inliers: usize,
@@ -417,11 +422,19 @@ pub fn track_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMeth
         })
         .collect();
     let (src, dst): (Vec<Vec2>, Vec<Vec2>) = pairs.into_iter().unzip();
-    let (transform, inliers) = fit_robust(method, &src, &dst)?;
+    estimate_step(method, &src, &dst, feats.len())
+}
+
+fn estimate_step(method: TrackMethod, src: &[Vec2], dst: &[Vec2], features: usize) -> Option<Step> {
+    let projective = method == TrackMethod::Perspective;
+    let affine_method = if projective { TrackMethod::PositionScaleRotation } else { method };
+    let (transform, affine_inliers) = fit_robust(affine_method, src, dst)?;
+    let fit = projective.then(|| perspective::fit(src, dst)).flatten();
+    let inliers = fit.as_ref().map_or(affine_inliers, |(_, n)| *n);
     if inliers < 3 {
         return None;
     }
-    Some(Step { transform, features: feats.len(), tracked: src.len(), inliers })
+    Some(Step { transform, perspective: fit.map(|(h, _)| h), affine_inliers, features, tracked: src.len(), inliers })
 }
 
 #[cfg(test)]
@@ -467,6 +480,45 @@ mod tests {
 
     fn circle(c: Vec2, r: f64) -> Vec<Vec2> {
         (0..48).map(|i| c + Vec2::new((i as f64 / 48.0 * std::f64::consts::TAU).cos() * r, (i as f64 / 48.0 * std::f64::consts::TAU).sin() * r)).collect()
+    }
+
+    #[test]
+    fn perspective_tracks_a_tilting_textured_plane() {
+        let centre = Vec2::new(140., 100.);
+        let corners = [Vec2::new(60., 40.), Vec2::new(220., 40.), Vec2::new(220., 160.), Vec2::new(60., 160.)];
+        // Inverse image warp and independently evaluated forward corner positions.
+        let frame = |tilt: f64| {
+            let px = (0..280 * 200)
+                .map(|i| {
+                    let d = Vec2::new((i % 280) as f64, (i / 280) as f64) - centre;
+                    let q = centre + d * (1.0 - tilt * d.x).recip();
+                    texture(q.x, q.y)
+                })
+                .collect();
+            Prepared::new(Gray::new(280, 200, px))
+        };
+        let tilt = 0.0008;
+        let step = track_step(&frame(0.), &frame(tilt), &corners, TrackMethod::Perspective).unwrap();
+        let h = step.perspective.unwrap();
+        for p in corners {
+            let d = p - centre;
+            let expected = centre + d * (1.0 + tilt * d.x).recip();
+            let error = (h.apply(p).unwrap() - expected).length();
+            assert!(error < 0.85, "{p:?}: {error} px");
+        }
+    }
+
+    #[test]
+    fn perspective_falls_back_for_sparse_or_collinear_matches() {
+        let src = [Vec2::new(0., 0.), Vec2::new(10., 0.), Vec2::new(20., 0.), Vec2::new(20., 20.)];
+        let dst = src.map(|p| p + Vec2::new(2., 3.));
+        for n in [3, 4] {
+            let st = estimate_step(TrackMethod::Perspective, &src[..n], &dst[..n], n).unwrap();
+            assert!(st.perspective.is_none());
+            assert_eq!(st.affine_inliers, n);
+            assert!((st.transform.apply(src[0]) - dst[0]).length() < 1e-6);
+        }
+        assert!(estimate_step(TrackMethod::Perspective, &src[..2], &dst[..2], 2).is_none());
     }
 
     fn run(method: TrackMethod, rot: f64, scale: f64, frames: usize) -> f64 {
