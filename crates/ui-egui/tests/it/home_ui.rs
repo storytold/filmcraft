@@ -673,8 +673,9 @@ fn the_community_links_never_cover_the_sidebar_buttons() {
                 assert!(height < 900.0, "a tall window shows {link}");
             }
         }
+        assert!(d.find_element("newProject.create").is_none(), "at height {height} the New Project dialog starts closed");
         d.click("home.file.newProject");
         d.frames(3);
-        assert!(d.app().project_open(), "at height {height} New Project still opens a project");
+        assert!(d.find_element("newProject.create").is_some(), "at height {height} New Project opens its dialog");
     }
 }
