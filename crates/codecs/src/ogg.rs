@@ -237,22 +237,20 @@ impl MediaSource for OggSource {
         if sample_rate == 0 {
             return Err(MediaError::Decode("audio sample rate must be nonzero".into()));
         }
+        if sample_rate != OPUS_RATE {
+            return filmcraft_media::resampled(OPUS_RATE, start, frames, sample_rate, |s, n| self.audio(s, n, OPUS_RATE));
+        }
         let ch = head.channels.max(1);
-        // Bound the request before the Opus frame count is derived from it (a rate of 1 Hz at most scales it by 48000).
+        // OpusHead may declare up to 255 channels; the shared limit also bounds the buffer
         filmcraft_media::validate_audio_buffer_shape(ch, frames)?;
-        let ratio = OPUS_RATE as f64 / sample_rate as f64;
-        let exact = sample_rate == OPUS_RATE;
-        let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
-        let need = if exact { frames as i64 } else { (frames as f64 * ratio).ceil() as i64 + 2 };
-        // OpusHead may declare up to 255 channels; the shared limit also bounds both buffers
-        filmcraft_media::validate_audio_buffer_shape(ch, need.max(0) as usize)?;
-        let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
+        let end = start.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
+        let mut src: Vec<Vec<f32>> = vec![vec![0.0; frames]; ch];
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         let n = timing.starts.len();
-        let mut i = timing.starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
+        let mut i = timing.starts.partition_point(|&x| x <= start.max(0)).saturating_sub(1);
         while i < n {
             let pk_start = timing.starts[i];
-            if pk_start >= s0 + need || pk_start >= timing.total {
+            if pk_start >= end || pk_start >= timing.total {
                 break;
             }
             let pk = self.opus_packet(&mut st, head, timing, i)?;
@@ -264,7 +262,7 @@ impl MediaSource for OggSource {
                     if pos < 0 || pos >= timing.total {
                         continue;
                     }
-                    let at = pos - s0;
+                    let at = pos - start;
                     if at >= 0 && (at as usize) < dst.len() {
                         dst[at as usize] = *v;
                     }
@@ -273,13 +271,7 @@ impl MediaSource for OggSource {
             i += 1;
         }
         drop(st);
-        let mut out = AudioBuffer::silence(sample_rate, ch, frames);
-        if exact {
-            out.channels = src;
-            return Ok(out);
-        }
-        filmcraft_media::resample_window_into(&src, s0, OPUS_RATE, start, sample_rate, &mut out.channels);
-        Ok(out)
+        Ok(AudioBuffer { sample_rate, channels: src })
     }
 }
 

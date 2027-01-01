@@ -642,19 +642,17 @@ impl MediaSource for Mp4Source {
         let track = self.file.tracks.get(ti).ok_or(MediaError::NoStream("audio"))?;
         let ainfo = self.info.audio_streams.get(stream).ok_or(MediaError::NoStream("audio"))?;
         let src_rate = ainfo.sample_rate;
+        if src_rate != sample_rate {
+            return filmcraft_media::resampled(src_rate, start, frames, sample_rate, |s, n| self.audio_stream(stream, s, n, src_rate));
+        }
         let ch = ainfo.channels.max(1) as usize;
-        let source_frames = filmcraft_media::resample_source_frames(frames, src_rate, sample_rate)?;
-        let need = source_frames.checked_add(2).ok_or_else(|| MediaError::Decode("audio source window overflows".into()))?;
-        filmcraft_media::validate_audio_buffer_shape(ch, need)?;
         filmcraft_media::validate_audio_buffer_shape(ch, frames)?;
         // Map the requested window to source samples (edit list offset applied: presentation = pts + edit_offset).
-        let ratio = src_rate as f64 / sample_rate as f64;
-        let p0 = (start as f64 * ratio).floor() as i64;
         // (in i128: a hostile edit list can make the offset large enough to overflow i64)
         let offset = i128::from(a.offset) * i128::from(src_rate) / i128::from(track.timescale.max(1));
-        let s0 = i64::try_from(i128::from(p0) - offset).unwrap_or(if offset > 0 { i64::MIN } else { i64::MAX });
-        let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
-        let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
+        let s0 = i64::try_from(i128::from(start) - offset).unwrap_or(if offset > 0 { i64::MIN } else { i64::MAX });
+        let frames_i64 = i64::try_from(frames).unwrap_or(i64::MAX);
+        let mut src: Vec<Vec<f32>> = vec![vec![0.0; frames]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
         // the packets the file holds: a track cut short is silent after the cut, except for the
         // sound of its last packet that runs past the start of the first one lost, which a read
@@ -664,7 +662,7 @@ impl MediaSource for Mp4Source {
         let mut i = held_starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
         while let Some(sample) = samples.get(i) {
             let Some(&pk_start) = a.starts.get(i) else { break };
-            if pk_start >= s0.saturating_add(need_i64) {
+            if pk_start >= s0.saturating_add(frames_i64) {
                 break;
             }
             let pk = self.audio_packet(a, ainfo, &mut st, i)?;
@@ -690,19 +688,7 @@ impl MediaSource for Mp4Source {
             i += 1;
         }
         drop(st);
-        if src_rate == sample_rate {
-            let mut out = AudioBuffer::silence(sample_rate, ch, frames);
-            for c in 0..ch {
-                out.channels[c]
-                    .copy_from_slice(&src[c][..frames.min(src[c].len())].iter().copied().chain(std::iter::repeat(0.0)).take(frames).collect::<Vec<_>>());
-            }
-            return Ok(out);
-        }
-        // Resample the local window. Its first sample is presentation sample `p0`; the edit list
-        // offset is already in `s0` and must not shift the read position a second time.
-        let mut out = AudioBuffer::silence(sample_rate, ch, frames);
-        filmcraft_media::resample_window_into(&src, p0, src_rate, start, sample_rate, &mut out.channels);
-        Ok(out)
+        Ok(AudioBuffer { sample_rate, channels: src })
     }
 }
 

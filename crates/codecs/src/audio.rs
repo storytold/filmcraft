@@ -526,31 +526,24 @@ pub fn decode_pcm(data: &[u8], cfg: &filmcraft_isobmff::PcmConfig) -> Vec<Vec<f3
     out
 }
 
-/// Resample-read `frames` from planar source audio at `src_rate` into a buffer at `rate`,
-/// starting at output sample `start` (linear interpolation; the audio crate adds sinc later).
+/// Read `frames` from planar source audio at `src_rate` into a buffer at `rate`, starting at
+/// output sample `start`.
 pub fn read_resampled(src: &[Vec<f32>], src_rate: u32, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<AudioBuffer> {
     if rate == 0 {
         return Err(MediaError::Decode("audio sample rate must be nonzero".into()));
     }
+    if rate != src_rate {
+        return filmcraft_media::resampled(src_rate, start, frames, rate, |s, n| read_resampled(src, src_rate, s, n, src_rate));
+    }
     let ch = src.len().max(1);
     filmcraft_media::validate_audio_buffer_shape(ch, frames)?;
     let mut out = AudioBuffer::silence(rate, ch, frames);
-    let total = src.first().map_or(0, Vec::len);
-    let ratio = src_rate as f64 / rate as f64;
-    for i in 0..frames {
-        let pos = (start + i as i64) as f64 * ratio;
-        if pos < 0.0 {
-            continue;
-        }
-        let i0 = pos.floor() as usize;
-        if i0 >= total {
-            break;
-        }
-        let f = (pos - i0 as f64) as f32;
-        for (c, s) in src.iter().enumerate() {
-            let a = s[i0];
-            let b = s.get(i0 + 1).copied().unwrap_or(a);
-            out.channels[c][i] = a + (b - a) * f;
+    // the part of the request that lies in the source, and where it starts in the output
+    let skip = usize::try_from(start.saturating_neg()).unwrap_or(0);
+    let from = usize::try_from(start.max(0)).unwrap_or(usize::MAX);
+    for (o, s) in out.channels.iter_mut().zip(src) {
+        for (d, v) in o.iter_mut().skip(skip).zip(s.get(from..).unwrap_or_default()) {
+            *d = *v;
         }
     }
     Ok(out)

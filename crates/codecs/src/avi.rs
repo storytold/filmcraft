@@ -587,26 +587,25 @@ impl MediaSource for AviSource {
         if let ACodec::Unsupported(name) = &a.codec {
             return Err(MediaError::Unsupported(format!("{name} audio")));
         }
+        let src_rate = ainfo.sample_rate;
+        if src_rate != sample_rate {
+            return filmcraft_media::resampled(src_rate, start, frames, sample_rate, |s, n| self.audio_stream(stream, s, n, src_rate));
+        }
         let ch = ainfo.channels.max(1) as usize;
-        let source_frames = filmcraft_media::resample_source_frames(frames, ainfo.sample_rate, sample_rate)?;
-        let need = source_frames.checked_add(2).ok_or_else(|| MediaError::Decode("audio source window overflows".into()))?;
-        filmcraft_media::validate_audio_buffer_shape(ch, need)?;
         filmcraft_media::validate_audio_buffer_shape(ch, frames)?;
-        let ratio = f64::from(ainfo.sample_rate) / f64::from(sample_rate);
-        let s0 = (start as f64 * ratio).floor() as i64;
-        let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
-        let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
+        let end = start.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
+        let mut src: Vec<Vec<f32>> = vec![vec![0.0; frames]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut i = a.starts.partition_point(|&x| x <= s0).saturating_sub(1);
+        let mut i = a.starts.partition_point(|&x| x <= start).saturating_sub(1);
         while let Some(&pk_start) = a.starts.get(i) {
-            if pk_start >= s0.saturating_add(need_i64) {
+            if pk_start >= end {
                 break;
             }
             let pk = self.audio_packet(a, &mut st, ainfo, i)?;
             for (c, dst) in src.iter_mut().enumerate() {
                 let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                 for (k, v) in chan.iter().enumerate() {
-                    let pos = pk_start + k as i64 - s0;
+                    let pos = pk_start + k as i64 - start;
                     if let Some(d) = usize::try_from(pos).ok().and_then(|p| dst.get_mut(p)) {
                         *d = *v;
                     }
@@ -615,9 +614,7 @@ impl MediaSource for AviSource {
             i += 1;
         }
         drop(st);
-        let mut out = AudioBuffer::silence(sample_rate, ch, frames);
-        filmcraft_media::resample_window_into(&src, s0, ainfo.sample_rate, start, sample_rate, &mut out.channels);
-        Ok(out)
+        Ok(AudioBuffer { sample_rate, channels: src })
     }
 }
 

@@ -94,49 +94,25 @@ impl MediaSource for WavSource {
         if total == 0 || sample_rate == 0 {
             return Ok(out);
         }
-        // Linear-interpolating resample when rates differ (the audio crate provides sinc resampling).
-        let ratio = self.wav.rate as f64 / sample_rate as f64;
-        let src_of = |i: usize| start.saturating_add(i as i64) as f64 * ratio;
-        let mut i = 0;
-        while i < frames {
-            let end = frames.min(i + BLOCK_FRAMES);
-            let (lo, hi) = (src_of(i), src_of(end - 1));
-            if hi < 0.0 {
-                i = end;
-                continue;
-            }
-            let first = lo.max(0.0).floor() as u64;
-            if first >= total {
-                break;
-            }
-            let last = (hi.floor() as u64).saturating_add(1).min(total - 1);
-            let span = last.saturating_sub(first).saturating_add(1).saturating_mul(self.wav.frame_bytes() as u64);
-            let block = if span <= MAX_SPAN_BYTES { Some(self.wav.read_frames(first, last).map_err(|e| wav_error(&self.info.name, e))?) } else { None };
-            for slot in i..end {
-                let src = src_of(slot);
-                if src < 0.0 {
-                    continue;
-                }
-                let i0 = src.floor() as u64;
-                if i0 >= total {
-                    break;
-                }
-                let i1 = (i0 + 1).min(total - 1);
-                let fr = (src - i0 as f64) as f32;
-                let (buf, base) = match &block {
-                    Some(b) => (std::borrow::Cow::Borrowed(b.as_slice()), first),
-                    None => (std::borrow::Cow::Owned(self.wav.read_frames(i0, i1).map_err(|e| wav_error(&self.info.name, e))?), i0),
-                };
-                let (k0, k1) = ((i0 - base) as usize, (i1 - base) as usize);
-                for c in 0..usize::from(self.wav.channels) {
-                    let a = self.wav.sample(&buf, k0, c);
-                    let b = self.wav.sample(&buf, k1, c);
-                    if let Some(s) = out.channels.get_mut(c).and_then(|ch| ch.get_mut(slot)) {
-                        *s = a + (b - a) * fr;
+        if sample_rate != self.wav.rate {
+            return crate::resampled(self.wav.rate, start, frames, sample_rate, |s, n| self.audio(s, n, self.wav.rate));
+        }
+        // the part of the request that lies in the file, in blocks a read allows
+        let block = (MAX_SPAN_BYTES / self.wav.frame_bytes().max(1) as u64).clamp(1, BLOCK_FRAMES as u64);
+        let end = u64::try_from(start.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX))).unwrap_or(0).min(total);
+        let mut first = u64::try_from(start).unwrap_or(0);
+        while first < end {
+            let last = (first + block).min(end) - 1;
+            let buf = self.wav.read_frames(first, last).map_err(|e| wav_error(&self.info.name, e))?;
+            for (k, at) in (first..=last).enumerate() {
+                let Ok(slot) = usize::try_from(i128::from(at) - i128::from(start)) else { continue };
+                for (c, channel) in out.channels.iter_mut().enumerate() {
+                    if let Some(s) = channel.get_mut(slot) {
+                        *s = self.wav.sample(&buf, k, c);
                     }
                 }
             }
-            i = end;
+            first = last + 1;
         }
         Ok(out)
     }
@@ -176,13 +152,23 @@ mod tests {
         let src = WavSource::parse("seek.wav", bytes.into()).unwrap();
         let audio = src.audio(-1, 8, 96_000).unwrap();
         let samples = &audio.channels[0];
+        // each source sample adds its own share of the filter, and nothing comes from outside the file
+        let share = |samples_away: f32| {
+            let one = |s: i64, n: usize| Ok(AudioBuffer { sample_rate: 1, channels: vec![(0..n).map(|j| f32::from(s + j as i64 == 1000)).collect()] });
+            crate::resampled(1, ((1000.0 + samples_away) * 2.0) as i64, 1, 2, one).unwrap().channels[0][0]
+        };
         assert_eq!(samples[0], 0.0);
-        assert_eq!(samples[1], 0.0);
-        assert!((samples[2] - 0.25).abs() < 0.0001);
-        assert!((samples[3] - 0.5).abs() < 0.0001);
-        assert!((samples[4] - 0.75).abs() < 0.0001);
-        assert!((samples[5] - 1.0).abs() < 0.0001);
-        assert_eq!(samples[7], 0.0);
+        for (k, &sample) in samples.iter().enumerate().skip(1) {
+            let at = (k as f32 - 1.0) / 2.0;
+            let want = 0.5 * share(at - 1.0) + share(at - 2.0);
+            assert!((sample - want).abs() < 0.0001, "{k}: {sample} instead of {want}");
+        }
+        assert!(samples[5] > 0.9 && samples[3] > 0.4, "{samples:?}");
+        // at the file's own rate the samples are the file's, with silence outside it
+        let own = src.audio(-1, 5, 48_000).unwrap();
+        for (k, want) in [0.0, 0.0, 0.5, 1.0, 0.0].into_iter().enumerate() {
+            assert!((own.channels[0][k] - want).abs() < 0.0001, "{:?}", own.channels[0]);
+        }
     }
 
     /// Insert a chunk before `data`.

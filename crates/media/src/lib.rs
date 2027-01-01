@@ -109,30 +109,146 @@ pub fn resample_source_frames(frames: usize, source_rate: u32, output_rate: u32)
         .ok_or_else(|| MediaError::Decode("resampled audio window overflows".into()))
 }
 
-/// Linearly resamples a decoded source window into `out`.
+/// Zero crossings of the rate-conversion filter on each side of a sample.
+const FILTER_CROSSINGS: usize = 32;
+/// Filter table entries between two zero crossings; the values between them are interpolated.
+const FILTER_STEPS: usize = 512;
+/// Largest factor the filter widens by when the output rate is lower than the source's, so a
+/// request for a very low rate stays affordable.
+const MAX_FILTER_WIDENING: f64 = 16.0;
+
+/// Half of the rate-conversion filter: a sinc that cuts off just under half the lower rate, in a
+/// Kaiser window (beta 8, so what it rejects is more than 80 dB down).
+fn filter_table() -> &'static [f32] {
+    static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        const CUTOFF: f64 = 0.95;
+        const BETA: f64 = 8.0;
+        // the modified Bessel function of the first kind, order 0, by its power series
+        let bessel = |x: f64| {
+            let mut term = 1.0;
+            (1..40).fold(1.0, |sum, k| {
+                term *= (x / 2.0 / f64::from(k)).powi(2);
+                sum + term
+            })
+        };
+        let value = |i: usize| {
+            let x = i as f64 / FILTER_STEPS as f64;
+            let edge = (x / FILTER_CROSSINGS as f64).min(1.0);
+            let angle = std::f64::consts::PI * CUTOFF * x;
+            let sinc = if i == 0 { 1.0 } else { angle.sin() / angle };
+            (CUTOFF * sinc * bessel(BETA * (1.0 - edge * edge).sqrt()) / bessel(BETA)) as f32
+        };
+        (0..=FILTER_CROSSINGS * FILTER_STEPS).map(value).collect()
+    })
+}
+
+/// Most filter weights kept while a buffer is converted.
+const MAX_KEPT_WEIGHTS: usize = 1 << 20;
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a.max(1) } else { gcd(b, a % b) }
+}
+
+/// The sum of `samples` at their `weights`, in lanes the compiler can do at once.
+fn weighted_sum(weights: &[f32], samples: &[f32]) -> f32 {
+    let n = weights.len().min(samples.len());
+    let ((w, w_rest), (x, x_rest)) = (weights[..n].as_chunks::<8>(), samples[..n].as_chunks::<8>());
+    let mut lanes = [0.0f32; 8];
+    for (w, x) in w.iter().zip(x) {
+        for (l, (w, x)) in lanes.iter_mut().zip(w.iter().zip(x)) {
+            *l += w * x;
+        }
+    }
+    lanes.iter().sum::<f32>() + w_rest.iter().zip(x_rest).map(|(w, x)| w * x).sum::<f32>()
+}
+
+/// How much wider the filter is than at the source's own rate, and the source samples it then
+/// reaches to each side.
+fn filter_reach(source_rate: u32, output_rate: u32) -> (f64, usize) {
+    let widening = (f64::from(source_rate) / f64::from(output_rate.max(1))).clamp(1.0, MAX_FILTER_WIDENING);
+    (widening, (FILTER_CROSSINGS as f64 * widening).ceil() as usize)
+}
+
+/// The source sample at or just before output sample `at`, and the rest in `1 / output_rate`ths of
+/// a source sample.
+fn source_position(at: i64, source_rate: u32, output_rate: u32) -> (i64, i64) {
+    let (position, output) = (i128::from(at) * i128::from(source_rate), i128::from(output_rate.max(1)));
+    let whole = position.div_euclid(output).clamp(i64::MIN.into(), i64::MAX.into());
+    (i64::try_from(whole).unwrap_or_default(), i64::try_from(position.rem_euclid(output)).unwrap_or_default())
+}
+
+/// Audio at another rate than the source's: `read(start, frames)` returns the source's own samples,
+/// silence outside it, and the result is output samples `start..start + frames` at `output_rate`.
+/// The first sample stands for the ones before it, so a sound that starts at once does not ring.
+pub fn resampled(source_rate: u32, start: i64, frames: usize, output_rate: u32, read: impl FnOnce(i64, usize) -> Result<AudioBuffer>) -> Result<AudioBuffer> {
+    let reach = filter_reach(source_rate, output_rate).1;
+    let need = resample_source_frames(frames, source_rate, output_rate)?
+        .checked_add(2 * reach + 1)
+        .ok_or_else(|| MediaError::Decode("audio source window overflows".into()))?;
+    let first = source_position(start, source_rate, output_rate).0.saturating_sub(i64::try_from(reach).unwrap_or(i64::MAX));
+    let mut window = read(first, need)?.channels;
+    validate_audio_buffer_shape(window.len(), frames)?;
+    let before = |at: i64| usize::try_from(at.saturating_neg()).unwrap_or(0);
+    for samples in &mut window {
+        if let Some((ahead, [edge, ..])) = samples.split_at_mut_checked(before(first)) {
+            ahead.fill(*edge);
+        }
+    }
+    let mut out = AudioBuffer::silence(output_rate, window.len(), frames);
+    resample_window_into(&window, first, source_rate, start, output_rate, &mut out.channels);
+    for samples in &mut out.channels {
+        let silent = before(start).min(samples.len());
+        samples[..silent].fill(0.0);
+    }
+    Ok(out)
+}
+
+/// Converts a decoded source window into `out` with a band-limited filter, so the treble keeps its
+/// level and nothing above half the lower rate folds back into the sound.
 ///
 /// `window[c][j]` holds source sample `window_start + j` at `source_rate`; `out[c][k]` receives
 /// output sample `start + k` at `output_rate`. Each output position is computed from its absolute
 /// index, `(start + k) * source_rate / output_rate`, so a sample gets the same value however the
 /// caller cuts the timeline into requests (the mixer relies on that). Source samples outside the
-/// window read as silence (each neighbour is looked up on its own, so a left sample before the
-/// window still blends with an in-window right one), and a missing right neighbour repeats the left
-/// one. A zero output rate leaves `out` untouched.
+/// window read as silence; [`resampled`] asks for a window that reaches far enough. A zero output
+/// rate leaves `out` untouched.
 pub fn resample_window_into(window: &[Vec<f32>], window_start: i64, source_rate: u32, start: i64, output_rate: u32, out: &mut [Vec<f32>]) {
     if output_rate == 0 {
         return;
     }
-    let ratio = f64::from(source_rate) / f64::from(output_rate);
-    for (o, s) in out.iter_mut().zip(window) {
-        for (k, d) in o.iter_mut().enumerate() {
-            let pos = start.saturating_add(i64::try_from(k).unwrap_or(i64::MAX)) as f64 * ratio;
-            let base = pos.floor();
-            let f = (pos - base) as f32;
-            let left = (base as i64).saturating_sub(window_start);
-            let at = |i: i64| usize::try_from(i).ok().and_then(|i| s.get(i)).copied();
-            let a = at(left).unwrap_or(0.0);
-            let b = at(left.saturating_add(1)).unwrap_or(a);
-            *d = a + (b - a) * f;
+    let table = filter_table();
+    let (widening, reach) = filter_reach(source_rate, output_rate);
+    let frames = out.iter().map(Vec::len).max().unwrap_or(0);
+    // the positions between source samples repeat, and so do the weights: the first round is kept
+    let round = usize::try_from(output_rate / gcd(source_rate, output_rate)).unwrap_or(usize::MAX);
+    let round = if round.saturating_mul(2 * reach) <= MAX_KEPT_WEIGHTS { round } else { 1 };
+    let mut kept: Vec<f32> = Vec::new();
+    for k in 0..frames {
+        let (base, rest) = source_position(start.saturating_add(i64::try_from(k).unwrap_or(i64::MAX)), source_rate, output_rate);
+        if round == 1 {
+            kept.clear();
+        }
+        let row = k % round * 2 * reach;
+        if row == kept.len() {
+            let rest = rest as f64 / f64::from(output_rate);
+            // the weights are for source samples base + 1 - reach ..= base + reach
+            kept.extend((0..2 * reach).map(|j| {
+                let at = ((j as f64 + 1.0 - reach as f64 - rest) / widening).abs() * FILTER_STEPS as f64;
+                let (a, b) = (table.get(at as usize).copied().unwrap_or(0.0), table.get(at as usize + 1).copied().unwrap_or(0.0));
+                (a + (b - a) * at.fract() as f32) / widening as f32
+            }));
+        }
+        let weights = kept.get(row..row + 2 * reach).unwrap_or_default();
+        let first = i128::from(base) + 1 - reach as i128 - i128::from(window_start);
+        // the part of the weights that lies in the window, and where it starts there
+        let skip = usize::try_from(-first).unwrap_or(0);
+        let from = usize::try_from(first.max(0)).unwrap_or(usize::MAX);
+        for (o, s) in out.iter_mut().zip(window) {
+            if let Some(d) = o.get_mut(k) {
+                let (weights, samples) = (weights.get(skip..).unwrap_or_default(), s.get(from..).unwrap_or_default());
+                *d = weighted_sum(weights, samples);
+            }
         }
     }
 }
@@ -506,13 +622,11 @@ mod importable_tests {
     fn resampled_window_reads_absolute_positions() {
         let source = filmcraft_testkit::cuts::noise(40_000, 3);
         let read = |start: i64, frames: usize| {
-            let ratio = 48_000f64 / 47_000f64;
-            let s0 = (start as f64 * ratio).floor() as i64;
-            let need = resample_source_frames(frames, 48_000, 47_000).unwrap() + 2;
-            let window = vec![source[s0 as usize..(s0 as usize + need).min(source.len())].to_vec()];
-            let mut out = vec![vec![0.0; frames]];
-            resample_window_into(&window, s0, 48_000, start, 47_000, &mut out);
-            out
+            let own = |s0: i64, need: usize| {
+                let samples = source[s0 as usize..(s0 as usize + need).min(source.len())].to_vec();
+                Ok(AudioBuffer { sample_rate: 48_000, channels: vec![samples] })
+            };
+            resampled(48_000, start, frames, 47_000, own).unwrap().channels
         };
         filmcraft_testkit::cuts::assert_cut_independent("window", 1_000, 20_000, read);
         let mut whole = vec![vec![0.0; 20_000]];
@@ -525,10 +639,10 @@ mod importable_tests {
         let mut out = vec![vec![7.0; 4]];
         resample_window_into(&[vec![1.0; 4]], 0, 48_000, 0, 0, &mut out);
         assert_eq!(out, vec![vec![7.0; 4]]);
-        // a left neighbour before the window still blends with the in-window right one
+        // a position before the window still hears the in-window sample to its right
         let mut edge = vec![vec![0.0; 1]];
         resample_window_into(&[vec![1.0]], 1, 1, 1, 2, &mut edge);
-        assert_eq!(edge, vec![vec![0.5]]);
+        assert!((edge[0][0] - 0.63).abs() < 0.01, "{edge:?}");
     }
 }
 

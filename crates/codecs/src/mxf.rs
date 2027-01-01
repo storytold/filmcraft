@@ -655,40 +655,29 @@ impl MediaSource for MxfSource {
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         let ainfo = self.info.audio().ok_or(MediaError::NoStream("audio"))?;
         let src_rate = ainfo.sample_rate;
+        if src_rate != sample_rate {
+            return filmcraft_media::resampled(src_rate, start, frames, sample_rate, |s, n| self.audio(s, n, src_rate));
+        }
         let ch = ainfo.channels.max(1) as usize;
-        let exact = src_rate == sample_rate;
-        let source_frames = if exact { frames } else { filmcraft_media::resample_source_frames(frames, src_rate, sample_rate)? };
-        let need =
-            if exact { source_frames } else { source_frames.checked_add(2).ok_or_else(|| MediaError::Decode("audio source window overflows".into()))? };
-        filmcraft_media::validate_audio_buffer_shape(ch, need)?;
         filmcraft_media::validate_audio_buffer_shape(ch, frames)?;
-        let mut out = AudioBuffer::silence(sample_rate, ch, frames);
-        let ratio = src_rate as f64 / sample_rate as f64;
-        let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
-        let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
         // clip the request to the presented range [0, aframes)
-        let a = s0.max(0);
-        let b = s0.saturating_add(need_i64).min(self.aframes as i64);
-        let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
+        let a = start.max(0);
+        let b = start.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)).min(self.aframes as i64);
+        let mut src: Vec<Vec<f32>> = vec![vec![0.0; frames]; ch];
         if b > a {
             let mut c0 = 0;
             for &(ti, first) in &self.atracks {
                 let pcm = self.file.read_pcm(&self.bytes, ti, first + a as u64, (b - a) as usize).map_err(|e| MediaError::Decode(e.to_string()))?;
                 for (k, p) in pcm.into_iter().enumerate() {
                     if let Some(dst) = src.get_mut(c0 + k) {
-                        let at = (a - s0) as usize;
+                        let at = (a - start) as usize;
                         dst[at..at + p.len()].copy_from_slice(&p);
                     }
                 }
                 c0 += self.file.tracks[ti].sound.as_ref().map_or(1, |s| s.channels.max(1) as usize);
             }
         }
-        if exact {
-            out.channels = src;
-            return Ok(out);
-        }
-        filmcraft_media::resample_window_into(&src, s0, src_rate, start, sample_rate, &mut out.channels);
-        Ok(out)
+        Ok(AudioBuffer { sample_rate, channels: src })
     }
 
     fn raw_info(&self) -> Option<filmcraft_media::raw::RawInfo> {

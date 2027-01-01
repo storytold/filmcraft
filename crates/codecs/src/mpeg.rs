@@ -860,22 +860,23 @@ impl MediaSource for MpegSource {
             return Err(MediaError::Unsupported(why.clone()));
         }
         let a = self.audios.get(stream).ok_or(MediaError::NoStream("audio"))?;
+        if sample_rate != a.rate {
+            return filmcraft_media::resampled(a.rate, start, frames, sample_rate, |s, n| self.audio_stream(stream, s, n, a.rate));
+        }
         let ch = a.channels;
-        let ratio = a.rate as f64 / sample_rate as f64;
-        let exact = a.rate == sample_rate;
-        let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
-        let need = if exact { frames as i64 } else { (frames as f64 * ratio).ceil() as i64 + 2 };
-        let mut src: Vec<Vec<f32>> = vec![vec![0.0; need.max(0) as usize]; ch];
+        filmcraft_media::validate_audio_buffer_shape(ch, frames)?;
+        let end = start.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
+        let mut src: Vec<Vec<f32>> = vec![vec![0.0; frames]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
-        // units overlapping [s0, s0 + need)
-        let mut i = a.starts.partition_point(|&s| s <= s0).saturating_sub(1);
-        while i < a.starts.len() && a.starts[i] < s0 + need {
-            if a.starts[i] + a.lens[i] as i64 > s0 {
+        // units overlapping [start, end)
+        let mut i = a.starts.partition_point(|&s| s <= start).saturating_sub(1);
+        while i < a.starts.len() && a.starts[i] < end {
+            if a.starts[i] + a.lens[i] as i64 > start {
                 let pk = self.audio_unit(a, &mut st, i)?;
                 for (c, dst) in src.iter_mut().enumerate() {
                     let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                     for (k, v) in chan.iter().enumerate() {
-                        let pos = a.starts[i] + k as i64 - s0;
+                        let pos = a.starts[i] + k as i64 - start;
                         if pos >= 0 && (pos as usize) < dst.len() {
                             dst[pos as usize] = *v;
                         }
@@ -885,15 +886,7 @@ impl MediaSource for MpegSource {
             i += 1;
         }
         drop(st);
-        let mut out = AudioBuffer::silence(sample_rate, ch, frames);
-        if exact {
-            for (c, s) in src.into_iter().enumerate() {
-                out.channels[c][..frames.min(s.len())].copy_from_slice(&s[..frames.min(s.len())]);
-            }
-            return Ok(out);
-        }
-        filmcraft_media::resample_window_into(&src, s0, a.rate, start, sample_rate, &mut out.channels);
-        Ok(out)
+        Ok(AudioBuffer { sample_rate, channels: src })
     }
 }
 

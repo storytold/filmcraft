@@ -127,7 +127,7 @@ fn chunk_frames(stream: Option<&filmcraft_media::AudioStreamInfo>) -> usize {
     let Some(a) = stream else { return wanted };
     let per_frame = (a.channels.max(1) as usize).saturating_mul(std::mem::size_of::<f32>());
     // source frames one buffer can hold, less a margin for the decoder's extra frames
-    let room = (filmcraft_media::MAX_AUDIO_BUFFER_BYTES / per_frame).saturating_sub(64);
+    let room = (filmcraft_media::MAX_AUDIO_BUFFER_BYTES / per_frame).saturating_sub(2048);
     let fits = (room as u128 * ANALYSIS_RATE as u128 / a.sample_rate.max(1) as u128) as usize;
     wanted.min(fits).max(ANALYSIS_RATE as usize / 100)
 }
