@@ -26,10 +26,24 @@ pub struct LumetriPreset {
 }
 
 impl LumetriPreset {
-    /// A Color Grading effect instance configured as the preset.
+    /// Whether the look sets one of the tone controls whose curves `REFERENCE_TONE` changed.
+    pub fn sets_tone(&self) -> bool {
+        self.params.iter().any(|(k, _)| filmcraft_project::effect::TONE_PARAMS.contains(k))
+    }
+
+    /// A Color Grading effect instance configured as the preset. A look that sets a tone control
+    /// was made on the older tone curves, so its instance keeps those (no `REFERENCE_TONE`,
+    /// #6495) and looks as it was made to; a look without one takes the reference's curves like
+    /// any new instance, so tone controls the user adds afterwards follow them.
     pub fn instance(&self) -> EffectInstance {
         let mut e = match find_effect("lumetri") {
-            Some(def) => def.instance(),
+            Some(def) => {
+                let mut e = def.instance();
+                if self.sets_tone() {
+                    e.params.remove(filmcraft_project::effect::REFERENCE_TONE);
+                }
+                e
+            }
             // A bare instance named after the effect; the preset's parameters are added below.
             None => EffectInstance {
                 effect: "lumetri".into(),
@@ -288,6 +302,21 @@ mod tests {
         let t = thumbnail(&find("Neutral Mono").unwrap(), 64, 36);
         assert!(t.px.chunks(4).all(|p| (p[0] - p[1]).abs() < 1e-3 && (p[1] - p[2]).abs() < 1e-3));
         assert!(find("neutral mono").is_some() && find("nope").is_none());
+    }
+
+    /// #6495: a built-in look that sets a tone control keeps the older curves it was made with; one
+    /// that sets none (Saturation, Temperature, Tint, wheels, vignette) takes the reference's
+    /// curves like a new Color Grading, so tone controls added afterwards follow them.
+    #[test]
+    fn looks_keep_the_older_curves_only_when_they_set_a_tone_control() {
+        let flagged = |p: &LumetriPreset| p.instance().params.contains_key(filmcraft_project::effect::REFERENCE_TONE);
+        let look = |params| LumetriPreset { folder: "Technical", name: "t", description: "", params };
+        assert!(flagged(&look(vec![("saturation", fl(120.0)), ("temperature", fl(10.0))])), "no tone control: keeps the flag");
+        assert!(!flagged(&look(vec![("saturation", fl(120.0)), ("contrast", fl(20.0))])), "a tone control: older curves");
+        assert!(!flagged(&look(vec![("faded_film", fl(20.0))])), "Faded Film is a tone control");
+        for p in presets() {
+            assert_eq!(flagged(&p), !p.sets_tone(), "{}", p.name);
+        }
     }
 
     #[test]

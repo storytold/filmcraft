@@ -401,6 +401,110 @@ fn grading_keeps_its_interchange_name() {
     assert_eq!(filmcraft_project::find_effect("lumetri").unwrap().name, "Color Grading");
 }
 
+/// #6495: FCP7 XML and FCPXML carry Color Grading's tone values, which the reference grades with
+/// its own curves: a Color Grading read from them takes those curves (`reference_tone`), and
+/// exporting one with the older curves (saved before, or from a built-in look) and a tone control
+/// in use warns about the change. A new SDR instance, a disabled one, one whose section is
+/// switched off and one whose tone controls are all 0 export without that warning.
+#[test]
+fn color_grading_tone_curves_through_xml() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let set_grade = |p: &mut Project, older: bool| {
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        let mut e = filmcraft_project::find_effect("lumetri").unwrap().instance();
+        if older {
+            e.params.remove("reference_tone");
+        }
+        e.params.insert("exposure".into(), Param::new(ParamValue::Float(1.0)));
+        it.effects.retain(|e| e.effect != "lumetri");
+        it.effects.push(e);
+    };
+    let warns = |rep: &filmcraft_interchange::Report| rep.warnings().any(|w| w.message.contains("older tone curves"));
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        set_grade(&mut p, true);
+        let (bytes, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert!(warns(&rep), "{format:?}: an older grade exports silently: {rep}");
+        let (imp, _) = import(&bytes, format, None).unwrap();
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let grade = q.video_tracks[0].items[0].effects.iter().find(|e| e.effect == "lumetri").expect("the grade comes back");
+        assert_eq!(grade.param("reference_tone").and_then(|p| p.value.as_bool()), Some(true), "{format:?}: read without the reference's curves");
+        for track in [false, true] {
+            let mut muted = p.clone();
+            let video = &mut muted.sequence_mut(s).unwrap().video_tracks[0];
+            if track {
+                video.enabled = false;
+            } else {
+                video.items[0].enabled = false;
+            }
+            let (_, rep) = export(&muted, s, format, &ExportOptions::default()).unwrap();
+            assert!(!warns(&rep), "{format:?}: a disabled track or clip warns: {rep}");
+        }
+        set_grade(&mut p, false);
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert!(!warns(&rep), "{format:?}: a new grade warns: {rep}");
+        // an older grade that renders the same under both curves doesn't warn
+        let quiet: [(&str, &dyn Fn(&mut filmcraft_project::EffectInstance)); 3] = [
+            ("disabled", &|e| e.enabled = false),
+            ("Basic Correction off", &|e| e.params.get_mut("basic_on").unwrap().value = ParamValue::Bool(false)),
+            ("tone controls at 0", &|e| e.params.get_mut("exposure").unwrap().value = ParamValue::Float(0.0)),
+        ];
+        for (what, change) in quiet {
+            set_grade(&mut p, true);
+            let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+            change(it.effects.iter_mut().find(|e| e.effect == "lumetri").unwrap());
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            assert!(!warns(&rep), "{format:?}: an older grade that is {what} warns: {rep}");
+        }
+    }
+    // inside a nested sequence, the grade counts only where an enabled clip shows the sequence
+    let (mut p, s) = rich_project();
+    let placement = p.sequence(s).unwrap().video_tracks[1].items[0].clone();
+    let inner = p.sequence(placement.item).unwrap().video_tracks[0].items[0].id;
+    let mut grade = filmcraft_project::find_effect("lumetri").unwrap().instance();
+    grade.params.remove("reference_tone");
+    grade.params.insert("exposure".into(), Param::new(ParamValue::Float(1.0)));
+    p.sequence_mut(placement.item).unwrap().find_item_mut(inner).unwrap().1.effects.push(grade);
+    for enabled in [false, true] {
+        p.sequence_mut(s).unwrap().find_item_mut(placement.id).unwrap().1.enabled = enabled;
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            assert_eq!(warns(&rep), enabled, "{format:?}: nested placement enabled {enabled}: {rep}");
+        }
+    }
+}
+
+/// #6495: HDR uses the older curves even on new grades. XML imports them in SDR.
+#[test]
+fn xml_warns_for_new_tone_controls_in_their_own_hdr_sequence() {
+    use filmcraft_color::WorkingSpace::{Rec709, Rec2100Hlg, Rec2100Pq};
+
+    let (mut p, root) = rich_project();
+    let placement = &mut p.sequence_mut(root).unwrap().video_tracks[1].items[0];
+    placement.enabled = true;
+    let nested = placement.item;
+    let mut grade = filmcraft_project::find_effect("lumetri").unwrap().instance();
+    grade.params.insert("exposure".into(), Param::new(ParamValue::Float(1.0)));
+    p.sequence_mut(nested).unwrap().video_tracks[0].items[0].effects.push(grade);
+    let warns = |rep: &filmcraft_interchange::Report| rep.warnings().any(|w| w.message.contains("older tone curves"));
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        for working in [Rec2100Pq, Rec2100Hlg] {
+            p.sequence_mut(nested).unwrap().settings.color.working = working;
+            let (bytes, rep) = export(&p, nested, format, &ExportOptions::default()).unwrap();
+            assert!(warns(&rep), "{format:?} exported {working:?} silently");
+            let (imp, _) = import(&bytes, format, None).unwrap();
+            assert_eq!(imp.project.sequence(only_seq(&imp)).unwrap().settings.color.working, Rec709);
+            p.sequence_mut(root).unwrap().settings.color.working = Rec709;
+            let (_, rep) = export(&p, root, format, &ExportOptions::default()).unwrap();
+            assert!(warns(&rep), "{format:?} missed nested {working:?}");
+            p.sequence_mut(root).unwrap().settings.color.working = working;
+            p.sequence_mut(nested).unwrap().settings.color.working = Rec709;
+            let (_, rep) = export(&p, root, format, &ExportOptions::default()).unwrap();
+            assert!(!warns(&rep), "{format:?} warned for an SDR grade in an HDR parent");
+        }
+    }
+}
+
 /// #6340: FCP7 XML and FCPXML hold the reference's Pan direction. A VR Projection saved before
 /// FilmCraft took it (no `reference_sign` flag, Pan keyframed) and a new one both come back turned
 /// the way they were. FCPXML carries static values only.
