@@ -1376,14 +1376,13 @@ struct FlattenRequest<'a> {
     drop_frame: bool,
     total: Tick,
     default_audio: bool,
-    allow_audio_tracks: bool,
-    audio_track_count: usize,
+    /// Active or composition audio track numbers that can be selected, 1-based.
+    audio_tracks: &'a [u32],
     cmd: &'a str,
 }
 
 fn flatten_render_params(request: FlattenRequest<'_>) -> Result<FlattenRender> {
-    let FlattenRequest { p, default_alpha, seq_width, seq_height, rate, drop_frame, total, default_audio, allow_audio_tracks, audio_track_count, cmd } =
-        request;
+    let FlattenRequest { p, default_alpha, seq_width, seq_height, rate, drop_frame, total, default_audio, audio_tracks: available_audio_tracks, cmd } = request;
     let format = match p.get("format").and_then(Value::as_str).unwrap_or("prores").trim().to_ascii_lowercase().as_str() {
         "prores" => "prores",
         "dnxhr" => "dnxhr",
@@ -1479,21 +1478,15 @@ fn flatten_render_params(request: FlattenRequest<'_>) -> Result<FlattenRender> {
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(bad(cmd, "`audio` must be true or false")),
     };
-    if !allow_audio_tracks && (audio || p.get("audioTracks").is_some_and(|v| !v.is_null())) {
-        return Err(bad(cmd, "`compositing.flatten` renders video only; pass audio:false or flatten the composition to bake audio"));
-    }
     let audio_tracks = match p.get("audioTracks").filter(|v| !v.is_null()) {
         None => {
             if audio {
-                (1..=audio_track_count as u32).collect()
+                available_audio_tracks.to_vec()
             } else {
                 Vec::new()
             }
         }
         Some(value) => {
-            if !allow_audio_tracks {
-                return Err(bad(cmd, "`compositing.flatten` renders video only; audio tracks cannot be selected"));
-            }
             if !audio {
                 return Err(bad(cmd, "`audioTracks` cannot be combined with `audio: false`"));
             }
@@ -1503,10 +1496,15 @@ fn flatten_render_params(request: FlattenRequest<'_>) -> Result<FlattenRender> {
             }
             let mut selected = Vec::with_capacity(list.len());
             for entry in list {
-                let number = entry
-                    .as_u64()
-                    .filter(|n| *n >= 1 && *n <= audio_track_count as u64)
-                    .ok_or_else(|| bad(cmd, format!("`audioTracks` numbers must be between 1 and {audio_track_count}")))? as u32;
+                let number = entry.as_u64().filter(|n| *n <= u32::MAX as u64 && available_audio_tracks.contains(&(*n as u32))).ok_or_else(|| {
+                    bad(
+                        cmd,
+                        format!(
+                            "`audioTracks` numbers must be available audio tracks ({})",
+                            available_audio_tracks.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+                        ),
+                    )
+                })? as u32;
                 if selected.contains(&number) {
                     return Err(bad(cmd, format!("audio track {number} is listed more than once")));
                 }
@@ -1643,22 +1641,88 @@ pub(crate) fn cancel_flatten_job(s: &Session, job: u64) {
     }
 }
 
-/// A custom flatten range trims occurrences of the composition; speed changes, reverse
-/// playback and frame holds would map frames in ways this trim does not model.
-fn ensure_occurrences_support_range(project: &Project, item: ItemId, cmd: &str) -> Result<()> {
-    for seq in project.sequences().filter_map(|it| it.as_sequence()) {
-        for track in seq.all_tracks() {
-            for clip in &track.items {
-                if clip.item == item && ((clip.speed.abs() - 1.0).abs() > 1e-6 || clip.reverse || clip.frame_hold.is_some()) {
-                    return Err(bad(
-                        cmd,
-                        "a custom flatten range cannot trim occurrences with speed changes, reverse playback or frame hold; flatten the whole range or remove those settings first",
-                    ));
-                }
-            }
+enum RangeTrim {
+    Kept { changed: bool },
+    Removed,
+}
+
+/// Trim an occurrence of a flattened composition to the rendered local range `[start, end)`.
+/// The remaining clip shows the same frames as before, shifted to the flattened media timeline
+/// (local `start` becomes 0), keeping its speed, reverse playback and frame hold semantics.
+fn trim_occurrence_to_range(clip: &mut filmcraft_project::TrackItem, start: Tick, end: Tick) -> RangeTrim {
+    if let Some(held) = clip.frame_hold {
+        if held < start || held >= end {
+            return RangeTrim::Removed;
         }
+        let new_hold = held - start;
+        let new_source_in = (clip.source_in - start).max(Tick::ZERO);
+        let changed = clip.frame_hold != Some(new_hold) || clip.source_in != new_source_in;
+        clip.frame_hold = Some(new_hold);
+        clip.source_in = new_source_in;
+        return RangeTrim::Kept { changed };
     }
-    Ok(())
+    let speed = clip.speed.abs();
+    if !speed.is_finite() || speed <= 1e-9 {
+        let held = clip.source_in;
+        if held < start || held >= end {
+            return RangeTrim::Removed;
+        }
+        let new_source_in = held - start;
+        let changed = clip.source_in != new_source_in;
+        clip.source_in = new_source_in;
+        return RangeTrim::Kept { changed };
+    }
+    let consumed = Tick((clip.duration.0 as f64 * speed).round() as i64);
+    let source_start = clip.source_in;
+    let source_end = source_start + consumed;
+    let lo = source_start.max(start);
+    let hi = source_end.min(end);
+    if hi <= lo {
+        return RangeTrim::Removed;
+    }
+    let span = hi.0 - lo.0;
+    let new_duration = Tick(((span as f64 / speed).round() as i64).max(1));
+    let offset = if clip.reverse {
+        let tail = (((hi.0 - source_start.0) as f64 / speed).round() as i64).clamp(0, clip.duration.0.max(0));
+        Tick(clip.duration.0 - tail)
+    } else {
+        Tick((((lo.0 - source_start.0) as f64 / speed).round() as i64).max(0)).min(clip.duration)
+    };
+    let new_duration = new_duration.min(clip.duration - offset).max(Tick(1));
+    let new_start = clip.start + offset;
+    let new_source_in = lo - start;
+    let changed = new_start != clip.start || new_duration != clip.duration || new_source_in != clip.source_in;
+    clip.start = new_start;
+    clip.duration = new_duration;
+    clip.source_in = new_source_in;
+    RangeTrim::Kept { changed }
+}
+
+/// Trim a linked clip to the flattened clip's timeline window when the render range is custom.
+/// Returns `None` when the partner lies outside the window and should be removed.
+fn trim_linked_clip_to_window(clip: &mut filmcraft_project::TrackItem, window_start: Tick, window_end: Tick) -> Option<bool> {
+    let old_start = clip.start;
+    let old_end = clip.end();
+    let new_start = old_start.max(window_start);
+    let new_end = old_end.min(window_end);
+    if new_end <= new_start {
+        return None;
+    }
+    let old_duration = clip.duration;
+    let new_duration = new_end - new_start;
+    let removed_head = new_start - old_start;
+    let old_source_in = clip.source_in;
+    clip.start = new_start;
+    clip.duration = new_duration;
+    let speed = clip.speed.abs();
+    if clip.frame_hold.is_none() && speed.is_finite() && speed > 1e-9 {
+        let consumed_old = Tick((old_duration.0 as f64 * speed).round() as i64);
+        let new_consumed = Tick((new_duration.0 as f64 * speed).round() as i64);
+        let scaled_head = Tick((removed_head.0 as f64 * speed).round() as i64);
+        let new_source_in = if clip.reverse { old_source_in + consumed_old - scaled_head - new_consumed } else { old_source_in + scaled_head };
+        clip.source_in = new_source_in.max(Tick::ZERO);
+    }
+    Some(new_start != old_start || new_duration != old_duration || clip.source_in != old_source_in)
 }
 
 /// Apply a finished flatten render to the project and return its command result.
@@ -1717,20 +1781,12 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                                     clip.scale_to_frame = true;
                                 }
                                 if !full_range {
-                                    let (t0, d, si) = (clip.start, clip.duration, clip.source_in);
-                                    let lo = si.max(range_start);
-                                    let hi = (si + d).min(range_end);
-                                    if hi <= lo {
-                                        removed_ids.push(clip.id);
-                                    } else {
-                                        let new_start = t0 + (lo - si);
-                                        let new_duration = hi - lo;
-                                        let new_source_in = lo - range_start;
-                                        if new_start != t0 || new_duration != d || new_source_in != si {
-                                            clip.start = new_start;
-                                            clip.duration = new_duration;
-                                            clip.source_in = new_source_in;
-                                            trimmed_occurrences += 1;
+                                    match trim_occurrence_to_range(clip, range_start, range_end) {
+                                        RangeTrim::Removed => removed_ids.push(clip.id),
+                                        RangeTrim::Kept { changed } => {
+                                            if changed {
+                                                trimmed_occurrences += 1;
+                                            }
                                         }
                                     }
                                 }
@@ -1812,13 +1868,17 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 param.value = ParamValue::Choice(choice);
             }
             let (seq, clip, bin, media_name, label) = (*seq, *clip, *bin, media_name.clone(), *label);
+            let custom_range = render.start != Tick::ZERO || render.duration != render.total_duration;
+            let mut linked_trimmed = 0usize;
+            let mut linked_removed = 0usize;
             let media_item = s.edit("Flatten Clip Composition", |project, _| -> Result<ItemId> {
                 let media_item = project.add_item(&media_name, label, ItemKind::Media(Box::new(media)), bin);
                 project.compositing.remove(&clip);
-                let seq = project.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
-                let resized = (render.width, render.height) != (seq.settings.width, seq.settings.height);
-                let (_, item) = seq.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
+                let active = project.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
+                let resized = (render.width, render.height) != (active.settings.width, active.settings.height);
+                let (_, item) = active.find_item_mut(clip).ok_or_else(|| err("the clip vanished"))?;
                 let clip_start = item.start;
+                let link = item.link;
                 item.start = clip_start + render.start;
                 item.duration = render.duration;
                 item.item = media_item;
@@ -1836,6 +1896,89 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 item.source_channels.clear();
                 item.audio_stream = 0;
                 item.effects = fresh_effects;
+                if custom_range && let Some(link) = link {
+                    let window_start = clip_start + render.start;
+                    let window_end = window_start + render.duration;
+                    for owner in project.items.values_mut() {
+                        let Some(partner_seq) = owner.as_sequence_mut() else { continue };
+                        for track in partner_seq.all_tracks_mut() {
+                            let mut removed_ids: Vec<ClipId> = Vec::new();
+                            for partner in &mut track.items {
+                                if partner.id == clip || partner.link != Some(link) {
+                                    continue;
+                                }
+                                match trim_linked_clip_to_window(partner, window_start, window_end) {
+                                    None => removed_ids.push(partner.id),
+                                    Some(changed) => {
+                                        if changed {
+                                            linked_trimmed += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if !removed_ids.is_empty() {
+                                let before = track.items.len();
+                                track.items.retain(|partner| !removed_ids.contains(&partner.id));
+                                linked_removed += before - track.items.len();
+                                track.transitions.retain(|transition| {
+                                    !transition.from.is_some_and(|id| removed_ids.contains(&id)) && !transition.to.is_some_and(|id| removed_ids.contains(&id))
+                                });
+                            }
+                        }
+                    }
+                }
+                if render.audio
+                    && let Some(link) = link
+                {
+                    let flattened_start = clip_start + render.start;
+                    let partner_seq = project.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
+                    let mut target_id: Option<ClipId> = None;
+                    let mut remove_ids: Vec<ClipId> = Vec::new();
+                    for (index, track) in partner_seq.audio_tracks.iter().enumerate() {
+                        let selected = render.audio_tracks.contains(&(index as u32 + 1));
+                        for partner in &track.items {
+                            if partner.id == clip || partner.link != Some(link) || !selected {
+                                continue;
+                            }
+                            if target_id.is_none() {
+                                target_id = Some(partner.id);
+                            } else {
+                                remove_ids.push(partner.id);
+                            }
+                        }
+                    }
+                    if let Some(target_id) = target_id
+                        && let Some((_, target)) = partner_seq.find_item_mut(target_id)
+                    {
+                        target.item = media_item;
+                        target.start = flattened_start;
+                        target.duration = render.duration;
+                        target.source_in = Tick::ZERO;
+                        target.speed = 1.0;
+                        target.reverse = false;
+                        target.frame_hold = None;
+                        target.time_interpolation = Default::default();
+                        target.maintain_pitch = false;
+                        target.hold_filters = false;
+                        target.field_options = None;
+                        target.multicam = None;
+                        target.graphic = None;
+                        target.source_channels.clear();
+                        target.audio_stream = 0;
+                        target.effects = filmcraft_project::effect::intrinsic_audio();
+                        target.essential = None;
+                    }
+                    if !remove_ids.is_empty() {
+                        for track in &mut partner_seq.audio_tracks {
+                            let before = track.items.len();
+                            track.items.retain(|partner| !remove_ids.contains(&partner.id));
+                            linked_removed += before - track.items.len();
+                            track.transitions.retain(|transition| {
+                                !transition.from.is_some_and(|id| remove_ids.contains(&id)) && !transition.to.is_some_and(|id| remove_ids.contains(&id))
+                            });
+                        }
+                    }
+                }
                 Ok(media_item)
             })?;
             s.media.insert_file(media_item, out_path, src);
@@ -1864,6 +2007,8 @@ fn apply_flatten(s: &mut Session, target: &FlattenTarget, out_path: &str, report
                 "frames": frames,
                 "bytes": bytes,
                 "droppedEffects": dropped,
+                "linkedTrimmed": linked_trimmed,
+                "linkedRemoved": linked_removed,
             }))
         }
     }
@@ -2032,6 +2177,7 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             seq.audio_tracks.len(),
         )
     };
+    let available_audio_tracks: Vec<u32> = (1..=audio_track_count as u32).collect();
     let render = flatten_render_params(FlattenRequest {
         p,
         default_alpha: background[3] < 255,
@@ -2041,13 +2187,9 @@ fn composition_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         drop_frame,
         total: duration,
         default_audio: true,
-        allow_audio_tracks: true,
-        audio_track_count,
+        audio_tracks: &available_audio_tracks,
         cmd: CMD,
     })?;
-    if render.start != Tick::ZERO || render.duration != duration {
-        ensure_occurrences_support_range(&s.project, item, CMD)?;
-    }
     let extension = if render.format == "h264" { "mp4" } else { "mov" };
     let out_path = match p.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => path.to_string(),
@@ -2099,7 +2241,7 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.project.compositing.contains_key(&clip) {
         return Err(bad(CMD, format!("clip {} has no compositing document", clip.0)));
     }
-    let (name, duration, settings, source_item, label, blend, temp_clip, dropped) = {
+    let (name, duration, settings, source_item, label, blend, temp_clip, dropped, clip_start, linked_audio_tracks) = {
         let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
         let (_, item) = seq.find_item(clip).ok_or_else(|| bad(CMD, format!("clip {} is not in the active sequence", clip.0)))?;
         let duration = item.duration.max(seq.settings.frame_rate.frame_duration());
@@ -2119,8 +2261,27 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             // Render over a transparent canvas with normal blending; the clip keeps its blend mode.
             param.value = ParamValue::Choice(0);
         }
-        (item.name.clone(), duration, seq.settings.clone(), item.item, item.label, blend, temp, dropped)
+        let mut linked_tracks: Vec<(u32, filmcraft_project::Track)> = Vec::new();
+        if let Some(link) = item.link {
+            for (index, track) in seq.audio_tracks.iter().enumerate() {
+                let mut copy = track.clone();
+                copy.items.retain(|partner| partner.link == Some(link));
+                if copy.items.is_empty() {
+                    continue;
+                }
+                let ids: std::collections::BTreeSet<ClipId> = copy.items.iter().map(|partner| partner.id).collect();
+                copy.transitions.retain(|transition| transition.from.is_none_or(|id| ids.contains(&id)) && transition.to.is_none_or(|id| ids.contains(&id)));
+                linked_tracks.push((index as u32 + 1, copy));
+            }
+        }
+        (item.name.clone(), duration, seq.settings.clone(), item.item, item.label, blend, temp, dropped, item.start, linked_tracks)
     };
+    let available_audio_tracks: Vec<u32> = linked_audio_tracks.iter().map(|(number, _)| *number).collect();
+    let explicit_audio_request = p.get("audio").and_then(Value::as_bool) == Some(true) || p.get("audioTracks").is_some_and(|v| !v.is_null());
+    if available_audio_tracks.is_empty() && explicit_audio_request {
+        return Err(bad(CMD, "the clip has no linked audio clips to bake; link an audio clip or pass audio:false"));
+    }
+    let default_audio = !available_audio_tracks.is_empty();
     let render = flatten_render_params(FlattenRequest {
         p,
         default_alpha: true,
@@ -2129,9 +2290,8 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         rate: settings.frame_rate,
         drop_frame: settings.drop_frame,
         total: duration,
-        default_audio: false,
-        allow_audio_tracks: false,
-        audio_track_count: 0,
+        default_audio,
+        audio_tracks: &available_audio_tracks,
         cmd: CMD,
     })?;
     let extension = if render.format == "h264" { "mp4" } else { "mov" };
@@ -2143,13 +2303,44 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;
     }
     let mut temp_project = s.project.as_ref().clone();
-    let temp_seq = temp_project.new_sequence("Flatten Clip", settings, 1, 0, None);
-    temp_project
-        .sequence_mut(temp_seq)
-        .and_then(|seq| seq.video_tracks.first_mut())
-        .ok_or_else(|| err("could not make a temporary flatten sequence"))?
-        .items
-        .push(temp_clip);
+    let audio_track_count = if render.audio { linked_audio_tracks.len() } else { 0 };
+    let temp_seq = temp_project.new_sequence("Flatten Clip", settings, 1, audio_track_count, None);
+    {
+        let seq = temp_project.sequence_mut(temp_seq).ok_or_else(|| err("could not make a temporary flatten sequence"))?;
+        let video = seq.video_tracks.first_mut().ok_or_else(|| err("could not make a temporary flatten sequence"))?;
+        video.items.push(temp_clip);
+        if render.audio {
+            for (slot, (active_number, source)) in linked_audio_tracks.iter().enumerate() {
+                let target = seq.audio_tracks.get_mut(slot).ok_or_else(|| err("could not make a temporary flatten audio track"))?;
+                target.name = source.name.clone();
+                target.channels = source.channels;
+                target.volume_db = source.volume_db;
+                target.pan = source.pan;
+                target.effects = source.effects.clone();
+                target.enabled = source.enabled;
+                target.muted = !render.audio_tracks.contains(active_number);
+                target.solo = false;
+                target.items = source
+                    .items
+                    .iter()
+                    .map(|partner| {
+                        let mut partner = partner.clone();
+                        partner.start -= clip_start;
+                        partner
+                    })
+                    .collect();
+                target.transitions = source
+                    .transitions
+                    .iter()
+                    .map(|transition| {
+                        let mut transition = transition.clone();
+                        transition.start -= clip_start;
+                        transition
+                    })
+                    .collect();
+            }
+        }
+    }
     let temp_project = Arc::new(temp_project);
     let media_name = format!("{name} Flattened");
     let bin = s.project.root.parent_of(source_item);
@@ -2365,7 +2556,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "compositing.flatten",
             "Flatten Clip Composition to Media",
-            r#"{"clip":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"range":"entire"|"custom"?,"startSeconds":f?,"endSeconds":f?,"durationSeconds":f?,"fps":n|str?,"wait":bool=false}"#,
+            r#"{"clip":id?,"path":str?,"format":"prores"|"dnxhr"|"h264"?="prores","width":n?,"height":n?,"proresProfile":"proxy"|"lt"|"standard"|"hq"|"4444"|"4444xq"?,"dnxProfile":"lb"|"sq"|"hq"|"hqx"?,"alpha":bool?,"range":"entire"|"custom"?,"startSeconds":f?,"endSeconds":f?,"durationSeconds":f?,"fps":n|str?,"audio":bool?,"audioTracks":[n]?,"wait":bool=false}"#,
             always,
             compositing_flatten_cmd,
             true,
@@ -3948,6 +4139,153 @@ mod tests {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(s.project.compositing.contains_key(&clip), "undo restores the document and clip timing");
         assert!(std::path::Path::new(&out).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flatten_range_trims_speed_reverse_and_held_occurrences() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Outer", "width": 64, "height": 36, "fps": 24})).unwrap();
+        let outer = s.state.active_sequence.unwrap();
+        s.execute("sequence.addTracks", json!({"video": 3, "audio": 0})).unwrap();
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Motion Bake", "width": 64, "height": 36, "durationSeconds": 1.0, "fps": 24, "background": "#ff0000"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["composition"].as_u64().unwrap());
+        for track in 1..=4 {
+            s.execute("composition.insert", json!({"item": comp.0, "sequence": outer.0, "track": format!("V{track}"), "time": 0, "seconds": 0.5})).unwrap();
+        }
+        {
+            let project = std::sync::Arc::make_mut(&mut s.project);
+            let seq = project.sequence_mut(outer).unwrap();
+            let fwd = &mut seq.video_tracks[0].items[0];
+            fwd.speed = 2.0;
+            fwd.duration = Tick::from_seconds_f64(0.5);
+            fwd.source_in = Tick::ZERO;
+            let rev = &mut seq.video_tracks[1].items[0];
+            rev.speed = 2.0;
+            rev.reverse = true;
+            rev.duration = Tick::from_seconds_f64(0.5);
+            rev.source_in = Tick::ZERO;
+            let held = &mut seq.video_tracks[2].items[0];
+            held.duration = Tick::from_seconds_f64(0.5);
+            held.frame_hold = Some(Tick::from_seconds_f64(0.5));
+            let held_outside = &mut seq.video_tracks[3].items[0];
+            held_outside.duration = Tick::from_seconds_f64(0.5);
+            held_outside.frame_hold = Some(Tick::from_seconds_f64(0.9));
+        }
+        let out = dir.path().join("motion.mp4").to_string_lossy().into_owned();
+        let flat = s
+            .execute("composition.flatten", json!({"item": comp.0, "path": out, "format": "h264", "startSeconds": 0.25, "durationSeconds": 0.5, "wait": true}))
+            .unwrap();
+        assert_eq!((flat["occurrencesTrimmed"].as_u64(), flat["occurrencesRemoved"].as_u64()), (Some(3), Some(1)), "{flat}");
+        let seq = s.project.sequence(outer).unwrap();
+        let fwd = &seq.video_tracks[0].items[0];
+        assert_eq!(fwd.item, comp);
+        assert!((fwd.start.seconds() - 0.125).abs() < 1e-3, "forward start {}", fwd.start.seconds());
+        assert!((fwd.duration.seconds() - 0.25).abs() < 1e-3, "forward duration {}", fwd.duration.seconds());
+        assert_eq!(fwd.source_in, Tick::ZERO);
+        assert!((fwd.speed - 2.0).abs() < 1e-9 && !fwd.reverse);
+        let rev = &seq.video_tracks[1].items[0];
+        assert!((rev.start.seconds() - 0.125).abs() < 1e-3, "reverse start {}", rev.start.seconds());
+        assert!((rev.duration.seconds() - 0.25).abs() < 1e-3, "reverse duration {}", rev.duration.seconds());
+        assert_eq!(rev.source_in, Tick::ZERO);
+        assert!(rev.reverse && (rev.speed - 2.0).abs() < 1e-9);
+        let held = &seq.video_tracks[2].items[0];
+        assert_eq!(held.start, Tick::ZERO);
+        assert_eq!(held.duration, Tick::from_seconds_f64(0.5));
+        assert!((held.frame_hold.unwrap().seconds() - 0.25).abs() < 1e-3, "frame hold shifts into the rendered range");
+        assert!(seq.video_tracks[3].items.is_empty(), "a held frame outside the range removes its occurrence");
+        assert!(std::path::Path::new(&out).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.sequence(comp).and_then(|q| q.composition.as_ref()).is_some());
+        assert_eq!(s.project.sequence(outer).unwrap().video_tracks[3].items.len(), 1, "undo restores removed occurrences");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compositing_flatten_bakes_linked_audio_selects_tracks_and_trims_partners() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Outer", "width": 64, "height": 36, "fps": 24})).unwrap();
+        let outer = s.state.active_sequence.unwrap();
+        let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": "#FF0000", "seconds": 1.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "seconds": 0.5})).unwrap();
+        let wav_path = dir.path().join("tone.wav");
+        let samples: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.1).collect();
+        std::fs::write(&wav_path, filmcraft_media::wav::write_wav16(&samples, 1, 48_000)).unwrap();
+        let audio_item = s.execute("file.import", json!({"paths": [wav_path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": audio_item, "track": "A1", "seconds": 0.5})).unwrap();
+        let (vclip, aclip) = {
+            let seq = s.project.sequence(outer).unwrap();
+            (seq.video_tracks[0].items[0].id, seq.audio_tracks[0].items[0].id)
+        };
+        s.execute("timeline.select", json!({"clips": [vclip.0, aclip.0]})).unwrap();
+        s.execute("clip.link", json!({"clips": [vclip.0, aclip.0]})).unwrap();
+        s.execute("timeline.select", json!({"clips": [vclip.0]})).unwrap();
+        s.execute("compositing.ensure", json!({"clip": vclip.0})).unwrap();
+        s.execute("compositing.layer.add", json!({"clip": vclip.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+        assert!(s.execute("compositing.flatten", json!({"clip": vclip.0, "audioTracks": [2]})).is_err(), "A2 has no linked audio");
+        assert!(s.flatten_jobs.is_empty());
+
+        let out = dir.path().join("linked.mp4").to_string_lossy().into_owned();
+        let flat = s.execute("compositing.flatten", json!({"clip": vclip.0, "path": out, "format": "h264", "wait": true})).unwrap();
+        assert_eq!((flat["audio"].as_bool(), flat["audioTracks"].clone()), (Some(true), json!([1])), "{flat}");
+        let media_item = ItemId(flat["media"].as_u64().unwrap());
+        let media = s.project.item(media_item).and_then(|item| item.as_media()).expect("baked media");
+        assert_eq!(media.info.audio_streams.len(), 1, "linked audio is baked into the clip media");
+        let seq = s.project.sequence(outer).unwrap();
+        let video = seq.find_item(vclip).unwrap().1;
+        assert_eq!(video.item, media_item);
+        let audio = seq.find_item(aclip).unwrap().1;
+        assert_eq!(audio.item, media_item, "the linked audio clip plays the baked media");
+        assert_eq!(audio.start, Tick::from_seconds_f64(0.5));
+        assert_eq!(audio.duration, Tick::from_seconds_f64(1.0));
+        assert_eq!(audio.source_in, Tick::ZERO);
+        assert!(audio.effects.iter().all(|effect| effect.effect != "volume" || effect.enabled), "fresh intrinsic audio effects");
+        assert!(std::path::Path::new(&out).exists());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.project.compositing.contains_key(&vclip));
+        assert_eq!(s.project.sequence(outer).unwrap().find_item(aclip).unwrap().1.item, ItemId(audio_item));
+
+        let out2 = dir.path().join("linked-range.mp4").to_string_lossy().into_owned();
+        let ranged = s
+            .execute(
+                "compositing.flatten",
+                json!({"clip": vclip.0, "path": out2, "format": "h264", "startSeconds": 0.25, "durationSeconds": 0.5, "wait": true}),
+            )
+            .unwrap();
+        assert_eq!(ranged["audio"], json!(true));
+        assert_eq!(ranged["linkedTrimmed"].as_u64(), Some(1), "{ranged}");
+        let media_item = ItemId(ranged["media"].as_u64().unwrap());
+        let seq = s.project.sequence(outer).unwrap();
+        let video = seq.find_item(vclip).unwrap().1;
+        assert_eq!(video.start, Tick::from_seconds_f64(0.75));
+        assert_eq!(video.duration, Tick::from_seconds_f64(0.5));
+        let audio = seq.find_item(aclip).unwrap().1;
+        assert_eq!(audio.item, media_item);
+        assert_eq!((audio.start, audio.duration, audio.source_in), (Tick::from_seconds_f64(0.75), Tick::from_seconds_f64(0.5), Tick::ZERO));
+        s.execute("edit.undo", json!({})).unwrap();
+
+        let out3 = dir.path().join("linked-silent.mp4").to_string_lossy().into_owned();
+        let silent = s
+            .execute(
+                "compositing.flatten",
+                json!({"clip": vclip.0, "path": out3, "format": "h264", "startSeconds": 0.25, "durationSeconds": 0.5, "audio": false, "wait": true}),
+            )
+            .unwrap();
+        assert_eq!((silent["audio"].as_bool(), silent["audioTracks"].clone()), (Some(false), json!([])));
+        let seq = s.project.sequence(outer).unwrap();
+        let audio = seq.find_item(aclip).unwrap().1;
+        assert_eq!(audio.item, ItemId(audio_item), "audio:false keeps the original linked audio source");
+        assert_eq!((audio.start, audio.duration, audio.source_in), (Tick::from_seconds_f64(0.75), Tick::from_seconds_f64(0.5), Tick::from_seconds_f64(0.25)));
+        let media = s.project.item(ItemId(silent["media"].as_u64().unwrap())).and_then(|item| item.as_media()).expect("silent media");
+        assert!(media.info.audio_streams.is_empty());
+        s.execute("edit.undo", json!({})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -219,8 +219,9 @@ occurrence's clip id, trim and effects; `format` is `prores`/`dnxhr`/`h264`, `wi
 for ProRes 4444/4444xq (DNxHR and H.264 are opaque). `range` is `entire` (default) or `custom`
 with times relative to the composition (`startSeconds`/`endSeconds`/`durationSeconds` and frame/
 tick/timecode variants; `end` and `duration` are exclusive); the media and item cover that range
-and occurrences are trimmed to its overlap (`occurrencesTrimmed`/`occurrencesRemoved`; speed
-changes, reverse and frame hold on occurrences are refused for a custom range). `fps` chooses
+and occurrences are trimmed to its overlap (`occurrencesTrimmed`/`occurrencesRemoved`), keeping
+each occurrence's speed, reverse playback and frame hold mapped into the flattened media (a held
+frame outside the range removes its occurrence). `fps` chooses
 the output frame rate, `audio` (default true) toggles audio and `audioTracks` (1-based composition
 audio track numbers, omitted = all) selects the tracks mixed into the render. `path` defaults to
 `<project dir>/<name> Flattened.mov` (or `.mp4` for H.264; unique name, system temp folder when the
@@ -241,16 +242,22 @@ success. `wait: true` renders and applies synchronously and returns the applied 
 (`{path, stamp, paths}` or `null`) for composition targets. Deleting a composition's document with
 `compositing.remove` turns the item into a plain sequence. `compositing.flatten {clip?, path?,
 format?, width?, height?, proresProfile?, dnxProfile?, alpha?, range?, start…?, end…?,
-duration…?, fps?, wait?}` renders a clip through its layer-compositing document (over a
-transparent canvas at sequence rate or `fps` for its timeline duration or the chosen range
-relative to the clip start) to ProRes 4444 (default; other formats/sizes/range parameters as for
-`composition.flatten`) and replaces the clip's source with a new file media item in the same bin,
-keeping the clip id/track/markers/transitions/audio link; a custom range shifts the clip start by
-the range start and shortens its duration to the range; speed/reverse/frame hold are reset to 1:1
-playback (a custom output resolution sets Scale to Frame Size), opacity is baked into alpha, the
-Opacity blend mode is kept on fresh intrinsic effects and ignored effects/masks are dropped
-(`droppedEffects`). Clip flatten is video only (`audio: false`; passing audio or audioTracks is
-refused). It removes the clip's document in one undo step.
+duration…?, fps?, audio?, audioTracks?, wait?}` renders a clip through its layer-compositing
+document (over a transparent canvas at sequence rate or `fps` for its timeline duration or the
+chosen range relative to the clip start) to ProRes 4444 (default; other formats/sizes/range
+parameters as for `composition.flatten`) and replaces the clip's source with a new file media
+item in the same bin, keeping the clip id/track/markers/transitions/audio link; a custom range
+shifts the clip start by the range start and shortens its duration to the range and trims linked
+audio clips to the same timeline window (`linkedTrimmed`/`linkedRemoved`). With linked audio
+clips, `audio` defaults to true and the linked clips on the selected active-sequence audio
+tracks (`audioTracks`, 1-based, omitted = all linked tracks) are mixed and baked into the
+flattened media; the first selected linked audio clip becomes the single audio clip playing the
+baked media and other selected linked clips are merged (`linkedRemoved`); `audio: false` keeps
+the original linked audio, and passing `audio: true`/`audioTracks` without linked audio is
+refused. speed/reverse/frame hold are reset to 1:1 playback (a custom output resolution sets
+Scale to Frame Size), opacity is baked into alpha, the Opacity blend mode is kept on fresh
+intrinsic effects and ignored effects/masks are dropped (`droppedEffects`). It removes the
+clip's document in one undo step.
 `composition.openEffectCraft {path, name?, bin?, comp?}` opens an EffectCraft `.ecproj` JSON
 project as a linked composition item (active comp normalized, external file kept as source of
 truth; `comp` picks another composition id, and source active/open ids and comp list are kept);

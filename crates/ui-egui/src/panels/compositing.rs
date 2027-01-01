@@ -10,7 +10,8 @@
 //! `compositing.tool.*`, `compositing.add.*`, `compositing.layer.*`, `compositing.effect.*`,
 //! `compositing.prop.<uid>`, `compositing.key.<uid>`, `compositing.keyMarker.<uid>.<time>`,
 //! `compositing.effects.search|category`, `compositing.effect.item.<id>`,
-//! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`.
+//! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`,
+//! `compositing.mask.tangent.<i>.in|out` (Bézier handles on the selected mask).
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -177,6 +178,37 @@ struct MaskVertexDrag {
     current: Vec<[f64; 2]>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TangentSide {
+    In,
+    Out,
+}
+
+impl TangentSide {
+    fn key(self) -> &'static str {
+        match self {
+            TangentSide::In => "in",
+            TangentSide::Out => "out",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MaskTangentDrag {
+    target_id: u64,
+    layer: u64,
+    mask_uid: u64,
+    vertex: usize,
+    side: TangentSide,
+    /// Alt-dragging a corner pulls symmetric in/out handles.
+    mirror: bool,
+    vertices: Vec<[f64; 2]>,
+    start_in: Vec<[f64; 2]>,
+    start_out: Vec<[f64; 2]>,
+    current_in: Vec<[f64; 2]>,
+    current_out: Vec<[f64; 2]>,
+}
+
 #[derive(Clone)]
 struct MaskDraw {
     target_id: u64,
@@ -263,6 +295,8 @@ struct PanelState {
     pan_drag: Option<PanDrag>,
     key_drag: Option<KeyDrag>,
     mask_drag: Option<MaskVertexDrag>,
+    mask_tangent_drag: Option<MaskTangentDrag>,
+    selected_tangent: Option<(usize, TangentSide)>,
     mask_draw: Option<MaskDraw>,
     timeline_drag: Option<TimelineDrag>,
     timeline_reveal: Option<u64>,
@@ -308,6 +342,8 @@ impl Default for PanelState {
             pan_drag: None,
             key_drag: None,
             mask_drag: None,
+            mask_tangent_drag: None,
+            selected_tangent: None,
             mask_draw: None,
             timeline_drag: None,
             timeline_reveal: None,
@@ -342,7 +378,32 @@ fn flatten_number_or_text(text: &str) -> Value {
     }
 }
 
-fn flatten_options_ui(ui: &mut Ui, audio_track_count: usize, show_audio: bool) -> Value {
+fn flatten_panel_options(app: &mut FilmcraftApp, ui: &mut Ui, composition_item: Option<u64>, clip_opt: Option<u64>) -> Value {
+    let audio_tracks: Vec<u32> = if let Some(id) = composition_item {
+        app.session.project.sequence(filmcraft_project::ItemId(id)).map(|seq| (1..=seq.audio_tracks.len() as u32).collect()).unwrap_or_default()
+    } else if let Some(clip_id) = clip_opt {
+        let clip_id = filmcraft_project::ClipId(clip_id);
+        let mut tracks = Vec::new();
+        let sequences: Vec<_> = app.session.project.items.values().filter_map(|item| item.as_sequence()).collect();
+        let link = sequences.iter().find_map(|seq| seq.find_item(clip_id).map(|(_, clip)| clip.link)).flatten();
+        if let Some(link) = link
+            && let Some(seq) = sequences.iter().find(|seq| seq.find_item(clip_id).is_some())
+        {
+            for (index, track) in seq.audio_tracks.iter().enumerate() {
+                if track.items.iter().any(|partner| partner.link == Some(link)) {
+                    tracks.push(index as u32 + 1);
+                }
+            }
+        }
+        tracks
+    } else {
+        Vec::new()
+    };
+    let show_audio = composition_item.is_some() || !audio_tracks.is_empty();
+    flatten_options_ui(ui, &audio_tracks, show_audio)
+}
+
+fn flatten_options_ui(ui: &mut Ui, audio_tracks: &[u32], show_audio: bool) -> Value {
     let (mut format, mut profile, mut width, mut height, mut alpha, mut start, mut duration, mut fps, mut audio) = STATE.with(|s| {
         let st = s.borrow();
         (
@@ -408,11 +469,16 @@ fn flatten_options_ui(ui: &mut Ui, audio_track_count: usize, show_audio: bool) -
         fps = text.trim().to_string();
     }
     if show_audio {
+        if let Some(number) = audio.strip_prefix("track:").and_then(|text| text.parse::<u32>().ok())
+            && !audio_tracks.contains(&number)
+        {
+            audio = "all".into();
+        }
         let mut entries: Vec<Entry<String>> = vec![
             Entry::new("all".to_string(), tl!("All").to_string()).full_key("compositing.flatten.audio.option.all"),
             Entry::new("none".to_string(), tl!("No audio").to_string()).full_key("compositing.flatten.audio.option.none"),
         ];
-        for number in 1..=audio_track_count {
+        for &number in audio_tracks {
             let value = format!("track:{number}");
             entries.push(
                 Entry::new(value.clone(), tlf!("Track {number}", number = number).to_string())
@@ -859,6 +925,19 @@ fn screen_to_comp(content: Rect, comp_w: u32, comp_h: u32, p: Pos2) -> [f64; 2] 
     ]
 }
 
+fn mask_tangent_list(mask: &Value, key: &str, count: usize) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = mask[key]
+        .as_array()
+        .map(|a| a.iter().map(|p| p.as_array().and_then(|pair| Some([pair.first()?.as_f64()?, pair.get(1)?.as_f64()?])).unwrap_or([0.0, 0.0])).collect())
+        .unwrap_or_default();
+    out.resize(count, [0.0, 0.0]);
+    out
+}
+
+fn mask_tangents(mask: &Value, count: usize) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    (mask_tangent_list(mask, "inTangents", count), mask_tangent_list(mask, "outTangents", count))
+}
+
 fn mask_vertices(mask: &Value) -> Vec<[f64; 2]> {
     mask["vertices"]
         .as_array()
@@ -873,13 +952,15 @@ struct MaskOverlay<'a> {
     masks: &'a [Value],
     selected_mask: Option<u64>,
     drag: Option<(u64, Vec<[f64; 2]>)>,
+    tangent_drag: Option<&'a MaskTangentDrag>,
+    selected_tangent: Option<(usize, TangentSide)>,
     pen_points: &'a [[f64; 2]],
     mask_draw: Option<&'a MaskDraw>,
     target_id: u64,
 }
 
 fn draw_masks_overlay(painter: &egui::Painter, overlay: MaskOverlay<'_>, accent: Color32) {
-    let MaskOverlay { content, comp_w, comp_h, masks, selected_mask, drag, pen_points, mask_draw, target_id } = overlay;
+    let MaskOverlay { content, comp_w, comp_h, masks, selected_mask, drag, tangent_drag, selected_tangent, pen_points, mask_draw, target_id } = overlay;
     for mask in masks {
         let uid = mask["uid"].as_u64().unwrap_or(0);
         let selected = selected_mask == Some(uid);
@@ -907,7 +988,25 @@ fn draw_masks_overlay(painter: &egui::Painter, overlay: MaskOverlay<'_>, accent:
             }
         }
         if selected {
+            let (mut in_tangents, mut out_tangents) = mask_tangents(mask, vertices.len());
+            let active_tangent = tangent_drag.filter(|drag| drag.mask_uid == uid);
+            if let Some(drag) = active_tangent {
+                in_tangents = drag.current_in.clone();
+                out_tangents = drag.current_out.clone();
+            }
             for (i, point) in screen.iter().enumerate() {
+                let vertex = vertices[i];
+                for (side, list) in [(TangentSide::In, &in_tangents), (TangentSide::Out, &out_tangents)] {
+                    let tangent = list.get(i).copied().unwrap_or([0.0; 2]);
+                    let active = active_tangent.is_some_and(|drag| drag.vertex == i && drag.side == side) || selected_tangent == Some((i, side));
+                    if tangent[0].abs() <= 1e-9 && tangent[1].abs() <= 1e-9 && !active {
+                        continue;
+                    }
+                    let handle = comp_to_screen(content, comp_w, comp_h, [vertex[0] + tangent[0], vertex[1] + tangent[1]]);
+                    painter.line_segment([*point, handle], egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 180)));
+                    painter.circle_filled(handle, 4.0, if active { Color32::WHITE } else { color });
+                    painter.circle_stroke(handle, 4.0, egui::Stroke::new(1.0, Color32::BLACK));
+                }
                 let r = Rect::from_center_size(*point, vec2(8.0, 8.0));
                 painter.rect_filled(r, 1.0, if drag.is_some() { Color32::WHITE } else { color });
                 painter.text(r.center() + vec2(7.0, -7.0), egui::Align2::LEFT_TOP, (i + 1).to_string(), egui::FontId::proportional(9.0), Color32::WHITE);
@@ -1043,6 +1142,66 @@ struct MaskDragCtx<'a> {
 
 fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ctx: MaskDragCtx<'_>) -> bool {
     let MaskDragCtx { target, target_id, tool, layer, selected_mask, masks, content, comp_w, comp_h } = ctx;
+    let mut active_tangent = STATE.with(|s| s.borrow().mask_tangent_drag.clone());
+    if let Some(drag) = active_tangent.as_mut().filter(|d| d.target_id == target_id) {
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let cp = screen_to_comp(content, comp_w, comp_h, pointer);
+            let vertex = drag.vertices.get(drag.vertex).copied().unwrap_or([0.0, 0.0]);
+            let delta = [cp[0] - vertex[0], cp[1] - vertex[1]];
+            match drag.side {
+                TangentSide::In => {
+                    if let Some(slot) = drag.current_in.get_mut(drag.vertex) {
+                        *slot = delta;
+                    }
+                }
+                TangentSide::Out => {
+                    if let Some(slot) = drag.current_out.get_mut(drag.vertex) {
+                        *slot = delta;
+                    }
+                }
+            }
+            if drag.mirror {
+                let opposite = [-delta[0], -delta[1]];
+                match drag.side {
+                    TangentSide::In => {
+                        if let Some(slot) = drag.current_out.get_mut(drag.vertex) {
+                            *slot = opposite;
+                        }
+                    }
+                    TangentSide::Out => {
+                        if let Some(slot) = drag.current_in.get_mut(drag.vertex) {
+                            *slot = opposite;
+                        }
+                    }
+                }
+            }
+            STATE.with(|s| s.borrow_mut().mask_tangent_drag = Some(drag.clone()));
+        }
+        if response.drag_stopped() {
+            let done = STATE.with(|s| s.borrow_mut().mask_tangent_drag.take());
+            if let Some(done) = done
+                && done.target_id == target_id
+                && (done.current_in != done.start_in || done.current_out != done.start_out)
+            {
+                run(
+                    app,
+                    "compositing.mask.set",
+                    target_with(
+                        target,
+                        json!({
+                            "layer": done.layer,
+                            "uid": done.mask_uid,
+                            "inTangents": done.current_in,
+                            "outTangents": done.current_out,
+                        }),
+                    ),
+                );
+            }
+        }
+        return true;
+    }
     let mut active = STATE.with(|s| s.borrow().mask_drag.clone());
     if let Some(drag) = active.as_mut().filter(|d| d.target_id == target_id) {
         if response.dragged()
@@ -1072,6 +1231,41 @@ fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ct
     let (Some(layer), Some(mask_uid), Some(pointer)) = (layer, selected_mask, response.interact_pointer_pos()) else { return false };
     let Some(mask) = masks.iter().find(|m| m["uid"].as_u64() == Some(mask_uid)) else { return false };
     let vertices = mask_vertices(mask);
+    let (in_tangents, out_tangents) = mask_tangents(mask, vertices.len());
+    let mut best_handle: Option<(usize, TangentSide, f32)> = None;
+    for (i, vertex) in vertices.iter().enumerate() {
+        for (side, tangent) in [(TangentSide::In, in_tangents[i]), (TangentSide::Out, out_tangents[i])] {
+            if tangent[0].abs() <= 1e-9 && tangent[1].abs() <= 1e-9 {
+                continue;
+            }
+            let handle = comp_to_screen(content, comp_w, comp_h, [vertex[0] + tangent[0], vertex[1] + tangent[1]]);
+            let distance = handle.distance(pointer);
+            if distance <= 12.0 && best_handle.is_none_or(|best| distance < best.2) {
+                best_handle = Some((i, side, distance));
+            }
+        }
+    }
+    if let Some((vertex, side, _)) = best_handle {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.selected_tangent = Some((vertex, side));
+            st.mask_tangent_drag = Some(MaskTangentDrag {
+                target_id,
+                layer,
+                mask_uid,
+                vertex,
+                side,
+                mirror: false,
+                vertices: vertices.clone(),
+                start_in: in_tangents.clone(),
+                start_out: out_tangents.clone(),
+                current_in: in_tangents,
+                current_out: out_tangents,
+            });
+        });
+        response.request_focus();
+        return true;
+    }
     let hit = vertices
         .iter()
         .enumerate()
@@ -1079,8 +1273,31 @@ fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ct
         .filter(|(_, d)| *d <= 12.0)
         .min_by(|a, b| a.1.total_cmp(&b.1));
     let Some((index, _)) = hit else { return false };
+    if response.ctx.input(|i| i.modifiers.alt) {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.selected_tangent = Some((index, TangentSide::Out));
+            st.mask_tangent_drag = Some(MaskTangentDrag {
+                target_id,
+                layer,
+                mask_uid,
+                vertex: index,
+                side: TangentSide::Out,
+                mirror: true,
+                vertices: vertices.clone(),
+                start_in: in_tangents.clone(),
+                start_out: out_tangents.clone(),
+                current_in: in_tangents,
+                current_out: out_tangents,
+            });
+        });
+        response.request_focus();
+        return true;
+    }
     STATE.with(|s| {
-        s.borrow_mut().mask_drag = Some(MaskVertexDrag {
+        let mut st = s.borrow_mut();
+        st.selected_tangent = None;
+        st.mask_drag = Some(MaskVertexDrag {
             target_id,
             layer,
             mask_uid,
@@ -1090,6 +1307,60 @@ fn handle_mask_vertex_drag(app: &mut FilmcraftApp, response: &egui::Response, ct
             current: vertices,
         });
     });
+    true
+}
+
+/// Arrow keys nudge the selected tangent handle by one composition pixel (Shift: ten),
+/// matching the keyboard-editable In/Out fields in the Masks panel.
+fn handle_mask_tangent_keys(
+    app: &mut FilmcraftApp,
+    response: &egui::Response,
+    target: &Value,
+    layer: Option<u64>,
+    selected_mask: Option<u64>,
+    masks: &[Value],
+) -> bool {
+    if !response.has_focus() {
+        return false;
+    }
+    let Some((vertex, side)) = STATE.with(|s| s.borrow().selected_tangent) else { return false };
+    let (left, right, up, down) = response.ctx.input(|i| {
+        (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown))
+    });
+    if !left && !right && !up && !down {
+        return false;
+    }
+    let (Some(layer), Some(mask_uid)) = (layer, selected_mask) else { return false };
+    let Some(mask) = masks.iter().find(|m| m["uid"].as_u64() == Some(mask_uid)) else { return false };
+    let vertices = mask_vertices(mask);
+    if vertex >= vertices.len() {
+        return false;
+    }
+    let (mut in_tangents, mut out_tangents) = mask_tangents(mask, vertices.len());
+    let step = if response.ctx.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+    let delta = [
+        if left {
+            -step
+        } else if right {
+            step
+        } else {
+            0.0
+        },
+        if up {
+            -step
+        } else if down {
+            step
+        } else {
+            0.0
+        },
+    ];
+    let list = match side {
+        TangentSide::In => &mut in_tangents,
+        TangentSide::Out => &mut out_tangents,
+    };
+    list[vertex][0] += delta[0];
+    list[vertex][1] += delta[1];
+    run(app, "compositing.mask.set", target_with(target, json!({"layer": layer, "uid": mask_uid, "inTangents": in_tangents, "outTangents": out_tangents})));
     true
 }
 
@@ -1256,15 +1527,53 @@ fn preview_area(app: &mut FilmcraftApp, ui: &mut Ui, args: PreviewArgs<'_>) {
     if guides {
         draw_guides(&painter, inner, content, accent);
     }
-    let (mask_drag_view, pen_points, mask_draw) = STATE.with(|s| {
+    let (mask_drag_view, mask_tangent_drag, selected_tangent, pen_points, mask_draw) = STATE.with(|s| {
         let st = s.borrow();
-        (st.mask_drag.as_ref().map(|d| (d.mask_uid, d.current.clone())), st.pen_points.clone(), st.mask_draw.clone())
+        (
+            st.mask_drag.as_ref().map(|d| (d.mask_uid, d.current.clone())),
+            st.mask_tangent_drag.clone(),
+            st.selected_tangent,
+            st.pen_points.clone(),
+            st.mask_draw.clone(),
+        )
     });
     draw_masks_overlay(
         &painter,
-        MaskOverlay { content, comp_w, comp_h, masks, selected_mask, drag: mask_drag_view, pen_points: &pen_points, mask_draw: mask_draw.as_ref(), target_id },
+        MaskOverlay {
+            content,
+            comp_w,
+            comp_h,
+            masks,
+            selected_mask,
+            drag: mask_drag_view,
+            tangent_drag: mask_tangent_drag.as_ref(),
+            selected_tangent,
+            pen_points: &pen_points,
+            mask_draw: mask_draw.as_ref(),
+            target_id,
+        },
         accent,
     );
+    if let Some(mask) = selected_mask.and_then(|uid| masks.iter().find(|mask| mask["uid"].as_u64() == Some(uid))) {
+        let vertices = mask_vertices(mask);
+        let (in_tangents, out_tangents) = mask_tangents(mask, vertices.len());
+        for (index, vertex) in vertices.iter().enumerate() {
+            for (side, list) in [(TangentSide::In, &in_tangents), (TangentSide::Out, &out_tangents)] {
+                let tangent = list.get(index).copied().unwrap_or([0.0; 2]);
+                if tangent[0].abs() <= 1e-9 && tangent[1].abs() <= 1e-9 {
+                    continue;
+                }
+                let handle = comp_to_screen(content, comp_w, comp_h, [vertex[0] + tangent[0], vertex[1] + tangent[1]]);
+                let rect = Rect::from_center_size(handle, vec2(14.0, 14.0));
+                let id = format!("compositing.mask.tangent.{index}.{}", side.key());
+                let label = match side {
+                    TangentSide::In => tlf!("Vertex {n} in tangent", n = index + 1),
+                    TangentSide::Out => tlf!("Vertex {n} out tangent", n = index + 1),
+                };
+                crate::automation::access_region(ui, &id, rect, &label);
+            }
+        }
+    }
     update_hover_info(ui, inner, content, comp_w, comp_h);
     let to_comp = |p: Pos2| -> [f64; 2] {
         [
@@ -1283,6 +1592,7 @@ fn preview_area(app: &mut FilmcraftApp, ui: &mut Ui, args: PreviewArgs<'_>) {
 
     let mask_dragging =
         handle_mask_vertex_drag(app, &response, MaskDragCtx { target, target_id, tool, layer: selected, selected_mask, masks, content, comp_w, comp_h });
+    let _ = handle_mask_tangent_keys(app, &response, target, selected, selected_mask, masks);
     let transform_tool = matches!(tool, CanvasTool::Select | CanvasTool::Rotate);
     let box_json = selected.and_then(|layer| filmcraft_engine::compositing::layer_box(doc, layer, filmcraft_time::Tick(local_ticks)).ok());
     let start_box = box_json.as_ref().and_then(BoxVals::from_json);
@@ -1615,7 +1925,11 @@ fn focus_new_layer(app: &mut FilmcraftApp, id: u64) {
 
 fn select_mask(app: &FilmcraftApp, id: Option<u64>) {
     let _ = app;
-    STATE.with(|s| s.borrow_mut().selected_mask = id);
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.selected_mask = id;
+        st.selected_tangent = None;
+    });
 }
 
 fn layer_by_id(layers: &[Value], id: u64) -> Option<&Value> {
@@ -1862,9 +2176,7 @@ pub fn viewer(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                     });
                 }
             }
-            let composition_audio_tracks =
-                ctx.composition_item.and_then(|id| app.session.project.sequence(filmcraft_project::ItemId(id))).map(|seq| seq.audio_tracks.len()).unwrap_or(0);
-            let flatten_options = flatten_options_ui(ui, composition_audio_tracks, ctx.composition_item.is_some());
+            let flatten_options = flatten_panel_options(app, ui, ctx.composition_item, ctx.clip_opt);
             if ctx.comp_some {
                 let secs = ctx.duration as f64 / TICKS_PER_SECOND as f64;
                 if Button::new(tlf!("Composition duration {seconds} s", seconds = format!("{:.1}", secs)))

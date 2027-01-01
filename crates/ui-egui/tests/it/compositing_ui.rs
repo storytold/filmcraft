@@ -373,6 +373,52 @@ fn flatten_options_choose_range_frame_rate_and_audio() {
 }
 
 #[test]
+fn flatten_options_bake_linked_audio_of_a_clip_composition() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+    let outer = s.state.active_sequence.unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"width": 64, "height": 36, "color": "#FF0000", "seconds": 1.0})).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": matte, "track": "V1", "seconds": 0.0})).unwrap();
+    let wav_path = dir.path().join("tone.wav");
+    let samples: Vec<f32> = (0..24_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.1).collect();
+    std::fs::write(&wav_path, filmcraft_media::wav::write_wav16(&samples, 1, 48_000)).unwrap();
+    let audio_item = s.execute("file.import", json!({"paths": [wav_path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": audio_item, "track": "A1", "seconds": 0.0})).unwrap();
+    let (vclip, aclip) = {
+        let seq = s.project.sequence(outer).unwrap();
+        (seq.video_tracks[0].items[0].id, seq.audio_tracks[0].items[0].id)
+    };
+    s.execute("timeline.select", json!({"clips": [vclip.0, aclip.0]})).unwrap();
+    s.execute("clip.link", json!({"clips": [vclip.0, aclip.0]})).unwrap();
+    s.execute("timeline.select", json!({"clips": [vclip.0]})).unwrap();
+    s.execute("compositing.ensure", json!({"clip": vclip.0})).unwrap();
+    s.execute("compositing.layer.add", json!({"clip": vclip.0, "kind": "solid", "color": [0.0, 0.0, 1.0, 1.0], "size": 0.5})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    assert!(d.has("compositing.flatten.audio"), "linked audio makes the audio choice available on a clip");
+    d.click("compositing.flatten");
+    let job = wait_for_flatten_job(&mut d);
+    assert!(job["result"]["error"].is_null(), "{job}");
+    assert_eq!(job["flatten"]["audio"], json!(true));
+    assert_eq!(job["flatten"]["audioTracks"], json!([1]));
+    let media_item = filmcraft_project::ItemId(job["flatten"]["media"].as_u64().unwrap());
+    let (audio_streams, path) = {
+        let project = &d.app().session.project;
+        let media = project.item(media_item).and_then(|item| item.as_media()).expect("baked clip media");
+        let filmcraft_project::MediaRef::File { path } = &media.media else { panic!("expected rendered media file") };
+        (media.info.audio_streams.len(), path.clone())
+    };
+    assert!(audio_streams > 0, "the baked clip carries its linked audio");
+    let linked_item = d.app().session.project.sequence(outer).unwrap().find_item(aclip).unwrap().1.item;
+    assert_eq!(linked_item, media_item);
+    assert!(std::path::Path::new(&path).exists(), "{path}");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn flatten_button_bakes_a_composition_to_media_in_place() {
     let mut s = Session::default();
     let created = s
@@ -561,6 +607,56 @@ fn masks_are_added_and_edited_in_the_controls_panel() {
     d.frames(4);
     let count = d.exec("compositing.mask.list", json!({"layer": layer}));
     assert_eq!(count["masks"].as_array().map(Vec::len), Some(2), "the ellipse mask is added");
+}
+
+#[test]
+fn mask_tangent_handles_drag_on_the_canvas_and_nudge_with_keys() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    d.exec(
+        "compositing.mask.add",
+        json!({
+            "layer": layer,
+            "kind": "path",
+            "vertices": [[60.0, 40.0], [160.0, 40.0], [110.0, 140.0]],
+            "outTangents": [[0.0, 0.0], [50.0, 30.0], [0.0, 0.0]],
+        }),
+    );
+    d.frames(4);
+    let handle_id = "compositing.mask.tangent.1.out";
+    assert!(d.has(handle_id), "the selected mask's out tangent handle is exposed on the canvas");
+    let rect = d.element(handle_id).expect("tangent handle rect");
+    let center = (f64::from(rect[0]) + f64::from(rect[2]) / 2.0, f64::from(rect[1]) + f64::from(rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": center.0, "y": center.1}, "to": {"x": center.0 + 36.0, "y": center.1 + 20.0}, "steps": 6}));
+    d.frames(4);
+    let mask = |d: &mut Driver| -> serde_json::Value { d.exec("compositing.mask.list", json!({"layer": layer}))["masks"][0].clone() };
+    let dragged = mask(&mut d);
+    let out = dragged["outTangents"][1].as_array().unwrap();
+    assert!(out[0].as_f64().unwrap() > 50.0, "dragging moved the out tangent x: {dragged}");
+    assert!(out[1].as_f64().unwrap() > 30.0, "dragging moved the out tangent y: {dragged}");
+    assert_eq!(dragged["vertices"][1], json!([160.0, 40.0]), "the vertex stays put while its handle moves");
+    let x_before = out[0].as_f64().unwrap();
+    let y_before = out[1].as_f64().unwrap();
+    d.ok("ui.key", json!({"key": "ArrowRight"}));
+    d.frames(4);
+    let nudged = mask(&mut d);
+    let out = nudged["outTangents"][1].as_array().unwrap();
+    assert!(out[0].as_f64().unwrap() > x_before, "ArrowRight nudges the selected tangent handle: {nudged}");
+    assert!((out[1].as_f64().unwrap() - y_before).abs() < 1e-6, "the nudge stays on one axis");
 }
 
 #[test]

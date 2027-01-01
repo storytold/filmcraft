@@ -4112,3 +4112,5 @@
 	DNxHR	DNxHR
 	No audio	Sans audio
 	Track {number}	Piste {number}
+	Vertex {n} in tangent	Tangente entrante du sommet {n}
+	Vertex {n} out tangent	Tangente sortante du sommet {n}

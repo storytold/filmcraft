@@ -88,11 +88,12 @@ like a clip document.
   frame rate by default and the chosen range) to a video file and turns the composition item into
   a file media item in place (same item id, bin and name; undo restores the composition sequence
   and drops the media item). Existing nested clips keep their ids and effects and now play the
-  rendered media; a custom range re-trims every occurrence to the rendered part (an occurrence
-  overlapping the range shifts by the range start, shortens to the overlap and advances its
-  source in; occurrences outside the range and transitions referencing them are removed, reported
-  as `occurrencesTrimmed`/`occurrencesRemoved`). A custom range refuses occurrences with speed
-  changes, reverse playback or frame hold. `format` is `prores` (default), `dnxhr` or `h264`; `width`/`height` (passed together) choose the
+  rendered media; a custom range re-trims every occurrence to the rendered part: an occurrence
+  overlapping the range keeps the same frames with its start, duration and source-in adjusted for
+  its speed and reverse playback, a held frame inside the range keeps its clip timing with the
+  hold and source offset shifted into the flattened media, and occurrences outside the range
+  (including a held frame outside it) and transitions referencing them are removed, reported as
+  `occurrencesTrimmed`/`occurrencesRemoved`. `format` is `prores` (default), `dnxhr` or `h264`; `width`/`height` (passed together) choose the
   output resolution, defaulting to the sequence size, and `proresProfile` (`proxy`, `lt`, `standard`,
   `hq`, `4444`, `4444xq`) or `dnxProfile` (`lb`, `sq`, `hq`, `hqx`) refine the codec. `alpha`
   defaults to on only for ProRes when the background is transparent (ProRes 4444 / 4444 XQ); DNxHR
@@ -111,8 +112,8 @@ like a clip document.
   project is unsaved). A composition's own clips stay in the project bin; a linked `.ecproj`
   composition is detached from its file (`unlinked: true`; the external file is left on disk).
   Both `composition.flatten` and `compositing.flatten {clip?, path?, format?, width?, height?,
-  proresProfile?, dnxProfile?, alpha?, range?, start…?, end…?, duration…?, fps?, wait?}` run as
-  background jobs by default: the command returns
+  proresProfile?, dnxProfile?, alpha?, range?, start…?, end…?, duration…?, fps?, audio?,
+  audioTracks?, wait?}` run as background jobs by default: the command returns
   `{job, ..., path, poll: "jobs.list", cancel: "jobs.cancel"}` immediately, the Progress panel /
   `jobs.list` show the render progress and status, and when it finishes the media replacement is
   applied as one undo step before the next command (and on the UI frame poll). `jobs.list` then
@@ -272,19 +273,27 @@ composition or media item.
    source picture, and the clip's FilmCraft opacity and blend mode apply around it.
 
 `compositing.flatten {clip?, path?, format?, width?, height?, proresProfile?, dnxProfile?,
-alpha?, range?, start…?, end…?, duration…?, fps?, wait?}` bakes that composited layer into a
-video file (sequence frame rate by default, or `fps`; over the clip's timeline duration or the
-chosen `range` relative to the clip start; clip start is shifted to zero for rendering so
-Frame 0 stays at the clip's start; default output ProRes 4444 with alpha at sequence size;
-`format`, `width`/`height`, profiles, `alpha` and range parameters work as for
+alpha?, range?, start…?, end…?, duration…?, fps?, audio?, audioTracks?, wait?}` bakes that
+composited layer into a video file (sequence frame rate by default, or `fps`; over the clip's
+timeline duration or the chosen `range` relative to the clip start; clip start is shifted to
+zero for rendering so Frame 0 stays at the clip's start; default output ProRes 4444 with alpha
+at sequence size; `format`, `width`/`height`, profiles, `alpha` and range parameters work as for
 `composition.flatten`) and replaces the clip's source with a new file media item in the item's
-bin. A custom range shifts the clip's timeline start by the range start and shortens its duration
-to the range duration (the linked audio clip stays in place); clip flatten is video only
-(`audio: false`; `audio: true` or `audioTracks` are refused). Beyond that the clip keeps its id,
-track, markers, transitions, enabled state and linked audio clip; its speed, reverse, frame
-hold, field options, scale-to-frame and multicam selection are reset to play the baked frames
-one to one (a custom output resolution sets Scale to Frame Size so the baked picture still
-fills the sequence frame).
+bin. A custom range shifts the clip's timeline start by the range start and shortens its
+duration to the range duration (reported as `linkedTrimmed`/`linkedRemoved`). Clip flatten
+includes the clip's linked audio clips by default when it has linked audio (`audio` defaults to
+true only then; `audio: true` or `audioTracks` without linked audio is refused, `audio: false`
+stays silent): the linked audio clips on the selected active-sequence audio tracks (1-based
+`audioTracks`, omitted = all linked tracks; the composition document itself has no audio
+layers) are mixed in a temporary sequence with their track effects and clip gain, baked into
+the flattened media, and the first selected linked audio clip becomes the single audio clip
+playing that media with fresh intrinsic audio effects; other selected linked audio clips are
+merged away (`linkedRemoved` counts them). A custom range trims every linked audio clip to the
+flattened timeline window, keeping the original source when `audio: false` or on an unselected
+track. Beyond that the clip keeps its id, track, markers, transitions, enabled state and link;
+its speed, reverse, frame hold, field options, scale-to-frame and multicam selection are reset
+to play the baked frames one to one (a custom output resolution sets Scale to Frame Size so the
+baked picture still fills the sequence frame).
 Opacity is baked into the alpha and the clip gets fresh intrinsic effects (Motion, Opacity at 100 % and Time
 Remap); its old Opacity blend mode is kept on the fresh Opacity effect, while standard effects,
 masks and other effect settings the composition ignored are dropped (`droppedEffects` counts
@@ -340,7 +349,7 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `composition.insert` | insert a composition item into a sequence as a trimmed/reused nested clip |
 | `composition.delete` | delete a composition item and all clips that reference it (one undo step) |
 | `composition.flatten` | start a background job rendering a standalone composition to ProRes, DNxHR or H.264 (`path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `range?`, `startSeconds?`/`startFrame?`, `endSeconds?`/`endFrame?`, `durationSeconds?`, `fps?`, `audio?`, `audioTracks?`, `wait?`) and turning the item into media in place on completion (one undo step) |
-| `compositing.flatten` | start a background job rendering a clip through its compositing document to ProRes, DNxHR or H.264 (`clip?`, `path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `range?`, `startSeconds?`, `endSeconds?`, `durationSeconds?`, `fps?`, `wait?`; video only) and replacing its source with a new media item in place on completion (one undo step) |
+| `compositing.flatten` | start a background job rendering a clip through its compositing document to ProRes, DNxHR or H.264 with optional linked audio (`clip?`, `path?`, `format?`, `width?`, `height?`, `proresProfile?`, `dnxProfile?`, `alpha?`, `range?`, `startSeconds?`, `endSeconds?`, `durationSeconds?`, `fps?`, `audio?`, `audioTracks?`, `wait?`) and replacing its source with a new media item in place on completion (one undo step) |
 | `composition.openEffectCraft` | open an EffectCraft `.ecproj` file as a linked composition item (`path`, optional `name`, `bin`) |
 | `composition.reloadLinked` | reload the linked EffectCraft project file into its composition (explicit reload; errors if unreadable) |
 | `composition.selectLinkedComp` | switch the linked composition to another composition id of the same `.ecproj` (`item?|composition?`, `comp`) |
@@ -411,8 +420,8 @@ Media** (`compositing.flatten`) controls; a clip with a document shows **Flatten
 sequence size) and **Alpha** (`compositing.flatten.alpha`: Auto / On / Off). **Start** and
 **Duration** (`compositing.flatten.start|duration`, seconds; empty = whole composition/clip),
 **Frame Rate** (`compositing.flatten.fps`, empty = composition/clip rate) and, for a standalone
-composition, **Audio** (`compositing.flatten.audio`: All / No audio / Track n) choose the
-rendered range, output rate and audio tracks. The
+composition, or a clip with linked audio, **Audio** (`compositing.flatten.audio`: All / No
+audio / Track n) choose the rendered range, output rate and audio tracks. The
 keyframe strip shows the selected layer's animated properties: markers can be clicked to move the
 playhead or dragged to a new time (one `compositing.key.move` edit).
 
@@ -431,6 +440,7 @@ composition/media item as a layer) and `compositing.layer.open.<id>` (open the r
 `compositing.mask.add.rectangle|ellipse`, `compositing.mask.mode|inverted|feather.x|feather.y`,
 `compositing.mask.vertex.<i>.x|y|in.x|in.y|out.x|out.y`,
 `compositing.mask.feather.add|remove.<i>` and `compositing.mask.feather.<i>.segment|t|radius|tension`,
+preview tangent handle regions `compositing.mask.tangent.<i>.in|out`,
 `compositing.tracker.rotation|scale`, `compositing.timeline.layer|bar|key.<uid>.<time>`,
 `compositing.timeline.zoom.in|out|fit`, `compositing.timeline.search|hideShy`,
 `compositing.timeline.key.prev|next`, `compositing.timeline.visible|solo|lock|shy.<id>`,
@@ -478,8 +488,12 @@ Current limits (stated rather than hidden):
   `.ecproj.lock` lease is advisory (an app that ignores it can still write simultaneously);
   duplicating a linked composition keeps the document but drops the link.
 - Mask paths can be created as rectangle, ellipse or polygon (Pen + Finish mask) and their vertices
-  edited on the preview or in Controls; per-vertex Bezier tangents and variable feather points are
-  edited numerically in Controls, but tangent/feather handles are not yet draggable on the
+  edited on the preview or in Controls; per-vertex Bezier tangents are edited by dragging the
+  selected mask's In/Out handles on the preview (Alt/Option-drag a corner vertex pulls symmetric
+  handles; the handle regions `compositing.mask.tangent.<i>.in|out` expose them, and with the
+  preview focused the arrow keys nudge the selected handle by 1 canvas pixel, Shift for 10),
+  or numerically in Controls with the keyboard-accessible In/Out X/Y fields; variable feather
+  points are edited numerically in Controls and their handles are not yet draggable on the
   preview canvas.
 - The keyframe interpolation strip sets Linear, Hold or Easy Ease on the selected key with a
   curve preview and edits separate in/out influence and speed values per dimension; a full
