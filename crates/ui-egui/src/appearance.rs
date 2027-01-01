@@ -8,8 +8,8 @@
 
 use std::sync::{Arc, LazyLock};
 
-use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
-use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, SuiteChoice, ThemeId, ThemePair};
+use craft::theme_store::{Accepted, Scope, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
@@ -100,8 +100,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
         ModeChoice::Dark => Mode::Dark,
         ModeChoice::System => system.appearance.mode.unwrap_or(Mode::Light),
     };
-    let slot = chosen.theme.slot(mode);
-    let theme = if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() };
+    let theme = slot_theme(&chosen.theme, mode, &defaults);
     let mut env = RootEnv::new().mode(chosen.mode).contrast(chosen.contrast).density(chosen.size).theme(theme).set(chosen.set).accent(accent(highlight));
     env.motion = chosen.motion;
     env.text_size = chosen.text_size;
@@ -118,6 +117,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
     // Production's Add Guide offered the orientation as radio buttons, Vertical first.
+    env.values.set(craft::ui::canvas_controls::GuideDragLine::GuideColor);
     env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
     // Production's safe graphics notice was a small window: its title in the body weight over the message, a little
     // more room above the buttons, and the buttons in the field's well with its edge.
@@ -471,6 +471,25 @@ pub fn theme_for(saved: &str) -> (ThemeId, Mode) {
     }
 }
 
+/// The theme and mode FilmCraft shows for `choice`, with its own theme and mode where the choice names none; `None`
+/// while it follows the system.
+pub fn fixed_theme(choice: &SuiteChoice) -> Option<(ThemeId, Mode)> {
+    let defaults = defaults();
+    let chosen = choice.with_defaults(&defaults);
+    let mode = match chosen.mode {
+        ModeChoice::Light => Mode::Light,
+        ModeChoice::Dark => Mode::Dark,
+        ModeChoice::System => return None,
+    };
+    Some((slot_theme(&chosen.theme, mode, &defaults), mode))
+}
+
+/// The theme of `themes` for `mode`, with FilmCraft's own in place of the app-default ID.
+fn slot_theme(themes: &ThemePair, mode: Mode, defaults: &AppDefaults) -> ThemeId {
+    let slot = themes.slot(mode);
+    if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() }
+}
+
 /// The selection the app saved (`appearance.lastSuite`); `Null` or a value that is no selection
 /// reads as nothing accepted.
 fn saved_accepted(saved: &serde_json::Value) -> Accepted {
@@ -508,7 +527,7 @@ pub fn follow_mode_pref(app: &mut FilmcraftApp, ctx: &egui::Context) {
         "light" => ModeChoice::Light,
         _ => ModeChoice::Dark,
     };
-    app.theme.change(SelectionChange::mode(mode));
+    app.theme.change(Scope::Suite, SelectionChange::mode(mode));
     ctx.request_repaint();
 }
 
@@ -575,7 +594,7 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
     let unseeded = appearance.last_suite.is_null() && accepted.suite.is_empty();
     if unseeded && client.selection_read() && !client.is_pending() && client.failure().is_none() {
         let change = seed_change(appearance);
-        app.theme.change(change);
+        app.theme.change(Scope::Suite, change);
     }
 }
 
@@ -865,9 +884,14 @@ mod tests {
     /// look, not a dark line apart from them (row 1837).
     #[test]
     fn a_dragged_guide_takes_the_guide_colour_in_every_look() {
-        for (look, theme, mode) in [("Light", PRO, Mode::Light), ("Darkest", STUDIO, Mode::Dark), ("Dark", PRO, Mode::Dark)] {
-            let overlay = tokens(theme, mode).color.overlay;
-            assert_eq!(overlay.guide_drag, overlay.guide, "{look}'s dragged guide is drawn as its guides are");
+        use craft::ui::canvas_controls::GuideDragLine;
+        use craft::ui::runtime::env::{Env, system_appearance};
+        use craft::ui::testing::Fixture;
+        let system = system_appearance(&egui::Context::default());
+        for (theme, mode) in [(PRO, Mode::Light), (STUDIO, Mode::Dark), (PRO, Mode::Dark)] {
+            let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
+            let mut fixture = Fixture::new(|ui| assert_eq!(Env::of(ui).get::<GuideDragLine>(), GuideDragLine::GuideColor));
+            fixture.root(env).settle();
         }
     }
 

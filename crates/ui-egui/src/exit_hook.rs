@@ -23,6 +23,10 @@ pub fn run_once() {
     }
 }
 
+// Tests that install or run the process-wide hook must take turns.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -30,6 +34,7 @@ mod tests {
 
     #[test]
     fn the_exit_hook_runs_once() {
+        let _guard = super::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let runs = Arc::new(AtomicU64::new(0));
         let counted = runs.clone();
         super::set(Box::new(move || {

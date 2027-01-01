@@ -57,6 +57,7 @@ pub(crate) struct FilmSpecs {
     bin_titles: Vec<(u32, String)>,
     /// The code of the language the titles are in: the dock reads the specs again when it changes.
     language: String,
+    show_english_labels: bool,
 }
 
 impl PanelSpecs<PanelKind> for FilmSpecs {
@@ -65,7 +66,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         let title = match (panel, &self.timeline_title) {
             (PanelKind::Timeline, Some(title)) => title.clone(),
             (PanelKind::Bin(n), _) if let Some(title) = bin_title(*n) => title,
-            _ => crate::i18n::I18N.t(crate::i18n::lang(), panel.title()).to_string(),
+            _ => crate::i18n::display_name(panel.title(), self.show_english_labels).into_owned(),
         };
         // The video viewers float as document windows, say on a second display; the other panels
         // are tool windows.
@@ -282,8 +283,8 @@ impl FilmcraftApp {
         self.ui.closed_floating = closed_floating;
         // As in production, an applied Activate brings its panel forward: for a panel in a
         // floating window the next dock pass raises that window once. A docked panel's tab is
-        // already in front. Either way key focus stays where it was: production's raised window
-        // put no focus on a control.
+        // already in front. A window already open keeps key focus where it was; a new one takes it
+        // from a control that has it, and gives it back when it closes.
         if let Some(panel) = actions.iter().rev().find_map(|action| match action {
             Action::Activate { panel, .. } => Some(*panel),
             _ => None,
@@ -320,7 +321,7 @@ impl FilmcraftApp {
         let ctx = ui.ctx().clone();
         let open = self.open_sequences();
         let active = self.session.state.active_sequence.map(|id| id.0);
-        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::label(&open, active));
+        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::empty_label(self.session.prefs.general.show_english_labels));
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }
@@ -329,8 +330,12 @@ impl FilmcraftApp {
             self.dock_specs.edit(|specs| specs.bin_titles = bin_titles);
         }
         let language = crate::i18n::code(crate::i18n::lang());
-        if self.dock_specs.language != language {
-            self.dock_specs.edit(|specs| specs.language = language.to_owned());
+        let show_english = self.session.prefs.general.show_english_labels;
+        if self.dock_specs.language != language || self.dock_specs.show_english_labels != show_english {
+            self.dock_specs.edit(|specs| {
+                specs.language = language.to_owned();
+                specs.show_english_labels = show_english;
+            });
         }
         // A bin panel whose bin is gone closes.
 
@@ -376,7 +381,23 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
+        // Program can be hidden or show the trim, slip or multicamera view without a
+        // sequence picture. A scope uses a picture selected in this dock pass; one that has to
+        // run before Program gets the last pass's selection (`FilmPanels::body`).
+        let previous_program = (self.program_shown.take(), self.program_plan_requested.take());
+        // A device error can arrive while Program is hidden. Retire its textures
+        // before any panel in this pass can refer to their registrations.
+        self.drop_broken_gpu();
+        let mut panels = FilmPanels {
+            app: self,
+            open,
+            active,
+            seq_events: Vec::new(),
+            deferred_scopes: Vec::new(),
+            previous_program,
+            scopes_ran_early: false,
+            program_visited: false,
+        };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
@@ -388,7 +409,16 @@ impl FilmcraftApp {
             area = area.raise(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_events, .. } = panels;
+        // Color places Scopes before Program. Complete those docked bodies with the
+        // original child IDs, layers and clipping after Program has selected its frame.
+        for (panel, mut child, rect) in std::mem::take(&mut panels.deferred_scopes) {
+            panels::show(panels.app, &mut child, panel, rect);
+        }
+        let FilmPanels { seq_events, scopes_ran_early, .. } = panels;
+        // Scopes that ran before Program saw the last pass's selection: draw them again once it changed.
+        if scopes_ran_early && previous_program != (self.program_shown, self.program_plan_requested) {
+            ctx.request_repaint();
+        }
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
         self.run_forwarded_keys(&ctx, output.window_events);
@@ -540,6 +570,11 @@ impl FilmcraftApp {
 
 /// FilmCraft's side of the dock area for one pass.
 struct FilmPanels<'a> {
+    deferred_scopes: Vec<(PanelKind, egui::Ui, Rect)>,
+    /// Program's picture and whether it asked for a plan, as the last pass left them.
+    previous_program: (Option<crate::frames::FrameKey>, Option<i64>),
+    scopes_ran_early: bool,
+    program_visited: bool,
     app: &'a mut FilmcraftApp,
     /// The open sequences, `(project item id, name)`, in tab order.
     open: Vec<(u64, String)>,
@@ -588,7 +623,33 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         if *panel == PanelKind::Timeline {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
         }
-        panels::show(self.app, &mut child, *panel, rect);
+        if *panel == PanelKind::Program {
+            self.program_visited = true;
+        }
+        let scopes = *panel == PanelKind::LumetriScopes
+            || (*panel == PanelKind::ReferenceMonitor && self.app.ui.panels.reference.display == panels::panel_state::RefDisplay::Scopes);
+        let before_program = scopes
+            && !self.program_visited
+            && panels::monitor_view::uses_gpu_compositor(self.app, panels::monitor::Which::Program, &self.app.ui.program)
+            && self.app.ui.dock.is_visible(PanelKind::Program);
+        // Never move a panel out of a floating window's own paint callback.
+        if before_program && !ui.is_sizing_pass() && ui.ctx().viewport_id() == egui::ViewportId::ROOT && self.app.ui.dock.is_docked(*panel) {
+            self.deferred_scopes.push((*panel, child, rect));
+        } else if before_program {
+            // These scopes can't wait for Program. They reuse its last picture, which is checked
+            // against this pass's frame and revision, and wait for the plan it asked for last
+            // time rather than requesting a frame of their own.
+            let (shown, requested) = self.previous_program;
+            let frame = self.app.session.sequence_rate().frame_at(self.app.session.playhead());
+            self.app.program_shown = shown;
+            self.app.program_plan_requested = requested.map(|_| frame);
+            panels::show(self.app, &mut child, *panel, rect);
+            self.app.program_shown = None;
+            self.app.program_plan_requested = None;
+            self.scopes_ran_early = true;
+        } else {
+            panels::show(self.app, &mut child, *panel, rect);
+        }
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());
     }

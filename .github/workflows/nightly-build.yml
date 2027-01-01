@@ -126,7 +126,7 @@ jobs:
           toolchain: ${{ steps.rust.outputs.toolchain }}
           components: ${{ steps.rust.outputs.components }}
       - name: Install the Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libasound2-dev libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libasound2-dev libxcb1-dev libxkbcommon-dev libwayland-dev
       - name: Prepare a Nightly identity for this commit
         run: |
           set -euo pipefail

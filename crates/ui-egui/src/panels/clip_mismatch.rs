@@ -75,6 +75,13 @@ pub(crate) fn execute(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str
     app.session.execute(command, params).map_err(|e| e.to_string())
 }
 
+/// A queued drop must not change an empty timeline while a held edit
+/// is relying on it remaining empty.
+pub(crate) fn pending(ctx: &egui::Context) -> bool {
+    let key = egui::Id::unique("filmcraft.clipMismatch");
+    ctx.data(|data| data.get_temp::<Vec<egui::Id>>(key).is_some_and(|ids| !ids.is_empty()))
+}
+
 /// Take the question's answer and recheck that the edit still has a mismatch.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let key = egui::Id::unique("filmcraft.clipMismatch");

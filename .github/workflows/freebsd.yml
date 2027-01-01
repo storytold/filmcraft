@@ -35,3 +35,5 @@ jobs:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       skip-tests: true
       run-package-check: true
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

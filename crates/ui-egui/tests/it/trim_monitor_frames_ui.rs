@@ -88,10 +88,12 @@ fn demo_through_edit() -> (Driver, u64) {
     let seq = session.active_sequence().expect("sequence");
     let it = seq.video_tracks[0].items.first().expect("a V1 clip").clone();
     let mid = it.start + Tick((it.end().0 - it.start.0) / 2);
+    // the razor cuts on the frame nearest the time it is given
+    let cut = session.sequence_rate().snap_nearest(mid);
     let mut d = Driver::new(session);
     d.exec("timeline.razor", json!({"time": mid.0, "track": "V1"}));
     let seq = d.harness.state().session.active_sequence().expect("sequence").clone();
-    let a = seq.video_tracks[0].items.iter().find(|c| c.end() == mid).expect("the clip before the cut").id;
+    let a = seq.video_tracks[0].items.iter().find(|c| c.end() == cut).expect("the clip before the cut").id;
     d.frames(2);
     let t0 = Instant::now();
     while d.harness.state().frames.pending_jobs() > 0 && t0.elapsed() < Duration::from_secs(20) {

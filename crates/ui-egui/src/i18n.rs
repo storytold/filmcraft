@@ -133,6 +133,13 @@ pub fn t(text: &str) -> &str {
     I18N.t(lang(), text)
 }
 
+/// Built-in names an editor may look up in an English tutorial. Keep the
+/// original keys for search and commands, and show untranslated names once.
+pub(crate) fn display_name(english: &str, show_english: bool) -> std::borrow::Cow<'_, str> {
+    let local = I18N.t(lang(), english);
+    if show_english && local != english { std::borrow::Cow::Owned(format!("{local} ({english})")) } else { std::borrow::Cow::Borrowed(local) }
+}
+
 /// Like [`t`], for an English string that needs a disambiguating `context`.
 // Kept for the readers of i18n::tr_ctx; remove when they migrate to `I18N.tc(lang(), ..)`
 pub fn tr_ctx<'a>(context: &str, text: &'a str) -> &'a str {

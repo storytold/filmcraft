@@ -14,7 +14,7 @@ use crate::remove_orphan_transitions;
 
 /// Media-time slack when comparing the pieces of a cut (speed changes round each piece's source
 /// range to whole ticks).
-const MEDIA_SLACK: i64 = 2;
+pub(super) const MEDIA_SLACK: u64 = 2;
 
 /// Whether the cut between adjacent items `a` (left) and `b` (right) is a through edit: same
 /// source, same speed and direction, and `b` continues `a` in media time.
@@ -40,8 +40,8 @@ pub fn is_through_edit(a: &TrackItem, b: &TrackItem) -> bool {
         (Some(x), Some(y)) => return x == y,
         _ => return false,
     }
-    let diff = if a.reverse { b.source_out() - a.source_in } else { b.source_in - a.source_out() };
-    diff.0.abs() <= MEDIA_SLACK
+    let (end, start) = if a.reverse { (b.source_out(), a.source_in) } else { (a.source_out(), b.source_in) };
+    end.0.abs_diff(start.0) <= MEDIA_SLACK
 }
 
 /// One through edit on a track.
@@ -257,7 +257,7 @@ mod tests {
             join_through_edits(&mut q, &[]);
             let j = &q.video_tracks[0].items[0];
             assert_eq!((j.start, j.duration), (it.start, it.duration));
-            assert!((j.source_in - it.source_in).0.abs() <= MEDIA_SLACK, "speed {speed} reverse {reverse}: {:?} vs {:?}", j.source_in, it.source_in);
+            assert!(j.source_in.0.abs_diff(it.source_in.0) <= MEDIA_SLACK, "speed {speed} reverse {reverse}: {:?} vs {:?}", j.source_in, it.source_in);
         }
     }
 

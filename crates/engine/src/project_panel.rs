@@ -279,7 +279,7 @@ pub fn is_freeform_key(k: &str) -> bool {
 }
 
 pub fn is_internal_key(k: &str) -> bool {
-    INTERNAL_KEYS.contains(&k) || k.starts_with(ARRANGEMENT_PREFIX)
+    INTERNAL_KEYS.contains(&k) || k == crate::clip_ops::UNVERIFIED_START || k.starts_with(ARRANGEMENT_PREFIX)
 }
 
 /// Keep ordinary legacy headings; qualify collisions with built-ins and the selector prefix.
