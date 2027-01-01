@@ -277,7 +277,8 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
         .ok_or_else(|| bad("clip.modifyTimecode", "select a clip"))?;
-    let m = s.project.item(item).and_then(|i| i.as_media()).ok_or_else(|| bad("clip.modifyTimecode", "not a media clip"))?;
+    let project_item = s.project.item(item);
+    let m = project_item.and_then(|i| i.as_media()).ok_or_else(|| bad("clip.modifyTimecode", "not a media clip"))?;
     let rate = m.frame_rate();
     let reset = bool_p(p, "reset").unwrap_or(false);
     // in the media's own count, as the Metadata panel and the dialog show it
@@ -299,8 +300,10 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     // hand needn't, and keeps what was kept meanwhile.
     let file_start = match (reset, frame) {
         (true, _) => file_own_start(s, item, &m.info)?,
-        (false, Some(_)) => file_own_start(s, item, &m.info).unwrap_or_default(),
-        (false, None) => None,
+        // Only an older saved start might belong to a previous file. On the first edit the
+        // imported start below suffices, avoiding a full stream scan on the command thread.
+        (false, Some(_)) if project_item.is_some_and(|i| i.metadata.contains_key(FILE_TC)) => file_own_start(s, item, &m.info).unwrap_or_default(),
+        (false, _) => None,
     };
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;

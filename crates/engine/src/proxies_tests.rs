@@ -3238,6 +3238,25 @@ fn a_start_set_to_one_an_older_version_kept_of_another_file_is_still_set_by_hand
     }
 }
 
+#[test]
+fn first_timecode_edit_keeps_the_imported_start_without_opening_the_file() {
+    let root = temp_root("first-timecode-edit");
+    let path = root.join("clip.mxf");
+    make_mxf(&path, filmcraft_time::FrameRate::FPS_25, 1234, false, 1);
+    let (mut s, items, _) = session_with(&[&path]);
+    let item = items[0];
+    let host = std::sync::Arc::new(FetchingFirst(std::fs::read(&path).unwrap().into(), Default::default()));
+    let original = std::mem::replace(&mut s.services, host.clone());
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+    assert!(!host.1.load(std::sync::atomic::Ordering::Relaxed), "a metadata edit should not request a reader");
+    let start = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
+    assert_eq!(start(&s), Some(500));
+    s.services = original;
+    std::fs::remove_file(&path).unwrap();
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+    assert_eq!(start(&s), Some(1234));
+}
+
 /// A reset while the host is still fetching the file's bytes (the browser) changes nothing and says
 /// so: what was kept may be another file's start, and the file is there to ask in a moment. It
 /// leaves no mark for the next read to be taken for one still loading, and keeps another's. A start
