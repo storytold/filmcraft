@@ -4714,11 +4714,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
             _ => None,
         });
-        // `v` as a value of the kind of `like`, refused outside the range
+        // `v` as a value of the kind of `like`, refused outside the range; a stored keyframe can be outside it and keeps the value it has
         let allowed = |like: &ParamValue, v: &Value| {
             let v = json_to_param(like, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
             match (range, &v) {
-                (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) => {
+                (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) && v != *like => {
                     Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")))
                 }
                 _ => Ok(v),
@@ -4761,10 +4761,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 if let Some(i) = prm.keyframes.iter().position(|k| k.time == from) {
                     let mut k = prm.keyframes.remove(i);
                     k.time = to;
-                    // a stored keyframe can be outside the range: moved in time, it keeps the value it has
-                    if let Some(v) = p.get("value")
-                        && json_to_param(&k.value, v).as_ref() != Some(&k.value)
-                    {
+                    if let Some(v) = p.get("value") {
                         k.value = allowed(&k.value, v)?;
                     }
                     prm.keyframes.retain(|x| x.time != to);

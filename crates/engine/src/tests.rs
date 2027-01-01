@@ -998,6 +998,8 @@ fn a_keyframe_past_the_range_moves_in_time_and_keeps_its_level() {
     s.execute("effects.moveKeyframe", level(json!({"mediaTime":first,"to":first + 1,"value":far}))).unwrap();
     assert_eq!(keys(&s), [(first + 1, far), was[1]]);
     s.undo();
+    s.execute("effects.setKeyframe", level(json!({"mediaTime":first,"value":far,"outInfluence":0.5}))).unwrap();
+    assert_eq!(keys(&s), was);
 
     // its own level is no leave for a level still further out, nor for another keyframe
     for (at, value) in [(first, far + 1.0), (other, far)] {

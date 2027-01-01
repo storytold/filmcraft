@@ -135,9 +135,10 @@ For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
 
 `effects.setParam` and the keyframe commands `effects.addKeyframe`, `effects.setKeyframe` and `effects.moveKeyframe`
-refuse a number outside the parameter's range, a mask's feather, opacity and expansion included: nothing changes. A
-stored keyframe that is already outside the range can still be moved in time with `effects.moveKeyframe`, without a
-`value` or with the one it has.
+refuse a number outside the parameter's range, a mask's feather, opacity and expansion included: nothing changes; at a
+keyframe that is already there, `effects.addKeyframe` removes it and doesn't look at `value`. A stored keyframe that is
+already outside the range can still be moved in time with `effects.moveKeyframe`, without a `value` or with the one it
+has, and `effects.setKeyframe` can keep that value while it changes something else.
 
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
