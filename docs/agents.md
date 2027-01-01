@@ -134,6 +134,11 @@ edit reports the value written at the requested time, rather than the static fal
 For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
 
+New Bevel Alpha effects treat the area beyond the clip as transparent, lighting the outer
+edges as well as edges inside the image. Turn off **Bevel Clip Edges** with `effects.setParam`
+using `"effect":"bevel_alpha","param":"clip_edges","value":false` to shade only internal alpha
+edges. This is also the behavior of effects saved without the switch.
+
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;

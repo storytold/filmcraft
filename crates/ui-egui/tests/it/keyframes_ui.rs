@@ -102,6 +102,26 @@ impl Driver {
 }
 
 #[test]
+fn saved_bevel_clip_edges_is_opt_in_and_undo_restores_the_missing_field() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "bevel_alpha";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    let s = &mut d.app().session;
+    let seq = std::sync::Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap();
+    let (_, item) = seq.find_item_mut(ClipId(clip.id)).unwrap();
+    item.effect_mut(effect).unwrap().params.remove("clip_edges");
+    let before = s.project.clone();
+
+    let field = "effectControls.bevel_alpha.clip_edges";
+    d.reveal(field);
+    assert_eq!(d.app().session.project, before);
+    d.click(field);
+    assert_eq!(d.parameter(&clip, effect, "clip_edges").value.as_bool(), Some(true));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.app().session.project, before);
+}
+
+#[test]
 fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     let (mut d, clip) = Driver::demo();
     let effect = "gaussian_blur_legacy";
