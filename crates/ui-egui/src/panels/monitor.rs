@@ -390,7 +390,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             if mv.center_grid && !reference && !cinema {
                 let rect = picture_rect.unwrap_or(body.rect);
-                crate::panels::monitor_view::center_grid(ui, rect, mv.center_grid_pattern);
+                crate::panels::monitor_view::center_grid(ui, rect, mv.center_grid_pattern, mv.spiral_turn);
             }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {

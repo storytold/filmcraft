@@ -371,16 +371,21 @@ pub enum CenterGridPattern {
     GoldenRatio,
     /// Both corner-to-corner diagonals, which cross at the centre.
     Diagonals,
+    /// A golden spiral with the squares it turns through, winding to its eye about 72% of the way across and down; the
+    /// monitor's `spiral_turn` mirrors it toward another corner.
+    GoldenSpiral,
 }
 
 impl CenterGridPattern {
-    pub const ALL: [CenterGridPattern; 4] = [CenterGridPattern::Thirds, CenterGridPattern::Cross, CenterGridPattern::GoldenRatio, CenterGridPattern::Diagonals];
+    pub const ALL: [CenterGridPattern; 5] =
+        [CenterGridPattern::Thirds, CenterGridPattern::Cross, CenterGridPattern::GoldenRatio, CenterGridPattern::Diagonals, CenterGridPattern::GoldenSpiral];
     pub fn label(self) -> &'static str {
         match self {
             CenterGridPattern::Thirds => "Rule of Thirds",
             CenterGridPattern::Cross => "Centre Cross",
             CenterGridPattern::GoldenRatio => "Golden Ratio",
             CenterGridPattern::Diagonals => "Diagonals",
+            CenterGridPattern::GoldenSpiral => "Golden Spiral",
         }
     }
 }
@@ -409,8 +414,10 @@ pub struct MonitorView {
     /// Centering Grid: rule-of-thirds lines and a centre cross over the picture help place a
     /// subject in the middle (or on a third) of the frame.
     pub center_grid: bool,
-    /// Centering Grid pattern (rule of thirds, centre cross, golden ratio or diagonals).
+    /// Centering Grid pattern (rule of thirds, centre cross, golden ratio, diagonals or golden spiral).
     pub center_grid_pattern: CenterGridPattern,
+    /// Which way the Golden Spiral turns, 0 to 3: each step mirrors it into the next corner of the frame.
+    pub spiral_turn: u8,
     /// Transparency Grid: a checkerboard behind the picture shows its transparent areas.
     pub transparency_grid: bool,
     pub show_transport: bool,
@@ -442,6 +449,7 @@ impl Default for MonitorView {
             safe_margins: false,
             center_grid: false,
             center_grid_pattern: CenterGridPattern::Thirds,
+            spiral_turn: 0,
             transparency_grid: false,
             show_transport: true,
             // Optional buttons (Loop, Go to Previous/Next Edit Point) are available from the editor
