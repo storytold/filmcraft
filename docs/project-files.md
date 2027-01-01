@@ -52,6 +52,17 @@ Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
 FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
 FilmCraft warns on export when this will change a saved effect.
 
+### Cineon Converter in older projects
+
+New instances apply Gamma before correcting the black level. This gives darker
+shadows at the default settings. Log to Log and Highlight Rolloff are unchanged.
+Projects and FilmCraft presets saved without the `cineon_density_gamma` flag keep
+the earlier curve, including after Reset. Remove the effect and apply it again
+to use the new curve.
+
+FilmCraft projects and OTIO preserve both curves. FCP7 XML and FCPXML use the new
+curve on import. FilmCraft warns on XML export if a saved conversion may change.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.

@@ -1010,6 +1010,7 @@ fn export_shared(
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
+    warn_saved_cineon_curve(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1060,7 +1061,7 @@ fn write_reference_signs(project: &mut shared::Project) {
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
 /// reference's directions, so every instance read from them carries the flag. Convolution Reverb
-/// and Light Leaks also load with their current processing model.
+/// and effects such as Light Leaks and Cineon Converter also use their current processing model.
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1076,6 +1077,9 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
                 if e.effect == "light_leaks" {
                     e.params.insert(film::effect::REFERENCE_LIGHT_LEAKS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == "cineon_converter" {
+                    e.params.insert(film::effect::CINEON_DENSITY_GAMMA.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
@@ -1121,6 +1125,19 @@ fn warn_saved_light_leaks(project: &film::Project, seq: film::ItemId, report: &m
         .any(|q| q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| e.effect == "light_leaks" && !e.uses_light_leak_washes()));
     if legacy {
         report.warn("A saved Light Leaks effect will look different when this file is opened. Use a FilmCraft project or OTIO to keep its original look.");
+    }
+}
+
+fn warn_saved_cineon_curve(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "cineon_converter"
+                && !e.uses_cineon_density_gamma()
+                && !matches!(e.param("conversion").map(|p| &p.value), Some(film::ParamValue::Choice(2)))
+        })
+    });
+    if legacy {
+        report.warn("A saved Cineon Converter may change the brightness of shadows when this file is opened. Use a FilmCraft project or OTIO to keep its original curve.");
     }
 }
 

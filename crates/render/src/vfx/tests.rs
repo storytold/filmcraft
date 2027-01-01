@@ -848,26 +848,50 @@ fn keyers_known_values() {
     assert!(close(p[3], 0.5, 1e-3) && p[0] < 1e-3, "{p:?}");
 }
 
+/// Compare a procedural grey ramp with the observed 8-bit levels in #6373.
+#[test]
+fn cineon_shadows_follow_the_reported_ramp_on_new_instances_only() {
+    let id = "cineon_converter";
+    let fresh = inst(id);
+    let mut saved = fresh.clone();
+    saved.params.remove("cineon_density_gamma");
+    for (input, measured, previous) in [(32, 3, 9), (64, 21, 31), (96, 52, 62), (128, 107, 116), (159, 203, 206), (191, 255, 255)] {
+        let grey = solid(1, 1, [input as f32 / 255.; 3]);
+        let output = |e| enc_px(&run(id, e, &grey, &cx()), 0, 0)[0] * 255.;
+        assert!(close(output(&fresh), measured as f32, 1.1), "new {input} -> {}", output(&fresh));
+        assert!(close(output(&saved), previous as f32, 1.1), "saved {input} -> {}", output(&saved));
+    }
+}
+
+#[test]
+fn cineon_inverts_the_density_curve_even_at_low_gamma() {
+    let id = "cineon_converter";
+    let mut fx = inst(id);
+    setf(&mut fx, "rolloff", 0.);
+    for gamma in [0.1, 1.7, 4.] {
+        setf(&mut fx, "gamma", gamma);
+        set(&mut fx, "conversion", ParamValue::Choice(0));
+        let grey = solid(1, 1, [0.44; 3]);
+        let linear = run(id, &fx, &grey, &cx());
+        set(&mut fx, "conversion", ParamValue::Choice(1));
+        assert!(max_diff(&grey, &run(id, &fx, &linear, &cx())) < 1e-4);
+        let black = run(id, &fx, &solid(1, 1, [0.; 3]), &cx());
+        assert!(close(enc_px(&black, 0, 0)[0], 95. / 1023., 1e-4));
+    }
+}
+
 #[test]
 fn colour_replace_and_cineon() {
     let o = run("color_replace", &inst("color_replace"), &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
     let p = enc_px(&o, 0, 0);
     assert!(p[2] > 0.9 && p[0] < 0.1, "{p:?}");
     // Cineon: code 685 → white, 95 → black; log→lin→log round trip
-    let (b, w) = (95.0, 685.0);
-    assert!(close(
-        color::cineon_value(685.0 / 1023.0, &color::CineonParams { mode: 0, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 }),
-        1.0,
-        1e-4
-    ));
-    assert!(close(
-        color::cineon_value(95.0 / 1023.0, &color::CineonParams { mode: 0, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 }),
-        0.0,
-        1e-4
-    ));
+    let log = color::CineonParams { mode: 0, black: 95., white: 685., ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0, density_gamma: false };
+    assert!(close(color::cineon_value(685.0 / 1023.0, &log), 1.0, 1e-4));
+    assert!(close(color::cineon_value(95.0 / 1023.0, &log), 0.0, 1e-4));
     for v in [0.2f32, 0.4, 0.6] {
-        let l = color::cineon_value(v, &color::CineonParams { mode: 0, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
-        let back = color::cineon_value(l, &color::CineonParams { mode: 1, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
+        let l = color::cineon_value(v, &log);
+        let back = color::cineon_value(l, &color::CineonParams { mode: 1, ..log });
         assert!(close(back, v, 2e-3), "{v} → {l} → {back}");
     }
 }

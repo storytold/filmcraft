@@ -296,7 +296,7 @@ pub fn cineon(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let iw = fv(e, "white_internal", cx) / 255.0;
     let gamma = fv(e, "gamma", cx).max(0.1);
     let roll = fv(e, "rolloff", cx) / 255.0;
-    let cin = CineonParams { mode, black, white, ib, iw, gamma, roll };
+    let cin = CineonParams { mode, black, white, ib, iw, gamma, roll, density_gamma: e.uses_cineon_density_gamma() };
     img.map_rgb(|c, _, _| dec(enc(c).map(|v| cineon_value(v, &cin))));
 }
 
@@ -311,17 +311,21 @@ pub(crate) struct CineonParams {
     pub iw: f32,
     pub gamma: f32,
     pub roll: f32,
+    pub density_gamma: bool,
 }
 
 pub(crate) fn cineon_value(v: f32, p: &CineonParams) -> f32 {
-    let CineonParams { mode, black, white, ib, iw, gamma, roll } = *p;
-    let k = 0.002 / 0.6;
+    let CineonParams { mode, black, white, ib, iw, gamma, roll, density_gamma } = *p;
+    // Dividing the density slope by gamma applies the power to both the signal
+    // and black offset. Earlier projects apply it after black subtraction.
+    let slope = 0.002 / 0.6;
+    let k = if density_gamma { slope / gamma } else { slope };
     let offset = 10f32.powf((black - white) * k);
     match mode {
         0 => {
             let code = v * 1023.0;
             let linv = ((10f32.powf((code - white) * k) - offset) / (1.0 - offset)).max(0.0);
-            let mut o = linv.powf(1.0 / gamma);
+            let mut o = if density_gamma { linv } else { linv.powf(1.0 / gamma) };
             o = ib + o * (iw - ib);
             let r0 = 1.0 - roll;
             if roll > 1e-4 && o > r0 {
@@ -331,8 +335,11 @@ pub(crate) fn cineon_value(v: f32, p: &CineonParams) -> f32 {
         }
         1 => {
             let d = ((v - ib) / (iw - ib).max(1e-4)).clamp(0.0, 1.0);
-            let linv = d.powf(gamma);
-            let code = white + (linv * (1.0 - offset) + offset).max(1e-6).log10() / k;
+            let linv = if density_gamma { d } else { d.powf(gamma) };
+            // Small gamma can put the offset well below 1e-6. Retain the old floor
+            // only for the earlier curve, so internal black maps back to black10.
+            let floor = if density_gamma { f32::MIN_POSITIVE } else { 1e-6 };
+            let code = white + (linv * (1.0 - offset) + offset).max(floor).log10() / k;
             (code / 1023.0).clamp(0.0, 1.0)
         }
         _ => {
