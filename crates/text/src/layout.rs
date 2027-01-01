@@ -477,7 +477,9 @@ fn paragraph(text: &str, base: usize, sty: &Styles, para: &ParagraphStyle) -> Ve
 
 /// Resolve each character's style, shaped form, face and bidi direction.
 fn classify_chars(text: &str, base: usize, sty: &Styles, bidi: &BidiInfo) -> Vec<CharInfo> {
-    text.char_indices()
+    let is_joiner = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
+    let mut chars: Vec<_> = text
+        .char_indices()
         .map(|(b, c)| {
             let si = sty.at(base + b);
             let (sc, small) = match sty.list[si].caps {
@@ -487,10 +489,32 @@ fn classify_chars(text: &str, base: usize, sty: &Styles, bidi: &BidiInfo) -> Vec
                 Caps::Small => (c, false),
             };
             let pf = sty.prim[si].face;
-            let face = if sc.is_whitespace() { pf } else { fonts::fallback_for(sc, pf) };
+            let face = if sc.is_whitespace() || is_joiner(sc) { pf } else { fonts::fallback_for(sc, pf) };
             CharInfo { byte: b, ch: c, shaped: sc, face, rtl: bidi.levels[b].is_rtl(), small, style: si }
         })
-        .collect()
+        .collect();
+    // A join control affects shaping even if the font has no glyph for it. Keep a chain
+    // with its base, or with the next letter at the start of a word or styled span.
+    let mut i = 0;
+    while i < chars.len() {
+        if !is_joiner(chars[i].ch) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let style = chars[start].style;
+        while i < chars.len() && chars[i].style == style && is_joiner(chars[i].ch) {
+            i += 1;
+        }
+        let neighbor = |c: &&CharInfo| c.style == style && !c.ch.is_whitespace();
+        let base = chars[..start].last().filter(neighbor).or_else(|| chars.get(i).filter(neighbor));
+        if let Some(face) = base.map(|c| c.face) {
+            for joiner in &mut chars[start..i] {
+                joiner.face = face;
+            }
+        }
+    }
+    chars
 }
 
 /// Shape runs of equal (face, rtl, small, style) into items.
