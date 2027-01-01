@@ -22,6 +22,9 @@ use effectcraft_raster::{Image as RasterImage, resample};
 use effectcraft_render::{Backend, FootageSource, RenderOpts, Renderer};
 use effectcraft_time::Tick;
 use filmcraft_color::{linear_to_srgb, srgb_to_linear};
+
+mod expression;
+pub use expression::{MAX_EXPRESSION_CHARS, validate_expression};
 use serde_json::{Value, json};
 
 /// The single composition item every clip compositing document contains.
@@ -987,6 +990,7 @@ fn mask_info(group: &effectcraft_project::PropGroup) -> Value {
         "inTangents": path.in_tangents,
         "outTangents": path.out_tangents,
         "featherPoints": path.feather,
+        "pathKeys": group.prop("path").map(|p| p.keys.len()).unwrap_or(0),
     })
 }
 
@@ -1000,6 +1004,70 @@ fn mask_group_mut(layer: &mut Layer, uid: u64) -> Result<&mut effectcraft_projec
             _ => None,
         })
         .ok_or_else(|| format!("no mask {uid} on layer {}", layer.id.0))
+}
+
+fn mask_group_ref(layer: &Layer, uid: u64) -> Result<&effectcraft_project::PropGroup, String> {
+    let masks = layer.props.sub("masks").ok_or_else(|| "this layer cannot carry masks".to_string())?;
+    masks
+        .children
+        .iter()
+        .find_map(|node| match node {
+            effectcraft_project::Node::Group(group) if group.uid == uid && matches!(group.kind, GroupKind::Mask { .. }) => Some(group),
+            _ => None,
+        })
+        .ok_or_else(|| format!("no mask {uid} on layer {}", layer.id.0))
+}
+
+fn path_json(path: &ShapePath) -> Value {
+    json!({
+        "closed": path.closed,
+        "vertices": path.vertices,
+        "inTangents": path.in_tangents,
+        "outTangents": path.out_tangents,
+        "featherPoints": path.feather,
+    })
+}
+
+fn parse_path_json(value: &Value) -> Result<ShapePath, String> {
+    let vertices = parse_points(value.get("vertices").ok_or_else(|| "mask path needs `vertices`".to_string())?)?;
+    let closed = value.get("closed").and_then(Value::as_bool).unwrap_or(true);
+    let mut path = ShapePath::polygon(&vertices, closed);
+    if let Some(value) = value.get("inTangents") {
+        path.in_tangents = parse_vec2_list(value, "inTangents")?;
+    }
+    if let Some(value) = value.get("outTangents") {
+        path.out_tangents = parse_vec2_list(value, "outTangents")?;
+    }
+    path.fit_tangents();
+    if let Some(value) = value.get("featherPoints") {
+        path.feather = parse_feather_points(value, path.segment_count())?;
+    }
+    Ok(path)
+}
+
+/// A mask's animated path at `time` (layer time), in the same JSON form as `compositing.mask.list`:
+/// `closed`, `vertices`, `inTangents`, `outTangents` and `featherPoints`.
+pub fn mask_path_at(doc: &Value, layer_id: u64, mask_uid: u64, time: Tick) -> Result<Value, String> {
+    let project = parse_doc(doc)?;
+    let layer = find_layer(&project, layer_id)?;
+    let group = mask_group_ref(layer, mask_uid)?;
+    let prop = group.prop("path").ok_or_else(|| "this mask has no path property".to_string())?;
+    match prop.value_at(time) {
+        KV::Path(path) => Ok(path_json(&path)),
+        _ => Err("the mask path property is not a path".into()),
+    }
+}
+
+/// Write one mask path keyframe at `time` (layer time) from the JSON form of [`mask_path_at`].
+pub fn set_mask_path_key(doc: &mut Value, layer_id: u64, mask_uid: u64, time: Tick, path_value: &Value) -> Result<(), String> {
+    let path = parse_path_json(path_value)?;
+    let mut project = parse_doc(doc)?;
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let group = mask_group_mut(layer, mask_uid)?;
+    let prop = group.prop_mut("path").ok_or_else(|| "this mask has no path property".to_string())?;
+    effectcraft_keyframe::set_key(&mut prop.keys, Keyframe::new(time, KV::Path(path)));
+    *doc = store_doc(&project)?;
+    Ok(())
 }
 
 /// The masks of a layer, in stack order.
@@ -1570,15 +1638,37 @@ pub fn update_comp_settings(doc: &mut Value, params: &Value) -> Result<Value, St
 pub fn set_property(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
     let mut project = parse_doc(doc)?;
     let target = prop_target(params)?;
-    let value = params.get("value").ok_or_else(|| "missing `value`".to_string())?;
     let time = time_of(params)?;
     let key = params.get("key").and_then(Value::as_bool).unwrap_or(false);
     let layer = find_layer_mut(&mut project, layer_id)?;
     let prop = layer.props.prop_mut(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
+    let at = time.unwrap_or(Tick::ZERO);
+    if let Some(expression) = params.get("expression") {
+        match expression {
+            Value::Null => prop.expr = None,
+            Value::String(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    prop.expr = None;
+                } else {
+                    let base = prop.value_at(at);
+                    crate::expression::validate_expression(text, at.seconds(), at.seconds(), &base)?;
+                    prop.expr = Some(effectcraft_project::Expression { text: text.to_string(), enabled: true });
+                }
+            }
+            _ => return Err("`expression` must be a string or null".into()),
+        }
+    }
+    let Some(value) = params.get("value") else {
+        if params.get("expression").is_none() {
+            return Err("missing `value`".into());
+        }
+        let out = prop.value_at(at).to_json();
+        *doc = store_doc(&project)?;
+        return Ok(out);
+    };
     let v = coerce(prop, value)?;
-    let mut at = Tick::ZERO;
     if let Some(t) = time {
-        at = t;
         if key || !prop.keys.is_empty() {
             if prop.keys.is_empty() && key {
                 prop.set_animated(true, t);
@@ -2660,7 +2750,9 @@ fn render_project(
             opts.view = Some(effectcraft_render::three_d::default_view_cam(view.preset.view3d(), f64::from(comp.width), f64::from(comp.height)).state());
         }
     }
-    let renderer = Renderer::new(project, &footage, opts);
+    let expressions = expression::SimpleExpressions;
+    let mut renderer = Renderer::new(project, &footage, opts);
+    renderer.expr = Some(&expressions);
     let mut image = renderer.comp_frame(COMP_ITEM, time);
     if (image.width, image.height) != (out_w, out_h) {
         image = resample(&image, out_w, out_h);
@@ -2938,5 +3030,60 @@ mod tests {
         let through =
             render_to_with_view(&doc, Tick::ZERO, 64, 36, None, Some(ViewOverride { preset: ViewPreset::ActiveCamera, camera: Some(camera) })).unwrap();
         assert_eq!((through.width, through.height), (64, 36));
+    }
+
+    #[test]
+    fn expressions_evaluate_arithmetic_time_value_functions_and_render() {
+        use effectcraft_keyframe::Value as KV;
+        assert!(validate_expression("value * 2 + time", 1.5, 0.0, &KV::Scalar(10.0)).is_ok());
+        assert!(validate_expression("clamp(sin(time * pi) * 100, -50, 50) + abs(value)", 0.25, 0.0, &KV::Scalar(-10.0)).is_ok());
+        assert!(validate_expression("pow(value, 2) + max(1, 2) + min(3, 4) + lerp(0, 10, 0.5)", 0.0, 0.0, &KV::Scalar(2.0)).is_ok());
+        assert!(validate_expression("vec(value[0] + 1, value[1] * 2)", 0.0, 0.0, &KV::Vec2([3.0, 4.0])).is_ok(), "vector indexing and component maths");
+        assert!(validate_expression("value * 2", 0.0, 0.0, &KV::Vec2([3.0, 4.0])).is_ok(), "vector value scales component-wise");
+        assert!(validate_expression("1 / 0", 0.0, 0.0, &KV::Scalar(1.0)).is_err(), "non-finite results are refused");
+        assert!(validate_expression("unknown + 1", 0.0, 0.0, &KV::Scalar(1.0)).is_err());
+        assert!(validate_expression("value +", 0.0, 0.0, &KV::Scalar(1.0)).is_err());
+        assert!(validate_expression("time * 2", 0.0, 0.0, &KV::Vec2([1.0, 2.0])).is_err(), "a scalar result cannot replace a vector property");
+
+        let mut doc = default_document(64, 36, rate(), Tick::from_seconds_f64(2.0)).unwrap();
+        let solid = add_layer(&mut doc, "solid", &json!({"color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"].as_u64().unwrap();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 50.0})).unwrap();
+        let expected = render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 0.0})).unwrap();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": "value + time * 100"})).unwrap();
+        let props = properties(&doc, solid).unwrap();
+        let opacity = props.iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        assert_eq!(opacity["expression"], json!("value + time * 100"));
+        let evaluated = render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap();
+        assert_eq!(evaluated.2, expected.2, "the expression result renders like the same static value");
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": null})).unwrap();
+        assert!(properties(&doc, solid).unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["expression"].is_null());
+    }
+
+    #[test]
+    fn mask_path_keyframes_can_be_read_and_written_for_tracking() {
+        let mut doc = default_document(64, 36, rate(), Tick::from_seconds_f64(2.0)).unwrap();
+        let solid = add_layer(&mut doc, "solid", &json!({"color": [1.0, 0.0, 0.0, 1.0], "size": 1.0})).unwrap()["id"].as_u64().unwrap();
+        let mask = add_mask(
+            &mut doc,
+            solid,
+            &json!({
+                "kind": "path",
+                "vertices": [[10.0, 10.0], [50.0, 10.0], [30.0, 30.0]],
+                "featherPoints": [{"segment": 0, "t": 0.5, "radius": 4.0, "tension": 0.0}],
+            }),
+        )
+        .unwrap();
+        let uid = mask["uid"].as_u64().unwrap();
+        let start = mask_path_at(&doc, solid, uid, Tick::from_seconds_f64(0.5)).unwrap();
+        assert_eq!(start["vertices"].as_array().map(Vec::len), Some(3));
+        let mut moved = start.clone();
+        moved["vertices"] = json!([[20.0, 12.0], [60.0, 12.0], [40.0, 32.0]]);
+        set_mask_path_key(&mut doc, solid, uid, Tick::from_seconds_f64(1.0), &moved).unwrap();
+        let listed = masks(&doc, solid).unwrap();
+        assert_eq!(listed[0]["pathKeys"], json!(1));
+        let at_one = mask_path_at(&doc, solid, uid, Tick::from_seconds_f64(1.0)).unwrap();
+        assert_eq!(at_one["vertices"], json!([[20.0, 12.0], [60.0, 12.0], [40.0, 32.0]]));
+        assert_eq!(at_one["featherPoints"].as_array().map(Vec::len), Some(1), "feather points travel with tracked keys");
     }
 }

@@ -4,8 +4,9 @@
 //! (`craft-prproj`'s `docs/prproj-format.md`) and the synthetic XML fixtures of its tests; it was
 //! not derived from Adobe application code or documentation. What FilmCraft has no Premiere
 //! equivalent for (shape layers, effects outside the supported list, masks, reversed clips,
-//! clip-level markers, custom label colours, search bins, scripts) is named in the export report
-//! instead of being dropped silently.
+//! clip-level markers, search bins, scripts) is named in the export report instead of being
+//! dropped silently; palettes, custom labels and marker details travel in the embedded FilmCraft
+//! extension snapshot (`ext_patch`), which FilmCraft restores on import.
 //!
 //! The output is meant to be read by Premiere Pro and by `craft-prproj` (which FilmCraft uses to
 //! open `.prproj` files). The common project shape is written: project panel bins, media,
@@ -304,24 +305,6 @@ impl<'a> Writer<'a> {
         }
         if self.panel_items == 0 && self.seq_uids.is_empty() {
             return Err(crate::Error::Empty);
-        }
-        if !self.project.custom_colors.is_empty() || !self.project.custom_color_names.is_empty() {
-            self.warn(
-                "This format does not preserve the saved custom-color palette or its swatch names. Use a FilmCraft project or OTIO to retain the palette.",
-            );
-        }
-        if self.project.items.values().any(|i| i.custom_label_color.is_some())
-            || self.project.sequences().any(|i| i.as_sequence().is_some_and(|q| q.all_tracks().flat_map(|t| &t.items).any(|c| c.custom_label_color.is_some())))
-        {
-            self.warn_once("custom-labels", "custom label colours are not exported to Premiere Pro projects; the nearest preset label is used");
-        }
-        if self.project.sequences().any(|i| {
-            i.as_sequence().is_some_and(|q| {
-                q.markers.iter().any(|m| !m.author.is_empty()) || q.all_tracks().flat_map(|t| &t.items).any(|c| c.markers.iter().any(|m| !m.author.is_empty()))
-            })
-        }) || self.project.items.values().filter_map(|i| i.as_media()).any(|m| m.markers.iter().any(|m| !m.author.is_empty()))
-        {
-            self.warn_once("marker-authors", "marker authors are not exported to Premiere Pro projects");
         }
         if !self.project.search_bins.is_empty() {
             self.warn_once("search-bins", "search bins are not exported to Premiere Pro projects");

@@ -183,7 +183,11 @@ accepts `camera`, `light` (`lightKind`), `null`, `composition`, `media` and `ite
 `sourceItem` naming another FilmCraft item; cycles between compositions are refused),
 `compositing.mask.list` / `.add` / `.set` /
 `.remove` (rectangle, ellipse, path masks; vertices, closed, `inTangents`/`outTangents`,
-`featherPoints` `[{segment, t, radius, tension}]`, mode, feather, expansion, opacity),
+`featherPoints` `[{segment, t, radius, tension}]`, mode, feather, expansion, opacity; list
+includes `pathKeys`), `compositing.mask.track` (track a clip compositing layer mask over its
+source footage across a clip-local timeline range `startSeconds`/`endSeconds` or playhead
+direction/frames, writing mask path keyframes; background job with `wait` and progress/cancel;
+needs a clip with media),
 `compositing.exposed.list` / `.add` / `.set` / `.remove` (exposed property controls),
 `compositing.tracker.list` / `.add` (`rotation`/`scale` options) / `.track` / `.apply`
 (applies Position/Rotation/Scale or a keyed Corner Pin effect for Affine/Perspective) /
@@ -192,7 +196,10 @@ accepts `camera`, `light` (`lightKind`), `null`, `composition`, `media` and `ite
 `compositing.effect.add {effect}` / `.remove {uid}` / `.set {uid, enabled}` /
 `.reset {uid}` / `.move {uid, to}` / `.catalog`,
 `compositing.properties {layer}` (properties carry `group`, `effectUid` and keyframe
-interpolation fields), `compositing.prop.set {layer, path?|uid?, value, time?, key?}`,
+interpolation fields), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
+sets/clears a validated simple arithmetic expression on numeric properties: `value`, `time`,
+`layerTime`, `pi`, `e`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
+round sign exp ln min max pow atan2 clamp lerp vec`),
 `compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`),
 `compositing.layer.transform {x?, y?, scaleX?,
 scaleY?, rotation?, opacity?}` and `compositing.layer.box {time?}`. `clip` defaults to the

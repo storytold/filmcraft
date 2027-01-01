@@ -737,6 +737,8 @@ pub struct Session {
     pub media_jobs: Vec<proxies::PendingJob>,
     /// Mask tracking jobs whose keyframes are still being written.
     pub mask_jobs: Vec<masks::PendingTrack>,
+    /// Roto mask tracking jobs on compositing layer documents.
+    pub compositing_mask_jobs: Vec<compositing::PendingMaskTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
@@ -930,6 +932,7 @@ impl Session {
             offline: Default::default(),
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
+            compositing_mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
@@ -1045,6 +1048,7 @@ impl Session {
     pub fn poll_persistence(&mut self) {
         proxies::poll(self);
         compositing::poll_flatten_jobs(self);
+        compositing::poll_mask_track_jobs(self);
         masks::poll(self);
         scene_detect::poll(self);
         stabilizer::poll(self);
@@ -1172,8 +1176,9 @@ impl Session {
         }
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
-        if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
+        if self.exec_depth == 0 && (!self.mask_jobs.is_empty() || !self.compositing_mask_jobs.is_empty()) {
             masks::poll(self);
+            compositing::poll_mask_track_jobs(self);
         }
         // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
         // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.

@@ -4116,3 +4116,7 @@
 	Vertex {n} out tangent	Tangente sortante du sommet {n}
 	Feather point {n} point	Point de feather {n} sur le tracé
 	Feather point {n} radius	Rayon du feather {n}
+	Expression	Expression
+	Track mask	Suivre le masque
+	Track backward	Suivre vers l’arrière
+	Tracking mask in the background	Suivi du masque en arrière-plan

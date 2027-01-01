@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::{
     BinId, ClipId, FileStamp, ItemId, ItemKind, Label, LinkedEffectCraftFile, MediaClip, MediaRef, ParamValue, Project, SequenceComposition,
 };
@@ -2362,6 +2363,285 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+/// A running roto mask tracking job on a clip's compositing document. Tracked paths are written
+/// as mask path keyframes as they arrive (one merged undo step), see [`poll_mask_track_jobs`].
+pub struct PendingMaskTrack {
+    pub job: u64,
+    pub epoch: u64,
+    pub clip: ClipId,
+    pub layer: u64,
+    pub mask_uid: u64,
+    pub keys: Arc<Mutex<Vec<(Tick, Value)>>>,
+    pub applied: usize,
+}
+
+fn mask_path_to_project(value: &Value) -> std::result::Result<filmcraft_project::MaskPath, String> {
+    let vertices = value.get("vertices").and_then(Value::as_array).ok_or_else(|| "the mask path has no `vertices`".to_string())?;
+    let closed = value.get("closed").and_then(Value::as_bool).unwrap_or(true);
+    let pair = |list: Option<&Value>, index: usize| -> Vec2 {
+        list.and_then(Value::as_array)
+            .and_then(|array| array.get(index))
+            .and_then(Value::as_array)
+            .and_then(|p| Some(Vec2::new(p.first()?.as_f64()?, p.get(1)?.as_f64()?)))
+            .unwrap_or(Vec2::ZERO)
+    };
+    let ins = value.get("inTangents");
+    let outs = value.get("outTangents");
+    let mut out = Vec::with_capacity(vertices.len());
+    for (index, vertex) in vertices.iter().enumerate() {
+        let point = vertex
+            .as_array()
+            .and_then(|p| Some(Vec2::new(p.first()?.as_f64()?, p.get(1)?.as_f64()?)))
+            .ok_or_else(|| format!("mask path vertex {index} is not an [x, y] pair"))?;
+        out.push(filmcraft_project::MaskVertex { p: point, t_in: pair(ins, index), t_out: pair(outs, index) });
+    }
+    Ok(filmcraft_project::MaskPath { vertices: out, closed })
+}
+
+fn mask_path_to_doc(original: &Value, path: &filmcraft_project::MaskPath) -> Value {
+    let mut out = original.clone();
+    out["closed"] = json!(path.closed);
+    out["vertices"] = json!(path.vertices.iter().map(|v| [v.p.x, v.p.y]).collect::<Vec<_>>());
+    out["inTangents"] = json!(path.vertices.iter().map(|v| [v.t_in.x, v.t_in.y]).collect::<Vec<_>>());
+    out["outTangents"] = json!(path.vertices.iter().map(|v| [v.t_out.x, v.t_out.y]).collect::<Vec<_>>());
+    out
+}
+
+/// Cancel and drop every pending compositing mask tracking job when the project is replaced.
+pub(crate) fn discard_mask_track_jobs(s: &mut Session) {
+    use std::sync::atomic::Ordering;
+    for pending in std::mem::take(&mut s.compositing_mask_jobs) {
+        if let Some(job) = s.jobs.iter().find(|job| job.id == pending.job) {
+            job.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Write newly tracked compositing mask paths as mask path keyframes, once per undo step, and
+/// drop finished jobs. Called on the UI frame loop, before each command in headless sessions and
+/// after a synchronous run.
+pub(crate) fn poll_mask_track_jobs(s: &mut Session) {
+    use std::sync::atomic::Ordering;
+    let mut index = 0;
+    while index < s.compositing_mask_jobs.len() {
+        let job_id = s.compositing_mask_jobs[index].job;
+        if s.compositing_mask_jobs[index].epoch != s.document_epoch {
+            if let Some(job) = s.jobs.iter().find(|job| job.id == job_id) {
+                job.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            s.error_toast("compositing.mask.track", "the project was replaced; mask tracking stopped");
+            s.compositing_mask_jobs.remove(index);
+            continue;
+        }
+        let new: Vec<(Tick, Value)> = {
+            let pending = &s.compositing_mask_jobs[index];
+            let keys = pending.keys.lock().unwrap_or_else(|e| e.into_inner());
+            keys.get(pending.applied..).unwrap_or(&[]).to_vec()
+        };
+        if !new.is_empty() {
+            let new_count = new.len();
+            let (clip, layer, mask_uid) = {
+                let pending = &s.compositing_mask_jobs[index];
+                (pending.clip, pending.layer, pending.mask_uid)
+            };
+            let key = format!("compositing-mask-track-{job_id}");
+            let result = s.edit_merged("Track Compositing Mask", &key, move |project, _| -> Result<()> {
+                let doc = project.compositing.get_mut(&clip).ok_or_else(|| err("the clip's compositing document is gone"))?;
+                for (time, path) in new {
+                    filmcraft_compositing::set_mask_path_key(doc, layer, mask_uid, time, &path).map_err(err)?;
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => s.compositing_mask_jobs[index].applied += new_count,
+                Err(error) => {
+                    s.error_toast("compositing.mask.track", error.to_string());
+                    if let Some(job) = s.jobs.iter().find(|job| job.id == job_id) {
+                        job.progress.cancel.store(true, Ordering::Relaxed);
+                    }
+                    s.compositing_mask_jobs.remove(index);
+                    continue;
+                }
+            }
+        }
+        let finished = s.jobs.iter().find(|job| job.id == job_id).is_none_or(|job| job.progress.finished.load(Ordering::Relaxed));
+        let total = s.compositing_mask_jobs[index].keys.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if finished && s.compositing_mask_jobs[index].applied >= total {
+            s.compositing_mask_jobs.remove(index);
+            continue;
+        }
+        index += 1;
+    }
+}
+
+/// `compositing.mask.track`: track a layer mask's contour over the clip's source footage across a
+/// clip-local timeline range and write the solved mask paths as path keyframes.
+fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.mask.track";
+    let target = target(s, p)?;
+    let CompTarget::Clip { seq: seq_id, clip } = target else {
+        return Err(bad(CMD, "roto mask tracking needs a clip with a compositing document and source media; open the clip on a timeline"));
+    };
+    let layer = layer_id(p)?;
+    let mask_uid = if let Some(uid) = p.get("uid").or_else(|| p.get("maskUid")).and_then(Value::as_u64) {
+        uid
+    } else if let Some(index) = p.get("mask").and_then(Value::as_u64) {
+        let doc = doc_ref(&s.project, target)?;
+        filmcraft_compositing::masks(doc, layer)
+            .map_err(err)?
+            .get(index as usize)
+            .and_then(|mask| mask["uid"].as_u64())
+            .ok_or_else(|| bad(CMD, format!("no mask {index} on layer {layer}")))?
+    } else {
+        return Err(bad(CMD, "need `uid` (mask uid) or `mask` (mask index)"));
+    };
+    if s.compositing_mask_jobs.iter().any(|pending| pending.clip == clip && pending.layer == layer && pending.mask_uid == mask_uid) {
+        return Err(bad(CMD, "this mask is already being tracked"));
+    }
+    let (clip_start, duration, rate, drop_frame, item, comp_size) = {
+        let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, item) = seq.find_item(clip).ok_or_else(|| bad(CMD, format!("clip {} is not in the active sequence", clip.0)))?;
+        let doc = doc_ref(&s.project, target)?;
+        let comp_size = filmcraft_compositing::comp_size(doc).map_err(err)?;
+        (item.start, item.duration, seq.settings.frame_rate, seq.settings.drop_frame, item.clone(), comp_size)
+    };
+    let frame = rate.frame_duration();
+    let direction = p.get("direction").and_then(Value::as_str).unwrap_or("forward");
+    let backward = match direction {
+        "forward" => false,
+        "backward" => true,
+        other => return Err(bad(CMD, format!("direction `{other}`: forward or backward"))),
+    };
+    let method = match p.get("method").and_then(Value::as_str) {
+        Some(name) => filmcraft_project::TrackMethod::from_name(name).ok_or_else(|| bad(CMD, format!("unknown method `{name}`")))?,
+        None => filmcraft_project::TrackMethod::PositionScaleRotation,
+    };
+    let start_param = flatten_time_p(p, "start", rate, drop_frame, CMD)?;
+    let end_param = flatten_time_p(p, "end", rate, drop_frame, CMD)?;
+    let frames_limit = match p.get("frames").filter(|v| !v.is_null()) {
+        None => None,
+        Some(value) => {
+            Some(value.as_u64().filter(|frames| *frames <= 1_000_000).ok_or_else(|| bad(CMD, "`frames` must be a non-negative whole number"))? as usize)
+        }
+    };
+    let has_range = start_param.is_some() || end_param.is_some();
+    let (start_local, forward, steps) = if has_range {
+        let start = start_param.unwrap_or(Tick::ZERO).clamp(Tick::ZERO, duration);
+        let end = end_param.unwrap_or(duration).clamp(Tick::ZERO, duration);
+        if end <= start {
+            return Err(bad(CMD, "the tracking range must end after it starts"));
+        }
+        let room = ((end.0 - start.0) / frame.0.max(1)).max(0) as usize;
+        let steps = frames_limit.map_or(room, |limit| limit.min(room));
+        if backward { (end, false, steps) } else { (start, true, steps) }
+    } else {
+        let playhead_local = (s.playhead().0 - clip_start.0).clamp(0, duration.0);
+        let start = Tick(playhead_local);
+        let span = if backward { playhead_local } else { (duration.0 - playhead_local).max(0) };
+        let room = (span / frame.0.max(1)).max(0) as usize;
+        let steps = frames_limit.map_or(room, |limit| limit.min(room));
+        (start, !backward, steps)
+    };
+    if steps == 0 {
+        return Err(bad(CMD, if backward { "already at the clip's first frame" } else { "already at the clip's last frame" }));
+    }
+    let doc_path = {
+        let doc = doc_ref(&s.project, target)?;
+        filmcraft_compositing::mask_path_at(doc, layer, mask_uid, start_local).map_err(err)?
+    };
+    let start_path = mask_path_to_project(&doc_path).map_err(err)?;
+    if start_path.vertices.len() < 3 {
+        return Err(bad(CMD, "roto mask tracking needs a closed path mask with at least three vertices"));
+    }
+    let src = s.source(item.item).ok_or_else(|| bad(CMD, "the clip has no media to track"))?;
+    let source_size = filmcraft_render::source_size(&s.project, item.item).ok_or_else(|| bad(CMD, "the clip has no picture"))?;
+    const TRACK_MAX_WIDTH: f64 = 960.0;
+    let fetch_scale = (TRACK_MAX_WIDTH / source_size.0.max(1) as f64).min(1.0) as f32;
+    let job_id = s.next_job_id();
+    let label = format!("Track compositing mask ({})", if backward { "backward" } else { "forward" });
+    let job = crate::Job::new(job_id, label, crate::JobKind::Other);
+    job.progress.total.store((steps + 1) as u64, std::sync::atomic::Ordering::Relaxed);
+    let keys: Arc<Mutex<Vec<(Tick, Value)>>> = Arc::default();
+    let (progress, result_slot, out) = (job.progress.clone(), job.result.clone(), keys.clone());
+    let doc_template = doc_path.clone();
+    let end_local = {
+        let offset = Tick(frame.0.saturating_mul(steps as i64));
+        if forward { start_local + offset } else { Tick((start_local.0 - offset.0).max(Tick::ZERO.0)) }
+    };
+    let run = move || {
+        use std::sync::atomic::Ordering;
+        let t0 = web_time::Instant::now();
+        let gray = |local: Tick| -> Option<(filmcraft_render::track::Prepared, f64)> {
+            let timeline = (clip_start + local).clamp(clip_start, item.end() - Tick(1));
+            let media_time = item.source_time_at(timeline);
+            let decoded = src.video_frame(filmcraft_media::FrameRequest { time: media_time, scale: fetch_scale }).ok()?;
+            let gray = filmcraft_render::track::Gray::from_rgba8(decoded.width as usize, decoded.height as usize, &decoded.to_rgba8());
+            Some((filmcraft_render::track::Prepared::new(gray), decoded.width as f64 / f64::from(comp_size.0.max(1))))
+        };
+        let local_at = |step: usize| -> Tick {
+            let offset = Tick(frame.0.saturating_mul(step as i64));
+            if forward { start_local + offset } else { Tick((start_local.0 - offset.0).max(Tick::ZERO.0)) }
+        };
+        let mut path = start_path;
+        let mut err: Option<String> = None;
+        let mut done = 0u64;
+        out.lock().unwrap_or_else(|e| e.into_inner()).push((start_local, mask_path_to_doc(&doc_template, &path)));
+        match gray(local_at(0)) {
+            None => err = Some("can't decode the clip".into()),
+            Some((mut previous, mut k_prev)) => {
+                for step in 1..=steps {
+                    if progress.cancel.load(Ordering::Relaxed) {
+                        err = Some("stopped".into());
+                        break;
+                    }
+                    let local = local_at(step);
+                    let Some((next, k)) = gray(local) else {
+                        err = Some(format!("can't decode frame {step}"));
+                        break;
+                    };
+                    let region: Vec<Vec2> = path.flatten(0.5).into_iter().map(|q| q * k_prev).collect();
+                    let Some(solution) = filmcraft_render::track::track_step(&previous, &next, &region, method) else {
+                        err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
+                        break;
+                    };
+                    let transform = Affine::scale(1.0 / k, 1.0 / k).then_apply(&solution.transform).then_apply(&Affine::scale(k_prev, k_prev));
+                    path = path.transformed(&transform);
+                    out.lock().unwrap_or_else(|e| e.into_inner()).push((local, mask_path_to_doc(&doc_template, &path)));
+                    done += 1;
+                    progress.done.store(done, Ordering::Relaxed);
+                    *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Frame {step} of {steps} · {} features", solution.inliers);
+                    previous = next;
+                    k_prev = k;
+                }
+            }
+        }
+        let seconds = t0.elapsed().as_secs_f64();
+        let report = match &err {
+            Some(error) if error != "stopped" => Err(error.clone()),
+            _ => Ok(filmcraft_export::Report { frames: done, seconds, render_fps: done as f64 / seconds.max(1e-6), ..Default::default() }),
+        };
+        *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = match &err {
+            Some(error) => format!("{error} ({done} frame(s) tracked)"),
+            None => format!("Tracked {done} frame(s) in {seconds:.1}s"),
+        };
+        progress.finished.store(true, Ordering::Relaxed);
+        *result_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    };
+    let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
+    s.jobs.push(job);
+    let pending = PendingMaskTrack { job: job_id, epoch: s.document_epoch, clip, layer, mask_uid, keys, applied: 0 };
+    s.compositing_mask_jobs.push(pending);
+    let wait = crate::commands::bool_p(p, "wait").unwrap_or(false);
+    if wait || cfg!(target_arch = "wasm32") {
+        run();
+        poll_mask_track_jobs(s);
+    } else {
+        crate::export_tools::spawn_job(s, job_id, "filmcraft-compositing-mask-track", run)?;
+    }
+    let status = s.jobs.iter().find(|job| job.id == job_id).map(crate::Job::to_json).unwrap_or(Value::Null);
+    Ok(json!({"job": job_id, "frames": steps, "start": start_local.0, "end": end_local.0, "status": status}))
+}
+
 fn composition_delete_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "composition.delete";
     let item = p.get("item").or_else(|| p.get("composition")).and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(CMD, "need `item`"))?;
@@ -2610,6 +2890,14 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"uid":n}"#,
             always,
             mask_remove_cmd,
+            true,
+        ),
+        spec(
+            "compositing.mask.track",
+            "Track Compositing Mask",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"uid":n?,"mask":n?,"direction":"forward"|"backward"?="forward","method":"position"|"positionRotation"|"positionScaleRotation"?,"frames":n?,"startSeconds":f?,"endSeconds":f?,"startFrame":n?,"endFrame":n?,"wait":bool=false}"#,
+            always,
+            compositing_mask_track_cmd,
             true,
         ),
         spec(
@@ -4287,5 +4575,178 @@ mod tests {
         assert!(media.info.audio_streams.is_empty());
         s.execute("edit.undo", json!({})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compositing_property_expressions_validate_render_and_clear() {
+        let mut s = Session::default();
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Expression Bake", "width": 64, "height": 36, "durationSeconds": 0.5, "fps": 24, "background": "#0000FF"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let solid =
+            s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        let uid = opacity["uid"].as_u64().unwrap();
+        let at = Tick::from_seconds_f64(0.25);
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "value": 50.0})).unwrap();
+        let expected = preview_composition_rgba8(&s, comp, at, 64, 36).unwrap();
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "value": 0.0})).unwrap();
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "expression": "value + time * 200"})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        assert_eq!(opacity["expression"], json!("value + time * 200"));
+        let evaluated = preview_composition_rgba8(&s, comp, at, 64, 36).unwrap();
+        assert_eq!(evaluated, expected, "the expression renders like the static value at the same time");
+        assert!(
+            s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "expression": "value +"}),).is_err(),
+            "invalid syntax is refused"
+        );
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "expression": null})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
+        let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+        assert!(opacity["expression"].is_null());
+    }
+
+    fn track_texture(u: f64, v: f64) -> f64 {
+        let s = (u * 0.21).sin() * (v * 0.17).cos() + 0.5 * ((u + v) * 0.43).sin() + 0.35 * ((u * 0.9 - v * 0.6).sin() * (v * 0.75).cos());
+        let (iu, iv) = ((u / 6.0).floor() as i64, (v / 6.0).floor() as i64);
+        let mut x = (iu.wrapping_mul(73_856_093) ^ iv.wrapping_mul(19_349_663)) as u64;
+        x ^= x >> 13;
+        x = x.wrapping_mul(0x5bd1_e995);
+        let h = (x >> 40) as f64 / (1u64 << 24) as f64;
+        (0.5 + 0.22 * s + 0.12 * h).clamp(0.0, 1.0)
+    }
+
+    fn track_truth(k: f64) -> Affine {
+        Affine::motion(Vec2::new(120.0 + 3.0 * k, 110.0 + 1.2 * k), Vec2::new(1.0 + 0.01 * k, 1.0 + 0.01 * k), 1.5 * k, Vec2::ZERO)
+    }
+
+    struct TrackMoving {
+        info: filmcraft_media::MediaInfo,
+    }
+
+    impl filmcraft_media::MediaSource for TrackMoving {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            let rate = FrameRate::FPS_24;
+            let k = rate.frame_at(req.time) as f64;
+            let inv = track_truth(k).inverse().unwrap();
+            let (w, h) = (320usize, 240usize);
+            let mut px = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = 0.0;
+                    for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                        let p = Vec2::new(x as f64 + ox, y as f64 + oy);
+                        let o = inv.apply(p);
+                        acc +=
+                            if o.length() < 70.0 { track_texture(o.x + 200.0, o.y + 300.0) } else { 0.25 + 0.1 * track_texture(p.x * 0.5 + 900.0, p.y * 0.5) };
+                    }
+                    let v = (acc / 4.0 * 255.0).round() as u8;
+                    px[(y * w + x) * 4..][..4].copy_from_slice(&[v, v, v, 255]);
+                }
+            }
+            Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(w as u32, h as u32, px)))
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+        }
+    }
+
+    fn track_session() -> (Session, ClipId) {
+        use filmcraft_media::MediaSource;
+        let rate = FrameRate::FPS_24;
+        let g = filmcraft_media::generators::GeneratorSource::new(
+            filmcraft_media::Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] },
+            320,
+            240,
+            rate,
+            rate.tick_of(48),
+        );
+        let info = g.info().clone();
+        let mut p = Project::new("track");
+        let item = p.add_item(
+            "moving",
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info: info.clone(),
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: None,
+                last_read: None,
+            })),
+            None,
+        );
+        let seq = p.new_sequence("s", filmcraft_project::SequenceSettings { width: 320, height: 240, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let ti = p
+            .make_track_item(item, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate)
+            .unwrap();
+        let clip = ti.id;
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+        let mut s = Session { project: Arc::new(p), ..Default::default() };
+        s.state.active_sequence = Some(seq);
+        s.state.selection = vec![clip];
+        s.media.insert(item, Arc::new(TrackMoving { info }));
+        (s, clip)
+    }
+
+    #[test]
+    fn compositing_mask_tracking_writes_path_keys_over_a_timeline_range() {
+        let (mut s, clip) = track_session();
+        let rate = FrameRate::FPS_24;
+        s.set_playhead(rate.tick_of(10));
+        s.execute("compositing.ensure", json!({"clip": clip.0})).unwrap();
+        let layer = s.execute("compositing.layer.add", json!({"clip": clip.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 1.0})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let center = track_truth(10.0).apply(Vec2::ZERO);
+        let inverse = track_truth(10.0).inverse().unwrap();
+        let world_points: Vec<Vec2> = (0..8)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * f64::from(i) / 8.0;
+                Vec2::new(center.x + 45.0 * angle.cos(), center.y + 45.0 * angle.sin())
+            })
+            .collect();
+        let object_points: Vec<Vec2> = world_points.iter().map(|p| inverse.apply(*p)).collect();
+        let vertices: Vec<Value> = world_points.iter().map(|p| json!([p.x, p.y])).collect();
+        let mask = s.execute("compositing.mask.add", json!({"clip": clip.0, "layer": layer, "kind": "path", "vertices": vertices})).unwrap();
+        let uid = mask["uid"].as_u64().unwrap();
+        let start = 10.0 / 24.0;
+        let end = 22.0 / 24.0;
+        let result = s
+            .execute("compositing.mask.track", json!({"clip": clip.0, "layer": layer, "uid": uid, "startSeconds": start, "endSeconds": end, "wait": true}))
+            .unwrap();
+        assert_eq!(result["frames"], json!(12), "{result}");
+        assert!(s.compositing_mask_jobs.is_empty(), "synchronous tracking settles its job");
+        let listed = s.execute("compositing.mask.list", json!({"clip": clip.0, "layer": layer})).unwrap();
+        assert_eq!(listed["masks"][0]["pathKeys"], json!(13), "one key per frame of range 10..=22");
+        let doc = s.project.compositing.get(&clip).unwrap();
+        let mut worst = 0.0_f64;
+        for f in [10i64, 14, 18, 22] {
+            let path = filmcraft_compositing::mask_path_at(doc, layer, uid, rate.tick_of(f)).unwrap();
+            let tracked = path["vertices"].as_array().unwrap();
+            for (vertex, object) in tracked.iter().zip(&object_points) {
+                let expected = track_truth(f as f64).apply(*object);
+                let x = vertex[0].as_f64().unwrap();
+                let y = vertex[1].as_f64().unwrap();
+                worst = worst.max((x - expected.x).hypot(y - expected.y));
+            }
+        }
+        assert!(worst < 1.5, "tracked mask follows the moving source (max error {worst:.3} px)");
     }
 }

@@ -331,14 +331,15 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `compositing.ensure` / `compositing.remove` | attach a default document (Source layer only) / detach it |
 | `compositing.layer.add` | `kind`: `solid`, `adjustment`, `text`, `shape`, `camera`, `light`, `null`, `composition`, `media` or `item` (with `sourceItem` for project items); optional `name`, `color`, `size`, `text`, `fontSize`, `lightKind` (`Point`, `Spot`, `Parallel`, `Ambient`, `Environment`) |
 | `compositing.layer.remove` / `.set` / `.move` / `.duplicate` | remove, edit (`name`, `visible`, `solo`, `shy`, `locked`, `adjustment`, `blend`, `parent`, `trackMatte`, `startTime`, `inPoint`, `outPoint` in seconds, `threeD`, `lightKind`), reorder (0 = top), or duplicate a layer |
-| `compositing.mask.list` / `.add` / `.set` / `.remove` | list, add (`kind`: `rectangle`, `ellipse`, `path`; `center`/`size`/`vertices`, `closed`, `inTangents`/`outTangents` per vertex, `featherPoints` `[{segment, t, radius, tension}]`, `mode`, `feather`, `expansion`, `opacity`, `inverted`), edit (vertices, tangents, feather points, mode, feather, expansion, opacity, enabled) or remove a layer mask |
+| `compositing.mask.list` / `.add` / `.set` / `.remove` | list, add (`kind`: `rectangle`, `ellipse`, `path`; `center`/`size`/`vertices`, `closed`, `inTangents`/`outTangents` per vertex, `featherPoints` `[{segment, t, radius, tension}]`, `mode`, `feather`, `expansion`, `opacity`, `inverted`), edit (vertices, tangents, feather points, mode, feather, expansion, opacity, enabled) or remove a layer mask; list entries include `pathKeys` |
+| `compositing.mask.track` | track a clip compositing layer mask over its source footage across a clip-local timeline range (`layer`, `uid?`|`mask?`, `direction`: `forward`/`backward`, `method`, `startSeconds?`/`endSeconds?`, `startFrame?`/`endFrame?`, `frames?`, `wait?`); writes mask path keyframes in one merged undo step and runs as a progress/cancel background job by default |
 | `compositing.effect.add` / `.remove` | add by effect id or display name; remove by instance `uid` |
 | `compositing.effect.set` / `.reset` / `.move` | enable/disable (`enabled`), reset parameters and keys to defaults (keeping the instance `uid`), or reorder (`to`, 0 = first) an effect |
 | `compositing.effect.catalog` | the effect registry (id, name, category) |
 | `compositing.exposed.list` / `.add` / `.set` / `.remove` | list, expose a layer property as a simplified control, rename or remove an exposed control |
 | `compositing.tracker.list` / `.add` / `.track` / `.apply` / `.stabilize` | list, create (`rotation`/`scale` options for Transform/Stabilize), track preview frames into feature-center/confidence keys, apply the solved motion to a target layer (Position/Rotation/Scale for Transform/Stabilize, or a keyed Corner Pin effect for Affine/Perspective), or add the stabilization effect |
 | `compositing.properties` | flattened editable properties of a layer with paths, values, UI hints, key counts |
-| `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time` |
+| `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time`; `expression` sets or clears (`null`/empty) a simple expression, validated against the property |
 | `compositing.key.add` / `.remove` / `.move` / `.interp` / `.ease` | add or replace, remove, retime, set interpolation (`linear`, `hold`, `bezier`, `ease`, optional `side`: `both`, `in`, `out`) or edit separate in/out Bezier easing handles (`side`, `speed`, `influence`, optional `dimension`) |
 | `compositing.layer.transform` | set any of `x`, `y`, `scaleX`, `scaleY`, `rotation`, `opacity` in one edit (preview handles use it) |
 | `compositing.layer.box` | the layer's transform box at a time (centre, size, rotation, corners) for preview handles |
@@ -375,9 +376,11 @@ duration/background controls;
 - **Compositing Controls** and **Tracker** tabs on the right. Controls holds the selected layer's
   keyframe strip, effect search, **Exposed Controls**, a **Masks** section (rectangle/ellipse
   masks, list, enabled, mode, inverted, feather, expansion, opacity, per-vertex coordinates,
-  per-vertex in/out Bezier tangents and variable feather points) and grouped, collapsible
-  property sections (Transform, Text, Contents, and one section per effect with Enabled, Reset,
-  Up/Down and Remove actions); every property has an **Expose** action. **Tracker** creates
+  per-vertex in/out Bezier tangents and variable feather points, plus Start/End fields and
+  **Track mask** / **Track backward** / **Stop tracking** for clip compositing masks) and grouped,
+  collapsible property sections (Transform, Text, Contents, and one section per effect with
+  Enabled, Reset, Up/Down and Remove actions); every animatable property has an **Expression**
+  field and an **Expose** action. **Tracker** creates
   Transform/Stabilize/Affine/Perspective/Raw motion trackers (with optional Rotation and Scale
   tracking for Transform/Stabilize), runs tracking over preview frames, applies the solved motion
   to a target layer (Position/Rotation/Scale, or a keyed Corner Pin effect for
@@ -463,9 +466,10 @@ effect catalogue, adapted to FilmCraft's docs folder.
 
 Current limits (stated rather than hidden):
 
-- **CPU only** here: the EffectCraft GPU kernels, expression/scripting runtime (`effectcraft-expr`),
-  media import (`effectcraft-media`), Lottie/AEP interchange and its UI are not vendored yet;
-  expressions stored in a document parse but are not evaluated (`expr: None`).
+- **CPU only** here: the EffectCraft GPU kernels, the full expression/scripting runtime
+  (`effectcraft-expr`), media import (`effectcraft-media`), Lottie/AEP interchange and its UI are
+  not vendored. A small FilmCraft expression host evaluates arithmetic expressions on numeric
+  layer properties (see below); the rest of EffectCraft's expression language is not available.
 - Nested composition and media layers are resolved by the host as picture frames at the layer's
   source time; they are not EffectCraft `LayerSource::Comp`/imported-footage layers, so per-layer
   effects on the referenced FilmCraft item itself do not apply (put them on the nested layer or
@@ -481,9 +485,9 @@ Current limits (stated rather than hidden):
   clips/occurrences); cancelling or editing the project while a render runs discards that render,
   and `compositing.flatten` resets clip timing flags to 1:1 playback of the baked frames and drops
   clip effects/motion/masks that the composition did not apply.
-- EffectCraft's vendored reimport/expression/Lottie layers remain unavailable (see above); a
-  composition's own timeline tracks hold FilmCraft clips and audio, while its visual layers live
-  in the EffectCraft document.
+- EffectCraft's vendored reimport/Lottie layers remain unavailable (see above); a composition's
+  own timeline tracks hold FilmCraft clips and audio, while its visual layers live in the
+  EffectCraft document.
 - Linked `.ecproj` files: no `.ecprojx` XML; only the active comp is editable here; external
   in-memory edits are not seen until saved; stamp checks catch changes between reloads and the
   `.ecproj.lock` lease is advisory (an app that ignores it can still write simultaneously);
@@ -510,10 +514,25 @@ Current limits (stated rather than hidden):
 - Tracking writes feature-center/confidence keys for the selected tracker and applies the
   solved motion to a target layer: Position plus Rotation/Scale for Transform/Stabilize with
   two or more tracked points (or the inverse motion for Stabilize), and a keyed Corner Pin
-  effect for Affine/Perspective trackers. Roto-contour mask tracking is not yet exposed in the
-  panel. **Add stabilization effect** adds the vendored `ec.distort.warpstabilizer` effect whose
-  parameters are edited in Controls.
+  effect for Affine/Perspective trackers. **Add stabilization effect** adds the vendored
+  `ec.distort.warpstabilizer` effect whose parameters are edited in Controls. Roto contour mask
+  tracking is available on a clip's compositing document: `compositing.mask.track {clip?,
+  layer, uid?|mask?, direction?, method?, startSeconds?/endSeconds?/startFrame?/endFrame?,
+  frames?, wait?}` follows the clip's source footage across the clip-local timeline range and
+  writes the solved mask paths as mask path keyframes (`pathKeys` in `compositing.mask.list`),
+  one merged undo step; the Masks section of Controls has Start/End fields, **Track mask**,
+  **Track backward** and **Stop tracking** (`compositing.mask.track.start|end`,
+  `compositing.mask.track.backward`, `compositing.mask.track.stop`). It tracks clip footage and
+  therefore needs a clip with media; a standalone composition has no source footage to track.
 - Exposed controls are stored in the composition's `essential` model and shown in the Controls
   panel; per-instance overrides on nested composition layers remain unavailable because those
-  layers are host-resolved footage layers. Expressions stored in a document still require the
-  separate expression runtime to evaluate.
+  layers are host-resolved footage layers.
+- Numeric layer properties accept simple expressions (`compositing.expr.<uid>` field in each
+  property, or `compositing.prop.set {expression}`): `value` (the keyframed/base value, scalar
+  or vector), `time` (comp seconds), `layerTime`, `pi`, `e`, arithmetic `+ - * / % ^` with
+  parentheses and unary signs, indices such as `value[0]`, and `abs`, `sin`, `cos`, `tan`,
+  `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `ln`, `min`, `max`, `pow`, `atan2`, `clamp`,
+  `lerp` and `vec`/`point`. Expressions are validated on set (syntax, unknown names, result
+  dimension and finiteness) and rendered through the host; empty or `null` clears one. Strings,
+  layers, footage, loops, random values and the full EffectCraft expression language are not
+  implemented.

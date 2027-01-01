@@ -12,7 +12,8 @@
 //! `compositing.effects.search|category`, `compositing.effect.item.<id>`,
 //! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`,
 //! `compositing.mask.tangent.<i>.in|out` and `compositing.mask.feather.<i>.point|handle`
-//! (Bézier and variable feather handles on the selected mask).
+//! (Bézier and variable feather handles on the selected mask), `compositing.mask.track` controls,
+//! and `compositing.expr.<uid>` expression fields.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -344,6 +345,8 @@ struct PanelState {
     flatten_duration: String,
     flatten_fps: String,
     flatten_audio: String,
+    mask_track_start: String,
+    mask_track_end: String,
 }
 
 impl Default for PanelState {
@@ -393,6 +396,8 @@ impl Default for PanelState {
             flatten_duration: String::new(),
             flatten_fps: String::new(),
             flatten_audio: "all".into(),
+            mask_track_start: String::new(),
+            mask_track_end: String::new(),
         }
     }
 }
@@ -774,6 +779,19 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, target: &Value, layer: u64, 
             run(app, "compositing.exposed.add", target_with(target, json!({"layer": layer, "uid": uid, "name": name})));
         }
     });
+    if prop["animatable"].as_bool().unwrap_or(false) {
+        let expression = prop["expression"].as_str().unwrap_or("").to_string();
+        let out = TextField::new(tl!("Expression"), Bind::given(expression.clone()).policy(EditPolicy::OnCommit))
+            .automation_key(format!("compositing.expr.{uid}"))
+            .show(ui);
+        if let Some(text) = out.events.committed() {
+            let next = text.trim();
+            if next != expression {
+                let value = if next.is_empty() { Value::Null } else { json!(next) };
+                run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": value})));
+            }
+        }
+    }
 }
 
 fn point_in_polygon(p: Pos2, poly: &[[f64; 2]]) -> bool {
@@ -3149,6 +3167,74 @@ fn masks_controls(app: &mut FilmcraftApp, ui: &mut Ui, ctx: &TargetCtx) {
                     run(app, "compositing.mask.set", target_with(&ctx.target, json!({"layer": layer_id, "uid": uid, "opacity": next})));
                 }
             });
+            if ctx.clip_opt.is_some() {
+                let (mut track_start, mut track_end) = STATE.with(|s| {
+                    let st = s.borrow();
+                    (st.mask_track_start.clone(), st.mask_track_end.clone())
+                });
+                let running = ctx.clip_opt.and_then(|clip| {
+                    app.session
+                        .compositing_mask_jobs
+                        .iter()
+                        .find(|pending| pending.clip.0 == clip && pending.layer == layer_id && pending.mask_uid == uid)
+                        .map(|pending| pending.job)
+                });
+                Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+                    Text::new(tl!("Track mask")).shade(Shade::Muted).show(ui);
+                    if let Some(job) = running {
+                        if Button::new(tl!("Stop tracking"))
+                            .variant(craft::theme::Variant::GHOST)
+                            .automation_key("compositing.mask.track.stop")
+                            .show(ui)
+                            .clicked()
+                        {
+                            run(app, "jobs.cancel", json!({"job": job}));
+                        }
+                    } else {
+                        let start_out = TextField::new(tl!("Start"), Bind::given(track_start.clone()).policy(EditPolicy::OnCommit))
+                            .automation_key("compositing.mask.track.start")
+                            .show(ui);
+                        if let Some(text) = start_out.events.committed() {
+                            track_start = text.trim().to_string();
+                        }
+                        let end_out = TextField::new(tl!("End"), Bind::given(track_end.clone()).policy(EditPolicy::OnCommit))
+                            .automation_key("compositing.mask.track.end")
+                            .show(ui);
+                        if let Some(text) = end_out.events.committed() {
+                            track_end = text.trim().to_string();
+                        }
+                        let track_params = |direction: &str| -> Value {
+                            let mut params = json!({"layer": layer_id, "uid": uid, "direction": direction});
+                            if !track_start.is_empty() {
+                                params["startSeconds"] = flatten_number_or_text(&track_start);
+                            }
+                            if !track_end.is_empty() {
+                                params["endSeconds"] = flatten_number_or_text(&track_end);
+                            }
+                            params
+                        };
+                        if Button::new(tl!("Track backward"))
+                            .variant(craft::theme::Variant::GHOST)
+                            .automation_key("compositing.mask.track.backward")
+                            .show(ui)
+                            .clicked()
+                            && run(app, "compositing.mask.track", target_with(&ctx.target, track_params("backward"))).is_some()
+                        {
+                            app.ui.status = tl!("Tracking mask in the background").to_string();
+                        }
+                        if Button::new(tl!("Track mask")).variant(craft::theme::Variant::GHOST).automation_key("compositing.mask.track").show(ui).clicked()
+                            && run(app, "compositing.mask.track", target_with(&ctx.target, track_params("forward"))).is_some()
+                        {
+                            app.ui.status = tl!("Tracking mask in the background").to_string();
+                        }
+                    }
+                });
+                STATE.with(|s| {
+                    let mut st = s.borrow_mut();
+                    st.mask_track_start = track_start;
+                    st.mask_track_end = track_end;
+                });
+            }
             let vertices = mask_vertices(mask);
             for (i, point) in vertices.iter().enumerate() {
                 Row::new().show(ui, |ui, _| {

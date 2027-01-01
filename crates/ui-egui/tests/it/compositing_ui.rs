@@ -708,6 +708,85 @@ fn mask_feather_handle_drags_radius_and_nudges_with_keys() {
 }
 
 #[test]
+fn compositing_property_expressions_are_editable_and_cleared() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap().clone();
+    let uid = opacity["uid"].as_u64().unwrap();
+    let key = format!("compositing.expr.{uid}");
+    assert!(d.has(&key), "animatable properties show their expression field");
+    d.click(&key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "value + time * 50"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let edited = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = edited["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+    assert_eq!(opacity["expression"], json!("value + time * 50"));
+    d.click(&key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let cleared = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = cleared["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
+    assert!(opacity["expression"].is_null(), "an empty expression clears it: {opacity}");
+}
+
+#[test]
+fn compositing_mask_tracking_controls_run_over_the_clip() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 0.5})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    d.exec("compositing.mask.add", json!({"layer": layer, "kind": "path", "vertices": [[8.0, 8.0], [40.0, 8.0], [24.0, 28.0]]}));
+    d.frames(4);
+    for id in ["compositing.mask.track.start", "compositing.mask.track.end", "compositing.mask.track", "compositing.mask.track.backward"] {
+        assert!(d.has(id), "the selected compositing mask shows {id}");
+    }
+    for (id, value) in [("compositing.mask.track.start", "0"), ("compositing.mask.track.end", "0.1")] {
+        d.click(id);
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.ok("ui.type", json!({"text": value}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(1);
+    }
+    d.click("compositing.mask.track");
+    let job = wait_for_flatten_job(&mut d);
+    assert_eq!(job["finished"], json!(true));
+    let listed = d.exec("compositing.mask.list", json!({"layer": layer}));
+    assert!(listed["masks"][0]["pathKeys"].as_u64().unwrap() >= 1, "the tracked range writes mask path keys: {listed}");
+    assert!(d.app().session.compositing_mask_jobs.is_empty(), "the finished tracking job settles");
+}
+
+#[test]
 fn composition_settings_dialog_edits_the_open_composition() {
     let mut s = Session::default();
     let created = s

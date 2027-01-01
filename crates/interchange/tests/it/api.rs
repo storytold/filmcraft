@@ -109,7 +109,7 @@ fn every_export_format_preserves_the_saved_palette() {
     let seq = sequence(&mut project, "Sequence", FrameRate::FPS_25, false);
     project.custom_colors.push(filmcraft_project::HexColor([18, 52, 86]));
     project.custom_color_names.insert(project.custom_colors[0], "Review".into());
-    for format in [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf] {
+    for format in Format::ALL {
         let (_, report) = export(&project, seq, format, &ExportOptions::default()).unwrap();
         assert!(!report.mentions("palette"), "{format:?} preserves the palette: {report}");
     }
@@ -277,9 +277,15 @@ fn filmcraft_extensions_survive_lossy_interchange_conversions() {
     p.custom_color_names.insert(HexColor([10, 11, 12]), "Palette".into());
 
     for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Prproj, Format::Edl] {
-        let (bytes, _) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let (bytes, report) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let report_text = report.to_string();
+        assert!(
+            !report_text.contains("palette") && !report_text.contains("marker authors") && !report_text.contains("custom label"),
+            "{format:?}: {report_text}"
+        );
         let base_dir = (format == Format::Prproj).then_some("/");
-        let (imp, _) = import(&bytes, format, base_dir).unwrap();
+        let (imp, report) = import(&bytes, format, base_dir).unwrap();
+        assert!(!report.to_string().contains("palette"), "{format:?}: {report}");
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
         assert_eq!(
             (q.video_tracks[0].transitions[0].progress_start, q.video_tracks[0].transitions[0].progress_end),
