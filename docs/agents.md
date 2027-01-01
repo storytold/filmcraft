@@ -236,7 +236,7 @@ progress and stop it:
   bar, the Export queue and the Progress panel, each refreshed once a second.
 - A bridged server follows an export on the connection that started it. If that connection closes,
   or the app no longer lists the job, the call returns an error: the file may be unfinished. An app
-  too busy to list its jobs is asked again, and the call fails after five such answers in a row.
+  that is too busy to list its jobs, or whose window is not drawn, is asked again until it answers.
 - With `"_meta": {"progressToken": T}` on the `tools/call`, the server sends
   `notifications/progress` `{progressToken: T, progress: <frames done>, total: <frames>, message:
   <job status>}` at most every 100 ms while frames advance. Without a token it sends none.

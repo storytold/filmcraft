@@ -93,7 +93,7 @@ impl BridgeClient {
         }
         let (mut start, mut held) = self.execute_holding(id, params).await?;
         let Some(job) = start.get("job").and_then(Value::as_u64) else { return Ok(start) };
-        let mut polls = Polls::new(job, &start);
+        let polls = Polls::new(job, &start);
         let (result, offline) = loop {
             tokio::time::sleep(JOB_POLL).await;
             let jobs = self.execute_on(&mut held, "jobs.list", json!({})).await;

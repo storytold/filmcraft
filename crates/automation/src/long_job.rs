@@ -76,7 +76,7 @@ impl FilmcraftMcp {
         };
         let out = partial_output(&start);
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
-        let mut polls = Polls::new(job, &start);
+        let polls = Polls::new(job, &start);
         loop {
             let j = match polls.read(self.run_at(&mut host, "jobs.list", json!({})).await) {
                 Ok(j) => j,
@@ -107,7 +107,7 @@ impl FilmcraftMcp {
             }
         }
         // Cancelled: delete what was written only if the export is seen to have stopped short.
-        if self.stop_job(&mut host, job).await {
+        if self.stop_job(&mut host, &polls).await {
             remove_partial(&out, started);
         }
         CallToolResult::error(vec![Content::text("cancelled")])
@@ -134,21 +134,20 @@ impl FilmcraftMcp {
 
     /// Stop the encode at the next batch and wait for the worker; true only if the job is seen to
     /// end without finishing the export.
-    async fn stop_job(&self, host: &mut Host, job: u64) -> bool {
-        let _ = self.run_at(host, "jobs.cancel", json!({"job": job})).await;
+    async fn stop_job(&self, host: &mut Host, polls: &Polls) -> bool {
+        let mut cancelled = false;
         for _ in 0..600 {
-            let Some(j) = self.job_state(host, job).await else { return false };
-            if j["finished"].as_bool() == Some(true) {
-                return j["result"].get("error").is_some();
+            // An app whose window is not drawn gives a request back without running it: ask again.
+            if !cancelled {
+                cancelled = self.run_at(host, "jobs.cancel", json!({"job": polls.job})).await.is_ok();
             }
-            tokio::time::sleep(POLL).await;
+            match polls.read(self.run_at(host, "jobs.list", json!({})).await) {
+                Ok(Some(j)) if j["finished"].as_bool() == Some(true) => return j["result"].get("error").is_some(),
+                Ok(_) => tokio::time::sleep(POLL).await,
+                Err(_) => return false,
+            }
         }
         false
-    }
-
-    /// The job's `jobs.list` entry.
-    async fn job_state(&self, host: &mut Host, job: u64) -> Option<Value> {
-        find_job(&self.run_at(host, "jobs.list", json!({})).await.ok()?, job)
     }
 }
 
@@ -157,33 +156,24 @@ fn find_job(jobs: &Value, job: u64) -> Option<Value> {
     jobs.as_array()?.iter().find(|j| j["id"].as_u64() == Some(job)).cloned()
 }
 
-/// Polls in a row the app may answer with an error, as a busy one does, before an export is given up.
-const MAX_BUSY_POLLS: u32 = 5;
-
 /// The polls of one export job.
 pub(crate) struct Polls {
     job: u64,
     path: String,
-    busy: u32,
 }
 
 impl Polls {
     pub(crate) fn new(job: u64, start: &Value) -> Self {
-        Self { job, path: start["path"].as_str().unwrap_or("no path").to_owned(), busy: 0 }
+        Self { job, path: start["path"].as_str().unwrap_or("no path").to_owned() }
     }
 
     /// The job's entry in a `jobs.list` reply, `None` to poll again, or why the export's end is unknown.
-    pub(crate) fn read(&mut self, poll: Result<Value, AutomationError>) -> Result<Option<Value>, AutomationError> {
+    pub(crate) fn read(&self, poll: Result<Value, AutomationError>) -> Result<Option<Value>, AutomationError> {
         match poll {
-            Ok(jobs) => {
-                self.busy = 0;
-                find_job(&jobs, self.job).map(Some).ok_or_else(|| self.lost("the app no longer lists the job"))
-            }
-            // The app answered on the export's own connection, so it still runs the export.
-            Err(AutomationError::App(_)) if self.busy + 1 < MAX_BUSY_POLLS => {
-                self.busy += 1;
-                Ok(None)
-            }
+            Ok(jobs) => find_job(&jobs, self.job).map(Some).ok_or_else(|| self.lost("the app no longer lists the job")),
+            // The app answered on the export's own connection, so it still runs the export: it is busy, or
+            // its window is not drawn (`craft::automation::PICKUP_DEADLINE`).
+            Err(AutomationError::App(_)) => Ok(None),
             // Without that connection there is no telling which app would answer.
             Err(why) => Err(self.lost(&why.to_string())),
         }

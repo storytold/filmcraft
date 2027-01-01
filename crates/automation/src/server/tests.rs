@@ -635,10 +635,23 @@ fn finished() -> Poll {
     Ok(json!([{"id": 7, "finished": true, "result": {"path": "/tmp/out.mov"}}]))
 }
 
-/// The app closes, lists no such job, stays too busy, or another app takes its port and has a
-/// finished job under the same id.
+/// The app closes, lists no such job, closes after a busy answer, or another app takes its port and
+/// has a finished job under the same id.
 fn lost_exports() -> [Vec<Vec<Poll>>; 4] {
-    [vec![vec![]], vec![vec![Ok(json!([]))]], vec![vec![Err("busy"); 5]], vec![vec![], vec![finished()]]]
+    [vec![vec![]], vec![vec![Ok(json!([]))]], vec![vec![Err("busy")]], vec![vec![], vec![finished()]]]
+}
+
+/// An app that gives many polls back, as one whose window is not drawn for a while does, and then
+/// lists the export as finished.
+async fn app_not_drawn_for_a_while() -> String {
+    let mut polls = vec![Err("busy"); 8];
+    polls.push(finished());
+    app_that_answers(vec![polls]).await
+}
+
+/// A `jobs.list` reply with job 7 stopped by a cancel.
+fn stopped() -> Value {
+    json!([{"id": 7, "finished": true, "result": {"error": "cancelled"}}])
 }
 
 /// An initialized MCP client of a server bridged to the app at `addr`.
@@ -681,18 +694,22 @@ async fn a_lost_export_is_an_error_for_the_bridge_client() {
     }
 }
 
-/// A poll the app was too busy to answer does not fail an export that then finishes.
+/// Polls the app gives back do not fail an export that then finishes, however many they are.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_busy_app_does_not_fail_an_export() {
-    let r = export_through_mcp(&app_that_answers(vec![vec![Err("busy"), finished()]]).await).await;
+    let client = crate::bridge::BridgeClient::new(app_not_drawn_for_a_while().await).unwrap();
+    let reply = client.execute("file.exportMedia", json!({"path": "/tmp/out.mov", "wait": true})).await.unwrap();
+    assert_eq!(reply["result"]["path"], "/tmp/out.mov");
+    let r = export_through_mcp(&app_not_drawn_for_a_while().await).await;
     assert_ne!(r["isError"], true, "{r}");
     let reply: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(reply["result"]["path"], "/tmp/out.mov", "the finished job's result: {r}");
 }
 
-/// A stand-in app that writes `path` and runs its export until told to cancel; from then on it
-/// answers `after_cancel`. Reports each `jobs.list` and the end of the connection.
-async fn app_to_cancel(path: std::path::PathBuf, after_cancel: Poll) -> (String, tokio::sync::mpsc::UnboundedReceiver<&'static str>) {
+/// A stand-in app that writes `path` and runs its export until it takes a cancel; from then on it
+/// lists `after_cancel`. It gives back the first `given_back` requests from the first cancel on.
+/// Reports each `jobs.list` and the end of the connection.
+async fn app_to_cancel(path: std::path::PathBuf, mut given_back: usize, after_cancel: Value) -> (String, tokio::sync::mpsc::UnboundedReceiver<&'static str>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -701,10 +718,17 @@ async fn app_to_cancel(path: std::path::PathBuf, after_cancel: Poll) -> (String,
         let (s, _) = listener.accept().await.unwrap();
         let (r, mut w) = s.into_split();
         let mut lines = tokio::io::BufReader::new(r).lines();
-        let mut cancelled = false;
+        let (mut asked, mut cancelled) = (false, false);
         while let Ok(Some(line)) = lines.next_line().await {
             let req: Value = serde_json::from_str(&line).unwrap();
             let command = req["params"]["command"].as_str();
+            asked |= command == Some("jobs.cancel");
+            if asked && given_back > 0 {
+                given_back -= 1;
+                let reply = json!({"id": req["id"], "ok": false, "error": "the window is not being drawn"});
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                continue;
+            }
             cancelled |= command == Some("jobs.cancel");
             let result = match command {
                 Some("file.exportMedia") => {
@@ -713,15 +737,11 @@ async fn app_to_cancel(path: std::path::PathBuf, after_cancel: Poll) -> (String,
                 }
                 Some("jobs.list") => {
                     let _ = events.send("polled");
-                    json!([{"id": 7, "finished": false}])
+                    if cancelled { after_cancel.clone() } else { json!([{"id": 7, "finished": false}]) }
                 }
                 _ => Value::Null,
             };
-            let answer = if cancelled { after_cancel.clone() } else { Ok(result) };
-            let reply = match answer {
-                Ok(result) => json!({"id": req["id"], "ok": true, "result": result}),
-                Err(error) => json!({"ok": false, "error": error}),
-            };
+            let reply = json!({"id": req["id"], "ok": true, "result": result});
             w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
         }
         let _ = events.send("closed");
@@ -729,12 +749,12 @@ async fn app_to_cancel(path: std::path::PathBuf, after_cancel: Poll) -> (String,
     (addr, rx)
 }
 
-/// Whether the file of a waiting export is still there after a cancel, with the app answering
-/// `after_cancel` from the cancel on.
-async fn file_survives_a_cancel(after_cancel: Poll) -> bool {
+/// Whether the file of a waiting export is still there after a cancel, with the app giving back
+/// `given_back` requests and then listing `after_cancel`.
+async fn file_survives_a_cancel(given_back: usize, after_cancel: Value) -> bool {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("out.mov");
-    let (addr, mut events) = app_to_cancel(path.clone(), after_cancel).await;
+    let (addr, mut events) = app_to_cancel(path.clone(), given_back, after_cancel).await;
     let mut c = bridged_client(&addr).await;
     let export = json!({"id": "file.exportMedia", "params": {"path": path, "wait": true}});
     c.send(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command_run","arguments":export}}).to_string()).await;
@@ -748,8 +768,15 @@ async fn file_survives_a_cancel(after_cancel: Poll) -> bool {
 /// writing it, and a finished one is complete.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_deletes_only_a_stopped_exports_file() {
-    let stopped = Ok(json!([{"id": 7, "finished": true, "result": {"error": "cancelled"}}]));
-    for (after_cancel, kept) in [(Err("busy"), true), (finished(), true), (stopped, false)] {
-        assert_eq!(file_survives_a_cancel(after_cancel.clone()).await, kept, "{after_cancel:?}");
+    for (after_cancel, kept) in [(json!([]), true), (finished().unwrap(), true), (stopped(), false)] {
+        assert_eq!(file_survives_a_cancel(0, after_cancel.clone()).await, kept, "{after_cancel}");
+    }
+}
+
+/// A cancel that the app gave back, as one whose window is not drawn does, is sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_the_app_gave_back_is_sent_again() {
+    for given_back in [1, 2, 3, 6] {
+        assert!(!file_survives_a_cancel(given_back, stopped()).await, "{given_back} requests given back");
     }
 }
