@@ -48,9 +48,9 @@ const MAX_STEP: f32 = 2.0;
 const FB_WEIGHT: f32 = 0.05;
 /// Flow disagreement (working pixels) at which a fetch counts half.
 const AGREE_PX: f32 = 1.0;
-/// Luma change (square-root luma) below which a pixel counts as unchanged between the frames;
-/// the motion-compensated result fades in over the next `STILL_LUMA`.
-const STILL_LUMA: f32 = 0.004;
+/// Change in square-root luma, premultiplied colour or alpha below which a pixel counts
+/// as unchanged. Motion compensation fades in over the next `STILL_DELTA`.
+const STILL_DELTA: f32 = 0.004;
 /// Hole-filling passes after splatting (remaining holes keep zero motion).
 const FILL_PASSES: usize = 64;
 
@@ -455,10 +455,11 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
             let i = (y * a.w + x) * 4;
             let (Some(pa), Some(pb)) = (a.px.get(i..i + 4), b.px.get(i..i + 4)) else { continue };
             let sum = wa + wb;
-            // a pixel that looks the same in both frames needs no motion compensation (static
-            // content, flat interiors): the cross-fade is right there and immune to flow errors
-            let changed = (luma([pa[0], pa[1], pa[2], 0.0]) - luma([pb[0], pb[1], pb[2], 0.0])).abs().max((pa[3] - pb[3]).abs());
-            let changed = if changed.is_finite() { ((changed - STILL_LUMA) / STILL_LUMA).clamp(0.0, 1.0) } else { 0.0 };
+            // Keep the luma test for shadow detail, but equal luma alone can hide a moving
+            // colour edge. Blending there leaves a ghost even when its neighbours track it (#5515).
+            let light = (luma([pa[0], pa[1], pa[2], 0.0]) - luma([pb[0], pb[1], pb[2], 0.0])).abs();
+            let delta = (0..4).fold(light, |d, k| d.max((pa[k] - pb[k]).abs()));
+            let changed = if delta.is_finite() { ((delta - STILL_DELTA) / STILL_DELTA).clamp(0.0, 1.0) } else { 0.0 };
             let conf = ka.max(kb) * changed;
             for k in 0..4 {
                 let warped = if sum > 1e-6 { (ca[k] * wa + cb[k] * wb) / sum } else { ca[k] * (1.0 - t) + cb[k] * t };
@@ -548,6 +549,33 @@ mod tests {
         assert!(flow.get(57, 48)[0] > 0.95, "the square's centre stays solid");
         let (e_flow, e_blend) = (interior_diff(&flow, &want, 4), interior_diff(&blend, &want, 4));
         assert!(e_flow * 4.0 < e_blend, "flow {e_flow} vs blend {e_blend}");
+    }
+
+    #[test]
+    fn slow_motion_keeps_a_moving_colour_edge_at_background_luma() {
+        // A white card with a red stripe crosses grey. Only the stripe and the background
+        // have equal luma. The surrounding edge still gives the stripe a motion vector.
+        let red = [0.1 / 0.2126, 0.0, 0.0, 1.0];
+        let card = |left: usize| {
+            let mut img = square(128, 96, left, 36, 24);
+            for x in left..left + 24 {
+                let i = (48 * img.w + x) * 4;
+                img.px[i..i + 4].copy_from_slice(&red);
+            }
+            img
+        };
+        let (a, b) = (card(40), card(50));
+        // At 20% speed a 10-pixel move advances two pixels per output frame.
+        for step in [2, 3] {
+            let t = step as f32 / 5.0;
+            let frame = interpolate(&a, &b, t);
+            let want = card(40 + 2 * step);
+            for x in [42, 47, 66, 71] {
+                let got = frame.get(x, 48)[0];
+                let expected = want.get(x, 48)[0];
+                assert!((got - expected).abs() < 0.08, "t={t}, x={x}: red {got}, want {expected}");
+            }
+        }
     }
 
     #[test]

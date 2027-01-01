@@ -390,6 +390,70 @@ fn timeline_place_and_new_sequence_from_clip_skip_undecodable_streams() {
     assert_eq!(streams, vec![false, true, false]);
 }
 
+/// Adds a second project item with the same media as `item`.
+fn duplicate_item(s: &mut Session, item: ItemId) -> ItemId {
+    let mut p = (*s.project).clone();
+    let kind = p.item(item).unwrap().kind.clone();
+    let second = p.add_item("iphone 2", filmcraft_project::Label::Iris, kind, None);
+    s.project = std::sync::Arc::new(p);
+    second
+}
+
+#[test]
+fn timeline_place_with_items_names_each_items_left_out_streams() {
+    let (mut s, _, first, _, _) = generator_with_streams(&[false, true]);
+    let second = duplicate_item(&mut s, first);
+    let r = s.execute("timeline.place", json!({"items": [first.0, second.0], "time": 0})).unwrap();
+    assert_eq!(r["placed"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(
+        r["skippedAudioStreams"],
+        json!([
+            {"item": first.0, "stream": 0, "codec": "Apple Positional Audio (apac)"},
+            {"item": second.0, "stream": 0, "codec": "Apple Positional Audio (apac)"}
+        ])
+    );
+    // nothing left out: no such key
+    let (mut s, _, item, _, _) = generator_with_streams(&[true]);
+    let r = s.execute("timeline.place", json!({"items": [item.0], "time": 0})).unwrap();
+    assert!(r.get("skippedAudioStreams").is_none(), "{r}");
+}
+
+#[test]
+fn source_insert_and_overwrite_list_the_left_out_streams() {
+    for command in ["source.insert", "source.overwrite"] {
+        let (mut s, _, item, _, _) = generator_with_streams(&[false, true]);
+        s.state.source_item = Some(item);
+        let r = s.execute(command, json!({})).unwrap();
+        assert_eq!(r["skippedAudioStreams"], json!([{"stream": 0, "codec": "Apple Positional Audio (apac)"}]), "{command}: {r}");
+    }
+}
+
+#[test]
+fn a_multicam_sequence_uses_the_first_stream_that_decodes() {
+    let (mut s, _, first, _, _) = generator_with_streams(&[false, true]);
+    let second = duplicate_item(&mut s, first);
+    let r = s.execute("clip.createMulticam", json!({"items": [first.0, second.0], "method": "in"})).unwrap();
+    let q = s.project.sequence(ItemId(r["sequence"].as_u64().unwrap())).unwrap();
+    let streams: Vec<usize> = q.audio_tracks.iter().flat_map(|t| &t.items).map(|c| c.audio_stream).collect();
+    assert_eq!(streams, vec![1, 1]);
+}
+
+#[test]
+fn merge_clips_uses_the_first_stream_that_decodes() {
+    let (mut s, _, video, _, _) = generator_with_streams(&[false, true]);
+    // an audio-only recording for the video to merge with
+    let recording = duplicate_item(&mut s, video);
+    let mut p = (*s.project).clone();
+    let media = p.item_mut(recording).unwrap().as_media_mut().unwrap();
+    media.info.video = None;
+    media.info.audio_streams.remove(0);
+    s.project = std::sync::Arc::new(p);
+    let r = s.execute("clip.mergeClips", json!({"items": [video.0, recording.0], "method": "in"})).unwrap();
+    let q = s.project.sequence(ItemId(r["item"].as_u64().unwrap_or_else(|| panic!("{r}")))).unwrap();
+    let streams: Vec<(ItemId, usize)> = q.audio_tracks.iter().flat_map(|t| &t.items).map(|c| (c.item, c.audio_stream)).collect();
+    assert_eq!(streams, vec![(video, 1), (recording, 0)]);
+}
+
 /// A QuickTime movie (audio only) with an Apple Positional Audio track first (a made-up `apac`
 /// sample entry: nothing decodes it) and a 16-bit PCM tone second, like an iPhone 17 Pro video.
 fn apac_first_mov(with_pcm: bool) -> Vec<u8> {
