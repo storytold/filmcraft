@@ -788,3 +788,42 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
     }
 }
+
+/// #4840: a Clip Mixer control let go after playback left its clip keys the clip's last frame,
+/// where the keyframe navigator stops, and replaces a key an older version left on the last tick.
+/// A release time inside the clip is kept, and a clip that holds no frame start still takes its key.
+#[test]
+fn clip_mixer_release_past_the_clip_keys_its_last_frame() {
+    for frameless in [false, true] {
+        let mut s = demo();
+        let (track, clip) = (a1(&s).id, a1(&s).items[0].id);
+        let rate = s.sequence_rate();
+        s.edit_sequence("Test", |q, _, _| {
+            let (_, c) = q.find_item_mut(clip).ok_or(EngineError::NoSequence)?;
+            if frameless {
+                (c.start, c.duration) = (rate.tick_of(10) + Tick(1), Tick(1000));
+            }
+            let (first, tail) = (c.source_time_at(c.start), c.source_time_at(c.end() - Tick(1)));
+            let p = c.effect_mut("volume").and_then(|e| e.param_mut("level")).ok_or(EngineError::NoSequence)?;
+            p.keyframes.clear();
+            p.put_keyframe(first, ParamValue::Float(0.0));
+            p.put_keyframe(tail, ParamValue::Float(0.0));
+            Ok(())
+        })
+        .unwrap();
+        let c = a1(&s).items[0].clone();
+        let last = if frameless { c.end() - Tick(1) } else { rate.snap(c.end() - Tick(1)) };
+        let keys = |s: &Session| -> Vec<Tick> {
+            let (_, c) = s.active_sequence().unwrap().find_item(clip).unwrap();
+            c.effect("volume").unwrap().param("level").unwrap().keyframes.iter().map(|k| k.time).collect()
+        };
+        let mut drag = |release: Tick| {
+            s.execute("clipMixer.touch", json!({"track": track.0, "lane": "volume", "value": -7.0, "time": c.start.0})).unwrap();
+            s.execute("clipMixer.release", json!({"track": track.0, "lane": "volume", "time": release.0})).unwrap();
+            keys(&s)
+        };
+        assert_eq!(drag(c.end() + rate.tick_of(5)), [c.source_time_at(c.start), c.source_time_at(last)], "frameless {frameless}");
+        let inside = c.start + Tick(c.duration.0 / 3);
+        assert!(drag(inside).contains(&c.source_time_at(inside)), "a time inside the clip is kept");
+    }
+}

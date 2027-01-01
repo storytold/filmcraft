@@ -578,3 +578,56 @@ fn perf_full_dialogue_chain_realtime_factor() {
     assert!(rms(&out[0]) > 0.0);
     println!("full Dialogue chain (9 effects), 60 s stereo 48 kHz: {el:.2} s → {:.1}× realtime", secs_len / el);
 }
+
+/// #4840: a setting changed with the playhead past the clip keys the clip's last frame, where the
+/// keyframe navigator stops, at any speed and direction, and replaces a key an older version left
+/// on the last tick. A clip that holds no frame start still takes its key.
+#[test]
+fn a_setting_changed_past_the_clip_keys_its_last_frame() {
+    for (speed, reverse, frameless) in [(1.0, false, false), (2.0, false, false), (1.0, true, false), (1.0, false, true)] {
+        let (mut s, c) = session_with(&[(tone(2.0, 440.0, 0.3), 0.0)]);
+        let c = c[0];
+        let rate = s.sequence_rate();
+        s.execute("essentialSound.setType", json!({"clips": [c.0], "type": "dialogue"})).unwrap();
+        s.execute("essentialSound.set", json!({"clips": [c.0], "values": {"repair.noise.on": true, "repair.noise.amount": 7.0}})).unwrap();
+        s.edit_sequence("Test", |q, _, _| {
+            let (_, it) = q.find_item_mut(c).ok_or(EngineError::NoSequence)?;
+            (it.speed, it.reverse) = (speed, reverse);
+            if frameless {
+                (it.start, it.duration) = (rate.tick_of(10) + Tick(1), Tick(1000));
+            }
+            let (first, tail) = (it.source_time_at(it.start), it.source_time_at(it.end() - Tick(1)));
+            let p = it.effect_mut("denoise").and_then(|e| e.param_mut("amount")).ok_or(EngineError::NoSequence)?;
+            p.put_keyframe(first, filmcraft_project::ParamValue::Float(70.0));
+            p.put_keyframe(tail, filmcraft_project::ParamValue::Float(70.0));
+            Ok(())
+        })
+        .unwrap();
+        let it = item(&s, c);
+        let last = if frameless { it.end() - Tick(1) } else { rate.snap(it.end() - Tick(1)) };
+        assert!(it.range().contains(last));
+        s.set_playhead(it.end() + rate.tick_of(5));
+        s.execute("essentialSound.set", json!({"clips": [c.0], "key": "repair.noise.amount", "value": 3.0})).unwrap();
+        let p = item(&s, c).effect("denoise").unwrap().param("amount").unwrap().clone();
+        let mut want = vec![it.source_time_at(it.start), it.source_time_at(last)];
+        want.sort();
+        let case = format!("speed {speed}, reverse {reverse}, frameless {frameless}");
+        assert_eq!(p.keyframes.iter().map(|k| k.time).collect::<Vec<_>>(), want, "{case}");
+        assert_eq!(p.f64_at(it.source_time_at(last)), 30.0, "{case}");
+    }
+}
+
+/// #4840: past the clip, `essentialSound.inspect` reports the volume of the clip's last frame.
+#[test]
+fn inspect_past_the_clip_reports_its_last_frame() {
+    let (mut s, c) = session_with(&[(tone(2.0, 440.0, 0.3), 0.0)]);
+    let c = c[0];
+    let it = item(&s, c);
+    let last = s.sequence_rate().snap(it.end() - Tick(1));
+    for (t, db) in [(last, -3.0), (it.end() - Tick(1), -12.0)] {
+        s.execute("clipMixer.set", json!({"clip": c.0, "value": db, "keyframe": true, "time": t.0})).unwrap();
+    }
+    s.set_playhead(it.end());
+    let v = s.execute("essentialSound.inspect", json!({"clips": [c.0]})).unwrap();
+    assert_eq!(v["clips"][0]["volumeDb"], -3.0);
+}

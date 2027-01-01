@@ -24,7 +24,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
 
 use crate::autosave::UserSoundPreset;
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, with_links};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, move_tail_key_to, on_last_frame, str_p, with_links};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -49,6 +49,7 @@ fn audio_clips(s: &Session, sel: &[ClipId]) -> Vec<ClipId> {
     seq.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| all.contains(&i.id)).map(|i| i.id).collect()
 }
 
+/// Media time of an explicit timeline time `t`, held inside the clip.
 fn mt_of(it: &TrackItem, t: Tick) -> Tick {
     it.source_time_at(t.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
 }
@@ -68,6 +69,7 @@ fn update(
     }
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let ph = s.playhead();
+    let rate = s.sequence_rate();
     let body = |p: &mut Project, _: &mut crate::EditorState| -> Result<usize> {
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut n = 0;
@@ -77,8 +79,14 @@ fn update(
             f(it, &mut next).map_err(|e| bad(cmd, e))?;
             if next != old {
                 it.essential = next;
-                let mt = mt_of(it, ph);
-                es::apply(it, old.as_ref(), mt);
+                // on the clip's last frame at latest, where the keyframe navigator can stop
+                let t = it.playhead_edit_time(ph, rate);
+                let mt = it.source_time_at(t);
+                let tail = on_last_frame(it, None, t, rate).then(|| it.source_time_at(it.end() - Tick(1)));
+                es::apply(it, old.as_ref(), |p, v| {
+                    move_tail_key_to(p, mt, tail);
+                    p.set_at(mt, v);
+                });
                 n += 1;
             }
         }
@@ -110,8 +118,8 @@ fn type_p(p: &Value, cmd: &str) -> Result<Option<AudioType>> {
 }
 
 fn clip_json(s: &Session, it: &TrackItem, track: &str) -> Value {
-    let t = s.playhead();
-    let level = it.effect("volume").map(|e| e.f64_at("level", mt_of(it, t))).unwrap_or(0.0);
+    let mt = it.source_time_at(it.playhead_edit_time(s.playhead(), s.sequence_rate()));
+    let level = it.effect("volume").map(|e| e.f64_at("level", mt)).unwrap_or(0.0);
     json!({
         "clip": it.id.0,
         "name": it.name,

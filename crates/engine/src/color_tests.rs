@@ -566,3 +566,35 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
     assert!(s.execute("lumetri.exportCube", json!({"path": other})).is_err());
     assert!(files.read_file(other).is_err());
 }
+
+/// #4840: with the playhead past the clip, Export LUT and Apply Match work from the grade and the
+/// picture of the clip's last frame, as with the playhead on that frame.
+#[test]
+fn export_cube_and_apply_match_past_the_clip_use_its_last_frame() {
+    use filmcraft_time::Tick;
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let end = q.find_item(clip).unwrap().1.end();
+    let other = q.video_tracks[0].items.iter().rfind(|i| i.id != clip).unwrap();
+    let reference = other.start + Tick(other.duration.0 / 2);
+    let last = s.sequence_rate().snap(end - Tick(1));
+    for (t, exposure) in [(last, 0.0), (end - Tick(1), 2.0)] {
+        s.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "lumetri", "param": "exposure", "time": t.0})).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": "lumetri", "param": "exposure", "value": exposure, "time": t.0})).unwrap();
+    }
+    let path = tmp("past-the-clip.cube");
+    let mut at = |playhead: Tick| {
+        s.set_playhead(playhead);
+        s.execute("lumetri.exportCube", json!({"clip": clip.0, "path": path, "size": 9})).unwrap();
+        let cube = std::fs::read_to_string(&path).unwrap();
+        let matched = s.execute("lumetri.applyMatch", json!({"clip": clip.0, "referenceTime": reference.0})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        (cube, matched)
+    };
+    let (on_last, past) = (at(last), at(end));
+    assert!(on_last.0 == past.0, "the same LUT");
+    assert_eq!(on_last.1, past.1, "the same match");
+    std::fs::remove_file(&path).ok();
+}

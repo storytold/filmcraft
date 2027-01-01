@@ -21,7 +21,6 @@ use serde_json::Value;
 use crate::effect::{EffectInstance, find_effect};
 use crate::keyframe::ParamValue;
 use crate::{Param, TrackItem};
-use filmcraft_time::Tick;
 
 /// Clip audio type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -520,9 +519,9 @@ fn rank(id: &str) -> usize {
 
 /// Reconcile `item`'s essential effects, clip gain, Volume and Panner with `item.essential`,
 /// given the settings before the change (`old`; `None` = nothing was applied yet). Parameters
-/// whose derived value did not change are left alone; changed ones are written at media time `mt`
-/// (as a keyframe when the parameter is animated).
-pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, mt: Tick) {
+/// whose derived value did not change are left alone; changed ones are written by `set`, which
+/// knows the time (a keyframe when the parameter is animated).
+pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, set: impl Fn(&mut Param, ParamValue)) {
     let new = item.essential.clone();
     let want = new.as_ref().map(EssentialSound::effects).unwrap_or_default();
     let had = old.map(EssentialSound::effects).unwrap_or_default();
@@ -537,7 +536,7 @@ pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, mt: Tick) {
                 for (pid, p) in &w.params {
                     let changed = prev.and_then(|h| h.params.get(pid)).is_none_or(|hp| hp.value != p.value);
                     if changed && let Some(dst) = e.params.get_mut(pid) {
-                        dst.set_at(mt, p.value.clone());
+                        set(dst, p.value.clone());
                     }
                 }
             }
@@ -569,7 +568,7 @@ pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, mt: Tick) {
     if p_new != p_old
         && let Some(p) = item.effect_mut("panner").and_then(|e| e.param_mut("balance"))
     {
-        p.set_at(mt, ParamValue::Float(p_new.unwrap_or(0.0)));
+        set(p, ParamValue::Float(p_new.unwrap_or(0.0)));
     }
 }
 
@@ -764,6 +763,7 @@ pub fn with_preset(current: Option<&EssentialSound>, preset: &Preset) -> Essenti
 mod tests {
     use super::*;
     use crate::effect::intrinsic_audio;
+    use filmcraft_time::Tick;
     use serde_json::json;
 
     fn clip() -> TrackItem {
@@ -823,6 +823,10 @@ mod tests {
         assert!(s.set("ducking.against", &json!(["speech"])).is_err());
     }
 
+    fn set(p: &mut Param, v: ParamValue) {
+        p.set_at(Tick::ZERO, v);
+    }
+
     #[test]
     fn apply_inserts_updates_and_removes_effects_in_order() {
         let mut it = clip();
@@ -832,7 +836,7 @@ mod tests {
         s.creative.reverb = Slot::at(5.0);
         s.repair.rumble = Slot::at(5.0);
         it.essential = Some(s.clone());
-        apply(&mut it, None, Tick::ZERO);
+        apply(&mut it, None, set);
         assert_eq!(ids(&it), ["volume", "channel_volume", "panner", "highpass", "deesser", "studio_reverb", "delay"]);
         // keyframe a parameter by hand, then change an unrelated slider: keyframes survive
         let k = it.effects.iter_mut().find(|e| e.effect == "deesser").unwrap();
@@ -841,7 +845,7 @@ mod tests {
         s.repair.rumble.amount = 10.0;
         s.repair.noise = Slot::at(2.0);
         it.essential = Some(s.clone());
-        apply(&mut it, Some(&old), Tick::ZERO);
+        apply(&mut it, Some(&old), set);
         assert_eq!(ids(&it), ["volume", "channel_volume", "panner", "highpass", "denoise", "deesser", "studio_reverb", "delay"]);
         assert_eq!(it.effect("highpass").unwrap().f64_at("cutoff", Tick::ZERO), 150.0);
         assert!(it.effect("deesser").unwrap().param("reduction").unwrap().is_animated());
@@ -850,13 +854,13 @@ mod tests {
         s.repair.enabled = false;
         s.creative.reverb.on = false;
         it.essential = Some(s.clone());
-        apply(&mut it, Some(&old), Tick::ZERO);
+        apply(&mut it, Some(&old), set);
         assert!(!it.effect("highpass").unwrap().enabled);
         assert!(it.effect("studio_reverb").is_none());
         // clearing removes every essential effect but keeps the user's
         let old = s.clone();
         it.essential = None;
-        apply(&mut it, Some(&old), Tick::ZERO);
+        apply(&mut it, Some(&old), set);
         assert_eq!(ids(&it), ["volume", "channel_volume", "panner", "delay"]);
     }
 
@@ -869,13 +873,13 @@ mod tests {
         s.volume = ClipVolume { on: true, level_db: -3.0 };
         s.pan = Pan { enabled: true, value: 40.0 };
         it.essential = Some(s.clone());
-        apply(&mut it, None, Tick::ZERO);
+        apply(&mut it, None, set);
         assert_eq!(it.gain_db, -3.0);
         assert_eq!(it.effect("volume").unwrap().f64_at("level", Tick::ZERO), -3.0);
         assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), 40.0);
         let old = s.clone();
         it.essential = None;
-        apply(&mut it, Some(&old), Tick::ZERO);
+        apply(&mut it, Some(&old), set);
         assert_eq!(it.gain_db, 2.0);
         assert_eq!(it.effect("volume").unwrap().f64_at("level", Tick::ZERO), 0.0);
         assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), 0.0);

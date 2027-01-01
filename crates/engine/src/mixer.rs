@@ -41,7 +41,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, move_tail_key_to, on_last_frame, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 use filmcraft_project::mixer::{LANE_PAN51_X, LANE_PAN51_Y, PAN51_LANES};
 use filmcraft_render::audio::{CLIP_LANE_PAN, CLIP_LANE_VOLUME};
@@ -510,13 +510,15 @@ pub fn set_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Ti
 
 /// [`set_clip_value`] on a given clip (the one a released control was grabbed on) rather than the
 /// one under `t`. That clip may be gone by now, or playback may have left it: then its value is
-/// still the one the user set, and a keyframe goes at the nearest point inside it. In Off mode the
-/// parameter's static value is set even when it is animated, as a strip lane's is.
+/// still the one the user set, and a keyframe goes on the nearest frame inside it. A time inside
+/// the clip is kept as it is. In Off mode the parameter's static value is set even when it is
+/// animated, as a strip lane's is.
 fn commit_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tick, clip: Option<ClipId>) -> Result<()> {
     let (eff, par) = clip_target(lane);
     let v = clamp_lane(lane, v);
     let reads = clip_mode(s, track).reads();
     s.edit_sequence("Audio Clip Mixer", move |q, _, _| {
+        let rate = q.settings.frame_rate;
         let tr = q.mix_track_mut(track).ok_or_else(|| EngineError::Other("no such track".into()))?;
         let idx = match clip {
             Some(id) => tr.items.iter().position(|c| c.id == id),
@@ -526,9 +528,16 @@ fn commit_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tic
             return if clip.is_some() { Ok(()) } else { Err(EngineError::Other("no clip under the playhead".into())) };
         };
         let c = &mut tr.items[idx];
-        let mt = c.source_time_at(t.clamp(c.start, (c.end() - Tick(1)).max(c.start)));
+        let (t, tail) = if c.range().contains(t) {
+            (t, None)
+        } else {
+            let t = c.playhead_edit_time(t, rate);
+            (t, on_last_frame(c, None, t, rate).then(|| c.source_time_at(c.end() - Tick(1))))
+        };
+        let mt = c.source_time_at(t);
         let p = c.effect_mut(eff).and_then(|e| e.param_mut(par)).ok_or_else(|| EngineError::Other(format!("the clip has no {eff} effect")))?;
         if p.is_animated() && reads {
+            move_tail_key_to(p, mt, tail);
             p.put_keyframe(mt, ParamValue::Float(v));
         } else {
             p.value = ParamValue::Float(v);
