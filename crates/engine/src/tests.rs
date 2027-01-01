@@ -24,6 +24,23 @@ fn clip_ids(s: &Session, track: usize) -> Vec<u64> {
 }
 
 #[test]
+fn dry_run_accepts_legacy_copies_with_the_same_clip_marker_ids() {
+    let mut s = demo_unlocked();
+    s.execute("markers.add", json!({"name":"legacy"})).unwrap();
+    let id = s.state.active_sequence.unwrap();
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let q = project.sequence_mut(id).unwrap();
+    let marker = q.markers.pop().unwrap();
+    q.video_tracks[0].items[0].markers.push(marker);
+    let mut copy = project.item(id).unwrap().clone();
+    copy.id = filmcraft_project::ItemId(u64::MAX);
+    project.items.insert(copy.id, copy);
+    let report = s.execute("command.previewBatch", json!({"steps":[{"id":"markers.add"}]})).unwrap();
+    assert_eq!(report["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(report["changes"][0]["sequence"], id.0);
+}
+
+#[test]
 fn dry_run_reports_a_ripple_but_preserves_live_state_and_redo() {
     let mut s = demo_unlocked();
     let clips = v1(&s);

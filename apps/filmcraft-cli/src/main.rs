@@ -508,6 +508,10 @@ fn save_target(a: &Args) -> Option<String> {
 }
 
 async fn cli_run(a: &Args) {
+    // A misspelled --dry-run must never execute the script in the open app.
+    if let Some(opt) = a.unknown_opt(&["--project", "--demo", "--bridge", "--data-dir", "--save", "--save-as", "--dry-run", "--keep-going", "--compact"]) {
+        usage(format!("run: unknown option {opt}"));
+    }
     let script = a.pos(1).unwrap_or_else(|| usage("run <script.jsonl | ->"));
     let text = if script == "-" {
         std::io::read_to_string(std::io::stdin()).unwrap_or_else(|e| fail(e))
@@ -522,9 +526,15 @@ async fn cli_run(a: &Args) {
         steps.push((n + 1, id, v.get_mut("params").map(Value::take).unwrap_or(json!({}))));
     }
     if a.flag("--dry-run") {
-        let steps: Vec<_> = steps.into_iter().map(|(_, id, params)| json!({"id":id, "params":params})).collect();
-        let params = json!({"steps":steps, "stopOnError":!a.flag("--keep-going")});
-        let report = Backend::open(a).exec("command.previewBatch", params).await.unwrap_or_else(|e| fail(e));
+        let commands: Vec<_> = steps.iter_mut().map(|(_, id, params)| json!({"id":id, "params":params.take()})).collect();
+        let params = json!({"steps":commands, "stopOnError":!a.flag("--keep-going")});
+        let mut report = Backend::open(a).exec("command.previewBatch", params).await.unwrap_or_else(|e| fail(e));
+        let Some(results) = report.get_mut("results").and_then(Value::as_array_mut) else { fail("invalid preview results") };
+        for (result, (line, id, _)) in results.iter_mut().zip(steps) {
+            let Some(row) = result.as_object_mut() else { fail("invalid preview result") };
+            row.insert("line".into(), json!(line));
+            row.insert("id".into(), Value::String(id));
+        }
         outln!("{report}");
         if report["failed"] != 0 {
             std::process::exit(1);

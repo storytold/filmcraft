@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Services, Session};
 
-const MAX_STEPS: usize = 128;
+/// Maximum batch size, also used when dispatching a preview in the live app.
+pub const MAX_STEPS: usize = 128;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_CHANGES: usize = 10_000;
 
@@ -100,7 +101,9 @@ pub(crate) fn preview(s: &mut Session, p: &Value) -> Result<Value> {
 
 // Key by owner and identity, never by track or position. A cross-track move
 // is one changed clip. A clip marker and a sequence marker have different owners.
-type Key = (&'static str, u64, &'static str, u64);
+// Old duplicated sequences can share clip and marker IDs. A clip marker needs the
+// containing sequence as well as its immediate owner to distinguish those copies.
+type Key = (&'static str, u64, &'static str, u64, Option<u64>);
 
 #[derive(PartialEq)]
 enum Entry<'a> {
@@ -135,28 +138,28 @@ fn entries(project: &Project) -> Result<BTreeMap<Key, Entry<'_>>> {
     for item in project.items.values() {
         if let Some(media) = item.as_media() {
             for m in &media.markers {
-                add(("item", item.id.0, "marker", m.id.0), Entry::Marker(m))?;
+                add(("item", item.id.0, "marker", m.id.0, None), Entry::Marker(m))?;
             }
         }
         let Some(q) = item.as_sequence() else { continue };
         let seq = item.id.0;
         for m in &q.markers {
-            add(("sequence", seq, "marker", m.id.0), Entry::Marker(m))?;
+            add(("sequence", seq, "marker", m.id.0, None), Entry::Marker(m))?;
         }
         for t in q.all_tracks() {
             for c in &t.items {
-                add(("sequence", seq, "clip", c.id.0), Entry::Clip(t.id.0, c))?;
+                add(("sequence", seq, "clip", c.id.0, None), Entry::Clip(t.id.0, c))?;
                 for m in &c.markers {
-                    add(("ownerClip", c.id.0, "marker", m.id.0), Entry::Marker(m))?;
+                    add(("ownerClip", c.id.0, "marker", m.id.0, Some(seq)), Entry::Marker(m))?;
                 }
             }
             for tr in &t.transitions {
-                add(("sequence", seq, "transition", tr.id.0), Entry::Transition(t.id.0, tr))?;
+                add(("sequence", seq, "transition", tr.id.0, None), Entry::Transition(t.id.0, tr))?;
             }
         }
         for t in &q.caption_tracks {
             for c in &t.captions {
-                add(("sequence", seq, "caption", c.id.0), Entry::Caption(t.id.0, c))?;
+                add(("sequence", seq, "caption", c.id.0, None), Entry::Caption(t.id.0, c))?;
             }
         }
     }
@@ -165,11 +168,15 @@ fn entries(project: &Project) -> Result<BTreeMap<Key, Entry<'_>>> {
 
 fn changes(before: BTreeMap<Key, Entry<'_>>, mut after: BTreeMap<Key, Entry<'_>>) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
-    let mut push = |(owner, parent, kind, id): Key, change: &str, old: Option<&Entry<'_>>, new: Option<&Entry<'_>>| {
+    let mut push = |(owner, parent, kind, id, sequence): Key, change: &str, old: Option<&Entry<'_>>, new: Option<&Entry<'_>>| {
         if rows.len() >= MAX_CHANGES {
             return Err(invalid(format!("preview exceeds {MAX_CHANGES} changes, try fewer edits")));
         }
-        rows.push(json!({(owner):parent, (kind):id, "change":change, "before":old.map(Entry::span), "after":new.map(Entry::span)}));
+        let mut row = json!({(owner):parent, (kind):id, "change":change, "before":old.map(Entry::span), "after":new.map(Entry::span)});
+        if let Some(seq) = sequence {
+            row["sequence"] = json!(seq);
+        }
+        rows.push(row);
         Ok(())
     };
     for (key, old) in before {

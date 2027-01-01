@@ -391,7 +391,8 @@ Notes:
 Set `dry_run: true` on `command_batch` or run `filmcraft-cli --project cut.fcproj run edits.jsonl --dry-run`.
 The client sends one `command.previewBatch` request, including over a bridge. The engine
 checks the whole list first, then runs it against an isolated copy of the current state.
-The CLI prints one report and refuses `--save` and `--save-as`. Use `stop_on_error: false`
+The CLI prints one report with the command ID and script line for each attempted step. It rejects unknown options and refuses `--save` and `--save-as` in a preview.
+In the live app, marker steps follow monitor focus. When Script has focus, pass explicit `clips` for `edit.clear` to preview a timeline deletion. Use `stop_on_error: false`
 or `--keep-going` to continue after an edit fails.
 
 ```json

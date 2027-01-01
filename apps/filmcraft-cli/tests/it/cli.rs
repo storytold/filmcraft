@@ -577,8 +577,12 @@ fn dry_run_returns_one_report_and_rejects_writes() {
         child.stdin.take().unwrap().write_all(script).unwrap();
         child.wait_with_output().unwrap()
     };
-    let report = json_out(&run(&[], b"{\"id\":\"markers.add\"}\n{\"id\":\"playhead.set\",\"params\":{\"frame\":1}}\n"));
+    let typo = crate::filmcraft_command().args(["--demo", "run", "-", "--dryrun"]).output().unwrap();
+    assert_eq!(typo.status.code(), Some(2));
+    let report = json_out(&run(&[], b"# begin\n{\"id\":\"markers.add\"}\n{\"id\":\"playhead.set\",\"params\":{\"frame\":1}}\n"));
     assert_eq!(report["completed"], 2);
+    assert_eq!(report["results"][0]["line"], 2);
+    assert_eq!(report["results"][1]["id"], "playhead.set");
     assert_eq!(report["rolledBack"], true);
     assert_eq!(report["changes"][0]["change"], "added");
     assert_eq!(run(&["--save"], b"").status.code(), Some(2));

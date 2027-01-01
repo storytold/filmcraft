@@ -93,6 +93,7 @@ use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use batch_preview::MAX_STEPS as MAX_PREVIEW_STEPS;
 pub use commands::{CommandSpec, command_specs, find as find_command};
 pub use filmcraft_export as export;
 pub use filmcraft_project as project;
