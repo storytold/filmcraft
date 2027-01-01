@@ -1013,3 +1013,106 @@ fn shape_layer_animation_builder_edits_curve_keyframes() {
         other => panic!("expected curve at midpoint, got {other:?}"),
     }
 }
+
+/// The animation builder edits a layer mask path (closed shape and vertex points with optional
+/// tangents), saves it as a custom preset, reloads it and applies it to the layer's mask.
+#[test]
+fn animation_builder_edits_mask_path_keys() {
+    use filmcraft_ui_egui::panels::graphics_templates::AnimationBuilderValue;
+    let mut d = Driver::demo("mask-path-builder");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit", "browser": {"filter": ""}}}));
+    d.exec("playhead.set", json!({"seconds": 300}));
+    let clip = d.exec("graphics.newText", json!({"text": "Masked Title", "position": [500, 500]}))["clip"].as_u64().unwrap();
+    d.exec("masks.add", json!({"clip": clip, "effect": "graphic_text", "shape": "rectangle", "center": [200, 200], "size": [100, 80]}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    let path = |x: f64| {
+        json!({"closed": true, "vertices": [
+            {"p": [x, 100.0], "in": [-10.0, 0.0], "out": [10.0, 0.0]},
+            {"p": [x + 200.0, 100.0]},
+            {"p": [x + 100.0, 300.0]}
+        ]})
+    };
+    d.ok(
+        "ui.set",
+        json!({"gfxTemplates": {
+            "animation_preset_name": "Mask Slide",
+            "animation_builder_parameter": "mask.0.path",
+            "animation_builder_easing": "linear",
+            "animation_builder_placement": "start",
+            "animation_builder_keys": [
+                {"time": 0.0, "value": {"kind": "path", "closed": true, "vertices": path(0.0)["vertices"]}},
+                {"time": 0.5, "value": {"kind": "path", "closed": true, "vertices": path(100.0)["vertices"]}}
+            ],
+            "animation_builder_tracks": []
+        }}),
+    );
+    d.frames(4);
+    for id in [
+        "graphics.animation.builder.keyValue.0.closed",
+        "graphics.animation.builder.keyValue.0.vertex.0.x",
+        "graphics.animation.builder.keyValue.0.vertex.0.y",
+        "graphics.animation.builder.keyValue.1.vertex.2.x",
+        "graphics.animation.builder.keyValue.0.addVertex",
+        "graphics.animation.builder.keyValue.0.vertex.0.remove",
+        "graphics.animation.builder.keyCurve.1",
+    ] {
+        assert!(d.has(id), "{id} is shown for mask path keys");
+    }
+    let vertices = |d: &mut Driver| match &d.app().ui.gfx_templates.animation_builder_keys[0].value {
+        AnimationBuilderValue::Path { vertices, .. } => vertices.len(),
+        other => panic!("expected path value, got {other:?}"),
+    };
+    d.click("graphics.animation.builder.keyValue.0.addVertex");
+    assert_eq!(vertices(&mut d), 4, "Add Vertex adds a point");
+    d.click("graphics.animation.builder.keyValue.0.vertex.3.remove");
+    assert_eq!(vertices(&mut d), 3, "Remove vertex removes it");
+    d.click("graphics.animation.builder.keyValue.0.closed");
+    match &d.app().ui.gfx_templates.animation_builder_keys[0].value {
+        AnimationBuilderValue::Path { closed, .. } => assert!(!closed, "Closed toggles the path"),
+        other => panic!("expected path value, got {other:?}"),
+    }
+    d.click("graphics.animation.builder.keyValue.0.closed");
+    d.click("graphics.animation.builder.addTrack");
+    d.click("graphics.animation.builder.savePreset");
+    d.frames(4);
+    let list = d.exec("graphics.animation.list", json!({}));
+    let custom = list.as_array().unwrap().iter().find(|preset| preset["name"] == "Mask Slide").expect("mask preset listed").clone();
+    assert_eq!(custom["parameters"], json!(["mask.0.path"]));
+    assert_eq!(custom["textOnly"], json!(false));
+    assert_eq!(custom["tracks"][0]["keys"][1]["value"], path(100.0));
+    d.click("graphics.animation.builder.loadPreset");
+    d.frames(4);
+    {
+        let builder = &d.app().ui.gfx_templates;
+        assert_eq!(builder.animation_builder_tracks.len(), 1);
+        assert_eq!(builder.animation_builder_tracks[0].parameter, "mask.0.path");
+        match &builder.animation_builder_tracks[0].keys[0].value {
+            AnimationBuilderValue::Path { closed, vertices } => {
+                assert!(*closed);
+                assert_eq!(vertices.len(), 3);
+                assert_eq!(vertices[0].t_in, Some([-10.0, 0.0]));
+                assert_eq!(vertices[0].t_out, Some([10.0, 0.0]));
+            }
+            other => panic!("loaded path key, got {other:?}"),
+        }
+    }
+    d.click("graphics.animation.apply");
+    d.frames(4);
+    let it = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let indices = filmcraft_project::graphic::layer_indices(&it.effects);
+    let mask = it.effects[indices[0]].masks[0].clone();
+    assert_eq!(mask.path.keyframes.len(), 2);
+    assert!(mask.path.keyframes.iter().all(|key| key.interp == filmcraft_project::Interpolation::Linear));
+    let span = mask.path.keyframes[1].time - mask.path.keyframes[0].time;
+    match mask.path.value_at(mask.path.keyframes[0].time + filmcraft_time::Tick(span.0 / 2)) {
+        filmcraft_project::ParamValue::Path(shape) => {
+            assert_eq!(shape.len(), 3);
+            assert!((shape.vertices[0].p.x - 50.0).abs() < 1e-3 && (shape.vertices[0].p.y - 100.0).abs() < 1e-3, "{shape:?}");
+            assert!((shape.vertices[2].p.x - 150.0).abs() < 1e-3, "{shape:?}");
+        }
+        other => panic!("expected path at midpoint, got {other:?}"),
+    }
+}

@@ -4095,3 +4095,7 @@
 	Preview {percent}%	Vista previa {percent}%
 	Layer Animation	Animación de capa
 	Add Point	Añadir punto
+	Mask {index} Path	Trazado de la máscara {index}
+	Mask Path	Trazado de la máscara
+	Closed	Cerrado
+	Add Vertex	Añadir vértice

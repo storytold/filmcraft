@@ -37,6 +37,10 @@ Point text's origin is its alignment point on the first baseline (the click poin
 tool); paragraph text's origin is the top-left corner of its box; a shape's origin is its centre.
 Colours are `#rrggbb` (sRGB).
 
+Text and shape layers also take masks on their layer effect (`masks.*`, Effect Controls mask
+rows); each layer's masks clip its raster in graphic canvas pixels and animate through the mask
+Path keyframes (`mask.<n>.path` in animation presets).
+
 Selecting characters with the Type tool makes Fill colour and both Stroke rows apply only to
 those characters. Stroke enablement, colour, width and Outer/Center/Inner placement can each
 be overridden independently. Controls show the first selected character's override, inheriting
@@ -425,7 +429,8 @@ like the built-in it is based on and parameters can override duration, delay, di
 for one apply. A **keyframe** preset carries free tracks: `tracks` is a list of up to 16 tracks
 `{parameter, easing?, keys: [{time, value, easing?}]}` with 2–64 keys per track. `time` is in seconds from
 the start of the preset (within its duration); `value` is a number for scalar/angle parameters, `[x, y]`
-for points (`position`, `anchor`, shape `size`), `[[x, y], …]` for a curve (3–64 points: shape `points`),
+for points (`position`, `anchor`, shape `size`), `[[x, y], …]` for a curve (3–64 points: shape `points`), `{closed, vertices: [{p: [x, y], in?: [x, y], out?: [x, y]}, …]}` for a mask
+path (2–128 vertices when open, 3–128 when closed, in clip pixels; `in`/`out` are optional Bézier tangents),
 `[r, g, b, a]` in 0–1 for colours, a string for
 Source Text (`text`) or a choice option name (`glyph_anim`, `fill_kind`, `align`, shape `shape`, …,
 matched case-insensitively and stored in canonical form) or `true`/`false` for boolean parameters
@@ -434,7 +439,8 @@ allowed range; Source Text strings are limited to 10,000 characters. Parameter i
 animatable text or shape layer parameters (`text`, `opacity`, `scale`, `rotation`, `position`,
 `anchor`, `blur`, `reveal`, `shadow_*`, `gradient_*`, `tracking`, `glyph_anim`, `glyph_progress`,
 `underline`, `fill_kind`, `size`, `points`, …; text `size` is the font size, shape `size` is a point, shape
-`points` are the Path vertices). Curve values interpolate point by point when both keys have the same
+`points` are the Path vertices; `mask.<n>.path` addresses mask `n` (0-based) of the target layer
+effect and is refused with the mask named when that layer has no such mask). Curve values interpolate point by point when both keys have the same
 number of points (morphing shape Path Points); keys with different point counts hold the earlier curve.
 Each track has an optional `easing` (`linear`, `easeIn`, `easeOut`,
 `easeInOut`) applied to its keys; a preset-level `easing` is the fallback, and an explicit
@@ -465,7 +471,10 @@ under Text Animation builds keyframe presets: choose a parameter, its track curv
 (time, value and optional curve fields for the parameter's type; Source Text uses a text field,
 boolean parameters an On/Off select and choice parameters an option select, all hold-only with no
 curve field; curve parameters such as shape **Path Points** show one X/Y pair per control point
-with **Remove** (disabled below 3 points) and **Add Point** (up to 64 points) buttons), add the track, repeat for
+with **Remove** (disabled below 3 points) and **Add Point** (up to 64 points) buttons; mask path
+parameters (`mask.<n>.path`, labelled **Mask n Path**) show a **Closed** checkbox, one X/Y pair
+per vertex with **Remove** and **Add Vertex** buttons (tangents loaded from a preset are kept when
+editing points, but the builder does not edit tangent handles)), add the track, repeat for
 further tracks (each stored track has **Edit Track** and **Remove** buttons), type a preset name
 above and click **Save Keyframe Preset**. Preset names are 1–100 characters, at most
 100 presets are stored, persisted in `text-animation-presets.json` (format
@@ -477,7 +486,7 @@ Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset|dur
 keyframe builder: `graphics.section.TextAnimationBuilder`,
 `graphics.animation.builder.parameter|easing|placement|duration|addKey|addTrack|editTrack.<i>|removeTrack.<i>|keyTime.<i>|keyValue.<i>[.x|.y|.r|.g|.b|.a]|keyCurve.<i>|removeKey.<i>|loadPreset|savePreset`;
 curve keys add `graphics.animation.builder.keyValue.<i>.point.<j>.x|.y`, `.point.<j>.remove` and
-`.addPoint`.
+`.addPoint`; mask path keys add `.closed`, `.vertex.<j>.x|.y|.remove` and `.addVertex`.
 `keyValue.<i>` is a text field for Source Text, an On/Off select for boolean parameters and an
 option select for choice parameters. The custom UI state is
 `gfx_templates.animation_preset|animation_duration|animation_delay|animation_direction|animation_easing|animation_preset_name|animation_builder_parameter|animation_builder_easing|animation_builder_placement|animation_builder_duration|animation_builder_keys|animation_builder_tracks`.
@@ -504,6 +513,7 @@ Properties, but there is no preset-delete control or template-wide preset editor
 placements yet (edit the `.fcgt` file or re-export to change the template itself). Text animation
 presets apply keyframes on the layer parameters (per-glyph presets animate Glyph Progress); there
 is no separate animation track, the keyframe builder animates existing layer parameters (shape
-Path Points and their curve lists are supported, but arbitrary mask paths and Source Text text
-keys are still hold-only), and per-glyph opacity or colour animation beyond Source Text and
-character styles is not implemented yet.
+Path Points and layer mask paths are supported; clip-effect masks such as clip Opacity masks are
+not addressed by the builder, mask tangent handles are preserved but not edited in the builder,
+and Source Text text keys remain hold-only), and per-glyph opacity or colour animation beyond
+Source Text and character styles is not implemented yet.

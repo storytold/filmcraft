@@ -61,6 +61,18 @@ pub enum AnimationBuilderValue {
     Bool { value: bool },
     Choice { value: String },
     Curve { points: Vec<[f64; 2]> },
+    Path { closed: bool, vertices: Vec<AnimationBuilderVertex> },
+}
+
+/// One vertex of a mask path keyframe in the Text Animation keyframe builder: position and optional
+/// incoming/outgoing Bézier tangents (absent = corner), in clip pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationBuilderVertex {
+    pub p: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "in")]
+    pub t_in: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "out")]
+    pub t_out: Option<[f64; 2]>,
 }
 
 /// One keyframe row of the Text Animation keyframe builder.

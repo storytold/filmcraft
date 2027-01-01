@@ -598,3 +598,24 @@ fn style_runs_that_own_no_glyph_cost_no_colour_group() {
     assert!(t.elapsed() < std::time::Duration::from_secs(15), "{:?}", t.elapsed());
     assert!(ink_box(&img).is_some(), "the letter is still drawn");
 }
+
+/// Masks on a graphic layer clip that layer's raster in graphic canvas pixels, and an animated
+/// mask path changes the visible part over time.
+#[test]
+fn layer_masks_clip_the_raster_and_follow_animated_paths() {
+    use filmcraft_project::{Mask, MaskPath};
+    let mut shape = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(80.0, 80.0), vec![]);
+    let mut mask = Mask::new("Mask (1)", MaskPath::rect(40.0, 40.0, 100.0, 160.0));
+    mask.feather.value = ParamValue::Float(0.0);
+    mask.path.put_keyframe(Tick::ZERO, ParamValue::Path(MaskPath::rect(40.0, 40.0, 100.0, 160.0)));
+    mask.path.put_keyframe(Tick(100), ParamValue::Path(MaskPath::rect(100.0, 40.0, 160.0, 160.0)));
+    shape.masks.push(mask);
+    let mut left = Image::new(200, 200);
+    render_graphic_layers(std::slice::from_ref(&shape), Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut left);
+    assert!(left.get(75, 100)[3] > 0.9, "left half inside the mask is drawn");
+    assert!(left.get(125, 100)[3] < 0.1, "right half outside the mask is transparent");
+    let mut right = Image::new(200, 200);
+    render_graphic_layers(std::slice::from_ref(&shape), Tick(100), (200, 200), &Affine::IDENTITY, &mut right);
+    assert!(right.get(75, 100)[3] < 0.1, "the moved mask hides the left half");
+    assert!(right.get(125, 100)[3] > 0.9, "the moved mask shows the right half");
+}

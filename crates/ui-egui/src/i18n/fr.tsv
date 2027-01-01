@@ -4096,3 +4096,7 @@
 	Preview {percent}%	Aperçu {percent} %
 	Layer Animation	Animation de calque
 	Add Point	Ajouter un point
+	Mask {index} Path	Tracé du masque {index}
+	Mask Path	Tracé du masque
+	Closed	Fermé
+	Add Vertex	Ajouter un sommet

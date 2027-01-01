@@ -410,6 +410,8 @@ pub struct LayerSpec {
     /// Per-glyph animation of a text layer, when enabled.
     pub glyph_anim: Option<GlyphAnim>,
     pub transform: LayerTransform,
+    /// Masks on the layer effect, evaluated at the layer's time (graphic canvas pixels).
+    pub masks: Vec<crate::mask::Mask>,
 }
 
 fn val(e: &EffectInstance, id: &str, t: Tick) -> ParamValue {
@@ -559,6 +561,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
             rotation: ff(e, "rotation", t) as f64,
             opacity: (ff(e, "opacity", t) / 100.0).clamp(0.0, 1.0),
         },
+        masks: e.masks.iter().map(|m| m.at_time(t)).collect(),
     })
 }
 

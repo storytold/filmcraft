@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use filmcraft_geom::Vec2;
 use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER};
 use filmcraft_project::keyframe::{Interpolation, Keyframe, Param, ParamValue};
-use filmcraft_project::{EffectInstance, ItemKind, ParamDef, ParamKind, TrackItem, find_effect};
+use filmcraft_project::{EffectInstance, ItemKind, MaskPath, MaskVertex, ParamDef, ParamKind, TrackItem, find_effect};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -288,10 +288,35 @@ const MAX_KEY_VALUE: f64 = 1_000_000.0;
 const MAX_KEY_TEXT_CHARS: usize = 10_000;
 const MIN_KEY_CURVE_POINTS: usize = 3;
 const MAX_KEY_CURVE_POINTS: usize = 64;
+const MAX_KEY_PATH_VERTICES: usize = 128;
+const MAX_MASK_TRACKS: usize = 16;
+
+fn default_true() -> bool {
+    true
+}
+
+/// One control point of a mask path keyframe, in clip pixels: position and optional Bézier
+/// incoming/outgoing tangents (absent = corner vertex).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationPathVertex {
+    pub p: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "in")]
+    pub t_in: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "out")]
+    pub t_out: Option<[f64; 2]>,
+}
+
+/// A mask path keyframe value: a closed or open path of vertices, in clip pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationPath {
+    #[serde(default = "default_true")]
+    pub closed: bool,
+    pub vertices: Vec<AnimationPathVertex>,
+}
 
 /// A value written by a free keyframe track: a scalar, a point `[x, y]`, a colour `[r, g, b, a]`,
-/// a text or choice option name, a boolean, or a curve (a list of `[x, y]` control points, such as
-/// a custom shape's Path Points).
+/// a text or choice option name, a boolean, a curve (a list of `[x, y]` control points, such as
+/// a custom shape's Path Points), or a mask path (`{closed, vertices}`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AnimationKeyValue {
@@ -301,6 +326,7 @@ pub enum AnimationKeyValue {
     Text(String),
     Bool(bool),
     Curve(Vec<[f64; 2]>),
+    Path(AnimationPath),
 }
 
 /// One keyframe of a free track; `time` is in seconds from the start of the preset.
@@ -363,6 +389,7 @@ pub enum AnimationValueKind {
     Text,
     Bool,
     Curve,
+    Path,
     Choice(&'static [&'static str]),
 }
 
@@ -389,6 +416,7 @@ pub fn animatable_parameters(layer_effect: &str) -> Vec<LayerAnimationParameter>
                 ParamKind::Text => AnimationValueKind::Text,
                 ParamKind::Bool => AnimationValueKind::Bool,
                 ParamKind::Curve { .. } => AnimationValueKind::Curve,
+                ParamKind::Path => AnimationValueKind::Path,
                 ParamKind::Choice(options) => AnimationValueKind::Choice(options),
                 _ => return None,
             };
@@ -399,6 +427,82 @@ pub fn animatable_parameters(layer_effect: &str) -> Vec<LayerAnimationParameter>
             Some(LayerAnimationParameter { id: param.id, label: param.label, kind, default })
         })
         .collect()
+}
+
+fn mask_path_id(index: usize) -> Option<&'static str> {
+    Some(match index {
+        0 => "mask.0.path",
+        1 => "mask.1.path",
+        2 => "mask.2.path",
+        3 => "mask.3.path",
+        4 => "mask.4.path",
+        5 => "mask.5.path",
+        6 => "mask.6.path",
+        7 => "mask.7.path",
+        8 => "mask.8.path",
+        9 => "mask.9.path",
+        10 => "mask.10.path",
+        11 => "mask.11.path",
+        12 => "mask.12.path",
+        13 => "mask.13.path",
+        14 => "mask.14.path",
+        15 => "mask.15.path",
+        _ => return None,
+    })
+}
+
+/// The mask index of a mask path track parameter (`mask.<n>.path`, n = 0–15), if `id` is one.
+pub fn mask_path_index(id: &str) -> Option<usize> {
+    let middle = id.strip_prefix("mask.")?.strip_suffix(".path")?;
+    if middle.is_empty() || !middle.bytes().all(|b| b.is_ascii_digit()) || (middle.len() > 1 && middle.starts_with('0')) {
+        return None;
+    }
+    let index: usize = middle.parse().ok()?;
+    (mask_path_id(index) == Some(id)).then_some(index)
+}
+
+/// The static mask path parameters offered to the keyframe builder (up to 16 masks), with the
+/// layer's current mask path as default when `defaults` has one.
+pub fn mask_path_parameters(defaults: &[ParamValue], count: usize) -> Vec<LayerAnimationParameter> {
+    let n = count.max(defaults.len()).min(MAX_MASK_TRACKS);
+    (0..n)
+        .filter_map(|i| {
+            let id = mask_path_id(i)?;
+            let default = match defaults.get(i) {
+                Some(ParamValue::Path(p)) if !p.vertices.is_empty() => ParamValue::Path(p.clone()),
+                _ => default_mask_path_value(),
+            };
+            Some(LayerAnimationParameter { id, label: "Mask Path", kind: AnimationValueKind::Path, default })
+        })
+        .collect()
+}
+
+fn default_mask_path_value() -> ParamValue {
+    ParamValue::Path(MaskPath::rect(0.0, 0.0, 400.0, 300.0))
+}
+
+fn animation_path_to_mask_path(path: &AnimationPath) -> MaskPath {
+    MaskPath {
+        closed: path.closed,
+        vertices: path
+            .vertices
+            .iter()
+            .map(|v| MaskVertex {
+                p: Vec2::new(v.p[0], v.p[1]),
+                t_in: v.t_in.map(|t| Vec2::new(t[0], t[1])).unwrap_or(Vec2::ZERO),
+                t_out: v.t_out.map(|t| Vec2::new(t[0], t[1])).unwrap_or(Vec2::ZERO),
+            })
+            .collect(),
+    }
+}
+
+fn valid_animation_path(path: &AnimationPath) -> bool {
+    let scalar = |v: f64| v.is_finite() && v.abs() <= MAX_KEY_VALUE;
+    let min = if path.closed { 3 } else { 2 };
+    (min..=MAX_KEY_PATH_VERTICES).contains(&path.vertices.len())
+        && path.vertices.iter().all(|v| {
+            scalar(v.p[0]) && scalar(v.p[1]) && v.t_in.is_none_or(|t| scalar(t[0]) && scalar(t[1])) && v.t_out.is_none_or(|t| scalar(t[0]) && scalar(t[1]))
+        })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -534,6 +638,7 @@ fn value_kind(value: &AnimationKeyValue) -> AnimationValueKind {
         AnimationKeyValue::Text(_) => AnimationValueKind::Text,
         AnimationKeyValue::Bool(_) => AnimationValueKind::Bool,
         AnimationKeyValue::Curve(_) => AnimationValueKind::Curve,
+        AnimationKeyValue::Path(_) => AnimationValueKind::Path,
     }
 }
 
@@ -545,6 +650,7 @@ fn param_value_kind(def: &ParamDef) -> Option<AnimationValueKind> {
         ParamKind::Text | ParamKind::Choice(_) => Some(AnimationValueKind::Text),
         ParamKind::Bool => Some(AnimationValueKind::Bool),
         ParamKind::Curve { .. } => Some(AnimationValueKind::Curve),
+        ParamKind::Path => Some(AnimationValueKind::Path),
         _ => None,
     }
 }
@@ -570,11 +676,15 @@ fn value_matches_param(def: &ParamDef, value: &AnimationKeyValue) -> bool {
         (ParamKind::Curve { .. }, AnimationKeyValue::Curve(points)) => {
             (MIN_KEY_CURVE_POINTS..=MAX_KEY_CURVE_POINTS).contains(&points.len()) && points.iter().all(|[x, y]| scalar(*x) && scalar(*y))
         }
+        (ParamKind::Path, AnimationKeyValue::Path(path)) => valid_animation_path(path),
         _ => false,
     }
 }
 
 fn layer_supports_track(layer: &str, track: &CustomAnimationTrack) -> bool {
+    if mask_path_index(&track.parameter).is_some() {
+        return track.keys.iter().all(|key| matches!(&key.value, AnimationKeyValue::Path(path) if valid_animation_path(path)));
+    }
     let Some(def) = find_effect(layer) else { return false };
     let Some(param) = def.param(&track.parameter).filter(|def| def.animatable) else { return false };
     track.keys.iter().all(|key| value_matches_param(param, &key.value))
@@ -587,15 +697,17 @@ fn clean_animation_tracks(mut tracks: Vec<CustomAnimationTrack>, duration: f64) 
     let mut seen = std::collections::HashSet::new();
     for track in &mut tracks {
         let id = track.parameter.trim().to_string();
-        if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        let mask_index = mask_path_index(&id);
+        let valid_name = !id.is_empty() && id.len() <= 64 && (mask_index.is_some() || id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if !valid_name {
             return Err(format!("invalid animation parameter name `{}`", track.parameter));
         }
         if !seen.insert(id.clone()) {
             return Err(format!("the preset has two tracks for parameter `{id}`"));
         }
         track.parameter = id;
-        let defs = layer_param_defs(&track.parameter);
-        if defs.is_empty() {
+        let defs = if mask_index.is_some() { Vec::new() } else { layer_param_defs(&track.parameter) };
+        if mask_index.is_none() && defs.is_empty() {
             return Err(format!("parameter `{}` is not animatable on a graphic layer", track.parameter));
         }
         if track.keys.len() < 2 || track.keys.len() > MAX_TRACK_KEYS {
@@ -618,18 +730,27 @@ fn clean_animation_tracks(mut tracks: Vec<CustomAnimationTrack>, duration: f64) 
         if track.keys.iter().any(|key| value_kind(&key.value) != kind) {
             return Err(format!("track `{}` mixes keyframe value types", track.parameter));
         }
-        let Some(matched) = defs.iter().find(|def| param_value_kind(def) == Some(kind) && track.keys.iter().all(|key| value_matches_param(def, &key.value)))
-        else {
-            return Err(format!("track `{}` has a keyframe value of the wrong type or outside the parameter range", track.parameter));
-        };
-        if is_hold_only(matched) {
-            track.easing = None;
-            for key in &mut track.keys {
-                key.easing = None;
-                if let (ParamKind::Choice(options), AnimationKeyValue::Text(option)) = (&matched.kind, &mut key.value)
-                    && let Some(canonical) = options.iter().find(|o| o.eq_ignore_ascii_case(option.trim()))
-                {
-                    *option = (*canonical).to_string();
+        if mask_index.is_some() {
+            if kind != AnimationValueKind::Path
+                || !track.keys.iter().all(|key| matches!(&key.value, AnimationKeyValue::Path(path) if valid_animation_path(path)))
+            {
+                return Err(format!("track `{}` has an invalid mask path keyframe", track.parameter));
+            }
+        } else {
+            let Some(matched) =
+                defs.iter().find(|def| param_value_kind(def) == Some(kind) && track.keys.iter().all(|key| value_matches_param(def, &key.value)))
+            else {
+                return Err(format!("track `{}` has a keyframe value of the wrong type or outside the parameter range", track.parameter));
+            };
+            if is_hold_only(matched) {
+                track.easing = None;
+                for key in &mut track.keys {
+                    key.easing = None;
+                    if let (ParamKind::Choice(options), AnimationKeyValue::Text(option)) = (&matched.kind, &mut key.value)
+                        && let Some(canonical) = options.iter().find(|o| o.eq_ignore_ascii_case(option.trim()))
+                    {
+                        *option = (*canonical).to_string();
+                    }
                 }
             }
         }
@@ -1526,33 +1647,56 @@ fn build_keyframed(
     let fallback_easing = Easing::parse(Some(custom.easing.as_str()), cmd)?;
     let mut out = Vec::with_capacity(custom.tracks.len());
     for track in &custom.tracks {
-        let param_def = def.param(&track.parameter).ok_or_else(|| bad(cmd, format!("parameter `{}` is not available on this layer", track.parameter)))?;
-        if !param_def.animatable || param_value_kind(param_def).is_none() {
-            return Err(bad(cmd, format!("parameter `{}` cannot be animated on this layer", track.parameter)));
+        let mask_index = mask_path_index(&track.parameter);
+        let param_def = if mask_index.is_some() {
+            None
+        } else {
+            let param_def = def.param(&track.parameter).ok_or_else(|| bad(cmd, format!("parameter `{}` is not available on this layer", track.parameter)))?;
+            if !param_def.animatable || param_value_kind(param_def).is_none() {
+                return Err(bad(cmd, format!("parameter `{}` cannot be animated on this layer", track.parameter)));
+            }
+            Some(param_def)
+        };
+        if let Some(index) = mask_index
+            && e.masks.get(index).is_none()
+        {
+            return Err(bad(cmd, format!("the layer has no mask {} for `{}`", index + 1, track.parameter)));
         }
-        let base = if track.parameter == "position" {
+        let base = if let Some(index) = mask_index {
+            let current = &e.masks[index].path.value;
+            if matches!(current, ParamValue::Path(p) if !p.vertices.is_empty()) { current.clone() } else { default_mask_path_value() }
+        } else if track.parameter == "position" {
             ParamValue::Vec2(base_position(e, frame))
         } else {
-            let base = base_param(e, &track.parameter).unwrap_or_else(|| param_def.default.clone());
+            let base = base_param(e, &track.parameter).unwrap_or_else(|| param_def.map_or_else(|| ParamValue::Float(0.0), |d| d.default.clone()));
             if matches!(&base, ParamValue::Curve(points) if points.is_empty()) { default_curve_value() } else { base }
         };
         let mut entries: Vec<(Tick, &CustomAnimationKey, ParamValue)> = Vec::with_capacity(track.keys.len());
         for key in &track.keys {
-            let value = match (&param_def.kind, &key.value) {
-                (ParamKind::Float { .. } | ParamKind::Angle, AnimationKeyValue::Float(v)) => ParamValue::Float(*v),
-                (ParamKind::Point, AnimationKeyValue::Point([x, y])) => ParamValue::Vec2(Vec2::new(*x, *y)),
-                (ParamKind::Color, AnimationKeyValue::Color(c)) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
-                (ParamKind::Curve { .. }, AnimationKeyValue::Curve(points)) => ParamValue::Curve(points.iter().map(|[x, y]| [*x as f32, *y as f32]).collect()),
-                (ParamKind::Bool, AnimationKeyValue::Bool(value)) => ParamValue::Bool(*value),
-                (ParamKind::Text, AnimationKeyValue::Text(text)) => ParamValue::Text(text.clone()),
-                (ParamKind::Choice(options), AnimationKeyValue::Text(option)) => {
-                    let index = options
-                        .iter()
-                        .position(|o| o.eq_ignore_ascii_case(option.trim()))
-                        .ok_or_else(|| bad(cmd, format!("unknown option `{option}` for `{}`", track.parameter)))?;
-                    ParamValue::Choice(index as u32)
+            let value = if let Some(param_def) = param_def {
+                match (&param_def.kind, &key.value) {
+                    (ParamKind::Float { .. } | ParamKind::Angle, AnimationKeyValue::Float(v)) => ParamValue::Float(*v),
+                    (ParamKind::Point, AnimationKeyValue::Point([x, y])) => ParamValue::Vec2(Vec2::new(*x, *y)),
+                    (ParamKind::Color, AnimationKeyValue::Color(c)) => ParamValue::Color([c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32]),
+                    (ParamKind::Curve { .. }, AnimationKeyValue::Curve(points)) => {
+                        ParamValue::Curve(points.iter().map(|[x, y]| [*x as f32, *y as f32]).collect())
+                    }
+                    (ParamKind::Bool, AnimationKeyValue::Bool(value)) => ParamValue::Bool(*value),
+                    (ParamKind::Text, AnimationKeyValue::Text(text)) => ParamValue::Text(text.clone()),
+                    (ParamKind::Choice(options), AnimationKeyValue::Text(option)) => {
+                        let index = options
+                            .iter()
+                            .position(|o| o.eq_ignore_ascii_case(option.trim()))
+                            .ok_or_else(|| bad(cmd, format!("unknown option `{option}` for `{}`", track.parameter)))?;
+                        ParamValue::Choice(index as u32)
+                    }
+                    _ => return Err(bad(cmd, format!("keyframes of `{}` do not match the layer parameter type", track.parameter))),
                 }
-                _ => return Err(bad(cmd, format!("keyframes of `{}` do not match the layer parameter type", track.parameter))),
+            } else {
+                match &key.value {
+                    AnimationKeyValue::Path(path) => ParamValue::Path(animation_path_to_mask_path(path)),
+                    _ => return Err(bad(cmd, format!("keyframes of `{}` do not match a mask path", track.parameter))),
+                }
             };
             entries.push((key_time_tick(key.time, start, duration_tick, custom.duration), key, value));
         }
@@ -1571,7 +1715,7 @@ fn build_keyframed(
                 None => fallback_easing,
             },
         };
-        if is_hold_only(param_def) {
+        if param_def.is_some_and(is_hold_only) {
             for key in &mut keys {
                 key.interp = Interpolation::Hold;
             }
@@ -1738,6 +1882,14 @@ fn apply_animation(s: &mut Session, p: &Value) -> Result<Value> {
             param.keyframes.clear();
         }
         for property in &built {
+            if let Some(index) = mask_path_index(&property.id) {
+                let mask = e.masks.get_mut(index).ok_or_else(|| bad(cmd, format!("the layer has no mask {} for `{}`", index + 1, property.id)))?;
+                mask.path.value = property.base.clone();
+                mask.path.keyframes = property.keys.clone();
+                counts.insert(property.id.clone(), json!(property.keys.len()));
+                total += 1;
+                continue;
+            }
             if property.id == "text"
                 && matches!(&property.base, ParamValue::Text(text) if !text.is_empty())
                 && let Some(name) = param_mut(e, "name")
@@ -1783,6 +1935,14 @@ fn clear_animation(s: &mut Session, p: &Value) -> Result<Value> {
             if param.is_animated() {
                 param.toggle_animation(at);
                 cleared += 1;
+            }
+        }
+        for mask in &mut e.masks {
+            for param in mask.params_mut() {
+                if param.is_animated() {
+                    param.toggle_animation(at);
+                    cleared += 1;
+                }
             }
         }
         Ok(())
@@ -2666,5 +2826,69 @@ mod tests {
         let text = text_clip(&mut s, "No Points");
         let wrong = s.execute("graphics.animation.apply", json!({"clip": text.0, "preset": "Morph Path"})).unwrap_err();
         assert!(wrong.to_string().contains("points"), "{wrong}");
+    }
+
+    #[test]
+    fn mask_path_tracks_animate_a_layer_mask() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut s = demo("ga-builder-mask");
+        s.animation_presets.set_dir(dir.path());
+        let clip = text_clip(&mut s, "Masked");
+        let added =
+            s.execute("masks.add", json!({"clip": clip.0, "effect": "graphic_text", "shape": "rectangle", "center": [200, 200], "size": [100, 80]})).unwrap();
+        assert_eq!(added["mask"], json!(0));
+        let path = |x: f64| {
+            json!({"closed": true, "vertices": [
+                {"p": [x, 100.0], "in": [-10.0, 0.0], "out": [10.0, 0.0]},
+                {"p": [x + 200.0, 100.0]},
+                {"p": [x + 100.0, 300.0]}
+            ]})
+        };
+        let saved = s
+            .execute(
+                "graphics.animation.savePreset",
+                json!({"name": "Slide Mask", "tracks": [{"parameter": "mask.0.path", "easing": "linear", "keys": [
+                    {"time": 0.0, "value": path(0.0)},
+                    {"time": 0.5, "value": path(100.0)}
+                ]}]}),
+            )
+            .unwrap();
+        assert_eq!(saved["preset"]["parameters"], json!(["mask.0.path"]));
+        assert_eq!(saved["preset"]["textOnly"], json!(false));
+        let applied = s.execute("graphics.animation.apply", json!({"clip": clip.0, "preset": "Slide Mask", "duration": 1.0})).unwrap();
+        assert_eq!(applied["properties"]["mask.0.path"], json!(2));
+        let mask = layer(&s, clip, 0).masks[0].clone();
+        assert_eq!(mask.path.keyframes.len(), 2);
+        assert!(mask.path.keyframes.iter().all(|key| key.interp == Interpolation::Linear));
+        let span = mask.path.keyframes[1].time - mask.path.keyframes[0].time;
+        let mid = mask.path.keyframes[0].time + Tick(span.0 / 2);
+        let ParamValue::Path(shape) = mask.path.value_at(mid) else { panic!("mask path at midpoint") };
+        assert_eq!(shape.len(), 3);
+        assert!((shape.vertices[0].p.x - 50.0).abs() < 1e-3 && (shape.vertices[0].p.y - 100.0).abs() < 1e-3, "{shape:?}");
+        assert!((shape.vertices[0].t_in.x + 10.0).abs() < 1e-3, "tangents interpolate");
+        assert!((shape.vertices[2].p.x - 150.0).abs() < 1e-3, "{shape:?}");
+        // The mask path belongs to the layer: another layer without a mask refuses the preset.
+        let bare = text_clip(&mut s, "No Mask");
+        let missing = s.execute("graphics.animation.apply", json!({"clip": bare.0, "preset": "Slide Mask"})).unwrap_err();
+        assert!(missing.to_string().contains("mask 1"), "{missing}");
+        // Clearing animation also clears the mask path and keeps its value at the playhead.
+        s.execute("graphics.animation.clear", json!({"clip": clip.0})).unwrap();
+        let cleared = layer(&s, clip, 0).masks[0].clone();
+        assert!(cleared.path.keyframes.is_empty());
+        // Invalid mask path tracks are refused without changing the library.
+        let before = s.animation_presets.all().len();
+        let two = json!({"closed": true, "vertices": [{"p": [0.0, 0.0]}, {"p": [10.0, 0.0]}]});
+        let many: Vec<serde_json::Value> = (0..129).map(|i| json!({"p": [f64::from(i), 0.0]})).collect();
+        let invalid = [
+            json!({"parameter": "mask.0.path", "keys": [{"time": 0.0, "value": two}, {"time": 1.0, "value": two}]}),
+            json!({"parameter": "mask.0.path", "keys": [{"time": 0.0, "value": path(0.0)}, {"time": 1.0, "value": {"closed": true, "vertices": many}}]}),
+            json!({"parameter": "mask.0.path", "keys": [{"time": 0.0, "value": 1.0}, {"time": 1.0, "value": 2.0}]}),
+            json!({"parameter": "mask.16.path", "keys": [{"time": 0.0, "value": path(0.0)}, {"time": 1.0, "value": path(10.0)}]}),
+            json!({"parameter": "mask.0.name", "keys": [{"time": 0.0, "value": "a"}, {"time": 1.0, "value": "b"}]}),
+        ];
+        for track in invalid {
+            assert!(s.execute("graphics.animation.savePreset", json!({"name": "Bad Mask", "tracks": [track]})).is_err());
+        }
+        assert_eq!(s.animation_presets.all().len(), before);
     }
 }

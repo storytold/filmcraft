@@ -536,7 +536,7 @@ fn paint_mixed_gradient(input: MixedGradient<'_>) {
 }
 
 /// Rasterise one layer with layer→device transform `m`, clipped to a `cw`×`ch` canvas.
-pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<LayerRaster> {
+pub fn raster_layer(spec: &LayerSpec, m: &Xform, canvas_m: &Xform, cw: usize, ch: usize) -> Option<LayerRaster> {
     if !spec.enabled || spec.transform.opacity <= 0.0 || spec.reveal.is_some_and(|reveal| reveal.progress <= 0.0) {
         return None;
     }
@@ -709,7 +709,55 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         let wipe = [lb[0] - pad, lb[1] - pad, lb[2] + pad, lb[3] + pad];
         apply_reveal_mask(&mut px, (w, h), (x0, y0), &inv, wipe, reveal, s);
     }
+    apply_layer_masks(&mut px, &spec.masks, canvas_m, (x0, y0), w, h);
     Some(LayerRaster { x: x0, y: y0, img: Image { w, h, px } })
+}
+
+/// Clip premultiplied layer pixels by the coverage of the layer's masks.
+fn apply_layer_masks(px: &mut [f32], masks: &[filmcraft_project::Mask], canvas_m: &Xform, origin: (i32, i32), w: usize, h: usize) {
+    let Some(cov) = layer_mask_coverage(masks, canvas_m, origin, w, h) else { return };
+    for (p, c) in px.as_chunks_mut::<4>().0.iter_mut().zip(cov.iter()) {
+        for v in p {
+            *v *= *c;
+        }
+    }
+}
+
+/// Coverage of a layer's evaluated masks over its raster at origin `(ox, oy)` in output pixels.
+/// Masks are in graphic canvas pixels; `canvas_m` maps canvas pixels to output pixels.
+fn layer_mask_coverage(masks: &[filmcraft_project::Mask], canvas_m: &Xform, origin: (i32, i32), w: usize, h: usize) -> Option<Vec<f32>> {
+    let active: Vec<&filmcraft_project::Mask> = masks.iter().filter(|m| m.mode != filmcraft_project::MaskMode::None).collect();
+    if active.is_empty() {
+        return None;
+    }
+    let scale = xform_scale(canvas_m).max(1e-6);
+    let tol = 0.05 / f64::from(scale);
+    let flat = active
+        .iter()
+        .map(|m| {
+            let path = match &m.path.value {
+                filmcraft_project::ParamValue::Path(p) => p.clone(),
+                _ => filmcraft_project::MaskPath::default(),
+            };
+            let pts = path
+                .flatten(tol)
+                .into_iter()
+                .map(|p| {
+                    let (x, y) = apply(canvas_m, p.x as f32, p.y as f32);
+                    [x - origin.0 as f32, y - origin.1 as f32]
+                })
+                .collect();
+            crate::mask::FlatMask {
+                pts,
+                feather: (m.feather.value.as_f64().unwrap_or(10.0).max(0.0) * f64::from(scale)) as f32,
+                expansion: (m.expansion.value.as_f64().unwrap_or(0.0) * f64::from(scale)) as f32,
+                opacity: (m.opacity.value.as_f64().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32,
+                inverted: m.inverted,
+                mode: m.mode,
+            }
+        })
+        .collect::<Vec<_>>();
+    crate::mask::coverage(&flat, w, h)
 }
 
 /// Cut a rasterised layer by its reveal wipe, in layer space so the edge turns and scales with the
@@ -747,11 +795,12 @@ fn raster_cache() -> &'static Cache {
 }
 
 /// [`raster_layer`] through a small cache (static titles re-composite without re-rasterising).
-pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
+pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, canvas_m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
     let mut hs = std::collections::hash_map::DefaultHasher::new();
     filmcraft_text::fonts::generation().hash(&mut hs);
     format!("{spec:?}").hash(&mut hs);
     m.iter().for_each(|v| v.to_bits().hash(&mut hs));
+    canvas_m.iter().for_each(|v| v.to_bits().hash(&mut hs));
     (cw, ch).hash(&mut hs);
     let key = hs.finish();
     static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -760,7 +809,7 @@ pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) ->
         e.0 = now;
         return e.1.clone();
     }
-    let r = raster_layer(spec, m, cw, ch).map(Arc::new);
+    let r = raster_layer(spec, m, canvas_m, cw, ch).map(Arc::new);
     let mut c = raster_cache().lock().unwrap_or_else(|e| e.into_inner());
     if c.len() >= 96
         && let Some(k) = c.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k)
@@ -923,9 +972,10 @@ pub fn render_graphic_layers(effects: &[EffectInstance], t: Tick, canvas: (u32, 
 }
 
 fn draw_specs(specs: &[LayerSpec], m: &Affine, out: &mut Image) {
+    let canvas_m = xform(m);
     for spec in specs {
         let lm = xform(&m.then_apply(&layer_matrix(spec)));
-        if let Some(r) = raster_layer_cached(spec, &lm, out.w, out.h) {
+        if let Some(r) = raster_layer_cached(spec, &lm, &canvas_m, out.w, out.h) {
             composite_raster(out, &r, 0, 0);
         }
     }
@@ -933,8 +983,11 @@ fn draw_specs(specs: &[LayerSpec], m: &Affine, out: &mut Image) {
 
 /// All layers composed into one tight image (for the GPU plan): `(image, x, y)` in output pixels.
 pub fn render_graphic_tight(item: &TrackItem, mt: Tick, canvas: (u32, u32), m: &Affine, w: usize, h: usize) -> Option<(Image, i32, i32)> {
-    let rasters: Vec<Arc<LayerRaster>> =
-        item_layer_specs(item, mt, canvas).iter().filter_map(|(_, spec)| raster_layer_cached(spec, &xform(&m.then_apply(&layer_matrix(spec))), w, h)).collect();
+    let canvas_m = xform(m);
+    let rasters: Vec<Arc<LayerRaster>> = item_layer_specs(item, mt, canvas)
+        .iter()
+        .filter_map(|(_, spec)| raster_layer_cached(spec, &xform(&m.then_apply(&layer_matrix(spec))), &canvas_m, w, h))
+        .collect();
     let x0 = rasters.iter().map(|r| r.x).min()?.max(0);
     let y0 = rasters.iter().map(|r| r.y).min()?.max(0);
     let x1 = rasters.iter().map(|r| r.x + r.img.w as i32).max()?.min(w as i32);

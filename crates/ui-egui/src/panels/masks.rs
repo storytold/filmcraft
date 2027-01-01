@@ -374,10 +374,10 @@ pub(crate) fn pen_events(app: &mut FilmcraftApp) {
     }
 }
 
-/// Whether an effect instance takes masks (video effects and Opacity; not Motion or graphic layers).
+/// Whether an effect instance takes masks (video effects, Opacity and graphic text/shape layers; not Motion).
 pub fn maskable(e: &EffectInstance) -> bool {
     let Some(d) = e.def() else { return false };
-    d.kind == filmcraft_project::EffectKind::Video && (!d.intrinsic || e.effect == "opacity") && !filmcraft_project::graphic::is_layer(e)
+    d.kind == filmcraft_project::EffectKind::Video && (!d.intrinsic || e.effect == "opacity" || filmcraft_project::graphic::is_layer(e))
 }
 
 /// Adds the mask creation, group and parameter rows of an effect.

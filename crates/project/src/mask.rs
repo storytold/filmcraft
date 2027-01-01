@@ -442,6 +442,20 @@ impl Mask {
     pub fn is_animated(&self) -> bool {
         MASK_PARAMS.iter().any(|p| self.param(p).is_some_and(Param::is_animated))
     }
+    /// The mask with every parameter evaluated at `t` and its keyframes cleared, as graphic
+    /// layers carry it into rendering (so its raster cache key changes with the animation).
+    pub fn at_time(&self, t: filmcraft_time::Tick) -> Self {
+        let mut m = self.clone();
+        m.path.value = m.path.value_at(t);
+        m.path.keyframes.clear();
+        m.feather.value = m.feather.value_at(t);
+        m.feather.keyframes.clear();
+        m.opacity.value = m.opacity.value_at(t);
+        m.opacity.keyframes.clear();
+        m.expansion.value = m.expansion.value_at(t);
+        m.expansion.keyframes.clear();
+        m
+    }
     /// Keyframe times of every mask parameter (for the keyframe lane / presets).
     pub fn params_mut(&mut self) -> [&mut Param; 4] {
         [&mut self.path, &mut self.feather, &mut self.opacity, &mut self.expansion]

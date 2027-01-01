@@ -1,8 +1,9 @@
 //! Animation section of the Properties / Essential Graphics canvas (Text Animation on text layers,
 //! Layer Animation on shape layers): built-in and user-saved animation presets (based on a built-in
 //! or made of free keyframe tracks), duration, delay, direction and easing, and the keyframe
-//! builder (including Hold keys on Source Text, boolean and choice parameters, and curve lists
-//! such as a shape's Path Points), all applied as editable keyframes.
+//! builder (including Hold keys on Source Text, boolean and choice parameters, curve lists
+//! such as a shape's Path Points, and mask paths on layer masks), all applied as editable
+//! keyframes.
 //!
 //! Automation ids: `graphics.section.TextAnimation`, `graphics.animation.preset`,
 //! `graphics.animation.duration`, `graphics.animation.delay`, `graphics.animation.direction`,
@@ -15,7 +16,10 @@
 //! for Source Text, boolean and choice parameters), curve keys:
 //! `graphics.animation.builder.keyValue.<i>.point.<j>.x|.y`,
 //! `graphics.animation.builder.keyValue.<i>.point.<j>.remove` and
-//! `graphics.animation.builder.keyValue.<i>.addPoint`; `graphics.animation.builder.removeKey.<i>`,
+//! `graphics.animation.builder.keyValue.<i>.addPoint`; mask path keys:
+//! `graphics.animation.builder.keyValue.<i>.closed`,
+//! `graphics.animation.builder.keyValue.<i>.vertex.<j>.x|.y|.remove` and
+//! `graphics.animation.builder.keyValue.<i>.addVertex`; `graphics.animation.builder.removeKey.<i>`,
 //! `graphics.animation.builder.addKey`,
 //! `graphics.animation.builder.addTrack`, `graphics.animation.builder.removeTrack.<i>`,
 //! `graphics.animation.builder.editTrack.<i>`, `graphics.animation.builder.keyCurve.<i>`,
@@ -24,6 +28,7 @@
 
 use craft::behavior::EditEvent;
 use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
@@ -32,14 +37,14 @@ use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
 use filmcraft_engine::graphic_animations::{
-    self, AnimationKeyValue, AnimationPresetEntry, AnimationValueKind, CustomAnimationKey, CustomAnimationTrack, LayerAnimationParameter,
+    self, AnimationKeyValue, AnimationPresetEntry, AnimationValueKind, CustomAnimationKey, CustomAnimationTrack, LayerAnimationParameter, mask_path_index,
 };
 use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER};
-use filmcraft_project::{ClipId, EffectInstance, ParamValue};
+use filmcraft_project::{ClipId, EffectInstance, MaskPath, ParamValue};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::panels::graphics_templates::{AnimationBuilderKey, AnimationBuilderTrack, AnimationBuilderValue};
+use crate::panels::graphics_templates::{AnimationBuilderKey, AnimationBuilderTrack, AnimationBuilderValue, AnimationBuilderVertex};
 
 fn translated(name: &str) -> String {
     crate::i18n::t(name).to_string()
@@ -112,7 +117,26 @@ fn entry_of<'a>(presets: &'a [AnimationPresetEntry], id: &str) -> Option<&'a Ani
 }
 
 fn parameter_label(params: &[LayerAnimationParameter], id: &str) -> String {
+    if let Some(index) = mask_path_index(id) {
+        return tlf!("Mask {index} Path", index = index + 1);
+    }
     params.iter().find(|param| param.id == id).map_or_else(|| id.to_string(), |param| translated(param.label))
+}
+
+fn default_mask_path() -> MaskPath {
+    MaskPath::rect(0.0, 0.0, 400.0, 300.0)
+}
+
+fn builder_vertices_from_mask(path: &MaskPath) -> Vec<AnimationBuilderVertex> {
+    let zero = |v: filmcraft_geom::Vec2| v.x == 0.0 && v.y == 0.0;
+    path.vertices
+        .iter()
+        .map(|v| AnimationBuilderVertex {
+            p: [v.p.x, v.p.y],
+            t_in: (!zero(v.t_in)).then_some([v.t_in.x, v.t_in.y]),
+            t_out: (!zero(v.t_out)).then_some([v.t_out.x, v.t_out.y]),
+        })
+        .collect()
 }
 
 fn is_hold_only(kind: AnimationValueKind) -> bool {
@@ -157,6 +181,13 @@ fn default_builder_value(param: &LayerAnimationParameter) -> AnimationBuilderVal
                 _ => default_curve_points(),
             },
         },
+        AnimationValueKind::Path => {
+            let path = match &param.default {
+                ParamValue::Path(path) if !path.vertices.is_empty() => path.clone(),
+                _ => default_mask_path(),
+            };
+            AnimationBuilderValue::Path { closed: path.closed, vertices: builder_vertices_from_mask(&path) }
+        }
         AnimationValueKind::Choice(options) => AnimationBuilderValue::Choice {
             value: match &param.default {
                 ParamValue::Choice(index) => options.get(*index as usize).map(|option| (*option).to_string()).unwrap_or_default(),
@@ -182,6 +213,9 @@ fn key_curve_entries() -> Vec<Entry<String>> {
 }
 
 fn animation_param_kind(id: &str) -> Option<AnimationValueKind> {
+    if mask_path_index(id).is_some() {
+        return Some(AnimationValueKind::Path);
+    }
     graphic_animations::animatable_parameters(TEXT_LAYER)
         .into_iter()
         .chain(graphic_animations::animatable_parameters(SHAPE_LAYER))
@@ -198,6 +232,10 @@ fn builder_key_from_engine(key: &CustomAnimationKey, kind: Option<AnimationValue
         (AnimationKeyValue::Text(text), _) => AnimationBuilderValue::Text { value: text.clone() },
         (AnimationKeyValue::Bool(value), _) => AnimationBuilderValue::Bool { value: *value },
         (AnimationKeyValue::Curve(points), _) => AnimationBuilderValue::Curve { points: points.clone() },
+        (AnimationKeyValue::Path(path), _) => AnimationBuilderValue::Path {
+            closed: path.closed,
+            vertices: path.vertices.iter().map(|v| AnimationBuilderVertex { p: v.p, t_in: v.t_in, t_out: v.t_out }).collect(),
+        },
     };
     AnimationBuilderKey { time: key.time, value, easing: key.easing.clone() }
 }
@@ -211,7 +249,7 @@ fn builder_track_from_engine(track: &CustomAnimationTrack, fallback_easing: &str
     }
 }
 
-fn builder_params(tracks: &[AnimationBuilderTrack], current: &str) -> Vec<LayerAnimationParameter> {
+fn builder_params(tracks: &[AnimationBuilderTrack], current: &str, mask_defaults: &[ParamValue]) -> Vec<LayerAnimationParameter> {
     let mut params = graphic_animations::animatable_parameters(TEXT_LAYER);
     let shape = graphic_animations::animatable_parameters(SHAPE_LAYER);
     let ids = tracks.iter().map(|track| track.parameter.as_str()).chain(std::iter::once(current));
@@ -222,6 +260,8 @@ fn builder_params(tracks: &[AnimationBuilderTrack], current: &str) -> Vec<LayerA
             params.push(found.clone());
         }
     }
+    let highest = tracks.iter().filter_map(|track| mask_path_index(&track.parameter)).chain(mask_path_index(current)).map(|index| index + 1).max().unwrap_or(0);
+    params.extend(graphic_animations::mask_path_parameters(mask_defaults, highest));
     params
 }
 
@@ -234,6 +274,15 @@ fn builder_key_json(key: &AnimationBuilderKey) -> Value {
         AnimationBuilderValue::Bool { value } => json!(value),
         AnimationBuilderValue::Choice { value } => json!(value),
         AnimationBuilderValue::Curve { points } => json!(points),
+        AnimationBuilderValue::Path { closed, vertices } => json!({
+            "closed": closed,
+            "vertices": vertices.iter().map(|v| {
+                let mut out = json!({"p": v.p});
+                if let Some(t) = v.t_in { out["in"] = json!(t); }
+                if let Some(t) = v.t_out { out["out"] = json!(t); }
+                out
+            }).collect::<Vec<_>>()
+        }),
     };
     let mut out = json!({"time": key.time, "value": value});
     if let Some(easing) = &key.easing {
@@ -314,6 +363,55 @@ fn builder_value_field(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuild
                 points.push(last);
             }
         }
+        AnimationBuilderValue::Path { closed, vertices } => {
+            let mut is_closed = *closed;
+            let can_close = vertices.len() >= 3;
+            Row::new().show(ui, |ui, _| {
+                let shown = Checkbox::new(Bind::bound(&mut is_closed))
+                    .label(tl!("Closed"))
+                    .enabled(can_close)
+                    .automation_key(format!("graphics.animation.builder.keyValue.{index}.closed"))
+                    .show(ui);
+                for event in &shown.events {
+                    *closed = event.value().copied().unwrap_or(is_closed);
+                }
+            });
+            let min = if *closed { 3 } else { 2 };
+            let count = vertices.len();
+            let mut remove_vertex = None;
+            for (at, vertex) in vertices.iter_mut().enumerate() {
+                let (mut x, mut y) = (vertex.p[0], vertex.p[1]);
+                Row::new().show(ui, |ui, _| {
+                    Text::new(format!("#{}", at + 1)).role(TypeRole::Body).show(ui);
+                    value_field(ui, tl!("X"), &mut x, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.x"));
+                    value_field(ui, tl!("Y"), &mut y, -1_000_000.0..=1_000_000.0, 1, &format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.y"));
+                    if Button::new(tl!("Remove").to_string())
+                        .enabled(count > min)
+                        .automation_key(format!("graphics.animation.builder.keyValue.{index}.vertex.{at}.remove"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        remove_vertex = Some(at);
+                    }
+                });
+                vertex.p = [x, y];
+            }
+            if let Some(at) = remove_vertex.filter(|_| count > min) {
+                vertices.remove(at);
+            }
+            let mut add_vertex = false;
+            Row::new().show(ui, |ui, _| {
+                add_vertex = Button::new(tl!("Add Vertex").to_string())
+                    .enabled(count < 128)
+                    .automation_key(format!("graphics.animation.builder.keyValue.{index}.addVertex"))
+                    .show(ui)
+                    .clicked();
+            });
+            if add_vertex && vertices.len() < 128 {
+                let last = vertices.last().map(|v| v.p).unwrap_or([0.0, 0.0]);
+                vertices.push(AnimationBuilderVertex { p: [(last[0] + 20.0).min(1_000_000.0), last[1]], t_in: None, t_out: None });
+            }
+        }
         AnimationBuilderValue::Choice { value } => {
             if let AnimationValueKind::Choice(options) = kind {
                 if !options.contains(&value.as_str()) {
@@ -330,7 +428,7 @@ fn builder_key_row(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuilderKe
     let mut remove = false;
     Row::new().show(ui, |ui, _| {
         number_field(ui, tl!("Time"), &mut key.time, 0.0..=3600.0, &format!("graphics.animation.builder.keyTime.{index}"));
-        if kind != AnimationValueKind::Curve {
+        if !matches!(kind, AnimationValueKind::Curve | AnimationValueKind::Path) {
             builder_value_field(ui, index, key, kind);
         }
         if !is_hold_only(kind) {
@@ -341,7 +439,7 @@ fn builder_key_row(ui: &mut egui::Ui, index: usize, key: &mut AnimationBuilderKe
         }
         remove = Button::new(tl!("Remove").to_string()).automation_key(format!("graphics.animation.builder.removeKey.{index}")).show(ui).clicked();
     });
-    if kind == AnimationValueKind::Curve {
+    if matches!(kind, AnimationValueKind::Curve | AnimationValueKind::Path) {
         builder_value_field(ui, index, key, kind);
     }
     remove
@@ -406,9 +504,9 @@ fn load_preset_into_builder(app: &mut FilmcraftApp, entry: &AnimationPresetEntry
     app.ui.status = status;
 }
 
-fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+fn animation_builder_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui, mask_defaults: &[ParamValue]) {
     let mut parameter = app.ui.gfx_templates.animation_builder_parameter.clone();
-    let params = builder_params(&app.ui.gfx_templates.animation_builder_tracks, &parameter);
+    let params = builder_params(&app.ui.gfx_templates.animation_builder_tracks, &parameter, mask_defaults);
     if params.is_empty() {
         return;
     }
@@ -535,6 +633,7 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     if !shape && effect.effect != TEXT_LAYER {
         return;
     }
+    let mask_defaults: Vec<ParamValue> = effect.masks.iter().map(|mask| mask.path.value.clone()).collect();
     let key = "gfx:Text Animation".to_string();
     let mut open = crate::panels::graphics_templates::section_open(app, &key);
     let presets: Vec<AnimationPresetEntry> =
@@ -712,5 +811,5 @@ pub(crate) fn animation_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     if load && let Some(entry) = current_entry.as_ref().filter(|entry| entry.keyframed) {
         load_preset_into_builder(app, entry);
     }
-    animation_builder_ui(app, ui);
+    animation_builder_ui(app, ui, &mask_defaults);
 }
