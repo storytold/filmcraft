@@ -60,7 +60,6 @@ pub struct AafOptions {
 /// Export `sequence` as an AAF file.
 pub fn export(project: &Project, sequence: ItemId, opts: &AafOptions) -> Result<(Vec<u8>, Report)> {
     let mut report = Report::default();
-    crate::warn_marker_metadata_loss(project, sequence, &mut report);
     let name = opts.name.clone().or_else(|| project.item(sequence).map(|i| i.name.clone())).unwrap_or_else(|| "Sequence".into());
     let doc = comp::from_project(project, sequence, &name, &opts.media, comp::Nests::Compositions, &mut report)?;
     let identity = craft_aaf::Identity {
@@ -76,7 +75,8 @@ pub fn export(project: &Project, sequence: ItemId, opts: &AafOptions) -> Result<
     let bytes = craft_aaf::aaf::write_with_references(&crate::omf::shared_model::to_shared(doc), &options, &references, &mut shared_report)
         .map_err(crate::omf::shared_model::error)?;
     crate::omf::shared_model::merge_report(&mut report, shared_report);
-    Ok((bytes, report))
+    let patch = crate::ext_patch::snapshot(project, Some(sequence));
+    Ok((crate::ext_patch::embed_aaf(&bytes, &patch), report))
 }
 
 /// Import an AAF file: its top-level compositions become sequences. Embedded audio is returned
@@ -97,6 +97,9 @@ pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<(Imported, Vec<Extra
     let (imported, extracted) = comp::to_project(doc, opts, &mut report)?;
     let mut imported = imported;
     crate::finish_import(&mut imported, &mut report)?;
+    if let Some(patch) = crate::ext_patch::extract_aaf(bytes) {
+        crate::ext_patch::restore(&mut imported, &patch, &mut report);
+    }
     Ok((imported, extracted, report))
 }
 

@@ -39,7 +39,6 @@ pub struct OmfOptions {
 /// Export the audio of `sequence` as an OMF 2.0 file.
 pub fn export(project: &Project, sequence: ItemId, opts: &OmfOptions) -> Result<(Vec<u8>, Report)> {
     let mut report = Report::default();
-    crate::warn_marker_metadata_loss(project, sequence, &mut report);
     let name = opts.name.clone().or_else(|| project.item(sequence).map(|i| i.name.clone())).unwrap_or_else(|| "Sequence".into());
     let mut media = opts.media.clone();
     media.audio_only = true;
@@ -56,7 +55,8 @@ pub fn export(project: &Project, sequence: ItemId, opts: &OmfOptions) -> Result<
     let mut shared_report = craft_aaf::Report::default();
     let bytes = craft_aaf::omf::write(&shared_model::to_shared(doc), &identity, &mut shared_report).map_err(shared_model::error)?;
     shared_model::merge_report(&mut report, shared_report);
-    Ok((bytes, report))
+    let patch = crate::ext_patch::snapshot(project, Some(sequence));
+    Ok((crate::ext_patch::embed_omf(&bytes, &patch), report))
 }
 
 /// Import an OMF 2.0 file (as written by [`export`] and by applications using the same
@@ -70,6 +70,9 @@ pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<(Imported, Vec<Extra
     let (imported, extracted) = comp::to_project(doc, opts, &mut report)?;
     let mut imported = imported;
     crate::finish_import(&mut imported, &mut report)?;
+    if let Some(patch) = crate::ext_patch::extract_omf(bytes) {
+        crate::ext_patch::restore(&mut imported, &patch, &mut report);
+    }
     Ok((imported, extracted, report))
 }
 

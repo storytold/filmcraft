@@ -34,9 +34,10 @@ only). "Tested" names the evidence.
 FilmCraft round-trips its own extension fields (transition Start/End progress, Source Text
 character interpolation, effect masks, track mix settings, project palettes, custom labels and
 marker details) through FCP7 XML, FCPXML, EDL and `.prproj` by embedding a bounded base64 JSON
-snapshot (an XML comment `filmcraft-ext`, or `* FILMCRAFT-EXT` comment lines in an EDL) that other
-applications ignore; OTIO stores those fields natively in `metadata.filmcraft`. AAF/OMF still
-report the palette and marker-property loss.
+snapshot (an XML comment `filmcraft-ext`, `* FILMCRAFT-EXT` comment lines in an EDL, a root
+stream in AAF, or a private property on the OMF composition mob) that other applications ignore;
+OTIO stores those fields natively in `metadata.filmcraft`. AAF and OMF restore those fields where
+the format imports the base object (OMF still writes no markers or video, which its report says).
 
 ## Video containers
 

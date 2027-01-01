@@ -104,19 +104,95 @@ fn otio_import_merges_saved_palette_without_duplicates_or_overflow() {
 }
 
 #[test]
-fn review_unused_saved_palette_warns_for_lossy_exports() {
+fn every_export_format_preserves_the_saved_palette() {
     let mut project = Project::new("Palette only");
     let seq = sequence(&mut project, "Sequence", FrameRate::FPS_25, false);
     project.custom_colors.push(filmcraft_project::HexColor([18, 52, 86]));
     project.custom_color_names.insert(project.custom_colors[0], "Review".into());
-    for format in [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio] {
+    for format in [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf] {
         let (_, report) = export(&project, seq, format, &ExportOptions::default()).unwrap();
         assert!(!report.mentions("palette"), "{format:?} preserves the palette: {report}");
     }
-    for format in [Format::Aaf, Format::Omf] {
-        let (_, report) = export(&project, seq, format, &ExportOptions::default()).unwrap();
-        assert!(report.mentions("palette"), "{format:?}: {report}");
+}
+
+#[test]
+fn filmcraft_extensions_survive_aaf_and_omf_conversions() {
+    use filmcraft_project::{HexColor, Label, Marker, MarkerId, MarkerKind};
+
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("Extensions");
+    let item = media(&mut p, "/m/a.mov", true, true, r);
+    let s = sequence(&mut p, "Cut", r, false);
+    let v1 = clip(&mut p, s, TrackKind::Video, 0, item, 0..48, 0);
+    let v2 = clip(&mut p, s, TrackKind::Video, 0, item, 48..96, 100);
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(v1), Some(v2)), 40..56, TransitionAlign::CenterAtCut);
+    let a1 = clip(&mut p, s, TrackKind::Audio, 0, item, 0..48, 0);
+    let _ = clip(&mut p, s, TrackKind::Audio, 0, item, 48..96, 100);
+    let marker_id = MarkerId(p.alloc_id());
+    {
+        let q = p.sequence_mut(s).unwrap();
+        q.video_tracks[0].transitions[0].progress_start = 25.0;
+        q.video_tracks[0].transitions[0].progress_end = 75.0;
+        q.video_tracks[0].muted = true;
+        q.video_tracks[0].solo = true;
+        q.video_tracks[0].volume_db = -3.0;
+        q.video_tracks[0].pan = 18.0;
+        q.audio_tracks[0].muted = true;
+        q.audio_tracks[0].volume_db = -2.0;
+        q.audio_tracks[0].pan = 9.0;
+        q.markers.push(Marker {
+            url: "https://example.com/marker".into(),
+            author: "Reviewer".into(),
+            custom_color: Some(HexColor([0x12, 0x34, 0x56])),
+            id: marker_id,
+            start: r.tick_of(12),
+            duration: filmcraft_time::Tick::ZERO,
+            name: "chapter".into(),
+            comment: "note".into(),
+            kind: MarkerKind::Comment,
+            color: Label::Green,
+        });
+        let (_, clip) = q.find_item_mut(v1).unwrap();
+        clip.name = "Shot A".into();
+        clip.custom_label_color = Some(HexColor([1, 2, 3]));
+        let (_, audio) = q.find_item_mut(a1).unwrap();
+        audio.name = "Sound A".into();
+        audio.custom_label_color = Some(HexColor([2, 3, 4]));
     }
+    p.item_mut(s).unwrap().custom_label_color = Some(HexColor([4, 5, 6]));
+    p.custom_colors.push(HexColor([10, 11, 12]));
+    p.custom_color_names.insert(HexColor([10, 11, 12]), "Palette".into());
+
+    let (bytes, report) = export(&p, s, Format::Aaf, &ExportOptions::default()).unwrap();
+    assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
+    let (imp, report) = import(&bytes, Format::Aaf, None).unwrap();
+    assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(imp.project.custom_colors, vec![HexColor([10, 11, 12])], "AAF palette");
+    assert_eq!(imp.project.custom_color_names.get(&HexColor([10, 11, 12])).map(String::as_str), Some("Palette"));
+    assert_eq!(imp.project.item(only_seq(&imp)).unwrap().custom_label_color, Some(HexColor([4, 5, 6])), "AAF sequence label");
+    assert_eq!((q.video_tracks[0].muted, q.video_tracks[0].solo), (true, true), "AAF video gates");
+    assert_eq!((q.video_tracks[0].volume_db, q.video_tracks[0].pan), (-3.0, 18.0), "AAF video mix");
+    assert_eq!((q.audio_tracks[0].muted, q.audio_tracks[0].volume_db, q.audio_tracks[0].pan), (true, -2.0, 9.0), "AAF audio mix");
+    let marker = q.markers.iter().find(|marker| marker.name == "chapter").expect("AAF marker");
+    assert_eq!(marker.custom_color, Some(HexColor([0x12, 0x34, 0x56])), "AAF marker color");
+    assert_eq!((marker.author.as_str(), marker.url.as_str()), ("Reviewer", "https://example.com/marker"), "AAF marker details");
+    assert_eq!(q.video_tracks[0].transitions[0].progress_start, 25.0, "AAF transition start");
+    assert_eq!(q.video_tracks[0].transitions[0].progress_end, 75.0, "AAF transition end");
+    let clip = q.video_tracks[0].items.iter().find(|clip| clip.name == "Shot A").expect("AAF clip");
+    assert_eq!(clip.custom_label_color, Some(HexColor([1, 2, 3])), "AAF clip label");
+
+    let (bytes, report) = export(&p, s, Format::Omf, &ExportOptions::default()).unwrap();
+    assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
+    let (imp, report) = import(&bytes, Format::Omf, None).unwrap();
+    assert!(!report.mentions("palette") && !report.mentions("marker authors"), "{report}");
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(imp.project.custom_colors, vec![HexColor([10, 11, 12])], "OMF palette");
+    assert_eq!(imp.project.custom_color_names.get(&HexColor([10, 11, 12])).map(String::as_str), Some("Palette"));
+    assert_eq!(imp.project.item(only_seq(&imp)).unwrap().custom_label_color, Some(HexColor([4, 5, 6])), "OMF sequence label");
+    assert_eq!((q.audio_tracks[0].muted, q.audio_tracks[0].volume_db, q.audio_tracks[0].pan), (true, -2.0, 9.0), "OMF audio mix");
+    let audio = q.audio_tracks[0].items.iter().find(|clip| clip.name == "Sound A").expect("OMF audio clip");
+    assert_eq!(audio.custom_label_color, Some(HexColor([2, 3, 4])), "OMF audio clip label");
 }
 
 #[test]

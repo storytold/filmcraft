@@ -22,6 +22,11 @@ const MAX_PATCH_BYTES: usize = 32 << 20;
 const XML_PREFIX: &str = "<!--filmcraft-ext:";
 const XML_SUFFIX: &str = "-->";
 const EDL_PREFIX: &str = "* FILMCRAFT-EXT ";
+const AAF_STREAM: &str = "FilmCraftExt";
+const OMF_PROPERTY: &str = "FilmCraft:CMOB:Extension";
+/// Bento refuses values above 16 MiB; leave headroom for the container and base64 overhead.
+const OMF_MAX_ENCODED: usize = 12 << 20;
+const AAF_MAX_ENCODED: u64 = 64 << 20;
 
 fn to_json<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
@@ -53,6 +58,136 @@ fn decode_patch(text: &str) -> Option<Value> {
     }
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     (value.get("version").and_then(Value::as_u64) == Some(VERSION)).then_some(value)
+}
+
+/// Encode a non-empty patch when its base64 text fits `max_encoded` bytes.
+fn encode_bounded(patch: &Value, max_encoded: usize) -> Option<Vec<u8>> {
+    if patch_is_empty(patch) {
+        return None;
+    }
+    let bytes = serde_json::to_vec(patch).ok()?;
+    if bytes.len() > MAX_PATCH_BYTES {
+        return None;
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    (encoded.len() <= max_encoded).then(|| encoded.into_bytes())
+}
+
+fn decode_bytes(data: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(data).ok()?;
+    decode_patch(text)
+}
+
+/// Embed `patch` as a root stream of an AAF compound file, keeping every existing AAF storage,
+/// stream and class id; other AAF readers ignore the extra stream.
+pub(crate) fn embed_aaf(bytes: &[u8], patch: &Value) -> Vec<u8> {
+    use filmcraft_cfb::{CompoundFile, EntryKind, Version, Writer};
+    let Some(encoded) = encode_bounded(patch, AAF_MAX_ENCODED as usize) else { return bytes.to_vec() };
+    let Ok(cf) = CompoundFile::open(bytes) else { return bytes.to_vec() };
+    let version = if cf.version == 3 { Version::V3 } else { Version::V4 };
+    let mut out = Writer::new(version);
+    out.set_clsid(Writer::ROOT, cf.root().clsid);
+    let mut nodes = std::collections::HashMap::new();
+    nodes.insert(0usize, Writer::ROOT);
+    for id in cf.walk() {
+        let Some(entry) = cf.entry(id) else { return bytes.to_vec() };
+        let Some(parent) = entry.parent else { return bytes.to_vec() };
+        let Some(&parent) = nodes.get(&parent) else { return bytes.to_vec() };
+        let node = match entry.kind {
+            EntryKind::Storage => out.storage(parent, &entry.name, entry.clsid),
+            EntryKind::Stream => match cf.read(id) {
+                Ok(data) => out.stream(parent, &entry.name, data),
+                Err(_) => return bytes.to_vec(),
+            },
+            _ => continue,
+        };
+        let Ok(node) = node else { return bytes.to_vec() };
+        nodes.insert(id, node);
+    }
+    if out.stream(Writer::ROOT, AAF_STREAM, encoded).is_err() {
+        return bytes.to_vec();
+    }
+    out.finish()
+}
+
+/// Remove and decode the extension stream of an AAF file.
+pub(crate) fn extract_aaf(bytes: &[u8]) -> Option<Value> {
+    let cf = filmcraft_cfb::CompoundFile::open(bytes).ok()?;
+    let id = cf.child(0, AAF_STREAM)?;
+    let data = cf.read_capped(id, AAF_MAX_ENCODED).ok()?;
+    decode_bytes(&data)
+}
+
+fn push_be32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+/// Append a Bento value and its TOC entries for a string property. The existing heap stays at the
+/// same offsets; only the TOC moves after the new value bytes.
+fn append_bento_property(bytes: &[u8], encoded: &[u8], property: &str) -> Option<Vec<u8>> {
+    use crate::omf::bento::{Container, LABEL_SIZE, MAGIC};
+    if bytes.len() < LABEL_SIZE || bytes[bytes.len() - LABEL_SIZE..bytes.len() - LABEL_SIZE + 8] != MAGIC {
+        return None;
+    }
+    let container = Container::open(bytes).ok()?;
+    let cmob = container.object_ids().find(|&object| container.get(object, "OMFI:OOBJ:ObjClass").is_some_and(|value| value.starts_with(b"CMOB")))?;
+    let string_type = container.id_of("omfi:String")?;
+    let label = &bytes[bytes.len() - LABEL_SIZE..];
+    let toc_at = usize::try_from(u32::from_be_bytes(label[16..20].try_into().ok()?)).ok()?;
+    let toc_len = usize::try_from(u32::from_be_bytes(label[20..24].try_into().ok()?)).ok()?;
+    let toc = bytes.get(toc_at..toc_at.checked_add(toc_len)?)?;
+    let mut heap = bytes[..toc_at].to_vec();
+    let encoded_offset = u32::try_from(heap.len()).ok()?;
+    heap.extend_from_slice(encoded);
+    let mut ops = Vec::new();
+    let property_id = container.object_ids().max().unwrap_or(1).checked_add(1)?;
+    let property_name: Vec<u8> = property.bytes().chain(std::iter::once(0)).collect();
+    let name_offset = u32::try_from(heap.len()).ok()?;
+    heap.extend_from_slice(&property_name);
+    // Global property-name object: OMF readers resolve our property by its name.
+    ops.push(1);
+    push_be32(&mut ops, property_id);
+    ops.push(2);
+    push_be32(&mut ops, 24);
+    ops.push(3);
+    push_be32(&mut ops, 21);
+    ops.push(5);
+    push_be32(&mut ops, name_offset);
+    push_be32(&mut ops, u32::try_from(property_name.len()).ok()?);
+    // The property value on the composition mob.
+    ops.push(1);
+    push_be32(&mut ops, cmob);
+    ops.push(2);
+    push_be32(&mut ops, property_id);
+    ops.push(3);
+    push_be32(&mut ops, string_type);
+    ops.push(5);
+    push_be32(&mut ops, encoded_offset);
+    push_be32(&mut ops, u32::try_from(encoded.len()).ok()?);
+    let mut out = heap;
+    let new_toc_at = u32::try_from(out.len()).ok()?;
+    out.extend_from_slice(toc);
+    out.extend_from_slice(&ops);
+    let new_toc_len = u32::try_from(toc.len().checked_add(ops.len())?).ok()?;
+    let mut new_label = label.to_vec();
+    new_label[16..20].copy_from_slice(&new_toc_at.to_be_bytes());
+    new_label[20..24].copy_from_slice(&new_toc_len.to_be_bytes());
+    out.extend_from_slice(&new_label);
+    Some(out)
+}
+
+/// Embed `patch` as a private property on an OMF composition mob (other OMF readers ignore it).
+pub(crate) fn embed_omf(bytes: &[u8], patch: &Value) -> Vec<u8> {
+    let Some(encoded) = encode_bounded(patch, OMF_MAX_ENCODED) else { return bytes.to_vec() };
+    append_bento_property(bytes, &encoded, OMF_PROPERTY).unwrap_or_else(|| bytes.to_vec())
+}
+
+/// Remove and decode the extension property of an OMF file.
+pub(crate) fn extract_omf(bytes: &[u8]) -> Option<Value> {
+    let container = crate::omf::bento::Container::open(bytes).ok()?;
+    let cmob = container.object_ids().find(|&object| container.get(object, "OMFI:OOBJ:ObjClass").is_some_and(|value| value.starts_with(b"CMOB")))?;
+    let data = container.get(cmob, OMF_PROPERTY)?;
+    decode_bytes(&data)
 }
 
 /// Embed `patch` as an XML comment just before `closing` (for example `</fcpxml>`).

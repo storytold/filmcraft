@@ -650,14 +650,12 @@ fn marker_urls_roundtrip_in_otio_and_warn_in_other_formats() {
             _ => {}
         }
     }
-    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Edl] {
+    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Edl, Format::Aaf, Format::Omf] {
         let (_, report) = filmcraft_interchange::export(&p, s, format, &ExportOptions::default()).unwrap();
         assert!(!report.to_string().contains("marker URLs"), "{format:?}: {report}");
     }
-    for format in [Format::Aaf, Format::Omf] {
-        let (_, report) = filmcraft_interchange::export(&p, s, format, &ExportOptions::default()).unwrap();
-        assert!(report.to_string().contains("marker URLs"), "{format:?}: {report}");
-    }
+    let (_, report) = filmcraft_interchange::export(&p, s, Format::Omf, &ExportOptions::default()).unwrap();
+    assert!(report.mentions("markers"), "OMF says sequence markers are not written: {report}");
 }
 
 /// #2195: a relative `target_url` is a URL: `Clip%20A.mov` is the file `Clip A.mov`.
