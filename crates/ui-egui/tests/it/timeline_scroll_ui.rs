@@ -31,6 +31,29 @@ impl Driver {
     }
 }
 
+#[test]
+fn hovering_a_timeline_clip_reports_source_and_cut_durations_without_hiding_errors() {
+    let mut d = Driver::demo();
+    let app = d.app();
+    let seq = app.session.active_sequence().unwrap();
+    let clip = &seq.video_tracks[0].items[0];
+    let id = format!("timeline.clip.{}", clip.id.0);
+    let rate = seq.settings.frame_rate;
+    let fmt = |ticks| filmcraft_time::format_time(ticks, rate, seq.settings.drop_frame, seq.settings.display, 48000);
+    let source = fmt(app.session.project.item(clip.item).unwrap().duration());
+    let cut = fmt(clip.duration);
+    assert_ne!(source, cut);
+    d.app().ui.status.clear();
+    d.ok("ui.move", json!({"id":id,"fx":0.36,"fy":0.35}));
+    d.frames(4);
+    let label = |d: &mut Driver| d.find_element("status.text").unwrap()["label"].as_str().unwrap().to_owned();
+    let hint = label(&mut d);
+    assert!(hint.contains(&source) && hint.contains(&cut), "{hint}");
+    d.app().ui.status = "Could not save".into();
+    d.frames(2);
+    assert!(label(&mut d).contains("Could not save"));
+}
+
 fn none() -> Value {
     json!({})
 }

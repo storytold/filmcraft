@@ -207,7 +207,7 @@ impl FilmcraftApp {
                 }
             }
         }
-        if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() }
+        if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.clip_duration_hint(ui.ctx()).unwrap_or_else(|| self.hint_text()) }
     }
 
     /// The running job (export / render previews), if any; plays the rendered range when a preview
@@ -240,6 +240,34 @@ impl FilmcraftApp {
     fn running_job(&self) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
         self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned()
+    }
+
+    /// Keep the normal tool hints over trim edges, transitions and other handles.
+    fn clip_duration_hint(&self, ctx: &egui::Context) -> Option<String> {
+        use craft::timeline::ui::clips::CLIP;
+        use craft::ui::runtime::pointer::press_winner_at;
+        use filmcraft_time::format_time;
+
+        if self.ui.mode != state::Mode::Edit
+            || self.ui.tool != state::Tool::Selection
+            || !self.tl.lays_out(self.session.state.active_sequence)
+            || ctx.input(|i| i.pointer.any_down())
+        {
+            return None;
+        }
+        let (_, Some(part)) = press_winner_at(ctx, ctx.pointer_hover_pos()?)? else { return None };
+        if part.key != CLIP {
+            return None;
+        }
+        let seq = self.session.active_sequence()?;
+        let (_, clip) = seq.find_item(filmcraft_project::ClipId(part.index?))?;
+        let project = &self.session.project;
+        let item = project.item(clip.item)?;
+        let (_, media, _) = project.resolve_media(clip.item)?;
+        let display = panels::time_display::current(self);
+        let file = format_time(item.duration(), project.item_rate(clip.item), media.info.drop_frame_timecode, display, 48000);
+        let cut = format_time(clip.duration, seq.settings.frame_rate, seq.settings.drop_frame, display, 48000);
+        Some(tlf!("Source duration {file} · Timeline duration {cut}", file, cut))
     }
 
     /// Contextual hint for the status bar (Premiere shows tool/gesture hints here).
