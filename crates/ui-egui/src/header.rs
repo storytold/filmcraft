@@ -177,13 +177,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
             // The mode the theme selection shows, which a theme picked from any surface sets, not the saved preference.
             // The tip names the mode a click moves to, so the button says what it will do.
-            let (icon, mode, next) = match app.theme.shown(&Scope::Suite).mode {
-                Some(craft::theme::ModeChoice::System) => ("monitor", tl!("Sync with system"), tl!("Light")),
-                Some(craft::theme::ModeChoice::Light) => ("sun", tl!("Light"), tl!("Dark")),
-                _ => ("moon", tl!("Dark"), tl!("Sync with system")),
+            let shown = app.theme.shown(&Scope::Suite).mode;
+            let mode_name = |mode: Option<craft::theme::ModeChoice>| match mode {
+                Some(craft::theme::ModeChoice::System) => ("monitor", tl!("Sync with system")),
+                Some(craft::theme::ModeChoice::Light) => ("sun", tl!("Light")),
+                _ => ("moon", tl!("Dark")),
             };
+            let ((icon, mode), (_, next)) = (mode_name(shown), mode_name(Some(crate::panels::settings::next_mode(shown))));
             let label = format!("{}: {mode}", tl!("Appearance Mode"));
-            let tip = tlf!("{label}. Click for {next}; right-click for every mode", label = label, next = next);
+            let tip = tlf!("{label}. Click for {next}; right-click for Appearance Settings and favorite themes", label = label, next = next);
             let appearance =
                 IconButton::new(IconId::new(icon)).label(label).tooltip(tip).glyphs(GlyphRole::Header).automation_key("header.appearance").show(ui);
             let _ =

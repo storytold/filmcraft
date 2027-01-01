@@ -157,12 +157,17 @@ pub fn set_theme(app: &mut FilmcraftApp, ctx: &egui::Context, saved: &str) {
 /// The header's appearance button and View ▸ Appearance ▸ Next Appearance Mode: System, Light, Dark,
 /// then System again. The light and dark theme choices are kept.
 pub fn cycle_appearance(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let next = match app.theme.shown(&Scope::Suite).mode {
-        Some(ModeChoice::Light) => ModeChoice::Dark,
-        Some(ModeChoice::Dark) => ModeChoice::System,
-        _ => ModeChoice::Light,
-    };
+    let next = next_mode(app.theme.shown(&Scope::Suite).mode);
     set_mode(app, ctx, next);
+}
+
+/// The mode after `shown` in the cycle. No saved mode shows Dark, so it moves on as Dark does.
+pub(crate) fn next_mode(shown: Option<ModeChoice>) -> ModeChoice {
+    match shown {
+        Some(ModeChoice::System) => ModeChoice::Light,
+        Some(ModeChoice::Light) => ModeChoice::Dark,
+        _ => ModeChoice::System,
+    }
 }
 
 /// Shows the light or dark mode, or follows the system; the light and dark theme choices are kept.
