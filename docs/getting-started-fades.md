@@ -87,6 +87,20 @@ This blends the outgoing picture into the incoming picture. It leaves their audi
 To remove it, select only the transition block and choose **Edit ▸ Clear**. Use **Edit ▸ Undo**
 to restore it or undo its last adjustment.
 
+**When there is no spare footage**, put the playhead on the cut and choose
+**Sequence ▸ Cross Dissolve with Ripple Trim**. This uses the default video transition
+duration and trims only the missing handles. For example, a 12-frame dissolve with no
+extra footage takes six frames from each side. **The sequence gets shorter.** Aligned
+linked audio follows the trims and later clips on sync-locked tracks ripple. With
+**Ripple Sequence Markers** on, later markers follow and markers inside the removed
+spans disappear. One Undo restores the markers, both trims and the transition. Use forward, normal-speed clips. Unlock and
+align linked partners first.
+
+For automation, `sequence.rippleDissolve` takes optional `clip`, `edge` (`in` or `out`)
+and `frames`. It returns the transition id and the two trim amounts in ticks
+(`trimOut` and `trimIn`). An explicit frame count must fit the cut. A longer request
+fails before trimming.
+
 **Shortcut option:** **Sequence ▸ Apply Video Transition** is **Ctrl+D** on Windows/Linux or
 **Cmd+D** on macOS. With a video clip selected, it applies the default video transition to
 both available edges, including shared cuts, wherever the playhead is. With only edit points

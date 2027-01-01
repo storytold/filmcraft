@@ -3095,6 +3095,15 @@ fn build() -> Vec<CommandSpec> {
             |s, p| apply_transition(s, p, TrackKind::Audio)
         ),
         cmd!(
+            "sequence.rippleDissolve",
+            "Cross Dissolve with Ripple Trim",
+            ["Sequence"],
+            None,
+            r#"{"clip":id?,"edge":"in"|"out"?,"frames":i64?}"#,
+            has_seq,
+            ripple_dissolve
+        ),
+        cmd!(
             "sequence.setTransition",
             "Edit Transition Settings",
             [],
@@ -5876,6 +5885,45 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+}
+
+/// A separate command because creating handles shortens the sequence. Never
+/// change the timing of an ordinary Apply Video Transition or a drag preview.
+fn ripple_dissolve(s: &mut Session, p: &Value) -> Result<Value> {
+    let invalid = |why: &str| bad("sequence.rippleDissolve", why);
+    if !p.is_object() || p.as_object().is_some_and(|args| args.keys().any(|k| !matches!(k.as_str(), "clip" | "edge" | "frames"))) {
+        return Err(invalid("expected an object with optional clip, edge and frames"));
+    }
+    let mut args = json!({"effect": "cross_dissolve"});
+    if p.get("clip").is_some() {
+        args["clip"] = json!(checked_u64_p(p, "clip").ok_or_else(|| invalid("expected a clip id"))?);
+    }
+    if let Some(edge) = p.get("edge") {
+        if !matches!(edge.as_str(), Some("in" | "out")) {
+            return Err(invalid("edge must be in or out"));
+        }
+        args["edge"] = edge.clone();
+    }
+    if p.get("frames").is_some() {
+        let frames = checked_u32_p(p, "frames", "sequence.rippleDissolve")?.filter(|n| *n > 0).ok_or_else(|| invalid("expected a positive frame count"))?;
+        args["frames"] = json!(frames);
+    }
+    let (track, tr) = preview_transition(s, &args, TrackKind::Video)?;
+    // The shared preview caps long defaults to the available cut. A script
+    // that supplied an exact frame count must know when it cannot be met.
+    if let Some(frames) = args.get("frames").and_then(Value::as_i64)
+        && tr.duration != s.sequence_rate().tick_of(frames)
+    {
+        return Err(invalid("the requested dissolve is longer than the cut allows, try fewer frames"));
+    }
+    s.edit_sequence("Cross Dissolve with Ripple Trim", |q, ctx, st| {
+        let r = edit::transitions::ripple_dissolve(q, track, tr, ctx)?;
+        if st.ripple_sequence_markers {
+            crate::sequence_tools::ripple_markers(&mut q.markers, r.cut, -r.trim_out);
+            crate::sequence_tools::ripple_markers(&mut q.markers, r.cut - r.trim_out + r.trim_in, -r.trim_in);
+        }
+        Ok(json!({"transition": r.id.0, "trimOut": r.trim_out.0, "trimIn": r.trim_in.0}))
+    })
 }
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {

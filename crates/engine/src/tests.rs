@@ -1071,6 +1071,127 @@ fn transitions_and_markers() {
     assert_eq!(s.active_sequence().unwrap().markers.len(), n + 1);
 }
 
+fn dissolve_pair(tail: i64, head: i64) -> Session {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let p = Arc::make_mut(&mut s.project);
+    let seq = p.sequence_mut(s.state.active_sequence.unwrap()).unwrap();
+    for track in seq.all_tracks_mut() {
+        track.transitions.clear();
+        track.items.truncate(2);
+    }
+    seq.video_tracks.truncate(1);
+    seq.audio_tracks.truncate(1);
+    let items = [seq.video_tracks[0].items[0].item, seq.video_tracks[0].items[1].item];
+    for track in seq.all_tracks_mut() {
+        track.locked = false;
+        for (index, it) in track.items.iter_mut().enumerate() {
+            it.item = items[index];
+            it.link = Some(100 + index as u64);
+            it.duration = rate.tick_of(60);
+            it.start = if index == 0 { Tick::ZERO } else { it.duration };
+            it.source_in = if index == 0 { Tick::ZERO } else { rate.tick_of(head) };
+        }
+    }
+    for (item, frames) in [(items[0], 60 + tail), (items[1], 60 + head)] {
+        let info = &mut p.item_mut(item).unwrap().as_media_mut().unwrap().info;
+        info.kind = filmcraft_media::MediaKind::Movie;
+        info.duration = rate.tick_of(frames);
+    }
+    s.set_playhead(rate.tick_of(60));
+    s
+}
+
+#[test]
+fn ripple_dissolve_only_trims_the_missing_handles_and_undo_restores_both_tracks() {
+    for (tail, head, trim_out, trim_in) in [(0, 0, 6, 6), (2, 4, 4, 2), (8, 10, 0, 0)] {
+        let mut s = dissolve_pair(tail, head);
+        let before = s.project.clone();
+        let rate = s.sequence_rate();
+        let clip = clip_ids(&s, 0)[0];
+        s.execute("sequence.rippleDissolve", json!({"clip": clip, "edge": "out", "frames": 12})).unwrap();
+        let seq = s.active_sequence().unwrap();
+        let cut = rate.tick_of(60 - trim_out);
+        for track in seq.all_tracks() {
+            assert_eq!(track.items[0].end(), cut);
+            assert_eq!(track.items[1].start, cut);
+            assert_eq!(track.items[1].source_in, rate.tick_of(head + trim_in));
+            assert_eq!(track.items[1].end(), rate.tick_of(120 - trim_in - trim_out));
+        }
+        let tr = &seq.video_tracks[0].transitions[0];
+        assert_eq!(tr.effect.effect, "cross_dissolve");
+        assert_eq!((tr.start, tr.end()), (cut - rate.tick_of(6), cut + rate.tick_of(6)));
+        let applied = s.project.clone();
+        s.undo().unwrap();
+        assert_eq!(s.project, before);
+        s.redo().unwrap();
+        assert_eq!(s.project, applied);
+    }
+}
+
+#[test]
+fn ripple_dissolve_follows_the_marker_setting_at_each_trim() {
+    for enabled in [true, false] {
+        let mut s = dissolve_pair(0, 0);
+        let rate = s.sequence_rate();
+        let id = s.state.active_sequence.unwrap();
+        Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().markers.clear();
+        for frame in [50, 55, 64, 66, 80] {
+            s.execute("markers.add", json!({"time":rate.tick_of(frame).0})).unwrap();
+        }
+        s.state.ripple_sequence_markers = enabled;
+        let before = s.project.clone();
+        s.execute("sequence.rippleDissolve", json!({"frames":12})).unwrap();
+        let positions: Vec<_> = s.active_sequence().unwrap().markers.iter().map(|m| rate.frame_at(m.start)).collect();
+        assert_eq!(positions, if enabled { vec![50, 54, 68] } else { vec![50, 55, 64, 66, 80] });
+        s.undo().unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+
+#[test]
+fn ripple_dissolve_refuses_to_shorten_an_explicit_duration_even_with_spare_media() {
+    let mut s = dissolve_pair(60, 60);
+    let before = s.project.clone();
+    let clip = clip_ids(&s, 0)[0];
+    let undo = s.history.undo.len();
+    for frames in [140, i64::from(u32::MAX)] {
+        assert!(s.execute("sequence.rippleDissolve", json!({"clip":clip, "edge":"out", "frames":frames})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert_eq!(s.history.undo.len(), undo);
+    }
+    s.execute("sequence.rippleDissolve", json!({"clip":clip, "edge":"out", "frames":120})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].transitions[0].duration, s.sequence_rate().tick_of(120));
+}
+
+#[test]
+fn ripple_dissolve_rejects_bad_inputs_and_blocked_second_trims_atomically() {
+    let mut empty = Session::default();
+    let original = empty.project.clone();
+    assert!(!empty.is_enabled("sequence.rippleDissolve"));
+    assert!(matches!(empty.execute("sequence.rippleDissolve", json!({})), Err(EngineError::Disabled(..))));
+    assert!(Arc::ptr_eq(&empty.project, &original));
+    assert!(!empty.history.can_undo());
+
+    let mut s = dissolve_pair(0, 0);
+    let before = s.project.clone();
+    for p in [json!({"clip": -1}), json!({"frames": 0}), json!({"frames": 2.5}), json!({"edge": "near"}), json!({"frames": 90})] {
+        assert!(s.execute("sequence.rippleDissolve", p).is_err());
+        assert_eq!(s.project, before);
+    }
+    let id = s.state.active_sequence.unwrap();
+    let short = s.sequence_rate().tick_of(3);
+    // The outgoing trim can finish, but the incoming linked audio is too short.
+    Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().audio_tracks[0].items[1].duration = short;
+    let before = s.project.clone();
+    assert!(s.execute("sequence.rippleDissolve", json!({"frames": 12})).is_err());
+    assert_eq!(s.project, before);
+    Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().audio_tracks[0].locked = true;
+    let before = s.project.clone();
+    assert!(s.execute("sequence.rippleDissolve", json!({"frames": 12})).is_err());
+    assert_eq!(s.project, before);
+}
+
 #[test]
 fn every_video_transition_applies_via_command() {
     let mut s = demo();

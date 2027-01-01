@@ -8,9 +8,8 @@
 //! only the end for Start at Cut and only the beginning for End at Cut. A one-sided transition (a
 //! fade from or to nothing) starts or ends at its clip's edge.
 //!
-//! Premiere limits a transition by the media its clips have beyond the cut (handles). FilmCraft
-//! does not check handles when applying one, so here a transition may cover at most the clips it
-//! joins: from the outgoing clip's start to the incoming clip's end.
+//! Ordinary transitions are limited to the span of the clips they join. The opt-in
+//! [`ripple_dissolve`] also checks how much media lies beyond their cut (handles).
 
 use filmcraft_project::{Sequence, Track, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;
@@ -205,6 +204,108 @@ pub fn remove(seq: &mut Sequence, ids: &[TransitionId]) -> Result<usize> {
     if n == 0 { Err(EditError::Nothing) } else { Ok(n) }
 }
 
+/// The two trim amounts are positive. The incoming trim starts at the cut
+/// after the outgoing trim, so callers can ripple sequence markers in order.
+#[derive(Debug)]
+pub struct RippleDissolve {
+    pub id: TransitionId,
+    pub cut: Tick,
+    pub trim_out: Tick,
+    pub trim_in: Tick,
+}
+
+/// Trim linked ends only as far as needed for a planned cross dissolve.
+/// Stage both trims and id allocation together: a blocked second trim must
+/// leave even the first clip and the next free id untouched.
+pub fn ripple_dissolve(q: &mut Sequence, track: filmcraft_project::TrackId, mut tr: Transition, ctx: &mut crate::EditCtx<'_>) -> Result<RippleDissolve> {
+    let invalid = |why: &str| EditError::Other(why.to_string());
+    let (Some(from), Some(to)) = (tr.from, tr.to) else {
+        return Err(invalid("place the playhead on a cut between two video clips"));
+    };
+    let t = q.track(track).ok_or(EditError::NoTrack(track))?;
+    let a = t.item(from).ok_or(EditError::NoItem(from))?;
+    let b = t.item(to).ok_or(EditError::NoItem(to))?;
+    if t.kind != filmcraft_project::TrackKind::Video
+        || tr.effect.effect != "cross_dissolve"
+        || a.end() != b.start
+        || tr.start > b.start
+        || tr.end() < b.start
+        || tr.duration < ctx.min_duration
+    {
+        return Err(invalid("expected a cross dissolve spanning a video cut"));
+    }
+    for it in [a, b] {
+        let remapped = it
+            .effects
+            .iter()
+            .filter(|e| e.enabled && e.effect == "time_remap")
+            .filter_map(|e| e.param("speed"))
+            .any(|p| p.is_animated() || p.value.as_f64() != Some(100.0));
+        if it.speed != 1.0 || it.reverse || it.frame_hold.is_some() || remapped {
+            return Err(invalid("ripple dissolve needs two forward, normal-speed clips"));
+        }
+    }
+    let cut = b.start;
+    // The outgoing shot needs its tail after the cut, the incoming shot its
+    // head before it. Use the snapped span, including the odd frame.
+    let tail = tr.end() - cut;
+    let head = cut - tr.start;
+    let trim_out = tail - crate::clamp_trim(q, from, Edge::Out, crate::TrimMode::Ripple, tail, ctx)?;
+    let trim_in = head + crate::clamp_trim(q, to, Edge::In, crate::TrimMode::Ripple, -head, ctx)?;
+    if trim_out < Tick::ZERO || trim_in < Tick::ZERO || a.duration - trim_out < head || b.duration - trim_in < tail {
+        return Err(invalid("not enough footage for the dissolve after trimming, try fewer frames"));
+    }
+    // Include aligned partners even when Linked Selection is off. Cutting
+    // across a split edit or leaving locked sound behind would lose sync.
+    let mut left = vec![from];
+    let mut right = vec![to];
+    if trim_out > Tick::ZERO || trim_in > Tick::ZERO {
+        for t in q.all_tracks() {
+            let follows = t.sync_lock || t.id == track || a.link.is_some_and(|link| t.items.iter().any(|c| c.link == Some(link)));
+            for it in &t.items {
+                let Some(link) = it.link else { continue };
+                if a.link == Some(link) && it.id != from {
+                    if t.locked || it.end() != cut {
+                        return Err(invalid("unlock and align the outgoing linked clips first"));
+                    }
+                    left.push(it.id);
+                }
+                if b.link == Some(link) && it.id != to {
+                    if t.locked || it.start != cut || (trim_out > Tick::ZERO && !follows) {
+                        return Err(invalid("unlock, sync-lock and align the incoming linked clips first"));
+                    }
+                    right.push(it.id);
+                }
+            }
+        }
+    }
+
+    let mut work = q.clone();
+    let mut next = *ctx.next_id;
+    let mut staged = crate::EditCtx { next_id: &mut next, media_duration: ctx.media_duration, media_start: ctx.media_start, min_duration: ctx.min_duration };
+    for (group, edge, delta) in [(&left, Edge::Out, -trim_out), (&right, Edge::In, trim_in)] {
+        if delta != Tick::ZERO && crate::ripple_trim_group(&mut work, group, edge, delta, &mut staged)? != delta {
+            return Err(invalid("the linked clips have too little room to trim"));
+        }
+    }
+    tr.start -= trim_out;
+    let (_, a) = work.find_item(from).ok_or(crate::EditError::NoItem(from))?;
+    let (_, b) = work.find_item(to).ok_or(crate::EditError::NoItem(to))?;
+    if a.end() != b.start
+        || tr.start < a.start
+        || tr.end() > b.end()
+        || crate::clamp_trim(&work, from, Edge::Out, crate::TrimMode::Ripple, tail, &staged)? != tail
+        || crate::clamp_trim(&work, to, Edge::In, crate::TrimMode::Ripple, -head, &staged)? != -head
+    {
+        return Err(invalid("the trimmed clips cannot supply the full dissolve"));
+    }
+    let id = crate::add_transition(&mut work, track, tr, &mut staged)?;
+
+    *q = work;
+    *ctx.next_id = next;
+    Ok(RippleDissolve { id, cut, trim_out, trim_in })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +375,29 @@ mod tests {
         t.items = vec![clip(1, 0, 48), clip(2, 48, 48), clip(3, 96, 48)];
         t.transitions = vec![transition(1, 36, 24, Some(1), Some(2)), transition(2, 0, 12, None, Some(1)), transition(3, 132, 12, Some(3), None)];
         q
+    }
+
+    #[test]
+    fn ripple_dissolve_makes_only_missing_handles_and_commits_only_a_complete_edit() {
+        let mut q = seq();
+        let track = q.video_tracks[0].id;
+        q.video_tracks[0].items[1].source_in = f(2);
+        q.video_tracks[0].transitions.clear();
+        let mut tr = transition(0, 42, 12, Some(1), Some(2));
+        tr.effect = find_effect("cross_dissolve").unwrap().instance();
+        let mut next = 100;
+        let mut ctx = crate::EditCtx { next_id: &mut next, media_duration: &|_| Some(f(51)), media_start: &|_| Tick::ZERO, min_duration: f(1) };
+        let before = q.clone();
+        let mut too_long = tr.clone();
+        too_long.start = f(20);
+        too_long.duration = f(56);
+        assert!(ripple_dissolve(&mut q, track, too_long, &mut ctx).is_err());
+        assert_eq!(q, before);
+        assert_eq!(*ctx.next_id, 100);
+        let r = ripple_dissolve(&mut q, track, tr, &mut ctx).unwrap();
+        assert_eq!((r.cut, r.trim_out, r.trim_in), (f(48), f(3), f(4)));
+        assert_eq!(q.video_tracks[0].items[2].start, f(89));
+        assert_eq!(q.video_tracks[0].transitions[0].start, f(39));
     }
 
     fn span(q: &Sequence, id: u64) -> (Tick, Tick) {
