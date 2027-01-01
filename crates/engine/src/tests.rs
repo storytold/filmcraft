@@ -68,6 +68,15 @@ fn asc_cdl_files_select_update_round_trip_and_undo() {
     }
     s.undo().unwrap();
     assert_eq!(s.project, original);
+    s.redo().unwrap();
+    assert_eq!(s.project, night);
+
+    let mut empty = Session::default();
+    let original = empty.project.clone();
+    let result = empty.execute("cdl.import", json!({"clip":clip,"path":collection,"id":"night"}));
+    assert!(matches!(result, Err(EngineError::Disabled(..))));
+    assert!(!empty.history.can_undo() && !empty.history.can_redo());
+    assert_eq!(empty.project, original);
 }
 
 #[test]

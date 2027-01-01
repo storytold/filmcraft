@@ -10,8 +10,14 @@ const KEYS: [&str; 10] = ["r_slope", "g_slope", "b_slope", "r_offset", "g_offset
 type Grade = [f64; 10];
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<'a, 'input>> {
-    let mut nodes = node.children().filter(|n| n.has_tag_name(name));
-    let first = nodes.next().ok_or_else(|| bad(IMPORT, format!("missing {name}")))?;
+    optional_child(node, name)?.ok_or_else(|| bad(IMPORT, format!("missing {name}")))
+}
+
+fn optional_child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Option<Node<'a, 'input>>> {
+    // Some CDL writers capitalize SAT. Count both spellings together so
+    // conflicting corrections are rejected instead of choosing the first.
+    let mut nodes = node.children().filter(|n| n.has_tag_name(name) || (name == "SatNode" && n.has_tag_name("SATNode")));
+    let first = nodes.next();
     if nodes.next().is_some() {
         return Err(bad(IMPORT, format!("repeated {name}")));
     }
@@ -64,12 +70,20 @@ fn parse(xml: &str, id: Option<&str>) -> Result<Grade> {
         _ => return Err(bad(IMPORT, "expected a ColorCorrection, ColorCorrectionCollection or ColorDecisionList")),
     }
     let cc = selected.ok_or_else(|| bad(IMPORT, "no matching color correction"))?;
-    let sop = child(cc, "SOPNode")?;
-    let mut grade = [0.0; 10];
-    numbers(sop, "Slope", &mut grade[..3])?;
-    numbers(sop, "Offset", &mut grade[3..6])?;
-    numbers(sop, "Power", &mut grade[6..9])?;
-    numbers(child(cc, "SatNode")?, "Saturation", &mut grade[9..])?;
+    let sop = optional_child(cc, "SOPNode")?;
+    let sat = optional_child(cc, "SatNode")?;
+    if sop.is_none() && sat.is_none() {
+        return Err(bad(IMPORT, "expected SOPNode or SatNode"));
+    }
+    let mut grade = [1., 1., 1., 0., 0., 0., 1., 1., 1., 1.];
+    if let Some(sop) = sop {
+        numbers(sop, "Slope", &mut grade[..3])?;
+        numbers(sop, "Offset", &mut grade[3..6])?;
+        numbers(sop, "Power", &mut grade[6..9])?;
+    }
+    if let Some(sat) = sat {
+        numbers(sat, "Saturation", &mut grade[9..])?;
+    }
     validate(IMPORT, &grade)?;
     Ok(grade)
 }
@@ -184,6 +198,20 @@ pub(super) fn export(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_corrections_default_only_the_missing_node() {
+        let cc = |nodes: &str| parse(&format!("<ColorCorrection>{nodes}</ColorCorrection>"), None);
+        let sop = "<SOPNode><Slope>2 1 1</Slope><Offset>0 0 0</Offset><Power>1 1 1</Power></SOPNode>";
+        let sat = "<SATNode><Saturation>0.5</Saturation></SATNode>";
+        assert_eq!(cc(sop).unwrap()[9], 1.0);
+        assert_eq!(cc(sat).unwrap(), [1., 1., 1., 0., 0., 0., 1., 1., 1., 0.5]);
+        assert_eq!(cc(&format!("{sop}{sat}")).unwrap()[9], 0.5);
+        assert!(cc(&format!("{sat}{}", sat.replace("SATNode", "SatNode"))).is_err());
+        assert!(cc("<SOPNode/>").is_err());
+        assert!(cc("<SatNode/>").is_err());
+        assert!(cc("<NotACorrection/>").is_err());
+    }
 
     #[test]
     fn malformed_corrections_are_bounded_and_never_panic() {
