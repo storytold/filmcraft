@@ -366,3 +366,29 @@ fn manage_guides_rows_keep_their_templates() {
     let names: Vec<Value> = d.exec("prefs.get", json!({"key": "guides.templates"})).as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
     assert_eq!(names, [json!("C")], "B went, C stayed");
 }
+
+/// Each Centering Grid pattern draws its own divisions: the thirds and golden-ratio grids cross the frame only at
+/// their lines, with no edge-to-edge line through the centre, which would read as one more division.
+#[test]
+fn centering_grids_cross_the_frame_only_at_their_own_lines() {
+    use filmcraft_ui_egui::panels::monitor_view::center_grid_lines;
+    use filmcraft_ui_egui::state::CenterGridPattern;
+    let pic = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(960.0, 540.0));
+    let full = |line: &[egui::Pos2; 2]| (line[1] - line[0]).length() >= pic.height() - 0.5;
+    let through_centre = |line: &[egui::Pos2; 2]| {
+        let (a, b, c) = (line[0], line[1], pic.center());
+        ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / (b - a).length() < 0.5
+    };
+    for (pattern, at) in [(CenterGridPattern::Thirds, 1.0 / 3.0), (CenterGridPattern::GoldenRatio, 0.381_966)] {
+        let lines = center_grid_lines(pic, pattern);
+        let crossing: Vec<_> = lines.iter().filter(|line| full(line)).collect();
+        assert_eq!(crossing.len(), 4, "{pattern:?} crosses the frame with two lines each way: {lines:?}");
+        assert!(crossing.iter().all(|line| !through_centre(line)), "{pattern:?} draws no full line through the centre");
+        let first = pic.left() + pic.width() * at;
+        assert!(crossing.iter().any(|line| (line[0].x - first).abs() < 0.5), "{pattern:?} has a line at its first division");
+    }
+    let diagonals = center_grid_lines(pic, CenterGridPattern::Diagonals);
+    assert!(diagonals.iter().all(through_centre) && diagonals.len() == 2, "the diagonals alone, meeting at the centre");
+    let cross = center_grid_lines(pic, CenterGridPattern::Cross);
+    assert!(cross.iter().all(|line| full(line) && through_centre(line)), "the centre cross runs edge to edge");
+}
