@@ -29,6 +29,12 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// Whether the two overlays cover a shared pixel.
+    fn intersects(&self, other: &Overlay) -> bool {
+        let span = |a: i32, n: usize, b: i32, m: usize| a < b + m as i32 && b < a + n as i32;
+        span(self.x, self.w, other.x, other.w) && span(self.y, self.h, other.y, other.h)
+    }
+
     /// Composite over a premultiplied RGBA f32 canvas of `cw`×`ch` pixels.
     pub fn composite_onto(&self, canvas: &mut [f32], cw: usize, ch: usize) {
         for y in 0..self.h {
@@ -285,8 +291,26 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
 }
 
 /// Overlays of every visible caption track of a sequence at `t`, bottom track first.
+///
+/// Tracks showing a caption at the same time would draw it in the same place, one over the other. The bottom track's
+/// caption keeps its place. Each caption above it that would cover one already placed moves up, to just above that
+/// caption, so the picture stacks captions in the Timeline's track order. A caption with no room left above stays where
+/// its style puts it.
 pub fn sequence_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<Overlay> {
-    seq.caption_tracks.iter().rev().filter_map(|tr| track_overlay(tr, t, w, h)).collect()
+    // About 10 px at 1080 lines between stacked captions.
+    let gap = (h / 108).max(1) as i32;
+    let mut placed: Vec<Overlay> = Vec::new();
+    for mut o in seq.caption_tracks.iter().rev().filter_map(|tr| track_overlay(tr, t, w, h)) {
+        while let Some(top) = placed.iter().filter(|p| p.intersects(&o)).map(|p| p.y).min() {
+            let y = top - gap - o.h as i32;
+            if y < 0 {
+                break;
+            }
+            o.y = y;
+        }
+        placed.push(o);
+    }
+    placed
 }
 
 #[cfg(test)]
@@ -667,6 +691,25 @@ mod tests {
         // a style the family lacks falls back to the nearest weight, like graphic text
         let missing = CaptionStyle { font_style: "No Such Style".into(), ..Default::default() };
         assert!(render_caption(&cap("Hello world"), &missing, 1920, 1080).is_some());
+    }
+
+    /// Two tracks with a caption at the same time used to draw both in one place, one over the other.
+    #[test]
+    fn captions_of_two_tracks_at_once_stack_instead_of_covering_each_other() {
+        let mut project = filmcraft_project::Project::new("p");
+        let id = project.new_sequence("s", filmcraft_project::SequenceSettings::default(), 1, 0, None);
+        let mut seq = project.sequence(id).unwrap().clone();
+        for (id, text) in [(1, "Upper track line"), (2, "Lower track line")] {
+            let mut t = CaptionTrack::new(TrackId(id), format!("C{id}"), CaptionFormat::Subtitle);
+            t.captions.push(cap(text));
+            seq.caption_tracks.push(t);
+        }
+        let shown = sequence_overlays(&seq, Tick(5), 1920, 1080);
+        assert_eq!(shown.len(), 2);
+        let alone = track_overlay(&seq.caption_tracks[1], Tick(5), 1920, 1080).unwrap();
+        assert_eq!((shown[0].x, shown[0].y), (alone.x, alone.y), "the bottom track's caption keeps its place");
+        assert!(!shown[0].intersects(&shown[1]), "the captions cover each other: {:?} and {:?}", (shown[0].y, shown[0].h), (shown[1].y, shown[1].h));
+        assert!(shown[1].y < shown[0].y && shown[1].y >= 0, "the upper track's caption sits above, inside the frame");
     }
 
     #[test]
