@@ -120,6 +120,11 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         // Link media: probe each new file-backed item that exists, through the host's reader as a
         // direct import does (only the container index is read now, not the whole file: #461).
         for (id, mpath) in new_media {
+            // Media a document describes is read with each sound track to its own end, also when it
+            // is linked later: only a saved project is cut to the shortest.
+            if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
+                filmcraft_codecs::mxf::mark_all_tracks(&mut m.info);
+            }
             let file = match media.follow(&mpath) {
                 Ok(file) => file,
                 Err(why) => {

@@ -642,6 +642,16 @@ fn may_use_cache(s: &Session, item: ItemId) -> bool {
     !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some() && !m.proxy_is_stale()))
 }
 
+/// The MXF audio layout a transcript depends on: the channels of each track, or of the one stream
+/// that reads every track to its own end. Empty for other files, and for the combined stream of an
+/// older project, which keeps the key it had.
+fn cached_mxf_channels(info: &filmcraft_media::MediaInfo) -> Vec<u32> {
+    match info.audio_streams.as_slice() {
+        [all] if filmcraft_codecs::mxf::reads_all_tracks(info) => vec![all.channels],
+        _ => mxf_layout(info),
+    }
+}
+
 /// What a cached transcript of `item` must match: the file's identity ([`current_identity`]), the
 /// item's duration, the model and the options.
 fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<crate::transcript_cache::Key> {
@@ -649,7 +659,12 @@ fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<c
     let ItemKind::Media(m) = &s.project.item(item)?.kind else { return None };
     Some(crate::transcript_cache::Key {
         identity,
-        mxf_channels: if m.info.container.starts_with("MXF ") { mxf_layout(s.source(item)?.info()) } else { Vec::new() },
+        // an empty container: described by a timeline document while the file was missing
+        mxf_channels: if m.info.container.starts_with("MXF ") || m.info.container.is_empty() {
+            cached_mxf_channels(s.source(item)?.info())
+        } else {
+            Vec::new()
+        },
         duration: m.duration().0,
         model: model.to_string(),
         language: opts.language.clone(),
@@ -693,7 +708,7 @@ fn store_key(source: &AudioSource, model: &str, opts: &Options, range: TimeRange
         Channel::Mix => "mix".to_string(),
         Channel::One(index) => format!("channel-{index}"),
     };
-    let layout = mxf_layout(source.src.info());
+    let layout = cached_mxf_channels(source.src.info());
     let channel = if layout.is_empty() { channel } else { format!("{channel}-mxf-{layout:?}") };
     crate::transcript_long::key(&[&source.identity, model, language, &speakers, &channel, &range.start.0.to_string(), &range.end().0.to_string()])
 }

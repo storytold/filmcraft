@@ -330,6 +330,83 @@ fn mxf_clips_keep_their_own_track_through_interchange_documents() {
     }
 }
 
+/// An audio-only MXF of two mono microphones, the first positive and the second negative. The
+/// second stops after one 25 fps frame, the first runs for two.
+fn mxf_uneven_pair(path: &std::path::Path) {
+    use craft_media::mxf::{MxfWriter, PackageIds, Pattern, Rational, SoundDesc, WriterConfig, encode_pcm};
+    let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("uneven", "uneven"));
+    cfg.sound = (0..2).map(|_| SoundDesc { sample_rate: 48_000, channels: 1, bits: 16 }).collect();
+    let mut w = MxfWriter::new(std::io::Cursor::new(Vec::new()), cfg).unwrap();
+    for (i, level) in [0.25, -0.5].into_iter().enumerate() {
+        w.push_sound(i, &encode_pcm(&[vec![level; 3840]], 16)).unwrap();
+    }
+    let mut bytes = w.finish().unwrap().into_inner();
+    // the second track's last element gets a key that is no essence
+    let key = bytes.windows(16).rposition(|w| w.starts_with(&[6, 14, 43, 52]) && w.ends_with(&[0x16, 2, 1, 2])).unwrap();
+    bytes[key + 12] = 0x7f;
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn mxf_longer_track_is_heard_to_its_end_after_a_document_is_read_back_and_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.mxf");
+    let aside = dir.path().join("aside.bin");
+    mxf_uneven_pair(&file);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [file]})).unwrap();
+    s.execute("file.newSequence", json!({"name":"Mix", "fromItem":r["items"][0], "video":1, "audio":1})).unwrap();
+    // The second microphone is the louder one: the mix of both is negative, and positive past its
+    // end, where the first plays alone.
+    let heard = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        [960, 2880].map(|at| {
+            let level = filmcraft_render::audio::mix_sequence(&s.project, q, at, 16, &provider).channels[0][8];
+            (level < -0.05, level > 0.05)
+        })
+    };
+    let expected = [(true, false), (false, true)];
+    assert_eq!(heard(&s), expected);
+    let media = |s: &Session| s.project.items.values().find_map(|i| i.as_media().map(|m| m.info.duration)).unwrap();
+    let length = media(&s);
+    for format in ["xml", "fcpxml", "otio"] {
+        let document = dir.path().join(format!("mix.{format}"));
+        s.execute("file.exportInterchange", json!({"path": document, "format": format})).unwrap();
+        // The media is there when the document is read, or turns up only afterwards.
+        for offline in [false, true] {
+            if offline {
+                std::fs::rename(&file, &aside).unwrap();
+            }
+            let mut back = Session::default();
+            back.execute("file.import", json!({"paths": [document]})).unwrap();
+            if offline {
+                std::fs::rename(&aside, &file).unwrap();
+            }
+            let project = dir.path().join(format!("{format}-{offline}.fcproj"));
+            back.execute("file.save", json!({"path": project})).unwrap();
+            let mut reopened = Session::default();
+            reopened.execute("file.open", json!({"path": project})).unwrap();
+            assert_eq!(heard(&reopened), expected, "{format}, offline {offline}");
+            if !offline {
+                assert_eq!(heard(&back), expected, "{format}");
+                // (a file that was missing keeps the length the document gave)
+                assert_eq!(media(&reopened), length, "{format}");
+            }
+        }
+    }
+    // The items Breakout to Mono makes read the tracks as one stream too.
+    s.execute("clip.breakoutToMono", json!({"items": [r["items"][0]]})).unwrap();
+    let first = s.state.project_selection[0];
+    let project = dir.path().join("breakout.fcproj");
+    s.execute("file.save", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project})).unwrap();
+    for s in [&s, &reopened] {
+        assert!(s.source(first).unwrap().audio(2880, 8, 48_000).unwrap().channels[0][4] > 0.2);
+    }
+}
+
 /// A saved project from before the sound tracks were separate. Channel 2 of stream
 /// zero used to mean the second mono track.
 pub(crate) fn legacy_mxf(dir: &std::path::Path) -> (Session, ItemId) {

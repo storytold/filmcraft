@@ -298,18 +298,28 @@ pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 /// Apply the item's saved channel numbering before a fresh decoder is cached or wrapped. An item
 /// with one audio stream numbers its clips' channels through that stream, whatever it was made
 /// from (an older project, an offline placeholder, a WAV): a multi-track MXF whose first track
-/// can't hold them all is read as one stream with every track's channels.
-pub(crate) fn with_saved_audio(src: SharedSource, saved: &MediaInfo) -> SharedSource {
+/// can't hold them all is read as one stream with every track's channels. The saved item decides
+/// where they end: at the shortest track for an older project, each at its own end otherwise.
+pub(crate) fn with_saved_audio(mut src: SharedSource, saved: &MediaInfo) -> SharedSource {
     let first = src.info().audio_streams.first().map_or(0, |a| a.channels);
-    match saved.audio_streams.as_slice() {
-        [old] if first < old.channels => with_file_channels(src),
-        _ => src,
+    if let [old] = saved.audio_streams.as_slice()
+        && first < old.channels
+        && let Some(source) = Arc::get_mut(&mut src)
+    {
+        // the file may hold another number of channels than the item did: ask for all of them
+        let mut wanted = saved.clone();
+        let channels = combined_audio(source.info()).audio_streams.first().map_or(0, |a| a.channels);
+        if let Some(a) = wanted.audio_streams.first_mut() {
+            a.channels = channels;
+        }
+        source.restore_audio_layout(&wanted);
     }
+    src
 }
 
 /// A multi-track MXF as one audio stream with all its channels, in file order, as timeline
-/// documents number them. Other sources stay as they are. Both MXF openers return a newly
-/// allocated source owned by the caller.
+/// documents number them, each track to its own end. Other sources stay as they are. Both MXF
+/// openers return a newly allocated source owned by the caller.
 pub(crate) fn with_file_channels(mut src: SharedSource) -> SharedSource {
     let saved = combined_audio(src.info());
     if let Some(source) = Arc::get_mut(&mut src) {
@@ -318,12 +328,16 @@ pub(crate) fn with_file_channels(mut src: SharedSource) -> SharedSource {
     src
 }
 
-/// `info` with the channels of all its audio streams in one stream.
+/// `info` with the channels of all its audio streams in one stream; for a multi-track MXF, one
+/// that reads each track to its own end.
 pub(crate) fn combined_audio(info: &MediaInfo) -> MediaInfo {
     let mut combined = info.clone();
     combined.audio_streams.truncate(1);
     if let Some(a) = combined.audio_streams.first_mut() {
         a.channels = info.audio_streams.iter().fold(0, |sum, a| sum.saturating_add(a.channels));
+    }
+    if info.audio_streams.len() > 1 {
+        filmcraft_codecs::mxf::mark_all_tracks(&mut combined);
     }
     combined
 }

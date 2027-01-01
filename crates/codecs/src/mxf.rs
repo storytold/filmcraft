@@ -7,7 +7,9 @@
 //! - Presentation order: the index table's temporal offsets; for AVC whose index marks B pictures
 //!   but carries no temporal offsets, the picture order counts of the slice headers (8.2.1).
 //! - Audio: every PCM sound track (Broadcast Wave / AES3, ST 382; ST 331 AES3 elements in D-10)
-//!   at the first track's sample rate is a stream. Older projects keep their combined channels.
+//!   at the first track's sample rate is a stream. A saved item or a timeline document can ask for
+//!   one stream with every track's channels instead: each track is then read to its own end, except
+//!   for older projects, which keep their combined channels cut to the shortest track.
 //! - Start timecode: the material package's timecode track.
 //! - CinemaDNG (CinemaDNG Image Data Format Specification §7: one frame-wrapped DNG dataset per
 //!   edit unit): each picture is developed on its own by `filmcraft-dng` (through
@@ -658,9 +660,14 @@ impl MediaSource for MxfSource {
         }
         streams.truncate(1);
         streams[0].channels = old.channels;
-        if self.info.video.is_none() {
+        let rate = streams[0].sample_rate;
+        // Only an MXF item saved without the mark is one of those. An item made from anything else
+        // (a document, an offline placeholder, a WAV) keeps each track to its own end.
+        if !saved.container.starts_with("MXF ") || reads_all_tracks(saved) {
+            mark_all_tracks(&mut self.info);
+        } else if self.info.video.is_none() {
             let end = self.atracks.iter().map(|t| t.2).min().unwrap_or_default();
-            self.info.duration = Tick::from_units(end as i64, streams[0].sample_rate as i64);
+            self.info.duration = Tick::from_units(end as i64, rate as i64);
         }
     }
 
@@ -671,7 +678,8 @@ impl MediaSource for MxfSource {
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         let ainfo = self.info.audio_streams.get(stream).ok_or(MediaError::NoStream("audio"))?;
         let tracks = if self.info.audio_streams.len() == 1 { &self.atracks[..] } else { &self.atracks[stream..=stream] };
-        let aframes = tracks.iter().map(|t| t.2).min().unwrap_or_default();
+        // Only the combined stream of an older project ends every track where the shortest does.
+        let common = (!reads_all_tracks(&self.info)).then(|| tracks.iter().map(|t| t.2).min().unwrap_or_default());
         let src_rate = ainfo.sample_rate;
         let ch = ainfo.channels.max(1) as usize;
         let exact = src_rate == sample_rate;
@@ -684,13 +692,13 @@ impl MediaSource for MxfSource {
         let ratio = src_rate as f64 / sample_rate as f64;
         let s0 = if exact { start } else { (start as f64 * ratio).floor() as i64 };
         let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
-        // clip the request to the presented range [0, aframes)
+        // clip the request to each track's presented range [0, end)
         let a = s0.max(0);
-        let b = s0.saturating_add(need_i64).min(i64::try_from(aframes).unwrap_or(i64::MAX));
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
-        if b > a {
-            let mut c0 = 0;
-            for &(ti, first, _) in tracks {
+        let mut c0 = 0;
+        for &(ti, first, presented) in tracks {
+            let b = s0.saturating_add(need_i64).min(i64::try_from(common.unwrap_or(presented)).unwrap_or(i64::MAX));
+            if b > a {
                 let pcm =
                     self.file.read_pcm(&self.bytes, ti, first.saturating_add(a as u64), (b - a) as usize).map_err(|e| MediaError::Decode(e.to_string()))?;
                 for (k, p) in pcm.into_iter().enumerate() {
@@ -699,8 +707,8 @@ impl MediaSource for MxfSource {
                         dst[at..at + p.len()].copy_from_slice(&p);
                     }
                 }
-                c0 += self.file.tracks[ti].sound.as_ref().map_or(1, |s| s.channels.max(1) as usize);
             }
+            c0 += self.file.tracks[ti].sound.as_ref().map_or(1, |s| s.channels.max(1) as usize);
         }
         if exact {
             out.channels = src;
@@ -734,6 +742,27 @@ impl MediaSource for MxfSource {
         s.restore_audio_layout(&self.info);
         s.dng.as_mut()?.settings = *settings;
         Some(Arc::new(s))
+    }
+}
+
+/// Ends the codec name of an MXF audio stream that holds every sound track, each read to its own
+/// end. It is saved with the item, which tells it apart from the combined stream of an older
+/// project, cut to the shortest track.
+const ALL_TRACKS: &str = " (all tracks)";
+
+/// Whether `info` is an MXF's one stream of every sound track, each to its own end.
+pub fn reads_all_tracks(info: &MediaInfo) -> bool {
+    info.container.starts_with("MXF ") && matches!(info.audio_streams.as_slice(), [a] if a.codec.ends_with(ALL_TRACKS))
+}
+
+/// Mark the one audio stream of an MXF's `info` as holding every sound track to its own end
+/// ([`reads_all_tracks`]). Other files, and an MXF with several streams, stay as they are.
+pub fn mark_all_tracks(info: &mut MediaInfo) {
+    if info.container.starts_with("MXF ")
+        && let [a] = info.audio_streams.as_mut_slice()
+        && !a.codec.ends_with(ALL_TRACKS)
+    {
+        a.codec.push_str(ALL_TRACKS);
     }
 }
 
@@ -961,6 +990,29 @@ mod tests {
         let tail = src.audio(3839, 2, 96_000).unwrap().channels;
         assert_eq!(tail[0], [0.125, 0.0]);
         assert_eq!(tail[1], [-0.25, 0.0]);
+    }
+
+    /// The one stream a timeline document reads keeps the longer track past the end of the shorter,
+    /// and so does a source opened from what was saved of it.
+    #[test]
+    fn mxf_combined_stream_of_all_tracks_reads_each_to_its_own_end() {
+        let mut bytes = op1a_pcm(&[1, 1]);
+        let key = bytes.windows(16).rposition(|w| w.starts_with(&[6, 14, 43, 52]) && w.ends_with(&[0x16, 2, 1, 2])).unwrap();
+        bytes[key + 12] = 0x7f;
+        let bytes: Arc<[u8]> = bytes.into();
+        let mut saved = MxfSource::open("pair.mxf", bytes.clone()).unwrap().info().clone();
+        let full = saved.duration;
+        saved.audio_streams.truncate(1);
+        saved.audio_streams[0].channels = 2;
+        mark_all_tracks(&mut saved);
+        for _ in 0..2 {
+            let mut src = MxfSource::open("pair.mxf", bytes.clone()).unwrap();
+            src.restore_audio_layout(&saved);
+            assert_eq!(src.info().audio_streams.len(), 1);
+            assert_eq!(src.info().duration, full);
+            assert_eq!(src.audio(1919, 2, 48_000).unwrap().channels, [[0.25, 0.25], [-0.5, 0.0]]);
+            saved = src.info().clone();
+        }
     }
 
     #[test]

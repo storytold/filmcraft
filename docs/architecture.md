@@ -222,8 +222,11 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   stream retain its channel order and stop at the shortest track, including on proxy fallback.
   Timeline documents (XML, AAF, …) number channels across a file's tracks, so the media they link
   is read that way too, as is an item with one stream that is relinked to a file whose first track
-  holds fewer channels. XML, FCPXML and OTIO exports write such a file as one stream with the
-  summed channel count and number each clip's channels through the whole file, so a re-import
+  holds fewer channels. Read that way for a document, and by the items Breakout to Mono makes,
+  each track keeps its own length, and the stream's codec name ends in `(all tracks)`; a saved
+  project keeps that, while an older one, without it, still stops at the shortest track. XML,
+  FCPXML and OTIO exports write such a file as one stream with the summed channel count and
+  number each clip's channels through the whole file, so a re-import
   plays the same track. OTIO carries an MXF clip's channels in FilmCraft's clip metadata. Where
   FCPXML (no channel choice) or FCP7 XML (one channel per clip) cannot hold them, the export puts
   them in a `FilmCraft Source Channels` audio filter: FilmCraft reads it back, and the export
