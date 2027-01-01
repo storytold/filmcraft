@@ -10,7 +10,6 @@ mod demo_poster;
 mod recent;
 
 use craft::behavior::{ColumnWidth, IconId, keyed};
-use craft::theme::variant::Tone;
 use craft::theme::{ControlSize, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::Sizing;
@@ -29,7 +28,7 @@ use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::{RecentRows, RecentSort, RecentView, StartLayout, StartPlace, StartScreen};
 use craft::ui::style::{DataColor, Ink, SurroundLook, TypeRole, UiTokens};
-use craft::ui::tile_grid::{BadgeKind, BadgeSlot, CardText, GridZoom, Tile, TileBadge, TileGrid};
+use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -364,15 +363,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 let Some((cmd, title, icon)) = card else { return Tile::new("") };
                                 let mut tile = Tile::new(*title).automation_key(format!("home.{cmd}"));
                                 if *cmd == DEMO && demo_open {
-                                    // In words, not only a look: the badge's tip is part of the card's name.
-                                    let mut badge = TileBadge::new(
-                                        BadgeSlot::StartTop,
-                                        BadgeKind::Text(tl!("Open").into()),
-                                        Tone::Accent,
-                                        Some(tl!("This project is open").into()),
-                                    );
-                                    badge.part = Some("open".into());
-                                    tile = tile.badge(badge);
+                                    // A quiet line under the name says it is the open project, in words, with no badge over
+                                    // the poster; it is part of the card's name for a screen reader.
+                                    tile = tile.detail(tl!("Open now"));
                                 }
                                 if *cmd == DEMO {
                                     // The demo's opening frame, rendered off the UI thread; the placeholder shows until it lands.

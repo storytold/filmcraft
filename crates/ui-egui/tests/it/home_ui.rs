@@ -348,7 +348,7 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
     d.exec("file.newBin", json!({"name": "Kept"}));
     let epoch = d.app().session.document_epoch;
     d.home();
-    assert!(d.label("home.file.openDemoProject").contains("This project is open"), "the card says it is the open one");
+    assert!(d.label("home.file.openDemoProject").contains("Open now"), "the card says it is the open one");
     assert!(!d.label("home.file.newProject").contains("open"));
     // A click goes back into the project as it stands, not a fresh demo.
     d.click("home.file.openDemoProject");
@@ -381,7 +381,7 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
     d.confirm("dontSave");
     d.assert_no_project();
     // The card is a starting point again: no mark, no Close, no menu.
-    assert!(!d.label("home.file.openDemoProject").contains("open"));
+    assert!(!d.label("home.file.openDemoProject").contains("Open now"));
     d.hover("home.file.openDemoProject");
     assert!(!d.has("home.close"));
     d.right_click("home.file.openDemoProject");
