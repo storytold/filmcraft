@@ -1007,3 +1007,42 @@ fn switching_away_from_the_pen_keeps_its_draft_as_a_path() {
     let again = d.exec("graphics.list", json!({}));
     assert_eq!(again["layers"].as_array().map_or(0, Vec::len), before + 1, "the Pen comes back with no draft: {again}");
 }
+
+#[test]
+fn simple_text_picks_an_installed_family_and_undo_restores_the_original() {
+    let mut d = Driver::demo();
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("effects.apply", json!({"clips": [clip.0], "effect": "simple_text"}));
+    d.exec("timeline.select", json!({"clips": [clip.0]}));
+    d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
+    d.frames(4);
+    let id = "effectControls.simple_text.font";
+    for _ in 0..10 {
+        if d.element(id).is_some() {
+            break;
+        }
+        d.ok("ui.scroll", json!({"x": 150.0, "y": 300.0, "dy": -120.0}));
+        d.frames(2);
+    }
+    d.reveal(id);
+    let catalog = craft::font_catalog::Catalog::global();
+    d.wait_until("the font catalog's scan", |_| catalog.is_ready());
+    let drawn = filmcraft_text::picker_families();
+    let family = catalog
+        .families()
+        .iter()
+        .filter(|f| f.as_str() != "Inter" && drawn.iter().any(|(name, _)| name == *f))
+        .min_by_key(|f| f.as_str() == "JetBrains Mono")
+        .cloned()
+        .expect("another family the picker and renderer share");
+    let before = d.harness.state().session.project.clone();
+    d.click(id);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": family}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    let item = d.harness.state().session.active_sequence().unwrap().find_item(clip).unwrap().1;
+    assert_eq!(item.effect("simple_text").unwrap().param("font").unwrap().value, filmcraft_project::ParamValue::Text(family));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.harness.state().session.project, before);
+}

@@ -246,10 +246,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 Row::new().show(ui, |ui, _| crate::panels::masks::path_value(app, ui, *clip, *idx, *mask));
             }
         }
-        (ParamKind::Text, ParamValue::Text(current))
-            if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) && pd.id == "font" =>
+        (ParamKind::Text, value)
+            if pd.id == "font" && effect.as_ref().is_some_and(|(name, _)| matches!(name.as_str(), filmcraft_project::graphic::TEXT_LAYER | "simple_text")) =>
         {
-            let mut shown = current.clone();
+            let current = match value {
+                ParamValue::Text(family) => family.as_str(),
+                _ => filmcraft_project::effect::simple_text_family(value),
+            };
+            let mut shown = current.to_owned();
             let output = FontPicker::new(label, Bind::bound(&mut shown), Catalog::global()).automation_key(text_key).show(ui);
             apply(app, target, pd.id, output.edit.events.map(|v| json!(v)), json!(current));
         }

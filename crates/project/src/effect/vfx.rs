@@ -1149,7 +1149,7 @@ pub(super) fn extend_core(v: &mut [EffectDef]) {
                 ParamDef { default: ParamValue::Text("Simple Text".into()), ..txt("text", "Text") },
                 pt("position", "Position", f64::NAN, f64::NAN),
                 fs("size", "Size", 64.0, (1.0, 1000.0), (4.0, 300.0), "", 0),
-                ch("font", "Font", &["Inter", "JetBrains Mono"], 0),
+                ParamDef { default: ParamValue::Text("Inter".into()), ..txt("font", "Font") },
                 ch("alignment", "Alignment", &["Left", "Center", "Right"], 1),
                 col("color", "Color", [1.0, 1.0, 1.0, 1.0]),
                 pct("bg_opacity", "Background Opacity", 0.0),
