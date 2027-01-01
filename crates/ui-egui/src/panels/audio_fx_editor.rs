@@ -675,7 +675,9 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
                 crate::value_edit::track(app, &event);
             }
             let action = match &event {
-                EditEvent::Begin { .. } | EditEvent::Update { .. } => value.map(|value| ("mixer.touch", json!({"strip": strip, "lane": lane, "value": value}))),
+                EditEvent::Begin { .. } | EditEvent::Update { .. } => {
+                    value.map(|value| ("mixer.touch", json!({"strip": strip, "lane": lane, "value": value, "begin": matches!(event, EditEvent::Begin { .. })})))
+                }
                 EditEvent::Commit { .. } => Some(("mixer.release", json!({"strip": strip, "lane": lane}))),
                 // Escape takes the touch back, samples recorded in a running pass included
                 EditEvent::Cancel { .. } => Some(("mixer.release", json!({"strip": strip, "lane": lane, "cancel": true}))),

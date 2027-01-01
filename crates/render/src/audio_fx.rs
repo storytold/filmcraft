@@ -49,6 +49,25 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("release", f(e, "release", t));
             },
         },
+        // Live ducking. The mixer hands the ducker its key (`mixer::KeyTap`); the list of tracks is not a sound
+        // parameter. The numbers take no automation: their plain values play, also when a file has keyframes on them
+        // (the mixer's look-ahead and this pre-roll are built from Attack, Hold and Release).
+        "ducking" => Mapping {
+            dsp: "ducker",
+            preroll: |e, _| {
+                // one that listens to no track never moves: there is nothing to settle
+                if filmcraft_project::mixer::ducking_listen(e).is_empty() {
+                    return 0.05;
+                }
+                let [attack, hold, release] = ["attack", "hold", "release"].map(|id| duck_number(e, id));
+                filmcraft_audio_dsp::ducking::settle_seconds(attack, hold, release).clamp(0.05, 3.0)
+            },
+            apply: |d, e, _| {
+                for id in ["amount", "threshold", "attack", "hold", "release"] {
+                    set_sanitized(d, id, duck_number(e, id));
+                }
+            },
+        },
         "hard_limiter" => Mapping {
             dsp: "limiter",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 2.0),
@@ -279,6 +298,21 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
     }
 }
 
+/// [`set_if_changed`] with the value taken into the DSP parameter's range first, so a stored value outside it
+/// still compares equal on the next block.
+fn set_sanitized(d: &mut dyn AudioEffect, id: &str, v: f32) {
+    let v = d.params().iter().find(|s| s.id == id).map_or(v, |s| s.sanitize(v));
+    set_if_changed(d, id, v);
+}
+
+/// A number of a Ducking effect: its plain value (keyframes are not read). A stored value that is not a number (text,
+/// or none at all) counts as the effect's default. The value is not clamped here: the ducker and
+/// `filmcraft_audio_dsp::ducking` clamp it, both the same way.
+pub(crate) fn duck_number(e: &EffectInstance, id: &str) -> f32 {
+    let stored = e.params.get(id).and_then(|p| p.value.as_f64());
+    stored.or_else(|| e.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0) as f32
+}
+
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
 /// same id.
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
@@ -332,6 +366,22 @@ pub fn has_effects(item: &TrackItem) -> bool {
     !active(item).is_empty()
 }
 
+/// How many saved states one clip's chain (here) or one mixer graph (`mixer`) keeps, each waiting for its next
+/// sample; past that the one used longest ago goes.
+pub(crate) const SAVED_STATES: usize = 4;
+/// The same in a mix with a Ducking that listens to a track, and in what it reads. Every reader of a clip needs a state
+/// of its own: playback and the meters each read its output, both sides of a crossfade read it again with handles, and
+/// each Ducking that listens to it reads it at its own look-ahead. With fewer states than readers, every block of every
+/// reader would build a new chain and run its whole pre-roll.
+pub(crate) const DUCKED_STATES: usize = 16;
+
+/// Which saved chains of a clip a read goes on with, and how many of them are kept.
+pub(crate) struct SavedChains<'a> {
+    /// The clip's media source: another one has chains of its own.
+    pub source: Option<&'a SharedSource>,
+    pub states: usize,
+}
+
 struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
     latency: usize,
@@ -362,6 +412,13 @@ type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
 fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// How many effect chains of a clip are saved (for tests).
+#[cfg(test)]
+pub(crate) fn saved_chains(clip: filmcraft_project::ClipId) -> usize {
+    let c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    c.iter().filter(|(k, _)| k.0 == clip.0).map(|(_, v)| v.len()).sum()
 }
 
 fn structure_hash(item: &TrackItem) -> u64 {
@@ -408,7 +465,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, SavedChains { source: None, states: SAVED_STATES })
 }
 
 pub(crate) fn process_for_source(
@@ -417,13 +474,15 @@ pub(crate) fn process_for_source(
     n: usize,
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
-    source: Option<&SharedSource>,
+    saved: SavedChains<'_>,
 ) -> Vec<Vec<f32>> {
+    let SavedChains { source, states } = saved;
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
+        // the newest: an older one at the same sample can hold the sound from before an edit
+        c.get_mut(&key).and_then(|v| v.iter().rposition(|ch| ch.next_out == a0).map(|i| v.remove(i)))
     };
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
@@ -454,9 +513,7 @@ pub(crate) fn process_for_source(
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
-    if v.len() > 4 {
-        v.remove(0);
-    }
+    v.drain(..v.len().saturating_sub(states));
     if c.len() > 256 {
         c.clear();
     }
@@ -599,6 +656,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The project effect's sliders and the ducker must have the same ranges and defaults: the mixer reads the
+    /// attack from the project value to know how far ahead to listen, and the ducker clamps to its own range.
+    #[test]
+    fn ducking_ranges_match_the_ducker() {
+        let def = filmcraft_project::find_effect("ducking").unwrap();
+        let info = filmcraft_audio_dsp::effect_info(mapping("ducking").expect("ducking has a bridge").dsp).unwrap();
+        let mut numbers = 0;
+        for p in &def.params {
+            match &p.kind {
+                ParamKind::Float { min, max, .. } => {
+                    let s = info.params.iter().find(|s| s.id == p.id).unwrap_or_else(|| panic!("ducking.{} missing in the ducker", p.id));
+                    assert_eq!((*min, *max, p.default.as_f64().unwrap()), (s.min as f64, s.max as f64, s.default as f64), "ducking.{}", p.id);
+                    numbers += 1;
+                }
+                ParamKind::Text => assert!(info.params.iter().all(|s| s.id != p.id), "ducking.{}: the list is not a sound parameter", p.id),
+                k => panic!("ducking.{}: unsupported kind {k:?}", p.id),
+            }
+        }
+        assert_eq!(numbers, info.params.len(), "every ducker parameter has a control");
     }
 
     #[test]

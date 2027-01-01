@@ -61,6 +61,8 @@ pub struct AafOptions {
 pub fn export(project: &Project, sequence: ItemId, opts: &AafOptions) -> Result<(Vec<u8>, Report)> {
     let mut report = Report::default();
     crate::warn_marker_metadata_loss(project, sequence, &mut report);
+    // nested sequences are written as compositions of their own
+    crate::warn_ducking_loss(project, &crate::timeline_model::written_sequences(project, sequence), &mut report);
     let name = opts.name.clone().or_else(|| project.item(sequence).map(|i| i.name.clone())).unwrap_or_else(|| "Sequence".into());
     let doc = comp::from_project(project, sequence, &name, &opts.media, comp::Nests::Compositions, &mut report)?;
     let identity = craft_aaf::Identity {

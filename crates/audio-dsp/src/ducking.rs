@@ -7,6 +7,49 @@
 /// Level floor (dBFS) for silence.
 pub const FLOOR_DB: f32 = -120.0;
 
+/// Range of the live ducker's Attack in milliseconds (lowest, highest). The three ranges are
+/// chosen so [`settle_seconds`] stays under the mixer's 3 s pre-roll limit: do not widen them
+/// without that sum.
+pub const ATTACK_MS: (f32, f32) = (10.0, 200.0);
+/// Range of the live ducker's Hold in milliseconds.
+pub const HOLD_MS: (f32, f32) = (0.0, 1500.0);
+/// Range of the live ducker's Release in milliseconds.
+pub const RELEASE_MS: (f32, f32) = (50.0, 800.0);
+/// Default Attack of the live ducker in milliseconds.
+pub const ATTACK_DEFAULT_MS: f32 = 100.0;
+/// Default Hold of the live ducker in milliseconds.
+pub const HOLD_DEFAULT_MS: f32 = 800.0;
+/// Default Release of the live ducker in milliseconds.
+pub const RELEASE_DEFAULT_MS: f32 = 500.0;
+/// The live ducker stays down this long past the last loud sample besides the Hold, so the
+/// zero crossings of a voice never count as a pause.
+pub const BRIDGE_MS: f32 = 20.0;
+
+/// A stored time in milliseconds as the live ducker uses it: inside its range, and the default
+/// when it is not a number.
+fn duck_time(ms: f32, range: (f32, f32), default: f32) -> f32 {
+    if ms.is_nan() { default } else { ms.clamp(range.0, range.1) }
+}
+
+/// How many samples ahead the mixer reads the key for the live ducker: its Attack time (taken
+/// into its range first, rounded up, at least 1). The ducker counts its attack with the same
+/// number, so both sides always agree.
+pub fn lookahead_samples(attack_ms: f32, sample_rate: f32) -> usize {
+    let ms = duck_time(attack_ms, ATTACK_MS, ATTACK_DEFAULT_MS);
+    ((ms as f64 * sample_rate.max(0.0) as f64 / 1000.0).ceil() as usize).max(1)
+}
+
+/// After this many seconds of the same key, a live ducker gives the same output whatever state
+/// it started in (the mixer's pre-roll for it): attack + hold + bridge + release without a new
+/// loud sample, one more attack with one, and one attack to spare. Each time is taken into its
+/// range first.
+pub fn settle_seconds(attack_ms: f32, hold_ms: f32, release_ms: f32) -> f64 {
+    let attack = duck_time(attack_ms, ATTACK_MS, ATTACK_DEFAULT_MS) as f64;
+    let hold = duck_time(hold_ms, HOLD_MS, HOLD_DEFAULT_MS) as f64;
+    let release = duck_time(release_ms, RELEASE_MS, RELEASE_DEFAULT_MS) as f64;
+    (3.0 * attack + hold + release + BRIDGE_MS as f64) / 1000.0
+}
+
 /// RMS level (dBFS) per hop: value `k` is the RMS of the window of `window_s` seconds centred on
 /// `k · hop_s` (clipped at the signal edges), with the power averaged over channels. The result
 /// has `ceil(len / hop)` entries; silence reads [`FLOOR_DB`].

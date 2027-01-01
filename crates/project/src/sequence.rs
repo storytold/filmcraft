@@ -315,6 +315,12 @@ impl Sequence {
         for cam in self.multicam.iter_mut().flat_map(|m| &mut m.cameras) {
             cam.video_track.iter_mut().chain(&mut cam.audio_tracks).for_each(track);
         }
+        // a Ducking names the tracks it listens to
+        let mut remap = |t: TrackId| tracks.get(&t).copied().unwrap_or(t);
+        crate::mixer::remap_ducking_listen(&mut self.master_effects, &mut remap);
+        for t in self.video_tracks.iter_mut().chain(&mut self.audio_tracks).chain(&mut self.submix_tracks) {
+            crate::mixer::remap_ducking_listen(&mut t.effects, &mut remap);
+        }
     }
     /// Visit every id [`Self::reassign_ids`] replaces. A clip link or group number repeats.
     pub fn visit_ids(&self, mut visit: impl FnMut(u64)) {

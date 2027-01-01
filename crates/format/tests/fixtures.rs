@@ -461,6 +461,14 @@ fn next_id_is_raised_past_every_id_in_the_file() {
             }),
         ),
         ("send target", Box::new(move |p| p.sequence_mut(seq).unwrap().audio_tracks[0].mixer.sends.push(TrackSend::new(TrackId(BIG))))),
+        (
+            "ducking's track",
+            Box::new(move |p| {
+                let mut duck = filmcraft_project::find_effect("ducking").unwrap().instance();
+                filmcraft_project::mixer::set_ducking_listen(&mut duck, &[TrackId(BIG)]);
+                p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(duck);
+            }),
+        ),
         ("track output", Box::new(move |p| p.sequence_mut(seq).unwrap().master_mixer.output = Some(TrackId(BIG)))),
         (
             "camera's source",
@@ -524,4 +532,14 @@ fn an_exhausted_id_space_is_refused_on_load() {
     let mut p = base;
     p.next_id = Project::MAX_NEXT_ID;
     assert_eq!(decode(&encode(&p, false)).unwrap().project.next_id, Project::MAX_NEXT_ID, "the last usable next_id still opens");
+}
+
+/// A Ducking's track list is free text: a wild number in it does not keep the project from opening.
+#[test]
+fn a_wild_number_in_a_ducking_list_still_opens() {
+    let mut p = decode(&fixture("v1-edit.fcproj")).unwrap().project;
+    let mut duck = filmcraft_project::find_effect("ducking").unwrap().instance();
+    filmcraft_project::mixer::set_ducking_listen(&mut duck, &[filmcraft_project::TrackId(u64::MAX)]);
+    p.sequence_mut(ItemId(21)).unwrap().master_effects.push(duck);
+    assert_eq!(decode(&encode(&p, false)).unwrap().project, p);
 }

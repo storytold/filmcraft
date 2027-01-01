@@ -41,8 +41,8 @@
 //! size and rate match the sequence. Green (a valid preview exists) is decided by the preview
 //! store, which knows which hashes have files.
 
-use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, TrackItem, TrackKind, Transition};
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, Track, TrackItem, TrackKind, Transition};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::Serialize;
 
 /// Bump when the hash layout or the preview format changes (invalidates every preview).
@@ -225,7 +225,8 @@ pub struct AudioSegment {
 
 /// Audio segments of sequence `seq_id`: cut at every audio clip and audio transition edge. The
 /// hash covers the mix-wide state (master volume/effects, every track's mute/solo/volume/pan/
-/// effects) and, per track, the clip or transition heard, relative to the segment start. Effect
+/// effects) and, per track, the clip or transition heard, relative to the segment start. With a
+/// Ducking it also covers the clips listened to and the segment's own start. Effect
 /// tails (delay, reverb) carried across a cut from the previous segment are not part of the hash.
 pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
@@ -255,6 +256,21 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     }
     // submixes (routing, inserts, automation) affect every segment
     global.json(&seq.submix_tracks);
+    // Live ducking works out its dip from the clips of the tracks it listens to, at every moment, so any edit on one
+    // of those clips can change every segment of the strip that listens. This is a blunt rule: it hashes all of them
+    // into every segment. Where a segment lies from them counts too, see `ducking at` below.
+    let listened: Vec<filmcraft_project::TrackId> = seq
+        .audio_tracks
+        .iter()
+        .chain(&seq.submix_tracks)
+        .flat_map(|t| &t.effects)
+        .chain(&seq.master_effects)
+        .filter(|e| e.enabled && e.effect == filmcraft_project::mixer::DUCKING_EFFECT)
+        .flat_map(filmcraft_project::mixer::ducking_listen)
+        .collect();
+    for (ti, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| listened.contains(&t.id)) {
+        hash_listened(&mut global, project, (ti, tr), None);
+    }
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -264,6 +280,11 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         let t = Tick::from_units(a, sr);
         let mut h = Fnv128(global.0);
         h.json(&(b - a));
+        if !listened.is_empty() {
+            // the clips below are hashed relative to the segment, the listened ones above at their own times: the
+            // same music nearer to the voice or further from it has another dip
+            h.json(&("ducking at", a));
+        }
         let mut heard = false;
         for (ti, tr) in seq.audio_tracks.iter().enumerate() {
             if tr.muted || (any_solo && !tr.solo) {
@@ -296,6 +317,18 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         }
     }
     out
+}
+
+/// Hash the clips a Ducking's key is read from on audio track `ti`: the enabled ones, and every side of a transition,
+/// which plays a disabled clip too (`audio::track_input_at`). With `within`, only what sounds in that range.
+pub(crate) fn hash_listened(h: &mut Fnv128, project: &Project, (ti, tr): (usize, &Track), within: Option<TimeRange>) {
+    let sounds = |r: TimeRange| within.is_none_or(|w| r.overlaps(&w));
+    let transitions: Vec<&Transition> = tr.transitions.iter().filter(|x| sounds(x.range())).collect();
+    h.json(&("ducking key", ti, &transitions));
+    let side = |id| transitions.iter().any(|x| x.from == Some(id) || x.to == Some(id));
+    for it in tr.items.iter().filter(|i| (i.enabled && sounds(i.range())) || side(i.id)) {
+        hash_item(h, project, it, Tick::ZERO, TrackKind::Audio, 0);
+    }
 }
 
 fn prints_time(it: &TrackItem) -> bool {
@@ -538,18 +571,21 @@ fn native(project: &Project, seq: &Sequence, it: &TrackItem) -> bool {
 // ---------------------------------------------------------------- hashing
 
 /// 128-bit FNV-1a over the serde JSON form of values.
-struct Fnv128(u128);
+pub(crate) struct Fnv128(u128);
 
 impl Fnv128 {
     const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
     const PRIME: u128 = 0x0000000001000000000000000000013B;
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Self::OFFSET)
     }
-    fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
+    pub(crate) fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
         let _ = serde_json::to_writer(&mut *self, v);
         self.0 ^= 0xff; // value separator
         self.0 = self.0.wrapping_mul(Self::PRIME);
+    }
+    pub(crate) fn value(&self) -> u128 {
+        self.0
     }
     fn hex(&self) -> String {
         format!("{:032x}", self.0)

@@ -416,3 +416,36 @@ fn a_media_browser_drag_with_a_folder_imports_its_media_without_merging_its_proj
     assert_eq!(target.project.item(imported[0]).unwrap().name, "clip.wav");
     assert!(target.project.sequences().next().is_none());
 }
+
+/// Imported tracks get new ids; a Ducking in the imported sequence listens to the imported tracks.
+#[test]
+fn an_imported_sequence_listens_to_its_own_tracks() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Ducked.fcproj");
+    let mut source = Project::new("Source");
+    let seq = source.new_sequence("Ducked cut", Default::default(), 0, 2, None);
+    let q = source.sequence_mut(seq).unwrap();
+    let voice = q.audio_tracks[0].id;
+    let mut duck = find_effect("ducking").unwrap().instance();
+    filmcraft_project::mixer::set_ducking_listen(&mut duck, &[voice]);
+    q.audio_tracks[1].effects.push(duck.clone());
+    q.master_effects.push(duck);
+    std::fs::write(&path, filmcraft_format::encode(&source, false)).unwrap();
+    let mut target = Session::default();
+    // the destination already uses the source's ids, so the import must give the tracks new ones
+    target
+        .edit("Destination data", |project, _| {
+            while project.next_id <= source.max_id() {
+                project.add_bin("Existing bin", None);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let result = target.execute("file.import", json!({"paths":[path]})).unwrap();
+    let imported = result_ids(&result["sequences"])[0];
+    let q = target.project.sequence(imported).unwrap();
+    assert_ne!(q.audio_tracks[0].id, voice, "the tracks have new ids");
+    let listen = filmcraft_project::mixer::ducking_listen;
+    assert_eq!(listen(q.audio_tracks[1].effects.iter().find(|e| e.effect == "ducking").unwrap()), vec![q.audio_tracks[0].id]);
+    assert_eq!(listen(q.master_effects.iter().find(|e| e.effect == "ducking").unwrap()), vec![q.audio_tracks[0].id]);
+}

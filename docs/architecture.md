@@ -435,7 +435,10 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
 - **Model** (`project::mixer`). Every audio track, submix and the Mix has a `MixerStrip`. Static
   values stay in `Track::volume_db`, `pan`, `muted` and the send/effect parameters; automation is
   keyframes in sequence ticks: lanes `volume`, `pan`, `mute` (hold), `send.<i>.level` in
-  `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes.
+  `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes. An
+  insert parameter that is not `animatable` (choices, switches except the Mute effect's, fixed
+  numbers, all of Ducking) takes no automation; keyframes it still has from an older file go when the
+  setting is set.
   Up to 5 inserts (`EffectInstance::post_fader` picks the side) and 5 sends per strip. Submixes feed
   the Mix or a submix after them (no feedback). All fields have serde defaults, so older projects
   load unchanged.
@@ -444,7 +447,8 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   requests (export batches and device callbacks give identical samples). Inserts that report
   latency delay their strip; each route into a bus gets a compensation delay and the graph is read
   ahead by its total latency. Graph state (DSP, delay lines) is cached per structure and continued by
-  sequential readers; other requests start fresh with a pre-roll (effect tails, ≤ 3 s). Tracks run
+  sequential readers; other requests start fresh with a pre-roll (effect tails, ≤ 3 s). With a Ducking
+  a render continues a state only while what the Ducking listens to is unchanged. Tracks run
   in parallel (rayon), buses in order. Mono tracks pan with the −3 dB constant-power law; stereo
   tracks and sends use balance. Solo keeps soloed and solo-safe strips plus everything feeding them
   or fed by them. 24 tracks × (EQ + Dynamics + Studio Reverb) + a compressed submix renders at
