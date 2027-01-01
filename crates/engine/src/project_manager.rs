@@ -170,10 +170,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         let drop: Vec<ItemId> = proj.items.keys().filter(|i| !keep.contains(i)).copied().collect();
         for i in drop {
-            proj.items.remove(&i);
-            proj.root.remove_item(i);
+            proj.remove_item(i);
         }
     }
+    crate::project_tools::retain_item_data(&mut proj);
     // ---- work list and estimate
     let mut work = Vec::new();
     let mut taken: Vec<String> = Vec::new();
@@ -373,6 +373,15 @@ fn execute(
                 let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);
+                // Time-ordered, non-overlapping words give one slice to keep, including handles, before shifting media time.
+                if let Some(t) = proj.transcripts.get_mut(&w.item) {
+                    let keep = t.words_in(r);
+                    if keep.len() != t.words.len() {
+                        let words = &mut std::sync::Arc::make_mut(t).words;
+                        words.truncate(keep.end);
+                        words.drain(..keep.start);
+                    }
+                }
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
