@@ -45,7 +45,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "masks.set",
             "Change Mask",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"name":str?,"inverted":bool?,"mode":"none|add|subtract|intersect|lighten|darken|difference"?,"trackMethod":"position|positionRotation|positionScaleRotation"?,"feather":px?,"opacity":pct?,"expansion":px?,"path":path?,"time":ticks?,"merge":key?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"name":str?,"inverted":bool?,"mode":"none|add|subtract|intersect|lighten|darken|difference"?,"trackMethod":"position|positionRotation|positionScaleRotation|perspective"?,"feather":px?,"opacity":pct?,"expansion":px?,"path":path?,"time":ticks?,"merge":key?}"#,
             set,
         ),
         spec(
@@ -60,7 +60,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "masks.track",
             "Track Selected Mask",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"direction":"forward"|"backward"?,"frames":n?,"method":"position|positionRotation|positionScaleRotation"?,"wait":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"direction":"forward"|"backward"?,"frames":n?,"method":"position|positionRotation|positionScaleRotation|perspective"?,"wait":bool?}"#,
             track,
         ),
         spec("masks.toggleVertexSmooth", "Convert Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n}"#, toggle_smooth),
@@ -773,6 +773,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         let mut path = start_path;
         let mut err: Option<String> = None;
         let mut done = 0u64;
+        let mut fallbacks = 0usize;
         match gray(mt0) {
             None => err = Some("can't decode the clip".into()),
             Some((mut prev, mut k_prev)) => {
@@ -793,24 +794,48 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                         break;
                     };
                     // frame pixels → clip pixels
-                    let m = Affine::scale(1.0 / k, 1.0 / k).then_apply(&st.transform).then_apply(&Affine::scale(k_prev, k_prev));
-                    path = path.transformed(&m);
+                    let mut inliers = st.inliers;
+                    if k <= 0.0 || k_prev <= 0.0 {
+                        err = Some(format!("empty picture at frame {step}"));
+                        break;
+                    }
+                    if let Some(next_path) = st.perspective.as_ref().and_then(|h| h.map_path(&path, k_prev, k)) {
+                        path = next_path;
+                    } else {
+                        if st.affine_inliers < 3 {
+                            err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
+                            break;
+                        }
+                        if method == TrackMethod::Perspective {
+                            fallbacks += 1;
+                            inliers = st.affine_inliers;
+                        }
+                        let m = Affine::scale(1.0 / k, 1.0 / k).then_apply(&st.transform).then_apply(&Affine::scale(k_prev, k_prev));
+                        path = path.transformed(&m);
+                    }
                     lock(&out).push((t, path.clone()));
                     done += 1;
                     prog.done.store(done, Ordering::Relaxed);
-                    *lock(&prog.status) = format!("Frame {step} of {steps} · {} features", st.inliers);
+                    *lock(&prog.status) = format!("Frame {step} of {steps} · {inliers} features");
                     prev = next;
                     k_prev = k;
                 }
             }
         }
         let secs = t0.elapsed().as_secs_f64();
+        // Keep one warning per job rather than one allocation per fallback frame.
+        let mut warnings = Vec::new();
+        if fallbacks > 0 {
+            warnings.push(format!("Perspective tracking used Position, Scale & Rotation for {fallbacks} frame(s)"));
+            *lock(&prog.warnings) = warnings.clone();
+        }
         let r = match &err {
             // stopping keeps what was tracked
             Some(e) if e != "stopped" => Err(e.clone()),
             _ => Ok(filmcraft_export::Report {
                 path: String::new(),
                 frames: done,
+                warnings,
                 seconds: secs,
                 bytes: 0,
                 render_fps: done as f64 / secs.max(1e-6),

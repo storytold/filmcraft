@@ -595,7 +595,11 @@ with different vertex counts hold). Feather, Opacity and Expansion are ordinary 
   which move together (`masks.moveVertex` `vertices`); drags merge into one undo step.
 - **Tracking** (`render::track`, `masks.track`): Shi–Tomasi features inside the mask, pyramidal
   Lucas–Kanade (4 levels, 15×15 window) with a forward–backward check, then RANSAC + least squares
-  for Position / Position & Rotation / Position, Scale & Rotation (2D Procrustes). Each frame's
+  for Position / Position & Rotation / Position, Scale & Rotation (2D Procrustes). Perspective
+  (`masks.track` method `perspective`) fits a homography from four-point samples and refits
+  the inliers. It projects vertices and control points, which approximates curved segments.
+  If the fit is degenerate or a handle crosses the horizon, a similarity fit is used when
+  available. Job warnings give the number of fallback frames. Each frame's
   transform moves the path, written as Mask Path keyframes while the background job runs (one undo
   step per run; `jobs.cancel` stops and keeps what was tracked). Frames are tracked at ≤ 960 px
   wide. On synthetic footage with known similarity motion the path stays within 0.3 px over 20 frames.

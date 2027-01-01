@@ -304,6 +304,23 @@ fn tracking_follows_known_motion_forward_and_backward() {
 }
 
 #[test]
+fn perspective_tracking_writes_mask_keys_and_undo_restores_the_path() {
+    let (mut s, _) = tracking_session();
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    s.execute("masks.set", json!({"trackMethod": "perspective"})).unwrap();
+    let before = s.execute("masks.list", json!({})).unwrap();
+    assert_eq!(before["masks"][0]["trackMethod"], "Perspective");
+    let reply = s.execute("masks.track", json!({"method": "perspective", "frames": 2, "wait": true})).unwrap();
+    assert_eq!(reply["status"]["result"]["frames"], 2, "{reply}");
+    assert!(reply["status"]["result"]["warnings"].is_null(), "{reply}");
+    let after = s.execute("masks.list", json!({})).unwrap();
+    assert_eq!(after["masks"][0]["pathKeyframes"].as_array().unwrap().len(), 3);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("masks.list", json!({})).unwrap()["masks"], before["masks"]);
+}
+
+#[test]
 fn tracking_runs_in_the_background_and_can_be_cancelled() {
     let (mut s, _) = tracking_session();
     let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);

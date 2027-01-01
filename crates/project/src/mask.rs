@@ -352,15 +352,17 @@ pub enum TrackMethod {
     PositionRotation,
     #[default]
     PositionScaleRotation,
+    Perspective,
 }
 
 impl TrackMethod {
-    pub const ALL: [TrackMethod; 3] = [TrackMethod::Position, TrackMethod::PositionRotation, TrackMethod::PositionScaleRotation];
+    pub const ALL: [TrackMethod; 4] = [Self::Position, Self::PositionRotation, Self::PositionScaleRotation, Self::Perspective];
     pub fn label(self) -> &'static str {
         match self {
             TrackMethod::Position => "Position",
             TrackMethod::PositionRotation => "Position & Rotation",
             TrackMethod::PositionScaleRotation => "Position, Scale & Rotation",
+            TrackMethod::Perspective => "Perspective",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -368,6 +370,7 @@ impl TrackMethod {
             "position" => Some(TrackMethod::Position),
             "positionrotation" => Some(TrackMethod::PositionRotation),
             "positionscalerotation" => Some(TrackMethod::PositionScaleRotation),
+            "perspective" => Some(TrackMethod::Perspective),
             _ => None,
         }
     }
