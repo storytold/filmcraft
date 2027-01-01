@@ -522,3 +522,47 @@ fn consolidate_duplicates_keeps_different_channel_layouts_apart() {
     let r = s.execute("edit.consolidateDuplicates", json!({})).unwrap();
     assert_eq!(r["removed"], json!([]));
 }
+
+#[test]
+fn flattening_a_multicam_clip_overwrites_no_other_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let wav = dir.path().join("music.wav");
+    crate::media_test_util::write_wav(&wav, 0.04);
+    let music = ItemId(s.execute("file.import", json!({"paths": [wav]})).unwrap()["items"][0].as_u64().unwrap());
+    s.execute("clip.createMulticam", json!({"items": [item.0], "method": "in"})).unwrap();
+    let source = *s.state.project_selection.first().unwrap();
+
+    // what A2 is like where the second microphone would go: (holds music, locked, muted)
+    for (holds_music, locked, muted) in [(true, false, false), (false, false, false), (false, true, false), (false, false, true)] {
+        let mut s = Session { project: s.project.clone(), ..Default::default() };
+        let mut p = (*s.project).clone();
+        let settings = p.sequence(source).unwrap().settings.clone();
+        let rate = settings.frame_rate;
+        let range = TimeRange::new(Tick::ZERO, rate.frame_duration());
+        let cut = p.new_sequence("Cut", settings, 1, 2, None);
+        let clip = p.make_track_item(source, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+        let other = p.make_track_item(music, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+        let (clip_id, other_id) = (clip.id, other.id);
+        let q = p.sequence_mut(cut).unwrap();
+        q.audio_tracks[0].items.push(clip);
+        if holds_music {
+            q.audio_tracks[1].items.push(other);
+        }
+        q.audio_tracks[1].locked = locked;
+        q.audio_tracks[1].muted = muted;
+        s.project = std::sync::Arc::new(p);
+        s.state.active_sequence = Some(cut);
+
+        s.execute("clip.multicamFlatten", json!({"clips": [clip_id.0]})).unwrap();
+
+        let q = s.active_sequence().unwrap();
+        let streams = |t: usize| q.audio_tracks[t].items.iter().filter(|c| c.item == item).map(|c| c.audio_stream).collect::<Vec<_>>();
+        let second = if holds_music || locked || muted { 2 } else { 1 };
+        assert_eq!(q.audio_tracks.len(), second + 1, "{holds_music} {locked} {muted}");
+        assert_eq!(streams(0), vec![0]);
+        assert_eq!(streams(second), vec![1]);
+        assert!(!q.audio_tracks[second].muted);
+        assert_eq!(q.audio_tracks[1].items.iter().any(|c| c.id == other_id), holds_music, "the music stays");
+    }
+}

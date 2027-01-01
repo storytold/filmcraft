@@ -766,6 +766,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   it first. Through edits inside the
   recorded range are healed, so pressing the angle already showing adds no edit. Flatten replaces
   a clip by the clip(s) its angle shows (outer effects carried over; linked pairs stay linked).
+  When the sound comes from several audio tracks of the source, the first takes the clip's track
+  and each further one goes to a track below that is free there (unlocked, muted like the clip's
+  track), or to a new track, so the further tracks overwrite nothing.
 
 ## 6. Export jobs (`filmcraft-export`)
 

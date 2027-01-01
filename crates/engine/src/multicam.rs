@@ -884,23 +884,6 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
     let media = s.media.clone();
     let n = targets.len();
     let ids = s.edit("Flatten Multi-Camera", |pr, st| {
-        // extra audio tracks needed for sources whose audio spans several tracks
-        let need_a = targets
-            .iter()
-            .filter(|t| t.0 == TrackKind::Audio)
-            .map(|(_, ti, it)| {
-                let nq = project.sequence(it.item).map(|nq| audible(nq, it).len()).unwrap_or(1);
-                ti + nq.max(1)
-            })
-            .max()
-            .unwrap_or(0);
-        let have = pr.sequence(seq_id).map(|q| q.audio_tracks.len()).unwrap_or(0);
-        for k in have..need_a {
-            let id = TrackId(pr.alloc_id());
-            if let Some(q) = pr.sequence_mut(seq_id) {
-                q.audio_tracks.push(Track::new(id, TrackKind::Audio, format!("Audio {}", k + 1)));
-            }
-        }
         let new_ids = seq_edit(pr, seq_id, &media, |seq, ctx| {
             let mut links = HashMap::new();
             let mut out = Vec::new();
@@ -916,10 +899,17 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                     TrackKind::Audio => {
+                        // The source's first audio track takes the clip's place; each further one
+                        // goes to a free track below the one before it.
+                        let mut row = *ti;
                         for (k, at) in audible(nested, it).iter().enumerate() {
                             let Some(nt) = nested.audio_tracks.iter().find(|x| x.id == *at) else { continue };
-                            let Some(dest) = seq.audio_tracks.get(ti + k).map(|t| t.id) else { continue };
-                            pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
+                            let flat = edit::multicam::flatten_items(it, nt, ctx, &mut links)?;
+                            if k > 0 {
+                                row = free_audio_track(seq, *ti, row, &flat, ctx)?;
+                            }
+                            let Some(dest) = seq.audio_tracks.get(row).map(|t| t.id) else { continue };
+                            pieces.extend(flat.into_iter().map(|x| (dest, x)));
                         }
                     }
                 }
@@ -931,6 +921,23 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(new_ids)
     })?;
     Ok(json!({"flattened": n, "clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// The first audio track below index `after` that can take `pieces` without overwriting anything:
+/// unlocked, muted like the track at `own`, and empty where they go. Adds a track at the bottom
+/// when there is none. Returns its index.
+fn free_audio_track(seq: &mut Sequence, own: usize, after: usize, pieces: &[TrackItem], ctx: &mut EditCtx) -> Result<usize> {
+    let muted = seq.audio_tracks.get(own).is_some_and(|t| t.muted);
+    let free = |t: &Track| !t.locked && t.muted == muted && pieces.iter().all(|x| edit::track_range_empty(t, x.range()));
+    if let Some((i, _)) = seq.audio_tracks.iter().enumerate().skip(after.saturating_add(1)).find(|(_, t)| free(t)) {
+        return Ok(i);
+    }
+    let n = seq.audio_tracks.len();
+    check_audio_tracks("clip.multicamFlatten", n.saturating_add(1))?;
+    let mut track = Track::new(TrackId(ctx.alloc()), TrackKind::Audio, format!("Audio {}", n.saturating_add(1)));
+    track.muted = muted;
+    seq.audio_tracks.push(track);
+    Ok(n)
 }
 
 /// Audio tracks of `nested` a multi-camera audio clip plays.
