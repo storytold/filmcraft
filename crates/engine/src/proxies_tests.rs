@@ -3204,23 +3204,38 @@ fn a_modify_timecode_reset_never_brings_back_the_start_of_a_file_since_replaced(
 }
 
 /// A project of an older version keeps the start of a file a relink has replaced since. A start set
-/// by hand to exactly that one is still one set by hand, which a proxy carries, and beside it is the
-/// own start of the file the clip has now: a reset with that file gone brings that one back.
+/// by hand to exactly that one is still one set by hand, which a proxy carries, on a copy of the clip
+/// too, whether or not the file could be read when it was set. Where it could, the file's own start is
+/// kept beside it: a reset with that file gone brings that one back.
 #[test]
 fn a_start_set_to_one_an_older_version_kept_of_another_file_is_still_set_by_hand() {
     use filmcraft_time::FrameRate;
     let (replaced, own) = (100, 300);
-    let root = temp_root("set-to-older-note");
-    let a = root.join("a.mxf");
-    make_mxf(&a, FrameRate::FPS_25, own, false, 1);
-    let (mut s, items, _) = session_with(&[&a]);
-    let item = items[0];
-    keep_an_older_note(&mut s, item, replaced);
-    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": replaced})).unwrap();
-    assert_eq!(made_proxys_start(&mut s, item), Some(replaced), "the start the user set");
-    std::fs::remove_file(&a).unwrap();
-    s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
-    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(own), "the own start of the file the clip has");
+    for readable in [true, false] {
+        let root = temp_root("set-to-older-note");
+        let (a, away) = (root.join("a.mxf"), root.join("away.mxf"));
+        make_mxf(&a, FrameRate::FPS_25, own, false, 1);
+        let (mut s, items, _) = session_with(&[&a]);
+        let item = items[0];
+        keep_an_older_note(&mut s, item, replaced);
+        if !readable {
+            std::fs::rename(&a, &away).unwrap();
+        }
+        // the second time sets the start the clip already has
+        for _ in 0..2 {
+            s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": replaced})).unwrap();
+        }
+        if !readable {
+            std::fs::rename(&away, &a).unwrap();
+        }
+        assert_eq!(made_proxys_start(&mut s, item), Some(replaced), "readable {readable}: the start the user set");
+        let mono = s.execute("clip.breakoutToMono", json!({"items": [item.0]})).unwrap()["items"][0].as_u64().unwrap();
+        assert_eq!(made_proxys_start(&mut s, ItemId(mono)), Some(replaced), "readable {readable}: on a copy");
+        std::fs::remove_file(&a).unwrap();
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+        let start = s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
+        assert_eq!(start, Some(if readable { own } else { replaced }), "readable {readable}: the start kept beside it");
+    }
 }
 
 /// A reset while the host is still fetching the file's bytes (the browser) changes nothing and says

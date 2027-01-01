@@ -220,13 +220,19 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
 /// The metadata field in which Modify Timecode keeps the file's own start while the item has the one
 /// the user set ("none": the file has none); setting a start reads it from the file where it can. A
 /// project saved by an older version can still hold it after a read anew or a relink, so what it
-/// says may be of a file the item no longer uses until a start is set again.
+/// says may be of a file the item no longer uses until a start is set with the file readable.
 pub(crate) const FILE_TC: &str = "File Timecode";
+
+/// The hidden metadata field holding a start the user set while the file couldn't say its own, equal
+/// to the one [`FILE_TC`] kept. That one may be of another file, so the two being equal doesn't make
+/// the start the file's own.
+pub(crate) const UNVERIFIED_START: &str = "Unverified Start Timecode";
 
 /// Gives `it` what a file says that was read anew or linked. Its start is then that file's own, so
 /// what Modify Timecode kept of the file before goes.
 pub(crate) fn take_file_info(it: &mut ProjectItem, info: MediaInfo) {
     it.metadata.remove(FILE_TC);
+    it.metadata.remove(UNVERIFIED_START);
     if let Some(m) = it.as_media_mut() {
         m.info = info;
     }
@@ -235,17 +241,21 @@ pub(crate) fn take_file_info(it: &mut ProjectItem, info: MediaInfo) {
 /// Gives `copy`, which has the start of `from`, what Modify Timecode kept beside it: without that the
 /// start would pass for the file's own, and there would be nothing to reset it to.
 pub(crate) fn copy_file_tc(p: &mut Project, from: ItemId, copy: ItemId) {
-    let own = p.item(from).and_then(|it| it.metadata.get(FILE_TC)).cloned();
-    if let (Some(own), Some(it)) = (own, p.item_mut(copy)) {
-        it.metadata.insert(FILE_TC.into(), own);
+    for key in [FILE_TC, UNVERIFIED_START] {
+        let kept = p.item(from).and_then(|it| it.metadata.get(key)).cloned();
+        if let (Some(kept), Some(it)) = (kept, p.item_mut(copy)) {
+            it.metadata.insert(key.into(), kept);
+        }
     }
 }
 
 /// Whether the start `it` has is one the user set with Modify Timecode, where its file's own is
-/// `file_start`. It isn't one that [`FILE_TC`] or the file says too.
+/// `file_start`. It isn't one the file says too, nor one [`FILE_TC`] says, unless the user set it
+/// while the file couldn't be asked ([`UNVERIFIED_START`]).
 pub(crate) fn start_set_by_hand(it: &ProjectItem, file_start: Option<i64>) -> bool {
     let start = it.as_media().and_then(|m| m.info.start_timecode);
-    start != file_start && it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start)
+    let unverified = || it.metadata.get(UNVERIFIED_START).is_some_and(|set| set.parse().ok() == start);
+    start != file_start && it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start || unverified())
 }
 
 /// The own start of `item`'s file, read from the file (None inside: the file has none). None where
@@ -296,6 +306,7 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
         if reset {
+            it.metadata.remove(UNVERIFIED_START);
             let kept = it.metadata.remove(FILE_TC).map(|own| own.parse().ok());
             if let Some(own) = file_start.or(kept)
                 && let Some(m) = it.as_media_mut()
@@ -308,6 +319,12 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
             let kept = it.metadata.get(FILE_TC).map(|own| own.parse().ok());
             let own = file_start.or(kept).unwrap_or(cur);
             it.metadata.insert(FILE_TC.into(), own.map_or_else(|| "none".into(), |c| c.to_string()));
+            if file_start.is_some() || own != Some(f) {
+                it.metadata.remove(UNVERIFIED_START);
+            } else if cur != Some(f) {
+                // set again to the start it has, it stays as it was noted
+                it.metadata.insert(UNVERIFIED_START.into(), f.to_string());
+            }
             if let Some(m) = it.as_media_mut() {
                 m.info.start_timecode = Some(f);
             }
