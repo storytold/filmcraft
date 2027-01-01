@@ -461,6 +461,11 @@ fn storing_an_entry_too_large_to_read_back_keeps_the_stored_one() {
         language: None,
         diarize: false,
         max_speakers: 0,
+        initial_prompt: None,
+        preserve_fillers: true,
+        neural_vad: true,
+        forced_aligner: true,
+        neural_diarizer: true,
     };
     let sec = Tick::from_seconds_f64;
     let small = Transcript { language: "en".into(), source: "whisper-base".into(), words: vec![Word::new("Hello", sec(0.2), sec(0.5))], ..Default::default() };

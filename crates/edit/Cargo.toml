@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 filmcraft-time = { workspace = true }
 filmcraft-project = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

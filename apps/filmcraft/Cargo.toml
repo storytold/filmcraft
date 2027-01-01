@@ -16,6 +16,12 @@ workspace = true
 default = ["whisper"]
 # Speech-to-text (Text panel ▸ Transcribe) with Whisper on the CPU, and model downloads.
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
+# NVIDIA CUDA GPU acceleration for Whisper, neural VAD/alignment/diarization, and local LLMs.
+gpu-cuda = ["whisper", "filmcraft-engine/gpu-cuda"]
+# Apple Silicon Metal GPU acceleration.
+gpu-metal = ["whisper", "filmcraft-engine/gpu-metal"]
+# In-process local GGUF LLM & text-embedding inference.
+local-ai = ["filmcraft-engine/local-ai"]
 # Natural Text to Speech voices (Kokoro-82M on the CPU, downloaded on first use).
 neural-voices = ["filmcraft-engine/neural-voices"]
 

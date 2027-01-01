@@ -302,6 +302,31 @@ pub struct MediaAnalysisPrefs {
     pub default_language: String,
     /// Speech model (`transcript.models`).
     pub whisper_model: String,
+    /// Preferred compute backend: `auto` | `cpu` | `cuda` | `metal`.
+    pub compute_device: String,
+    /// Keep spoken filler words (`um`, `uh`, `ah`, `er`, `like`, `you know`) during transcription.
+    pub preserve_fillers: bool,
+    /// Project/default custom vocabulary / initial prompt (proper nouns, jargon).
+    pub custom_vocabulary: String,
+    /// Use Silero neural VAD when installed (falls back to classical energy VAD).
+    pub neural_vad: bool,
+    /// Use neural forced word alignment when installed (falls back to attention + onset snapping).
+    pub forced_alignment: bool,
+    /// Use neural ECAPA-TDNN speaker embeddings when installed (falls back to MFCC clustering).
+    pub neural_diarization: bool,
+    /// Optional Constant Power audio micro-crossfade duration (milliseconds, 0 = off) applied to
+    /// cuts created by batch text-based edits (pause/filler/retake removal).
+    pub audio_micro_crossfade_ms: u32,
+    /// Local GGUF LLM model id for semantic text-based editing (`qwen3-4b-q4km`, etc.).
+    pub ai_llm_model: String,
+    /// Local embedding model id for semantic transcript search (`bge-small-en-v1-5`, etc.).
+    pub ai_embedding_model: String,
+    /// Opt-in loopback-only (`127.0.0.1` / `localhost`) OpenAI-compatible LLM server.
+    pub ai_localhost_enabled: bool,
+    /// Loopback endpoint URL (e.g. `http://127.0.0.1:11434/v1`). Non-loopback URLs are refused.
+    pub ai_localhost_url: String,
+    /// Model name served by the loopback OpenAI-compatible server.
+    pub ai_localhost_model: String,
 }
 
 impl Default for MediaAnalysisPrefs {
@@ -315,6 +340,18 @@ impl Default for MediaAnalysisPrefs {
             language_auto_detect: false,
             default_language: "en".into(),
             whisper_model: craft_asr::transcribe::models::DEFAULT_MODEL.into(),
+            compute_device: "auto".into(),
+            preserve_fillers: true,
+            custom_vocabulary: String::new(),
+            neural_vad: true,
+            forced_alignment: true,
+            neural_diarization: true,
+            audio_micro_crossfade_ms: 15,
+            ai_llm_model: "qwen3-4b-q4km".into(),
+            ai_embedding_model: "bge-small-en-v1-5".into(),
+            ai_localhost_enabled: false,
+            ai_localhost_url: "http://127.0.0.1:11434/v1".into(),
+            ai_localhost_model: String::new(),
         }
     }
 }

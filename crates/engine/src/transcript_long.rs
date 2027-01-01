@@ -1,4 +1,4 @@
-﻿//! Long recordings: whether to transcribe in one pass or in parts ([`plan`]), and where the parts
+//! Long recordings: whether to transcribe in one pass or in parts ([`plan`]), and where the parts
 //! of an unfinished run are kept so the next run continues from them ([`Store`]).
 //!
 //! In one pass, Whisper analyses the whole recording at once: the samples, a padded copy, the
@@ -77,6 +77,9 @@ pub struct Plan {
 
 /// Approximate size of a speech model in memory.
 fn model_bytes(model: &str) -> u64 {
+    if let Some(info) = craft_asr::transcribe::models::find(model) {
+        return u64::from(info.resources.ram_mb).saturating_mul(1_000_000);
+    }
     match model {
         "whisper-tiny" => 250_000_000,
         "whisper-base" => 450_000_000,
@@ -85,15 +88,20 @@ fn model_bytes(model: &str) -> u64 {
     }
 }
 
+fn mel_bins(model: &str) -> u64 {
+    craft_asr::transcribe::models::find(model).map_or(80, |m| m.resources.mel_bins.max(80) as u64)
+}
+
 /// Estimated peak memory of transcribing `samples` (speech rate) in one pass with `model`: the
 /// samples and their padded copy (f32), the power spectrum (201 bins) and the mel spectrogram (80
-/// bands) at one frame per 160 samples, and the model.
+/// or 128 bands) at one frame per 160 samples, and the model.
 pub fn need_bytes(samples: u64, model: &str) -> u64 {
     let frames = samples / 160;
+    let mels = mel_bins(model);
     samples
         .saturating_mul(4 * 2)
         .saturating_add(frames.saturating_mul(201 * 4))
-        .saturating_add(frames.saturating_mul(80 * 4))
+        .saturating_add(frames.saturating_mul(mels.saturating_mul(4)))
         .saturating_add(model_bytes(model))
 }
 
@@ -205,7 +213,7 @@ pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_sampl
     let local_count = u32::try_from(part.speakers.len()).unwrap_or(u32::MAX);
     for speaker in part.speakers {
         let name = renumber_default_speaker(&speaker.name, all.speakers.len() + 1).unwrap_or(speaker.name);
-        all.speakers.push(filmcraft_project::Speaker { name });
+        all.speakers.push(filmcraft_project::Speaker::new(name));
     }
     // one pass, so an index already moved is never moved again
     for word in &mut part.words {
@@ -483,7 +491,7 @@ mod tests {
     fn independently_numbered_speakers_remain_distinct_between_parts() {
         let mut all = Transcript::default();
         let mut first = part(&[("Alice", 0.0, 0.5)]);
-        first.speakers.push(filmcraft_project::Speaker { name: "Speaker 1".into() });
+        first.speakers.push(filmcraft_project::Speaker::new("Speaker 1"));
         first.words[0].speaker = Some(0);
         let mut second = part(&[("Bob", 0.0, 0.5)]);
         second.words[0].speaker = Some(0);
@@ -498,7 +506,7 @@ mod tests {
         let mut all = Transcript::default();
         for start in [0, 10 * RATE] {
             let mut degraded = part(&[("word", 0.0, 0.5)]);
-            degraded.speakers = vec![filmcraft_project::Speaker { name: "Speaker 1 (speaker labeling degraded: test fallback)".into() }];
+            degraded.speakers = vec![filmcraft_project::Speaker::new("Speaker 1 (speaker labeling degraded: test fallback)")];
             degraded.words[0].speaker = Some(0);
             merge_part(&mut all, degraded, start);
         }
@@ -513,12 +521,12 @@ mod tests {
     fn speakers_are_moved_once_when_their_ranges_overlap() {
         let mut all = Transcript::default();
         let mut first = part(&[("a", 0.0, 0.5), ("b", 1.0, 1.5)]);
-        first.speakers = vec![filmcraft_project::Speaker { name: "Speaker 1".into() }, filmcraft_project::Speaker { name: "Speaker 2".into() }];
+        first.speakers = vec![filmcraft_project::Speaker::new("Speaker 1"), filmcraft_project::Speaker::new("Speaker 2")];
         first.words[0].speaker = Some(0);
         first.words[1].speaker = Some(1);
         merge_part(&mut all, first, 0);
         let mut second = part(&[("c", 0.0, 0.5), ("d", 1.0, 1.5), ("e", 2.0, 2.5)]);
-        second.speakers = (1..=3).map(|n| filmcraft_project::Speaker { name: format!("Speaker {n}") }).collect();
+        second.speakers = (1..=3).map(|n| filmcraft_project::Speaker::new(format!("Speaker {n}"))).collect();
         for (i, w) in second.words.iter_mut().enumerate() {
             w.speaker = Some(i as u32);
         }

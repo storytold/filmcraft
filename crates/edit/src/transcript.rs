@@ -373,10 +373,27 @@ pub fn merge_ranges(mut r: Vec<TimeRange>) -> Vec<TimeRange> {
     out
 }
 
+/// Options for batch text-based ripple deletes (pause removal, filler removal, retake cleanup).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RippleOptions {
+    /// Optional Constant Power audio micro-crossfade duration centered at each created audio cut
+    /// point (clamped safely to the adjacent clips' durations so transitions never extend past
+    /// clip boundaries). `None` or `Tick::ZERO` leaves straight cuts.
+    pub audio_crossfade: Option<Tick>,
+}
+
 /// Ripple-delete every range on every unlocked track (and sync-locked caption tracks), right to
 /// left so earlier ranges keep their positions. Returns the total time removed.
 pub fn ripple_delete_ranges(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mut EditCtx) -> Tick {
+    ripple_delete_ranges_with_options(seq, ranges, RippleOptions::default(), ctx)
+}
+
+/// Like [`ripple_delete_ranges`], optionally placing a short Constant Power audio micro-crossfade
+/// centered over each newly created cut on unlocked audio tracks so batch pause/filler/retake
+/// removals sound seamless without clicks.
+pub fn ripple_delete_ranges_with_options(seq: &mut Sequence, ranges: Vec<TimeRange>, opts: RippleOptions, ctx: &mut EditCtx) -> Tick {
     let tracks: Vec<TrackId> = seq.all_tracks().filter(|t| !t.locked).map(|t| t.id).collect();
+    let crossfade = opts.audio_crossfade.filter(|&d| d > Tick::ZERO);
     let mut total = Tick::ZERO;
     for r in merge_ranges(ranges).into_iter().rev() {
         if r.duration <= Tick::ZERO {
@@ -384,8 +401,44 @@ pub fn ripple_delete_ranges(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mu
         }
         crate::extract(seq, &tracks, r, ctx);
         total += r.duration;
+        if let Some(dur) = crossfade {
+            apply_audio_micro_crossfades(seq, r.start, dur, ctx);
+        }
     }
     total
+}
+
+fn apply_audio_micro_crossfades(seq: &mut Sequence, cut: Tick, requested: Tick, ctx: &mut EditCtx) {
+    let Some(effect_def) = filmcraft_project::find_effect("constant_power") else { return };
+    let audio_tracks: Vec<(TrackId, ClipId, ClipId, Tick, Tick)> = seq
+        .audio_tracks
+        .iter()
+        .filter(|t| !t.locked)
+        .filter_map(|t| {
+            let left = t.items.iter().find(|it| it.end() == cut)?;
+            let right = t.items.iter().find(|it| it.start == cut)?;
+            Some((t.id, left.id, right.id, left.duration, right.duration))
+        })
+        .collect();
+    for (tid, from, to, left_dur, right_dur) in audio_tracks {
+        let max_half = left_dur.min(right_dur);
+        let half = Tick((requested.0 / 2).min(max_half.0));
+        if half <= Tick::ZERO {
+            continue;
+        }
+        let duration = Tick(half.0.saturating_mul(2));
+        let tr = filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(0),
+            effect: effect_def.instance(),
+            start: cut - half,
+            duration,
+            from: Some(from),
+            to: Some(to),
+            align: filmcraft_project::TransitionAlign::CenterAtCut,
+            reverse: false,
+        };
+        let _ = crate::add_transition(seq, tid, tr, ctx);
+    }
 }
 
 /// Rules for Create Captions from a transcript (Premiere's dialog defaults).

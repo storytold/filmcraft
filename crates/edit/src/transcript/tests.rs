@@ -232,6 +232,29 @@ fn fillers_are_found_with_phrases_and_removed() {
 }
 
 #[test]
+fn ripple_delete_with_audio_micro_crossfade_places_centered_constant_power_transitions() {
+    let mut q = whole();
+    let w = sequence_words(&q, &transcripts(), Some);
+    let defaults: Vec<String> = DEFAULT_FILLERS.iter().map(|x| x.to_string()).collect();
+    let hits = find_fillers(&w, &defaults);
+    let ranges = filler_ranges(&w, &hits, R);
+    let mut next = 1000;
+    let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
+    let opts = RippleOptions { audio_crossfade: Some(s(0.02)) };
+    ripple_delete_ranges_with_options(&mut q, ranges, opts, &mut ctx);
+    q.check().unwrap();
+    assert_eq!(q.audio_tracks[0].items.len(), 3);
+    assert_eq!(q.audio_tracks[0].transitions.len(), 2, "each audio cut receives a Constant Power micro-crossfade");
+    for tr in &q.audio_tracks[0].transitions {
+        assert_eq!(tr.effect.effect, "constant_power");
+        assert_eq!(tr.align, filmcraft_project::TransitionAlign::CenterAtCut);
+        assert!(tr.from.is_some() && tr.to.is_some());
+        assert_eq!(tr.duration, s(0.02));
+    }
+    assert!(q.video_tracks[0].transitions.is_empty(), "video tracks do not receive audio micro-crossfades");
+}
+
+#[test]
 fn merge_ranges_joins_overlaps() {
     let r = |a: f64, b: f64| TimeRange::from_bounds(s(a), s(b));
     let m = merge_ranges(vec![r(5.0, 6.0), r(1.0, 2.0), r(1.5, 3.0), r(3.0, 4.0)]);

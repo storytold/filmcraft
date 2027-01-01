@@ -19,6 +19,7 @@ mod captions;
 mod graphics;
 pub(crate) mod search;
 pub(crate) mod transcript;
+pub(crate) mod transcript_ai_ui;
 
 /// The Text panel's engine commands that take a range or a file, which no key can bind: the transcript strip's
 /// Extract, Lift and Export Transcript and the Captions tab's Import Captions.

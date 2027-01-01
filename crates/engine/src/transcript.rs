@@ -45,6 +45,21 @@ pub fn speech_available() -> bool {
     asr::available()
 }
 
+/// Whether this build can download speech models (feature `speech-download`).
+pub const fn download_available() -> bool {
+    cfg!(feature = "speech-download")
+}
+
+/// Hardware acceleration probe (CUDA / Metal / CPU fallback) for the Settings Model Manager.
+pub fn compute_probe() -> craft_asr::ComputeStatus {
+    craft_asr::compute::probe(craft_asr::ComputeDevice::Auto)
+}
+
+/// Curated optional auxiliary speech models (VAD, forced aligner, neural diarizer).
+pub fn auxiliary_models() -> &'static [asr::models::ModelInfo] {
+    asr::models::auxiliary_catalogue()
+}
+
 /// A recogniser's transcript as FilmCraft saves it. craft-asr's [`asr::Transcript`] has the same
 /// fields and serialized form as [`Transcript`]; FilmCraft keeps its own type for the project file
 /// and its FilmCraft-only lookups, and converts here, where a [`Transcriber`] hands one over.
@@ -53,7 +68,7 @@ pub fn from_asr(t: asr::Transcript) -> Transcript {
     Transcript {
         language: t.language,
         source: t.source,
-        speakers: t.speakers.into_iter().map(|sp| Speaker { name: sp.name }).collect(),
+        speakers: t.speakers.into_iter().map(|sp| Speaker { name: sp.name, embedding: sp.embedding }).collect(),
         words: t.words.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
     }
 }
@@ -64,7 +79,7 @@ pub fn to_asr(t: Transcript) -> asr::Transcript {
     asr::Transcript {
         language: t.language,
         source: t.source,
-        speakers: t.speakers.into_iter().map(|sp| asr::Speaker { name: sp.name }).collect(),
+        speakers: t.speakers.into_iter().map(|sp| asr::Speaker { name: sp.name, embedding: sp.embedding }).collect(),
         words: t.words.into_iter().map(|w| asr::Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
     }
 }
@@ -493,14 +508,14 @@ fn load_err(e: SpeechError) -> String {
 /// Whisper takes a while and must not hold up the editor).
 enum TranscriberSource {
     Installed(Arc<dyn Transcriber>),
-    Model { dir: std::path::PathBuf, id: String },
+    Model { dir: std::path::PathBuf, id: String, device: craft_asr::ComputeDevice },
 }
 
 impl TranscriberSource {
     fn load(self) -> std::result::Result<Arc<dyn Transcriber>, String> {
         match self {
             TranscriberSource::Installed(t) => Ok(t),
-            TranscriberSource::Model { dir, id } => asr::load(&dir, &id).map_err(|e| load_error(&dir, e)),
+            TranscriberSource::Model { dir, id, device } => asr::load_on_device(&dir, &id, device).map_err(|e| load_error(&dir, e)),
         }
     }
 }
@@ -536,7 +551,26 @@ fn transcriber(s: &Session, model: &str) -> Result<TranscriberSource> {
     if !files_at_size(&dir, info) {
         return Err(EngineError::Other(load_err(SpeechError::NotInstalled(model.into()))));
     }
-    Ok(TranscriberSource::Model { dir, id: model.to_string() })
+    let device = craft_asr::ComputeDevice::parse(&s.prefs.media_analysis.compute_device).unwrap_or_default();
+    Ok(TranscriberSource::Model { dir, id: model.to_string(), device })
+}
+
+/// What a cached transcript of `item` must match: the file's identity ([`current_identity`]), the
+/// item's duration, the model and the options.
+fn cache_key_for_identity(identity: filmcraft_project::MediaIdentity, duration: i64, model: &str, opts: &Options) -> crate::transcript_cache::Key {
+    crate::transcript_cache::Key {
+        identity,
+        duration,
+        model: model.to_string(),
+        language: opts.language.clone(),
+        diarize: opts.diarize,
+        max_speakers: if opts.diarize { opts.max_speakers } else { 0 },
+        initial_prompt: opts.initial_prompt.clone(),
+        preserve_fillers: opts.preserve_fillers,
+        neural_vad: opts.use_neural_vad,
+        forced_aligner: opts.use_forced_aligner,
+        neural_diarizer: opts.use_neural_diarizer,
+    }
 }
 
 /// Catalogue models whose files all had the right size but failed their checksums when loaded:
@@ -626,19 +660,22 @@ fn may_use_cache(s: &Session, item: ItemId) -> bool {
 fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<crate::transcript_cache::Key> {
     let identity = current_identity(s, item)?;
     let ItemKind::Media(m) = &s.project.item(item)?.kind else { return None };
-    Some(crate::transcript_cache::Key {
-        identity,
-        duration: m.duration().0,
-        model: model.to_string(),
-        language: opts.language.clone(),
-        diarize: opts.diarize,
-        max_speakers: if opts.diarize { opts.max_speakers } else { 0 },
-    })
+    Some(cache_key_for_identity(identity, m.duration().0, model, opts))
 }
 
 fn options(s: &Session, p: &Value) -> Options {
     let ma = &s.prefs.media_analysis;
     let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
+    let initial_prompt = str_p(p, "initialPrompt")
+        .or_else(|| str_p(p, "customVocabulary"))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| (!ma.custom_vocabulary.trim().is_empty()).then(|| ma.custom_vocabulary.trim().to_string()));
+    let device = str_p(p, "device")
+        .and_then(craft_asr::ComputeDevice::parse)
+        .or_else(|| craft_asr::ComputeDevice::parse(&ma.compute_device))
+        .unwrap_or_default();
     Options {
         language: match str_p(p, "language") {
             Some(language) => Some(language).filter(|language| !language.is_empty() && *language != "auto").map(str::to_string),
@@ -646,6 +683,13 @@ fn options(s: &Session, p: &Value) -> Options {
         },
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
+        initial_prompt,
+        preserve_fillers: bool_p(p, "preserveFillers").unwrap_or(ma.preserve_fillers),
+        device,
+        use_neural_vad: bool_p(p, "neuralVad").unwrap_or(ma.neural_vad),
+        use_forced_aligner: bool_p(p, "forcedAlignment").unwrap_or(ma.forced_alignment),
+        use_neural_diarizer: bool_p(p, "neuralDiarization").unwrap_or(ma.neural_diarization),
+        models_dir: models_dir(),
     }
 }
 
@@ -1484,12 +1528,57 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"renamed": n}))
 }
 
+fn match_speakers(s: &mut Session, p: &Value) -> Result<Value> {
+    let threshold = f64_p(p, "similarityThreshold").unwrap_or(0.68) as f32;
+    let item_ids: Vec<ItemId> = if let Some(seq) = s.active_sequence() {
+        let mut seen = BTreeSet::new();
+        for tr in &seq.audio_tracks {
+            for it in &tr.items {
+                let media = media_item(s, it.item).unwrap_or(it.item);
+                if s.project.transcripts.contains_key(&media) {
+                    seen.insert(media);
+                }
+            }
+        }
+        seen.into_iter().collect()
+    } else {
+        s.project.transcripts.keys().copied().collect()
+    };
+    if item_ids.is_empty() {
+        return Ok(json!({"unifiedSpeakers": 0, "speakersRenamed": 0}));
+    }
+    let mut asr_transcripts: Vec<(ItemId, asr::Transcript)> = item_ids
+        .into_iter()
+        .filter_map(|id| s.project.transcripts.get(&id).map(|t| (id, to_asr((**t).clone()))))
+        .collect();
+    let mut refs: Vec<&mut asr::Transcript> = asr_transcripts.iter_mut().map(|(_, t)| t).collect();
+    let report = craft_asr::transcribe::diarize::match_speakers_across_clips(&mut refs, threshold);
+    if report.speakers_renamed > 0 {
+        let mut next = s.project.transcripts.clone();
+        for (id, t) in asr_transcripts {
+            next.insert(id, Arc::new(from_asr(t)));
+        }
+        s.edit("Match Speakers Across Clips", move |pr, _| {
+            pr.transcripts = next;
+            Ok(())
+        })?;
+    }
+    Ok(json!({
+        "unifiedSpeakers": report.unified_speakers,
+        "speakersRenamed": report.speakers_renamed,
+    }))
+}
+
 fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
     let n = ranges.len();
     if n == 0 {
         return Ok(json!({"removed": 0, "ticks": 0}));
     }
-    let total = s.edit_sequence(label, |q, ctx, _| Ok(tx::ripple_delete_ranges(q, ranges, ctx)))?;
+    let crossfade_ms = s.prefs.media_analysis.audio_micro_crossfade_ms.min(100);
+    let opts = tx::RippleOptions {
+        audio_crossfade: (crossfade_ms > 0).then(|| Tick::from_seconds_f64(crossfade_ms as f64 / 1000.0)),
+    };
+    let total = s.edit_sequence(label, |q, ctx, _| Ok(tx::ripple_delete_ranges_with_options(q, ranges, opts, ctx)))?;
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
 }
 
@@ -1538,17 +1627,37 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"track": tid.0, "captions": n}))
 }
 
-fn models(_: &mut Session, _: &Value) -> Result<Value> {
+fn model_json(dir: Option<&std::path::Path>, m: &asr::models::ModelInfo) -> Value {
+    json!({
+        "id": m.id,
+        "name": m.name,
+        "role": m.role,
+        "multilingual": m.multilingual,
+        "description": m.description,
+        "license": m.license,
+        "spdxLicense": m.spdx_license,
+        "licences": crate::speech_models::licences(m),
+        "source": m.source,
+        "size": m.size(),
+        "paramsM": m.resources.params_m,
+        "ramMb": m.resources.ram_mb,
+        "vramMb": m.resources.vram_mb,
+        "speedHint": m.resources.speed_hint,
+        "installed": dir.is_some_and(|d| asr::models::installed(d, m)),
+    })
+}
+
+fn models(s: &mut Session, _: &Value) -> Result<Value> {
     let dir = models_dir();
+    let requested = craft_asr::ComputeDevice::parse(&s.prefs.media_analysis.compute_device).unwrap_or_default();
+    let compute = craft_asr::compute::probe(requested);
     Ok(json!({
         "available": asr::available(),
         "default": asr::models::DEFAULT_MODEL,
         "dir": dir.as_ref().map(|d| d.to_string_lossy().to_string()),
-        "models": asr::models::catalogue().iter().map(|m| json!({
-            "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
-            "license": m.license, "licences": crate::speech_models::licences(m), "source": m.source, "size": m.size(),
-            "installed": dir.as_ref().is_some_and(|d| asr::models::installed(d, m)),
-        })).collect::<Vec<_>>(),
+        "compute": compute,
+        "models": asr::models::catalogue().iter().map(|m| model_json(dir.as_deref(), m)).collect::<Vec<_>>(),
+        "auxiliaryModels": asr::models::auxiliary_catalogue().iter().map(|m| model_json(dir.as_deref(), m)).collect::<Vec<_>>(),
     }))
 }
 
@@ -1601,7 +1710,7 @@ pub fn models_generation() -> u64 {
 /// What `transcript.removeModel` would delete for model `id`: the bytes of its files and partial
 /// downloads, and whether anything is there at all.
 pub fn model_leftovers(id: &str) -> Option<(u64, bool)> {
-    let m = asr::models::find(id)?;
+    let m = asr::models::find_any(id)?;
     Some(crate::speech_models::leftovers(&models_dir()?, m))
 }
 
@@ -1634,7 +1743,7 @@ pub fn pinned_transcription(s: &Session, command: &str, p: &Value) -> Option<(St
 /// is there, for showing in Settings. None for an id outside the catalogue or without a data
 /// directory.
 pub fn model_status(id: &str) -> Option<(&'static asr::models::ModelInfo, u64, bool)> {
-    let m = asr::models::find(id)?;
+    let m = asr::models::find_any(id)?;
     let (bytes, complete) = present_in(&models_dir()?, m);
     Some((m, bytes, complete))
 }
@@ -1667,13 +1776,13 @@ pub fn model_ready(s: &Session, id: Option<&str>) -> Option<(&'static asr::model
     if s.transcriber.is_some() {
         return None;
     }
-    let m = asr::models::find(id.unwrap_or(&s.prefs.media_analysis.whisper_model))?;
+    let m = asr::models::find_any(id.unwrap_or(&s.prefs.media_analysis.whisper_model))?;
     Some((m, ready_in(&models_dir()?, m)))
 }
 
-/// A catalogue speech model by id.
+/// A catalogue speech or auxiliary model by id.
 pub fn find_model(id: &str) -> Option<&'static asr::models::ModelInfo> {
-    asr::models::find(id)
+    asr::models::find_any(id)
 }
 
 /// The speech model `transcript.generate` will use (Settings ▸ Media Analysis & Transcription ▸
@@ -1695,7 +1804,7 @@ pub fn selected_model(s: &Session) -> Option<(&'static asr::models::ModelInfo, b
 fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.downloadModel";
     let id = str_p(p, "model").unwrap_or(asr::models::DEFAULT_MODEL);
-    let m = asr::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+    let m = asr::models::find_any(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
     // first, so a cancelled download that is still stopping is never joined by a second one
     let Some(in_flight) = InFlight::start(m.id) else {
         return Err(bad(cmd, format!("the previous download of {} is still stopping; try again in a moment", m.name)));
@@ -1742,7 +1851,7 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
 fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.removeModel";
     let id = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string();
-    let m = asr::models::find(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
+    let m = asr::models::find_any(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
     // reserved like a download, so none can start between this check and the removal
     let Some(_reserved) = InFlight::start(m.id) else {
         return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
@@ -1818,6 +1927,15 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"speaker":"Speaker 1"|index,"name":str,"item":id?}"#,
             has_transcripts,
             rename_speaker,
+            true,
+        ),
+        spec(
+            "transcript.matchSpeakers",
+            "Match Speakers Across Clips",
+            &["Sequence", "Transcript"],
+            r#"{"similarityThreshold":0.68?}"#,
+            has_transcripts,
+            match_speakers,
             true,
         ),
         spec(

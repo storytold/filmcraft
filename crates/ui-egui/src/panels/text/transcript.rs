@@ -149,10 +149,14 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .collect();
             BarItems::new(items).show(ui);
         });
+        super::transcript_ai_ui::show_ai_strip(app, ui);
+        super::transcript_ai_ui::show_speaker_rename_bar(app, ui);
+        super::transcript_ai_ui::show_drawer(app, ui);
         let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
         let current = content.word_at(app.session.playhead());
         let rate = app.session.sequence_rate();
         let df = app.session.active_sequence().is_some_and(|seq| seq.settings.drop_frame);
+        let mut rename_clicked: Option<String> = None;
         // The words sit in a sunken well under the toolbar, as production set them apart from the panel.
         Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).gap(Gap::Item).scroll(Scroll::vertical()).show(ui, |ui, _| {
             // A paragraph out of view does not run: it keeps the size of its last run, and a paragraph never shown takes
@@ -167,17 +171,28 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 let lines = (characters as f32 * body_size / ui.available_width().max(body_size)).ceil().max(1.0);
                 Lazy::new(pi, heading_line + lines * body_line).show(ui, |ui| {
                     let first = &words[paragraph.start];
+                    let speaker_label = first.speaker.as_deref().unwrap_or(tl!("Speaker"));
                     let heading = format!(
                         "{}  {}",
-                        first.speaker.as_deref().unwrap_or(tl!("Speaker")),
+                        speaker_label,
                         format_time(first.start, rate, df, TimeDisplay::Timecode, 48_000)
                     );
-                    // The speaker line reads muted, not bold, as production drew it.
-                    Text::styled(vec![Span::new(heading)])
-                        .role(TypeRole::Caption)
-                        .shade(Shade::Muted)
-                        .automation_key(format!("text.transcript.paragraph.{pi}.heading"))
-                        .show(ui);
+                    craft::ui::layout_components::Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        // The speaker line reads muted, not bold, as production drew it.
+                        Text::styled(vec![Span::new(heading.clone())])
+                            .role(TypeRole::Caption)
+                            .shade(Shade::Muted)
+                            .automation_key(format!("text.transcript.paragraph.{pi}.heading"))
+                            .show(ui);
+                        if let Some(sp) = first.speaker.as_deref()
+                            && craft::ui::buttons::Button::new(craft::ui::runtime::env::Label::from("Rename".to_string()))
+                                .automation_key(format!("text.transcript.paragraph.{pi}.renameSpeaker"))
+                                .show(ui)
+                                .clicked()
+                        {
+                            rename_clicked = Some(sp.to_string());
+                        }
+                    });
                     let run: Vec<_> = paragraph
                         .clone()
                         .map(|i| RunWord {
@@ -204,6 +219,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 });
             }
         });
+        if let Some(sp) = rename_clicked {
+            app.ui.transcript_ai.speaker_rename = Some((sp.clone(), sp));
+        }
     });
     super::run(app, ui, actions);
 }

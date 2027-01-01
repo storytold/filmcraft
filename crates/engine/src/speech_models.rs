@@ -24,18 +24,41 @@ pub struct LicenceLabel {
     pub url: &'static str,
 }
 
-/// OpenAI states MIT for the Whisper code and weights; the safetensors files in OpenAI's Hugging
-/// Face repositories, which the catalogue downloads, are labelled Apache-2.0. craft-asr's
-/// [`ModelInfo::license`] says both in one line; the notice shows each with its terms.
 static WHISPER_LICENCES: &[LicenceLabel] = &[
     LicenceLabel { covers: "weights", name: "MIT", stated_by: "OpenAI", url: "https://github.com/openai/whisper/blob/main/LICENSE" },
     LicenceLabel { covers: "files", name: "Apache-2.0", stated_by: "Hugging Face", url: "https://www.apache.org/licenses/LICENSE-2.0" },
 ];
 
-/// The licences to disclose for catalogue model `m`. Every model in craft-asr's catalogue is one
-/// of OpenAI's Whisper checkpoints from OpenAI's Hugging Face repositories.
+static WHISPER_MIT_ONLY_LICENCES: &[LicenceLabel] =
+    &[LicenceLabel { covers: "weights", name: "MIT", stated_by: "OpenAI", url: "https://github.com/openai/whisper/blob/main/LICENSE" }];
+
+static DISTIL_WHISPER_LICENCES: &[LicenceLabel] = &[LicenceLabel {
+    covers: "weights",
+    name: "MIT",
+    stated_by: "Hugging Face (Distil-Whisper)",
+    url: "https://github.com/huggingface/distil-whisper/blob/main/LICENSE",
+}];
+
+static SILERO_LICENCES: &[LicenceLabel] =
+    &[LicenceLabel { covers: "weights", name: "MIT", stated_by: "Silero Team", url: "https://github.com/snakers4/silero-vad/blob/master/LICENSE" }];
+
+static QWEN_APACHE_LICENCES: &[LicenceLabel] =
+    &[LicenceLabel { covers: "weights", name: "Apache-2.0", stated_by: "Alibaba Qwen", url: "https://www.apache.org/licenses/LICENSE-2.0" }];
+
+static SPEECHBRAIN_APACHE_LICENCES: &[LicenceLabel] =
+    &[LicenceLabel { covers: "weights", name: "Apache-2.0", stated_by: "SpeechBrain", url: "https://www.apache.org/licenses/LICENSE-2.0" }];
+
+/// The licences to disclose for catalogue model `m`.
 pub fn licences(m: &ModelInfo) -> &'static [LicenceLabel] {
-    if m.author == "OpenAI" { WHISPER_LICENCES } else { &[] }
+    match (m.author, m.spdx_license) {
+        ("OpenAI", "MIT") => WHISPER_MIT_ONLY_LICENCES,
+        ("OpenAI", _) => WHISPER_LICENCES,
+        ("Hugging Face (Distil-Whisper)", _) => DISTIL_WHISPER_LICENCES,
+        ("Silero Team", _) => SILERO_LICENCES,
+        ("Qwen", _) => QWEN_APACHE_LICENCES,
+        ("SpeechBrain", _) => SPEECHBRAIN_APACHE_LICENCES,
+        _ => &[],
+    }
 }
 
 /// The hidden file craft-asr takes its install lock on, and the provenance sidecar it writes.
@@ -222,10 +245,13 @@ mod tests {
             description: "",
             license: "",
             license_url: "",
+            spdx_license: "MIT",
             author: "",
             source: "",
             repo: "",
             revision: "",
+            role: craft_asr::transcribe::models::ModelRole::Asr,
+            resources: craft_asr::transcribe::models::ModelResources::default(),
             files: FILES,
         }
     }
