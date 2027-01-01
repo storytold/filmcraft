@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::mem::discriminant;
 use std::sync::Arc;
 
+use filmcraft_media::MediaInfo;
 use filmcraft_project::{
     ClipId, EffectInstance, ItemId, ItemKind, Keyframe, MediaClip, Param, Project, ProjectItem, Sequence, SplitMarks, TimeInterpolation, Track, TrackItem,
 };
@@ -67,10 +68,8 @@ fn detailed(stack: &[HistoryStep], current: &Arc<Project>, limit: usize, diff: i
         .map(|(i, (label, snapshot, command, _))| {
             let next = stack.get(i + 1).map_or(current, |step| &step.1);
             let mut changes = diff(snapshot, next);
-            // A ripple edit moves every later clip: what else changed goes first, so the cut below leaves it in.
-            changes.sort_by_key(only_moved);
             let more = changes.len().saturating_sub(MAX_CHANGES);
-            changes.truncate(MAX_CHANGES);
+            keep_the_most_telling(&mut changes);
             let mut step = json!({"label": label, "command": command, "changes": changes});
             if more > 0 {
                 step["moreChanges"] = json!(more);
@@ -80,9 +79,26 @@ fn detailed(stack: &[HistoryStep], current: &Arc<Project>, limit: usize, diff: i
         .collect()
 }
 
+/// Cuts `changes` to [`MAX_CHANGES`]. A ripple edit moves every later clip: what else changed goes first, then the clips
+/// that moved together, so a long list of removed clips still says that the rest moved.
+pub(crate) fn keep_the_most_telling(changes: &mut Vec<Value>) {
+    changes.sort_by_key(|change| (only_moved(change), !is_group(change)));
+    let others = changes.iter().take_while(|change| !only_moved(change)).count();
+    let groups = changes.iter().filter(|change| is_group(change)).count().min(MAX_MOVED);
+    if others + groups > MAX_CHANGES {
+        changes.drain(MAX_CHANGES - groups..others);
+    }
+    changes.truncate(MAX_CHANGES);
+}
+
+/// Whether this is a group of clips from [`moved_together`].
+fn is_group(change: &Value) -> bool {
+    change["change"] == "moved"
+}
+
 /// Whether all that changed is where a clip, or a group of them, starts.
 fn only_moved(change: &Value) -> bool {
-    change["change"] == "moved" || change["fields"].as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("start"))
+    is_group(change) || change["fields"].as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("start"))
 }
 
 /// Everything that differs between two snapshots: the clips of each sequence, then project items, then the project itself.
@@ -123,10 +139,11 @@ fn item_changes(id: ItemId, was: &ProjectItem, is: &ProjectItem, out: &mut Vec<V
 
 /// The start timecodes of a media item before and after Modify Timecode, which keeps them with what was read from the
 /// file and marks the item in its metadata. The mark stays when the file is read again, which brings back its own start.
-fn start_timecodes_by_hand(was: &ProjectItem, is: &ProjectItem) -> Option<Value> {
-    let by_hand = [was, is].iter().any(|item| item.metadata.contains_key(FILE_TC));
-    let (was, is) = (was.as_media()?, is.as_media()?);
-    if !by_hand || was.info.start_timecode == is.info.start_timecode || read_again(was, is) {
+fn start_timecodes_by_hand(before: &ProjectItem, after: &ProjectItem) -> Option<Value> {
+    let (was, is) = (before.as_media()?, after.as_media()?);
+    let files_own = [before, after].map(|item| item.metadata.get(FILE_TC));
+    let by_hand = files_own.iter().any(Option::is_some);
+    if !by_hand || was.info.start_timecode == is.info.start_timecode || read_anew(was, is) || (new_record(was, is) && back_to_files_own(files_own, is)) {
         return None;
     }
     let start = |media: &MediaClip| {
@@ -136,9 +153,20 @@ fn start_timecodes_by_hand(was: &ProjectItem, is: &ProjectItem) -> Option<Value>
     Some(json!([start(was), start(is)]))
 }
 
-/// Whether the file changed on disk and was read again between the two.
-fn read_again(was: &MediaClip, is: &MediaClip) -> bool {
+/// Whether more than the start differs in what was read from the file. Modify Timecode changes the start alone.
+fn read_anew(was: &MediaClip, is: &MediaClip) -> bool {
+    let but_the_start = |media: &MediaClip| MediaInfo { start_timecode: None, ..media.info.clone() };
+    but_the_start(was) != but_the_start(is)
+}
+
+/// Whether the file changed on disk between the two. Undo notes that too, and keeps the start that was typed.
+fn new_record(was: &MediaClip, is: &MediaClip) -> bool {
     matches!((&was.last_read, &is.last_read), (Some(was), Some(is)) if was.stamp != is.stamp)
+}
+
+/// Whether a start typed earlier gave way to the file's own, without a reset, which removes the mark.
+fn back_to_files_own(marks: [Option<&String>; 2], is: &MediaClip) -> bool {
+    matches!(marks, [Some(_), Some(own)] if own.parse().ok() == is.info.start_timecode)
 }
 
 fn sequence_changes(id: ItemId, name: &str, before: &Sequence, after: &Sequence, out: &mut Vec<Value>) {

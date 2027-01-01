@@ -6,6 +6,7 @@ use filmcraft_time::FrameRate;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::history_details::keep_the_most_telling;
 
 /// The demo project with an empty history.
 fn session() -> Session {
@@ -390,6 +391,34 @@ fn a_few_moved_clips_and_the_first_of_many_changes_are_listed() {
     assert!(step["changes"].as_array().unwrap().iter().all(|c| c["change"] == "edited" && c["fields"]["start"].is_array()), "{step}");
 }
 
+/// A step that removes more clips than are listed still says that the rest moved.
+#[test]
+fn many_removed_clips_do_not_hide_the_clips_that_moved() {
+    let mut s = session();
+    let (id, clip) = (active(&s).0, last_clip(&s));
+    s.edit("Add", |p, _| {
+        let ids: Vec<_> = (0..70).map(|_| filmcraft_project::ClipId(p.alloc_id())).collect();
+        let copy =
+            |(id, n): (&filmcraft_project::ClipId, i64)| TrackItem { id: *id, start: clip.end() + filmcraft_time::Tick(clip.duration.0 * n), ..clip.clone() };
+        p.sequence_mut(id).unwrap().video_tracks[0].items.extend(ids.iter().zip(0..).map(copy));
+        Ok(())
+    })
+    .unwrap();
+    s.edit("Ripple Delete", |p, _| {
+        let items = &mut p.sequence_mut(id).unwrap().video_tracks[0].items;
+        let moved = items.split_off(items.len() - 10);
+        items.truncate(items.len() - 60);
+        items.extend(moved.into_iter().map(|moved| TrackItem { start: moved.start - clip.duration, ..moved }));
+        Ok(())
+    })
+    .unwrap();
+    let step = newest(&mut s);
+    let changes = step["changes"].as_array().unwrap();
+    assert_eq!((changes.len(), &step["moreChanges"]), (50, &json!(11)));
+    assert!(changes[..49].iter().all(|change| change["change"] == "removed"));
+    assert_eq!((&changes[49]["change"], &changes[49]["clipCount"]), (&json!("moved"), &json!(10)));
+}
+
 /// A removed clip is in no other answer, so its step says where it was.
 #[test]
 fn a_removed_clip_says_where_it_was() {
@@ -439,25 +468,55 @@ fn a_start_timecode_is_shown_at_the_interpreted_rate() {
     assert!(slower.as_object().is_some_and(|fields| !fields.is_empty() && !fields.contains_key("startTimecode")), "{slower}");
 }
 
-/// A file that changed on disk brings back its own timecode. The step before that didn't do it.
+/// A file that changed on disk brings back its own timecode. The step before that didn't do it, and a step that typed
+/// one still shows it after an undo.
 #[test]
 fn a_timecode_read_again_from_the_file_is_no_edit() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("take.wav");
-    let write = |seconds: usize| std::fs::write(&path, crate::voiceover::write_wav_f32(&vec![0.1; 48_000 * seconds], 48_000)).unwrap();
-    write(1);
-    let mut s = Session::default();
-    let imported = s.execute("file.import", json!({"paths": [path]})).unwrap();
-    let item = ItemId(imported["items"][0].as_u64().unwrap());
-    s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:00:00:00"})).unwrap();
-    s.execute("clip.modifyTimecode", json!({"item": item.0, "tapeName": "A001"})).unwrap();
-    let before = newest(&mut s);
-    // the first look only remembers the file
-    s.execute("media.refreshChanged", json!({})).unwrap();
-    write(2);
-    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap(), json!({"refreshed": [item.0]}));
-    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, None, "the file's own");
-    assert_eq!(newest(&mut s), before);
+    for seconds in [1, 2] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("take.wav");
+        let write = |seconds: usize, level: f32| {
+            std::fs::write(&path, crate::voiceover::write_wav_f32(&vec![level; 48_000 * seconds], 48_000)).unwrap();
+            let changed = std::time::SystemTime::now() + std::time::Duration::from_secs_f32(level * 100.0);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(changed).unwrap();
+        };
+        write(1, 0.1);
+        let mut s = Session::default();
+        let imported = s.execute("file.import", json!({"paths": [path]})).unwrap();
+        let item = ItemId(imported["items"][0].as_u64().unwrap());
+        let start = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:00:00:00"})).unwrap();
+        let typed = newest(&mut s);
+        assert_eq!(typed["changes"][0]["fields"]["startTimecode"], json!([null, "01:00:00:00"]));
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "02:00:00:00"})).unwrap();
+        let again = newest(&mut s);
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "tapeName": "A001"})).unwrap();
+        let tape = newest(&mut s);
+        // the first look only remembers the file
+        s.execute("media.refreshChanged", json!({})).unwrap();
+        write(seconds, 0.2);
+        assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap(), json!({"refreshed": [item.0]}));
+        assert_eq!(start(&s), None, "the file's own");
+        assert_eq!(newest(&mut s), tape);
+
+        for expected in [again, typed] {
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(start(&s).is_some(), "typed");
+            assert_eq!(newest(&mut s), expected, "a file of {seconds} s");
+        }
+    }
+}
+
+/// The notes that clips moved together take at most five of the places that other changes need.
+#[test]
+fn other_changes_keep_most_of_the_places() {
+    for (removed, groups, listed) in [(49, 1, (49, 1)), (10, 2, (10, 2)), (100, 20, (45, 5)), (0, 80, (0, 50))] {
+        let mut changes: Vec<Value> = (0..groups).map(|by| json!({"change": "moved", "by": by})).collect();
+        changes.extend((0..removed).map(|clip| json!({"clip": clip, "change": "removed"})));
+        keep_the_most_telling(&mut changes);
+        let count = |change: &str| changes.iter().filter(|c| c["change"] == change).count();
+        assert_eq!((count("removed"), count("moved")), listed, "{removed} removed, {groups} groups");
+    }
 }
 
 /// One new value on a long curve is listed without the keyframes that stayed.

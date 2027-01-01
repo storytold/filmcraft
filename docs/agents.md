@@ -206,7 +206,8 @@ only those that differ are listed, and `unchanged` counts the others. An added, 
 effect lists the clip's `effects` before and after under the same names. Other edits only name the
 `parts` of the sequence or `project` they touched, such as `markers`, or `tracks` for a track's volume or
 mute. The newest 20 steps of each list are detailed; `limit` changes that, and `undoSteps` / `redoSteps`
-count them all. A step lists at most 50 changes and counts the rest in `moreChanges`.
+count them all. A step lists at most 50 changes, `moved` ones among
+them, and counts the rest in `moreChanges`.
 
 ### Conventions
 
