@@ -291,6 +291,7 @@ fn a_razored_dissolve_follows_its_cut_when_the_left_piece_is_ripple_deleted() {
 fn a_razored_dissolve_stays_in_its_clips_when_the_left_piece_is_deleted() {
     let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
     delete_items(&mut fx.seq, &[left]);
+    remove_orphan_transitions(fx.seq.track_mut(track).unwrap());
     assert_dissolve_on_cut(&fx, track, right, b);
 }
 
@@ -405,6 +406,52 @@ fn a_change_of_look_does_not_move_a_razored_dissolve() {
         trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut Fx::ctx(&mut next)).unwrap();
         trim(&mut fx.seq, c, Edge::Out, TrimMode::Regular, -f(2), &mut Fx::ctx(&mut next)).unwrap();
         assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "after trims: razor at {cut}, piece {changed}");
+    }
+}
+
+#[test]
+fn retiming_or_replacing_what_follows_a_razored_incoming_clip_does_not_move_its_dissolve() {
+    // a 0..60 and b 60..120 with a dissolve over 48..72; b razored at 66, then its right piece edited
+    for edit in ["speed", "overwrite", "flatten", "insert", "ripple delete"] {
+        let mut fx = Fx::new();
+        let track = fx.v(0);
+        let a = fx.put(track, 0, 60, 0);
+        let b = fx.put(track, 60, 60, 0);
+        let c = fx.put(track, 120, 60, 0);
+        let dissolve = Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(48),
+            duration: f(24),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+        let mut next = fx.next + 1;
+        let right = razor_items(&mut fx.seq, &[b], f(66), &mut Fx::ctx(&mut next))[0];
+        fx.next = next;
+        let mut shot = fx.item(66, if edit == "flatten" { 54 } else { 24 }, 0);
+        shot.item = ItemId(99);
+        let mut next = fx.next + 1;
+        let mut ctx = Fx::ctx(&mut next);
+        match edit {
+            "speed" => set_speed(&mut fx.seq, right, 2.0, false, false, &mut ctx).unwrap(),
+            "overwrite" => drop(overwrite(&mut fx.seq, vec![(track, shot)], &mut ctx).unwrap()),
+            "flatten" => drop(multicam::replace_with(&mut fx.seq, right, vec![(track, shot)], &mut ctx).unwrap()),
+            "insert" => drop(insert(&mut fx.seq, vec![(track, shot)], &mut ctx).unwrap()),
+            _ => drop(ripple_delete_items(&mut fx.seq, &[right]).unwrap()),
+        }
+        let span = |t: &Track| t.transitions.iter().map(|x| (x.start, x.duration)).collect::<Vec<_>>();
+        let t = fx.seq.track_mut(track).unwrap();
+        remove_orphan_transitions(t);
+        assert_eq!(span(t), [(f(48), f(24))], "{edit}");
+        // a trim elsewhere on the track fits every transition again
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Regular, -f(2), &mut ctx).unwrap();
+        assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "{edit}, then a trim");
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut ctx).unwrap();
+        assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "{edit}, then a ripple trim");
     }
 }
 
