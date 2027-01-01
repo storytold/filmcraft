@@ -21,8 +21,7 @@ use filmcraft_render::offline::OfflineReason;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::media_pool::PoolProvider;
-use crate::media_test_util::tmp_dir;
+use crate::media_test_util::{drawn_as_slates, tmp_dir};
 
 /// The HEVC Main 10 configuration of every test movie's video.
 fn hevc() -> HevcConfig {
@@ -140,11 +139,6 @@ fn shows_the_unreadable_slate(src: &dyn MediaSource, name: &str) -> bool {
     src.video_frame(req).is_ok_and(|f| f.to_rgba8() == slate) && src.video_frame_unturned(req).is_ok_and(|(f, _)| f.to_rgba8() == slate)
 }
 
-/// The items a job reports having drawn the slate for, each with its file and the word for why.
-fn drawn_as_slates(job: &PoolProvider) -> Vec<(u64, String, &'static str)> {
-    job.offline_used().into_iter().map(|m| (m.item, m.path, m.status)).collect()
-}
-
 #[test]
 fn a_movie_whose_base_layer_shows_imports_and_its_information_names_the_configuration() {
     let dir = tmp_dir("dolby-vision-shown");
@@ -208,7 +202,8 @@ fn reopened(dir: &Path, name: &str, dv: Option<DolbyVisionConfig>) -> (Session, 
 /// A project item whose file is now profile 5 (imported before FilmCraft refused it, or the file
 /// was replaced) shows the unreadable slate instead of its picture, in the monitors and in
 /// background jobs, and says why as soon as it is opened, as a picture FilmCraft can't decode does.
-/// Its sound still plays and exports as the same clip's does from a profile 8.1 file.
+/// Its sound still plays and exports as the same clip's does from a profile 8.1 file, and an export of
+/// the sound alone names no offline media.
 #[test]
 fn a_project_item_of_profile_5_renders_offline_and_says_why() {
     let dir = tmp_dir("dolby-vision-item");
@@ -227,6 +222,9 @@ fn a_project_item_of_profile_5_renders_offline_and_says_why() {
             assert!(shows_the_unreadable_slate(&*played, name), "the monitors");
             let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources().source(item).expect("a job's source");
             assert!(shows_the_unreadable_slate(&*job, name), "a background job");
+            // the clip is marked unreadable by now, but the sound is all this export plays of it
+            let sound = s.execute("file.exportMedia", json!({"path": wav.to_string_lossy(), "format": "wav", "wait": true})).unwrap();
+            assert_eq!(sound["offlineMedia"], json!([]), "an export of the sound draws no slate");
         } else {
             assert_eq!(s.media.offline_status(item), None);
         }
