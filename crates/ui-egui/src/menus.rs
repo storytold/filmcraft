@@ -414,6 +414,11 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     use craft::keymap::{CommandDef, CommandRef, Scope};
     use craft::ui::runtime::commands::{AppCatalog, TypingRule};
     let mut defs = app.session.shortcuts.catalog();
+    // Shuttle Stop acts while its key is held (J and L then step frames, `keys::apply_key_rules`), so the board fires
+    // its key's release too.
+    for def in defs.iter_mut().filter(|def| def.command.id == crate::app::keys::STOP) {
+        def.kind = craft::keymap::CommandKind::Momentary;
+    }
     let mut known: std::collections::HashSet<String> = defs.iter().map(|d| d.command.id.clone()).collect();
     let tables = || {
         let engine = filmcraft_engine::command_specs().iter().map(|c| (c.id, c.menu));

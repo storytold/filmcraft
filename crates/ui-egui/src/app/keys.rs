@@ -105,8 +105,28 @@ impl FilmcraftApp {
 
     /// The rules of a key press. Returns true when the press is consumed here and the command must not run.
     fn apply_key_rules(&mut self, ctx: &egui::Context, id: &str, phase: FirePhase, params: &mut Value) -> bool {
+        // Shuttle Stop (K) is momentary: its press stops playback as usual and marks the key held, and its release (or
+        // the window losing focus) ends the hold.
+        if id == STOP {
+            self.stop_key_held = phase != FirePhase::Release;
+        }
+        // With K held, Shuttle Left and Right (J and L) step one frame back or forward instead of playing, and their
+        // repeats keep stepping. A dynamic trim keeps its own J/K/L.
+        if self.stop_key_held && phase != FirePhase::Release && !self.session.trim_play.active() {
+            let step = match id {
+                "playback.forward" => Some("playhead.stepForward"),
+                "playback.reverse" => Some("playhead.stepBack"),
+                _ => None,
+            };
+            if let Some(step) = step {
+                if let Err(e) = menus::invoke(self, ctx, step, params.clone()) {
+                    self.ui.status = e;
+                }
+                return true;
+            }
+        }
         match phase {
-            // No FilmCraft command is momentary: the release of a key runs nothing.
+            // The release of a momentary key (Shuttle Stop's, above) runs nothing.
             FirePhase::Release => return true,
             // Transport commands start, stop or toggle playback, so the OS repeats of a held Space would flip
             // Play/Stop many times a second; they run once per press. Stepping, nudging and the rest keep repeating.
@@ -218,6 +238,10 @@ fn digit_of(name: &str) -> Option<u8> {
     ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().position(|n| *n == name).map(|n| n as u8)
 }
 
+/// Shuttle Stop, whose held key turns Shuttle Left and Right into one-frame steps. The shortcuts catalog registers it as
+/// momentary (`menus::catalog`), so its key's release fires too.
+pub(crate) const STOP: &str = "playback.stop";
+
 /// Whether `id` is a transport command.
 fn is_transport(id: &str) -> bool {
     id.starts_with("playback.") || id.starts_with("source.playback.")
@@ -263,6 +287,38 @@ mod tests {
         assert!(first > start, "the press steps");
         press(&mut app, &ctx, "playhead.stepForward", FirePhase::Repeat);
         assert!(app.session.playhead() > first, "a repeat steps again");
+    }
+
+    /// While K (Shuttle Stop) is held, L and J step one frame instead of playing, and their repeats keep stepping;
+    /// once K is released they shuttle again. K's release only reaches the app because the catalog makes Shuttle Stop
+    /// momentary.
+    #[test]
+    fn held_stop_key_turns_shuttle_keys_into_frame_steps() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let catalog = crate::menus::catalog(&app).unwrap();
+        let stop = catalog.defs().iter().find(|def| def.command.id == super::STOP).expect("Shuttle Stop is in the catalog");
+        assert_eq!(stop.kind, craft::keymap::CommandKind::Momentary, "K's release must fire, or J and L would keep stepping");
+
+        app.session.execute("playhead.set", json!({"seconds": 1.0})).unwrap();
+        let start = app.session.playhead();
+        app.session.execute("playhead.stepForward", json!({})).unwrap();
+        let one_frame = app.session.playhead().0 - start.0;
+        app.session.execute("playhead.set", json!({"time": start.0})).unwrap();
+
+        press(&mut app, &ctx, super::STOP, FirePhase::Press);
+        press(&mut app, &ctx, "playback.forward", FirePhase::Press);
+        assert!(!app.playback.playing, "L with K held does not play");
+        assert_eq!(app.session.playhead().0 - start.0, one_frame, "L with K held steps one frame forward");
+        press(&mut app, &ctx, "playback.forward", FirePhase::Repeat);
+        assert_eq!(app.session.playhead().0 - start.0, 2 * one_frame, "a held L keeps stepping");
+        press(&mut app, &ctx, "playback.reverse", FirePhase::Press);
+        assert_eq!(app.session.playhead().0 - start.0, one_frame, "J with K held steps one frame back");
+        assert!(!app.playback.playing, "J with K held does not play");
+
+        press(&mut app, &ctx, super::STOP, FirePhase::Release);
+        press(&mut app, &ctx, "playback.forward", FirePhase::Press);
+        assert!(app.playback.playing && app.playback.speed > 0.0, "after K goes up, L plays forward again");
     }
 
     /// With the preference on and nothing selected, Ripple Delete removes the targeted clip under the playhead once per

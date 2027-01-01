@@ -10,7 +10,7 @@ mod frame;
 mod gpu;
 pub(crate) mod gpu_scopes;
 mod input;
-mod keys;
+pub(crate) mod keys;
 mod playback;
 mod prefs;
 mod textures;
@@ -50,6 +50,7 @@ impl FilmcraftApp {
             script_practice: None,
             fired: Vec::new(),
             cut_chords: [false; 2],
+            stop_key_held: false,
             edit_marks: Default::default(),
             key_moves: Default::default(),
             line_grabs: Default::default(),
