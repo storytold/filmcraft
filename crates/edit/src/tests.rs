@@ -139,13 +139,12 @@ fn insert_ripples_sync_locked_tracks() {
     assert_eq!(fx.spans(v2), vec![(60, 10)], "not sync-locked: untouched");
 }
 
-#[test]
-fn dissolve_bounds_respect_effect_time_on_a_slipped_hold() {
+fn split_before_dissolve(hold: Option<Tick>) -> (Fx, TrackId, ClipId, ClipId, Transition) {
     let mut fx = Fx::new();
     let track = fx.v(0);
     let a = fx.put(track, 0, 60, 0);
     let b = fx.put(track, 60, 60, 0);
-    fx.seq.find_item_mut(a).unwrap().1.frame_hold = Some(f(20));
+    fx.seq.find_item_mut(a).unwrap().1.frame_hold = hold;
     let mut next = fx.next + 1;
     let split = razor_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
     let transition = Transition {
@@ -158,11 +157,37 @@ fn dissolve_bounds_respect_effect_time_on_a_slipped_hold() {
         align: Default::default(),
         reverse: false,
     };
+    fx.next = next;
+    (fx, track, a, split[0], transition)
+}
+
+#[test]
+fn dissolve_stops_where_a_graphic_uses_clip_relative_time() {
+    let (mut fx, track, _, _, transition) = split_before_dissolve(None);
+    let t = fx.seq.track_mut(track).unwrap();
+    let span = |track: &Track| transitions::bounds(track, &transition).unwrap().0;
+    let mut meta = filmcraft_project::GraphicMeta::default();
+    t.items[0].graphic = Some(Box::new(meta.clone()));
+    assert_eq!(span(t), f(0));
+    meta.roll.mode = filmcraft_project::RollMode::Roll;
+    t.items[0].graphic = Some(Box::new(meta.clone()));
+    assert_eq!(span(t), f(54), "the endpoint cannot replace a rolling graphic");
+    t.items[1].graphic = Some(Box::new(meta));
+    assert_eq!(span(t), f(54), "even identical rolls restart at the split");
+    t.items[0].graphic = None;
+    t.items[1].graphic = Some(Box::new(filmcraft_project::GraphicMeta { intro: f(3), design_duration: f(60), ..Default::default() }));
+    assert_eq!(span(t), f(54), "a protected intro uses the endpoint's own start");
+}
+
+#[test]
+fn dissolve_bounds_respect_effect_time_on_a_slipped_hold() {
+    let (mut fx, track, a, right, transition) = split_before_dissolve(Some(f(20)));
+    let mut next = fx.next;
     let span = |seq: &Sequence| transitions::bounds(seq.track(track).unwrap(), &transition).unwrap().0;
     assert_eq!(span(&fx.seq), f(0));
     assert_eq!(slip(&mut fx.seq, a, f(12), &mut Fx::ctx(&mut next)).unwrap(), f(12));
     assert_eq!(span(&fx.seq), f(54), "the picture matches but filters animate at different times");
-    for id in [a, split[0]] {
+    for id in [a, right] {
         fx.seq.find_item_mut(id).unwrap().1.hold_filters = true;
     }
     assert_eq!(span(&fx.seq), f(0), "holding the filters makes the effect times agree again");
