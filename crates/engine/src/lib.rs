@@ -1153,6 +1153,11 @@ impl Session {
             }
             stabilizer::poll(self);
         }
+        // Headless callers collect a finished camera sync on jobs.list or the next
+        // command. Let a pending cancel set its flag before applying an answer.
+        if self.exec_depth == 0 && self.multicam_sync.is_some() && id != "jobs.cancel" {
+            multicam::poll_sync(self);
+        }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
             self.poll_reads();

@@ -145,19 +145,27 @@ fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
         let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
         let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
         assert_eq!(s.project, before, "the dialog can return before creating the sequence");
-        if cancel {
-            job.progress.cancel.store(true, Ordering::Release);
-        }
         if replaced {
             s.document_epoch += 1;
         }
         s.state.project_selection.clear();
         let start = std::time::Instant::now();
-        while !job.progress.finished.load(Ordering::Acquire) {
+        while !s.multicam_sync.as_ref().unwrap().answer_ready() {
             assert!(start.elapsed().as_secs() < 90);
-            s.poll_persistence();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        if cancel {
+            // Cancellation wins even when the answer is ready but has not been applied.
+            s.execute("jobs.cancel", json!({"job":job.id})).unwrap();
+        }
+        if replaced {
+            s.poll_persistence();
+        } else {
+            // A headless session has no UI frame to collect the result.
+            let jobs = s.execute("jobs.list", json!({})).unwrap();
+            assert_eq!(jobs.as_array().unwrap().iter().find(|j| j["id"] == job.id).unwrap()["finished"], true);
+        }
+        assert!(job.progress.finished.load(Ordering::Acquire));
         if cancel || replaced {
             assert!(job.progress.error.lock().unwrap().is_some());
             assert_eq!(s.project, before);

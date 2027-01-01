@@ -619,6 +619,13 @@ pub(crate) struct PendingSync {
     answer: SyncAnswer,
 }
 
+#[cfg(test)]
+impl PendingSync {
+    pub(crate) fn answer_ready(&self) -> bool {
+        self.answer.lock().unwrap().is_some()
+    }
+}
+
 fn start_sync(s: &mut Session, p: &Value, clips: Vec<SyncClip>, reference: usize, offset: Tick) -> Result<Value> {
     use std::sync::atomic::Ordering;
     if s.multicam_sync.is_some() {
