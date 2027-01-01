@@ -183,8 +183,23 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let entries: Vec<_> =
-                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
+            // Keep the stored choice numbers and automation names. The current
+            // renderer uses similarity for both higher methods and clamps the
+            // source at uncovered edges (render::vfx::temporal::warp_stabilizer).
+            let stabilizer = effect.as_ref().is_some_and(|(id, _)| id == "warp_stabilizer");
+            let entries: Vec<_> = options
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let title = match (stabilizer, pd.id, i) {
+                        (true, "method", 2) => tl!("Similarity (Perspective)").to_string(),
+                        (true, "method", 3) => tl!("Similarity (Subspace Warp)").to_string(),
+                        (true, "framing", 3) => tl!("Stretch Edges").to_string(),
+                        _ => crate::i18n::t(name).to_owned(),
+                    };
+                    Entry::new(i as u32, title).key(format!("option.{i}"))
+                })
+                .collect();
             let events = Select::new(label, Bind::given(*v), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
