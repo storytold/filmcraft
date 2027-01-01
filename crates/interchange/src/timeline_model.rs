@@ -235,7 +235,7 @@ fn from_align(align: shared::TransitionAlign) -> film::TransitionAlign {
     }
 }
 /// The audio streams of `info` when it is an MXF that has more than one.
-fn mxf_streams(info: &filmcraft_media::MediaInfo) -> Option<&[filmcraft_media::AudioStreamInfo]> {
+pub(crate) fn mxf_streams(info: &filmcraft_media::MediaInfo) -> Option<&[filmcraft_media::AudioStreamInfo]> {
     (info.container.starts_with("MXF ") && info.audio_streams.len() > 1).then_some(info.audio_streams.as_slice())
 }
 
@@ -290,22 +290,23 @@ fn mxf_clip(project: &film::Project, item: &film::TrackItem, track: film::AudioC
     Some(MxfClip { media, total, channels })
 }
 
-/// FCPXML holds no channel pick and FCP7 XML one channel per clip. Counts the MXF clips that will play other
-/// channels when the file is read back, where the file is one stream and a clip with no pick plays its
-/// [`default_channels`].
-fn warn_mxf_channel_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
-    let mut lost = 0u32;
+/// The clips of MXFs whose channels FCPXML (no channel pick) or FCP7 XML (one channel per clip) cannot hold: read
+/// back, where the file is one stream and a clip with no pick plays its [`default_channels`], they would play others.
+/// [`write_source_channels`] keeps theirs, and the report says that other applications do not read them.
+fn mxf_clips_to_carry(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) -> std::collections::BTreeSet<u64> {
+    let mut carry = std::collections::BTreeSet::new();
     for q in written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)) {
         let clips: Vec<_> = q
             .audio_tracks
             .iter()
-            .flat_map(|t| t.items.iter().filter_map(|i| Some((mxf_clip(project, i, t.channels)?, t.channels))))
+            .flat_map(|t| t.items.iter().filter_map(|i| Some((i.id, mxf_clip(project, i, t.channels)?, t.channels))))
             // every pick of a one-channel file plays the same
-            .filter(|(c, _)| c.total > 1)
+            .filter(|(_, c, _)| c.total > 1)
             .collect();
         // FCP7's reader takes channel 1 as a pick for a file some clip of the sequence plays a later channel of.
-        let split: std::collections::BTreeSet<_> = clips.iter().filter(|(c, _)| c.channels.first().is_some_and(|&n| n > 0)).map(|(c, _)| c.media).collect();
-        for (clip, track) in &clips {
+        let split: std::collections::BTreeSet<_> =
+            clips.iter().filter(|(_, c, _)| c.channels.first().is_some_and(|&n| n > 0)).map(|(_, c, _)| c.media).collect();
+        for (id, clip, track) in &clips {
             let unpicked = default_channels(clip.total, *track);
             let kept = match clip.channels.as_slice() {
                 [] => fcpxml || !split.contains(&clip.media),
@@ -314,16 +315,77 @@ fn warn_mxf_channel_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
                 [_] => true,
                 _ => !split.contains(&clip.media) && clip.channels == unpicked,
             };
-            lost = lost.saturating_add(u32::from(!kept));
+            if !kept {
+                carry.insert(id.0);
+            }
         }
     }
-    if lost > 0 {
+    if !carry.is_empty() {
         let message = if fcpxml {
-            "FCPXML cannot keep which channels a clip plays: some clips of an MXF will play other channels when this file is read back. Use a FilmCraft project or OTIO to keep them."
+            "FCPXML cannot name the channels of an MXF a clip plays: they are kept in a FilmCraft filter, which other applications do not read."
         } else {
-            "FCP7 XML keeps one source channel per clip: some clips of an MXF will play other channels when this file is read back. Use a FilmCraft project or OTIO to keep them."
+            "FCP7 XML names one source channel per clip: the channels of some MXF clips are kept in a FilmCraft filter, which other applications do not read."
         };
-        report.push_n(crate::Level::Warning, message, lost);
+        report.push_n(crate::Level::Warning, message, u32::try_from(carry.len()).unwrap_or(u32::MAX));
+    }
+    carry
+}
+
+/// The audio filter that carries a clip's channels through FCPXML and FCP7 XML, which the shared writers and readers
+/// take like any other effect of the catalog. No clip of a project ever has it: [`from_track_item`] turns it back
+/// into `source_channels`.
+const SOURCE_CHANNELS_EFFECT: &str = "filmcraft.source_channels";
+const SOURCE_CHANNELS_NAME: &str = "FilmCraft Source Channels";
+/// The renderer plays at most this many picked channels.
+const CARRIED_CHANNELS: usize = 6;
+
+fn source_channels_def() -> shared::EffectDef {
+    // NaN: the file does not carry this one
+    let param = |id: String| shared::ParamDef { label: id.clone(), id, default: shared::ParamValue::Float(f64::NAN) };
+    shared::EffectDef {
+        id: SOURCE_CHANNELS_EFFECT.into(),
+        name: SOURCE_CHANNELS_NAME.into(),
+        kind: shared::EffectKind::Audio,
+        category: String::new(),
+        intrinsic: false,
+        params: (0..CARRIED_CHANNELS).map(|n| param(format!("c{n}"))).chain([param("pan".into())]).collect(),
+    }
+}
+
+/// Put [`SOURCE_CHANNELS_EFFECT`] on the audio clips `carry` names; with no channels it says "no pick". `pan` also
+/// keeps the clip's balance, which FCP7's reader replaces when it takes the clip for half of a split stereo file.
+fn write_source_channels(project: &mut shared::Project, carry: &std::collections::BTreeSet<u64>, pan: bool) {
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for clip in seq.audio_tracks.iter_mut().flat_map(|t| &mut t.items).filter(|c| carry.contains(&c.id.0)) {
+            let float = |x: f64| shared::Param::new(shared::ParamValue::Float(x));
+            let mut effect = source_channels_def().instance();
+            effect.params = clip.source_channels.iter().take(CARRIED_CHANNELS).enumerate().map(|(n, &c)| (format!("c{n}"), float(c.into()))).collect();
+            if pan {
+                let balance = clip.effects.iter().find(|e| e.effect == "panner").and_then(|e| e.param("balance"));
+                let balance = match balance.map(|p| &p.value) {
+                    Some(shared::ParamValue::Float(x)) => *x,
+                    _ => 0.0,
+                };
+                effect.params.insert("pan".into(), float(balance));
+            }
+            clip.effects.push(effect);
+        }
+    }
+}
+
+/// What [`SOURCE_CHANNELS_EFFECT`] says, put back on the imported clip.
+fn read_source_channels(effect: &shared::EffectInstance, clip: &mut film::TrackItem) {
+    let float = |id: &str| match effect.param(id).map(|p| &p.value) {
+        Some(shared::ParamValue::Float(x)) if x.is_finite() => Some(*x),
+        _ => None,
+    };
+    clip.source_channels = (0..CARRIED_CHANNELS).map_while(|n| float(&format!("c{n}"))).map(|c| c.clamp(0.0, f64::from(u16::MAX)) as u16).collect();
+    if let Some(balance) = float("pan")
+        && let Some(p) = clip.effect_mut("panner").and_then(|e| e.param_mut("balance"))
+        && !p.is_animated()
+    {
+        p.value = film::ParamValue::Float(balance.clamp(-100.0, 100.0));
     }
 }
 
@@ -411,7 +473,7 @@ fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mu
     out.enabled = item.enabled;
     out.link = item.link;
     out.group = item.group;
-    out.effects = item.effects.iter().map(from_effect).collect::<Result<_, _>>()?;
+    out.effects = item.effects.iter().filter(|e| e.effect != SOURCE_CHANNELS_EFFECT).map(from_effect).collect::<Result<_, _>>()?;
     out.markers = item.markers.iter().map(from_marker).collect::<Result<_, _>>()?;
     out.gain_db = item.gain_db;
     out.frame_hold = item.frame_hold;
@@ -422,6 +484,11 @@ fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mu
         && let Some(channels) = legacy_or_ext(&item.ext).and_then(|meta| serde_json::from_value(meta.get("source_channels")?.clone()).ok())
     {
         out.source_channels = channels;
+    }
+    if kind == film::TrackKind::Audio
+        && let Some(effect) = item.effects.iter().find(|e| e.effect == SOURCE_CHANNELS_EFFECT)
+    {
+        read_source_channels(effect, &mut out);
     }
     Ok(out)
 }
@@ -753,9 +820,15 @@ impl FilmCatalog {
 }
 impl shared::Catalog for FilmCatalog {
     fn effect(&self, id: &str) -> Option<shared::EffectDef> {
+        if id == SOURCE_CHANNELS_EFFECT {
+            return Some(source_channels_def());
+        }
         film::find_effect(id).and_then(Self::convert)
     }
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
+        if name.eq_ignore_ascii_case(SOURCE_CHANNELS_NAME) {
+            return Some(source_channels_def());
+        }
         film::effect::find_effect_by_name(name).and_then(Self::convert)
     }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
@@ -1102,12 +1175,19 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
     into_film(imported, report)
 }
 
+#[derive(Clone, Copy)]
+enum XmlFormat {
+    Fcpxml,
+    Fcp7,
+}
+
 /// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
 fn export_shared(
     project: &film::Project,
     seq: film::ItemId,
     opts: &crate::ExportOptions,
     fcpxml_version: craft_timeline::FcpxmlVersion,
+    format: XmlFormat,
     report: &mut crate::Report,
     export: SharedExport,
 ) -> crate::Result<String> {
@@ -1116,8 +1196,11 @@ fn export_shared(
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
+    let fcpxml = matches!(format, XmlFormat::Fcpxml);
+    let carry = mxf_clips_to_carry(project, seq, fcpxml, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    write_source_channels(&mut project, &carry, !fcpxml);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1682,8 +1765,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
     warn_lens_export_loss(project, seq, true, report);
-    warn_mxf_channel_loss(project, seq, true, report);
-    let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
+    let mut text = export_shared(project, seq, opts, version, XmlFormat::Fcpxml, report, write_fcpxml_with_toggles)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
 }
@@ -1693,8 +1775,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);
-    warn_mxf_channel_loss(project, seq, false, report);
-    export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
+    export_shared(project, seq, opts, Default::default(), XmlFormat::Fcp7, report, craft_timeline::fcp7::export_with_report_limit)
 }
 
 #[cfg(test)]
@@ -1794,30 +1875,38 @@ mod tests {
             let (back, _) = crate::import_with(&bytes, format, &Default::default()).unwrap();
             (back, exported)
         };
-        let (back, exported) = read_back(crate::Format::Otio);
-        let q = back.project.sequence(back.sequences[0]).unwrap();
-        let channels: Vec<Vec<u16>> = q.audio_tracks.iter().map(|t| t.items[0].source_channels.clone()).collect();
-        assert_eq!(channels, [(0..6).collect(), (0..6).collect(), vec![6]]);
+        let raw = |p: &film::Project, seq| p.sequence(seq).unwrap().audio_tracks.iter().map(|t| t.items[0].source_channels.clone()).collect::<Vec<Vec<u16>>>();
+        // FCPXML leaves the clip on the 5.1 track with no pick, which plays its first six channels there
+        let picks = |p: &film::Project, seq| {
+            let mut tracks = raw(p, seq);
+            if tracks[0].is_empty() {
+                tracks[0] = (0..6).collect();
+            }
+            tracks
+        };
+        // Beside the later channel, FCP7 reads channel 1 of the 5.1 clip as a mono pick; FCPXML needs no pick for it.
+        let expected: [Vec<u16>; 3] = [(0..6).collect(), (0..6).collect(), vec![6]];
+        for (format, carried) in [(crate::Format::Fcp7Xml, Some(2)), (crate::Format::Fcpxml, Some(2)), (crate::Format::Otio, None)] {
+            let (back, exported) = read_back(format);
+            assert_eq!(picks(&back.project, back.sequences[0]), expected, "{format:?}");
+            // what other applications cannot read is said, with the number of clips
+            let counts: Vec<u32> = exported.warnings().filter(|w| w.message.contains("FilmCraft filter")).map(|w| w.count).collect();
+            assert_eq!(counts, carried.into_iter().collect::<Vec<_>>(), "{exported}");
+            assert!(back.project.sequence(back.sequences[0]).unwrap().audio_tracks.iter().all(|t| t.items[0].effect(SOURCE_CHANNELS_EFFECT).is_none()));
+        }
+        let (back, _) = read_back(crate::Format::Otio);
+        assert_eq!(raw(&back.project, back.sequences[0]), expected);
         let streams: Vec<u32> = back.project.items.values().filter_map(|i| i.as_media()).flat_map(|m| &m.info.audio_streams).map(|a| a.channels).collect();
         assert_eq!(streams, [8], "one stream, so the file-wide numbers hold when the file is linked later");
-        assert!(!exported.warnings().any(|w| w.message.contains("of an MXF")), "{exported}");
         // Read back and linked, the file is one MXF stream and the clips hold picks: a second export keeps them too.
         let mut again = back.project.clone();
         for m in again.items.values_mut().filter_map(|i| i.as_media_mut()) {
             m.info.container = "MXF OP1a".into();
         }
-        let (bytes, _) = crate::export(&again, back.sequences[0], crate::Format::Otio, &Default::default()).unwrap();
-        let (twice, _) = crate::import_with(&bytes, crate::Format::Otio, &Default::default()).unwrap();
-        let q = twice.project.sequence(twice.sequences[0]).unwrap();
-        assert_eq!(q.audio_tracks.iter().map(|t| t.items[0].source_channels.clone()).collect::<Vec<_>>(), channels);
-
-        // Neither XML format keeps a six-channel pick. FCPXML loses the stereo-track clip and the later channel; the
-        // 5.1 clip needs no pick there. FCP7 keeps the later channel and loses both six-channel clips: beside it,
-        // channel 1 of the 5.1 clip reads as a mono pick.
-        for (format, lost) in [(crate::Format::Fcpxml, 2), (crate::Format::Fcp7Xml, 2)] {
-            let (_, exported) = read_back(format);
-            let counts: Vec<u32> = exported.warnings().filter(|w| w.message.contains("of an MXF")).map(|w| w.count).collect();
-            assert_eq!(counts, [lost], "{exported}");
+        for format in [crate::Format::Fcp7Xml, crate::Format::Fcpxml, crate::Format::Otio] {
+            let (bytes, _) = crate::export(&again, back.sequences[0], format, &Default::default()).unwrap();
+            let (twice, _) = crate::import_with(&bytes, format, &Default::default()).unwrap();
+            assert_eq!(picks(&twice.project, twice.sequences[0]), picks(&again, back.sequences[0]), "{format:?}");
         }
     }
 

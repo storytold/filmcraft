@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use filmcraft_interchange::essence::{AudioEssence, AudioNeed, EssenceData, EssenceKey, MediaOptions, MixdownVideo, NeedOptions, NestNeeds, audio_needs};
+use filmcraft_interchange::essence::{
+    AudioEssence, AudioNeed, EssenceData, EssenceKey, MediaOptions, MixdownVideo, NeedOptions, NestNeeds, audio_needs, linked_mxf_channel,
+};
 use filmcraft_project::{ClipId, ItemId, Project, Sequence, SequenceSettings, Track, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
@@ -253,8 +255,14 @@ fn ensure_dir(s: &Session, dir: &str) {
 
 fn check_linked_streams(s: &Session, seq: ItemId, plan: &AudioPlan) -> Result<()> {
     if plan.mode == AudioMode::Linked && !plan.trim && !plan.render_effects {
-        let needs = audio_needs(&s.project, seq, &NeedOptions { nests: plan.nests, ..Default::default() });
-        if needs.iter().any(|need| need.audio_stream > 0) {
+        let needs = audio_needs(&s.project, seq, &NeedOptions { nests: plan.nests, per_clip: true, ..Default::default() });
+        // one channel of a multi-stream MXF can be linked: it is numbered through the whole file
+        let linkable = |need: &AudioNeed| {
+            let EssenceKey::Clip(id) = need.key else { return false };
+            let media = s.project.item(need.item).and_then(|i| i.as_media());
+            media.zip(audio_clip(&s.project, seq, id)).is_some_and(|(m, (_, _, c))| linked_mxf_channel(&m.info, c, plan.breakout.then_some(0)).is_some())
+        };
+        if needs.iter().any(|need| need.audio_stream > 0 && !linkable(need)) {
             return Err(EngineError::Other("linked AAF media cannot select container audio streams; choose embedded or separate audio".into()));
         }
     }

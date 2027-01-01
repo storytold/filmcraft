@@ -276,6 +276,60 @@ fn mxf_places_and_reopens_independent_linked_pcm_tracks() {
     }
 }
 
+#[test]
+fn mxf_clips_keep_their_own_track_through_interchange_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.mxf");
+    mxf_pcm(&file, &[1, 1], 16);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [file]})).unwrap();
+    s.execute("file.newSequence", json!({"name":"Mix", "fromItem":r["items"][0], "video":1, "audio":1})).unwrap();
+    // which microphones are heard on each audio track on its own: 1, 2, both or neither
+    let heard = |s: &Session| {
+        let mut q = s.active_sequence().unwrap().clone();
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        (0..q.audio_tracks.len())
+            .map(|i| {
+                for (k, t) in q.audio_tracks.iter_mut().enumerate() {
+                    t.muted = k != i;
+                }
+                let mix = filmcraft_render::audio::mix_sequence(&s.project, &q, 0, 960, &provider);
+                // microphone 1 is positive and microphone 2 negative, at whatever level the track pans them
+                let out = [mix.channels[0][480], mix.channels[1][480]];
+                [out.iter().any(|&x| x > 0.1), out.iter().any(|&x| x < -0.2)]
+            })
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = ([true, false], [false, true]);
+    assert_eq!(heard(&s), [first, second]);
+    let read_back = |s: &mut Session, extension: &str| {
+        let path = dir.path().join(format!("mix.{extension}"));
+        if extension == "aaf" {
+            s.execute("file.exportAaf", json!({"path": path, "audio": "linked"})).unwrap();
+        } else {
+            s.execute("file.exportInterchange", json!({"path": path, "format": extension})).unwrap();
+        }
+        let mut back = Session::default();
+        back.execute("file.import", json!({"paths": [path]})).unwrap();
+        heard(&back)
+    };
+    for extension in ["xml", "fcpxml", "otio", "aaf"] {
+        assert_eq!(read_back(&mut s, extension), [first, second], "{extension}");
+    }
+    // One microphone alone: no other clip of the file tells a reader that it is one channel of two.
+    for (kept, mic) in [(0, first), (1, second)] {
+        let mut project = (*s.project).clone();
+        let sequence = project.sequence_mut(s.state.active_sequence.unwrap()).unwrap();
+        sequence.audio_tracks[1 - kept].items.clear();
+        let all = std::mem::replace(&mut s.project, std::sync::Arc::new(project));
+        for extension in ["xml", "fcpxml", "otio", "aaf"] {
+            let got = read_back(&mut s, extension);
+            assert!(got.contains(&mic) && got.iter().all(|h| *h == mic || *h == [false, false]), "{extension} mic {kept}: {got:?}");
+        }
+        s.project = all;
+    }
+}
+
 /// A saved project from before the sound tracks were separate. Channel 2 of stream
 /// zero used to mean the second mono track.
 pub(crate) fn legacy_mxf(dir: &std::path::Path) -> (Session, ItemId) {
