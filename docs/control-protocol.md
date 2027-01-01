@@ -230,8 +230,10 @@ and the clip's other effects; Rec. 709 sequences without wide gamut only; the Co
 entry `panel.menu.LumetriColor.exportCube` asks for the path). Without
 params the menu entries open dialogs (ids `colorDialog.space.<id>`, `colorDialog.working.<id>`,
 `colorDialog.wideGamut`, `colorDialog.autoToneMap`, `colorDialog.hlgSdr.<id>`, `colorDialog.ok|cancel`). Color Grading panel ids:
-`lumetri.input_lut`, `lumetri.look_lut`, `lumetri.switch.<section>`, `lumetri.section.<section>`,
-`lumetri.match.*`; HDR scopes: `scopes.hdrWaveform`. `file.exportMedia {sdr: true}` exports an HDR
+`lumetri.clip` (the graded clip's title line), `lumetri.add`, `lumetri.input_lut`, `lumetri.look_lut`,
+`lumetri.switch.<section>`, `lumetri.section.<section>`, `lumetri.match.*`. With no video clip selected the panel grades
+the clip the Program monitor shows at the playhead, on the topmost shown video track, and its title line adds "(at
+playhead)"; every command it sends names that clip. HDR scopes: `scopes.hdrWaveform`. `file.exportMedia {sdr: true}` exports an HDR
 sequence as tone-mapped SDR.
 
 **Keyboard shortcuts** (`crates/engine/src/shortcuts.rs`): `shortcuts.list {query?, panel?}`,

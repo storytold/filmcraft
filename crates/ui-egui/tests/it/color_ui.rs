@@ -963,3 +963,42 @@ fn the_top_right_curve_point_is_not_under_the_scroll_bar() {
     assert_eq!(after.len(), before.len(), "the white point moved, no point was added: {after:?}");
     assert!(after.iter().all(|p| p[1] < 0.9), "the white point came down: {after:?}");
 }
+
+/// With no video clip selected the Color Grading panel grades the clip the Program monitor shows at the playhead, on
+/// the topmost shown video track, and says so; a selected clip takes over; an empty spot shows a notice.
+#[test]
+fn lumetri_grades_the_clip_at_the_playhead_when_none_is_selected() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    let title = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "lumetri.clip"}))[0]["label"].as_str().unwrap_or_default().to_string();
+    let shown = title(&mut d);
+    assert!(shown.contains("(at playhead)"), "the playhead picked the clip: {shown}");
+
+    // the clip under the playhead on the topmost video track that has one
+    let seq = d.exec("sequence.inspect", json!({}));
+    let playhead = d.harness.state().session.playhead().0;
+    let under = seq["video"].as_array().unwrap().iter().rev().find_map(|track| {
+        track["items"].as_array().unwrap().iter().find(|it| {
+            let start = it["start"].as_i64().unwrap();
+            start <= playhead && playhead < start + it["duration"].as_i64().unwrap()
+        })
+    });
+    let under = under.expect("a clip under the playhead").clone();
+    assert!(shown.contains(under["name"].as_str().unwrap()), "{shown} names {under}");
+    d.click("lumetri.add");
+    d.frames(2);
+    assert!(!lumetri(&mut d, under["clip"].as_u64().unwrap()).is_null(), "Add put Color Grading on the clip at the playhead");
+
+    // a selected clip is graded instead, without the playhead note
+    d.exec("timeline.select", json!({"clips": [under["clip"]]}));
+    d.frames(2);
+    assert!(!title(&mut d).contains("(at playhead)"));
+
+    // nothing under the playhead and nothing selected: the panel says so
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("playhead.set", json!({"seconds": 3600}));
+    d.frames(3);
+    assert!(d.ids("lumetri.clip").is_empty(), "no clip to grade past the sequence's end");
+}
