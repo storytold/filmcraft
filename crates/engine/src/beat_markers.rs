@@ -1,6 +1,6 @@
-//! Markers ▸ Detect Audio Beats: a sequence marker on every beat of an audio clip (#1816).
+//! Markers ▸ Detect Audio Beats: a sequence marker on every beat of the selected audio clips (#1816).
 //!
-//! The clip's own sound is analysed, with its speed, Remix, clip gain and effects but without Volume, by the beat
+//! Each clip's own sound is analysed, with its speed, Remix, clip gain and effects but without Volume, by the beat
 //! tracker of [`crate::remix`]. Beats that it finds between the kicks move onto them. Each marker sits on the
 //! sequence frame nearest to its beat.
 
@@ -11,7 +11,7 @@ use filmcraft_audio_dsp::beat_phase::beats_on_the_bass;
 use filmcraft_audio_dsp::remix::{self as dsp, RemixError};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaInfo, MediaSource, SharedSource};
-use filmcraft_project::{ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, Sequence, TrackItem, TrackKind};
 use filmcraft_render::SourceProvider;
 use filmcraft_render::remix::{Remix, is_remixed};
 use filmcraft_time::{FrameRate, Tick};
@@ -45,16 +45,93 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 }
 
 fn detect(s: &mut Session, p: &Value) -> Result<Value> {
-    let clip = u64_p(p, "clip").map(ClipId).or_else(|| selected_audio(s)).ok_or_else(|| bad(ID, "select an audio clip or pass `clip`"))?;
-    let item = audio_clip(s, clip)?;
-    let heard = clip_sound(s, &item)?;
+    let (found, skipped) = find_beats(s, target_clips(s, p)?)?;
+    let markers = add_markers(s, beat_frames(&found, s.sequence_rate()))?;
+    if !skipped.is_empty() {
+        s.toast(skipped_message(&skipped));
+    }
+    let clips: Vec<Value> = found.iter().map(|beats| json!({"clip": beats.clip.id.0, "bpm": beats.bpm})).collect();
+    let skipped: Vec<Value> = skipped.iter().map(|(clip, error)| json!({"clip": clip.id.0, "reason": reason(error)})).collect();
+    Ok(json!({"clips": clips, "skipped": skipped, "count": markers.len(), "markers": markers}))
+}
+
+/// The clip that `clip` names, or every selected audio clip in the order they play.
+fn target_clips(s: &Session, p: &Value) -> Result<Vec<TrackItem>> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    if let Some(clip) = u64_p(p, "clip") {
+        return Ok(vec![audio_clip(seq, ClipId(clip))?]);
+    }
+    let on_audio_tracks = seq.audio_tracks.iter().flat_map(|track| &track.items);
+    let mut clips: Vec<TrackItem> = on_audio_tracks.filter(|clip| s.state.selection.contains(&clip.id)).cloned().collect();
+    clips.sort_by_key(|clip| clip.start);
+    if clips.is_empty() { Err(bad(ID, "select an audio clip or pass `clip`")) } else { Ok(clips) }
+}
+
+/// The audio clip `clip` of `seq`.
+fn audio_clip(seq: &Sequence, clip: ClipId) -> Result<TrackItem> {
+    let (track, item) = seq.find_item(clip).ok_or_else(|| bad(ID, "no such clip"))?;
+    if seq.track(track).is_none_or(|t| t.kind != TrackKind::Audio) {
+        return Err(bad(ID, "beats are detected in audio clips"));
+    }
+    Ok(item.clone())
+}
+
+/// The beats that were found in a clip.
+struct ClipBeats {
+    clip: TrackItem,
+    bpm: f64,
+    /// The sequence frames of the beats.
+    frames: Vec<Tick>,
+}
+
+/// The beats of each of `clips`, and the clips that were skipped with the reason. Refused when none has beats.
+/// Where clips play together, such as the tracks of one song, the first one with beats counts.
+fn find_beats(s: &Session, clips: Vec<TrackItem>) -> Result<(Vec<ClipBeats>, Vec<(TrackItem, EngineError)>)> {
+    let mut found: Vec<ClipBeats> = Vec::new();
+    let mut skipped = Vec::new();
+    for clip in clips {
+        if found.iter().any(|earlier| earlier.clip.start <= clip.start && clip.end() <= earlier.clip.end()) {
+            continue;
+        }
+        match clip_beats(s, &clip) {
+            Ok(mut beats) => {
+                beats.frames.retain(|t| !found.iter().any(|earlier| (earlier.clip.start..earlier.clip.end()).contains(t)));
+                found.push(beats);
+            }
+            Err(error) => skipped.push((clip, error)),
+        }
+    }
+    if found.is_empty() && !skipped.is_empty() { Err(skipped.swap_remove(0).1) } else { Ok((found, skipped)) }
+}
+
+fn clip_beats(s: &Session, clip: &TrackItem) -> Result<ClipBeats> {
+    let heard = clip_sound(s, clip)?;
     let [left, right] = &heard.sound;
     let analysis = dsp::analyze(&[left, right], RATE).map_err(|e| bad(ID, no_beats_reason(e)))?;
     let mono: Vec<f32> = left.iter().zip(right).map(|(l, r)| (l + r) / 2.0).collect();
     let beats = beats_on_the_bass(&mono, RATE, &analysis.beats);
     let attacks = beats.iter().map(|beat| heard.time_of(beat + dsp::beat_lead(RATE)));
-    let markers = add_markers(s, frames_in_clip(attacks, &item, s.sequence_rate()))?;
-    Ok(json!({"clip": clip.0, "bpm": analysis.bpm, "count": markers.len(), "markers": markers}))
+    Ok(ClipBeats { clip: clip.clone(), bpm: analysis.bpm, frames: frames_in_clip(attacks, clip, s.sequence_rate()) })
+}
+
+/// The frames of all beats. Two clips can meet on a beat and each place it a frame apart: it is one beat.
+fn beat_frames(found: &[ClipBeats], rate: FrameRate) -> Vec<Tick> {
+    let mut frames: Vec<Tick> = found.iter().flat_map(|beats| &beats.frames).copied().collect();
+    frames.sort();
+    frames.dedup_by(|later, earlier| *later <= rate.snap_nearest(*earlier + rate.frame_duration()));
+    frames
+}
+
+fn skipped_message(skipped: &[(TrackItem, EngineError)]) -> String {
+    let clips: Vec<String> = skipped.iter().map(|(clip, error)| format!("\"{}\" ({})", clip.name, reason(error))).collect();
+    format!("No beats marked in {}", clips.join(", "))
+}
+
+fn reason(error: &EngineError) -> String {
+    match error {
+        EngineError::BadParams { msg, .. } => msg.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// The remix that playback of `item` follows.
@@ -84,21 +161,16 @@ impl Heard {
     }
 }
 
-/// The audio clip `clip` of the active sequence.
-fn audio_clip(s: &Session, clip: ClipId) -> Result<TrackItem> {
-    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let (track, item) = seq.find_item(clip).ok_or_else(|| bad(ID, "no such clip"))?;
-    if seq.track(track).is_none_or(|t| t.kind != TrackKind::Audio) {
-        return Err(bad(ID, "beats are detected in audio clips"));
-    }
-    match s.project.resolve_media(item.item) {
-        Some((_, media, _)) if media.info.has_audio() => Ok(item.clone()),
-        _ => Err(bad(ID, "beats are detected in clips of audio media, not in nested sequences")),
-    }
+/// Whether `item` plays audio media, and not a nested sequence.
+fn plays_audio_media(s: &Session, item: &TrackItem) -> bool {
+    s.project.resolve_media(item.item).is_some_and(|(_, media, _)| media.info.has_audio())
 }
 
 /// The sound `item` plays, with up to [`LEAD_IN`] of silence before its first attack.
 fn clip_sound(s: &Session, item: &TrackItem) -> Result<Heard> {
+    if !plays_audio_media(s, item) {
+        return Err(bad(ID, "beats are detected in clips of audio media, not in nested sequences"));
+    }
     if is_too_long(item) {
         return Err(bad(ID, no_beats_reason(RemixError::TooLong)));
     }

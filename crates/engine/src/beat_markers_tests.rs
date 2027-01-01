@@ -60,7 +60,7 @@ fn every_beat_gets_a_marker_in_one_undo_step() {
     assert_on_beats(&s, c, secs(0.5));
     assert_eq!(r["count"], 64);
     assert_eq!(r["markers"], json!(added.iter().map(|m| m.id.0).collect::<Vec<_>>()));
-    assert!((r["bpm"].as_f64().unwrap() - 120.0).abs() < 0.5, "{r}");
+    assert!((r["clips"][0]["bpm"].as_f64().unwrap() - 120.0).abs() < 0.5, "{r}");
     assert_eq!(item(&s, c), clip);
     assert_eq!(s.history.undo.len(), steps + 1);
     s.execute("edit.undo", json!({})).unwrap();
@@ -108,7 +108,7 @@ fn beats_follow_speed_and_reverse() {
             it.duration = secs(20.0);
         });
         let r = s.execute(DETECT, json!({})).unwrap();
-        assert!((r["bpm"].as_f64().unwrap() - 120.0 * speed).abs() < 0.5, "{speed} {reverse}: {r}");
+        assert!((r["clips"][0]["bpm"].as_f64().unwrap() - 120.0 * speed).abs() < 0.5, "{speed} {reverse}: {r}");
         assert!(markers(&s).len() as f64 >= 40.0 * speed - 2.0, "{speed} {reverse}: {r}");
         assert_on_beats(&s, c, secs(0.5 / speed));
     }
@@ -196,9 +196,105 @@ fn detecting_again_adds_only_the_missing_markers() {
     assert!(names.contains("Beat 64") && names.contains("Beat 127"));
 }
 
+/// Places `sound` on `track` at `at` seconds.
+fn place(s: &mut Session, name: &str, sound: &[f32], track: &str, at: f64) -> ClipId {
+    let stereo: Vec<f32> = sound.iter().flat_map(|v| [*v, *v]).collect();
+    let bytes: Arc<[u8]> = crate::previews::write_wav_f32(&stereo, SR).into();
+    let media = crate::commands::import_bytes(s, &format!("/{name}.wav"), bytes, None).unwrap();
+    let placed = s.execute("timeline.place", json!({"item": media.0, "audioTrack": track, "seconds": at})).unwrap();
+    ClipId(placed["clips"][0].as_u64().unwrap())
+}
+
+fn select(s: &mut Session, clips: &[ClipId]) {
+    s.execute("timeline.select", json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>()})).unwrap();
+}
+
+fn tone() -> Vec<f32> {
+    (0..SR as usize * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect()
+}
+
+fn messages(s: &mut Session) -> Vec<String> {
+    s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect()
+}
+
+#[test]
+fn every_selected_clip_gets_markers_in_one_undo_step() {
+    let (mut s, first) = session(&music().0, Some(40.25));
+    let second = s.active_sequence().unwrap().audio_tracks[0].items[1].id;
+    select(&mut s, &[second, first]);
+    messages(&mut s);
+    let steps = s.history.undo.len();
+    let r = s.execute(DETECT, json!({})).unwrap();
+    assert_eq!((r["count"].as_u64(), s.history.undo.len()), (Some(128), steps + 1));
+    assert_eq!((&r["clips"][0]["clip"], &r["clips"][1]["clip"], &r["skipped"]), (&json!(first.0), &json!(second.0), &json!([])));
+    assert_eq!(messages(&mut s), Vec::<String>::new());
+    let all = markers(&s);
+    assert_eq!(all.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), (1..=128).map(|n| format!("Beat {n}")).collect::<Vec<_>>());
+    for (part, offset) in [(&all[..64], 0.0), (&all[64..], 40.25)] {
+        for (beat, marker) in part.iter().enumerate() {
+            let off = (marker.start.seconds() - offset - beat as f64 * 0.5).abs();
+            assert!(off <= s.sequence_rate().frame_duration().seconds(), "{} is {off:.3} s from its beat", marker.name);
+        }
+    }
+}
+
+/// The tracks of one song play together: a beat gets one marker, not one of each track.
+#[test]
+fn clips_that_play_together_get_one_marker_a_beat() {
+    let (song, _) = music();
+    // 0.05 s later is more than a frame, as with a track that plays behind the beat.
+    for (at, seconds, expected) in [(0.0, 32.0, 64), (0.05, 31.0, 64), (16.05, 32.0, 96)] {
+        let (mut s, first) = session(&song, None);
+        let second = place(&mut s, "drums", &song[0][..(seconds * f64::from(SR)) as usize], "A2", at);
+        select(&mut s, &[second, first]);
+        let r = s.execute(DETECT, json!({})).unwrap();
+        assert!(r["count"].as_u64().unwrap().abs_diff(expected) <= 1, "at {at}: {}", r["count"]);
+        let starts: Vec<Tick> = markers(&s).iter().map(|m| m.start).collect();
+        assert!(starts.windows(2).all(|pair| (pair[1] - pair[0]).seconds() > 0.4), "at {at}: {starts:?}");
+    }
+}
+
+/// A song that was cut in two keeps one marker a beat, wherever the cut is.
+#[test]
+fn a_cut_song_gets_the_markers_of_the_whole_one() {
+    for cut in [10.0, 10.02, 10.04, 9.98, 10.25] {
+        let (mut s, first) = session(&music().0, Some(40.0));
+        let second = s.active_sequence().unwrap().audio_tracks[0].items[1].id;
+        change_clip(&mut s, first, |it| it.duration = secs(cut));
+        change_clip(&mut s, second, |it| (it.start, it.source_in, it.duration) = (secs(cut), secs(cut), secs(32.0 - cut)));
+        select(&mut s, &[first, second]);
+        s.execute(DETECT, json!({})).unwrap();
+        let starts: Vec<f64> = markers(&s).iter().map(|m| m.start.seconds()).collect();
+        assert_eq!(starts.len(), 64, "cut at {cut}: {starts:?}");
+        let frame = s.sequence_rate().frame_duration().seconds();
+        assert!(starts.iter().enumerate().all(|(beat, t)| (t - beat as f64 * 0.5).abs() <= frame), "cut at {cut}: {starts:?}");
+    }
+}
+
+#[test]
+fn a_selected_clip_without_beats_is_skipped_and_named() {
+    let (mut s, song) = session(&music().0, None);
+    for at in [0.0, 40.0] {
+        let voice = place(&mut s, "voice", &tone(), "A2", at);
+        select(&mut s, &[voice, song]);
+        messages(&mut s);
+        let r = s.execute(DETECT, json!({})).unwrap();
+        assert_eq!((r["count"].as_u64(), &r["clips"][0]["clip"]), (Some(64), &json!(song.0)));
+        if at > 0.0 {
+            assert_eq!(r["skipped"], json!([{"clip": voice.0, "reason": "no steady beat found in this clip"}]));
+            let said = messages(&mut s);
+            assert!(said.len() == 1 && said[0].contains("voice") && said[0].contains("no steady beat"), "{said:?}");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        select(&mut s, &[voice]);
+        assert!(refusal(&mut s, json!({})).contains("no steady beat"));
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 #[test]
 fn sound_without_a_beat_is_refused() {
-    let tone: Vec<f32> = (0..SR as usize * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    let tone = tone();
     for sound in [vec![0.0; SR as usize * 20], tone] {
         let (mut s, _) = session(&[sound.clone(), sound], None);
         let error = refusal(&mut s, json!({}));
