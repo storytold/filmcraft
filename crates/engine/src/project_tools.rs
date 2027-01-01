@@ -733,14 +733,13 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
-    s.state = Session::default().state;
+    s.reset_state_for_new_document();
     s.state.active_sequence = s.project.sequences().next().map(|i| i.id);
     s.state.open_sequences = s.state.active_sequence.into_iter().collect();
     if s.path.take().is_some() {
         s.previews.reset_temp();
     }
-    s.media.clear();
-    s.media.clear_stored();
+    s.renew_media_pool();
     s.media.add_stored(&s.project, Some(path.as_str()));
     s.revision += 1;
     s.saved_revision = s.revision;
