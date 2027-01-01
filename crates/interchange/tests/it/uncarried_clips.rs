@@ -160,3 +160,38 @@ fn fcpxml_has_no_empty_ref_for_a_title() {
     assert!(report.mentions(&format!("{TITLE} is not supported in FCPXML: it is left out")), "{report}");
     assert!(report.mentions(&format!("{LAYER} is not supported in FCPXML: it is written as a gap")), "{report}");
 }
+
+/// A clip that plays a later audio track of its file, or chosen channels, comes back playing
+/// something else from FCP7 XML, FCPXML and OTIO: the report says so, and stays quiet when nothing is lost.
+#[test]
+fn a_clips_choice_of_sound_is_reported_when_the_format_drops_it() {
+    // (audio track, channels) of the clips, then what FCP7 XML and the other two report: (later tracks, channels)
+    type Counts = (u32, u32);
+    let cases: [(&[(usize, &[u16])], Counts, Counts); 8] = [
+        (&[(0, &[])], (0, 0), (0, 0)),
+        (&[(0, &[0, 1])], (0, 0), (0, 0)),
+        (&[(0, &[]), (1, &[])], (1, 0), (1, 0)),
+        (&[(0, &[1])], (0, 0), (0, 1)),
+        (&[(0, &[0])], (0, 1), (0, 1)),
+        (&[(0, &[0]), (0, &[1])], (0, 0), (0, 2)),
+        (&[(0, &[1, 0])], (0, 1), (0, 1)),
+        (&[(1, &[1, 0])], (1, 1), (1, 1)),
+    ];
+    for (clips, fcp7, others) in cases {
+        let mut p = Project::new("sound");
+        let item = media(&mut p, "/m/obs.mov", true, true, FrameRate::FPS_25);
+        let streams = &mut p.item_mut(item).unwrap().as_media_mut().unwrap().info.audio_streams;
+        streams.push(streams[0].clone());
+        let s = sequence(&mut p, "cut", FrameRate::FPS_25, false);
+        for (track, (stream, channels)) in clips.iter().enumerate() {
+            let id = clip(&mut p, s, TrackKind::Audio, track, item, 0..50, 0);
+            let c = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap().1;
+            (c.audio_stream, c.source_channels) = (*stream, channels.to_vec());
+        }
+        for (format, wanted) in [(Format::Fcp7Xml, fcp7), (Format::Fcpxml, others), (Format::Otio, others)] {
+            let (_, report) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            let count = |text: &str| report.warnings().filter(|w| w.message.contains(text)).map(|w| w.count).sum::<u32>();
+            assert_eq!((count("later audio track"), count("chosen channels")), wanted, "{format:?} {clips:?}: {report}");
+        }
+    }
+}

@@ -932,6 +932,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
 pub(crate) fn export_otio(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    warn_chosen_sound(project, seq, false, report);
     let project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
@@ -1569,6 +1570,39 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
     }
 }
 
+/// What a clip plays of its file and the shared writers leave out: a later audio track, or chosen
+/// channels. A reader plays the file's first track, all of it. FCP7 XML has a place for one channel.
+fn warn_chosen_sound(project: &film::Project, seq: film::ItemId, fcp7: bool, report: &mut crate::Report) {
+    let (mut later_tracks, mut channels) = (0u32, 0u32);
+    for q in written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)) {
+        let clips: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).collect();
+        for c in &clips {
+            later_tracks += u32::from(c.audio_stream > 0);
+            let file = project.item(c.item).and_then(|i| i.as_media()).and_then(|m| m.info.audio_streams.get(c.audio_stream));
+            let every = file.map_or(0, |a| a.channels as usize);
+            let whole = c.source_channels.is_empty() || (c.source_channels.len() == every && c.source_channels.iter().zip(0u16..).all(|(&c, n)| c == n));
+            // FCP7 XML writes the first channel like the whole file. A reader tells them apart when
+            // another clip of the file plays a higher one, as after Breakout to Mono.
+            let one = c.source_channels.len() == 1 && clips.iter().any(|o| o.item == c.item && o.source_channels.first().is_some_and(|&n| n > 0));
+            channels += u32::from(!whole && !(fcp7 && one));
+        }
+    }
+    if later_tracks > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "A clip plays a later audio track of its file. This format cannot keep that: the file's first audio track plays instead. Use a FilmCraft project to keep the choice.",
+            later_tracks,
+        );
+    }
+    if channels > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "A clip plays chosen channels of its file (Modify > Audio Channels). This format cannot keep that choice: other channels play too, or instead. Use a FilmCraft project to keep it.",
+            channels,
+        );
+    }
+}
+
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
@@ -1576,6 +1610,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
     warn_lens_export_loss(project, seq, true, report);
+    warn_chosen_sound(project, seq, false, report);
     let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
@@ -1586,6 +1621,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);
+    warn_chosen_sound(project, seq, true, report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
