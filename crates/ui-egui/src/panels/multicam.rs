@@ -86,7 +86,9 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "multicam" => tlf!("{first} Multicam", first),
         _ => String::new(),
     };
-    let rows = sync_params(kind, &name, &names, app.session.state.selection.len());
+    // Named as the engine tells them apart: by the media the item (or its chain of subclips) ends in.
+    let untimed: Vec<String> = filmcraft_engine::multicam::items_without_timecode(&app.session.project, &selected);
+    let rows = sync_params(kind, &name, &names, &untimed, app.session.state.selection.len());
     let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
         // Production accented OK after Cancel; its Create Multi-Camera window stood 438 px wide, the three Camera Names
         // options on one row.
@@ -105,7 +107,7 @@ fn options(values: &[(&str, &'static str)]) -> Vec<(String, craft::ui::runtime::
     values.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect()
 }
 
-fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec<Param> {
+fn sync_params(kind: &str, name: &str, names: &[String], untimed: &[String], selected: usize) -> Vec<Param> {
     let mut rows = Vec::new();
     if kind != "synchronize" {
         rows.push(Param::new("name", if kind == "merge" { tl!("Clip Name") } else { tl!("Sequence Name") }, ParamKind::text(name)));
@@ -173,6 +175,26 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
                 .options_under_caption(),
             );
             rows.push(Param::section_end("namesEnd"));
+            // #2241: with timecode, clips that share a Camera Label or Camera Angle are one camera.
+            rows.push(Param::framed(""));
+            rows.push(
+                Param::new(
+                    "group",
+                    tl!("Group Clips into Cameras"),
+                    ParamKind::radio(
+                        options(&[("none", tl!("None")), ("cameraLabel", tl!("Camera Label")), ("cameraAngle", tl!("Camera Angle"))]),
+                        Some("none".into()),
+                    ),
+                )
+                .enabled_when("method", "timecode")
+                .options_under_caption(),
+            );
+            if !untimed.is_empty() {
+                let note = tlf!("No timecode: {names}", names = untimed.join(", "));
+                rows.push(Param::content_line("noTimecode", note).full_width().visible_when("method", "timecode"));
+                rows.push(Param::new("excludeNoTimecode", tl!("Leave out clips without timecode"), ParamKind::bool(false)).visible_when("method", "timecode"));
+            }
+            rows.push(Param::section_end("groupEnd"));
             rows.push(Param::new("processedBin", tl!("Move source clips to Processed Clips bin"), ParamKind::bool(true)));
         }
     }
@@ -207,6 +229,11 @@ impl FormOwner for SyncOwner {
                 p["audio"] = json!(fields.text("audio").unwrap_or("camera1"));
                 p["cameraNames"] = json!(fields.text("cameraNames").unwrap_or("clip"));
                 p["processedBin"] = json!(fields.bool("processedBin").unwrap_or(true));
+                // The command takes the grouping only with timecode; a choice left on a disabled row is not sent.
+                if fields.text("method") == Some("timecode") {
+                    p["group"] = json!(fields.text("group").unwrap_or("none"));
+                    p["excludeNoTimecode"] = json!(fields.bool("excludeNoTimecode").unwrap_or(false));
+                }
                 if let Some(name) = fields.text("name").filter(|s| !s.is_empty()) {
                     p["name"] = json!(name);
                 }

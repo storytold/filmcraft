@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::media_ui::{make_movie, tmp_dir};
 use crate::support::{Drive, Launch, builder, driver, save_snapshot, with_snapshots};
 use filmcraft_engine::Session;
-use filmcraft_engine::project::{SequenceSettings, TrackKind};
+use filmcraft_engine::project::{ItemId, SequenceSettings, TrackKind};
 use filmcraft_media::DemoScene;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
@@ -474,6 +474,53 @@ fn multicam_view_pages_beyond_sixteen_angles_and_edit_cameras() {
     let mc = d.app().session.project.sequence(filmcraft_engine::project::ItemId(src)).unwrap().multicam.clone().unwrap();
     assert!(!mc.cameras[1].enabled);
     assert_eq!(d.exec("multicam.grid", json!({}))["angles"], 19);
+}
+
+/// #2241: Create Multi-Camera with Timecode groups the clips that share a Camera Label into one
+/// camera, and names the clips without timecode so they can be left out.
+#[test]
+fn create_multicam_groups_takes_by_camera_label() {
+    let (mut s, items) = session();
+    let rate = FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    // Cam A and Cam B are two takes of camera "X" (B starts when A ends), Cam C is camera "Y",
+    // Cam D has no timecode
+    for (i, tc, label) in [(0, Some(86_400), "X"), (1, Some(86_400 + 96), "X"), (2, Some(86_400 + 24), "Y"), (3, None, "Z")] {
+        let it = p.item_mut(ItemId(items[i])).unwrap();
+        it.metadata.insert("Camera Label".into(), label.into());
+        it.as_media_mut().unwrap().info.start_timecode = tc;
+    }
+    s.project = Arc::new(p);
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": items}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    d.frames(3);
+    // the grouping only applies to a timecode sync
+    let label = |d: &mut Driver| d.find_element("mcam.group.cameraLabel").expect("the Camera Label option");
+    d.click("mcam.method.audio");
+    assert_eq!(label(&mut d)["enabled"], false, "greyed out without timecode");
+    assert!(d.ids("mcam.noTimecode").is_empty());
+    assert!(d.ids("mcam.excludeNoTimecode").is_empty());
+    d.click("mcam.method.timecode");
+    assert_eq!(label(&mut d)["enabled"], true);
+    d.click("mcam.group.cameraLabel");
+    d.expect_rect("mcam.noTimecode");
+    let texts: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|t| t.galley.text().to_owned()).collect();
+    let note = texts.iter().find(|t| t.starts_with("No timecode")).expect("the clips without timecode are named");
+    assert!(note.contains("Cam D.mov") && !note.contains("Cam A.mov"), "{note}");
+    d.click("mcam.excludeNoTimecode");
+    d.snapshot("multicam-group-dialog");
+    d.click("mcam.ok");
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
+    let src = d.app().session.state.project_selection[0];
+    let q = d.app().session.project.sequence(src).unwrap().clone();
+    let mc = q.multicam.clone().unwrap();
+    assert_eq!(mc.cameras.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["X", "Y"]);
+    let x = &q.video_tracks[0];
+    assert_eq!(x.items.iter().map(|i| i.item.0).collect::<Vec<_>>(), [items[0], items[1]], "both takes on camera X");
+    assert_eq!(x.items[1].start - x.items[0].start, rate.tick_of(96));
+    assert_eq!(q.video_tracks[1].items[0].start - x.items[0].start, rate.tick_of(24));
+    assert!(q.video_tracks.iter().flat_map(|t| &t.items).all(|i| i.item.0 != items[3]), "Cam D was left out");
 }
 
 /// #4642: Clip ▸ Multi-Camera ▸ Enable shows whether the selected nested sequence clip is a
