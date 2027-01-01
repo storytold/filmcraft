@@ -168,6 +168,18 @@ fn a_consolidated_copy_is_named_for_what_it_holds() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// `\` is a character of a file name there, not the end of a folder's.
+#[cfg(unix)]
+#[test]
+fn a_consolidated_file_with_a_backslash_in_its_name_keeps_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a\\b.wav");
+    crate::media_test_util::write_wav(&file, 0.1);
+    let s = Session::default();
+    let info = crate::project_manager::written_info(&file.to_string_lossy(), &*s.services, &s.media).unwrap();
+    assert_eq!(info.name, "a\\b.wav");
+}
+
 #[test]
 fn nested_subclip_keeps_its_whole_parent_chain_used() {
     use filmcraft_project::{ItemKind, Label};
