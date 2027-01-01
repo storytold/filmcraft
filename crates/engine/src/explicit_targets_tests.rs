@@ -506,14 +506,46 @@ fn a_transition_that_goes_into_the_nest_does_not_stay_selected() {
     assert!(s.state.transition_selection.is_empty());
 }
 
+/// A named clip that a locked track keeps out of the nest is an error that names it, also when its
+/// sound or other named clips could go in.
 #[test]
-fn nest_says_that_the_named_clips_are_locked() {
-    let (mut s, [(v0, _), ..]) = three_pairs();
-    for track in ["V1", "A1"] {
-        s.execute("timeline.setTrack", json!({"track": track, "locked": true})).unwrap();
+fn nest_refuses_a_named_clip_on_a_locked_track() {
+    for (locked, named, kept_out) in [(&["V1"][..], [0, 0], 0), (&["V1", "A1"], [0, 0], 0), (&["V2"], [0, 1], 1)] {
+        let (mut s, pairs) = three_pairs();
+        s.execute("sequence.addTracks", json!({"video": 1, "audio": 0})).unwrap();
+        let after = s.sequence_rate().tick_of(200).0;
+        s.execute("timeline.move", json!({"moves": [{"clip": pairs[1].0.0, "track": "V2", "time": after}], "insert": false, "linked": false})).unwrap();
+        for track in locked {
+            s.execute("timeline.setTrack", json!({"track": track, "locked": true})).unwrap();
+        }
+        let before = s.project.clone();
+        let why = s.execute("clip.nest", json!({"clips": named.map(|n: usize| pairs[n].0.0)})).unwrap_err().to_string();
+        assert!(why.contains(&format!("clip {} is on a locked track", pairs[kept_out].0.0)), "{locked:?}: {why}");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.project), "{locked:?}: nothing was edited");
     }
-    let why = s.execute("clip.nest", json!({"clips": [v0.0]})).unwrap_err().to_string();
-    assert!(why.contains("locked"), "{why}");
+}
+
+/// Nesting the selection leaves what is on a locked track where it is, as before.
+#[test]
+fn nesting_the_selection_leaves_a_locked_clip() {
+    let (mut s, [_, _, (v2, a2)]) = three_pairs();
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    s.execute("clip.nest", json!({})).unwrap();
+    assert!(clip(&s, v2).is_some() && clip(&s, a2).is_none());
+}
+
+/// One clip can be named with `clip`, also when nothing is selected.
+#[test]
+fn a_single_named_clip_needs_no_selection() {
+    for id in ["clip.nest", "clip.group", "clip.ungroup", "clip.scaleToFrameSize"] {
+        for one in [|c: ClipId| json!({"clip": c.0}), |c: ClipId| json!({"clips": [c.0]})] {
+            let (mut s, [(v0, _), ..]) = three_pairs();
+            s.execute("timeline.select", json!({"clips": []})).unwrap();
+            assert!(s.state.selection.is_empty());
+            let named = one(v0);
+            s.execute(id, named.clone()).unwrap_or_else(|why| panic!("{id} {named}: {why}"));
+        }
+    }
 }
 
 #[test]
@@ -558,8 +590,9 @@ fn scale_to_frame_size_takes_the_named_clips() {
 #[test]
 fn edits_of_named_clips_undo_and_redo() {
     for (id, grouped_before) in [("clip.nest", false), ("clip.group", false), ("clip.ungroup", true), ("clip.scaleToFrameSize", false)] {
-        let (mut s, [(v0, _), (v1, _), _]) = three_pairs();
+        let (mut s, [(v0, _), (v1, _), (v2, _)]) = three_pairs();
         let named = json!({"clips": [v0.0, v1.0]});
+        let selected = clip(&s, v2);
         if grouped_before {
             s.execute("clip.group", named.clone()).unwrap();
         }
@@ -567,6 +600,7 @@ fn edits_of_named_clips_undo_and_redo() {
         s.execute(id, named).unwrap();
         let after = s.project.clone();
         assert_ne!(*after, *before, "{id}");
+        assert_eq!(clip(&s, v2), selected, "{id}: the selected clip is left alone");
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(*s.project, *before, "{id}: undo");
         s.execute("edit.redo", json!({})).unwrap();
