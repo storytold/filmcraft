@@ -106,10 +106,30 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
             }
             continue;
         }
-        if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
-            app.ui.status = error;
+        match crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
+            Ok(reply) => report_skipped(app, &reply),
+            Err(error) => app.ui.status = error,
         }
     }
+}
+
+/// The primary edit can succeed even when a companion can't take the change.
+fn report_skipped(app: &mut FilmcraftApp, reply: &Value) {
+    let Some(skipped) = reply["skipped"].as_array().filter(|items| !items.is_empty()) else { return };
+    // Keep the status bar readable even with a whole sequence selected.
+    let mut entries: Vec<_> = skipped
+        .iter()
+        .take(3)
+        .filter_map(|entry| {
+            let clip = entry["clip"].as_u64()?;
+            let reason = crate::i18n::t(entry["reason"].as_str()?);
+            Some(tlf!("Clip {clip} ({reason})", clip, reason))
+        })
+        .collect();
+    if skipped.len() > entries.len() {
+        entries.push(tlf!("and {count} more", count = skipped.len() - entries.len()));
+    }
+    app.ui.status = tlf!("Skipped {clips}", clips = entries.join(", "));
 }
 
 /// Applies `effect` to the clip together with the first value of an edit (`event`, a Begin or a Set): one undo step
@@ -127,11 +147,12 @@ fn apply_with(app: &mut FilmcraftApp, event: &EditEvent<Option<f64>>, clip: Clip
     // `setParam`'s own label, so the scrub's next values fold into this step
     let result = app.session.edit_group("Change Effect Parameter", |session| {
         session.execute("effects.apply", json!({"clips": [clip.0], "effect": effect}))?;
-        session.execute("effects.setParam", Value::Object(params))?;
-        Ok(session.history.merge_key.clone())
+        let reply = session.execute("effects.setParam", Value::Object(params))?;
+        Ok((session.history.merge_key.clone(), reply))
     });
     match result {
-        Ok(key) => {
+        Ok((key, reply)) => {
+            report_skipped(app, &reply);
             // the group ends a merge run; the scrub continues the one its first value began
             if scrub {
                 app.session.history.merge_key = key;
