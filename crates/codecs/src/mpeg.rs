@@ -478,7 +478,7 @@ impl MpegSource {
             pixel_format,
             color,
             has_alpha: false,
-            bitrate: (secs > 0.0).then(|| (total_bytes as f64 * 8.0 / secs) as u64),
+            bitrate: (secs > 0.0).then_some((total_bytes as f64 * 8.0 / secs) as u64),
             hdr: None,
             color_assumed: None,
             dolby_vision: None,

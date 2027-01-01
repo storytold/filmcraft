@@ -1,4 +1,4 @@
-//! Keyboard-only UI commands from Premiere's default keyboard (M3.12): frame maximize / full
+//! UI commands from Premiere's default keyboard (M3.12): frame maximize / full
 //! screen, panel cycling, monitor zoom, track heights, Project panel and Text panel keyboard
 //! navigation, play-to-Out variants. The project-changing keyboard commands are engine commands
 //! (`filmcraft_engine::keyboard`); these only change what the UI shows.
@@ -136,6 +136,11 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("mixer.meterInputOnly", "Meter Input(s) Only", [], None),
     uic!("graphics.beginTextEditing", "Begin Text Editing for a Graphic Layer", [], Some("Cmd+Alt+'")),
     uic!("help.filmcraftHelp", "FilmCraft Help…", ["Help"], Some("F1")),
+    // The in-window desktop bar needs its own visible row. macOS has a native app-menu Quit, and
+    // the web build must not offer a window-close command the browser cannot honor.
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+    uic!("app.quit", "Quit FilmCraft", ["File"], Some("Cmd+Q")),
+    #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
     uic!("app.quit", "Quit FilmCraft", [], Some("Cmd+Q")),
     // Last: on a key two commands share, the first one listed runs. A shortcut set saved while Ctrl+` was Toggle Full
     // Screen's may have given the key to another command, which keeps it.

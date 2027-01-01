@@ -2,10 +2,10 @@
 //! menu bar the framework draws and the native menu.
 
 use craft::menu::{
-    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice,
-    ThemeLabels, ThemeMenu, ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
+    Gate, Item, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice,
+    ThemeLabels, apply_keymap, apply_state, from_items, mac_layout,
 };
-
+use craft::theme_store::Scope;
 use craft::ui::contract::Tracked;
 
 use crate::FilmcraftApp;
@@ -144,19 +144,6 @@ fn label_choice_of(id: &str) -> Option<filmcraft_project::Label> {
     id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name).or_else(|| filmcraft_engine::marker_color_commands::color_of(id))
 }
 
-/// The Appearance choice the theme client shows: the system mode, or the theme of the shown mode's slot.
-fn current_theme(app: &FilmcraftApp) -> ThemeChoice {
-    use craft::theme::ModeChoice;
-    let shown = app.theme.shown();
-    let dark = match shown.mode {
-        Some(ModeChoice::Dark) => true,
-        Some(ModeChoice::Light) => false,
-        _ => return ThemeChoice::System,
-    };
-    let slot = if dark { shown.theme_dark } else { shown.theme_light };
-    slot.map_or(ThemeChoice::System, |id| ThemeChoice::theme(id, dark))
-}
-
 /// The menu bar of the app's current state.
 pub fn build(app: &FilmcraftApp) -> MenuBar {
     let mut bar = from_items(&MENUS, &rows(app));
@@ -175,7 +162,7 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     // In the order of Settings ▸ Interface Language (`i18n::LANGUAGES`), as production lists them.
     let rows = crate::i18n::LANGUAGES.iter().map(|(code, name)| LanguageRow::new(*code, *name)).collect();
     let language = LanguageMenu::new(rows, choice).submenu(&LanguageLabels::default());
-    let appearance = ThemeMenu::new(theme_rows(), current_theme(app)).submenu(&ThemeLabels::default());
+    let appearance = theme_menu(app, &ThemeLabels::default());
     // Language sits in Edit before Keyboard Shortcuts, as production placed it; Appearance ends View.
     if let Some(edit) = bar.menus.iter_mut().find(|m| m.role == MenuRole::Edit) {
         let at =
@@ -225,15 +212,26 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     bar
 }
 
-/// The themes of Settings ▸ Appearance ▸ Color Theme as Appearance rows, from the one table of saved names.
-fn theme_rows() -> Vec<ThemeRow> {
-    crate::appearance::COLOR_THEMES
-        .iter()
-        .map(|(_, saved, name)| {
-            let (id, mode) = crate::appearance::theme_for(saved);
-            ThemeRow::new(id, mode == craft::theme::Mode::Dark, translate(name))
-        })
-        .collect()
+/// FilmCraft's flat Appearance menu uses the shared theme commands and labels.
+fn theme_menu(app: &FilmcraftApp, labels: &ThemeLabels) -> Node {
+    use craft::theme::{Mode, ModeChoice};
+    let shown = crate::appearance::fixed_theme(&app.theme.shown(&Scope::Suite));
+    let radio = |choice: ThemeChoice, label: &str, checked| Node::Item(Item::new(choice.command(), label).radio(checked));
+    let mut rows = vec![radio(ThemeChoice::Mode(ModeChoice::System), labels.system.as_str(), shown.is_none())];
+    for mode in [Mode::Light, Mode::Dark] {
+        rows.push(Node::Separator);
+        let dark = mode == Mode::Dark;
+        for (_, saved, name) in crate::appearance::COLOR_THEMES {
+            let theme = crate::appearance::theme_for(saved);
+            if theme.1 == mode {
+                let checked = shown.as_ref() == Some(&theme);
+                rows.push(radio(ThemeChoice::theme(theme.0, dark), &translate(name), checked));
+            }
+        }
+    }
+    rows.push(Node::Separator);
+    rows.push(Node::Item(Item::new(ThemeChoice::NextMode.command(), labels.toggle.as_str())));
+    Node::submenu(labels.theme.as_str(), rows).role(ItemRole::Appearance)
 }
 
 /// Runs the keymap, command states and text-editing gate into the menu bar, syncs the held
@@ -317,7 +315,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use craft::menu::{Backend, CommandRef, Dispatch, Event, Item, NativeMenu};
+    use craft::menu::{Backend, CommandRef, Dispatch, Event, Item, ItemRole, LayoutOptions, NativeMenu, mac_layout, web_layout};
 
     use super::*;
 
@@ -453,6 +451,33 @@ mod tests {
         let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
         let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");
+    }
+
+    #[test]
+    fn quit_is_discoverable_on_desktop_without_changing_mac_or_web_routes() {
+        let bar = build(&default_app());
+
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+        {
+            let quit = list(&bar).into_iter().find(|item| item.id == "app.quit").expect("desktop File ▸ Quit FilmCraft");
+            assert_eq!(quit.path, vec!["File".to_owned()]);
+            assert_eq!(quit.label, "Quit FilmCraft");
+            assert_eq!(
+                crate::panels::keyboard::COMMANDS.iter().find(|command| command.id == "app.quit").and_then(|command| command.shortcut),
+                Some("Cmd+Q"),
+                "the visible item reuses the existing command and shortcut"
+            );
+        }
+
+        #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
+        assert!(bar.find(&CommandRef::new("app.quit")).is_none(), "the raw bar does not add a duplicate Mac or no-op Web row");
+
+        let web = web_layout(&bar, &LayoutOptions::new("FilmCraft")).bar;
+        assert!(web.items().into_iter().all(|item| item.role != Some(ItemRole::Quit)), "the web layout has no Quit action");
+
+        let mac = mac_layout(&native_quit(&bar), &LayoutOptions::new("FilmCraft")).bar;
+        assert_eq!(mac.items().into_iter().filter(|item| item.role == Some(ItemRole::Quit)).count(), 1, "macOS keeps one app-menu Quit");
+        assert!(rows(&mac, &["File"]).iter().all(|node| !matches!(node, Node::Item(item) if item.role == Some(ItemRole::Quit))));
     }
 
     /// Edit ▸ Label rows carry the colour Settings ▸ Labels gives the label now; other Edit rows

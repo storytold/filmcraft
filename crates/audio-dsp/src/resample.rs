@@ -48,6 +48,24 @@ impl StreamResampler {
         if n == 0 {
             return vec![Vec::new(); self.held.len().max(1)];
         }
+        // A pull needs room for both interpolation samples. Split long blocks at audio
+        // rates (up to 384 kHz → 1 kHz), retaining the single-pull cap for extreme ratios.
+        let stride = self.from.div_ceil(self.to) as usize;
+        let chunk = (MAX_RESAMPLE_SOURCE_SPAN - 2) / stride;
+        if stride > 384 || n <= chunk {
+            return self.process_chunk(out, n, &mut pull);
+        }
+        let mut dst = self.process_chunk(out, chunk, &mut pull);
+        for offset in (chunk..n).step_by(chunk) {
+            let more = self.process_chunk(out.saturating_add(offset as i64), chunk.min(n - offset), &mut pull);
+            for (channel, samples) in dst.iter_mut().zip(more) {
+                channel.extend(samples);
+            }
+        }
+        dst
+    }
+
+    fn process_chunk(&mut self, out: i64, n: usize, pull: &mut impl FnMut(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
         let (first, first_rem) = self.source_index(out);
         let (last, _) = self.source_index(out.saturating_add(n as i64 - 1));
         // interpolation reads source frames first - 1 ..= last
@@ -228,6 +246,23 @@ mod tests {
             let want = (2.0 * std::f64::consts::PI * 1000.0 * t).sin() as f32;
             assert!((x - want).abs() < 3e-3, "frame {o}: {x} vs {want}");
         }
+    }
+
+    #[test]
+    fn a_long_block_keeps_its_tail_and_bounds_each_source_pull() {
+        let mut r = StreamResampler::new(384_000, 8_000);
+        let mut next = -1;
+        let mut pull = |start, frames| {
+            assert_eq!(start, next);
+            assert!(frames <= MAX_RESAMPLE_SOURCE_SPAN);
+            next += frames as i64;
+            vec![vec![1.0; frames]]
+        };
+        let n = MAX_RESAMPLE_SOURCE_SPAN / 48 + 2;
+        let block = r.process(0, n, &mut pull);
+        assert_eq!(block[0].len(), n);
+        assert!(block[0].iter().all(|&x| x == 1.0));
+        assert_eq!(r.process(n as i64, 1, pull)[0], [1.0]);
     }
 
     #[test]
