@@ -1,23 +1,25 @@
-//! Home page, behind the header's house: starting a project, opening one from a file (Open Project…, as File ▸ Open
-//! Project… does), the demo or a recent project, and the community links. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the open
-//! project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes back
-//! into it, and the Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
+//! Home page, behind the header's house. A sidebar leads with New Project and Open Project… (as File ▸ Open Project…
+//! does), the community links at its foot; beside it the page greets, offers the demo as a card, and lists the recent
+//! projects. With no project open it is the launch screen; the Import tab (`panels::import_mode`) adds media to the
+//! open project. With one open, its card (the Demo project card, or its row in Recent Projects) says so: a click goes
+//! back into it, and the Close box in its top end corner (shown on hover or focus) or its context menu's Close closes
 //! it as File ▸ Close Project does. The Demo project card's trash can, beside it in that corner, hides the card for
 //! good; the demo stays in File ▸ New.
 
 mod demo_poster;
 mod recent;
 
-use craft::behavior::{IconId, keyed};
+use craft::behavior::{ColumnWidth, IconId, keyed};
 use craft::theme::variant::Tone;
 use craft::theme::{ControlSize, Variant};
 use craft::ui::buttons::{Button, IconButton};
+use craft::ui::contract::Sizing;
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, PadEdges, Politeness, Props as _, RowAlign, Show as _, ShowCollection as _,
-    ShowContainer as _, announce, lead_position,
+    ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce,
+    lead_position,
 };
 use craft::ui::display::{Picture, Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
@@ -44,43 +46,53 @@ const SOURCE_CARD_ASPECT: f32 = 16.0 / 9.0;
 /// A glyph card's glyph is this share of its picture's height, so it stands near the Demo project's poster in size.
 const SOURCE_GLYPH_SHARE: f32 = 0.7;
 
-/// The community footer: the ArtCraft wordmark, the Discord call to action and the other links on one centred line.
-/// Where the line does not fit at its links' gap it keeps one line at the tight gap rather than wrapping. Returns the
-/// link clicked.
-fn footer(ui: &mut egui::Ui, wordmark: &'static [u8], wide_id: egui::Id) -> Option<&'static str> {
-    let mut clicked = None;
-    // The line's width at the links' gap, from the last pass that drew it there.
-    let wide = ui.ctx().data(|d| d.get_temp::<f32>(wide_id));
-    let tight = wide.is_some_and(|w| ui.available_width() < w);
-    let gap = if tight { Gap::Tight } else { Gap::PageLink };
-    Stack::new().fill_width().pad(Pad::Roomy).pad_edges(PadEdges::Block).show(ui, |ui, _| {
-        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-            let line = Row::new().gap(gap).show(ui, |ui, _| {
+/// The sidebar: the page's width of this many controls, beside the page.
+const SIDEBAR_CONTROLS: f32 = 9.0;
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Controls(SIDEBAR_CONTROLS), ColumnWidth::fill(1.0)];
+
+/// The sidebar beside the page: New Project and Open Project… at its top, the community links at its foot. Returns
+/// the starting point pressed (its command), the link clicked and Open Project…'s id.
+fn sidebar(ui: &mut egui::Ui, wordmark: &'static [u8]) -> (Option<&'static str>, Option<&'static str>, Option<egui::Id>) {
+    let (mut start, mut link, mut open_id) = (None, None, None);
+    Stack::new()
+        .fill()
+        .pad(Pad::Roomy)
+        .gap(Gap::Tight)
+        .footer(|ui, _| {
+            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                 Picture::svg("ArtCraft", wordmark).show(ui);
                 Text::new(tl!("Community")).shade(Shade::Muted).show(ui);
                 for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
                     let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
                     let icon = ["chat", "globe", "globe", "code"][i];
-                    // The Discord call to action filled with the accent, the other links plain text with glyphs.
-                    let variant = if i == 0 { Variant::PRIMARY } else { Variant::GHOST };
                     let button = Button::new(text)
                         .icon(IconSpec::svg(IconId::new(icon)))
-                        .variant(variant)
+                        .variant(Variant::GHOST)
                         .size(ControlSize::Sm)
                         .tooltip(*url)
                         .automation_key(format!("home.link.{}", id.trim_start_matches("help.")));
                     if button.show(ui).clicked() {
-                        clicked = Some(*url);
+                        link = Some(*url);
                     }
                 }
             });
-            if !tight {
-                let width = line.rect.width();
-                ui.ctx().data_mut(|d| d.insert_temp(wide_id, width));
+        })
+        .show(ui, |ui, _| {
+            // The way into a new project leads, filled with the accent; opening one from a file comes under it.
+            let starts = [("file.newProject", tl!("New Project"), "new_file", Variant::PRIMARY), (OPEN, tl!("Open Project…"), "folder", Variant::SECONDARY)];
+            for (cmd, title, icon, variant) in starts {
+                let button =
+                    Button::new(title).icon(IconSpec::svg(IconId::new(icon))).variant(variant).sizing(Sizing::FillWidth).automation_key(format!("home.{cmd}"));
+                let shown = button.show(ui);
+                if cmd == OPEN {
+                    open_id = Some(shown.response.id);
+                }
+                if shown.clicked() {
+                    start = Some(cmd);
+                }
             }
         });
-    });
-    clicked
+    (start, link, open_id)
 }
 
 /// The card that starts the demo project.
@@ -271,9 +283,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let open_path = if open { app.session.path.clone() } else { None };
     let (mut close_action, mut hide_action) = (false, false);
     let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &app.session.services);
-    // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
-    // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
-    let mut cards = vec![("file.newProject", tl!("New Project"), "new_file"), (OPEN, tl!("Open Project…"), "folder")];
+    // New Project and Open Project… stand in the sidebar; the page offers the demo as a card. Importing files, Bars
+    // and Tone and the demo footage are for a project already open: they are on the Import tab, in File ▸ Import and
+    // File ▸ New, and dropping files on the window.
+    let mut cards = Vec::new();
     if !app.session.prefs.general.hide_demo_project {
         cards.push((DEMO, tl!("Demo project"), "sequence"));
     }
@@ -284,23 +297,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut card_action = None;
     let mut recent_action = None;
     let mut link_action = None;
-    // The community links stand in a footer under the page, centred and quieter than the cards: the page scrolls above
-    // them, they never cover it, and they come last in Tab order.
-    let wide_id = egui::Id::unique("filmcraft.home.footerWidth");
-    // The footer stands on the page's own surround, which the start page paints only behind itself.
+    // The sidebar stands on the page's own surround, which the start page paints only behind itself.
     let env = Env::of(ui);
     let look = SurroundLook::of(&env.tokens).shown(env.canvas_pattern);
-    paint_surround(ui.painter(), CheckerArea::Rect(ui.available_rect_before_wrap(), egui::CornerRadius::ZERO), &look);
-    Stack::new()
-        .fill()
-        .gap(Gap::None)
-        .footer(|ui, _| {
-            if let Some(url) = footer(ui, svg, wide_id) {
-                link_action = Some(url);
-            }
-        })
-        .footer_gap(Gap::None)
-        .show(ui, |ui, _| {
+    let whole = ui.available_rect_before_wrap();
+    paint_surround(ui.painter(), CheckerArea::Rect(whole, egui::CornerRadius::ZERO), &look);
+    Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
+        let side = ui.available_rect_before_wrap();
+        let (start, link, open_id) = sidebar(ui, svg);
+        card_action = card_action.or(start);
+        link_action = link_action.or(link);
+        // A rule down the sidebar's end edge sets it apart from the page.
+        let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
+        let line = egui::Stroke::new(sx.tokens.stroke.thin, sx.color(sx.tokens.color.line.divider).egui());
+        let x = side.left() + env.tokens.size.control.md * SIDEBAR_CONTROLS;
+        ui.painter().vline(x, whole.y_range(), line);
+        Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
             // Each section applies only the events in its own pass; a measuring pass does not replay input.
             let _ = StartScreen::new(Bind::given(RecentView::List), Bind::given(RecentSort::Opened), &[])
                 .layout(StartLayout::Greeting)
@@ -313,8 +325,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 .section(StartPlace::BeforeRecent, |ui, _| {
                     Stack::new().gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
                         Stack::new().gap(Gap::CardRow).fill_width().show(ui, |ui, _| {
-                            // Production's page title, larger than a section heading (q842), and the cards a card row's gap under it.
-                            Text::new(tl!("Home")).role(TypeRole::PageTitle).show(ui);
+                            // The page's title greets, larger than a section heading, and the cards a card row's gap under it.
+                            Text::new(tl!("Welcome to FilmCraft")).role(TypeRole::PageTitle).show(ui);
                             let source = keyed(&cards, |card| card.0);
                             // The start page scrolls; the grid takes its full height inside it.
                             // Production's source cards: flat, the glyph large in the accent at the top start, a glyph and a half of
@@ -366,8 +378,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 if corner_shows(ui, (row.rect, row.id), (list, at), &[HIDE_DEMO, CLOSE_DEMO]) {
                                     if hide_demo_box(ui, thumb, demo_open) {
                                         hide_action = true;
-                                        // The trash can goes with the card: the keyboard's place stays with the cards.
-                                        focus::request(&ctx, FocusTarget::Id(list));
+                                        // The trash can goes with the card, the page's last: the keyboard's place moves to
+                                        // Open Project…, before it in Tab order.
+                                        focus::request(&ctx, FocusTarget::Id(open_id.unwrap_or(list)));
                                     }
                                     if demo_open && close_box(ui, Corner::Picture(thumb, 0), tl!("Demo project"), CLOSE_DEMO) {
                                         close_action = true;
@@ -398,6 +411,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 })
                 .show(ui);
         });
+    });
     if close_action {
         close(app, &ctx);
     }

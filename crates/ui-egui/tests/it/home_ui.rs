@@ -137,8 +137,8 @@ fn home_starts_a_new_project_or_the_demo() {
     for id in ["home.file.import", "home.file.newBarsAndTone", "home.file.importDemoFootage"] {
         assert!(!cards.iter().any(|c| c == id), "{id} is not on the page: {cards:?}");
     }
-    // The New Project card is a card named by its visible title, which a keyboard reaches.
-    assert!(d.names("ListItem").iter().any(|n| n.starts_with("New Project")), "the card is named by its title");
+    // New Project leads the sidebar: a button named by its visible title, which a keyboard reaches.
+    assert!(d.names("Button").iter().any(|n| n.starts_with("New Project")), "the button is named by its title");
     // The demo card's picture is the demo's frame: it lands off the UI thread, and is named by the card's title.
     d.wait_until("the demo frame", |d| d.names("Image").iter().any(|n| n.starts_with("Demo project")));
     d.snapshot("cards");
@@ -176,7 +176,7 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     }
     let tops: Vec<f64> = (0..3).map(|i| d.expect_rect(&format!("home.recent.{i}"))[1]).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "the rows follow the list's order: {tops:?}");
-    // The community links stand in a footer under the list, never over it.
+    // The community links stand at the sidebar's foot, never over the list.
     let last = d.expect_rect("home.recent.2");
     let discord = d.expect_rect("home.link.discord");
     assert!(discord[1] >= last[1] + last[3], "the footer {discord:?} is under the last row {last:?}");
