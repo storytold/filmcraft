@@ -273,6 +273,19 @@ fn file_own_start(s: &Session, item: ItemId, info: &MediaInfo) -> Result<Option<
     Ok(opened.ok().and_then(|(src, _)| (count(src.info()) == count(info)).then_some(src.info().start_timecode)))
 }
 
+/// The watcher may not have seen a replacement yet. As in media_watch::due_reads,
+/// only trust a settled read of the same file with a known, matching stamp.
+fn imported_start_is_current(s: &Session, media: &filmcraft_project::MediaClip) -> bool {
+    let filmcraft_project::MediaRef::File { path } = &media.media else { return false };
+    let Some(read) = media.last_read.as_ref() else { return false };
+    let Some(stamp) = read.stamp.as_ref() else { return false };
+    if media.offline || read.identity.is_none() || s.pending_reads.awaits(path) {
+        return false;
+    }
+    let Ok(file) = s.media.follow(path) else { return false };
+    read.file == crate::doc_path::spelled_out(&file) && s.services.file_stamp(&file).ok().flatten().as_ref() == Some(stamp)
+}
+
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
@@ -300,10 +313,11 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     // hand needn't, and keeps what was kept meanwhile.
     let file_start = match (reset, frame) {
         (true, _) => file_own_start(s, item, &m.info)?,
-        // Only an older saved start might belong to a previous file. On the first edit the
-        // imported start below suffices, avoiding a full stream scan on the command thread.
-        (false, Some(_)) if project_item.is_some_and(|i| i.metadata.contains_key(FILE_TC)) => file_own_start(s, item, &m.info).unwrap_or_default(),
-        (false, _) => None,
+        // An unchanged file needs no stream scan on its first edit. A previously saved
+        // start can belong to a different file, even if the current stamp matches.
+        (false, Some(_)) if project_item.is_some_and(|i| !i.metadata.contains_key(FILE_TC)) && imported_start_is_current(s, m) => Some(m.info.start_timecode),
+        (false, Some(_)) => file_own_start(s, item, &m.info).unwrap_or_default(),
+        (false, None) => None,
     };
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
