@@ -313,6 +313,36 @@ fn a_razor_hands_a_dissolve_to_the_right_piece_only_where_it_can_stand_in() {
     assert_eq!(t.transitions[0].from, Some(left), "a remixed clip's right piece cannot play what the left one did");
     remove_orphan_transitions(t);
     assert!(t.transitions.is_empty());
+    let strobe = filmcraft_project::find_effect("strobe").unwrap().instance();
+    let (fx, track, left, _, _) = dissolve_razored_at_54(Fx::new(), |a| a.effects.push(strobe));
+    assert_eq!(fx.seq.track(track).unwrap().transitions[0].from, Some(left), "the right piece starts the strobe over");
+}
+
+#[test]
+fn a_razor_through_the_incoming_clip_does_not_move_its_dissolve() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    fx.seq.find_item_mut(b).unwrap().1.effects.push(filmcraft_project::find_effect("strobe").unwrap().instance());
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve.clone());
+    let mut next = fx.next + 1;
+    razor_items(&mut fx.seq, &[b], f(66), &mut Fx::ctx(&mut next));
+    let t = fx.seq.track_mut(track).unwrap();
+    remove_orphan_transitions(t);
+    assert_eq!(t.transitions.as_slice(), std::slice::from_ref(&dissolve), "the left piece still plays past its end");
+    let (_, _, hi) = transitions::bounds(t, &dissolve).unwrap();
+    assert_eq!(hi, f(66), "resizing cannot reach over a piece that starts the strobe over");
 }
 
 #[test]

@@ -1906,10 +1906,6 @@ fn speed_duration_refuses_a_speed_that_is_not_a_number() {
     assert_ne!(clip(&s, c), before, "a number speed no longer applies");
 }
 
-/// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a
-/// regular trim opening a gap, an insert on the cut. Ripple trims keep the cut, so the crossfade
-/// stays on it, and so does a razor through the outgoing clip: it opens no gap and the right piece
-/// takes over. `Session::edit` does this for every command.
 #[test]
 fn add_frame_hold_in_the_first_half_of_a_dissolve_does_not_freeze_the_picture_before_the_playhead() {
     let mut s = Session::default();
@@ -1933,6 +1929,10 @@ fn add_frame_hold_in_the_first_half_of_a_dissolve_does_not_freeze_the_picture_be
     assert!(q.video_tracks[0].transitions.is_empty(), "the outgoing side of the dissolve would play the held frame before the playhead");
 }
 
+/// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a
+/// regular trim opening a gap, an insert on the cut. Ripple trims keep the cut, so the crossfade
+/// stays on it, and so does a razor through the outgoing clip: it opens no gap and the right piece
+/// takes over. `Session::edit` does this for every command.
 #[test]
 fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let mut s = Session::default();

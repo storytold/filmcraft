@@ -12,7 +12,10 @@
 //! does not check handles when applying one, so here a transition may cover at most the clips it
 //! joins: from the outgoing clip's start to the incoming clip's end. Where a neighbour is a through
 //! edit of one of them (what Add Edit leaves behind, and continuing it in media time), the limit
-//! extends across it, so a razor through a clip does not shrink the room of its transition.
+//! extends across it, so a razor through a clip does not shrink the room of its transition. It does
+//! not extend where one piece cannot play what the other did: remixed audio, graphics or effects
+//! timed from the clip's start, or pieces muted differently. A transition that already reaches over
+//! such a cut of its incoming clip stays where it is.
 
 use filmcraft_project::{Sequence, Track, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;
@@ -56,16 +59,16 @@ impl Alignment {
     }
 }
 
-/// Where a transition may be: `(earliest start, cut, latest end)`. Through edits
-/// remain usable on either side. A fade to or from nothing stays on its clip edge.
-/// Returns `None` when a referenced clip is gone.
+/// Where a transition may be moved or resized to: `(earliest start, cut, latest end)`. Through
+/// edits whose pieces can stand in for each other remain usable on either side. A fade to or from
+/// nothing stays on its clip edge. Returns `None` when a referenced clip is gone.
 pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
     if let Some(span) = track.multicam_fade_span(tr) {
         let cut = if tr.to.is_some() { span.start } else { span.end() };
         return Some((span.start, cut, span.end()));
     }
     match (tr.from, tr.to) {
-        (Some(_), Some(_)) => crate::clips_span(track, tr),
+        (Some(_), Some(_)) => crate::clips_span(track, tr, crate::continuous),
         (None, Some(id)) => track.item(id).map(|t| (t.start, t.start, t.end())),
         (Some(id), None) => track.item(id).map(|f| (f.start, f.end(), f.end())),
         (None, None) => None,
