@@ -261,10 +261,14 @@ fn clips_span(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
     let mut left = track.items.iter().position(|it| it.id == from)?;
     let mut right = track.items.iter().position(|it| it.id == to)?;
     let cut = track.items[right].start;
-    while left > 0 && through::is_through_edit(&track.items[left - 1], &track.items[left]) {
+    // The mixer extends the endpoint's audio over the whole crossfade. Its mute
+    // must agree with every piece it plays over, even with identical media timing.
+    let muted = |it: &TrackItem| it.essential.as_ref().is_some_and(|sound| sound.mute);
+    let continuous = |a: &TrackItem, b: &TrackItem| muted(a) == muted(b) && through::is_through_edit(a, b);
+    while left > 0 && continuous(&track.items[left - 1], &track.items[left]) {
         left -= 1;
     }
-    while right + 1 < track.items.len() && through::is_through_edit(&track.items[right], &track.items[right + 1]) {
+    while right + 1 < track.items.len() && continuous(&track.items[right], &track.items[right + 1]) {
         right += 1;
     }
     let (lo, hi) = (track.items[left].start, track.items[right].end());

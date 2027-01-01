@@ -173,8 +173,17 @@ fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
         let t = fx.seq.track_mut(track).unwrap();
         assert_eq!(t.transitions, [expected]);
         assert_eq!(transitions::bounds(t, &t.transitions[0]), Some((f(0), f(10), f(20))));
+        let partner = if cut < 10 { 0 } else { 2 };
+        let mut sound = filmcraft_project::EssentialSound::new(filmcraft_project::AudioType::Ambience);
+        sound.mute = true;
+        t.items[partner].essential = Some(sound.clone());
+        let (lo, _, hi) = transitions::bounds(t, &t.transitions[0]).unwrap();
+        assert_eq!(if cut < 10 { lo } else { hi }, f(cut), "cannot play an unmuted handle over a muted piece");
+        sound.mute = false;
+        t.items[partner].essential = Some(sound);
+        assert_eq!(transitions::bounds(t, &t.transitions[0]), Some((f(0), f(10), f(20))));
         // A different shot beside the split cannot supply the old handles.
-        t.items[if cut < 10 { 0 } else { 2 }].item = ItemId(99);
+        t.items[partner].item = ItemId(99);
         let (lo, _, hi) = transitions::bounds(t, &t.transitions[0]).unwrap();
         assert_eq!(if cut < 10 { lo } else { hi }, f(cut));
     }
