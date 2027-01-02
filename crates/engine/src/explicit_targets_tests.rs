@@ -454,3 +454,94 @@ fn deletion_commands_fall_back_to_the_selection_only_when_no_target_is_named() {
     s.execute("timeline.delete", json!({"ripple": true})).unwrap();
     assert!(clip(&s, b.id).is_none(), "timeline.delete ripple falls back to the selection");
 }
+
+/// Paste Attributes refuses a named clip id the sequence does not hold, beside one it does, and changes nothing.
+/// A selection with the id of a clip that is gone still takes the paste.
+#[test]
+fn paste_attributes_refuses_an_unknown_clip_id() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id, v1(&s)[1].id);
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "tint"})).unwrap();
+    s.execute("timeline.select", json!({"clips": [a.0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    for p in [json!({"clips": [b.0, 999_999]}), json!({"clip": 999_999})] {
+        let (before, undo) = (s.project.clone(), s.history.undo.len());
+        let err = s.execute("edit.pasteAttributes", p.clone()).expect_err("unknown clip id").to_string();
+        assert!(err.contains("999999"), "{p}: {err}");
+        assert_eq!(*s.project, *before, "{p}");
+        assert_eq!(s.history.undo.len(), undo, "{p}");
+    }
+    let effects = clip(&s, b).unwrap().effects;
+    s.state.selection = vec![b, ClipId(999_999)];
+    s.execute("edit.pasteAttributes", json!({})).unwrap();
+    assert_ne!(clip(&s, b).unwrap().effects, effects);
+}
+
+/// A transition goes on the clips the caller names in `clips`, not on the selection or the playhead's cut, and a named
+/// id the sequence does not hold fails the call.
+#[test]
+fn transitions_take_the_named_clips() {
+    let mut s = demo();
+    // shot 3 has a free In edge
+    let (other, named) = (v1(&s)[0].id, v1(&s)[2].id);
+    let transitions = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.clone();
+    for (id, p) in
+        [("effects.apply", json!({"effect": "cross_dissolve"})), ("sequence.applyVideoTransition", json!({})), ("trim.applyDefaultTransition", json!({}))]
+    {
+        // a selection that would take the transition, so a list that is not read shows
+        s.execute("timeline.select", json!({"clips": [named.0]})).unwrap();
+        for bad in [json!({"clips": [999_999]}), json!({"clips": [named.0, 999_999]}), json!({"clips": []}), json!({"clips": [999_999], "clip": named.0})] {
+            let mut p = p.clone();
+            p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            let (before, undo) = (s.project.clone(), s.history.undo.len());
+            assert!(s.execute(id, p.clone()).is_err(), "{id} {p}");
+            assert_eq!(*s.project, *before, "{id} {p}");
+            assert_eq!(s.history.undo.len(), undo, "{id} {p}");
+        }
+        s.execute("timeline.select", json!({"clips": [other.0]})).unwrap();
+        let had = transitions(&s);
+        let mut p = p.clone();
+        p["clips"] = json!([named.0]);
+        s.execute(id, p).unwrap();
+        let new: Vec<_> = transitions(&s).into_iter().filter(|t| had.iter().all(|h| h.id != t.id)).collect();
+        assert!(!new.is_empty(), "{id}");
+        assert!(new.iter().all(|t| t.from == Some(named) || t.to == Some(named)), "{id}: {new:?}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    // Apply Default Transitions also works on selected edit points, which a list that names nothing must not reach
+    s.execute("trim.selectEditPoint", json!({"clip": named.0, "edge": "in"})).unwrap();
+    for bad in [json!({"clips": []}), json!({"clips": null}), json!({"clips": ["x"]})] {
+        let (before, undo) = (s.project.clone(), s.history.undo.len());
+        assert!(s.execute("trim.applyDefaultTransition", bad.clone()).is_err(), "{bad}");
+        assert_eq!(*s.project, *before, "{bad}");
+        assert_eq!(s.history.undo.len(), undo, "{bad}");
+    }
+    s.execute("trim.applyDefaultTransition", json!({})).unwrap();
+}
+
+/// Two named clips that touch share a cut, and `edge` still gives each of them that side, whichever is named first.
+#[test]
+fn an_edge_of_two_touching_clips_takes_both() {
+    for edge in ["in", "out"] {
+        for reversed in [false, true] {
+            let mut s = demo();
+            let sequence = s.state.active_sequence.unwrap();
+            // the demo's own transitions would keep some of the cuts
+            std::sync::Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().video_tracks[0].transitions.clear();
+            let (a, b) = (v1(&s)[1].clone(), v1(&s)[2].clone());
+            assert_eq!(a.end(), b.start, "the premise: the clips touch");
+            let mut clips = [a.id.0, b.id.0];
+            if reversed {
+                clips.reverse();
+            }
+            s.execute("sequence.applyVideoTransition", json!({"clips": clips, "edge": edge})).unwrap();
+            let added = &s.active_sequence().unwrap().video_tracks[0].transitions;
+            assert_eq!(added.len(), 2, "edge {edge}, reversed {reversed}");
+            for named in [a.id, b.id] {
+                // an In transition leads into its clip, an Out transition leads away from it
+                let own = added.iter().filter(|t| if edge == "in" { t.to == Some(named) } else { t.from == Some(named) });
+                assert_eq!(own.count(), 1, "edge {edge}, reversed {reversed}, clip {named:?}: {added:?}");
+            }
+        }
+    }
+}

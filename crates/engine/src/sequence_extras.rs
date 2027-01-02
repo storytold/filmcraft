@@ -126,41 +126,47 @@ fn has_caption_track(s: &Session) -> std::result::Result<(), String> {
 /// Premiere applies the default video / audio transition at each edge of the selected clips
 /// (centred on cuts between two clips, starting / ending at a clip's free edge). Edges that
 /// already have a transition keep it. With edit points selected (trim mode) and no clips, the
-/// transitions go at the edit points.
+/// transitions go at the edit points. Clips named in `p`'s `clips` must all be in the sequence,
+/// and the call then never goes on to the edit points.
 fn apply_default_transitions(s: &mut Session, p: &Value) -> Result<Value> {
-    let clips: Vec<ClipId> = match p.get("clips").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
-        None => s.state.selection.clone(),
+    let named = match p.get("clips") {
+        Some(_) => crate::commands::target_clips_p(s, p, "trim.applyDefaultTransition")?,
+        None => None,
     };
+    let clips = named.unwrap_or_else(|| s.state.selection.clone());
     if clips.is_empty() {
         return crate::trim::apply_default_transitions(s);
     }
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let edges = clip_edges(q, &clips);
+    let edges = clip_edges(q, &clips, None);
     apply_at_edges(s, edges, &Value::Null, "Apply Default Transitions")
 }
 
 /// Apply Video / Audio Transition (⌘D / ⇧⌘D) with clips or edit points of `kind` selected: the
 /// transition goes at the selected clips' edges (as Apply Default Transitions to Selection), or at
 /// the selected edit points, instead of at the playhead (#1124). `None` when nothing of `kind` is
-/// selected. `p`'s settings (`effect`, `frames`, `params`, `reverse`) apply to every edge. An edge
-/// on a locked track refuses the whole command before anything changes, so the unlocked part of
-/// the selection is not left half done with no sign of what was left out.
+/// selected. Clips named in `p`'s `clips` take the place of the selection, and the call then never
+/// goes on to the edit points or the playhead. `p`'s settings (`effect`, `frames`, `params`,
+/// `reverse`) apply to every edge. An edge on a locked track refuses the whole command before
+/// anything changes, so the unlocked part of the selection is not left half done with no sign of
+/// what was left out.
 pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Option<Value>> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let on_kind = |c: ClipId| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == kind);
-    let clips: Vec<ClipId> = s.state.selection.iter().copied().filter(|c| on_kind(*c)).collect();
-    let edges = if clips.is_empty() {
-        s.state.edit_points.iter().filter(|e| on_kind(e.clip)).map(|e| (kind, e.clip, if e.out { "out" } else { "in" })).collect()
-    } else {
-        clip_edges(q, &clips)
+    let named = match p.get("clips") {
+        Some(_) => crate::commands::target_clips_p(s, p, "transition")?,
+        None => None,
     };
+    let clips: Vec<ClipId> = named.as_ref().unwrap_or(&s.state.selection).iter().copied().filter(|c| on_kind(*c)).collect();
     // an explicit `edge` keeps only that side of each selected clip
-    let edges: Vec<_> = match p.get("edge").and_then(Value::as_str) {
-        Some(only) => edges.into_iter().filter(|e| e.2 == only).collect(),
-        None => edges,
+    let only = p.get("edge").and_then(Value::as_str);
+    let edges = if named.is_none() && clips.is_empty() {
+        let points = s.state.edit_points.iter().filter(|e| on_kind(e.clip)).map(|e| (kind, e.clip, if e.out { "out" } else { "in" }));
+        points.filter(|e| only.is_none_or(|only| e.2 == only)).collect()
+    } else {
+        clip_edges(q, &clips, only)
     };
-    if clips.is_empty() && edges.is_empty() {
+    if named.is_none() && clips.is_empty() && edges.is_empty() {
         return Ok(None);
     }
     if edges.iter().any(|e| q.find_item(e.1).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.locked)) {
@@ -170,15 +176,16 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
     apply_at_edges(s, edges, p, label).map(Some)
 }
 
-/// The In and Out edges of `clips`, one per cut; edges that already have a transition keep it.
-fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'static str)> {
+/// The In and Out edges of `clips` (or only the side `only`), one per cut; edges that already have a transition keep it.
+fn clip_edges(q: &Sequence, clips: &[ClipId], only: Option<&str>) -> Vec<(TrackKind, ClipId, &'static str)> {
     // (track, clip, edge) per distinct cut
     let mut edges: Vec<(TrackKind, ClipId, &'static str, Tick, TrackId)> = Vec::new();
     for c in clips {
         let Some((tid, it)) = q.find_item(*c) else { continue };
         let Some(tr) = q.track(tid) else { continue };
         for (edge, at) in [("in", it.start), ("out", it.end())] {
-            if edges.iter().any(|e| e.4 == tid && e.3 == at) {
+            // the side left out must not take the cut from the clip that touches it
+            if only.is_some_and(|only| only != edge) || edges.iter().any(|e| e.4 == tid && e.3 == at) {
                 continue;
             }
             // an existing transition at this cut stays
