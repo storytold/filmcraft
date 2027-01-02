@@ -18,6 +18,43 @@ impl FilmcraftApp {
         self.ui.mode = mode;
     }
 
+    /// Whether a voice-over take records with the transport running. Starting the transport over would capture the
+    /// take anew and lose what was said, and moving the playhead would place its end elsewhere.
+    pub(crate) fn take_running(&self) -> bool {
+        self.playback.playing && self.session.voiceover.capturing()
+    }
+
+    /// The clock is at `t` in the take this transport started, while that take captures. Once it ends, a take
+    /// started after it (automation can stop one and start another while playback runs on) gets no time here.
+    fn follow_take(&mut self, t: Tick) {
+        let vo = &self.session.voiceover;
+        self.playback.take_end = self.playback.take_end.filter(|&(take, _)| vo.capturing() && take == vo.take()).map(|(take, _)| (take, t));
+    }
+
+    /// What is said to whoever asks for another speed, range or place while [`Self::take_running`].
+    pub(crate) fn take_running_refusal() -> &'static str {
+        tl!("A voice-over is recording: stop the take first.")
+    }
+
+    /// The playhead of the sequence a running take records, while that sequence is the one shown.
+    pub(crate) fn take_playhead(&self) -> Option<(filmcraft_project::ItemId, Tick)> {
+        let rec = self.session.voiceover.rec.as_ref()?;
+        let shown = self.session.state.active_sequence?;
+        (self.take_running() && rec.seq == shown && rec.epoch == self.session.document_epoch).then(|| (shown, self.session.playhead()))
+    }
+
+    /// Put the playhead back where it was `before` the panels were drawn, when one of them moved it under a running
+    /// take. The take would otherwise punch out at the place clicked.
+    pub(crate) fn hold_take_playhead(&mut self, before: Option<(filmcraft_project::ItemId, Tick)>) {
+        if let (Some((sequence, at)), Some((shown, now))) = (before, self.take_playhead())
+            && sequence == shown
+            && at != now
+        {
+            self.session.set_playhead(at);
+            self.ui.status = Self::take_running_refusal().into();
+        }
+    }
+
     pub fn toggle_play(&mut self, speed: f64) {
         if self.playback.playing {
             self.stop();
@@ -27,6 +64,10 @@ impl FilmcraftApp {
     }
 
     pub fn play(&mut self, speed: f64) {
+        if self.take_running() {
+            self.ui.status = Self::take_running_refusal().into();
+            return;
+        }
         // a live switching pass held open at the last stop ends before the next play records
         panels::multicam::end_held_pass(self);
         self.stop_source();
@@ -51,6 +92,8 @@ impl FilmcraftApp {
         self.playback.playing = true;
         self.playback.speed = speed;
         self.playback.anchor_tick = self.session.playhead();
+        // a take captures from here; until the clock runs, this is where it has got to
+        self.playback.take_end = self.session.voiceover.capturing().then(|| (self.session.voiceover.take(), self.playback.anchor_tick));
         self.playback.anchor_time = -1.0; // set when the preroll ends
         self.playback.smooth_playhead = None;
         self.playback.preroll = Some(-1.0);
@@ -80,6 +123,7 @@ impl FilmcraftApp {
             panels::multicam::on_play(self);
             // voice-over: the capture starts with the audio clock
             panels::voiceover::on_play(self);
+            self.follow_take(self.playback.anchor_tick);
         }
     }
 
@@ -135,6 +179,7 @@ impl FilmcraftApp {
         self.playback.stop_at = None;
         self.playback.rest_at = None;
         self.playback.preroll = None;
+        self.playback.take_end = None;
         self.playback.meter.finish();
         self.frames.stop_prefetch();
         if let Some(a) = self.audio.as_mut() {
@@ -373,10 +418,12 @@ impl FilmcraftApp {
             _ => now - self.playback.anchor_time,
         };
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
+        self.follow_take(t);
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;
-        let looping = self.playback.looping && !exporting;
+        // not while a voice-over take records: starting over at the loop's end would drop what was recorded
+        let looping = self.playback.looping && !exporting && !self.session.voiceover.capturing();
         let (lo, hi) = if exporting {
             panels::export_mode::preview_bounds(self)
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
@@ -707,3 +754,6 @@ mod smooth_playhead_tests {
         assert!(app.playback.audio_clock);
     }
 }
+
+#[cfg(test)]
+mod voiceover_take_tests;

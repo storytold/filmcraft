@@ -308,3 +308,53 @@ fn the_input_meter_follows_the_input_while_recording() {
     assert!(s.previews.live.take_input_meter().is_empty(), "stopped: the meter stays idle");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A take ends at its sequence's playhead, which a closed one no longer drives: closing the last one lost it.
+#[test]
+fn the_recording_sequence_stays_open_until_the_take_ends() {
+    let dir = tmp("close");
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(0.0), "preroll": 0})).unwrap();
+    assert!(s.execute("sequence.close", json!({})).is_err());
+    // a take that is stopped and waits for its track has nothing left to capture, and holds nothing open
+    let track = s.voiceover.rec.as_ref().unwrap().track.0;
+    s.execute("timeline.setTrack", json!({"track": track, "locked": true})).unwrap();
+    assert!(s.execute("audio.voiceover.stop", json!({"time": sec(2.0), "dir": dir})).is_err());
+    let sequence = s.state.active_sequence.unwrap();
+    s.execute("sequence.close", json!({})).unwrap();
+    s.execute("sequence.open", json!({"item": sequence.0})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": track, "locked": false})).unwrap();
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(2.0), "dir": dir})).unwrap();
+    assert_eq!(v["placed"], true);
+    assert_eq!(track_clips(&s, ti).len(), 1);
+    s.execute("sequence.close", json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Close Other Timeline Panels closes the recording sequence too when another one is kept.
+#[test]
+fn closing_the_other_sequences_keeps_the_recording_one_open() {
+    let (mut s, rt, _) = demo();
+    let recorded_in = s.state.active_sequence.unwrap();
+    s.execute("file.newSequence", json!({})).unwrap();
+    let other = s.state.active_sequence.unwrap();
+    assert_ne!(other, recorded_in);
+    s.execute("sequence.open", json!({"item": recorded_in.0})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(0.0)})).unwrap();
+    assert!(s.execute("sequence.closeOthers", json!({"item": other.0})).is_err());
+    assert!(s.state.open_sequences.contains(&recorded_in));
+    // keeping the recording one is fine
+    s.execute("sequence.closeOthers", json!({"item": recorded_in.0})).unwrap();
+}
+
+/// A take left over from a project that was replaced cannot be placed, so it holds no sequence of the new one open.
+#[test]
+fn a_take_of_another_project_does_not_hold_a_sequence_open() {
+    let (mut s, rt, _) = demo();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(0.0)})).unwrap();
+    let recorded_in = s.voiceover.rec.as_ref().map(|r| r.seq);
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    assert!(s.voiceover.recording(), "premise: the take is still there");
+    assert_eq!(s.state.active_sequence, recorded_in, "premise: the new project has a sequence with the same id");
+    s.execute("sequence.close", json!({})).unwrap();
+}

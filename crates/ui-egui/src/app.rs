@@ -493,6 +493,8 @@ impl FilmcraftApp {
         let tag = i18n::bcp47(i18n::lang());
         frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
+        // Read before the native menu's clicks run below, so what they move is held too.
+        let take_playhead = self.take_playhead();
         if ctx.current_pass_index() == 0 {
             // Whether this frame's input carries a control client's injected input (or the window takes control input
             // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
@@ -512,10 +514,33 @@ impl FilmcraftApp {
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
+        // Panels and menus move the playhead themselves (a marker row, say): not under a running take.
+        // Before the next logic pass, whose punch-out check reads the playhead.
+        self.hold_take_playhead(take_playhead);
+        if let Err(payload) = drawn {
             // the hook's record of a panic, else the payload of an unwind that did not panic (`injected_fault`)
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
+            // a voice-over take is placed now: with the transport off, the next play would capture it anew
+            // at the clock's time: another sequence may have been opened, and its playhead would cut the take.
+            // A take this transport did not start has no time of its own: it keeps recording until it is stopped (a Play starts its capture over).
+            if let Some((take, end)) = self.playback.take_end
+                && self.session.voiceover.capturing()
+                && take == self.session.voiceover.take()
+            {
+                // the mixer pass of the recorded sequence ends with the take, not at the shown sequence's playhead
+                if self.session.voiceover.rec.as_ref().is_some_and(|rec| self.session.mixrec.seq == Some(rec.seq))
+                    && let Err(e) = self.session.execute("mixer.recordStop", serde_json::json!({"time": end.0}))
+                {
+                    self.ui.status = e.to_string();
+                }
+                panels::voiceover::finish_at(self, end);
+                if self.session.voiceover.capturing() {
+                    self.playback.held_take = Some((take, end));
+                }
+                self.stop();
+            }
             self.playback.playing = false;
         }
         // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.

@@ -311,6 +311,48 @@ pub fn invoke_with_paste(
     route(app, ctx, id, params, pasted)
 }
 
+/// Whether the command would start a running voice-over take's capture over, or move the playhead under it: another
+/// speed, a marked range, a seek, or the host's own restart of the capture. Play/Stop, Stop, Play Around and the frame
+/// and edit steps end the take first, and are left alone, as are the Source monitor's transport and marks.
+fn breaks_a_take(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
+    // Only these have a Source monitor form; every other seek moves the sequence's playhead whatever has focus. They
+    // are exempt as they are routed: a marker command goes by its `target` before the focused monitor, `playback.*`
+    // by the monitor alone.
+    let source = if filmcraft_engine::source_monitor::source_command(id) {
+        params.get("target").and_then(Value::as_str).map_or_else(|| targets_source(app, params), |target| target == "source")
+    } else {
+        id.starts_with("playback.") && targets_source(app, params)
+    };
+    if source {
+        return false;
+    }
+    matches!(
+        id,
+        "playback.forward"
+            | "playback.reverse"
+            | "playback.slowForward"
+            | "playback.slowReverse"
+            | "playback.inToOut"
+            | "playback.toOut"
+            | "playback.inToOutPreroll"
+            | "playhead.set"
+            | "playhead.start"
+            | "playhead.end"
+            | "playhead.selectedClipStart"
+            | "playhead.selectedClipEnd"
+            | "markers.goNext"
+            | "markers.goPrev"
+            | "captions.goTo"
+            | "captions.next"
+            | "captions.previous"
+            | "graphics.selectNextGraphic"
+            | "graphics.selectPreviousGraphic"
+            | "sequence.reverseMatchFrame"
+            | "audio.voiceover.sync"
+    ) || id.starts_with("markers.goTo")
+        || id.starts_with("sequence.goTo")
+}
+
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
 /// Copy. Select All and Paste have their own routes.
 fn text_field_chord(id: &str) -> Option<craft::keymap::Chord> {
@@ -756,6 +798,9 @@ fn route_command(
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     app.ui.project_panel.sync_project(&app.session.project_instance);
+    if app.take_running() && breaks_a_take(app, id, &params) {
+        return Err(FilmcraftApp::take_running_refusal().into());
+    }
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
