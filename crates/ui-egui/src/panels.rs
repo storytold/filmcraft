@@ -11,6 +11,7 @@ pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
 pub(crate) mod command_forms;
+mod curve_editor;
 pub mod dialogs;
 pub mod effect_controls;
 pub mod effects;
