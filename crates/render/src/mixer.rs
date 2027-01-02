@@ -60,7 +60,7 @@ use crate::audio_fx::{Mapping, mapping};
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
 /// Effect parameters update on this absolute sample grid.
 pub const PARAM_BLOCK: i64 = 64;
-/// Longest pre-roll for a fresh graph (seconds).
+/// Normal pre-roll limit for a fresh graph (seconds).
 const MAX_PREROLL_S: f64 = 3.0;
 
 /// Most latency (seconds) the inserts of one graph may add up to, and most samples its route
@@ -510,8 +510,18 @@ impl<'a> Plan<'a> {
 
     /// Longest pre-roll the inserts need for a fresh graph (samples).
     fn preroll(&self, t: Tick, sr: u32) -> usize {
-        let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| (i.map.preroll)(&i.effect, t)).fold(0.0, f64::max);
-        (s.min(MAX_PREROLL_S) * sr as f64).ceil() as usize
+        let s = self
+            .strips
+            .iter()
+            .flat_map(|s| s.pre.iter().chain(&s.post))
+            .map(|i| {
+                let tail = (i.map.preroll)(&i.effect, t);
+                // DeHummer already bounds its decay estimate at ten seconds. Truncating
+                // that history to three seconds leaves audible hum after a deep cut.
+                if i.effect.effect == "dehummer" { tail } else { tail.min(MAX_PREROLL_S) }
+            })
+            .fold(0.0, f64::max);
+        (s * sr as f64).ceil() as usize
     }
 }
 

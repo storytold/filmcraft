@@ -42,14 +42,14 @@ fn tone_db(e: &mut dyn AudioEffect, freq: f64, amp: f32) -> f64 {
 fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
     Some(match id {
         "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter" | "mute"
-        | "mastering" | "fft_filter" | "guitar_suite" => vec![],
+        | "mastering" | "fft_filter" | "distortion" | "guitar_suite" => vec![],
         // its notches start on (#6500)
         "notch_filter" => vec![("n1_on", 0.0), ("n2_on", 0.0), ("n3_on", 0.0), ("n4_on", 0.0), ("n5_on", 0.0), ("n6_on", 0.0)],
         "parametric_eq_full" => vec![],
         "dynamics_rack" => vec![],
         "multiband_compressor" => return None, // all-pass, not identity: see its own test
         "tube_compressor" => return None,      // saturation stage: near-identity at low level, tested separately
-        "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "binauralizer" | "convolution_reverb" => {
+        "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "binauralizer" | "convolution_reverb" => {
             vec![("mix", 0.0)]
         }
         "analog_delay" => vec![("wet", 0.0), ("dry", 100.0)],
@@ -493,6 +493,20 @@ fn convolution_reverb_impulses() {
 }
 
 #[test]
+fn convolution_reverb_starts_fully_wet() {
+    // A new instance is wet only (#6466): it renders what Mix 100 % renders, so no dry share of
+    // the input is mixed in.
+    let n = (SR * 1.0) as usize;
+    let mut imp = vec![0.0f32; n];
+    imp[100] = 0.5;
+    let mut fresh = fx("convolution_reverb", &[]);
+    let mut wet = fx("convolution_reverb", &[("mix", 100.0)]);
+    let (a, _) = run(fresh.as_mut(), &imp, &imp);
+    let (b, _) = run(wet.as_mut(), &imp, &imp);
+    assert!(a == b, "default instance is not fully wet");
+}
+
+#[test]
 fn guitar_suite_starts_with_every_module_off() {
     // A new instance has Compressor 0 %, Distortion 0 % and Amplifier None (#6467): it renders
     // exactly what those settings render, whatever the level of the input.
@@ -581,12 +595,12 @@ fn channel_and_stereo_tools() {
 fn distortion_harmonics() {
     let n = SR as usize;
     let x = sine(500.0, 0.5, SR as f64, n, 0.0);
-    let mut sym = fx("distortion", &[("drive", 24.0), ("curve", 1.0)]);
+    let mut sym = fx("distortion", &[("drive", 24.0), ("curve", 1.0), ("mix", 100.0)]);
     let (y, _) = run(sym.as_mut(), &x, &x);
     let h = |s: &[f32], k: f64| tone_amplitude(&s[n / 2..], 500.0 * k, SR as f64);
     assert!(h(&y, 3.0) > 0.1 * h(&y, 1.0), "hard clip makes odd harmonics");
     assert!(h(&y, 2.0) < 1e-3 * h(&y, 1.0), "symmetric: no even harmonics");
-    let mut asym = fx("distortion", &[("drive", 24.0), ("symmetry", 60.0)]);
+    let mut asym = fx("distortion", &[("drive", 24.0), ("symmetry", 60.0), ("mix", 100.0)]);
     let (y, _) = run(asym.as_mut(), &x, &x);
     assert!(h(&y, 2.0) > 0.02 * h(&y, 1.0), "asymmetric: even harmonics");
     // GuitarSuite with everything off is near-transparent at low level.

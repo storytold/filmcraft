@@ -892,8 +892,8 @@ fn maintain_audio_pitch_keeps_a_faster_or_slower_clip_at_its_pitch() {
     assert!((pitch_hz(&mix) - 1000.0).abs() < 10.0, "{}", pitch_hz(&mix));
 }
 
-/// A read whose source span is longer than one stretch can take (a very fast clip read in one long
-/// request) is left to varispeed: `stretch::read` declines it without reading the source.
+/// A read still falls back to varispeed if even the smallest stretch block
+/// would exceed the source span limit.
 #[test]
 fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
     let (p, outer, _) = tone_at_speed(100.0, false, true);
@@ -904,10 +904,12 @@ fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
         reads.set(reads.get() + 1);
         Some(AudioBuffer::silence(48_000, 2, n))
     };
-    // 200 000 output samples at 100× read 20 million source samples, more than 2^24
-    assert!(crate::stretch::read(&item, &src, 0, 200_000, 48_000, 2).is_none());
+    // Even the minimum 4096-sample block spans more than 2^24 source samples here.
+    item.speed = 8000.0;
+    assert!(crate::stretch::read(&item, &src, 0, 4096, 48_000, 2).is_none());
     assert_eq!(reads.get(), 0, "the source is not read");
-    // a short read of the same clip is stretched
+    // The same clip at a lower speed can be stretched.
+    item.speed = 100.0;
     assert!(crate::stretch::read(&item, &src, 0, 4_800, 48_000, 2).is_some());
 }
 
@@ -1057,4 +1059,53 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     let mut both = stretched_clip(0x1684_0502, 1.5, false);
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
+}
+
+/// A nest (speed 1) with a deep, slow-ringing DeHummer around a clip that plays at 100x with
+/// Maintain Audio Pitch: the effect's warm-up asks the nest for seconds of history, which the inner
+/// clip must stretch (pitch kept), not resample.
+#[test]
+fn a_deep_dehummer_on_a_nest_of_a_fast_clip_keeps_the_pitch() {
+    use filmcraft_project::ParamValue::{Choice, Float};
+    let crossings = |m: &AudioBuffer| m.channels[0].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+    let (mut p, outer, map, _) = nested_tone(48_000);
+    let inner = p.sequence(outer).unwrap().audio_tracks[0].items[0].item;
+    {
+        let clip = &mut p.sequence_mut(inner).unwrap().audio_tracks[0].items[0];
+        clip.speed = 100.0;
+        clip.maintain_pitch = true;
+    }
+    let start = 9 * 48_000;
+    let plain = crossings(&mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None));
+    let mut inst = filmcraft_project::find_effect("dehummer").unwrap().instance();
+    inst.param_mut("freq").unwrap().value = Choice(0);
+    inst.param_mut("q").unwrap().value = Float(100.0);
+    inst.param_mut("harmonics").unwrap().value = Float(1.0);
+    inst.param_mut("gain").unwrap().value = Float(-80.0);
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items[0].effects.push(inst);
+    let got = crossings(&mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None));
+    assert!((45..=55).contains(&plain), "the 500 Hz tone stays 500 Hz: {plain} crossings in 100 ms");
+    assert!(got.abs_diff(plain) <= 3, "{got} positive zero crossings with the DeHummer vs {plain} without");
+}
+
+#[test]
+fn a_fresh_track_dehummer_keeps_the_continuous_cut() {
+    fn hum(i: i64, _: usize) -> f32 {
+        (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / SR as f64).sin()) as f32
+    }
+    let mut rig = Rig::new(&[hum]);
+    let mut effect = filmcraft_project::find_effect("dehummer").unwrap().instance();
+    effect.param_mut("freq").unwrap().value = ParamValue::Choice(0);
+    for (name, value) in [("q", 100.0), ("gain", -60.0), ("harmonics", 8.0)] {
+        effect.param_mut(name).unwrap().value = ParamValue::Float(value);
+    }
+    rig.track(0).effects.push(effect);
+    let at = 9 * SR;
+    let count = SR as usize / 10;
+    let full = rig.mix(0, at as usize + count);
+    let fresh = rig.mix(at, count);
+    let energy = |slice: &[f32]| slice.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
+    let baseline = energy(&full[0][at as usize..]);
+    let ratio = energy(&fresh[0]) / baseline;
+    assert!((0.5..2.0).contains(&ratio), "residual power ratio {ratio}");
 }
