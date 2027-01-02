@@ -25,7 +25,11 @@ impl Driver {
 
     /// Right-click `clip` at its In edge, where the cut with its left neighbour is.
     fn right_click_in_edge(&mut self, clip: ClipId) {
-        let at = self.ok("ui.timeline.locate", json!({"clip": clip.0, "edge": "in"}));
+        self.right_click_edge(clip, "in");
+    }
+
+    fn right_click_edge(&mut self, clip: ClipId, edge: &str) {
+        let at = self.ok("ui.timeline.locate", json!({"clip": clip.0, "edge": edge}));
         self.ok("ui.click", json!({"x": at["x"], "y": at["y"], "button": "right"}));
         self.frames(3);
     }
@@ -75,4 +79,32 @@ fn right_clicking_a_cut_opens_the_edit_point_menu() {
     let before = d.seq().video_tracks[0].transitions.len();
     d.click("timeline.editPointMenu.applyDefaultTransitions");
     assert_eq!(d.seq().video_tracks[0].transitions.len(), before + 1, "a transition was added");
+}
+
+/// The edge of a clip with nothing beside it opens the menu too: the rows of the missing side show disabled. They once
+/// shared an id, which stopped the app in a debug build.
+#[test]
+fn right_clicking_an_edge_with_no_neighbour_opens_the_edit_point_menu() {
+    for edge in ["in", "out"] {
+        let mut d = Driver::new();
+        let (a, b) = d.cut_on_v1();
+        let (gone, clip) = if edge == "in" { (a, b) } else { (b, a) };
+        d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [gone.0]}}));
+        d.ok("engine.execute", json!({"command": "edit.clear", "params": {}}));
+        d.frames(3);
+        d.right_click_edge(clip, edge);
+        let (live, missing) =
+            if edge == "in" { (["rippleIn", "trimIn"], ["rippleOut", "trimOut"]) } else { (["rippleOut", "trimOut"], ["rippleIn", "trimIn"]) };
+        for (ids, enabled) in [(&live[..], true), (&missing[..], false), (&["roll"][..], false)] {
+            for id in ids {
+                let id = format!("timeline.editPointMenu.{id}");
+                let row = d.ok("ui.elements", json!({"prefix": id}));
+                assert_eq!(row[0]["enabled"], json!(enabled), "{edge}: {id}: {row}");
+            }
+        }
+
+        d.click(&format!("timeline.editPointMenu.{}", live[0]));
+        let ep = d.harness.state_mut().session.state.edit_points[0];
+        assert_eq!((ep.clip, ep.out, serde_json::to_value(ep.kind).unwrap()), (clip, edge == "out", json!("ripple")));
+    }
 }
