@@ -1,13 +1,15 @@
 //! The time strip and the waveform under a monitor.
 
+use craft::theme::TypeRole;
 use craft::timeline::{
     FollowMode, TimeView,
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
 };
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
-use craft::ui::layout_components::Stack;
+use craft::ui::contract::{Bind, Gap, Props as _, RowAlign, Show as _, ShowContainer as _};
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
+use craft_ui::display::{Shade, Text};
 use filmcraft_engine::{
     clip_ops::source_view,
     source_monitor::{RangeEdge, adjust_range},
@@ -188,15 +190,21 @@ fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
 pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
     let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
     let peaks = item.and_then(|item| super::timeline::request_peaks(app, ui.ctx(), item, 0));
-    let data = match peaks.as_deref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
+    let bucket = 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64;
+    // Where the peaks of a waveform that is still being made end.
+    let mut unread = None;
+    let data = match peaks.as_ref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
         None => {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             WaveData::Pending
         }
-        Some(pairs) if pairs.is_empty() => WaveData::Silent,
+        Some((pairs, true)) if pairs.is_empty() => WaveData::Silent,
         // The peaks are of the whole media from its start: a restricted subclip's strip starts at the subclip's start,
         // in the media's time, so its buckets still start at zero.
-        Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, Tick::ZERO),
+        Some((pairs, whole)) => {
+            unread = (!whole).then(|| Tick::from_seconds_f64(pairs.len() as f64 * bucket));
+            WaveData::buckets(pairs, bucket, Tick::ZERO)
+        }
     };
     let (mut view, _) = time_view(app, ui, which, ctx, ui.available_width().max(1.0));
     let mut playhead = ctx.time;
@@ -220,6 +228,9 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
         wave.show(ui)
     });
     if let Some(output) = output.inner {
+        if let Some(unread) = unread {
+            still_being_made(ui, output.response.rect, view.x_of(unread, output.response.rect.left()));
+        }
         if output.response.drag_started() && which == Which::Source {
             app.stop_source();
         }
@@ -227,6 +238,22 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             seek(app, which, ctx.rate.snap(playhead));
         }
     }
+}
+
+/// Says that the waveform in `strip` is still being made, over its part from `from` on: that part is not read yet, and
+/// would otherwise look like silence. The words stand above the centre line.
+fn still_being_made(ui: &mut egui::Ui, strip: egui::Rect, from: f32) {
+    if from >= strip.right() {
+        return;
+    }
+    // at least half the strip wide, so the words still fit when little is left to read
+    let left = from.max(strip.left()).min(strip.center().x);
+    let over = egui::Rect::from_min_max(egui::pos2(left, strip.top()), egui::pos2(strip.right(), strip.center().y));
+    Stack::new().fill().show_at(ui, over, |ui, _| {
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Text::new(tl!("Generating waveform…")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        });
+    });
 }
 
 fn time_view(app: &FilmcraftApp, ui: &egui::Ui, which: Which, ctx: &StripCtx, width: f32) -> (TimeView, bool) {
