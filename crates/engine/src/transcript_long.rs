@@ -23,8 +23,6 @@ pub(crate) const CUT_SEARCH_SECONDS: u64 = 60;
 const ASK_FROM_SECONDS: u64 = 20 * 60;
 /// Recordings this long are transcribed in parts unless the memory is known to be ample.
 const LONG_SECONDS: u64 = 60 * 60;
-/// Share of the available memory one pass may plan to use.
-const MEMORY_SHARE: f64 = 0.6;
 /// Resume folders older than this are removed.
 const KEEP_DAYS: u64 = 7;
 
@@ -98,23 +96,35 @@ pub fn need_bytes(samples: u64, model: &str) -> u64 {
 }
 
 /// The recommendation for a recording of `samples` (speech rate), checked in this order:
-/// 1. `short`: under 20 minutes → one pass, without asking;
-/// 2. `resume`: an unfinished run left parts → in parts (it continues);
-/// 3. `memory`: the one-pass estimate is over 60 % of the available memory → in parts;
-/// 4. `fits`: it fits that share and is under an hour → one pass;
+/// 1. `resume`: an unfinished run left parts → in parts (it continues);
+/// 2. `short`: under 20 minutes → one pass, without asking;
+/// 3. `memory`: the one-pass estimate exceeds current available memory → in parts;
+/// 4. `fits`: it fits current available memory and is under an hour → one pass;
 /// 5. `long`: otherwise (an hour or more, or the memory is unknown) → in parts.
 pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: Option<u64>, requested_part_seconds: u64) -> Plan {
+    plan_with_model_loaded(samples, model, available, resumed_samples, requested_part_seconds, false)
+}
+
+/// Plan when the recogniser is already resident, so the estimate does not charge its model twice.
+pub(crate) fn plan_with_model_loaded(
+    samples: u64,
+    model: &str,
+    available: Option<u64>,
+    resumed_samples: Option<u64>,
+    requested_part_seconds: u64,
+    model_loaded: bool,
+) -> Plan {
     let duration_seconds = samples as f64 / RATE as f64;
-    let need = need_bytes(samples, model);
+    let need = estimated_need(samples, model, model_loaded);
     let resume = resumed_samples.filter(|&d| d > 0 && d <= samples).map(|d| (d as f64 / RATE as f64, duration_seconds));
     let seconds = samples / RATE;
-    let part_seconds = part_seconds(samples, model, available, requested_part_seconds);
+    let part_seconds = part_seconds_with_model_loaded(samples, model, available, requested_part_seconds, model_loaded);
     let parts = samples.div_ceil(part_seconds.saturating_mul(RATE).max(1));
-    let (recommended, reason) = if seconds < ASK_FROM_SECONDS {
-        (Mode::Whole, "short")
-    } else if resume.is_some() {
+    let (recommended, reason) = if resume.is_some() {
         (Mode::Segmented, "resume")
-    } else if available.is_some_and(|a| need as f64 > a as f64 * MEMORY_SHARE) {
+    } else if seconds < ASK_FROM_SECONDS {
+        (Mode::Whole, "short")
+    } else if available.is_some_and(|a| need > a) {
         (Mode::Segmented, "memory")
     } else if available.is_some() && seconds < LONG_SECONDS {
         (Mode::Whole, "fits")
@@ -134,37 +144,38 @@ pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: 
     }
 }
 
-/// Largest automatic part whose estimate fits 60% of known available memory, with a 10-minute
-/// minimum. Unknown memory and explicit `600` use ten minutes; no part exceeds the recording.
+fn estimated_need(samples: u64, model: &str, model_loaded: bool) -> u64 {
+    let need = need_bytes(samples, model);
+    if model_loaded { need.saturating_sub(model_bytes(model)) } else { need }
+}
+
+/// Largest automatic part whose estimate fits currently available memory. A requested duration
+/// is a maximum; when memory is unknown, automatic mode falls back to ten minutes.
 pub fn part_seconds(samples: u64, model: &str, available: Option<u64>, requested: u64) -> u64 {
+    part_seconds_with_model_loaded(samples, model, available, requested, false)
+}
+
+fn part_seconds_with_model_loaded(samples: u64, model: &str, available: Option<u64>, requested: u64, model_loaded: bool) -> u64 {
     let duration = (samples / RATE).max(1);
     let rounded_duration = samples.div_ceil(RATE).max(1);
-    if requested == PART_SECONDS {
-        return rounded_duration.min(PART_SECONDS);
-    }
-    // A recording shorter than the ten-minute minimum must be read as one complete part,
-    // including its final fractional second.
-    if samples <= PART_SECONDS.saturating_mul(RATE) {
-        return rounded_duration;
-    }
-    let Some(available) = available else { return PART_SECONDS };
-    let budget = available.saturating_mul(3) / 5;
+    let max_seconds = if requested == 0 { rounded_duration } else { rounded_duration.min(requested.max(1)) };
+    let Some(available) = available else { return if requested == 0 { PART_SECONDS.min(rounded_duration) } else { max_seconds } };
     let mut low = 0u64;
-    let mut high = duration;
+    let mut high = max_seconds;
     while low < high {
         let mid = low + (high - low).div_ceil(2);
-        if need_bytes(mid.saturating_mul(RATE), model) <= budget {
+        if estimated_need(mid.saturating_mul(RATE), model, model_loaded) <= available {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    if low == duration {
+    if rounded_duration <= max_seconds && estimated_need(samples, model, model_loaded) <= available {
         // `partSeconds` is whole seconds. Round up the final sub-second so the reader does not
         // make a second, nearly empty part at the end of a clip.
         return rounded_duration;
     }
-    low.max(PART_SECONDS).min(duration).max(1)
+    low.max(1).min(max_seconds).min(duration)
 }
 
 /// Where a part ends: the quietest 100 ms of `audio` (one part's samples) within its last
@@ -241,6 +252,8 @@ struct Manifest {
     total_samples: u64,
     language: String,
     parts: Vec<PartRecord>,
+    /// Identifies the execution that most recently published this checkpoint instance.
+    instance_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,6 +264,19 @@ struct PartRecord {
     file: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CheckpointGeneration {
+    instance_id: Option<String>,
+    part_count: usize,
+    next_start: u64,
+}
+
+impl From<&Manifest> for CheckpointGeneration {
+    fn from(manifest: &Manifest) -> Self {
+        Self { instance_id: manifest.instance_id.clone(), part_count: manifest.parts.len(), next_start: manifest.parts.last().map_or(0, |part| part.end) }
+    }
+}
+
 /// The saved parts of one unfinished run: `<data dir>/transcribe-resume/<key>/` with a
 /// `manifest.json` and one `part-NNNN.json` transcript per finished part (word times already
 /// shifted to the recording). Every failure here only loses the ability to continue, never the
@@ -258,6 +284,15 @@ struct PartRecord {
 #[derive(Clone)]
 pub(crate) struct Store {
     dir: PathBuf,
+    instance_id: String,
+    observed_generation: Option<CheckpointGeneration>,
+}
+
+pub(crate) fn new_instance_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
+    format!("{}-{time}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// What a store holds: the parts merged so far, where the next part starts, the language the run
@@ -275,11 +310,14 @@ thread_local! {
     pub(crate) static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
 fn root() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(r) = TEST_ROOT.with(|r| r.borrow().clone()) {
-        return Some(r);
-    }
+    // Engine tests must never fall back to a real user's resume directory.
+    TEST_ROOT.with(|r| r.borrow().clone())
+}
+
+#[cfg(not(test))]
+fn root() -> Option<PathBuf> {
     crate::autosave::default_data_dir().map(|d| d.join("transcribe-resume"))
 }
 
@@ -296,13 +334,22 @@ pub(crate) fn key(parts: &[&str]) -> String {
 }
 
 impl Store {
-    pub fn open(key: &str) -> Option<Store> {
-        Some(Store { dir: root()?.join(key) })
+    pub fn open(key: &str, instance_id: &str) -> Option<Store> {
+        Some(Store::with_instance(root()?.join(key), instance_id.to_owned()))
     }
 
     #[cfg(test)]
     pub fn at(dir: PathBuf) -> Store {
-        Store { dir }
+        Store::with_instance(dir, new_instance_id())
+    }
+
+    fn with_instance(dir: PathBuf, instance_id: String) -> Store {
+        let observed_generation = std::fs::read(dir.join("manifest.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+            .as_ref()
+            .map(CheckpointGeneration::from);
+        Store { dir, instance_id, observed_generation }
     }
 
     fn manifest(&self) -> Option<Manifest> {
@@ -310,10 +357,9 @@ impl Store {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// Samples already transcribed for a recording of `total` samples (none for another length).
+    /// Samples already transcribed for a recording of `total` samples whose parts can be loaded.
     pub fn done_samples(&self, total: u64) -> Option<u64> {
-        let m = self.manifest()?;
-        (m.total_samples == total).then(|| m.parts.last().map_or(0, |p| p.end)).filter(|&d| d > 0)
+        self.load(total).map(|resumed| resumed.next_start)
     }
 
     /// The finished parts of a run over `total` samples, merged; `None` when there are none or they
@@ -342,6 +388,7 @@ impl Store {
         if !language.is_empty() {
             m.language = language.to_string();
         }
+        m.instance_id = Some(self.instance_id.clone());
         m.parts.retain(|p| p.end <= start);
         let file = format!("part-{:04}.json", m.parts.len() + 1);
         let json = serde_json::to_vec(part).map_err(|e| e.to_string())?;
@@ -354,7 +401,16 @@ impl Store {
     }
 
     pub fn remove(&self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let current = self.manifest();
+        let current_generation = current.as_ref().map(CheckpointGeneration::from);
+        let current_instance_id = current.and_then(|manifest| manifest.instance_id);
+        if current_generation == self.observed_generation || current_instance_id.as_deref() == Some(&self.instance_id) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    pub fn shares_directory(&self, other: &Store) -> bool {
+        self.dir == other.dir
     }
 }
 
@@ -369,6 +425,13 @@ pub(crate) fn cleanup_old() {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn test_storage_is_disabled_without_an_override() {
+    TEST_ROOT.with(|root| *root.borrow_mut() = None);
+    assert!(root().is_none(), "tests must not fall back to the user's resume directory");
 }
 
 #[cfg(test)]
@@ -400,15 +463,24 @@ mod tests {
     }
 
     #[test]
+    fn one_pass_uses_current_available_memory_without_a_share_factor() {
+        let samples = 30 * MIN;
+        let need = need_bytes(samples, "whisper-small");
+        let enough = plan(samples, "whisper-small", Some(need + 1), None, 0);
+        assert_eq!((enough.recommended, enough.reason), (Mode::Whole, "fits"));
+        let short = plan(samples, "whisper-small", Some(need - 1), None, 0);
+        assert_eq!((short.recommended, short.reason), (Mode::Segmented, "memory"));
+    }
+
+    #[test]
     fn automatic_parts_fit_memory_and_fixed_or_unknown_size_is_ten_minutes() {
         let samples = 90 * MIN;
-        let budget = need_bytes(30 * MIN, "whisper-small");
-        let available = budget.saturating_mul(5).div_ceil(3);
+        let available = need_bytes(30 * MIN, "whisper-small");
         let automatic = plan(samples, "whisper-small", Some(available), None, 0);
         let part_samples = automatic.part_seconds * RATE;
         assert!(automatic.part_seconds > PART_SECONDS && automatic.part_seconds < samples / RATE);
-        assert!(need_bytes(part_samples, "whisper-small") <= available.saturating_mul(3) / 5);
-        assert!(need_bytes(part_samples + RATE, "whisper-small") > available.saturating_mul(3) / 5);
+        assert!(need_bytes(part_samples, "whisper-small") <= available);
+        assert!(need_bytes(part_samples + RATE, "whisper-small") > available);
         assert_eq!(automatic.parts, samples.div_ceil(part_samples));
 
         let fixed = plan(samples, "whisper-small", Some(available), None, PART_SECONDS);
@@ -419,10 +491,30 @@ mod tests {
     }
 
     #[test]
+    fn requested_part_limit_is_not_exceeded_by_final_fraction_rounding() {
+        let samples = 600 * RATE + RATE / 2;
+        let planned = part_seconds(samples, "whisper-small", Some(need_bytes(samples, "whisper-small")), 600);
+        assert!(planned <= 600, "requested maximum was exceeded: {planned}");
+    }
+
+    #[test]
+    fn a_fitting_fractional_recording_keeps_one_rounded_part() {
+        let samples = 3_600 * RATE + RATE / 2;
+        let planned = plan(samples, "whisper-small", Some(need_bytes(3_601 * RATE, "whisper-small")), None, 0);
+        assert_eq!(planned.part_seconds, 3_601);
+        assert_eq!(planned.parts, 1);
+    }
+
+    #[test]
+    fn a_resumed_short_recording_uses_its_saved_parts() {
+        let planned = plan(10 * MIN, "whisper-small", Some(16_000_000_000), Some(5 * MIN), 0);
+        assert_eq!((planned.recommended, planned.reason), (Mode::Segmented, "resume"));
+    }
+
+    #[test]
     fn auto_part_rounds_up_a_subsecond_final_remainder() {
         let samples = 1_189 * RATE + RATE / 3;
-        let budget = need_bytes(1_189 * RATE, "whisper-small");
-        let available = budget.saturating_mul(5).div_ceil(3);
+        let available = need_bytes(samples, "whisper-small");
         let planned = plan(samples, "whisper-small", Some(available), None, 0);
         assert_eq!(planned.part_seconds, 1_190);
         assert_eq!(planned.parts, 1);
@@ -477,6 +569,18 @@ mod tests {
         assert_eq!(texts, [("하나".to_string(), Tick::from_seconds_f64(1.0)), ("둘".to_string(), Tick::from_seconds_f64(601.0))]);
         store.remove();
         assert!(store.load(total).is_none());
+    }
+
+    #[test]
+    fn a_gapped_manifest_does_not_claim_resumable_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::at(dir.path().join("k"));
+        let total = 30 * MIN;
+        assert!(store.save_part(total, "ko", 0, 10 * MIN, &Transcript::default()).is_ok());
+        assert!(store.save_part(total, "ko", 20 * MIN, 30 * MIN, &Transcript::default()).is_ok());
+        assert!(store.load(total).is_none(), "the gap is rejected by load");
+        assert_eq!(store.done_samples(total), None, "progress must agree with load");
+        Ok(())
     }
 
     #[test]
@@ -537,5 +641,17 @@ mod tests {
         assert!(store.load(10 * MIN).is_none());
         assert_eq!(store.done_samples(10 * MIN), None);
         assert_ne!(key(&["a", "b"]), key(&["ab", ""]), "parts are separated");
+    }
+
+    #[test]
+    fn resume_progress_requires_part_files_to_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("k"));
+        let total = 30 * MIN;
+        store.save_part(total, "en", 0, 10 * MIN, &Transcript::default()).unwrap();
+        std::fs::remove_file(store.dir.join("part-0001.json")).unwrap();
+
+        assert!(store.load(total).is_none());
+        assert_eq!(store.done_samples(total), None, "unreadable progress must not select resume");
     }
 }
