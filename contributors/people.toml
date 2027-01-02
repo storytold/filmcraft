@@ -133,3 +133,8 @@ display_name = "Jonathan Cardoso"
 real_name = "Maksym Sukhanov"
 display_name = "AnarchByte"
 sync_github_name = true
+
+[people.MOzcelik14]
+real_name = "Murat Özçelik"
+display_name = "Murat Özçelik"
+sync_github_name = false
