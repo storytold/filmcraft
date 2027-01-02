@@ -359,8 +359,16 @@ impl InputTransform {
         }
         if let Some(l) = self.desaturate {
             c = desaturate_into_gamut(c, l);
+            if self.hlg_to_sdr() {
+                c = fit_sdr_highlights(c, l);
+            }
         }
         c
+    }
+
+    fn hlg_to_sdr(&self) -> bool {
+        // The SDR OOTF uses unit scale. Method A converts the reference OOTF separately.
+        self.hlg.is_some_and(|(_, scale)| scale == 1.0) || matches!(self.tone, Some(SdrToneMap::Bt2446A))
     }
 
     /// Signal → working linear for one RGB triple (table + pixel stage).
@@ -388,6 +396,7 @@ impl InputTransform {
             matrix: (!self.identity_matrix).then_some(self.matrix),
             tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
             desaturate: self.desaturate,
+            fit_sdr_highlights: self.hlg_to_sdr(),
         })
     }
 }
@@ -427,6 +436,24 @@ pub struct GpuInputParams {
     pub tone: Option<GpuToneMap>,
     /// Luma weights to desaturate into the working gamut with ([`desaturate_into_gamut`]).
     pub desaturate: Option<[f32; 3]>,
+    /// Also fit channels above SDR white when narrowing the gamut.
+    pub fit_sdr_highlights: bool,
+}
+
+/// After mapping negative channels, bring the peak down to SDR white on the same
+/// line towards neutral. Clipping just the red channel would change hue and luminance.
+#[inline]
+fn fit_sdr_highlights(c: [f32; 3], luma: [f32; 3]) -> [f32; 3] {
+    let peak = c[0].max(c[1]).max(c[2]);
+    if peak <= 1.0 {
+        return c;
+    }
+    let y = luma[0] * c[0] + luma[1] * c[1] + luma[2] * c[2];
+    if y >= 1.0 {
+        return [1.0; 3];
+    }
+    let t = (1.0 - y) / (peak - y);
+    c.map(|v| (y + (v - y) * t).min(1.0))
 }
 
 /// Whether gamut `a` lies inside gamut `b` (so no compression is needed going a → b).
@@ -496,6 +523,9 @@ impl OutputTransform {
         }
         if let Some(l) = self.compress {
             c = desaturate_into_gamut(c, l);
+            if matches!(self.tone, Some(SdrToneMap::HlgDisplay | SdrToneMap::Bt2446A)) {
+                c = fit_sdr_highlights(c, l);
+            }
         }
         c
     }
@@ -675,13 +705,33 @@ mod tests {
     }
 
     #[test]
+    fn warm_hlg_highlights_fit_sdr_without_clipping_red() {
+        let pipe = sdr(crate::HlgSdr::Ootf);
+        let direct = InputTransform::new(ColorSpace::Rec2100Hlg, Range::Full, &pipe, None);
+        let wide = InputTransform::new(ColorSpace::Rec2100Hlg, Range::Full, &ColorPipeline { wide_gamut: true, ..pipe }, None);
+        let m = to_f32(&gamut_matrix(Gamut::Bt2020, Gamut::Bt709));
+        let luma = Gamut::Bt709.luma().map(|v| v as f32);
+        let y = |c: [f32; 3]| c[0] * luma[0] + c[1] * luma[1] + c[2] * luma[2];
+        for green in [0.83, 0.88, 0.93, 0.98] {
+            let rgb = [1.0, green, green - 0.08];
+            let raw = crate::spaces::apply3(&m, wide.convert(rgb));
+            let mapped = direct.convert(rgb);
+            assert!(raw[0] > 1.0 && raw[2] > 0.0);
+            assert!(mapped[0] <= 1.0 && mapped[0] > mapped[1] && mapped[1] > mapped[2], "{rgb:?}: {mapped:?}");
+            assert!((y(raw) - y(mapped)).abs() < 1e-5, "lost luminance at {rgb:?}");
+            let hue = |c: [f32; 3]| (c[0] - c[1]) / (c[0] - c[2]);
+            assert!((hue(raw) - hue(mapped)).abs() < 1e-5, "hue shifted at {rgb:?}");
+        }
+    }
+
+    #[test]
     fn hlg_sdr_input_and_hdr_monitor_agree_without_double_mapping() {
         for mode in crate::HlgSdr::ALL {
             let pipe = ColorPipeline { working: WorkingSpace::Rec2100Hlg, hlg_sdr: mode, ..ColorPipeline::REC709 };
             let direct = InputTransform::new(ColorSpace::Rec2100Hlg, Range::Limited, &sdr(mode), None);
             let into_hdr = InputTransform::new(ColorSpace::Rec2100Hlg, Range::Limited, &pipe, None);
             let display = OutputTransform::display(&pipe);
-            for rgb in [[0.0; 3], [0.5; 3], [0.75; 3], [1.0; 3], [0.8, 0.4, 0.2], [0.2, 0.9, 0.4]] {
+            for rgb in [[0.0; 3], [0.5; 3], [0.75; 3], [1.0; 3], [0.8, 0.4, 0.2], [0.2, 0.9, 0.4], [1.0, 0.83, 0.75]] {
                 let a = direct.convert(rgb);
                 let b = display.apply(into_hdr.convert(rgb));
                 assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 5e-4), "{mode:?} {rgb:?}: direct {a:?}, HDR monitor {b:?}");
