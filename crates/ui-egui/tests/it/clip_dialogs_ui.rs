@@ -729,6 +729,81 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     }
 }
 
+/// A static picture cannot distinguish the three modes. Move a textured tile six
+/// pixels per source frame, then check the halfway position at half speed (#6314).
+#[test]
+fn speed_duration_optical_flow_moves_the_picture_in_preview_and_export() {
+    fn picture(left: u32) -> image::RgbaImage {
+        image::RgbaImage::from_fn(256, 144, |x, y| {
+            let v = if (left..left + 64).contains(&x) && (40..104).contains(&y) {
+                if ((x - left) / 8 + y / 8).is_multiple_of(2) { 230 } else { 80 }
+            } else {
+                20 + (x * 13 + y * 7) as u8 % 20
+            };
+            image::Rgba([v, v, v, 255])
+        })
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..5 {
+        picture(40 + 6 * i).save(dir.path().join(format!("tile{i:04}.png"))).unwrap();
+    }
+    let expected = picture(49);
+    let error = |frame: &[u8]| -> u64 { frame.as_chunks::<4>().0.iter().zip(expected.pixels()).map(|(p, q)| u64::from(p[0].abs_diff(q[0]))).sum() };
+    let mut errors = Vec::new();
+    for mode in ["frameSampling", "frameBlending", "opticalFlow"] {
+        let mut d = Driver::demo();
+        let r = d.exec("file.import", json!({"paths": [dir.path().join("tile0000.png")], "imageSequence": true, "fps": 30}));
+        d.exec("file.newSequence", json!({"name": mode, "fromItem": r["items"][0]}));
+        let clip = d.v1(0).id;
+        d.exec("timeline.select", json!({"clips":[clip.0]}));
+        d.menu("clip.speedDuration");
+        d.ok("ui.dialog.set", json!({"dialog":"top","fields":[{"field":"speed","value":50.0},{"field":"interpolation","value":mode}]}));
+        d.click("speedDuration.ok");
+
+        let project = dir.path().join(format!("{mode}.fcproj"));
+        d.exec("file.saveAs", json!({"path": project}));
+        drop(d);
+        let mut d = Driver::demo();
+        d.exec("file.open", json!({"path": project, "force": true}));
+        d.exec("timeline.select", json!({"clips":[clip.0]}));
+        d.menu("clip.speedDuration");
+        let fields = d.dialog_fields("speedDuration");
+        assert_eq!(fields["speed"], 50.0);
+        assert_eq!(fields["interpolation"], mode);
+        d.click("speedDuration.cancel");
+
+        let rate = d.app().session.sequence_rate();
+        assert_eq!(rate.as_f64(), 30.0);
+        assert_eq!(d.v1(0).duration, rate.tick_of(10));
+        let render = |d: &mut Driver, i| d.app().session.try_render_program_at(1.0, rate.tick_of(i)).unwrap().over_black_rgba8();
+        let before = render(&mut d, 2);
+        let middle = render(&mut d, 3);
+        let after = render(&mut d, 4);
+        assert!(before != after, "the tile must move between source frames");
+        if mode == "frameSampling" {
+            assert!(middle == before, "sampling holds the previous frame");
+        } else {
+            assert!(middle != before && middle != after, "{mode} should produce an intermediate frame");
+        }
+        errors.push(error(&middle));
+
+        let out = dir.path().join(mode);
+        std::fs::create_dir(&out).unwrap();
+        d.exec("file.exportMedia", json!({"format":"png", "path":out.join("frame.png"), "audio":false, "wait":true}));
+        let mut files: Vec<_> = std::fs::read_dir(out).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        assert_eq!(files.len(), 10);
+        for (path, preview) in files[2..=4].iter().zip([before, middle, after]) {
+            let exported = image::open(path).unwrap().to_rgba8();
+            assert!(exported.as_raw() == &preview, "preview and export differ for {path:?}");
+        }
+    }
+    // The interpolated texture must land closer to the real halfway picture
+    // than either holding the previous frame or mixing both endpoints.
+    assert!(errors[2] * 2 < errors[0].min(errors[1]), "red-channel absolute errors: {errors:?}");
+}
+
 #[test]
 fn speed_duration_reopens_with_the_clips_reverse_state() {
     let mut d = Driver::demo();
