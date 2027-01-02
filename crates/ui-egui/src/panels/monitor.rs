@@ -298,7 +298,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         crate::panels::eyedropper::prepare(app);
     }
     if which == Which::Source && !reference && !cinema {
-        let payload = crate::panels::source_drag::payload(app, true, true);
+        let payload = crate::panels::source_drag::picture_payload(app);
         if let Some(payload) = payload {
             runtime_mut(app, which).drag_tool.preview = crate::drag::DragPayload::Source(payload).preview(app);
         }

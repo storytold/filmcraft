@@ -79,7 +79,9 @@ resolution to an open
 sequence. Drop video on a video track and audio on an audio track. Both uses the dropped track
 and its corresponding track of the other kind, creating linked clips in one undoable edit.
 Unavailable stream choices are disabled. Dragging the video picture also brings its available
-streams; a vertical drag from an audio waveform brings sound, while a horizontal drag scrubs.
+streams. A click on **Video only** or **Audio only** limits picture drags to that stream until the
+icon is clicked again; it is outlined meanwhile, and a clip with one stream ignores it. A vertical
+drag from an audio waveform brings sound, while a horizontal drag scrubs.
 The drag captures the selected range at its start. Source playback pauses when lifting a clip.
 A locked or unavailable destination reports an error without partially placing the pair.
 

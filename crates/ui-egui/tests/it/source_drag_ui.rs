@@ -109,6 +109,61 @@ fn unmarked_clip_drags_full_length_without_creating_marks() {
     assert!(m.mark_in.is_none() && m.mark_out.is_none());
 }
 
+fn click(h: &mut Harness<'static, FilmcraftApp>, control: &str) {
+    let at = control_rect(h, control).center();
+    pointer(h, at, Some(true));
+    pointer(h, at, Some(false));
+    step(h);
+}
+
+/// The clips on the video and on the audio tracks.
+fn clip_counts(h: &Harness<'static, FilmcraftApp>) -> (usize, usize) {
+    let q = h.state().session.active_sequence().unwrap();
+    (q.video_tracks.iter().map(|t| t.items.len()).sum(), q.audio_tracks.iter().map(|t| t.items.len()).sum())
+}
+
+/// Whether the button reads as pressed, as a push button that is on does.
+fn is_pressed(h: &Harness<'static, FilmcraftApp>, id: &str) -> bool {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("access tree");
+    tree.find_key(id).first().and_then(|node| tree.toggled_of(*node)) == Some(craft::behavior::Mixed::Same(true))
+}
+
+/// #1396, #2527: a click on Drag Video Only or Drag Audio Only limits a drag from the picture to that stream, the
+/// button reads as pressed, and a second click brings both streams back.
+#[test]
+fn a_clicked_stream_button_limits_a_drag_from_the_picture() {
+    for (control, other, audio, one) in [("source.drag.audio", "source.drag.video", true, (0, 1)), ("source.drag.video", "source.drag.audio", false, (1, 0))] {
+        let mut h = harness(5);
+        click(&mut h, control);
+        assert_eq!(clip_counts(&h), (0, 0), "a click places nothing");
+        assert!(is_pressed(&h, control) && !is_pressed(&h, other), "{control}");
+        drag(&mut h, "source.picture", audio, false);
+        assert_eq!(clip_counts(&h), one, "{control}: {}", h.state().ui.status);
+
+        h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+        step(&mut h);
+        click(&mut h, control);
+        assert!(!is_pressed(&h, control), "{control}");
+        drag(&mut h, "source.picture", false, false);
+        assert_eq!(clip_counts(&h), (1, 1), "{control} clicked again: {}", h.state().ui.status);
+    }
+}
+
+/// A choice made for one clip does not leave a clip without that stream undraggable.
+#[test]
+fn a_chosen_stream_the_next_source_lacks_does_not_block_its_drag() {
+    let mut h = harness(5);
+    click(&mut h, "source.drag.audio");
+    let matte = h.state_mut().session.execute("file.newColorMatte", json!({"color": "#6d3be8", "seconds": 1})).unwrap()["item"].clone();
+    h.state_mut().session.execute("source.open", json!({"item": matte})).unwrap();
+    for _ in 0..2 {
+        step(&mut h);
+    }
+    assert!(!is_pressed(&h, "source.drag.audio"), "a matte has no audio to limit the drag to");
+    drag(&mut h, "source.picture", false, false);
+    assert_eq!(clip_counts(&h), (1, 0), "{}", h.state().ui.status);
+}
+
 #[test]
 fn audio_file_drag_places_only_audio() {
     let mut h = harness(11);

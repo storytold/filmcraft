@@ -471,6 +471,14 @@ impl MonitorView {
     }
 }
 
+/// One stream of a clip in the Source monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceStream {
+    Video,
+    Audio,
+}
+
 /// A monitor's transient view state: the zoom and pan of its picture, the In/Out drag in
 /// progress and the Source drag tool. Never saved (`MonitorView` keeps the saved fields).
 #[derive(Clone, Debug, Default)]
@@ -815,6 +823,10 @@ pub struct UiState {
     /// On-monitor text editing (Type tool / double-click on a text layer).
     #[serde(default)]
     pub gfx_edit: Option<GfxEdit>,
+    /// The one stream a drag from the Source picture carries, chosen by a click on Drag Video Only
+    /// or Drag Audio Only (#1396). `None`: both.
+    #[serde(default)]
+    pub source_drag_only: Option<SourceStream>,
     /// Multi-Camera Record On/Off (key 0): playing in the Multi-Camera view records cuts.
     #[serde(default = "yes")]
     pub multicam_record: bool,
@@ -977,6 +989,7 @@ impl Default for UiState {
             caption_export_format: None,
             transcript_export: TranscriptExportChoice::default(),
             gfx_edit: None,
+            source_drag_only: None,
             multicam_record: true,
             monitors: Default::default(),
             guide_dialog: None,
