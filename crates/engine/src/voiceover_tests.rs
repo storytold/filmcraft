@@ -37,6 +37,50 @@ fn track_clips(s: &Session, i: usize) -> Vec<filmcraft_project::TrackItem> {
     s.active_sequence().unwrap().audio_tracks[i].items.clone()
 }
 
+/// An input whose device is not there.
+struct MissingInput;
+
+impl AudioInput for MissingInput {
+    fn devices(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn channels(&self, _device: &str) -> u16 {
+        0
+    }
+
+    fn start(&mut self, device: &str, _sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        Err(format!("the input “{device}” was not found"))
+    }
+
+    fn read(&mut self, _frames: usize) -> Vec<Vec<f32>> {
+        Vec::new()
+    }
+
+    fn discard(&mut self) {}
+
+    fn stop(&mut self) {}
+}
+
+/// #2204: the message for a missing input names the setting it was chosen in, which is Audio
+/// Hardware's Default Input while the Source follows it.
+#[test]
+fn a_missing_input_is_reported_with_the_setting_that_chose_it() {
+    let (mut s, track, _) = demo();
+    s.voiceover.input = Some(Box::new(MissingInput));
+    let mut start = |source: &str, default: &str| {
+        s.prefs.voice_over.source = source.into();
+        s.prefs.audio_hardware.default_input = default.into();
+        s.execute("audio.voiceover.start", json!({"track": track})).unwrap_err().to_string()
+    };
+    let message = start("", "USB Mic");
+    assert!(message.contains("“USB Mic” was not found; it is the Default Input in Settings > Audio Hardware"), "{message}");
+    let message = start("Desk Mic", "USB Mic");
+    assert!(message.contains("“Desk Mic” was not found; it is the Source in Voice-Over Record Settings"), "{message}");
+    let message = start("", "");
+    assert!(!message.contains("Settings"), "{message}");
+}
+
 struct FailedInput;
 
 impl AudioInput for FailedInput {

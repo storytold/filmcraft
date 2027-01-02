@@ -341,6 +341,16 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(settings_json(s))
 }
 
+/// Where the input that failed was chosen, for the message: the Source ("" = Default Input) or
+/// the Default Input of Audio Hardware ("" = the system's).
+fn chosen_in(source: &str, device: &str) -> &'static str {
+    match (source, device) {
+        ("", "") => "",
+        ("", _) => "; it is the Default Input in Settings > Audio Hardware",
+        _ => "; it is the Source in Voice-Over Record Settings",
+    }
+}
+
 fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let track = record_track(s, p)?;
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
@@ -360,7 +370,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let capture_start = (record_start - preroll).max(Tick::ZERO);
     let punch_out = if punch { marked_end(mark_out, seq.settings.frame_rate) } else { None };
     let device = if vo.source.is_empty() { s.prefs.audio_hardware.default_input.clone() } else { vo.source.clone() };
-    let format = s.voiceover.input().start(&device, sr).map_err(|e| EngineError::Other(format!("voice-over input: {e}")))?;
+    let format = s.voiceover.input().start(&device, sr).map_err(|e| EngineError::Other(format!("voice-over input: {e}{}", chosen_in(&vo.source, &device))))?;
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;

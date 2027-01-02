@@ -208,3 +208,42 @@ fn playback_stops_after_the_post_roll_past_the_out_point() {
     assert!(!d.harness.state().playback.playing);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An input whose chosen device is not there.
+struct MissingInput;
+
+impl AudioInput for MissingInput {
+    fn devices(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn channels(&self, _device: &str) -> u16 {
+        0
+    }
+
+    fn start(&mut self, device: &str, _sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        Err(format!("the input “{device}” was not found"))
+    }
+
+    fn read(&mut self, _frames: usize) -> Vec<Vec<f32>> {
+        Vec::new()
+    }
+
+    fn discard(&mut self) {}
+
+    fn stop(&mut self) {}
+}
+
+/// #2204: the microphone button says that the chosen input is missing, and no take starts.
+#[test]
+fn a_missing_input_is_named_and_no_take_starts() {
+    let mut d = Driver::demo();
+    d.exec("audio.voiceover.settings", json!({"source": "USB Microphone"}));
+    d.harness.state_mut().session.voiceover.input = Some(Box::new(MissingInput));
+
+    d.click("timeline.track.A1.voiceover");
+
+    let app = d.harness.state();
+    assert!(app.ui.status.contains("“USB Microphone” was not found"), "{}", app.ui.status);
+    assert!(!app.playback.playing && !app.session.voiceover.recording());
+}
