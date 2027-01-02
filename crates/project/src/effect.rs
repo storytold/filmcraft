@@ -299,6 +299,9 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Unsharp Mask started at Amount 50 before #6379; a saved instance or preset without the
+            // field keeps that.
+            ("unsharp_mask", "amount") => &ParamValue::Float(50.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
@@ -758,7 +761,7 @@ fn build_effects() -> Vec<EffectDef> {
             "Unsharp Mask",
             BLUR,
             vec![
-                fs("amount", "Amount", 50.0, (0.0, 500.0), (0.0, 500.0), "", 0),
+                fs("amount", "Amount", 0.0, (0.0, 500.0), (0.0, 500.0), "", 0),
                 fs("radius", "Radius", 1.0, (0.1, 250.0), (0.1, 250.0), "", 1),
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
