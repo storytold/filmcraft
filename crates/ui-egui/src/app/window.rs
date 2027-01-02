@@ -117,39 +117,43 @@ impl FilmcraftApp {
     }
 
     pub fn show_panel(&mut self, p: PanelKind) {
+        let side_panel =
+            matches!(p, PanelKind::TextToSpeech | PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties);
         // closed while floating: it floats again where it was (#1985); taken before the Timeline's
         // own restore below docks it
         let open = self.ui.dock.contains(&p);
-        let refloat = match self.ui.closed_floating.iter().position(|(k, _)| *k == p) {
-            Some(i) if !open => Some(self.ui.closed_floating.remove(i).1),
-            _ => None,
-        };
+        let refloat_index = (!open).then(|| self.ui.closed_floating.iter().position(|(k, _)| *k == p)).flatten();
+        let refloat = refloat_index.map(|i| self.ui.closed_floating[i].1);
         // a bin panel opens as a window of its own
         let refloat = refloat.or_else(|| (matches!(p, PanelKind::Bin(_)) && !open).then_some(dock::BIN_WINDOW));
         if p == PanelKind::Timeline {
             self.ui.dock.restore_timeline();
         }
         if !self.ui.dock.contains(&p) {
-            let near = match p {
-                // a side panel beside Properties (or Essential Sound), never over the Program monitor
-                PanelKind::TextToSpeech => [PanelKind::Properties, PanelKind::EssentialSound, PanelKind::EssentialGraphics]
-                    .into_iter()
-                    .find(|k| self.ui.dock.contains(k))
-                    .unwrap_or(PanelKind::Program),
-                PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties => PanelKind::Program,
-                PanelKind::Source
-                | PanelKind::EffectControls
-                | PanelKind::AudioClipMixer
-                | PanelKind::Metadata
-                | PanelKind::LumetriScopes
-                | PanelKind::AudioTrackMixer
-                | PanelKind::Text
-                | PanelKind::Script
-                | PanelKind::ReferenceMonitor
-                | PanelKind::Timecode => PanelKind::Source,
-                _ => PanelKind::Project,
-            };
-            self.ui.dock.open_near(p, near);
+            if side_panel {
+                if let Err(error) = self.ui.dock.open_side_panel(p) {
+                    self.ui.status = error.to_string();
+                    return;
+                }
+            } else {
+                let near = match p {
+                    PanelKind::Source
+                    | PanelKind::EffectControls
+                    | PanelKind::AudioClipMixer
+                    | PanelKind::Metadata
+                    | PanelKind::LumetriScopes
+                    | PanelKind::AudioTrackMixer
+                    | PanelKind::Text
+                    | PanelKind::Script
+                    | PanelKind::ReferenceMonitor
+                    | PanelKind::Timecode => PanelKind::Source,
+                    _ => PanelKind::Project,
+                };
+                let _ = self.ui.dock.open_near(p, near);
+            }
+        }
+        if let Some(i) = refloat_index {
+            self.ui.closed_floating.remove(i);
         }
         if let Some(rect) = refloat.filter(|r| r.iter().all(|v| v.is_finite())) {
             let rect = [rect[0], rect[1], rect[2].max(160.0), rect[3].max(120.0)];
@@ -159,6 +163,12 @@ impl FilmcraftApp {
                 log::warn!("could not float {} again: {e}", p.id());
                 self.ui.closed_floating.push((p, rect));
             }
+        }
+        if side_panel
+            && let Some(maximized) = self.ui.keys.maximized
+            && self.ui.dock.place(&maximized) != self.ui.dock.place(&p)
+        {
+            self.ui.keys.maximized = None;
         }
         let _ = self.apply_dock(craft::behavior::dock::Action::activate(p));
         self.ui.focused = p;
