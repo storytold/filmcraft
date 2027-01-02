@@ -264,6 +264,15 @@ struct ReservedOutput {
     path: PathBuf,
     file: Option<Arc<std::fs::File>>,
     keep: bool,
+    /// The folder the file was created in, opened then: on Unix the file is created and removed
+    /// through it, so a link put in the folder's place later leads nothing anywhere. `None` when
+    /// the folder could not be opened for lack of permission: the file is then made by path.
+    #[cfg(unix)]
+    dir: Option<Arc<std::os::fd::OwnedFd>>,
+    /// The name the file was created under, relative to `dir` (a stem with a separator in it
+    /// puts the file in a subfolder, so this is not always `path`'s last component).
+    #[cfg(unix)]
+    name: std::ffi::OsString,
 }
 
 impl ReservedOutput {
@@ -278,36 +287,117 @@ impl ReservedOutput {
     fn preserve(&mut self) {
         self.keep = true;
     }
+
+    /// Remove the file if it is still the one created; a replacement is not ours, and is left.
+    /// The check and the removal are two steps, so a replacement made between them is removed
+    /// too; only the folder the file was made in is at risk, never where its path leads later.
+    fn remove(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let (Some(dir), Some(file)) = (self.dir.as_deref(), self.file.as_deref()) {
+            // Found in the folder it was made in: what the folder's path names now does not matter.
+            let ours = rustix::fs::statat(dir, self.name.as_os_str(), rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|a| rustix::fs::fstat(file).is_ok_and(|b| a.st_ino == b.st_ino && a.st_dev == b.st_dev));
+            let removed =
+                if ours { rustix::fs::unlinkat(dir, self.name.as_os_str(), rustix::fs::AtFlags::empty()).map_err(std::io::Error::from) } else { Ok(()) };
+            self.file.take();
+            return removed;
+        }
+        // Only our own file goes: a replacement someone put at the path is theirs.
+        let ours = self.file.as_deref().is_none_or(|f| filmcraft_export::path_is_file(&self.path.to_string_lossy(), f));
+        // Release our handle before removal, which is required on Windows.
+        self.file.take();
+        if ours { std::fs::remove_file(&self.path) } else { Ok(()) }
+    }
 }
 
 impl Drop for ReservedOutput {
     fn drop(&mut self) {
         if !self.keep {
-            // Only our own file goes: a replacement someone put at the path is theirs.
-            let ours = self.file.as_deref().is_none_or(|f| filmcraft_export::path_is_file(&self.path.to_string_lossy(), f));
-            // Release our handle before removal, which is required on Windows.
-            self.file.take();
-            if ours {
-                let _ = std::fs::remove_file(&self.path);
-            }
+            let _ = self.remove();
         }
     }
 }
 
+/// Each job pins a destination directory once, even for a large batch.
+#[derive(Default)]
+struct BatchFolders {
+    #[cfg(unix)]
+    handles: std::collections::HashMap<PathBuf, Option<Arc<std::os::fd::OwnedFd>>>,
+}
+
+#[cfg(unix)]
+impl BatchFolders {
+    /// The folder's handle, shared by every output of the batch that goes there. `None` when the
+    /// folder can't be opened for lack of permission (a folder that only allows creating files
+    /// in it, where the platform has no path-only open): the caller then works by path.
+    fn pin(&mut self, dir: &Path) -> Result<Option<Arc<std::os::fd::OwnedFd>>> {
+        use rustix::fs::{Mode, OFlags};
+        if let Some(handle) = self.handles.get(dir) {
+            return Ok(handle.clone());
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let access = OFlags::PATH;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let access = OFlags::RDONLY;
+        let handle = match rustix::fs::open(dir, access | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(fd) => Some(Arc::new(fd)),
+            Err(rustix::io::Errno::ACCESS) => None,
+            Err(e) => return Err(EngineError::Other(format!("{}: {e}", dir.display()))),
+        };
+        self.handles.insert(dir.to_owned(), handle.clone());
+        Ok(handle)
+    }
+}
+
+/// Create `name` in the folder exclusively: through the folder's handle when there is one, so
+/// the file is made in the folder that was opened, otherwise by `path`.
+#[cfg(unix)]
+fn create_exclusive(dir: Option<&std::os::fd::OwnedFd>, path: &Path, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+    match dir {
+        Some(dir) => rustix::fs::openat(
+            dir,
+            name,
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::EXCL | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::from_raw_mode(0o666),
+        )
+        .map(std::fs::File::from)
+        .map_err(std::io::Error::from),
+        None => std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path),
+    }
+}
+
 /// Reserve a numbered output name without following a later replacement of its pathname.
-fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
+fn reserve_unique_path(folders: &mut BatchFolders, dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    let dir_fd = folders.pin(dir)?;
+    #[cfg(not(unix))]
+    let _ = folders;
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
-        let path = dir.join(name);
+        let path = dir.join(&name);
         if taken.contains(&path.to_string_lossy().into_owned()) {
             n += 1;
             continue;
         }
-        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+        // On Unix created in the folder opened above, so the file and its later removal are in
+        // one folder whatever the folder's path comes to name.
+        #[cfg(unix)]
+        let created = create_exclusive(dir_fd.as_deref(), &path, name.as_ref());
+        #[cfg(not(unix))]
+        let created = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path);
+        match created {
             Ok(file) => {
-                return Ok(ReservedOutput { path, file: Some(Arc::new(file)), keep: false });
+                return Ok(ReservedOutput {
+                    path,
+                    file: Some(Arc::new(file)),
+                    keep: false,
+                    #[cfg(unix)]
+                    dir: dir_fd,
+                    #[cfg(unix)]
+                    name: name.into(),
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(EngineError::Other(format!("{}: {e}", path.display()))),
@@ -608,6 +698,12 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             let duration = src.info().duration;
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
+                    // A pinned directory may have moved during the job. Never report or
+                    // attach a path that no longer names the reserved file.
+                    if output.file.as_deref().is_some_and(|file| !filmcraft_export::path_is_file(&out, file)) {
+                        err = Some(format!("{name}: the output path changed during transcoding"));
+                        break;
+                    }
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
                     output.preserve();
@@ -842,6 +938,7 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
             .map(|d| d.join("Proxies").to_string_lossy().into_owned())
     });
     let mut work = Vec::new();
+    let mut folders = BatchFolders::default();
     let mut taken = Vec::new();
     let mut skipped = Vec::new();
     for i in items {
@@ -866,7 +963,7 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-        let output = reserve_unique_path(&proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
+        let output = reserve_unique_path(&mut folders, &proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
         let out = output.path().to_string_lossy().into_owned();
         taken.push(out.clone());
         work.push((i, output, pr));
@@ -890,8 +987,12 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     let name = source.file_name().ok_or_else(|| bad("ingest", "source has no file name"))?;
     let mut input = std::fs::File::open(source).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    // On Unix the copy is made and, when it fails, removed through the destination folder's
+    // handle, so a link put in the folder's place meanwhile can't redirect the removal.
+    #[cfg(unix)]
+    let dir_fd = BatchFolders::default().pin(dir)?;
     let mut number = 1u64;
-    let (out, output) = loop {
+    let mut reserved = loop {
         let mut next = if number == 1 { name.to_os_string() } else { source.file_stem().unwrap_or(name).to_os_string() };
         if number != 1 {
             next.push(format!(" {number}"));
@@ -900,21 +1001,34 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
                 next.push(extension);
             }
         }
-        let out = dir.join(next);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&out) {
-            Ok(output) => break (out, output),
+        let out = dir.join(&next);
+        #[cfg(unix)]
+        let created = create_exclusive(dir_fd.as_deref(), &out, &next);
+        #[cfg(not(unix))]
+        let created = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&out);
+        match created {
+            Ok(file) => {
+                break ReservedOutput {
+                    path: out,
+                    file: Some(Arc::new(file)),
+                    keep: false,
+                    #[cfg(unix)]
+                    dir: dir_fd,
+                    #[cfg(unix)]
+                    name: next,
+                };
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 number = number.checked_add(1).ok_or_else(|| bad("ingest", "no unused destination name"))?;
             }
             Err(e) => return Err(EngineError::Other(format!("{}: {e}", out.display()))),
         }
     };
-    // The copy is moved into this block so it is closed before its identity is read.
-    let copied = {
-        let mut output = output;
-        std::io::copy(&mut input, &mut output).and_then(|_| output.set_permissions(input.metadata()?.permissions()))
+    let out_s = reserved.path().to_string_lossy().into_owned();
+    let copied = match reserved.file() {
+        Some(output) => std::io::copy(&mut input, &mut output.as_ref()).and_then(|_| output.set_permissions(input.metadata()?.permissions())),
+        None => Ok(()),
     };
-    let out_s = out.to_string_lossy().into_owned();
     let linked = copied.map_err(|e| EngineError::Other(format!("copying {path}: {e}"))).and_then(|_| {
         let a = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(e.to_string()))?;
         let b = crate::relink::identity_of(&*s.services, &out_s).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -927,11 +1041,12 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     });
     if let Err(error) = linked {
         // Only this operation's exclusively created file can be removed on failure.
-        if let Err(cleanup) = std::fs::remove_file(&out) {
-            return Err(EngineError::Other(format!("{error}; removing incomplete copy {}: {cleanup}", out.display())));
+        if let Err(cleanup) = reserved.remove() {
+            return Err(EngineError::Other(format!("{error}; removing incomplete copy {out_s}: {cleanup}")));
         }
         return Err(error);
     }
+    reserved.preserve();
     Ok(out_s)
 }
 
@@ -981,6 +1096,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
             let pr =
                 preset(if ing.preset.is_empty() { DEFAULT_TRANSCODE_PRESET } else { ing.preset.as_str() }).ok_or_else(|| bad("ingest", "unknown preset"))?;
             let mut work = Vec::new();
+            let mut folders = BatchFolders::default();
             let mut taken = Vec::new();
             for &i in items {
                 let Some((clip, path, name)) = media_path(&s.project, i) else { continue };
@@ -1000,7 +1116,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                     _ => Path::new(&path).parent().unwrap_or(Path::new(".")).join("Ingested Media"),
                 };
                 let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-                let output = reserve_unique_path(&dir, &stem, "", pr.extension, &taken)?;
+                let output = reserve_unique_path(&mut folders, &dir, &stem, "", pr.extension, &taken)?;
                 let out = output.path().to_string_lossy().into_owned();
                 taken.push(out.clone());
                 work.push((i, output, pr));
@@ -1210,5 +1326,59 @@ fn has_file_media(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err("the project has no file-based media".into())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod reserved_output_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_batch_shares_a_search_only_directory_handle() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("fc-output-search-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let mut folders = BatchFolders::default();
+        let a = reserve_unique_path(&mut folders, &root, "clip", "", "mov", &[]).unwrap();
+        let b = reserve_unique_path(&mut folders, &root, "clip", "", "mov", &[]).unwrap();
+        assert!(Arc::ptr_eq(a.dir.as_ref().unwrap(), b.dir.as_ref().unwrap()));
+        assert_ne!(a.path(), b.path());
+        drop((a, b));
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    /// A stem with a separator puts the file in a subfolder; cleanup still finds it there.
+    #[test]
+    fn cleanup_removes_an_output_made_in_a_subfolder() {
+        let base = std::env::temp_dir().join(format!("fc-reserved-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        let reserved = reserve_unique_path(&mut BatchFolders::default(), &base, "sub/clip", "", "mov", &[]).unwrap();
+        let path = reserved.path().to_owned();
+        assert!(path.exists());
+        drop(reserved);
+        assert!(!path.exists(), "the output in the subfolder is removed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The folder of a cancelled transcode's output replaced by a link: cleanup removes the file
+    /// it made (where the folder went), and a file of the same name that the link leads to stays.
+    #[test]
+    fn cleanup_follows_the_folder_it_was_made_in_not_its_path() {
+        let base = std::env::temp_dir().join(format!("fc-reserved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (out, moved, other) = (base.join("out"), base.join("moved"), base.join("other"));
+        std::fs::create_dir_all(&other).unwrap();
+        let reserved = reserve_unique_path(&mut BatchFolders::default(), &out, "clip", " proxy", "mov", &[]).unwrap();
+        let name = reserved.path().file_name().unwrap().to_owned();
+        std::fs::write(other.join(&name), b"the user's own file").unwrap();
+        std::fs::rename(&out, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &out).unwrap();
+        drop(reserved);
+        assert!(other.join(&name).exists(), "the file the link leads to is not removed");
+        assert!(!moved.join(&name).exists(), "the file made for the job is removed where it is");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
