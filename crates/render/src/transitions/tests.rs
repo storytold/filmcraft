@@ -155,6 +155,40 @@ fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
     }
 }
 #[test]
+fn fold_motion_clears_the_cut_in_all_directions_and_keeps_saved_timing() {
+    let a = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("fold_motion").unwrap().instance();
+    for dir in 0..4 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        let mut saved = e.clone();
+        saved.params.retain(|id, _| id == "direction");
+        let incoming = |effect: &EffectInstance, p| apply(effect, &a, &b, p).px.chunks_exact(4).filter(|px| px[2] > px[0]).count();
+        for p in [0.5, 0.75] {
+            assert!(incoming(&e, p) > W * H * 9 / 10);
+            assert!(incoming(&e, p) > incoming(&saved, p));
+            // In the old vertical projection the stack recedes behind B after the cut.
+            if p == 0.5 || dir % 2 == 1 {
+                assert!(incoming(&saved, p) < W * H * 3 / 4);
+            } else {
+                assert!(incoming(&saved, p) > W * H * 9 / 10);
+            }
+        }
+
+        let early = incoming(&e, 0.25);
+        assert!(early > 0 && early < W * H / 2);
+        let mut original = e.clone();
+        original.param_mut("timing").unwrap().value = ParamValue::Choice(0);
+        original.param_mut("perspective").unwrap().value = ParamValue::Float(50.0);
+        original.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+        let (a, b) = (frame_a(), frame_b());
+        for p in [0.25, 0.5, 0.75] {
+            assert_eq!(apply(&saved, &a, &b, p), apply(&original, &a, &b, p));
+        }
+    }
+}
+
+#[test]
 fn earthquake_can_blend_without_moving_either_shot() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();

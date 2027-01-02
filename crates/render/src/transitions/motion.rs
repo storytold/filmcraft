@@ -113,6 +113,20 @@ fn back_out(x: f32, s: f32) -> f32 {
     1.0 + (s + 1.0) * x * x * x + s * x * x
 }
 
+/// Close the two halves, then turn the stack edge-on by the midpoint.
+/// Each rebound reopens the second hinge less as the transition settles.
+fn fold_bounce(q: f32, bounces: f32, elasticity: f32) -> (f32, f32) {
+    if q < 0.5 {
+        let turns = 2.0 * ease_in(q * 2.0);
+        (turns.min(1.0), (turns - 1.0).max(0.0))
+    } else {
+        let t = q * 2.0 - 1.0;
+        let phase = (t * bounces).fract();
+        let lift = 4.0 * phase * (1.0 - phase) * elasticity * (1.0 - t).powi(2);
+        (1.0, 1.0 - lift)
+    }
+}
+
 /// Damped spring from 0 to exactly 1.
 fn spring(x: f32, bounce: f32) -> f32 {
     let w = (2.0 + 4.0 * bounce) * PI;
@@ -406,14 +420,23 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 (false, true) => [0.0, h / 2.0, w, h],
                 (false, false) => [0.0, 0.0, w, h / 2.0],
             };
-            scene(t, focal, (0.0, 1), move |q| {
-                let phi = PI * ease_in_out((q * 2.0).min(1.0)) * sg;
-                let psi = FRAC_PI_2 * ease_in(((q - 0.5) * 2.0).clamp(0.0, 1.0)) * sg;
-                let rot = |k: Card, axis: V3, a: f32| if horiz { k.rot_y(axis, a) } else { k.rot_x(axis, -a) };
+            let bounce = t.choice("timing") == 1;
+            let bounces = t.num("bounces").round().clamp(0.0, 10.0);
+            let elasticity = t.frac("elasticity").clamp(0.0, 1.0);
+            // The camera is centred, so a stack at the exit edge is seen edge-on
+            // slightly before a quarter turn. Keep the saved projection in Full Duration.
+            let swing = if bounce { focal.atan2(travel * 0.5) } else { FRAC_PI_2 };
+            let background = if bounce { Card::flat() } else { Card::flat().translate([0.0, 0.0, 1.0]) };
+            scene(t, focal, shutter(t, 0.06), move |q| {
+                let (fold, turn) =
+                    if bounce { fold_bounce(q, bounces, elasticity) } else { (ease_in_out((q * 2.0).min(1.0)), ease_in(((q - 0.5) * 2.0).clamp(0.0, 1.0))) };
+                let phi = PI * fold * sg;
+                let psi = swing * turn * sg;
+                let rot = |k: Card, axis: V3, a: f32| if horiz { k.rot_y(axis, a) } else { k.rot_x(axis, if bounce { a } else { -a }) };
                 let flap = rot(rot(Card::flat().translate([0.0, 0.0, -0.5]), mid_axis, phi), exit_axis, psi);
                 let base = rot(Card::flat(), exit_axis, psi);
                 vec![
-                    Layer::new(Card::flat().translate([0.0, 0.0, 1.0]), t.b),
+                    Layer::new(background, t.b),
                     Layer::new(base, t.a).clipped(exit).shaded(),
                     Layer::new(flap, t.a).with_back(t.a, !horiz).clipped(entry).shaded(),
                 ]

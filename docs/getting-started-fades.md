@@ -93,6 +93,12 @@ both available edges, including shared cuts, wherever the playhead is. With only
 selected, it applies to those points. It uses your default transition, which may have been
 changed from Cross Dissolve. Use the drag steps above when you want one specific edge and effect.
 
+To fold the outgoing clip away, drag **Fold Motion** from **Video Transitions ▸ Animation**
+onto the cut. In **Effect Controls**, **Bounce** timing turns the folded clip edge-on at the
+midpoint. **Bounces** sets how many times it swings back and **Elasticity** controls how far.
+Set either to zero to stop the rebound. For a longer fold, choose **Full Duration**.
+Older projects use Full Duration with **Motion Blur** off until you change those settings.
+
 For a dotted reveal, drag **Halftone Wipe** from **Effects ▸ Video Transitions ▸ Wipe** to the
 cut. The incoming clip appears through dots that grow until they fill the picture.
 In **Effect Controls**, increase **Dot Spacing** for fewer, larger dots, or increase **Feather**
