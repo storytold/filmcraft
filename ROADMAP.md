@@ -127,6 +127,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
   appearance. PQ conversion and HDR export are unchanged. SDR monitors still do not render
   Dolby Vision dynamic metadata or HDR/EDR; no parity/readiness percentage changed (#3305).
 
+- **2026-10-22:** 縦中横 (tate-chu-yoko) for vertical titles: the new `tate_chu_yoko` layer property (Text section toggle, off by default, vertical text only) and a character-style flag set 2–4 consecutive half-width characters of a run side by side across the column in one cell, upright; the rows after them move up by the cells saved, carets and clicks still work between the characters, and the setting saves with the project. Horizontal text is unchanged.
 - **2026-10-22:** ProRes 4444 / XQ alpha slices include the final singleton run code required by RDD 36:2022. Six HD fixtures rejected by native macOS decoding now pass; syntax regression tests cover final runs and slice widths ([details](crates/prores/README.md#alpha-bitstream-conformance), EffectCraft #293).
 
 - **2026-10-20:** the on/off items of the Sequence and Markers menus (Snap in Timeline, Linked Selection, Selection Follows Playhead, Show Through Edits, Ripple Sequence Markers, Copy Paste Includes Sequence Markers) show their checkmark, so choosing one visibly turns it on or off (#2623)
@@ -190,6 +191,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-10-22 | trivial | 縦中横 (tate-chu-yoko) for vertical titles: `tate_chu_yoko` layer property and character-style flag, one-cell side-by-side layout, Text section toggle |
 | 2026-12-09 | minor | Item 3 (G3): H.264 High 10 / 4:2:2 decodes in software (storytold/craft-libs#7041, #5761); the item is now interlaced and 4:4:4 camera media, not estimated yet (the ~500–850 h total is not re-summed) |
 | 2026-12-09 | minor | Language table: Hindi catalog (#5745), whole interface, native review welcome |
 | 2026-12-07 | minor | Item 3 (G3): HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); only H.264 High 10 / 4:2:2 is left, 15–25 h (the ~500–850 h total is not re-summed) |
