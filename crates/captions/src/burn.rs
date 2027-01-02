@@ -63,6 +63,14 @@ fn caption_style(font: &str, font_style: &str, px: f32) -> TextStyle {
     TextStyle { family: family.into(), style: style.into(), size: px, ..Default::default() }
 }
 
+/// Return the selected fallback family when a requested caption family is unavailable.
+/// This shares the exact family/style normalization used by rendering.
+pub fn missing_font_substitution(font: &str, font_style: &str) -> Option<String> {
+    let ts = caption_style(font, font_style, 12.0);
+    let resolved = filmcraft_text::resolve(&ts.family, &ts.style);
+    resolved.missing.then(|| filmcraft_text::fonts::face(resolved.face).info.family.clone())
+}
+
 fn lin(c: [u8; 4]) -> [f32; 4] {
     let a = c[3] as f32 / 255.0;
     [srgb_to_linear(c[0] as f32 / 255.0) * a, srgb_to_linear(c[1] as f32 / 255.0) * a, srgb_to_linear(c[2] as f32 / 255.0) * a, a]
