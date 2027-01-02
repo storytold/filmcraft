@@ -77,12 +77,27 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         "vr_light_rays" => {
             let (cx, cy) = t.center();
             let amt = t.frac("amount");
+            let burst = t.choice("style") == 1;
+            // Sweep half a panorama, passing the selected center at the cut.
+            let cx = if burst { cx + (p - 0.5) * w * 0.5 } else { cx };
+            let pulse = 1.0 - smoothstep(0.0, 0.25, (p - 0.5).abs());
             paint(t.w, t.h, |x, y| {
                 let c = mix(t.pa(x, y), t.pb(x, y), k);
+                if burst && pulse == 0.0 {
+                    return c;
+                }
                 let (rx, ry) = (wrap_dx(x, cx, w), y - cy);
                 let a = ry.atan2(rx);
                 let r = (rx * rx + ry * ry).sqrt() / h;
                 let rays = (0.5 + 0.5 * (a * 23.0 + p * 3.0).sin() * (a * 7.0 - p * 2.0).cos()).powi(6);
+                if burst {
+                    // A broad white core with shorter rays. Fade the rays out before
+                    // the opposite meridian where the wrapped direction changes sign.
+                    let core = (-r * r * 50.0).exp();
+                    let reach = 1.0 - smoothstep(0.0, (0.5 * w / h).min(0.6), r);
+                    let light = core + (1.0 - core) * rays * reach;
+                    return add_light(c, [1.0; 4], light * amt * pulse * 2.0);
+                }
                 let fall = (-r * 1.5).exp();
                 add_light(c, [1.0, 0.97, 0.9, 1.0], (rays * fall + (-r * 6.0).exp() * 0.8) * amt * env * 2.0)
             })

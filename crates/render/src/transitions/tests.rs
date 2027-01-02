@@ -110,6 +110,30 @@ fn flicker_holds_whole_frames_relative_to_the_start() {
 }
 
 #[test]
+fn vr_light_rays_burst_at_the_cut_and_travel_across_the_seam() {
+    let black = paint(W, H, |_, _| [0., 0., 0., 1.]);
+    let render = |e: &EffectInstance, p| apply(e, &black, &black, p);
+    let mut e = filmcraft_project::find_effect("vr_light_rays").unwrap().instance();
+    let cut = render(&e, 0.5);
+    assert!(cut.get(W / 2, H / 2)[0] > 1.0);
+    for p in [0.25, 0.75] {
+        assert!(mean_abs(&render(&e, p), &black) < 1e-5, "burst visible outside the cut at {p}");
+    }
+    let mut saved = e.clone();
+    saved.params.remove("style");
+    assert!(mean_abs(&render(&saved, 0.25), &black) > 0.01);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(0.0, H as f64 / 2.0));
+    let seam = render(&e, 0.5);
+    for x in [0, W - 1] {
+        assert_eq!(seam.get(x, H / 2), cut.get((x + W / 2) % W, H / 2));
+    }
+    let before = render(&e, 0.4);
+    let after = render(&e, 0.6);
+    assert!(before.get(W - 7, H / 2)[0] > before.get(6, H / 2)[0]);
+    assert!(after.get(W - 7, H / 2)[0] < after.get(6, H / 2)[0]);
+}
+
+#[test]
 fn vhs_desaturation_preserves_old_frames_and_adjusts_only_colour() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("vhs_damage").unwrap().instance();

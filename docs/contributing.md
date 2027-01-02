@@ -225,6 +225,10 @@ stream is cut into blocks (there are tests for this).
 3. It can then be applied with `sequence.applyVideoTransition {"effect": "<id or name>", "params":
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
+4. Keep saved transitions working when adding a style. For example, new VR Light Rays
+   transitions use **Center Burst**. Light sweeps across the panorama during the middle half
+   of the transition, reaching **Center** at the cut. Saved instances without a style keep
+   **Star Rays**. Pass `"params": {"style": "Star Rays"}` to use that look on a new transition.
 
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**

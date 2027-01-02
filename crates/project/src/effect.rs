@@ -357,6 +357,8 @@ impl EffectInstance {
             // Highpass and Lowpass started at 80 Hz and 8 kHz before #6406; a saved instance or preset without the cutoff keeps that
             ("highpass", "cutoff") => &ParamValue::Float(80.0),
             ("lowpass", "cutoff") => &ParamValue::Float(8000.0),
+            // Older VR Light Rays used a fixed star throughout the transition.
+            ("vr_light_rays", "style") => &ParamValue::Choice(0),
             // Burn Alpha burned orange before #6369; a saved transition without the colour keeps it
             ("burn_alpha", "burn_color") => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
             // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
