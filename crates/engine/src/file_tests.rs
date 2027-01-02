@@ -86,11 +86,22 @@ fn an_empty_file_at_the_backup_path_is_not_a_backup() {
     std::fs::copy(&fixture, &path).unwrap();
     let empty = d.join("old (schema v1 backup).fcproj");
     std::fs::write(&empty, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     let r = s.execute("file.save", json!({})).unwrap();
     assert_eq!(r["backup"].as_str().map(std::path::Path::new), Some(empty.as_path()));
     assert_eq!(std::fs::read(&empty).unwrap(), std::fs::read(&fixture).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&empty).unwrap().permissions().mode() & 0o077, 0);
+    }
     let _ = std::fs::remove_dir_all(&d);
 }
 

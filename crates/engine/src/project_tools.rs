@@ -1176,6 +1176,14 @@ fn project_settings_scratch(s: &mut Session, p: &Value) -> Result<Value> {
         [("captured", &mut sc.captured), ("videoPreviews", &mut sc.video_previews), ("audioPreviews", &mut sc.audio_previews), ("autoSave", &mut sc.auto_save)]
     {
         match p.get(k) {
+            None if remember && approve.contains(&k) => {
+                if let Some(x) = slot.as_deref().filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case("same as project")) {
+                    if let Err(crate::doc_path::NotFollowed::Refused(why)) = crate::doc_path::resolve(x, s.path.as_deref().map(std::path::Path::new)) {
+                        return Err(bad("file.projectSettings.scratchDisks", format!("`{k}` must be a folder on this computer: {why}")));
+                    }
+                    chosen.push(x.to_string());
+                }
+            }
             None => {}
             Some(Value::Null) => *slot = None,
             Some(Value::String(x)) if x.is_empty() || x.eq_ignore_ascii_case("same as project") => *slot = None,

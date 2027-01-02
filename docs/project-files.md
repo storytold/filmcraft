@@ -904,7 +904,7 @@ Create Proxies dialog ids: `proxies.preset.<id>`, `proxies.destination`, `proxie
 ### Ingest settings
 
 `project.ingestSettings {enabled, action: copy|transcode|createProxies|copyAndCreateProxies,
-destination?, preset?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
+destination?, preset?, approve?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
 
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;
@@ -917,6 +917,11 @@ Copied files keep their names when available; collisions receive a numbered suff
 extension (`A001 2.mov`) and never replace an existing file. Transcodes reserve distinct output
 names for every clip in the import batch. Copies keep their source fingerprint, and each proxy
 stays attached to its corresponding take.
+
+A destination named in a project outside its folder must be chosen on this computer.
+Changing the destination chooses it; to use the unchanged destination, tick Use This Folder
+on This Computer (`approve: true`, with or without repeating the destination). Simply enabling
+ingest or confirming the settings does not approve an untouched folder.
 
 `file.import` reports this under `ingest`.
 

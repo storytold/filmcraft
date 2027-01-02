@@ -1170,7 +1170,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Ingest Settings…",
             menu: &[],
             shortcut: None,
-            params: r#"{"enabled":bool?,"action":"copy|transcode|createProxies|copyAndCreateProxies"?,"destination":str?,"preset":str?}"#,
+            params: r#"{"enabled":bool?,"action":"copy|transcode|createProxies|copyAndCreateProxies"?,"destination":str?,"preset":str?,"approve":bool? (use unchanged destination on this computer)}"#,
             enabled: always,
             run: |s, p| {
                 let mut ing = s.project.settings.ingest.clone();
@@ -1195,7 +1195,18 @@ pub fn commands() -> Vec<CommandSpec> {
                     }
                     ing.preset = pr.to_string();
                 }
+                let approve = match p.get("approve") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("project.ingestSettings", "`approve` is true or false")),
+                };
+                if approve {
+                    chosen = ing.destination.clone();
+                }
                 if let Some(d) = chosen {
+                    if let Err(crate::doc_path::NotFollowed::Refused(why)) = crate::doc_path::resolve(&d, s.path.as_deref().map(std::path::Path::new)) {
+                        return Err(bad("project.ingestSettings", format!("destination must be a folder on this computer: {why}")));
+                    }
                     crate::project_tools::remember_scratch_folders(s, &[d]);
                 }
                 if ing != s.project.settings.ingest {

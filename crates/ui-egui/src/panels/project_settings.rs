@@ -77,6 +77,12 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
     fields.set("ingest.enabled", ingest["enabled"].as_bool().unwrap_or(false));
     fields.set("ingest.action", ingest["action"].as_str().unwrap_or_default());
     fields.set("ingest.destination", ingest["destination"].as_str().unwrap_or_default());
+    let ingest_unapproved = settings.ingest.destination.as_deref().filter(|d| !d.is_empty()).is_some_and(|d| {
+        filmcraft_engine::project_tools::trusted_scratch(Some(d), app.session.path.as_deref(), &app.session.prefs.auto_save.scratch_folders).is_none()
+    });
+    if ingest_unapproved {
+        fields.set("ingest.approve", false);
+    }
 
     let (title, key, ok): (&'static str, &'static str, &'static str) =
         super::menu_dialogs::meta("project.settings").ok_or_else(|| "missing Project Settings metadata".to_string())?;
@@ -160,7 +166,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             let path = scratch[disk]["path"].as_str().unwrap_or_default();
             scratch_rows.push(Param::read_only_text(format!("scratch.{disk}.path"), "", tlf!("Path: {path}", path)).full_width());
         }
-        let ingest_rows = vec![
+        let mut ingest_rows = vec![
             Param::new("ingest.enabled", tl!("Ingest"), ParamKind::bool(ingest["enabled"].as_bool().unwrap_or(false))),
             choice(
                 "ingest.action",
@@ -176,6 +182,9 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             Param::new("ingest.destination", tl!("Destination"), ParamKind::text(ingest["destination"].as_str().unwrap_or_default()))
                 .hint(tl!("Next to the media")),
         ];
+        if ingest_unapproved {
+            ingest_rows.push(Param::new("ingest.approve", tl!("Use This Folder on This Computer"), ParamKind::bool(false)).not_remembered());
+        }
         ParamDialog::new(key, title, vec![Param::read_only_text("project", tl!("Project"), project.clone())])
             .shared_rows(SharedRows::Above)
             .tabs(vec![
@@ -224,6 +233,9 @@ impl FormOwner for ProjectSettingsForm {
         let destination = text("ingest.destination");
         if destination != self.ingest["destination"].as_str().unwrap_or_default() {
             ingest["destination"] = json!(path("ingest.destination"));
+        }
+        if fields.bool("ingest.approve").unwrap_or(false) {
+            ingest["approve"] = json!(true);
         }
         // A refused OK changes nothing: the typed paths are checked first (the scratch disks check every path before
         // they write one), a refused ingest puts the scratch disks back, and the general settings, all fixed choices
