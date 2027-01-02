@@ -36,6 +36,20 @@ fn clean(name: &str) -> String {
     name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect()
 }
 
+/// The name the Export Frame dialog offers in `folder`: `base` when `<base>.<ext>` is free, else
+/// `<base>.Still001`, `.Still002` and so on up to `.Still9999`, so repeated exports do not keep
+/// offering the same name (#7199).
+fn next_still_name(app: &FilmcraftApp, folder: &str, base: &str, ext: &str) -> String {
+    let taken = |stem: &str| {
+        let path = std::path::Path::new(folder).join(format!("{stem}.{ext}"));
+        app.session.services.file_size(&path.to_string_lossy()).is_ok()
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (1..=9999).map(|n| format!("{base}.Still{n:03}")).find(|stem| !taken(stem)).unwrap_or_else(|| base.to_owned())
+}
+
 /// Opens the frame export settings for the captured monitor frame.
 pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     let target = frame_export_target(&app.session, params).map_err(|e| e.to_string())?;
@@ -60,6 +74,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     let folder = ctx.data(|m| m.get_temp::<String>(chosen_folder_id())).unwrap_or_else(|| default_folder.clone());
     let name = if target.source { std::path::Path::new(&target.name).file_stem().and_then(|s| s.to_str()).unwrap_or(&target.name) } else { &target.name };
     let name = clean(name);
+    let name = next_still_name(app, &folder, &name, StillFormat::Png.extension());
     let can_browse = craft::host::Host::try_of_ctx(ctx).is_some_and(|host| {
         let files = host.files();
         files.can_pick() || files.browser_saves()
