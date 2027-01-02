@@ -272,7 +272,7 @@ impl MediaSource for ImageSequenceSource {
 }
 
 /// Decode one frame file: OpenEXR, Radiance HDR and DNG camera raw as linear floats (DNG with its metadata, for
-/// the sequence's timing), every other format through the still decoders as RGBA8. Returns the
+/// the sequence's timing), every other format through the still decoders at 8 or 16 bits. Returns the
 /// frame, whether it has alpha, and its pixel format for the media info.
 fn decode_frame(name: &str, bytes: &[u8], settings: &RawSettings, level: u8) -> Result<(VideoFrame, bool, String, Option<filmcraft_dng::Info>)> {
     if crate::still::exr::sniff(bytes) {
@@ -287,9 +287,9 @@ fn decode_frame(name: &str, bytes: &[u8], settings: &RawSettings, level: u8) -> 
         let d = crate::still::dng::decode_with(name, bytes, settings, level)?;
         return Ok((d.frame, false, d.pixel_format, Some(d.info)));
     }
-    let img = crate::still::decode_raster(name, bytes)?;
-    let pixel_format = if img.has_alpha { "RGBA 8-bit" } else { "RGB 8-bit" }.to_string();
-    Ok((VideoFrame::rgba8(img.width, img.height, img.rgba), img.has_alpha, pixel_format, None))
+    let s = crate::still::decode_frame(name, bytes)?;
+    let pixel_format = s.pixel_format();
+    Ok((s.frame, s.has_alpha, pixel_format, None))
 }
 
 #[cfg(test)]

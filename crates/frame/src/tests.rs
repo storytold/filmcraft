@@ -631,3 +631,26 @@ fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
         assert!(matches!(f.cropped(r).data, PixelData::Nv12(_)), "{r:?}");
     }
 }
+
+/// A 16-bit RGBA frame of 8-bit codes (`v * 257`) is the 8-bit frame, whatever is asked of it.
+#[test]
+fn rgba16_frames_convert_like_rgba8() {
+    let (w, h) = (6u32, 4u32);
+    let px: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 && i < 40 { 0 } else { (i * 37 % 256) as u8 }).collect();
+    let wide = VideoFrame::rgba16(w, h, px.iter().map(|&v| u16::from(v) * 257).collect());
+    let narrow = VideoFrame::rgba8(w, h, px);
+    let close = |a: &VideoFrame, b: &VideoFrame, what: &str| {
+        for n in [1, 2] {
+            let (a, b) = (a.to_linear_f32_decimated(n), b.to_linear_f32_decimated(n));
+            assert_eq!((a.0, a.1), (b.0, b.1), "{what} / {n}");
+            assert!(a.2.iter().zip(&b.2).all(|(a, b)| (a - b).abs() < 1e-5), "{what} / {n}");
+        }
+        assert_eq!(a.to_rgba8(), b.to_rgba8(), "{what}");
+        assert_eq!(a.alpha_region(1), b.alpha_region(1), "{what}");
+    };
+    close(&wide, &narrow, "whole");
+    let r = Region { x: 1, y: 1, w: 3, h: 2 };
+    close(&wide.cropped(r), &narrow.cropped(r), "cropped");
+    close(&wide.rotated(1), &narrow.rotated(1), "rotated");
+    assert_eq!(wide.byte_size(), 2 * narrow.byte_size());
+}

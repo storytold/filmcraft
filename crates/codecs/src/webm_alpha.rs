@@ -246,6 +246,12 @@ pub(crate) fn set_alpha(frame: &mut VideoFrame, a: &VideoFrame) {
                 p[3] = rescale(v, 8) as u8;
             }
         }
+        PixelData::Rgba16(rgba) => {
+            let px = Arc::make_mut(rgba);
+            for (p, &v) in px.as_chunks_mut::<4>().0.iter_mut().zip(&codes) {
+                p[3] = rescale(v, 16) as u16;
+            }
+        }
         PixelData::RgbaF32(_) | PixelData::Nv12(_) => {}
     }
 }

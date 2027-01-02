@@ -77,7 +77,7 @@ pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pip
     }
     // RGB stills/generators carry full-range code values; YUV carries its own range flag
     let range = match frame.data {
-        filmcraft_frame::PixelData::Rgba8(_) | filmcraft_frame::PixelData::RgbaF32(_) => Range::Full,
+        filmcraft_frame::PixelData::Rgba8(_) | filmcraft_frame::PixelData::Rgba16(_) | filmcraft_frame::PixelData::RgbaF32(_) => Range::Full,
         _ => frame.color.range,
     };
     let t = input_transform(cs, range, pipe, source_peak_nits(project, item));
@@ -193,6 +193,11 @@ mod tests {
         assert!((hi.px[0] - 1.0).abs() < 0.03, "{:?}", &hi.px[..4]);
         let rw = decode(&p, ItemId(99), &frame([148, 148, 148], pq), 1, &ColorPipeline::REC709);
         assert!((0.7..0.9).contains(&rw.px[0]), "{:?}", &rw.px[..4]);
+        // a 16-bit picture is tone mapped the same: it holds codes, not linear light
+        let mut deep = VideoFrame::rgba16(2, 2, [148 * 257, 148 * 257, 148 * 257, 65_535].repeat(4));
+        deep.color = pq;
+        let deep = decode(&p, ItemId(99), &deep, 1, &ColorPipeline::REC709);
+        assert!((deep.px[0] - rw.px[0]).abs() < 1e-4, "{:?}", &deep.px[..4]);
         // the same frame in a PQ sequence keeps its HDR values (working units, 1.0 = 203 cd/m²)
         let hdr = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
         let w = decode(&p, ItemId(99), &frame([192, 192, 192], pq), 1, &hdr);

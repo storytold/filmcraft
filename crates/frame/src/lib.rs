@@ -116,6 +116,8 @@ pub enum PixelData {
     Nv12(Arc<dyn Nv12Surface>),
     /// Straight-alpha, sRGB/709-encoded RGBA, 8 bits per channel.
     Rgba8(Arc<Vec<u8>>),
+    /// [`PixelData::Rgba8`] at 16 bits per channel (0..=65535), for stills that store more than 8.
+    Rgba16(Arc<Vec<u16>>),
     /// Premultiplied, linear-light RGBA f32 (compositor working format).
     RgbaF32(Arc<Vec<f32>>),
     /// 8-bit planar Y'CbCr (optionally with an alpha plane).
@@ -168,10 +170,48 @@ fn row_extent<T>(row: &[T], on: impl Fn(&T) -> bool) -> Option<(usize, usize)> {
     Some((first, last))
 }
 
+/// sRGB code (16 bits) to linear light.
+fn srgb_u16_to_linear_table() -> &'static [f32] {
+    static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| (0..=u16::MAX).map(|v| filmcraft_color::srgb_to_linear(f32::from(v) / 65_535.0)).collect())
+}
+
+/// Rectangle `r` of the `n`×`n`-decimated `w`×`h` picture `d` (straight-alpha RGBA with codes up to
+/// `max`) as premultiplied linear floats in `out`; `lin` decodes a colour code.
+fn straight_rgba<T: Copy + Sync + Into<f32>>(d: &[T], max: f32, lin: impl Fn(T) -> f32 + Sync, (w, h): (usize, usize), n: usize, r: Region, out: &mut [f32]) {
+    let inv = 1.0 / (n as f32 * n as f32);
+    out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
+        let oy = r.y + ry;
+        for rx in 0..r.w {
+            let ox = r.x + rx;
+            let mut acc = [0f32; 4];
+            for dy in 0..n {
+                let y = (oy * n + dy).min(h - 1);
+                for dx in 0..n {
+                    let x = (ox * n + dx).min(w - 1);
+                    let s = &d[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                    let a = s[3].into() / max;
+                    acc[0] += lin(s[0]) * a;
+                    acc[1] += lin(s[1]) * a;
+                    acc[2] += lin(s[2]) * a;
+                    acc[3] += a;
+                }
+            }
+            for k in 0..4 {
+                row[rx * 4 + k] = acc[k] * inv;
+            }
+        }
+    });
+}
+
 impl VideoFrame {
     pub fn rgba8(width: u32, height: u32, data: Vec<u8>) -> Self {
         debug_assert_eq!(data.len(), (width * height * 4) as usize);
         Self { width, height, data: PixelData::Rgba8(Arc::new(data)), color: ColorInfo::SRGB_FULL, par: (1, 1), pts: Tick::ZERO }
+    }
+    pub fn rgba16(width: u32, height: u32, data: Vec<u16>) -> Self {
+        debug_assert_eq!(data.len(), (width * height * 4) as usize);
+        Self { width, height, data: PixelData::Rgba16(Arc::new(data)), color: ColorInfo::SRGB_FULL, par: (1, 1), pts: Tick::ZERO }
     }
     pub fn rgba_f32(width: u32, height: u32, data: Vec<f32>) -> Self {
         debug_assert_eq!(data.len(), (width * height * 4) as usize);
@@ -210,6 +250,7 @@ impl VideoFrame {
         match &self.data {
             PixelData::Nv12(_) => "YUV 4:2:0 8-bit".into(),
             PixelData::Rgba8(_) => "RGBA 8-bit".into(),
+            PixelData::Rgba16(_) => "RGBA 16-bit".into(),
             PixelData::RgbaF32(_) => "RGBA 32-bit float".into(),
             PixelData::Yuv8 { chroma, .. } => format!("YUV {} 8-bit", chroma.label()),
             PixelData::Yuv16 { chroma, bits, .. } => format!("YUV {} {bits}-bit", chroma.label()),
@@ -221,6 +262,7 @@ impl VideoFrame {
         match &self.data {
             PixelData::Nv12(_) => self.width as usize * self.height as usize * 3 / 2,
             PixelData::Rgba8(d) => d.len(),
+            PixelData::Rgba16(d) => d.len() * 2,
             PixelData::RgbaF32(d) => d.len() * 4,
             PixelData::Yuv8 { planes, alpha, .. } => planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len()),
             PixelData::Yuv16 { planes, alpha, .. } => (planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len())) * 2,
@@ -268,7 +310,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| Arc::new(box_plane(a, w, h, ow, oh, n))),
                 }
             }
-            PixelData::Rgba8(_) | PixelData::RgbaF32(_) | PixelData::Nv12(_) => return None,
+            PixelData::Rgba8(_) | PixelData::Rgba16(_) | PixelData::RgbaF32(_) | PixelData::Nv12(_) => return None,
         };
         Some(VideoFrame { width: ow as u32, height: oh as u32, data, color: self.color, par: self.par, pts: self.pts })
     }
@@ -282,7 +324,7 @@ impl VideoFrame {
         let (sx, sy) = match &self.data {
             PixelData::Yuv8 { chroma, .. } | PixelData::Yuv16 { chroma, .. } => chroma.shifts(),
             PixelData::Nv12(_) => Chroma::C420.shifts(),
-            PixelData::Rgba8(_) | PixelData::RgbaF32(_) => (0, 0),
+            PixelData::Rgba8(_) | PixelData::Rgba16(_) | PixelData::RgbaF32(_) => (0, 0),
         };
         let (mx, my) = ((1usize << sx) - 1, (1usize << sy) - 1);
         let (x, y) = (region.x.min(w) & !mx, region.y.min(h) & !my);
@@ -297,6 +339,7 @@ impl VideoFrame {
             // only a real crop needs the picture on the CPU
             PixelData::Nv12(_) => return self.cpu_pixels().map_or_else(|_| Self::transparent_f32(r.w as u32, r.h as u32), |cpu| cpu.cropped(region)),
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(crop_plane(d, w, h, 4, r))),
+            PixelData::Rgba16(d) => PixelData::Rgba16(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
                 let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
@@ -354,6 +397,7 @@ impl VideoFrame {
                 );
             }
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(rotate_plane(d, w, h, 4, q))),
+            PixelData::Rgba16(d) => PixelData::Rgba16(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
                 let ([cb, cr], chroma) = rotate_chroma(planes, *chroma, w, h, q);
@@ -557,29 +601,15 @@ impl VideoFrame {
                     }
                     None => srgb_u8_to_linear_table(),
                 };
-                out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
-                    let oy = r.y + ry;
-                    for rx in 0..r.w {
-                        let ox = r.x + rx;
-                        let mut acc = [0f32; 4];
-                        for dy in 0..n {
-                            let y = (oy * n + dy).min(h - 1);
-                            for dx in 0..n {
-                                let x = (ox * n + dx).min(w - 1);
-                                let s = &d[(y * w + x) * 4..(y * w + x) * 4 + 4];
-                                let a = s[3] as f32 / 255.0;
-                                acc[0] += lut[s[0] as usize] * a;
-                                acc[1] += lut[s[1] as usize] * a;
-                                acc[2] += lut[s[2] as usize] * a;
-                                acc[3] += a;
-                            }
-                        }
-                        for k in 0..4 {
-                            row[rx * 4 + k] = acc[k] * inv;
-                        }
-                    }
-                });
+                straight_rgba(d, 255.0, |v| lut[usize::from(v)], (w, h), n, r, out);
             }
+            PixelData::Rgba16(d) => match decode {
+                Some(t) => straight_rgba(d, 65_535.0, |v| t.lookup(f32::from(v) / 65_535.0), (w, h), n, r, out),
+                None => {
+                    let lut = srgb_u16_to_linear_table();
+                    straight_rgba(d, 65_535.0, |v| lut[usize::from(v)], (w, h), n, r, out);
+                }
+            },
             PixelData::Yuv8 { planes, chroma, alpha } => {
                 let (sx, sy) = chroma.shifts();
                 let cw = w.div_ceil(1 << sx);
@@ -746,6 +776,9 @@ impl VideoFrame {
             PixelData::Rgba8(d) if d.len() == px.checked_mul(4)? => {
                 Box::new(move |y| row_extent(d[y * w * 4..(y + 1) * w * 4].as_chunks::<4>().0, |p: &[u8; 4]| p[3] != 0))
             }
+            PixelData::Rgba16(d) if d.len() == px.checked_mul(4)? => {
+                Box::new(move |y| row_extent(d[y * w * 4..(y + 1) * w * 4].as_chunks::<4>().0, |p: &[u16; 4]| p[3] != 0))
+            }
             _ => return None,
         };
         // (first row, last row, first column, last column) over the rows that have any
@@ -772,6 +805,7 @@ impl VideoFrame {
         let (w, h) = (self.width as usize, self.height as usize);
         match &self.data {
             PixelData::Rgba8(d) => d.as_ref().clone(),
+            PixelData::Rgba16(d) => d.iter().map(|&v| ((u32::from(v) * 255 + 32_767) / 65_535) as u8).collect(),
             PixelData::Yuv8 { planes, chroma, alpha: None }
                 if matches!(self.color.transfer, filmcraft_color::Transfer::Bt709 | filmcraft_color::Transfer::Srgb) =>
             {

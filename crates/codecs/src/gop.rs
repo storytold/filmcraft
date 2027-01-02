@@ -789,7 +789,7 @@ impl GopCache {
     /// `f` with the container's colour, which costs nothing (raw frames carry it too).
     fn colored(&self, mut f: VideoFrame) -> VideoFrame {
         if let Some(c) = self.explicit_color
-            && !matches!(f.data, filmcraft_frame::PixelData::Rgba8(_) | filmcraft_frame::PixelData::RgbaF32(_))
+            && !matches!(f.data, filmcraft_frame::PixelData::Rgba8(_) | filmcraft_frame::PixelData::Rgba16(_) | filmcraft_frame::PixelData::RgbaF32(_))
         {
             f.color = c;
         }

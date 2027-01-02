@@ -374,3 +374,12 @@ fn composite_unblends_with_native_16bit_alpha_before_rounding() {
         }
     }
 }
+
+#[test]
+fn a_sixteen_bit_document_opens_at_sixteen_bits() {
+    let gray = vec![0, 0xffff, 257 * 100, 0x7fff, 0x8000];
+    let s = crate::still::decode_frame("a.psd", &psd(GRAY, 16, 5, 1, std::slice::from_ref(&gray), false, &[])).unwrap();
+    let filmcraft_frame::PixelData::Rgba16(px) = &s.frame.data else { panic!("{}", s.frame.format_label()) };
+    assert_eq!(px.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), gray);
+    assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] == 0xffff) && !s.has_alpha);
+}
