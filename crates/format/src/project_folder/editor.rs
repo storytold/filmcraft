@@ -730,6 +730,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         narrations,
         notes,
         saved_media_paths: _,
+        missing_media: _,
     } = project;
     Project {
         name: name.clone(),
@@ -746,6 +747,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         narrations: narrations.clone(),
         notes: notes.clone(),
         saved_media_paths,
+        missing_media: BTreeMap::new(),
     }
 }
 

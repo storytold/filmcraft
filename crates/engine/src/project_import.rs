@@ -36,6 +36,19 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
             return Err(EngineError::Other(format!("{path}: media path {media_path} has a different access context in the current project")));
         }
     }
+    // A place on another computer that the source may not name doesn't come along either: saved on
+    // that share, the current project would be allowed to look there. One it already has stays: both
+    // may be copies from there.
+    for (at, place) in &mut source.missing_media {
+        if s.project.missing_media.get(at) == Some(&*place) {
+            continue;
+        }
+        if let Some(Err(crate::doc_path::NotFollowed::Refused(crate::doc_path::Refused::Network))) =
+            place.as_deref().map(|place| crate::doc_path::resolve(place, Some(std::path::Path::new(path))))
+        {
+            *place = None;
+        }
+    }
     crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services, |_| {});
 
     let first = ItemId(s.project.next_id);
