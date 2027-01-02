@@ -219,6 +219,9 @@ pub struct FilmcraftApp {
     /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
     /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
     pub(crate) cut_chords: [bool; 2],
+    /// Whether the key of Shuttle Stop (K) is down: Shuttle Left / Right (J / L) step one frame while it is held.
+    /// Shuttle Stop is momentary, so its release, or the window losing focus, clears it (`keys::apply_key_rules`).
+    pub(crate) stop_key_held: bool,
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// Selection follows ordinary keyframe moves through the session's undo history.

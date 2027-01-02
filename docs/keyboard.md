@@ -50,6 +50,13 @@ With Effect Controls focused, Delete and Backspace remove selected keyframes. Wi
 remove a selected removable effect or mask; Clear also removes a selected transition. Holding either key does not
 continue into a second delete.
 
+While the Shuttle Stop key (K) is held, Shuttle Right (L) and Shuttle Left (J) step one frame forward or back instead
+of playing, in the Program or Source monitor, whichever the keys reach; holding L or J keeps stepping at the key
+repeat rate. Shuttle Stop is a momentary command: releasing K, or the window losing focus, ends the hold, and L and J
+shuttle again. During a dynamic trim, J, K and L keep their trim behaviour. The rule follows whatever keys Shuttle
+Stop, Shuttle Left and Shuttle Right are bound to (`playback.stop`, `playback.reverse`, `playback.forward`;
+`crates/ui-egui/src/app/keys.rs`).
+
 ## Keyboard commands (M3.12)
 
 This table collects commands from Premiere's keyboard, including the ones FilmCraft also exposes
