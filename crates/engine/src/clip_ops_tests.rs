@@ -874,6 +874,57 @@ fn remove_unused_and_consolidate_duplicates() {
     assert!(s.project.item(dup).is_some());
 }
 
+/// The clip that is kept has the same sound as the copies that go, so a transcript of one of them is its transcript,
+/// unless it has its own.
+#[test]
+fn consolidate_duplicates_keeps_a_transcript() {
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    let copy = |s: &mut Session, word: &str, seconds: f64| {
+        s.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+        let dup = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap();
+        let words = json!({"language": "en", "words": [{"text": word, "start": 0, "end": TICKS_PER_SECOND}]});
+        s.execute("transcript.set", json!({"item": dup, "transcript": words})).unwrap();
+        s.execute("timeline.place", json!({"item": dup, "track": "V3", "audioTrack": "A3", "seconds": seconds})).unwrap();
+    };
+    let heard = |s: &Session| crate::transcript::sequence_words(s).iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    for (word, seconds, before, after) in [("first", 600.0, vec!["first"], vec!["first"]), ("second", 700.0, vec!["first", "second"], vec!["first", "first"])] {
+        copy(&mut s, word, seconds);
+        assert_eq!(heard(&s), before);
+        s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+        assert_eq!(s.project.transcripts.keys().collect::<Vec<_>>(), [&ocean]);
+        assert_eq!(heard(&s), after);
+    }
+}
+
+#[test]
+fn consolidate_duplicates_keeps_the_narration_and_undo_restores_both_items() {
+    let mut s = demo();
+    let kept = item_named(&s, "Ocean_Sunset.mp4");
+    for text in ["First", "Second"] {
+        s.execute("project.select", json!({"items": [kept.0]})).unwrap();
+        let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+        let script = filmcraft_project::Narration {
+            text: text.into(),
+            language: "en-US".into(),
+            voice: "basic-male".into(),
+            pitch: Default::default(),
+            pace: 1.0,
+            speech_duration: Tick(TICKS_PER_SECOND),
+        };
+        std::sync::Arc::make_mut(&mut s.project).narrations.insert(copy, script);
+        let before = s.project.narrations.clone();
+        s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+        assert_eq!(s.project.narrations.get(&kept).unwrap().text, "First");
+        assert!(!s.project.narrations.contains_key(&copy));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.narrations, before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project.narrations[&kept].text, "First");
+        assert!(!s.project.narrations.contains_key(&copy));
+    }
+}
+
 #[test]
 fn consolidate_duplicates_preserves_distinct_start_and_drop_frame_timecodes() {
     let mut s = Session::default();
