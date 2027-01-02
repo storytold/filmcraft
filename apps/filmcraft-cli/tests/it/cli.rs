@@ -563,6 +563,217 @@ fn exec_save_as_then_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A `--project` run without `--save` or `--save-as` drops its edits when the process exits; it must
+/// say so on stderr instead of looking like it changed the project (#4607).
+#[test]
+fn edits_without_save_warn_that_they_were_not_saved() {
+    let (dir, proj) = lock_test_project("unsaved");
+    let warned = |o: &Output| String::from_utf8_lossy(&o.stderr).contains("changes were not saved");
+    let before = std::fs::read(&proj).unwrap();
+    let edit = cli(&["--project", &proj, "exec", "file.newBin", "name=dropped"]);
+    assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+    assert!(warned(&edit), "no warning: {}", String::from_utf8_lossy(&edit.stderr));
+    assert!(String::from_utf8_lossy(&edit.stderr).contains("add --save to"));
+    assert_eq!(std::fs::read(&proj).unwrap(), before);
+    let mut child =
+        crate::filmcraft_command().args(["--project", &proj, "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"{\"id\":\"file.newBin\",\"params\":{\"name\":\"dropped\"}}\n").unwrap();
+    let run = child.wait_with_output().unwrap();
+    assert!(run.status.success() && warned(&run), "{}", String::from_utf8_lossy(&run.stderr));
+    // reading, saving in place, or saving a copy: nothing is dropped, so nothing to warn about
+    let other = dir.join("other.fcproj").to_str().unwrap().to_string();
+    let quiet: [&[&str]; 3] = [
+        &["--project", &proj, "exec", "sequence.inspect"],
+        &["--project", &proj, "--save", "exec", "file.newBin", "name=kept"],
+        &["--project", &proj, "--save-as", &other, "exec", "file.newBin", "name=copied"],
+    ];
+    for args in quiet {
+        let o = cli(args);
+        assert!(o.status.success() && !warned(&o), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edits_after_switching_projects_warn_with_active_path_not_launch_save() {
+    let dir = private_dir("fc-cli-switch");
+    let a = dir.join("a.fcproj").to_str().unwrap().to_string();
+    let b = dir.join("b.fcproj").to_str().unwrap().to_string();
+    json_out(&cli(&["--demo", "--save-as", &a, "exec", "file.newBin", "name=a"]));
+    std::fs::copy(&a, &b).unwrap();
+    let before_a = std::fs::read(&a).unwrap();
+    let before_b = std::fs::read(&b).unwrap();
+
+    let run_script = |args: &[&str], lines: &[Value]| -> Output {
+        let mut child = crate::filmcraft_command().args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for line in lines {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    };
+
+    // Switching from A to B via `file.open` and editing B must report B (not A) and suggest `file.save` / `--save-as`, not `--save`.
+    let switched = run_script(
+        &["--project", &a, "run", "-"],
+        &[json!({"id": "file.open", "params": {"path": &b}}), json!({"id": "file.newBin", "params": {"name": "dropped"}})],
+    );
+    assert!(switched.status.success(), "{}", String::from_utf8_lossy(&switched.stderr));
+    let stderr = String::from_utf8_lossy(&switched.stderr);
+    assert!(stderr.contains(&format!("the changes were not saved to {b}")), "{stderr}");
+    assert!(!stderr.contains(&a), "{stderr}");
+    assert!(stderr.contains("file.save") && stderr.contains("--save-as"), "{stderr}");
+    assert!(!stderr.contains("--save "), "{stderr}");
+    assert_eq!(std::fs::read(&a).unwrap(), before_a);
+    assert_eq!(std::fs::read(&b).unwrap(), before_b);
+
+    // Switching to an unsaved new project (`file.newProject`) clears the active path; editing it still warns generically and suggests `--save-as`.
+    let new_proj = run_script(
+        &["--project", &a, "run", "-"],
+        &[json!({"id": "file.newProject", "params": {"name": "Scratch"}}), json!({"id": "file.newBin", "params": {"name": "dropped"}})],
+    );
+    assert!(new_proj.status.success(), "{}", String::from_utf8_lossy(&new_proj.stderr));
+    let stderr = String::from_utf8_lossy(&new_proj.stderr);
+    assert!(stderr.contains("the changes were not saved;") && stderr.contains("--save-as"), "{stderr}");
+    assert!(!stderr.contains(&a) && !stderr.contains("--save ") && !stderr.contains("file.save"), "{stderr}");
+    assert_eq!(std::fs::read(&a).unwrap(), before_a);
+
+    // Starting without `--project` and opening B via `file.open` still warns about B with `file.save` / `--save-as`.
+    let opened = run_script(&["run", "-"], &[json!({"id": "file.open", "params": {"path": &b}}), json!({"id": "file.newBin", "params": {"name": "dropped"}})]);
+    assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stderr));
+    let stderr = String::from_utf8_lossy(&opened.stderr);
+    assert!(stderr.contains(&format!("the changes were not saved to {b}")), "{stderr}");
+    assert!(stderr.contains("file.save") && stderr.contains("--save-as"), "{stderr}");
+    assert!(!stderr.contains("--save "), "{stderr}");
+    assert_eq!(std::fs::read(&b).unwrap(), before_b);
+
+    // Saving explicitly in the script leaves B clean, emits no warning, and leaves A untouched.
+    let saved_b = run_script(
+        &["--project", &a, "run", "-"],
+        &[
+            json!({"id": "file.open", "params": {"path": &b}}),
+            json!({"id": "file.newBin", "params": {"name": "saved-b"}}),
+            json!({"id": "file.save", "params": {}}),
+        ],
+    );
+    assert!(saved_b.status.success(), "{}", String::from_utf8_lossy(&saved_b.stderr));
+    assert!(!String::from_utf8_lossy(&saved_b.stderr).contains("changes were not saved"), "{}", String::from_utf8_lossy(&saved_b.stderr));
+    assert_eq!(std::fs::read(&a).unwrap(), before_a);
+    assert!(json_out(&cli(&["--project", &b, "inspect", "project"])).to_string().contains("saved-b"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A script that stops at a failing line skips the save at the end, and one that opens or creates
+/// another project leaves the edits made before it unsaved: both say so on stderr (#4607).
+#[test]
+fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
+    let (dir, proj) = lock_test_project("dropped");
+    let before = std::fs::read(&proj).unwrap();
+    let run_script = |args: &[&str], script: &str| -> Output {
+        let mut child = crate::filmcraft_command().args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let new_bin = "{\"id\":\"file.newBin\",\"params\":{\"name\":\"lost\"}}\n";
+
+    for (second, code) in [("{\"id\":\"no.such\"}\n", 1), ("not json\n", 2), ("{\"params\":{}}\n", 2)] {
+        for save in [&[][..], &["--save"][..]] {
+            let mut args = vec!["--project", proj.as_str()];
+            args.extend_from_slice(save);
+            args.extend_from_slice(&["run", "-"]);
+            let o = run_script(&args, &format!("{new_bin}{second}"));
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(o.status.code(), Some(code), "{second}: {stderr}");
+            if code == 1 {
+                // one line says it: with `--save`, the one about the save that was skipped (#4598)
+                let says = if save.is_empty() { "stopped early" } else { "stopped before saving" };
+                assert!(stderr.contains(says) && stderr.contains(&proj), "{second} {save:?}: {stderr}");
+                assert_eq!(stderr.matches("filmcraft-cli:").count(), 1, "{second} {save:?}: {stderr}");
+            } else {
+                // every line is read before any runs (#4598): a malformed one runs nothing, so no edit was dropped
+                assert!(stderr.contains("line 2") && !stderr.contains("stopped early"), "{second} {save:?}: {stderr}");
+            }
+            assert_eq!(std::fs::read(&proj).unwrap(), before, "{second} {save:?}");
+        }
+    }
+    // stopped after a `file.save` line, in a script that opens the project itself: running the lines after the
+    // save with --project, as the line says, keeps both edits, each once
+    let path = dir.join("resumed.fcproj").to_str().unwrap().to_string();
+    std::fs::copy(&proj, &path).unwrap();
+    let bin = |name: &str| format!("{{\"id\":\"file.newBin\",\"params\":{{\"name\":\"{name}\"}}}}\n");
+    let opens = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(path));
+    let save = "{\"id\":\"file.save\"}\n";
+    let o = run_script(&["run", "-"], &format!("{opens}{}{save}{}{{\"id\":\"no.such\"}}\n{save}", bin("before"), bin("after")));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains(&format!("start after it, with --project {path}")), "{stderr}");
+    let o = run_script(&["--project", &path, "run", "-"], &format!("{}{save}", bin("after")));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let resumed = json_out(&cli(&["--project", &path, "inspect", "project"])).to_string();
+    assert_eq!((resumed.matches("before").count(), resumed.matches("after").count()), (1, 1), "{resumed}");
+    // a run that stops before any edit has nothing to report
+    let o = run_script(&["--project", &proj, "run", "-"], "{\"id\":\"no.such\"}\n");
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("stopped early"), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let other = dir.join("other.fcproj").to_str().unwrap().to_string();
+    std::fs::copy(&proj, &other).unwrap();
+    let opens_other = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(other));
+    for (replace, kind) in [
+        (opens_other.as_str(), "file.open"),
+        ("{\"id\":\"file.newProject\"}\n", "file.newProject"),
+        ("{\"id\":\"file.openDemoProject\"}\n", "file.openDemoProject"),
+    ] {
+        let o = run_script(&["--project", &proj, "run", "-"], &format!("{new_bin}{replace}"));
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{kind}: {stderr}");
+        assert!(stderr.contains(&format!("changes to {proj} were not saved before a command replaced")), "{kind}: {stderr}");
+        assert!(!stderr.contains("--save"), "{kind}: {stderr}");
+        // the engine kept the edits as an auto-save version, and the line names that file
+        let kept = stderr.split_once("they are kept in ").and_then(|(_, rest)| rest.split_once(';')).unwrap_or_else(|| panic!("{kind}: {stderr}")).0;
+        assert!(json_out(&cli(&["--project", kept, "inspect", "project"])).to_string().contains("lost"), "{kind}: {kept}");
+        assert_eq!(std::fs::read(&proj).unwrap(), before, "{kind}");
+    }
+    // `file.import` with `replace` starts a new project inside the engine: the line comes too, whether
+    // or not the import itself then succeeds
+    let import = format!("{{\"id\":\"file.import\",\"params\":{{\"paths\":[{}],\"replace\":true}}}}\n", json!(dir.join("missing.mov").to_str().unwrap()));
+    let o = run_script(&["--project", &proj, "--keep-going", "run", "-"], &format!("{new_bin}{import}"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains(&format!("changes to {proj} were not saved before a command replaced")), "file.import: {stderr}");
+    assert_eq!(std::fs::read(&proj).unwrap(), before, "file.import");
+    // saving first, as the line says, or reverting on purpose leaves nothing to report
+    for (script, kind) in [
+        (format!("{new_bin}{{\"id\":\"file.save\"}}\n{{\"id\":\"file.newProject\"}}\n"), "file.save"),
+        (format!("{new_bin}{{\"id\":\"file.revert\"}}\n"), "file.revert"),
+    ] {
+        let o = run_script(&["--project", &other, "run", "-"], &script);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() && !stderr.contains("not saved"), "{kind}: {stderr}");
+        assert!(json_out(&cli(&["--project", &other, "inspect", "project"])).to_string().contains("lost"), "{kind}: the saved edit stays");
+    }
+    // `--save` writes the project open at the end over `--project`, so the line says to leave it out
+    // too, but not when the script opened that project again
+    let opens_proj = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(proj));
+    for (replace, warns) in [(opens_proj.as_str(), false), ("{\"id\":\"file.newProject\"}\n", true)] {
+        let o = run_script(&["--project", &proj, "--save", "run", "-"], &format!("{new_bin}{replace}"));
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() && stderr.contains("they are kept in "), "{replace}: {stderr}");
+        assert_eq!(stderr.contains(&format!("leave out --save: it writes the project open at the end over {proj}")), warns, "{replace}: {stderr}");
+    }
+    // the script names `--project` in another way: `--save` still writes over that file
+    let path = std::path::Path::new(&proj);
+    let spelled = path.parent().unwrap().join(".").join(path.file_name().unwrap()).to_str().unwrap().to_string();
+    let opens_spelled = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(spelled));
+    let o = run_script(&["--project", &proj, "--save", "run", "-"], &format!("{opens_other}{opens_spelled}{new_bin}{{\"id\":\"file.newProject\"}}\n"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && stderr.contains("leave out --save: it writes"), "{stderr}");
+    // `--save-as` onto the `--project` file writes over it too
+    let o = run_script(&["--project", &proj, "--save-as", &proj, "run", "-"], &format!("{new_bin}{{\"id\":\"file.newProject\"}}\n"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && stderr.contains("leave out --save-as: it writes"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn run_keep_going_reports_failures() {
     let mut child = crate::filmcraft_command().args(["--demo", "--keep-going", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
