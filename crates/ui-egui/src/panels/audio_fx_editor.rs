@@ -52,6 +52,25 @@ pub(crate) struct FxEditorDialog {
     target: FxTarget,
     view: Option<FxView>,
     edits: Vec<FxEdit>,
+    /// The insert lane held by a drag whose release has not been seen.
+    grabbed: Option<String>,
+}
+
+/// Takes the edits `dialog` reported, noting which insert lane they leave held.
+fn take_edits(dialog: &mut FxEditorDialog) -> Vec<(FxTarget, FxEdit)> {
+    use craft::behavior::EditEvent;
+
+    let edits = std::mem::take(&mut dialog.edits);
+    if let FxTarget::Insert { slot, .. } = dialog.target {
+        for edit in edits.iter().filter(|edit| edit.lane && edit.node.is_none()) {
+            match edit.event {
+                EditEvent::Begin { .. } => dialog.grabbed = Some(format!("fx.{slot}.{}", edit.pid)),
+                EditEvent::Commit { .. } | EditEvent::Cancel { .. } => dialog.grabbed = None,
+                _ => {}
+            }
+        }
+    }
+    edits.into_iter().map(|edit| (dialog.target.clone(), edit)).collect()
 }
 
 struct FxView {
@@ -586,23 +605,27 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
 
 /// Open the host's editors that the app holds and close the ones it dropped.
 pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // an editor that closes takes its release with it: what it reported is applied, and a drag it still
+    // held is taken back
+    let mut edits = Vec::new();
+    let mut held = Vec::new();
     super::dialogs::host(ctx).with(|host| {
         for open in host.open_dialogs() {
             let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) else {
                 continue;
             };
-            let Some((mut inst, mt, place)) = resolve(app, &dialog.target) else {
-                host.close_by_id(open.id);
-                continue;
-            };
-            let editable = match dialog.target {
+            let resolved = resolve(app, &dialog.target).filter(|(inst, ..)| match dialog.target {
                 FxTarget::Clip { .. } => has_editor(&inst.effect),
                 FxTarget::Insert { .. } => can_edit_insert(&inst.effect),
-            };
-            if !editable {
+            });
+            let Some((mut inst, mt, place)) = resolved else {
+                edits.extend(take_edits(dialog));
+                if let (FxTarget::Insert { strip, .. }, Some(lane)) = (&dialog.target, dialog.grabbed.take()) {
+                    held.push((*strip, lane));
+                }
                 host.close_by_id(open.id);
                 continue;
-            }
+            };
             if let FxTarget::Insert { strip, slot } = dialog.target {
                 let effect = inst.effect.clone();
                 for param in generic_params(&effect) {
@@ -622,6 +645,14 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
             dialog.view = Some(FxView { inst, mt, place, inputs, revision });
         }
     });
+    for (target, edit) in edits {
+        apply(app, &target, edit);
+    }
+    for (strip, lane) in held {
+        if let Err(error) = app.session.execute("mixer.release", json!({"strip": strip, "lane": lane, "cancel": true})) {
+            app.ui.status = error.to_string();
+        }
+    }
 }
 
 /// Every frame: take the editors' reported edits.
@@ -630,7 +661,7 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let mut edits = Vec::new();
         for open in host.open_dialogs() {
             if let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) {
-                edits.extend(std::mem::take(&mut dialog.edits).into_iter().map(|edit| (dialog.target.clone(), edit)));
+                edits.extend(take_edits(dialog));
             }
         }
         edits
@@ -783,7 +814,7 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
 /// Open (or raise) the editor for a target.
 pub fn open(_app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
     super::dialogs::host(ctx).with(|host| {
-        host.open(FxEditorDialog { target, view: None, edits: Vec::new() });
+        host.open(FxEditorDialog { target, view: None, edits: Vec::new(), grabbed: None });
     });
 }
 
