@@ -73,6 +73,8 @@
     <dict>
       <key>CFBundleTypeName</key>
       <string>FilmCraft Project</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>FilmCraftProject.icns</string>
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
       <key>LSHandlerRank</key>
@@ -95,10 +97,15 @@
       <key>UTTypeConformsTo</key>
       <array>
         <string>public.data</string>
-        <string>public.json</string>
+        <string>public.content</string>
       </array>
       <key>UTTypeIconFile</key>
-      <string>FilmCraft</string>
+      <string>FilmCraftProject.icns</string>
+      <key>UTTypeIcons</key>
+      <dict>
+        <key>UTTypeIconName</key>
+        <string>FilmCraftProject</string>
+      </dict>
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key>

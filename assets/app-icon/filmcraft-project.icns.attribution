@@ -1,0 +1,8 @@
+asset:        filmcraft-project.icns
+title:        FilmCraft project document icon for macOS
+author:       FilmCraft contributors, based on Brandon Thomas's FilmCraft owl
+source:       Original AI-assisted document artwork using assets/app-icon/filmcraft-macos-512.png as the reference
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-12-26 by Görkem Atlayan with OpenAI Codex
+notes:        Folded violet sheet with FC Proj label. PNG representations from 16 to 1024 pixels.

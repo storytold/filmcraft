@@ -372,7 +372,11 @@ fn main() -> eframe::Result {
     // Before the event loop starts, so it hears of the files that launched the app too.
     let os_requests = OsRequests::new();
     #[cfg(target_os = "macos")]
-    let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
+    let _apple_events = {
+        let sender = os_requests.intake.sender();
+        filmcraft_platform::finder::install(move |paths| sender.open(paths));
+        craft::platform::open::apple_events::install(os_requests.intake.sender())
+    };
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     let started = loop {
