@@ -1996,3 +1996,22 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+/// #6781: the text after the last period of a sequence name is kept for image sequences and AIFF;
+/// only a media extension is replaced.
+#[test]
+fn sequence_and_aiff_paths_keep_a_dotted_name() {
+    let session = Session::default();
+    let settings_of = |format: &str| {
+        let params = json!({"format": format, "path": "out.mov"});
+        crate::export_tools::settings_from_params(&session, &params, "file.exportMedia").map(|(_, s)| s).unwrap()
+    };
+    for format in ["png", "aiff"] {
+        let settings = settings_of(format);
+        let ext = settings.extension();
+        assert_eq!(crate::export_tools::with_extension("Scene.v1", &settings), format!("Scene.v1.{ext}"));
+        assert_eq!(crate::export_tools::with_extension("Scene.v2", &settings), format!("Scene.v2.{ext}"));
+        assert_eq!(crate::export_tools::with_extension("Scene.mov", &settings), format!("Scene.{ext}"));
+        assert_eq!(crate::export_tools::with_extension(&format!("Scene.{ext}"), &settings), format!("Scene.{ext}"));
+    }
+}
