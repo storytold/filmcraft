@@ -305,6 +305,242 @@ fn close_gap_without_a_selected_gap_refuses_without_editing() {
     assert_eq!(s.history.undo.len(), undo);
 }
 
+/// Continuous linked footage on V1/A1, with two internal gaps above it (#5326).
+fn layered_clips(track: &str, fill_sound_gap: bool) -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Layers", "video": 3, "audio": 2})).unwrap();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let dur = s.sequence_rate().tick_of(48).0;
+    for (video, audio, frames) in [("V1", "A1", &[0, 48, 96, 144, 192, 240][..]), (track, "A2", &[24, 120, 216][..])] {
+        for frame in frames {
+            let p = json!({"item": item.0, "track": video, "audioTrack": audio, "frame": frame, "sourceIn": dur, "duration": dur});
+            s.execute("timeline.place", p).unwrap();
+        }
+    }
+    if fill_sound_gap {
+        let p = json!({"item": item.0, "track": "A2", "frame": 72, "sourceIn": dur, "duration": dur});
+        s.execute("timeline.place", p).unwrap();
+    }
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    s
+}
+
+#[test]
+fn close_gap_packs_upper_clips_with_their_sound_above_continuous_footage() {
+    for (track, index) in [("V2", 1), ("V3", 2)] {
+        let mut s = layered_clips(track, false);
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        let rate = s.sequence_rate();
+        let result = s.execute("sequence.closeGap", json!({})).unwrap();
+        assert_eq!(result, json!({"gaps": 2, "closed": rate.tick_of(96).0}));
+        let q = s.active_sequence().unwrap();
+        let old = before.sequence(s.state.active_sequence.unwrap()).unwrap();
+        assert_eq!(q.video_tracks[0], old.video_tracks[0]);
+        assert_eq!(q.audio_tracks[0], old.audio_tracks[0]);
+        for (n, frame) in [24, 72, 120].into_iter().enumerate() {
+            let picture = &q.video_tracks[index].items[n];
+            let sound = &q.audio_tracks[1].items[n];
+            assert_eq!(picture.start, rate.tick_of(frame));
+            assert!(picture.link.is_some());
+            assert_eq!(picture.link, sound.link);
+            assert_eq!(sound.start, picture.start);
+        }
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.undo();
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(&before).unwrap());
+    }
+}
+
+fn place_overlay(s: &mut Session, frame: i64, frames: i64) {
+    let item = s.active_sequence().unwrap().video_tracks[1].items[0].item;
+    let duration = s.sequence_rate().tick_of(frames).0;
+    s.execute("timeline.place", json!({"item": item.0, "track": "V3", "audio": false, "frame": frame, "duration": duration})).unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+}
+
+#[test]
+fn close_gap_shared_overlays_leave_staggered_shots_in_place() {
+    let mut s = layered_clips("V2", false);
+    for frame in [72, 168] {
+        place_overlay(&mut s, frame, 48);
+    }
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    assert_eq!(s.history.undo.len(), undo);
+}
+
+#[test]
+fn close_gap_shared_overlays_carry_a_stacked_title_with_its_shot_and_sound() {
+    let mut s = layered_clips("V2", false);
+    place_overlay(&mut s, 222, 24);
+    let before = s.project.clone();
+    let rate = s.sequence_rate();
+    let result = s.execute("sequence.closeGap", json!({})).unwrap();
+    assert_eq!(result, json!({"gaps": 2, "closed": rate.tick_of(96).0}));
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[1].items[2].start, rate.tick_of(120));
+    assert_eq!(q.audio_tracks[1].items[2].start, rate.tick_of(120));
+    assert_eq!(q.video_tracks[2].items[0].start, rate.tick_of(126));
+    s.undo();
+    assert_eq!(s.project.to_json(), before.to_json());
+    s.redo();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[2].items[0].start, rate.tick_of(126));
+}
+
+#[test]
+fn close_gap_does_not_open_a_gap_at_a_cut_across_the_background_end() {
+    let mut s = layered_clips("V2", false);
+    let rate = s.sequence_rate();
+    s.edit_sequence("Cut to the foreground at frame 192", |q, _, _| {
+        q.video_tracks[0].items.truncate(4);
+        q.audio_tracks[0].items.truncate(4);
+        q.video_tracks[1].items[2].start = rate.tick_of(168);
+        q.audio_tracks[1].items[2].start = rate.tick_of(168);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    assert_eq!(s.history.undo.len(), undo);
+}
+
+#[test]
+fn close_gap_inside_the_marks_does_not_pull_a_later_title_onto_the_base() {
+    let mut s = layered_clips("V2", false);
+    s.edit_sequence("End the background at frame 192", |q, _, _| {
+        for (i, len) in [4, 2].into_iter().enumerate() {
+            q.video_tracks[i].items.truncate(len);
+            q.audio_tracks[i].items.truncate(len);
+        }
+        Ok(())
+    })
+    .unwrap();
+    place_overlay(&mut s, 192, 48);
+    let rate = s.sequence_rate();
+    s.execute("markers.markIn", json!({"time": 0})).unwrap();
+    s.execute("markers.markOut", json!({"time": rate.tick_of(167).0})).unwrap();
+    let before = s.project.clone();
+    assert_eq!(s.execute("sequence.closeGap", json!({})).unwrap(), json!({"gaps": 1, "closed": rate.tick_of(48).0}));
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[1].items[1].start, rate.tick_of(72));
+    assert_eq!(q.audio_tracks[1].items[1].start, rate.tick_of(72));
+    assert_eq!(q.video_tracks[2].items[0].start, rate.tick_of(192));
+    s.undo();
+    assert_eq!(s.project.to_json(), before.to_json());
+}
+
+#[test]
+fn close_gap_only_packs_upper_gaps_wholly_inside_the_marks() {
+    let mut s = layered_clips("V2", false);
+    let rate = s.sequence_rate();
+    s.execute("markers.markIn", json!({"time": rate.tick_of(96).0})).unwrap();
+    s.execute("markers.markOut", json!({"time": rate.tick_of(240).0})).unwrap();
+    let result = s.execute("sequence.closeGap", json!({})).unwrap();
+    assert_eq!(result["gaps"], json!(1));
+    let q = s.active_sequence().unwrap();
+    for track in [&q.video_tracks[1], &q.audio_tracks[1]] {
+        assert_eq!(track.items[1].start, rate.tick_of(120));
+        assert_eq!(track.items[2].start, track.items[1].end());
+    }
+}
+
+#[test]
+fn close_gap_refuses_to_pull_picture_away_from_its_sound() {
+    let mut s = layered_clips("V2", true);
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    assert_eq!(s.history.undo.len(), undo);
+}
+
+#[test]
+fn close_gap_refuses_to_move_a_split_edit_before_zero() {
+    let mut s = layered_clips("V2", false);
+    let rate = s.sequence_rate();
+    s.edit_sequence("Early sound", |q, _, _| {
+        // The second picture moves left 48 frames, but its sound starts at frame 24.
+        q.video_tracks[1].items[0].link = None;
+        let audio = &mut q.audio_tracks[1].items;
+        audio.remove(0);
+        audio[0].start = rate.tick_of(24);
+        audio[0].duration = rate.tick_of(144);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    assert_eq!(s.history.undo.len(), undo);
+}
+
+#[test]
+fn selected_upper_gap_still_respects_sync_lock() {
+    let mut s = layered_clips("V2", false);
+    s.execute("timeline.selectGap", json!({"track": "V2", "frame": 96})).unwrap();
+    let before = s.project.clone();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    for track in ["V1", "A1"] {
+        s.execute("timeline.setTrack", json!({"track": track, "syncLock": false})).unwrap();
+    }
+    s.execute("timeline.selectGap", json!({"track": "V2", "frame": 96})).unwrap();
+    s.execute("sequence.closeGap", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let rate = s.sequence_rate();
+    assert_eq!(q.video_tracks[0].items[3].start, rate.tick_of(144));
+    assert_eq!(q.video_tracks[1].items[1].start, rate.tick_of(72));
+    assert_eq!(q.audio_tracks[1].items[1].start, rate.tick_of(72));
+    assert_eq!(q.video_tracks[1].items[2].start, rate.tick_of(168));
+}
+
+#[test]
+fn close_gap_keeps_alternating_shots_and_caption_only_spans() {
+    for caption in [false, true] {
+        let mut s = Session::default();
+        clips_at(&mut s, &[0, 96]);
+        let rate = s.sequence_rate();
+        let at = rate.tick_of(48);
+        if caption {
+            s.execute("captions.add", json!({"text": "Between shots", "seconds": at.seconds(), "durationSeconds": at.seconds()})).unwrap();
+        } else {
+            let item = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+            s.execute("timeline.place", json!({"item": item.0, "track": "new", "audio": false, "frame": 48, "duration": at.0})).unwrap();
+        }
+        s.execute("edit.deselectAll", json!({})).unwrap();
+        let before = s.project.clone();
+        assert!(s.execute("sequence.closeGap", json!({})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    }
+}
+
+#[test]
+fn close_gap_leaves_unrelated_audio_in_place_and_honours_locks() {
+    let mut s = layered_clips("V2", false);
+    let rate = s.sequence_rate();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item;
+    for frame in [48, 144] {
+        let track = if frame == 48 { "new" } else { "A3" };
+        s.execute("timeline.place", json!({"item": item.0, "audioTrack": track, "video": false, "frame": frame, "duration": rate.tick_of(24).0})).unwrap();
+    }
+    s.execute("timeline.setTrack", json!({"track": "A2", "locked": true})).unwrap();
+    let before = s.project.clone();
+    assert!(s.execute("sequence.closeGap", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    s.execute("timeline.setTrack", json!({"track": "A2", "locked": false})).unwrap();
+    let cues = s.active_sequence().unwrap().audio_tracks[2].clone();
+    assert_eq!(cues.items.len(), 2);
+    s.execute("sequence.closeGap", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[2], cues);
+}
+
 /// #2960, #3991: a sync-locked track with a clip across the gap (the demo project's music bed)
 /// stopped the gap closing, yet Ripple Delete stayed enabled and did nothing visible. It is
 /// greyed out with the reason, as in Premiere Pro, and works once that track's sync lock is off.

@@ -5764,26 +5764,31 @@ fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
     Ok(json!({"closed": g.range.duration.0}))
 }
 
-/// `sequence.closeGap` with no gap selected: every span where no track has anything, between In
-/// and Out (the whole sequence without them), closes in one undo step (#1986).
+/// With no gap selected, close common gaps first (#1986), then gaps between overlays
+/// above a continuous picture (#5326). Only common gaps remove sequence time for captions and markers.
 fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
     let within = in_out_range(s)?;
-    let gaps = s.active_sequence().map(|q| crate::sequence_extras::sequence_gaps(q, Some(within))).unwrap_or_default();
-    let Some(first) = gaps.first().copied() else {
-        return Err(bad("sequence.closeGap", "no gaps to close"));
-    };
     s.edit_sequence("Close Gap", |q, _, st| {
-        // a locked track would stay put while everything else moved past it
-        if q.all_tracks().any(|t| t.locked && t.items.iter().any(|i| i.start >= first.end())) {
+        let gaps = crate::sequence_extras::sequence_gaps(q, Some(within));
+        if let Some(first) = gaps.first()
+            && q.all_tracks().any(|t| t.locked && t.items.iter().any(|i| i.start >= first.end()))
+        {
             return Err(edit::EditError::Locked.into());
         }
+        let mut closed = Tick::ZERO;
         for g in gaps.iter().rev() {
             crate::sequence_extras::close_sequence_gap(q, *g, st.ripple_sequence_markers);
+            closed += g.duration;
         }
-        Ok(())
-    })?;
-    let closed = gaps.iter().fold(Tick::ZERO, |sum, g| sum + g.duration);
-    Ok(json!({"gaps": gaps.len(), "closed": closed.0}))
+
+        let (local, duration) = edit::overlays::close_gaps(q, TimeRange::from_bounds(within.start, within.end() - closed))?;
+        let count = gaps.len() + local;
+        let total = closed.0.checked_add(duration.0).ok_or_else(|| bad("sequence.closeGap", "total gap duration is too large"))?;
+        if count == 0 {
+            return Err(bad("sequence.closeGap", "no gaps to close"));
+        }
+        Ok(json!({"gaps": count, "closed": total}))
+    })
 }
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").

@@ -96,6 +96,93 @@ impl Fx {
 }
 
 #[test]
+fn overlay_gaps_use_the_union_of_shots_and_reject_a_locked_title_atomically() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 192, 0);
+    x.put(x.v(1), 0, 48, 0);
+    x.put(x.v(1), 96, 48, 0);
+    x.put(x.v(2), 24, 48, 0);
+    x.put(x.v(2), 108, 24, 0);
+    let span = TimeRange::from_bounds(f(0), f(192));
+    x.seq.video_tracks[2].locked = true;
+    let before = x.seq.clone();
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Err(EditError::Locked));
+    assert_eq!(x.seq, before);
+    x.seq.video_tracks[2].locked = false;
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Ok((1, f(24))));
+    assert_eq!(x.spans(x.v(1)), [(0, 48), (72, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(24, 48), (84, 24)]);
+}
+
+#[test]
+fn overlay_gaps_use_the_lowest_continuous_picture_beneath_the_edit() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 12, 0);
+    x.put(x.v(1), 0, 192, 0);
+    x.put(x.v(2), 24, 48, 0);
+    x.put(x.v(2), 120, 48, 0);
+    let span = TimeRange::from_bounds(f(0), f(192));
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Ok((1, f(48))));
+    assert_eq!(x.spans(x.v(0)), [(0, 12)]);
+    assert_eq!(x.spans(x.v(1)), [(0, 192)]);
+    assert_eq!(x.spans(x.v(2)), [(24, 48), (72, 48)]);
+
+    // Once V1 covers the run, continuous V2 fills every potential gap above V1.
+    x.put(x.v(0), 12, 180, 0);
+    x.put(x.v(2), 150, 12, 0);
+    assert_eq!(overlays::close_gaps(&mut x.seq, span), Ok((0, Tick::ZERO)));
+}
+
+#[test]
+fn overlay_gaps_stop_at_the_end_of_the_base_picture() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 192, 0);
+    x.put(x.v(1), 24, 48, 0);
+    x.put(x.v(1), 120, 48, 0);
+    x.put(x.v(2), 192, 48, 0);
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(168))), Ok((1, f(48))));
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (72, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(192, 48)]);
+}
+
+#[test]
+fn overlay_gaps_restart_the_shift_after_a_break_in_the_base_picture() {
+    let mut x = Fx::new();
+    for start in [0, 240] {
+        x.put(x.v(0), start, 192, 0);
+        x.put(x.v(1), start + 24, 48, 0);
+        x.put(x.v(2), start + 120, 48, 0);
+    }
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(432))), Ok((2, f(96))));
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (264, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(72, 48), (312, 48)]);
+}
+
+#[test]
+fn overlay_gaps_do_not_shift_a_title_twice_when_its_track_becomes_the_base() {
+    let mut x = Fx::new();
+    x.put(x.v(0), 0, 192, 0);
+    x.put(x.v(1), 24, 48, 0);
+    x.put(x.v(1), 120, 48, 0);
+    x.put(x.v(1), 168, 72, 0);
+    x.put(x.v(2), 126, 18, 0);
+    x.put(x.v(2), 172, 8, 0);
+    let before = x.seq.clone();
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(240))), Ok((0, Tick::ZERO)));
+    assert_eq!(x.seq, before);
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (120, 48), (168, 72)]);
+    assert_eq!(x.spans(x.v(2)), [(126, 18), (172, 8)]);
+
+    // A blocked section must not prevent a separate, fully covered gap closing.
+    x.put(x.v(0), 240, 192, 0);
+    x.put(x.v(1), 264, 48, 0);
+    x.put(x.v(1), 360, 48, 0);
+    assert_eq!(overlays::close_gaps(&mut x.seq, TimeRange::from_bounds(f(0), f(432))), Ok((1, f(48))));
+    assert_eq!(x.spans(x.v(1)), [(24, 48), (120, 48), (168, 72), (264, 48), (312, 48)]);
+    assert_eq!(x.spans(x.v(2)), [(126, 18), (172, 8)]);
+}
+
+#[test]
 fn move_rejects_repeated_clip_ids_without_mutation() {
     for insert_mode in [false, true] {
         let mut fx = Fx::new();
