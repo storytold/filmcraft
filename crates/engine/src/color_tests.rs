@@ -566,3 +566,189 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
     assert!(s.execute("lumetri.exportCube", json!({"path": other})).is_err());
     assert!(files.read_file(other).is_err());
 }
+
+/// The clip's own picture (all its effects) at `t`, working linear light, ¼ size.
+fn clip_picture(s: &Session, clip: ClipId, t: filmcraft_time::Tick) -> filmcraft_render::Image {
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
+    filmcraft_render::render_clip(&s.project, s.state.active_sequence.unwrap(), clip, t, opts, &provider).unwrap()
+}
+
+/// Log-average luminance and the 1 % … 99 % range of the sRGB-encoded luma.
+fn tone(img: &filmcraft_render::Image) -> (f32, f32) {
+    let mut ls = Vec::new();
+    let mut lsum = 0f64;
+    for p in img.px.as_chunks::<4>().0.iter().filter(|p| p[3] > 1e-3) {
+        let l = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / p[3];
+        lsum += (l.max(1e-4) as f64).ln();
+        ls.push(filmcraft_color::linear_to_srgb(l));
+    }
+    ls.sort_by(f32::total_cmp);
+    let at = |q: f32| ls[((ls.len() - 1) as f32 * q) as usize];
+    ((lsum / ls.len() as f64).exp() as f32, at(0.99) - at(0.01))
+}
+
+#[test]
+fn auto_color_correction_brightens_and_stretches_a_dull_clip() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let mid = it.start + filmcraft_time::Tick(it.duration.0 / 2);
+    s.execute("playhead.set", json!({"time": mid.0})).unwrap();
+    // make the shot dim and flat
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "brightness_contrast"})).unwrap();
+    for (k, v) in [("brightness", -45.0), ("contrast", -50.0)] {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": "brightness_contrast", "param": k, "value": v})).unwrap();
+    }
+    let (l0, r0) = tone(&clip_picture(&s, clip, mid));
+    let r = s.execute("lumetri.autoBasic", json!({})).unwrap();
+    assert_eq!(r["count"], 1, "{r}");
+    let q = s.active_sequence().unwrap();
+    let e = q.find_item(clip).unwrap().1.effects.iter().find(|e| e.effect == "lumetri").expect("Color Grading added").clone();
+    let fv = |k: &str| e.param(k).and_then(|p| p.value.as_f64()).unwrap_or(0.0);
+    assert!(fv("exposure") > 0.2, "a dim shot is brightened: {r}");
+    assert!(fv("blacks") < 0.0 || fv("whites") > 0.0, "a flat shot is stretched: {r}");
+    let (l1, r1) = tone(&clip_picture(&s, clip, mid));
+    assert!((l1 / 0.18).log2().abs() < (l0 / 0.18).log2().abs(), "closer to 18 % grey: {l0} → {l1}");
+    assert!(r1 > r0, "wider tonal range: {r0} → {r1}");
+    // one undo step takes it all back (the Color Grading it added included)
+    s.execute("edit.undo", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert!(!q.find_item(clip).unwrap().1.effects.iter().any(|e| e.effect == "lumetri"));
+}
+
+#[test]
+fn auto_color_correction_does_the_whole_sequence_in_one_step() {
+    let mut s = demo();
+    s.state.selection.clear();
+    assert!(s.execute("lumetri.autoBasic", json!({})).is_err(), "nothing selected");
+    let q = s.active_sequence().unwrap();
+    let pictured: Vec<ClipId> = q
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .filter(|it| s.project.source_par(it.item).is_some() && s.project.source_size(it.item).is_some())
+        .map(|it| it.id)
+        .collect();
+    assert!(pictured.len() > 1);
+    let temperature = |s: &Session, c: ClipId| {
+        let q = s.active_sequence().unwrap();
+        let it = q.find_item(c).unwrap().1;
+        it.effects.iter().find(|e| e.effect == "lumetri").map(|e| e.param("temperature").and_then(|p| p.value.as_f64()).unwrap_or(0.0))
+    };
+    let had: Vec<Option<f64>> = pictured.iter().map(|c| temperature(&s, *c)).collect();
+    let r = s.execute("lumetri.autoBasic", json!({"scope": "sequence", "whiteBalance": false})).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(pictured.len() as u64), "{r}");
+    for (c, before) in pictured.iter().zip(&had) {
+        assert_eq!(temperature(&s, *c), Some(before.unwrap_or(0.0)), "every clip graded, white balance left alone");
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(pictured.iter().map(|c| temperature(&s, *c)).collect::<Vec<_>>(), had, "one undo step");
+    for bad in [json!({"scope": "everything"}), json!({"scope": "sequence", "clips": [pictured[0].0]}), json!({"clips": null})] {
+        assert!(s.execute("lumetri.autoBasic", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// #2378 review: in an HDR working space Auto leaves Whites as the user set it (the solver only
+/// grades it in SDR), and still sets the other Basic values.
+#[test]
+fn auto_basic_keeps_whites_in_hdr() {
+    let mut s = demo();
+    s.execute("sequence.colorSettings", json!({"workingSpace": "Rec. 2100 PQ"})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "lumetri", "param": "whites", "value": 25.0})).unwrap();
+    let r = s.execute("lumetri.autoBasic", json!({})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    let l = it.effect("lumetri").unwrap();
+    assert_eq!(l.param("whites").unwrap().value.as_f64(), Some(25.0), "Whites untouched in HDR");
+    assert!(r["clips"][0]["whites"].is_null(), "and not reported as set: {r}");
+}
+
+/// #2378 review: the answer lists what the project now holds, and null for what was left alone.
+#[test]
+fn auto_basic_reports_the_values_it_stored() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let stored = |s: &Session, k: &str| {
+        let q = s.active_sequence().unwrap();
+        let (_, it) = q.find_item(clip).unwrap();
+        it.effect("lumetri").unwrap().param(k).unwrap().value.as_f64()
+    };
+    let r = s.execute("lumetri.autoBasic", json!({})).unwrap();
+    for k in ["temperature", "tint", "exposure", "whites", "blacks"] {
+        assert_eq!(r["clips"][0][k].as_f64(), stored(&s, k), "{k}: {r}");
+    }
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": "lumetri", "param": "temperature", "value": 12.0})).unwrap();
+    let r = s.execute("lumetri.autoBasic", json!({"whiteBalance": false})).unwrap();
+    assert!(r["clips"][0]["temperature"].is_null() && r["clips"][0]["tint"].is_null(), "{r}");
+    assert_eq!(stored(&s, "temperature"), Some(12.0));
+}
+
+/// The offline slate is a picture of ours, not the shot: Auto must not grade the clip from it.
+#[test]
+fn auto_basic_leaves_an_offline_clip_alone() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.item;
+    s.edit("lose the file", |p, _| {
+        if let filmcraft_project::ItemKind::Media(m) = &mut p.item_mut(item).unwrap().kind {
+            m.media = filmcraft_project::MediaRef::File { path: "/no/such/shot.mov".into() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+    let r = s.execute("lumetri.autoBasic", json!({}));
+    assert!(r.is_err(), "nothing to correct: {r:?}");
+    assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effects, before);
+}
+
+/// #2378 review: a nested sequence has no media of its own, and shows the slate of what is offline inside it.
+#[test]
+fn auto_basic_leaves_a_nest_with_offline_media_alone() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.item;
+    s.execute("clip.nest", json!({"name": "Inner"})).unwrap();
+    let ph = s.playhead();
+    let nest = s.active_sequence().unwrap().video_tracks[0].item_at(ph).unwrap().clone();
+    assert!(s.project.sequence(nest.item).is_some(), "the premise: the clip is a nested sequence");
+    s.state.selection = vec![nest.id];
+    assert_eq!(s.execute("lumetri.autoBasic", json!({})).unwrap()["count"], 1, "the premise: Auto grades it while its media is there");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.edit("lose the file", |p, _| {
+        if let filmcraft_project::ItemKind::Media(m) = &mut p.item_mut(item).unwrap().kind {
+            m.media = filmcraft_project::MediaRef::File { path: "/no/such/shot.mov".into() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("lumetri.autoBasic", json!({}));
+    assert!(r.is_err(), "nothing to correct: {r:?}");
+    assert_eq!(s.active_sequence().unwrap().find_item(nest.id).unwrap().1.effects, nest.effects);
+}
+
+/// #2378 review: on the web a file can still be loading. Auto then writes nothing, also not to the clips whose picture
+/// is there, and says so; a deferred read from before does not count.
+#[test]
+fn auto_basic_waits_for_a_picture_that_is_still_loading() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let q = s.active_sequence().unwrap();
+    let item = q.find_item(clip).unwrap().1.item;
+    let other = q.video_tracks[0].items.iter().find(|it| it.item != item && s.project.source_size(it.item).is_some()).unwrap().id;
+    s.state.selection = vec![other, clip];
+    let effects = |s: &Session| [other, clip].map(|c| s.active_sequence().unwrap().find_item(c).unwrap().1.effects.clone());
+    let before = effects(&s);
+    let there = s.source(item).unwrap();
+    let media = s.project.resolve_media(item).unwrap().0;
+    s.media.insert(media, std::sync::Arc::new(crate::frame_export_tests::Loading(there.info().clone())));
+    let err = s.execute("lumetri.autoBasic", json!({})).unwrap_err().to_string();
+    assert!(err.contains("still loading"), "{err}");
+    assert_eq!(effects(&s), before);
+    s.media.insert(media, there);
+    filmcraft_media::pending::mark();
+    assert_eq!(s.execute("lumetri.autoBasic", json!({})).unwrap()["count"], 2);
+}

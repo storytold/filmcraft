@@ -223,6 +223,16 @@ rec2100-hlg, wideGamut, autoToneMap, hlgSdr?: ootf|bt2446}`, `clip.interpretFoot
 `lut.remove {id}`, `lut.export {lut, path, format?}`, `lumetri.setInputLut` / `lumetri.setLook
 {clip?, lut: lib:<id>|builtin:<id>|"", path?}`, `lumetri.setSection {clip?, section, on?}`,
 `lumetri.applyMatch {clip?, referenceTime|referenceFrame|referenceTimecode, faceDetection?}`,
+`lumetri.autoBasic {clips?, scope?: selection|sequence, whiteBalance?}` (Clip ▸ Auto Color Correction,
+Cmd+Alt+L, and the Basic Correction section's **Auto** button `lumetri.auto`: a colour cast that
+highlights and midtones share is reduced, exposure lifted half-way towards 18 % grey or white highlights
+and never into clipping, whites and blacks stretched, Contrast, Highlights and Shadows reset; see
+`filmcraft_render::auto_tone`. Every target clip in one undo step. A value it writes
+replaces that parameter's keyframes and turns the effect and Basic Correction on. The result lists the
+stored values per clip, null for one left alone: Temperature and Tint with `whiteBalance: false`, Whites
+in HDR. Effects after the clip's Color Grading are part of the picture it is solved from, as for Apply
+Match. Clips that show offline media, in a nested sequence too, or almost no picture are skipped; none
+left is an error, and so is a picture that is still loading (nothing is written)),
 `lumetri.exportCube {clip?, path, size?=33}` (the clip's Color Grading grade, an Apply Match result too,
 sampled on a 2..65 lattice in the sequence's output encoding and written as a 3D `.cube`; the
 result's `leftOut` names what a LUT cannot hold: vignette, sharpen, HSL Secondary denoise and blur,

@@ -8,13 +8,18 @@
 //! Color Grading Presets (Effects panel): `lumetri.presets` lists them, `lumetri.applyPreset` adds a
 //! Color Grading configured as the preset to clips (one undo step), `lumetri.presetThumbnails`
 //! renders a folder's thumbnail grid (our Color Grading on the procedural preview picture) to a PNG.
+//!
+//! `lumetri.autoBasic` (Clip ▸ Auto Color Correction, **Cmd+Alt+L**, and Color Grading ▸ Basic
+//! Correction ▸ Auto) solves a starting grade for each selected video clip, or for every picture
+//! clip of the sequence with `scope: "sequence"`, from the clip's own picture (see
+//! `filmcraft_render::auto_tone`), in one undo step.
 
 use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
 use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, has_seq, item_p, str_p, time_p};
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -72,6 +77,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             has_seq,
             apply_match,
         ),
+        CommandSpec {
+            id: "lumetri.autoBasic",
+            label: "Auto Color Correction",
+            menu: &["Clip"],
+            shortcut: Some("Cmd+Alt+L"),
+            params: r#"{"clips":[id]?,"scope":"selection"|"sequence"?,"whiteBalance":bool=true}"#,
+            enabled: has_seq,
+            run: auto_basic,
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
+        },
         query("lumetri.exportCube", "Export .cube…", r#"{"clip":id?,"path":str,"size":n=33}"#, export_cube),
         spec(
             "lumetri.setSection",
@@ -509,6 +525,124 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
         out["path"] = json!(path);
     }
     Ok(out)
+}
+
+/// Color Grading ▸ Basic Correction ▸ Auto (see `filmcraft_render::auto_tone`): solve Temperature,
+/// Tint, Exposure, Whites and Blacks for each target clip from its picture at the playhead (or its
+/// middle frame when the playhead is elsewhere), reset Contrast, Highlights and Shadows, and write
+/// them into the clip's Color Grading (added when missing), one undo step for all clips.
+///
+/// A value it writes replaces that parameter's keyframes, as Apply Match does. A clip with too
+/// little picture to judge, or whose picture shows offline media, is left as it was; a picture that
+/// is still loading fails the command and nothing is written.
+fn auto_basic(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "lumetri.autoBasic";
+    let seq_id = s.state.active_sequence.ok_or_else(|| bad(CMD, "no active sequence"))?;
+    let white_balance = bool_p(p, "whiteBalance").unwrap_or(true);
+    let whole = match str_p(p, "scope") {
+        None | Some("selection") => false,
+        Some("sequence") => true,
+        Some(o) => return Err(bad(CMD, format!("unknown scope `{o}` (selection or sequence)"))),
+    };
+    let named = crate::commands::target_clips_p(s, p, CMD)?;
+    if whole && named.is_some() {
+        return Err(bad(CMD, "give either `clips` or `scope: \"sequence\"`, not both"));
+    }
+    let wanted = named.unwrap_or_else(|| s.state.selection.clone());
+    let q = s.active_sequence().ok_or_else(|| bad(CMD, "no active sequence"))?;
+    // picture clips only: graphics and adjustment layers have nothing of their own to analyse
+    let pictured = |it: &filmcraft_project::TrackItem| s.project.source_par(it.item).is_some() && s.project.source_size(it.item).is_some();
+    let targets: Vec<&filmcraft_project::TrackItem> =
+        q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| (whole || wanted.contains(&it.id)) && pictured(it)).collect();
+    if targets.is_empty() {
+        return Err(bad(CMD, if whole { "the sequence has no video clips" } else { "select video clips first" }));
+    }
+    let working = q.settings.color.working;
+    let graded = |it: &filmcraft_project::TrackItem| it.effects.iter().position(|e| e.effect == "lumetri");
+    // the shots without the instance Auto sets; effects after it still count, as for Apply Match
+    let mut probe = (*s.project).clone();
+    if let Some(pq) = probe.sequence_mut(seq_id) {
+        for it in &targets {
+            if let (Some(i), Some((_, pi))) = (graded(it), pq.find_item_mut(it.id)) {
+                pi.effects[i].enabled = false;
+            }
+        }
+    }
+    let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
+    let fresh = filmcraft_project::find_effect("lumetri").ok_or_else(|| bad(CMD, "no Color Grading"))?.instance();
+    let ph = s.playhead();
+    // Each clip and the values it gets, rounded as they are stored; None keeps the clip's own.
+    let mut solved: Vec<(ClipId, [(&'static str, Option<f64>); 8])> = Vec::new();
+    let mut loading = false;
+    let _ = filmcraft_media::pending::take();
+    for it in targets {
+        let t = if it.range().contains(ph) { ph } else { it.start + filmcraft_time::Tick(it.duration.0 / 2) };
+        let provider = s.media.provider(s.project.clone(), s.services.clone()).recording();
+        let img = filmcraft_render::render_clip(&probe, seq_id, it.id, t, opts, &provider);
+        // On the web a file's bytes can still be loading, and the picture is then a slate or lacks a layer. Go on, so
+        // the other clips' reads start too, and write nothing, as `file.exportFrame` does.
+        if filmcraft_media::pending::take() {
+            loading = true;
+            continue;
+        }
+        let Some(img) = img else { continue };
+        // the offline slate is not the clip's picture, nor that of a nested sequence that shows it
+        if !provider.offline_used().is_empty() {
+            continue;
+        }
+        let base = graded(it).map_or(&fresh, |i| &it.effects[i]);
+        let Some(a) = filmcraft_render::auto_tone::solve(&img, base, it.effect_time_at(t), working, Some(&s.project), white_balance) else { continue };
+        let r1 = |v: f32| (f64::from(v) * 10.0).round() / 10.0;
+        solved.push((
+            it.id,
+            [
+                ("temperature", white_balance.then(|| r1(a.temperature))),
+                ("tint", white_balance.then(|| r1(a.tint))),
+                ("exposure", Some(r1(a.exposure))),
+                ("contrast", Some(0.0)),
+                ("highlights", Some(0.0)),
+                ("shadows", Some(0.0)),
+                // HDR: Auto leaves Whites alone, and the solver's 0 would not say so
+                ("whites", (!working.is_hdr()).then(|| r1(a.whites))),
+                ("blacks", Some(r1(a.blacks))),
+            ],
+        ));
+    }
+    if loading {
+        return Err(EngineError::Other("the picture is still loading; use Auto Color Correction again in a moment".into()));
+    }
+    if solved.is_empty() {
+        return Err(bad(CMD, "none of the clips has enough picture to correct"));
+    }
+    let label = if solved.len() == 1 { "Auto Color Correction".to_string() } else { format!("Auto Color Correction ({} clips)", solved.len()) };
+    s.edit_sequence(&label, |q, _, _| {
+        for (clip, values) in &solved {
+            let (_, it) = q.find_item_mut(*clip).ok_or(filmcraft_edit::EditError::NoItem(*clip))?;
+            let idx = graded(it).unwrap_or_else(|| {
+                // at the end of the stack, like `effects.apply`
+                it.effects.push(fresh.clone());
+                it.effects.len() - 1
+            });
+            let e = &mut it.effects[idx];
+            let written = values.iter().filter_map(|(k, v)| v.map(|v| (*k, ParamValue::Float(v))));
+            for (k, v) in written.chain([("basic_on", ParamValue::Bool(true))]) {
+                let prm = e.params.entry(k.to_string()).or_insert_with(|| filmcraft_project::Param::new(v.clone()));
+                prm.keyframes.clear();
+                prm.value = v;
+            }
+            e.enabled = true;
+        }
+        Ok(())
+    })?;
+    let clips: Vec<Value> = solved
+        .iter()
+        .map(|(c, values)| {
+            let mut o: serde_json::Map<String, Value> = values.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+            o.insert("clip".into(), json!(c.0));
+            Value::Object(o)
+        })
+        .collect();
+    Ok(json!({"count": clips.len(), "clips": clips}))
 }
 
 /// Color Grading ▸ Color Wheels & Match ▸ Apply Match (see `filmcraft_render::color_match`): match the

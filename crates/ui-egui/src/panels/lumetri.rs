@@ -7,7 +7,8 @@
 //! `lumetri.param.<id>` (`hdr_white`, `hdr_specular`, `curves_hdr_range`, `hsl_denoise`,
 //! `hsl_blur`); Color Wheels: `lumetri.wheel.<param>` (`wheel_shadows`, `wheel_midtones`,
 //! `wheel_highlights`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
-//! Comparison View, whose reference frame Apply Match then uses).
+//! Comparison View, whose reference frame Apply Match then uses); Basic Correction ▸ Auto:
+//! `lumetri.auto` (runs `lumetri.autoBasic` on the shown clip).
 
 use egui::{Color32, Rect};
 use filmcraft_project::{ClipId, EffectInstance, ParamValue};
@@ -106,7 +107,19 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             param_slider(ui, app, (&e, mt), "temperature", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
             param_slider(ui, app, (&e, mt), "tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
             param_slider(ui, app, (&e, mt), "saturation", tl!("Saturation"), None, (clip, idx));
-            subheading(ui, tl!("Light"));
+            // Auto: a starting grade solved from the clip's picture
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                subheading(ui, tl!("Light"));
+                let auto = Button::new(tl!("Auto"))
+                    .tooltip(tl!("Set white balance, exposure, whites and blacks from the clip's picture"))
+                    .automation_key("lumetri.auto")
+                    .show(ui);
+                if auto.clicked()
+                    && let Err(err) = app.session.execute("lumetri.autoBasic", json!({"clips": [clip.0]}))
+                {
+                    app.ui.status = err.to_string();
+                }
+            });
             for (id, label) in [
                 ("exposure", tl!("Exposure")),
                 ("contrast", tl!("Contrast")),
