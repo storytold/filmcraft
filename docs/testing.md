@@ -206,6 +206,10 @@ Each codec README has the full fixture matrix and the measured results.
 - The CPU compositor in `filmcraft-render` is the reference. Its tests check computed values
   (opacity blends, dissolve midpoints, Motion placement, ½-resolution against downsampled full
   resolution) and that `render::plan` matches `render_sequence`.
+- To check Mosaic sampling, place a hard colour edge halfway across a frame with even
+  dimensions. With 21 horizontal blocks the middle block straddles the edge. Sharp Colors
+  with Softness at zero should fill it with a single source pixel's colour at both full
+  and half resolution. Check a native PNG to distinguish a blended block from monitor scaling.
 - `crates/gpu/src/tests.rs` composites the same frame plan (a YUV layer plus a transformed,
   semi-transparent RGBA layer) on the GPU and on the CPU. It requires a 99th-percentile channel
   difference of ≤ 6 and a mean of < 1.5 (8-bit levels). It skips when no GPU adapter is available.

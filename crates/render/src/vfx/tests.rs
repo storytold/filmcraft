@@ -377,6 +377,38 @@ fn mosaic_averages_blocks_unless_sharp_colors() {
 }
 
 #[test]
+fn sharp_mosaic_keeps_hard_edges_when_a_block_centre_straddles_two_colours() {
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let cyan = [0.0, 1.0, 1.0, 1.0];
+    let red = [1.0, 0.0, 0.0, 1.0];
+    for (w, h) in [(336, 168), (168, 84)] {
+        let mut img = Image::filled(w, h, black);
+        for (i, p) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % w, i / w);
+            if x >= w * 3 / 4 && y >= h / 2 {
+                *p = red;
+            } else if x >= w / 2 && y >= h / 4 {
+                *p = cyan;
+            }
+        }
+        for (bx, by) in [(20, 20), (21, 20), (20, 21), (21, 21)] {
+            let mut e = inst("mosaic");
+            setf(&mut e, "horizontal", bx as f64);
+            setf(&mut e, "vertical", by as f64);
+            setf(&mut e, "softness", 0.0);
+            set(&mut e, "sharp", ParamValue::Bool(true));
+            let out = run("mosaic", &e, &img, &cx());
+            let pixels = out.px.as_chunks::<4>().0;
+            assert!(pixels.iter().all(|p| [black, cyan, red].contains(p)), "fringe at {w}×{h} with {bx}×{by} blocks");
+            assert!(pixels.contains(&cyan) && pixels.contains(&red) && pixels.contains(&black));
+            if bx == 21 {
+                assert_eq!(out.get(w / 2 - 1, h / 2), out.get(w / 2, h / 2), "one block spans the cyan edge");
+            }
+        }
+    }
+}
+
+#[test]
 fn video_limiter_clips_super_whites() {
     let img = Image::filled(4, 4, [3.0, 3.0, 3.0, 1.0]);
     let o = run("video_limiter", &inst("video_limiter"), &img, &cx());
