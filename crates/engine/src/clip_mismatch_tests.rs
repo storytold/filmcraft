@@ -144,3 +144,52 @@ fn the_setting_is_wired() {
     // the UI's Clip Mismatch Warning reads it, so Settings no longer lists it as kept only for parity
     assert!(crate::settings::field("timeline.clipMismatchWarning").is_some_and(|f| f.wired));
 }
+
+/// A recording that runs a little off its standard rate keeps its rate, and a sequence made for it takes the standard
+/// one and says so.
+#[test]
+fn a_sequence_takes_the_standard_rate_next_to_an_odd_one() {
+    let (mut s, movie) = empty_sequence_and_120fps_movie();
+    let odd = FrameRate::new(30_305, 1000);
+    let interpret = |s: &mut Session, rate: FrameRate| {
+        s.edit("rate", |pr, _| {
+            if let Some(ItemKind::Media(m)) = pr.item_mut(movie).map(|i| &mut i.kind)
+                && let Some(v) = m.info.video.as_mut()
+            {
+                v.frame_rate = rate;
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    interpret(&mut s, odd);
+    assert_eq!(clip_mismatch(&s, movie).map(|st| st.frame_rate), Some(FrameRate::FPS_30));
+    for (command, params) in [("file.newSequence", json!({"fromItem": movie.0})), ("file.newSequenceFromClip", json!({"items": [movie.0]}))] {
+        s.drain_events();
+        s.execute(command, params).unwrap();
+        assert_eq!(settings(&s).2, FrameRate::FPS_30, "{command}");
+        let said =
+            s.drain_events().into_iter().any(|e| matches!(e, crate::Event::Toast { message, .. } if message.contains("30.305") && message.contains("30 fps")));
+        assert!(said, "{command}");
+        assert_eq!(s.project.item_rate(movie), odd, "the clip keeps its rate");
+    }
+    // a multi-camera and a merged sequence say it too
+    interpret(&mut s, odd);
+    let sound = s.project.items.values().find(|i| i.has_audio() && !i.has_video()).map(|i| i.id).unwrap();
+    for (command, items) in [("clip.createMulticam", vec![movie.0]), ("clip.mergeClips", vec![movie.0, sound.0])] {
+        s.drain_events();
+        s.execute(command, json!({"items": items, "method": "in"})).unwrap();
+        let said =
+            s.drain_events().into_iter().any(|e| matches!(e, crate::Event::Toast { message, .. } if message.contains("30.305") && message.contains("30 fps")));
+        assert!(said, "{command}");
+    }
+    // a standard rate, one a thousandth under a whole one, and one far from every standard rate are taken as they are
+    let slow = [FrameRate::new(240_000, 1001), FrameRate::new(100_000, 1001), FrameRate::new(15_000, 1001)];
+    for rate in [FrameRate::FPS_29_97, FrameRate::new(20, 1)].into_iter().chain(slow) {
+        interpret(&mut s, rate);
+        s.drain_events();
+        s.execute("file.newSequence", json!({"fromItem": movie.0})).unwrap();
+        assert_eq!(settings(&s).2, rate);
+        assert!(!s.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, .. } if message.contains("sequence takes"))));
+    }
+}

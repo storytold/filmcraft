@@ -164,6 +164,11 @@ management commands and dialog ids: offline media and relinking (`media.findMiss
 proxies (`media.createProxies`, `media.attachProxies`, `media.toggleProxies`, `proxies.*`), ingest
 (`project.ingestSettings`) and the Project Manager (`file.projectManager`, `pm.*`).
 
+**The rate of a new sequence.** A sequence made from a clip (`file.newSequence` with `fromItem`,
+`file.newSequenceFromClip`, `matchSequence`, `clip.createMulticam`, `clip.mergeClips`) whose clip runs within 1.5 % of a
+standard rate, but not at it, takes the standard rate and says so on the status line. A rate a thousandth under a whole
+standard rate (239.76) is kept.
+
 **Moving clips**: `timeline.move {moves: [{clip, track, time}], insert?, linked?, captions?}` → `{moved: [clip ids]}`.
 `time` is ticks or a time object at the sequence rate (`{"seconds": 2}`, `{"frame": 48}`, `{"timecode": "00:00:02:00"}`),
 and an entry without a `clip`, `track` or `time` is refused by its index. With Linked Selection on (the default; `linked` overrides the toggle for one call) the linked
