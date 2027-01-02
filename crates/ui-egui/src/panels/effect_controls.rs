@@ -124,7 +124,7 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
 fn shown_clip(it: &TrackItem) -> TrackItem {
     let mut selected = it.clone();
     for e in &mut selected.effects {
-        if e.effect == "vr_color_gradients"
+        if matches!(e.effect.as_str(), "gradient" | "vr_color_gradients")
             && let Some(def) = e.def()
         {
             for pd in &def.params {
