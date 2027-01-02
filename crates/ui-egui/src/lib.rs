@@ -196,6 +196,8 @@ pub struct Playback {
     pub(crate) stop_end: Option<Tick>,
     /// The end a held live switching pass ends at, when it is not the time it is held at.
     pub(crate) held_end: Option<Tick>,
+    /// A transport stop can finish a take outside a UI pass. Announce its failure on the next pass.
+    pub(crate) voiceover_error: Option<String>,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar

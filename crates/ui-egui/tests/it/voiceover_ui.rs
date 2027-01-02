@@ -67,6 +67,46 @@ fn a_failed_take_can_be_discarded_from_the_settings_dialog() {
 }
 
 #[test]
+fn a_failed_placement_reaches_the_record_toggle_and_releases_the_microphone() {
+    use egui::accesskit::Live;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let announced = |d: &Driver| d.harness.query_all_by_label_contains("overlap").any(|n| n.accesskit_node().live() == Live::Assertive);
+    let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let dir = tempfile::tempdir().unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured":dir.path()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds":0}));
+    let s = &mut d.harness.state_mut().session;
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[1].start = filmcraft_time::Tick::ZERO;
+    s.set_playhead(filmcraft_time::Tick::ZERO);
+    d.click("timeline.track.A2.voiceover");
+    d.harness.state_mut().session.set_playhead(filmcraft_time::Tick::from_seconds_f64(1.0));
+    let failure = d.call("ui.menu.invoke", json!({"id":"voiceover.recordToggle"}));
+    assert_eq!(failure["ok"], false, "{failure}");
+    assert!(announced(&d));
+    let app = d.harness.state_mut();
+    assert!(!app.playback.playing && !app.session.voiceover.recording());
+    app.stop();
+    assert!(app.ui.status.contains("overlap") && app.ui.status.contains(".wav"), "{}", app.ui.status);
+    crate::support::step_repaint(&mut d.harness);
+    assert!(!announced(&d), "no second announcement after the toggle");
+
+    // An ordinary transport stop also reports placement failure, even outside the UI pass.
+    d.click("timeline.track.A2.voiceover");
+    assert!(d.harness.state().session.voiceover.recording());
+    let app = d.harness.state_mut();
+    let start = app.session.voiceover.rec.as_ref().unwrap().record_start;
+    app.session.set_playhead(start + filmcraft_time::Tick::from_seconds_f64(1.0));
+    app.stop();
+    crate::support::step_repaint(&mut d.harness);
+    assert!(announced(&d));
+    crate::support::step_repaint(&mut d.harness);
+    assert!(!announced(&d), "the transport error is announced once");
+}
+
+#[test]
 fn an_audio_input_error_stops_playback_and_reports_the_device_failure() {
     let mut d = Driver::demo();
     d.harness.state_mut().session.voiceover.input = Some(Box::new(FailedInput));

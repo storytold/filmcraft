@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use craft::theme::variant::Tone;
 use craft::timeline::{ActionId, TrackAction};
-use craft::ui::contract::{Bind, Props as _};
+use craft::ui::contract::{Bind, Politeness, Props as _, announce};
 use craft::ui::display::StatusCard;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
@@ -32,7 +32,8 @@ use crate::FilmcraftApp;
 pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, String> {
     if app.session.voiceover.recording() {
         if app.playback.playing {
-            app.stop(); // runs `audio.voiceover.stop` (see `on_stop`)
+            app.stop_before_voiceover();
+            stop(app)?;
             return Ok(json!({"recording": false}));
         }
         return stop(app);
@@ -45,6 +46,7 @@ pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, Strin
         None => json!({}),
     };
     let r = app.session.execute("audio.voiceover.start", p).map_err(|e| e.to_string())?;
+    app.playback.voiceover_error = None;
     let from = Tick(r["captureStart"].as_i64().unwrap_or(0));
     app.session.set_playhead(from);
     app.play(1.0);
@@ -77,8 +79,13 @@ pub fn on_stop(app: &mut FilmcraftApp) {
     if app.session.voiceover.recording()
         && let Err(e) = stop(app)
     {
-        app.ui.status = e;
+        report_error(app, &e);
     }
+}
+
+fn report_error(app: &mut FilmcraftApp, message: &str) {
+    app.status(message);
+    app.playback.voiceover_error = Some(message.to_owned());
 }
 
 /// Countdown cue beeps of the recording in progress, for an output at `sr`: (start sample, tone).
@@ -124,7 +131,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, p: &Value, d
                     }
                 }
             };
-            Some(toggle(app, track))
+            Some(toggle(app, track).inspect_err(|e| report_error(app, e)))
         }
         "voiceover.settingsDialog" if !dialogs => Some(app.session.execute("audio.voiceover.settings", json!({})).map_err(|e| e.to_string())),
         "voiceover.settingsDialog" => Some(open_settings(app, ctx)),
@@ -262,8 +269,13 @@ pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Resu
     command_forms::open(app, ctx, form, Box::new(owner))
 }
 
-/// Update the discard action on the open settings form.
+/// Announce transport errors once and update the discard action on the open settings form.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if let Some(message) = app.playback.voiceover_error.take()
+        && app.ui.status == message
+    {
+        announce(ctx, message, Politeness::Assertive);
+    }
     super::dialogs::host(ctx).with(|host| {
         if let Some(id) = host.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some("voiceover")).map(|dialog| dialog.id)
             && let Some(form) = host.get_dyn_mut(id).and_then(|dialog| dialog.downcast_mut::<HostedParamDialog>())
@@ -321,7 +333,7 @@ pub(crate) fn on_action(app: &mut FilmcraftApp, ctx: &egui::Context, track: Trac
         return;
     };
     if let Err(e) = result {
-        app.ui.status = e;
+        report_error(app, &e);
     }
 }
 
